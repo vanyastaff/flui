@@ -4,16 +4,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_view::testing::{Record, Recorder, Recording};
-
-const FRAME: Duration = Duration::from_millis(16);
 
 /// A leaf that renders nothing, so a build chain bottoms out.
 #[derive(Clone)]
@@ -63,12 +60,12 @@ fn writer_source_from_init_state_writes_and_rebuilds_the_reader() {
                 reads.borrow_mut().push(count.get(ctx));
             }
         });
-    let mut laid = lay_out(reader, tight(100.0, 100.0));
+    let mut t = Tester::mount_unobserved(reader, WindowSpec::new(100, 100));
     assert_eq!(*reads.borrow(), [0], "mounted once, read the initial value");
     let (count, source) = acquired.borrow().clone().expect("the reader built");
 
     assert_eq!(source.write(|ctx| count.set(ctx, 5)), Ok(()));
-    laid.pump_for(FRAME);
+    t.pump();
 
     assert_eq!(
         *reads.borrow(),
@@ -76,6 +73,8 @@ fn writer_source_from_init_state_writes_and_rebuilds_the_reader() {
         "the write rebuilt the reader exactly once, and it read the new value"
     );
     assert_eq!(recording.count(Record::Built), 2, "{recording:?}");
-    let report = laid.with_build_owner_mut(|owner| owner.last_frame_build_report());
+    let report = t
+        .platform()
+        .with_build_owner(|owner| owner.last_frame_build_report());
     assert_eq!(report.count(RebuildReason::SignalChange), 1, "{report:?}");
 }

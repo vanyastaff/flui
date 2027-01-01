@@ -12,7 +12,7 @@ use std::time::Duration;
 use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
 use flui_testing::close_conformance::{CloseHost, ClosingApp, assert_keeps_the_close_rules};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::{
     AppLifecycleState, BoxedView, BuildContext, CloseGuard, CloseHold, CloseReason, IntoView,
     LifecycleContext, StatefulView, View, ViewState,
@@ -173,22 +173,22 @@ fn two_held_windows() -> (
 #[test]
 fn a_guard_survives_a_root_remount() {
     let first = Seen::default();
-    let mut tree = lay_out(
+    let mut t = Tester::mount_unobserved(
         Guarded {
             hold: true,
             seen: first.clone(),
         },
-        tight(10.0, 10.0),
+        WindowSpec::new(10, 10),
     );
-    tree.pump_widget(flui_widgets::SizedBox::new(10.0, 10.0));
+    t.replace_root(flui_widgets::SizedBox::new(10.0, 10.0));
     let second = Seen::default();
-    tree.pump_widget(Guarded {
+    t.replace_root(Guarded {
         hold: false,
         seen: second.clone(),
     });
 
     assert!(
-        !tree.request_close(CloseReason::User),
+        !t.platform().request_close(CloseReason::User),
         "the hold from before the remount still refuses the close"
     );
     let guard = second.guard.borrow().clone().expect("guard acquired");
@@ -199,12 +199,13 @@ fn a_guard_survives_a_root_remount() {
     );
 
     first.holds.borrow_mut().clear();
-    tree.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         second.detached.get(),
         1,
         "the released close is carried out"
     );
+    t.finish();
 }
 
 /// Two closes released in one turn are both carried out though the first

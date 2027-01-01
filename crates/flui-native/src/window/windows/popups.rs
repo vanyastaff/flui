@@ -79,7 +79,7 @@ impl WindowContext {
     }
 
     /// Something of the window changed, which its popups follow.
-    pub(super) fn popups_follow(&self) {
+    pub(super) fn schedule_popup_update(&self) {
         if self.popups.is_shown() {
             self.popup_post.ask();
         }

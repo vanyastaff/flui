@@ -913,7 +913,7 @@ fn a_video_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     let first = host.primary_window();
     assert!(host.request_close(first, flui_view::CloseReason::User));
     frames(&mut host);
-    player.0.video().stops(flui_platform::video::Stop::BySystem);
+    player.0.video().stop(flui_platform::video::Stop::BySystem);
     frames(&mut host);
     assert_eq!(told.playing.get(), Some(Playing::Paused));
 }

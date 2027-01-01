@@ -51,7 +51,7 @@ pub(crate) fn tab(t: &mut Tester) -> bool {
 }
 
 /// Keys handed to the focus manager itself: from inside a callback, where the window is already
-/// answering, and by the tests still on the widget harness.
+/// answering.
 pub(crate) mod to_manager {
     use flui_interaction::focus::FocusManager;
     use flui_platform::input::keyboard::{Key, KeyPress, KeyState};

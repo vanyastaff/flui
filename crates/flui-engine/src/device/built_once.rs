@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn a_wait_for_another_threads_build_is_a_beat() {
         let own = Arc::new(Pulse::default());
-        own.is_of_this_thread();
+        own.bind_to_this_thread();
         // A try that the other thread ends before this one asks proves nothing.
         let waited = (0..100).any(|_| {
             let place = BuiltOnce::default();

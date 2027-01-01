@@ -52,7 +52,7 @@ impl<'a> Body<'a> {
     /// then: its head told already.
     pub(super) fn tell(&self, place: &Place<'_>) {
         match self {
-            Self::AsRead(wire) => place.multiplexes(wire.connection.multiplexes()),
+            Self::AsRead(wire) => place.set_multiplexed(wire.connection.multiplexes()),
             #[cfg(any(target_os = "windows", target_os = "android", ureq_host, test))]
             Self::Gunzip(_) => {}
         }

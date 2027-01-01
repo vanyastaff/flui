@@ -236,15 +236,15 @@ impl Picture {
             if self.leaves.borrow().is_none() {
                 // The wait holds the picture: its last place may be gone, and another come.
                 let own = Rc::clone(self);
-                let leaves = clock.after(GRACE, move || own.is_in(Sight::Away));
+                let leaves = clock.after(GRACE, move || own.set_sight(Sight::Away));
                 drop(self.leaves.replace(Some(leaves)));
             }
             return;
         }
-        self.is_in(sight);
+        self.set_sight(sight);
     }
 
-    fn is_in(&self, sight: Sight) {
+    fn set_sight(&self, sight: Sight) {
         drop(self.leaves.take());
         if self.sight.replace(sight) != sight {
             self.showing.sight(sight);

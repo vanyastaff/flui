@@ -121,7 +121,7 @@ atomic validation, accepted state and closed-window refusal.
 `agent_playback_drives_independent_windows_and_one_paused_step_frame` drives two
 windows of one UI runtime through different rates, pause and one-frame step.
 
-`starting_an_idle_bound_controller_requests_its_first_frame` and
+`a_run_started_in_an_idle_window_asks_for_its_own_frames` and
 `starting_an_idle_presentation_animation_requests_its_first_frame` assert the
 request before any forced pump; removing run-admission demand fails both.
 `crates/flui-animation/tests/contracts/ownership.rs` covers same-status restarts, rate pause

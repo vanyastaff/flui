@@ -48,14 +48,14 @@ impl Composed {
     }
 
     /// A `done` with a preedit of it arrived.
-    pub(super) fn is_sent(&self) {
+    pub(super) fn on_sent(&self) {
         if self.0.get() == Fate::Nothing {
             self.0.set(Fate::Sent);
         }
     }
 
     /// The `field` took the last preedit sent of it, or none of it.
-    pub(super) fn is_applied(&self, field: &dyn TextStoreRead) {
+    pub(super) fn on_applied(&self, field: &dyn TextStoreRead) {
         if self.is_ended() {
             return;
         }
@@ -67,7 +67,7 @@ impl Composed {
     }
 
     /// The store refused a preedit of it.
-    pub(super) fn is_refused(&self) {
+    pub(super) fn on_refused(&self) {
         if self.0.get() == Fate::Sent {
             self.0.set(Fate::Nothing);
         }
@@ -98,7 +98,7 @@ impl Composed {
     /// It comes after an ended word that the input method let go of without a text: the
     /// text it closes that word with may be yet to come, and would write it a second
     /// time still.
-    pub(super) fn follows_ended(&self) {
+    pub(super) fn mark_ended(&self) {
         self.0.set(Fate::Ended);
     }
 
@@ -158,7 +158,7 @@ impl LastWord {
     const LATE: Duration = Duration::from_secs(1);
 
     /// The input method is reset, or loses its field.
-    pub(super) fn is_reset(&mut self) {
+    pub(super) fn on_reset(&mut self) {
         if let Self::Composed(text) = self {
             *self = Self::ended(std::mem::take(text));
         }
@@ -172,7 +172,7 @@ impl LastWord {
     }
 
     /// The text input leaves the window, whose `field` lets go of the word.
-    pub(super) fn is_left(&mut self, field: Option<&Rc<dyn TextStore>>) {
+    pub(super) fn on_left(&mut self, field: Option<&Rc<dyn TextStore>>) {
         if let Self::Composed(text) = self {
             *self = Self::Left {
                 text: std::mem::take(text),
@@ -183,7 +183,7 @@ impl LastWord {
 
     /// The text input is in a window again, whose `field` has the focus: a word left in
     /// another field is not this one's.
-    pub(super) fn is_entered(&mut self, field: Option<&Rc<dyn TextStore>>) {
+    pub(super) fn on_entered(&mut self, field: Option<&Rc<dyn TextStore>>) {
         if let Self::Left { text, field: left } = self {
             let same = match (left, field) {
                 (Some(left), Some(field)) => std::ptr::addr_eq(left.as_ptr(), Rc::as_ptr(field)),

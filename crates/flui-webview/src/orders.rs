@@ -69,12 +69,12 @@ impl Orders {
     /// What began the ordered navigation to `uri`, which is the engine's word for a text if
     /// `is_a_text`; `None` for one nobody ordered. Those ordered before it were replaced and begin
     /// no more.
-    pub(crate) fn begins(&mut self, uri: &str, is_a_text: bool) -> Option<GoingBy> {
+    pub(crate) fn take(&mut self, uri: &str, is_a_text: bool) -> Option<GoingBy> {
         let at = self.position(uri, is_a_text)?;
         self.0.drain(..=at).next_back().map(|(_, by)| by)
     }
 
-    /// Whether [`begins`](Self::begins) would find one.
+    /// Whether [`take`](Self::take) would find one.
     #[cfg(any(target_vendor = "apple", test))]
     pub(crate) fn has(&self, uri: &str, is_a_text: bool) -> bool {
         self.position(uri, is_a_text).is_some()
@@ -102,34 +102,25 @@ mod tests {
         let pressed = GoingBy::Link { pressed: true };
         assert!(orders.window(address("https://flui.rs/window"), pressed));
 
-        assert_eq!(orders.begins("https://flui.rs/other", false), None);
+        assert_eq!(orders.take("https://flui.rs/other", false), None);
         // An engine writes the path that was left out.
         assert!(orders.has("https://flui.rs/", false));
-        assert_eq!(
-            orders.begins("https://flui.rs/", false),
-            Some(GoingBy::Other)
-        );
+        assert_eq!(orders.take("https://flui.rs/", false), Some(GoingBy::Other));
         // A second one like it is the page's.
-        assert_eq!(orders.begins("https://flui.rs/", false), None);
-        assert_eq!(
-            orders.begins("https://flui.rs/window", false),
-            Some(pressed)
-        );
+        assert_eq!(orders.take("https://flui.rs/", false), None);
+        assert_eq!(orders.take("https://flui.rs/window", false), Some(pressed));
         // The text was asked for before the window, and begins no more.
-        assert_eq!(orders.begins("data:text/html,words", true), None);
+        assert_eq!(orders.take("data:text/html,words", true), None);
 
         orders.target(&PageTarget::Text("".into()));
-        assert_eq!(orders.begins("about:blank", false), None, "a page's own");
+        assert_eq!(orders.take("about:blank", false), None, "a page's own");
         orders.take_back();
-        assert_eq!(orders.begins("data:text/html,", true), None);
+        assert_eq!(orders.take("data:text/html,", true), None);
 
         // A window that led to a place in the document never began.
         assert!(orders.window(address("https://flui.rs/"), pressed));
         orders.target(&PageTarget::Address(address("https://flui.rs/")));
-        assert_eq!(
-            orders.begins("https://flui.rs/", false),
-            Some(GoingBy::Other)
-        );
+        assert_eq!(orders.take("https://flui.rs/", false), Some(GoingBy::Other));
     }
 
     /// Red-check: the windows of a page push out each other.
@@ -146,7 +137,7 @@ mod tests {
             assert!(orders.window(address(&format!("https://flui.rs/{at}")), by));
         }
         assert!(!orders.window(address("https://flui.rs/more"), by));
-        assert_eq!(orders.begins("https://flui.rs/0", false), Some(by));
+        assert_eq!(orders.take("https://flui.rs/0", false), Some(by));
         assert!(orders.window(address("https://flui.rs/more"), by));
     }
 }

@@ -35,7 +35,7 @@ members = [
     "crates/flui-widgets", # Widget catalog
     "crates/flui-runtime", # Frame runtime a UI runtime drives (ADR-0083)
     "crates/flui-sdk",     # Package-author surface (ADR-0088)
-    "crates/flui-testing", # Headless UI runtime host, widget harness, Tester
+    "crates/flui-testing", # Headless UI runtime host, the scenario Tester
 
     # H: hosts
     "crates/flui-native", # The core host: native and headless hosts
@@ -965,8 +965,8 @@ flui-interaction = { workspace = true }
 # === Platform (for examples) ===
 flui-native = { workspace = true }
 
-# === Test support (`tests/facade_smoke.rs` lays out trees with the widget harness
-# `flui_testing::widgets`) ===
+# === Test support (`tests/facade_smoke.rs` lays out trees on a headless window,
+# `flui_testing::scenario`) ===
 flui-testing = { workspace = true }
 # tests/facade_serde.rs round-trips a value from each crate `flui/serde` reaches.
 serde = { workspace = true }

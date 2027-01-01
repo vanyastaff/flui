@@ -339,7 +339,7 @@ pub(crate) fn a_way_of_no_time_ends_in_a_rest() {
 /// ```diff
 /// src/scroll/scene_gestures/controller.rs
 ///          if ahead.is_some() {
-///              self.leads_to(ahead);
+///              self.set_run_target(ahead);
 /// +            self.inner.motion.notify_listeners();
 ///          }
 /// ```

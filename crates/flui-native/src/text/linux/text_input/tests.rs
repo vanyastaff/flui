@@ -1282,7 +1282,7 @@ fn a_word_of_the_field_before_holds_no_status_of_the_next_back() {
 /// method commits then lands there.
 /// ```diff
 /// src/text/linux/text_input.rs
-/// -        (wire.last_word().borrow_mut()).is_entered(field.as_ref());
+/// -        (wire.last_word().borrow_mut()).on_entered(field.as_ref());
 /// +        *wire.last_word().borrow_mut() = LastWord::None;
 /// ```
 #[test]
@@ -1337,7 +1337,7 @@ fn an_ended_words_text_is_known_for_a_second_after_the_answer() {
         let mut word = LastWord::default();
         assert!(!word.hears(&done("ㅎ", ""), SentAs::Current, reset));
         assert!(!word.hears(&done("하", ""), SentAs::Current, reset));
-        word.is_reset();
+        word.on_reset();
         word
     };
     type Heard<'a> = &'a [(&'a str, &'a str, SentAs, u64, bool)];

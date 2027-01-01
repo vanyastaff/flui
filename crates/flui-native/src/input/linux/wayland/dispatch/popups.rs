@@ -79,7 +79,7 @@ impl Shared {
         });
         drop(windows);
         let mut delivering = self.delivering.borrow_mut();
-        delivering.assembly.starts_at(key, popup.corner);
+        delivering.assembly.set_surface_origin(key, popup.corner);
     }
 
     pub(super) fn detach_popup(&self, surface: &WlSurface) {

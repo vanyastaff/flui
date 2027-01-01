@@ -160,12 +160,12 @@ impl RoomWait {
     /// The frame starts at `now`, in a window of that `pace`, where its display's period is
     /// known. One that waits for no chain, or that starts before its time as those under a menu
     /// do, does not keep to it: it says nothing of when the next one follows.
-    pub(crate) fn starts(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
+    pub(crate) fn start_frame(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
         let overrun = self.until.take().is_some();
         self.unanswered = self.unanswered.saturating_add(u32::from(overrun));
         Begun {
             overrun,
-            start: self.lead.starts(overrun, pace),
+            start: self.lead.start_frame(overrun, pace),
             pace,
             paced: self.paced_from.is_some_and(|from| from <= now),
         }
@@ -216,7 +216,7 @@ impl ShownWait {
     }
 
     /// A step ended without a wait.
-    pub(crate) fn skips(&mut self) {
+    pub(crate) fn on_step_skipped(&mut self) {
         self.skips = self.skips.saturating_sub(1);
     }
 
@@ -320,7 +320,7 @@ mod tests {
         let mut wait = RoomWait::default();
         let hold = |wait: &mut RoomWait, room, now| wait.hold(chain(room), [], now);
         assert_eq!(hold(&mut wait, true, start), FrameHold::Free, "room");
-        assert!(!wait.starts(None, start).overrun);
+        assert!(!wait.start_frame(None, start).overrun);
 
         let mut now = start;
         for expected in [1, 2, 4, 8, 8].map(Duration::from_secs) {
@@ -337,10 +337,10 @@ mod tests {
                 FrameHold::Free,
                 "it goes ahead"
             );
-            assert!(wait.starts(None, now).overrun, "without room");
+            assert!(wait.start_frame(None, now).overrun, "without room");
         }
         assert_eq!(hold(&mut wait, true, now), FrameHold::Free);
-        assert!(!wait.starts(None, now).overrun);
+        assert!(!wait.start_frame(None, now).overrun);
         assert_eq!(
             hold(&mut wait, false, now),
             FrameHold::Until(now + HOLD_GRACE),
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(wait.hold(asked(0, start), [], start), FrameHold::Free);
         assert!(
             !wait
-                .starts(Some(FramePace::of(refresh, false)), start)
+                .start_frame(Some(FramePace::of(refresh, false)), start)
                 .overrun
         );
         let next = start + refresh;
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(wait.hold(asked(0, late), [], late), FrameHold::Free);
         assert!(
             !wait
-                .starts(Some(FramePace::of(refresh, false)), late)
+                .start_frame(Some(FramePace::of(refresh, false)), late)
                 .overrun
         );
         assert_eq!(
@@ -434,7 +434,7 @@ mod tests {
             } else {
                 refreshed
             };
-            let begun = wait.starts(Some(saving), if at_once { refreshed } else { time });
+            let begun = wait.start_frame(Some(saving), if at_once { refreshed } else { time });
             taught = (begun.start).map(|start| (start.ticket, Duration::from_millis(1)));
             assert_eq!(begun.pace, Some(saving), "the window's own pace");
             (time - refreshed, begun.paced)
@@ -475,7 +475,7 @@ mod tests {
             if due {
                 wait.in_vain();
             } else {
-                wait.skips();
+                wait.on_step_skipped();
             }
             due
         });

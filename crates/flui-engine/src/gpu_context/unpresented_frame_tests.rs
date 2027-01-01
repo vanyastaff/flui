@@ -230,7 +230,7 @@ fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
 #[test]
 fn each_draw_of_a_frame_that_is_drawn_again_is_a_beat() {
     let own = Arc::new(crate::pulse::Pulse::default());
-    own.is_of_this_thread();
+    own.bind_to_this_thread();
     let mut window = Lending::open();
     let broken = |owner| {
         let mut builder = SceneBuilder::new();

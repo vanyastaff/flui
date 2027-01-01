@@ -914,8 +914,8 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 and `a_filter_chip_announces_its_selection_as_pressed` in `crates/flui-material/tests/`;
 `a_frame_reports_its_semantics_diagnostics` and `a_panicking_semantics_report_schedules_its_retry` in
 `crates/flui-runtime/src/ui_runtime/tests/frame_failure_containment.rs`;
-`a_headless_frame_fails_on_an_attribute_its_role_does_not_support` in
-`crates/flui-testing/tests/a11y_query.rs`.
+`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support` in
+`crates/flui-testing/tests/semantics_errors.rs`.
 
 ### A role ARIA forbids a name carries its label as its description
 

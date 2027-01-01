@@ -231,7 +231,7 @@ impl BufferPool {
             let _ = device.poll(wgpu::PollType::Poll);
             self.staging_belt.recall();
         }
-        Self::get_buffer_internal_belt(
+        Self::acquire_through_belt(
             device,
             encoder,
             &mut self.staging_belt,
@@ -265,7 +265,7 @@ impl BufferPool {
             self.staging_belt.recall();
         }
         let now = self.now;
-        let vertex_buf = Self::get_buffer_internal_belt(
+        let vertex_buf = Self::acquire_through_belt(
             device,
             encoder,
             &mut self.staging_belt,
@@ -282,7 +282,7 @@ impl BufferPool {
             ),
             now,
         );
-        let index_buf = Self::get_buffer_internal_belt(
+        let index_buf = Self::acquire_through_belt(
             device,
             encoder,
             &mut self.staging_belt,
@@ -313,7 +313,7 @@ impl BufferPool {
         std::mem::take(&mut self.uploaded_bytes)
     }
 
-    fn get_buffer_internal_belt<'a>(
+    fn acquire_through_belt<'a>(
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         staging_belt: &mut wgpu::util::StagingBelt,
@@ -349,7 +349,7 @@ impl BufferPool {
         label: &str,
         contents: &[u8],
     ) -> &Buffer {
-        Self::get_buffer_internal(
+        Self::acquire_through_queue(
             device,
             queue,
             (
@@ -373,7 +373,7 @@ impl BufferPool {
     /// entry (taken by value, so the split-borrow accessor can hand it to both
     /// calls without an extra borrow).
     #[cfg(all(test, feature = "testing"))]
-    fn get_buffer_internal<'a>(
+    fn acquire_through_queue<'a>(
         device: &Device,
         queue: &wgpu::Queue,
         payload: (&str, &[u8], BufferUsages),

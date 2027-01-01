@@ -1632,7 +1632,7 @@ region, drops the lease, and pumps one frame. It scrolls nothing, resizes nothin
 nothing itself, and asserts that the child's element and its render child are gone. Without the
 mark of §6 that frame lays nothing out and the child is still attached.
 
-By a test of flui-testing, `children_of_a_lazy_host_are_in_key_order`: three residents mounted
+By a test of flui-testing, `rows_of_a_lazy_list_are_read_in_key_order`: three residents mounted
 at keys 2, 0 and 1 are read back as 0, 1, 2. Under a sort by tree slot they come back in the
 order of their ids.
 

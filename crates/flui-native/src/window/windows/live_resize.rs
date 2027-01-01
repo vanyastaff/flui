@@ -95,14 +95,14 @@ impl WindowContext {
     }
 
     /// The application reads `hwnd`, this context's window, with a client area of `client` pixels.
-    fn tells_client_size(&self, hwnd: HWND, client: Size<i32>) {
+    fn report_client_size(&self, hwnd: HWND, client: Size<i32>) {
         self.record_client_size(client);
         self.publish_window_state(hwnd);
         self.report_resize(client);
     }
 
     /// The user starts to drag the window or its edge.
-    pub(super) fn starts_drag(&self) {
+    pub(super) fn start_drag(&self) {
         self.next_size.set(NextSize::of_drag(drags_show_contents()));
     }
 
@@ -113,7 +113,7 @@ impl WindowContext {
     ///
     /// Waits [`ROOM_SLICE`] at most for the screen and as long for room. A frame that finds none is
     /// left to `WM_SIZE`.
-    pub(super) fn draws_ahead(&self, hwnd: HWND, proposed: Edges) {
+    pub(super) fn draw_ahead(&self, hwnd: HWND, proposed: Edges) {
         self.waits_until_shown(hwnd, ROOM_SLICE);
         let Some((now, frame)) = client_and_frame(hwnd).filter(|_| self.still_owns(hwnd)) else {
             return;
@@ -133,11 +133,11 @@ impl WindowContext {
         if next == NextSize::Refused {
             self.next_size.set(next);
             if before != next {
-                self.keeps_its_size(hwnd, now);
+                self.on_size_kept(hwnd, now);
             }
         } else if self.starts_frame(hwnd) {
             self.next_size.set(next);
-            self.tells_client_size(hwnd, client);
+            self.report_client_size(hwnd, client);
             // The application heard of it, and may have closed the window.
             if self.still_owns(hwnd) {
                 let _before_size = self.frame_room.chain().frames_come_before_size();
@@ -155,18 +155,18 @@ impl WindowContext {
 
     /// The drag of `hwnd`, this context's window, ended: a size it proposed last that never came is
     /// not the window's.
-    pub(super) fn ends_drag(&self, hwnd: HWND) {
+    pub(super) fn end_drag(&self, hwnd: HWND) {
         if let NextSize::Coming(_) = self.next_size.take()
             && let Some((client, _)) = client_and_frame(hwnd)
         {
-            self.keeps_its_size(hwnd, client);
+            self.on_size_kept(hwnd, client);
         }
     }
 
     /// `hwnd`, this context's window, did not take the size its last frame was drawn for: it has
     /// `client` still, and is drawn for it.
-    fn keeps_its_size(&self, hwnd: HWND, client: Size<i32>) {
-        self.tells_client_size(hwnd, client);
+    fn on_size_kept(&self, hwnd: HWND, client: Size<i32>) {
+        self.report_client_size(hwnd, client);
         self.redraw_if_still_owned(hwnd);
     }
 

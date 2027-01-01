@@ -732,7 +732,7 @@ impl SeatAssembly {
     }
 
     /// Points on `surface` count from `corner` of it, in its logical pixels, until it goes.
-    pub fn starts_at(&mut self, surface: NativeSurface, corner: (f64, f64)) {
+    pub fn set_surface_origin(&mut self, surface: NativeSurface, corner: (f64, f64)) {
         self.corners.retain(|(held, _)| *held != surface);
         self.corners.push((surface, corner));
     }

@@ -105,7 +105,7 @@ pub(super) struct TakenRun {
     run: Rc<Run>,
     /// Where its first child stands now.
     at: Offset,
-    /// See [`SemanticsFragment::lies_under_a_clip_of_its_own`].
+    /// See [`SemanticsFragment::mark_separately_clipped`].
     under_a_clip_of_its_own: bool,
     /// Where the space of the node above lies in the window, once placed, if the nodes' own have to
     /// be laid in it anew.
@@ -113,7 +113,7 @@ pub(super) struct TakenRun {
 }
 
 impl TakenRun {
-    pub(super) fn lies_under_a_clip_of_its_own(&mut self) {
+    pub(super) fn mark_separately_clipped(&mut self) {
         self.under_a_clip_of_its_own = true;
     }
 

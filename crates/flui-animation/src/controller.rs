@@ -110,6 +110,14 @@ impl RetiredSources {
     fn new() -> Self {
         Self::default()
     }
+
+    fn is_empty(&self) -> bool {
+        self.simulation.is_none()
+            && self.curve.is_none()
+            && self.refused_status.is_empty()
+            && self.status_callbacks.is_empty()
+            && self.value_callbacks.is_empty()
+    }
 }
 
 /// Accepted transitions and run outcomes share one controller delivery order.
@@ -296,7 +304,7 @@ struct AnimationControllerInner {
     ownership_unheard: bool,
     #[cfg(feature = "diagnostics")]
     diagnostics: diagnostics::ControllerDiagnostics,
-    frame_routes: Vec<crate::VsyncRegistration>,
+    frame_routes: SmallVec<[crate::VsyncRegistration; 1]>,
 
     /// Current run direction.
     direction: AnimationDirection,
@@ -457,9 +465,7 @@ impl AnimationController {
 
     pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {
         let mut inner = self.inner.borrow_mut();
-        inner
-            .frame_routes
-            .retain(crate::VsyncRegistration::owner_is_alive);
+        inner.frame_routes.retain(|route| route.owner_is_alive());
         inner.frame_routes.push(route);
     }
 
@@ -524,7 +530,7 @@ impl AnimationController {
             upper_bound,
             status_channel: Notifier::new(),
             pending_delivery: VecDeque::new(),
-            frame_routes: Vec::new(),
+            frame_routes: SmallVec::new(),
             delivering: false,
             heard_animating: false,
             ownership_unheard: false,
@@ -1025,6 +1031,26 @@ impl AnimationController {
                 .map(Opaque::new),
         );
         let status = inner.status;
+        if !inner.delivering
+            && delivery.is_none()
+            && retired.is_empty()
+            && inner.pending_delivery.is_empty()
+            && !inner.settle_pending
+            && status == inner.last_committed_status
+        {
+            #[cfg(feature = "diagnostics")]
+            {
+                if let Some(transition) = diagnostics::Transition::capture(&mut inner, None) {
+                    inner
+                        .pending_delivery
+                        .push_back(ControllerDelivery::Diagnostic(transition));
+                    inner.delivering = true;
+                    drop(inner);
+                    return Some(ValuePublication::unchanged(self.clone(), true));
+                }
+            }
+            return None;
+        }
         let drain = Self::enqueue_delivery(status, delivery, retired, inner);
         Some(ValuePublication::unchanged(self.clone(), drain))
     }

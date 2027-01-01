@@ -5,6 +5,7 @@
 //! not a transaction with the outer one, and a panic inside it reaches the
 //! outer callback with the writes before it still applied.
 
+use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
 use flui_view::LifecycleContext;
 
 use flui_view::__runtime::BuildOwner;
@@ -162,7 +163,7 @@ impl flui_view::ViewState<WriteReader> for WriteReaderState {
 fn mount_reader(
     trigger: Trigger,
 ) -> (
-    flui_testing::widgets::LaidOut,
+    Tester<Headless<Unobserved>>,
     std::rc::Rc<std::cell::Cell<Option<u32>>>,
 ) {
     let seen = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -170,8 +171,8 @@ fn mount_reader(
         trigger,
         seen: std::rc::Rc::clone(&seen),
     };
-    let laid = flui_testing::widgets::lay_out(view, flui_testing::widgets::loose(100.0));
-    (laid, seen)
+    let t = Tester::mount_unobserved(view, WindowSpec::new(100, 100));
+    (t, seen)
 }
 
 /// A `ChangeNotifier` listener writes through its captured `WriterSource`;
@@ -179,11 +180,11 @@ fn mount_reader(
 #[test]
 fn listener_writes_through_a_captured_writer_source() {
     let notifier = flui_foundation::ChangeNotifier::new();
-    let (mut laid, seen) = mount_reader(Trigger::Listener(notifier.clone()));
+    let (mut t, seen) = mount_reader(Trigger::Listener(notifier.clone()));
     assert_eq!(seen.get(), Some(0));
 
     notifier.notify_listeners();
-    laid.tick();
+    t.pump();
 
     assert_eq!(
         seen.get(),
@@ -196,25 +197,25 @@ fn listener_writes_through_a_captured_writer_source() {
 /// rebuilds on the next frame.
 #[test]
 fn status_listener_writes_through_a_captured_writer_source() {
-    let vsync = flui_animation::Vsync::new();
+    let mut t = Tester::mount_unobserved(
+        flui_widgets::SizedBox::new(10.0, 10.0),
+        WindowSpec::new(100, 100),
+    );
+    let vsync = t.platform().vsync();
     let controller =
         flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
             .build_on(Some(&vsync));
     let seen = std::rc::Rc::new(std::cell::Cell::new(None));
-    let mut laid = flui_testing::widgets::lay_out_animated(
-        WriteReader {
-            trigger: Trigger::Status(controller.controller().clone()),
-            seen: std::rc::Rc::clone(&seen),
-        },
-        flui_testing::widgets::loose(100.0),
-        vsync,
-    );
+    t.replace_root(WriteReader {
+        trigger: Trigger::Status(controller.controller().clone()),
+        seen: std::rc::Rc::clone(&seen),
+    });
     assert_eq!(seen.get(), Some(0));
 
     let _run = controller.controller().forward().expect("the run starts");
-    laid.pump_for(std::time::Duration::ZERO);
-    laid.pump_for(std::time::Duration::from_millis(100));
-    laid.tick();
+    t.pump_for(std::time::Duration::ZERO);
+    t.pump_for(std::time::Duration::from_millis(100));
+    t.pump();
 
     assert_eq!(
         seen.get(),
@@ -227,9 +228,9 @@ fn status_listener_writes_through_a_captured_writer_source() {
 /// frame; the reader rebuilds on the next one.
 #[test]
 fn post_frame_callback_writes_through_a_captured_writer_source() {
-    let (mut laid, seen) = mount_reader(Trigger::PostFrame);
-    laid.tick();
-    laid.tick();
+    let (mut t, seen) = mount_reader(Trigger::PostFrame);
+    t.pump();
+    t.pump();
 
     assert_eq!(
         seen.get(),

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_scheduler::{TaskToken, TimerHandle};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::prelude::*;
 
 /// Sleeps `after` from `init_state`, then sets `done`; `dropped` is set when
@@ -79,11 +79,12 @@ fn sleeper(after: Duration) -> (Sleeper, Rc<Cell<bool>>, Rc<Cell<bool>>) {
 #[test]
 fn a_task_sleep_follows_the_kit_clock() {
     let (view, done, _dropped) = sleeper(Duration::from_millis(50));
-    let mut tree = lay_out(view, tight(10.0, 10.0));
-    tree.pump_for(Duration::from_millis(49));
+    let mut t = Tester::mount_unobserved(view, WindowSpec::new(10, 10));
+    t.pump_for(Duration::from_millis(49));
     assert!(!done.get(), "49 ms: not yet");
-    tree.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(1));
     assert!(done.get(), "50 ms: resolved");
+    t.finish();
 }
 
 /// Tearing the tree down while a task sleeps drops the task and its sleep;
@@ -91,10 +92,10 @@ fn a_task_sleep_follows_the_kit_clock() {
 #[test]
 fn teardown_drops_a_sleeping_task() {
     let (view, done, dropped) = sleeper(Duration::from_secs(60));
-    let mut tree = lay_out(view, tight(10.0, 10.0));
-    tree.pump_for(Duration::from_millis(1));
+    let mut t = Tester::mount_unobserved(view, WindowSpec::new(10, 10));
+    t.pump_for(Duration::from_millis(1));
     assert!(!dropped.get(), "the task sleeps");
-    drop(tree);
+    t.finish_unchecked("the task is still asleep when the window goes");
     assert!(dropped.get(), "teardown dropped the sleeping task");
     assert!(!done.get(), "and never resolved its sleep");
 }

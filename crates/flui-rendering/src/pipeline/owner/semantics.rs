@@ -570,12 +570,12 @@ enum SemanticsFragment<'f> {
 
 impl SemanticsFragment<'_> {
     /// Says that a clip in between narrows the node besides those the nodes above it are under.
-    fn lies_under_a_clip_of_its_own(&mut self) {
+    fn mark_separately_clipped(&mut self) {
         match self {
             Self::Pending(pending) => pending.follows_clips = false,
             Self::Formed(SemanticsChild::Built(built)) => built.follows_clips = false,
             Self::Formed(SemanticsChild::Kept(kept)) => kept.facts.follows_clips = false,
-            Self::Formed(SemanticsChild::Run(run)) => run.lies_under_a_clip_of_its_own(),
+            Self::Formed(SemanticsChild::Run(run)) => run.mark_separately_clipped(),
         }
     }
 }
@@ -1257,7 +1257,7 @@ fn build_semantics_fragments_impl<'f>(
             };
             if child.slot_paint.is_some() || child.slot_semantics.is_some() {
                 for fragment in &mut fragments.nodes {
-                    fragment.lies_under_a_clip_of_its_own();
+                    fragment.mark_separately_clipped();
                 }
             }
             reach.add_child(

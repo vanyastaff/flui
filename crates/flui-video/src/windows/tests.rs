@@ -278,12 +278,12 @@ fn an_application_starts_on_a_windows_without_media() {
 fn the_time_is_heard_where_the_end_is_to_be() {
     let time = TimeHeard::never();
     assert!(!time.is_due(), "before anything plays");
-    time.is_heard_after(Some(Duration::ZERO));
+    time.unmute_after(Some(Duration::ZERO));
     assert!(time.is_due(), "after a start");
-    time.is_heard_after(Some(Duration::from_secs(3600)));
+    time.unmute_after(Some(Duration::from_secs(3600)));
     assert!(!time.is_due(), "an hour before the end");
-    time.is_heard_after(Some(Duration::MAX));
+    time.unmute_after(Some(Duration::MAX));
     assert!(!time.is_due(), "of a film without an end");
-    time.is_heard_after(None);
+    time.unmute_after(None);
     assert!(!time.is_due(), "while it stands");
 }

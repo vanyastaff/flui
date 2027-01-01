@@ -283,8 +283,11 @@ impl Source {
         dragged
     }
 
-    fn begins(&self, session: &ProtocolObject<dyn UIDragSession>) {
-        let hook = self.lifts.borrow_mut().begins(&Session::of(session));
+    fn on_session_started(&self, session: &ProtocolObject<dyn UIDragSession>) {
+        let hook = self
+            .lifts
+            .borrow_mut()
+            .on_session_started(&Session::of(session));
         if let Some(hook) = hook {
             hook();
         }
@@ -460,7 +463,7 @@ define_class!(
             session: &ProtocolObject<dyn UIDragSession>,
         ) {
             os_entry("dragInteraction:sessionWillBegin:", (), AfterPanic::Answer(|()| ()), || {
-                self.source().begins(session);
+                self.source().on_session_started(session);
             });
         }
 

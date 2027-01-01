@@ -99,11 +99,11 @@ impl ServerDepth {
                 self.wait = (self.wait * 2).min(Self::RARELY);
             }
             if self.tries || self.later.replace(0).is_some() {
-                self.moves(least);
+                self.set_refreshes(least);
             }
         } else if most < self.refreshes {
             self.wait = Self::TRIES;
-            self.moves(most);
+            self.set_refreshes(most);
         } else if most == self.refreshes {
             self.later = None;
         }
@@ -113,12 +113,12 @@ impl ServerDepth {
             self.tries = false;
         }
         if self.refreshes > Self::LEAST && self.since >= self.wait {
-            self.moves(self.refreshes - 1);
+            self.set_refreshes(self.refreshes - 1);
             self.tries = true;
         }
     }
 
-    fn moves(&mut self, refreshes: u32) {
+    fn set_refreshes(&mut self, refreshes: u32) {
         (self.refreshes, self.later, self.since) = (refreshes, None, 0);
         self.tries = false;
     }

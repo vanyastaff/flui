@@ -101,7 +101,7 @@ impl Baselines {
     fn of(&self, params: &CheckParams, package: &str, app: &str) -> Option<Arc<Earlier>> {
         let mut kept = self.kept.iter();
         kept.find(|(asked, earlier)| {
-            asks_alike(asked, params) && earlier.is_of(package, app).is_ok()
+            asks_alike(asked, params) && earlier.check_same_app(package, app).is_ok()
         })
         .map(|(_, earlier)| Arc::clone(earlier))
     }

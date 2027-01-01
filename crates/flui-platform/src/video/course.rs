@@ -131,7 +131,7 @@ impl Course {
 
     /// The same video with another film in it: what the application wishes stays, but for where
     /// it is.
-    pub(super) fn starts_over(&mut self, now: Instant) {
+    pub(super) fn replace_film(&mut self, now: Instant) {
         let (wish, is_seen) = (self.wish, self.is_seen);
         let (order, last_seek) = (self.order.id, self.last_seek);
         let was_over = self.has_ended || self.failure.is_some();
@@ -139,9 +139,9 @@ impl Course {
         self.wish = wish;
         self.wish.plays |= was_over && self.rules.does_play_at_once();
         self.is_seen = is_seen;
-        self.waits_to_be_seen();
+        self.update_unseen_hold();
         (self.order.id, self.last_seek) = (order, last_seek);
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     const fn order_of(rules: VideoRules, wish: Wish, plays: bool, id: OrderId) -> VideoOrder {
@@ -163,7 +163,7 @@ impl Course {
 
     /// Owes the engine another order where it is to do something else than the last one said, or
     /// `anew` where that is to be asked again.
-    fn gives_an_order(&mut self, anew: bool) {
+    fn update_order(&mut self, anew: bool) {
         let plays = self.wish.plays
             && !self.holds.stop_the_engine()
             && !self.has_ended
@@ -231,13 +231,13 @@ impl Course {
         self.wish.plays = true;
         self.holds.put(Hold::Interrupted, false);
         self.holds.put(Hold::NeedsPress, false);
-        self.waits_to_be_seen();
-        self.gives_an_order(true);
+        self.update_unseen_hold();
+        self.update_order(true);
     }
 
     pub(super) fn pause(&mut self) {
         self.wish.plays = false;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     pub(super) fn seek(&mut self, to: Duration, how: SeekTo, now: Instant) {
@@ -245,7 +245,7 @@ impl Course {
         self.has_ended = false;
         // It stands where it was asked to be until it is there: the handle of a bar does not go
         // back to where the picture still is.
-        self.stands_at(to, now);
+        self.set_position(to, now);
         if self.holds.has(Hold::Opening) {
             self.begins_at = Some(to);
         }
@@ -254,11 +254,11 @@ impl Course {
         }
         match &mut self.seeking {
             Some(seeking) => seeking.next = Some((to, how)),
-            None => self.goes_to(to, how),
+            None => self.seek_to(to, how),
         }
     }
 
-    fn goes_to(&mut self, to: Duration, how: SeekTo) {
+    fn seek_to(&mut self, to: Duration, how: SeekTo) {
         self.last_seek = self.last_seek.next();
         let id = self.last_seek;
         self.seeking = Some(Seeking { id, next: None });
@@ -267,31 +267,31 @@ impl Course {
 
     pub(super) fn set_volume(&mut self, volume: Volume) {
         self.wish.volume = volume;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     pub(super) fn set_muted(&mut self, is_muted: bool) {
         self.wish.is_muted = is_muted;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     pub(super) fn set_speed(&mut self, speed: Speed) {
         self.wish.speed = speed;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     /// Whether somebody sees it.
-    pub(super) fn is_seen(&mut self, is_seen: bool) {
+    pub(super) fn set_seen(&mut self, is_seen: bool) {
         let was_seen = std::mem::replace(&mut self.is_seen, is_seen);
-        self.waits_to_be_seen();
+        self.update_unseen_hold();
         if is_seen && !was_seen {
             // The system may not say that what took the sound is over.
             self.holds.put(Hold::Interrupted, false);
         }
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
-    fn waits_to_be_seen(&mut self) {
+    fn update_unseen_hold(&mut self) {
         let waits = !self.is_seen && !self.rules.does_play_unseen();
         self.holds.put(Hold::Unseen, waits);
     }
@@ -302,7 +302,7 @@ impl Course {
     /// An engine is made, which starts by the order and at the place this answers.
     pub(super) fn engine_comes(&mut self, now: Instant) -> (VideoOrder, Duration) {
         self.has_engine = true;
-        self.gives_an_order(false);
+        self.update_order(false);
         self.owed = Owed::default();
         let is_live = self.facts.length == Told::Is(Length::Live);
         let from = match self.begins_at {
@@ -321,7 +321,7 @@ impl Course {
         if self.seeking.take().is_some() {
             self.begins_at = Some(at);
         }
-        self.stands_at(at, now);
+        self.set_position(at, now);
         self.has_engine = false;
         self.owed = Owed::default();
         self.holds.put(Hold::Opening, true);
@@ -329,32 +329,32 @@ impl Course {
     }
 
     /// The engine has its first picture.
-    pub(super) const fn has_opened(&mut self) {
+    pub(super) const fn on_opened(&mut self) {
         self.holds.put(Hold::Opening, false);
         self.begins_at = None;
     }
 
-    pub(super) fn is_running(&mut self, order: OrderId, clock: EngineClock, now: Instant) {
+    pub(super) fn on_running(&mut self, order: OrderId, clock: EngineClock, now: Instant) {
         self.holds.put(Hold::Buffering, false);
-        self.follows(clock, now);
+        self.sync_to_clock(clock, now);
         if order == self.order.id && !self.order.plays {
             // Nobody of ours started it: a key of the keyboard for all players, say.
             self.has_ended = false;
             self.wish.plays = true;
             self.holds.put(Hold::Interrupted, false);
             self.holds.put(Hold::NeedsPress, false);
-            self.gives_an_order(true);
+            self.update_order(true);
         }
     }
 
-    pub(super) fn has_stopped(
+    pub(super) fn on_stopped(
         &mut self,
         order: OrderId,
         why: Stop,
         clock: EngineClock,
         now: Instant,
     ) {
-        self.follows(clock.standing(), now);
+        self.sync_to_clock(clock.standing(), now);
         // What the application asked for since is newer than a stop from before it.
         let is_late = order != self.order.id;
         match why {
@@ -369,13 +369,13 @@ impl Course {
             Stop::Hidden => self.holds.put(Hold::Unseen, true),
             Stop::Ended if self.seeking.is_some() => {
                 // A seek is on its way from the end the engine stopped at, and it is to go on.
-                self.gives_an_order(true);
+                self.update_order(true);
                 return;
             }
             Stop::Ended if self.rules.does_go_round() && self.wish.plays => {
                 // An engine that does not do the round by itself.
                 self.seek(Duration::ZERO, SeekTo::Exact, now);
-                self.gives_an_order(true);
+                self.update_order(true);
                 return;
             }
             Stop::Ended => {
@@ -385,7 +385,7 @@ impl Course {
             Stop::NotAllowed => self.holds.put(Hold::NeedsPress, true),
             Stop::BySystem => self.wish.plays = false,
         }
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     pub(super) fn interruption_is_over(&mut self, goes_on: bool) {
@@ -394,21 +394,21 @@ impl Course {
         }
         self.holds.put(Hold::Interrupted, false);
         self.wish.plays &= goes_on;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
-    pub(super) fn has_sought(&mut self, seek: SeekId, clock: EngineClock, now: Instant) {
+    pub(super) fn on_seek_finished(&mut self, seek: SeekId, clock: EngineClock, now: Instant) {
         let is_this = |seeking: &mut Seeking| seeking.id == seek;
         let Some(sought) = self.seeking.take_if(is_this) else {
             return;
         };
         match sought.next {
-            Some((to, how)) => self.goes_to(to, how),
-            None => self.follows(clock, now),
+            Some((to, how)) => self.seek_to(to, how),
+            None => self.sync_to_clock(clock, now),
         }
     }
 
-    pub(super) fn is_told(&mut self, mut facts: VideoFacts) {
+    pub(super) fn set_facts(&mut self, mut facts: VideoFacts) {
         // A sound without a picture has a size of nothing in some systems.
         let is_a_size = |size: Size<f64>| {
             size.width.is_finite()
@@ -423,15 +423,15 @@ impl Course {
         self.position = self.position.ends_at(self.end());
     }
 
-    pub(super) fn has_failed(&mut self, failure: VideoFailure) {
+    pub(super) fn on_failed(&mut self, failure: VideoFailure) {
         self.failure = Some(failure);
         self.wish.plays = false;
-        self.gives_an_order(false);
+        self.update_order(false);
     }
 
     /// The engine's clock says `clock`. Another place is told only where the video is on another
     /// course than the one that was.
-    pub(super) fn follows(&mut self, clock: EngineClock, now: Instant) {
+    pub(super) fn sync_to_clock(&mut self, clock: EngineClock, now: Instant) {
         if self.seeking.is_some() {
             return;
         }
@@ -447,7 +447,7 @@ impl Course {
         }
     }
 
-    fn stands_at(&mut self, at: Duration, now: Instant) {
+    fn set_position(&mut self, at: Duration, now: Instant) {
         self.position = Position::new(at, now, 0.0, self.end());
     }
 

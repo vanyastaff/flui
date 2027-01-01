@@ -623,7 +623,7 @@ impl X11Windows {
         // Mapped now unless it waits for its first frame or the application
         // asked for it hidden.
         if options.visible && !plan.hidden_until_first_frame {
-            window.it_is_on_its_way();
+            window.mark_map_requested();
             window.map();
         }
         if let Err(error) = xcb.flush() {
@@ -723,7 +723,7 @@ impl X11Windows {
                 }
             }
             Completed::NamesNoFrame => {
-                window.presents_untold();
+                window.stop_tracking_presents();
                 window.mark_stale();
             }
         }

@@ -577,7 +577,7 @@ impl WindowContext {
     /// out: read the window again, and raise `WindowHandler::state_changed`
     /// when that produced a new revision.
     pub(crate) fn publish_window_state(&self, hwnd: HWND) {
-        self.popups_follow();
+        self.schedule_popup_update();
         self.native_views_follow();
         // A change that takes several steps publishes once, when it is done:
         // a subscriber never sees the window half-changed.
@@ -1095,7 +1095,7 @@ impl WindowProc {
                 WM_ERASEBKGND => {
                     if let Some(ctx) = ctx {
                         let surface = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-                        ctx.lays_ground(hwnd, surface);
+                        ctx.paint_background(hwnd, surface);
                     }
                     LRESULT(1)
                 }
@@ -1104,7 +1104,7 @@ impl WindowProc {
                     if let Some(ctx) = ctx {
                         ctx.step(hwnd, WindowStep::SizeMoveStarted);
                         ctx.in_size_move.set(true);
-                        ctx.starts_drag();
+                        ctx.start_drag();
                         ctx.enter_modal_loop(hwnd);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1115,7 +1115,7 @@ impl WindowProc {
                         ctx.exit_modal_loop();
                         ctx.in_size_move.set(false);
                         ctx.live_resize.set(false);
-                        ctx.ends_drag(hwnd);
+                        ctx.end_drag(hwnd);
                         ctx.step(hwnd, WindowStep::SizeMoveEnded);
                         // The snapshot ends the user's placement here: the next
                         // report that changes the placement is not the user's
@@ -1140,7 +1140,7 @@ impl WindowProc {
                         if let Some(proposed) = (lparam.0 as *mut RECT).as_mut() {
                             let held = ctx.hold_sizing(hwnd, wparam.0, proposed);
                             if ctx.in_size_move.get() {
-                                ctx.draws_ahead(hwnd, edges(*proposed));
+                                ctx.draw_ahead(hwnd, edges(*proposed));
                             }
                             if held {
                                 return Some(LRESULT(1));

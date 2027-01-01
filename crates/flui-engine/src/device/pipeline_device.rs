@@ -199,7 +199,7 @@ impl<'a> PipelineDevice<'a> {
             self.source
                 .table
                 .watch
-                .begins(self.device, descriptor.label);
+                .on_build_started(self.device, descriptor.label);
             request.create(layout, descriptor)
         });
         request.answered(found);
@@ -356,7 +356,7 @@ impl PipelineRequest<'_> {
             Err(why) => {
                 #[cfg(all(test, feature = "testing"))]
                 if matches!(why, LeftToWgpu::NotWritten(_)) {
-                    gpu.source.table.watch.has_no_hlsl(descriptor.label);
+                    gpu.source.table.watch.record_missing_hlsl(descriptor.label);
                 }
                 why
             }
@@ -641,7 +641,7 @@ mod tests {
         std::thread::sleep(BEFORE);
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                pulse.is_of_this_thread();
+                pulse.bind_to_this_thread();
                 build_over_two_targets([wgpu::BlendState::REPLACE; 2]);
             });
         });

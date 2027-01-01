@@ -111,7 +111,7 @@ presenter's wait as before. On X11 it starts nine tenths of a refresh after the 
 soonest, since a software driver does not wait there; the frames of a chain in `Mailbox` or `Immediate`
 are the renderer's to space (ADR-0462 §2). A window nobody sees has room always too: a hidden or
 minimized one presents nothing, and a covered Win32 one the frame a second it owes (ADR-0389). A present whose frame waited for nothing
-takes its room of DXGI's object as it is made (`CountedRoom::presents`), since the object counts no
+takes its room of DXGI's object as it is made (`CountedRoom::on_present`), since the object counts no
 further than its most: what a window covered for long left untaken would be lost to it. An X11 frame a
 window manager waits for as it resizes the window starts at once too, since it is drawn for a chain of
 the new size. A frame that goes to a raster thread presents later than it ends on the owner thread, so

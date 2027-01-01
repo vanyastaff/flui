@@ -348,7 +348,7 @@ impl Server {
                 Ok(())
             }
             Event::Queued(ticket) => {
-                self.turns.stands_apart(ticket);
+                self.turns.unblock_later_calls(ticket);
                 Ok(())
             }
             Event::Made(made) => {

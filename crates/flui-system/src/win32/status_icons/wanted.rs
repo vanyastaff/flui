@@ -152,7 +152,7 @@ impl<W: Copy + Send> Wanted<W> {
     }
 
     /// `window` could not be told: it is told again with the next change.
-    pub(super) fn was_not_told(&self) {
+    pub(super) fn mark_untold(&self) {
         let mut state = self.0.lock();
         if let Reader::Listening { is_told, .. } = &mut state.reader {
             *is_told = false;

@@ -69,7 +69,7 @@ impl ScriptedEngine {
         Self::default()
     }
 
-    /// Its pages are there only after [`ScriptedPage::made`].
+    /// Its pages are there only after [`ScriptedPage::finish_opening`].
     #[must_use]
     pub fn slow(self) -> Self {
         self.shared.is_slow.set(true);
@@ -83,7 +83,7 @@ impl ScriptedEngine {
         self
     }
 
-    /// It asks about what it was told to load only as the test has it [begin](ScriptedPage::begins),
+    /// It asks about what it was told to load only as the test has it [begin](ScriptedPage::begin_navigation),
     /// as WebKit does turns later.
     #[must_use]
     pub fn late(self) -> Self {
@@ -106,7 +106,7 @@ impl ScriptedEngine {
     }
 
     /// The next call of a page of its panics.
-    pub fn panics_next(&self) {
+    pub fn panic_next(&self) {
         self.shared.panics.set(true);
     }
 
@@ -181,32 +181,32 @@ impl ScriptedPage {
     }
 
     /// The slow engine has made it.
-    pub fn made(&self) {
+    pub fn finish_opening(&self) {
         self.0.end.made();
     }
 
     /// The user presses a link to `address`.
-    pub fn link(&self, address: &str) -> MayGo {
-        self.goes(address, GoingBy::Link { pressed: true })
+    pub fn press_link(&self, address: &str) -> MayGo {
+        self.navigate(address, GoingBy::Link { pressed: true })
     }
 
     /// The main frame goes to `address`, and on to where its server sends it, and is there, if it
     /// may. The answer is that of the last question.
-    pub fn goes(&self, address: &str, by: GoingBy) -> MayGo {
-        let answer = self.begins(address, by);
+    pub fn navigate(&self, address: &str, by: GoingBy) -> MayGo {
+        let answer = self.begin_navigation(address, by);
         let MayGo::Go(navigation, _) = answer else {
             return answer;
         };
         let redirects = self.0.engine.redirects.borrow().clone();
         let next = redirects.iter().find(|(from, _)| *from == address);
         let Some((_, next)) = next else {
-            self.arrives(navigation, address);
+            self.finish_navigation(navigation, address);
             return answer;
         };
         let to = GoingTo::Address(next);
         let answer = self.0.end.may_go(to, GoingBy::Redirect(navigation));
         if let MayGo::Go(navigation, _) = answer {
-            self.arrives(navigation, next);
+            self.finish_navigation(navigation, next);
         } else {
             // An engine says of what was held back that it did not come.
             let end = NavigationEnd::Failed("cancelled");
@@ -217,7 +217,7 @@ impl ScriptedPage {
 
     /// The main frame asks for `address` and, if it may go there, is on its way.
     #[must_use]
-    pub fn begins(&self, address: &str, by: GoingBy) -> MayGo {
+    pub fn begin_navigation(&self, address: &str, by: GoingBy) -> MayGo {
         let answer = self.0.end.may_go(GoingTo::Address(address), by);
         if let MayGo::Go(navigation, _) = answer {
             self.0.end.began(navigation);
@@ -230,26 +230,26 @@ impl ScriptedPage {
     /// # Panics
     /// For what is no web address.
     #[track_caller]
-    pub fn arrives(&self, navigation: NavigationId, address: &str) {
+    pub fn finish_navigation(&self, navigation: NavigationId, address: &str) {
         let address = HttpUrl::try_new(address).expect("a web address");
-        self.shows(navigation, Shown::Address(address));
+        self.push_history(navigation, Shown::Address(address));
     }
 
     /// `text` comes from the main frame, whose engine calls it `origin`.
-    pub fn says(&self, origin: &str, text: &str) {
+    pub fn post_message(&self, origin: &str, text: &str) {
         self.0.end.heard(origin, text);
     }
 
-    fn shows(&self, navigation: NavigationId, shown: Shown) {
+    fn push_history(&self, navigation: NavigationId, shown: Shown) {
         let kept = self.0.history.borrow().len().min(self.0.at.get() + 1);
         self.0.history.borrow_mut().truncate(kept);
         self.0.history.borrow_mut().push(shown);
         self.0.at.set(self.0.history.borrow().len() - 1);
-        self.is_there(navigation);
+        self.report_shown(navigation);
     }
 
     /// The document of `navigation` is the one of the history now.
-    fn is_there(&self, navigation: NavigationId) {
+    fn report_shown(&self, navigation: NavigationId) {
         self.0.end.committed(navigation);
         let mut facts = PageFacts::never();
         if !self.0.engine.is_blind.get() {
@@ -270,7 +270,7 @@ impl ScriptedPage {
         }
     }
 
-    fn steps_to(&self, at: Option<usize>, by: GoingBy) {
+    fn step_to(&self, at: Option<usize>, by: GoingBy) {
         let shown = at.and_then(|at| self.0.history.borrow().get(at).cloned());
         let (Some(at), Some(shown)) = (at, shown) else {
             return;
@@ -282,7 +282,7 @@ impl ScriptedPage {
         if let MayGo::Go(navigation, _) = self.0.end.may_go(to, by) {
             self.0.end.began(navigation);
             self.0.at.set(at);
-            self.is_there(navigation);
+            self.report_shown(navigation);
         }
     }
 
@@ -301,13 +301,13 @@ impl EnginePage for Made {
         match to {
             _ if self.0.0.engine.is_late.get() => {}
             PageTarget::Address(address) => {
-                self.0.goes(address.as_str(), GoingBy::Other);
+                self.0.navigate(address.as_str(), GoingBy::Other);
             }
             PageTarget::Text(_) => {
                 let answer = self.0.0.end.may_go(GoingTo::Text, GoingBy::Other);
                 if let MayGo::Go(navigation, _) = answer {
                     self.0.0.end.began(navigation);
-                    self.0.shows(navigation, Shown::Text);
+                    self.0.push_history(navigation, Shown::Text);
                 }
             }
         }
@@ -317,9 +317,9 @@ impl EnginePage for Made {
         self.0.called(PageCall::Step(step));
         let at = self.0.0.at.get();
         match step {
-            PageStep::Back => self.0.steps_to(at.checked_sub(1), GoingBy::History),
-            PageStep::Forward => self.0.steps_to(at.checked_add(1), GoingBy::History),
-            PageStep::Reload => self.0.steps_to(Some(at), GoingBy::Reload),
+            PageStep::Back => self.0.step_to(at.checked_sub(1), GoingBy::History),
+            PageStep::Forward => self.0.step_to(at.checked_add(1), GoingBy::History),
+            PageStep::Reload => self.0.step_to(Some(at), GoingBy::Reload),
             PageStep::Stop => {}
         }
     }

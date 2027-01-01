@@ -102,7 +102,7 @@ pub use gesture::Gesture;
 pub use headless::{Headless, Observed, Unobserved};
 pub use held_pointer::HeldPointer;
 pub use matcher::Matcher;
-pub use platform::TestPlatform;
+pub use platform::{SnapshotTree, TestPlatform};
 pub use report::TestReport;
 pub use target::Target;
 pub use tester::{Checks, Settled, SettledAt, Tester};

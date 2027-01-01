@@ -155,7 +155,7 @@ pub(super) struct Map {
     brought: BTreeMap<Deed, Brought>,
     /// What the app opens on.
     first: Option<First>,
-    /// How often in a row the app was started and nothing new came of it ([`Self::is_worth_a_start`]).
+    /// How often in a row the app was started and nothing new came of it ([`Self::reset_vain_starts`]).
     vain: u32,
 }
 
@@ -304,7 +304,7 @@ impl Map {
     pub(super) fn see(&mut self, shown: &Shown) -> bool {
         let is_new = !self.screens.contains_key(&shown.screen);
         if is_new {
-            self.is_worth_a_start();
+            self.reset_vain_starts();
         }
         let moves = self.screens.entry(shown.screen).or_default();
         let offered: BTreeSet<Move> = shown.offers.iter().map(|offer| offer.of).collect();
@@ -334,7 +334,7 @@ impl Map {
 
     /// Something new came of this start of the app: a screen, a place of its code, an act on an element it had not
     /// been tried on there. That a state is new is none, for a clock makes each one so.
-    pub(super) fn is_worth_a_start(&mut self) {
+    pub(super) fn reset_vain_starts(&mut self) {
         self.vain = 0;
     }
 
@@ -354,7 +354,7 @@ impl Map {
     }
 
     /// `what`, tried on `from`, leaves the app: it is not taken there again.
-    pub(super) fn leaves(&mut self, from: &Shown, what: Attempt) {
+    pub(super) fn record_exit(&mut self, from: &Shown, what: Attempt) {
         self.stood(from).to.remove(&what);
         let tried = self.count(from, what, false);
         tried.leaves.insert(what.on);
@@ -392,7 +392,7 @@ impl Map {
 
     fn count(&mut self, from: &Shown, what: Attempt, is_new: bool) -> &mut Tried {
         if self.tried_on(from.screen, what.of).on.insert(what.on) {
-            self.is_worth_a_start();
+            self.reset_vain_starts();
         }
         self.tried.insert(what.of);
         let is_anew = self.stood(from).tried.insert(what);
@@ -912,7 +912,7 @@ mod tests {
         map.done(&hall, tap(&hall, 1), &outcome, &hall);
         let after = chosen(&map, &hall);
         assert!(after[0] > 900, "{after:?}");
-        map.leaves(&hall, tap(&hall, 0));
+        map.record_exit(&hall, tap(&hall, 0));
         assert_eq!(chosen(&map, &hall), [0, 1000]);
     }
 
@@ -968,7 +968,7 @@ mod tests {
         let rows: Vec<Attempt> = offer.attempts().collect();
         let mut map = Map::default();
         map.opened(&here);
-        map.leaves(&here, rows[0]);
+        map.record_exit(&here, rows[0]);
         let step = door();
         let outcome = Outcome {
             new_places: 0,
@@ -989,7 +989,7 @@ mod tests {
         let ways = (0..100).filter(|seed| row(&map, *seed) == 2).count();
         assert!(ways > 90, "the way to the search: {ways}");
         // It is a way no more once it has left the app.
-        map.leaves(&here, rows[2]);
+        map.record_exit(&here, rows[2]);
         assert!(map.way_to(window(&["look"]).place()).is_none());
         assert!((0..100).all(|seed| row(&map, seed) == 1));
     }

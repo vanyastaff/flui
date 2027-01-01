@@ -2099,7 +2099,7 @@ impl MacOSWindow {
         let _followed = ModeWaitFollowed(self);
         self.snapshot
             .publish_report(&self.delivery, || self.sample_state());
-        self.popups_follow();
+        self.schedule_popup_update();
         self.native_views_follow();
     }
 

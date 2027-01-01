@@ -154,7 +154,7 @@ impl FrameTurns {
     /// after it needs as long.
     #[cfg(windows)]
     pub(crate) fn frame_is_held_back(&mut self) {
-        self.times.leaves_out_started();
+        self.times.exclude_started_frame();
     }
 
     /// What the window's thread waits for, if for anything.
@@ -183,7 +183,7 @@ impl FrameTurns {
     }
 
     /// A frame of the window starts at `now`, with what it is to `start` with.
-    pub(crate) fn frame_starts(&mut self, start: Option<Start>, now: Instant) {
+    pub(crate) fn on_frame_started(&mut self, start: Option<Start>, now: Instant) {
         self.window = WindowThread::Draws;
         self.ticked = false;
         self.last = Some(LastFrame {
@@ -192,7 +192,7 @@ impl FrameTurns {
             sent: None,
             presented: false,
         });
-        self.times.starts(start);
+        self.times.on_frame_started(start);
     }
 
     /// Whether `frame` is on its way to a present.
@@ -323,10 +323,10 @@ impl FrameTurns {
     /// A present is made, of `frame` where it shows one: it ends that frame and
     /// each one sent before it, which nothing presents any more. One that shows a
     /// frame presented before is a tick's.
-    pub(crate) fn presents(&mut self, frame: Option<FrameStamp>, now: Instant) {
+    pub(crate) fn on_present(&mut self, frame: Option<FrameStamp>, now: Instant) {
         let before = self.sent.len();
         if let Some(frame) = frame {
-            self.times.presents(frame, now);
+            self.times.on_present(frame, now);
             if let Some(last) = &mut self.last {
                 last.presented |= last.sent == Some(frame);
             }

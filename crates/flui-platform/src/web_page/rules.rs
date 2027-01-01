@@ -282,7 +282,7 @@ impl Passage {
     }
 
     /// Another engine is to show the target, and was handed nothing.
-    pub(super) fn starts_over(&mut self) {
+    pub(super) fn restart_for_new_engine(&mut self) {
         self.aim_again();
         self.handed.clear();
     }
@@ -298,7 +298,7 @@ impl Passage {
     }
 
     /// Lets `navigation` of the target's go on.
-    fn takes_the_target(&mut self, navigation: NavigationId) {
+    fn accept_navigation(&mut self, navigation: NavigationId) {
         self.is_taken = true;
         self.own = Some(navigation);
     }
@@ -330,7 +330,7 @@ impl Passage {
                 }
                 let navigation = self.next();
                 if is_text(&self.target) {
-                    self.takes_the_target(navigation);
+                    self.accept_navigation(navigation);
                 }
                 return Verdict::Go(navigation, PageChannel::Closed);
             }
@@ -385,7 +385,7 @@ impl Passage {
         };
         let navigation = redirected.unwrap_or_else(|| self.next());
         if is_the_target {
-            self.takes_the_target(navigation);
+            self.accept_navigation(navigation);
         }
         if is_a_pressed_link {
             self.pressed = Some(navigation);

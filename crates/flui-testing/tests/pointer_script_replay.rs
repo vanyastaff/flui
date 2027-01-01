@@ -7,7 +7,7 @@
 //! so a long-press recording arrived as an instant tap and every
 //! deadline-driven recognizer saw the wrong gesture.
 //!
-//! Each test here is written so it would fail if `replay` stopped advancing
+//! Each test here is written so it would fail if `run_script` stopped advancing
 //! virtual time: the verdict flips on the script's timing alone, with the same
 //! event sequence on both sides.
 
@@ -18,8 +18,8 @@ use std::time::Duration;
 use flui_foundation::geometry::Offset;
 use flui_painting::styling::Color;
 use flui_platform::{GesturePreferences, SystemPreferences};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::replay::PointerScript;
-use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::{ColoredBox, GestureDetector};
 
 fn at(x: f64, y: f64) -> Offset {
@@ -28,28 +28,27 @@ fn at(x: f64, y: f64) -> Offset {
 
 /// A long-press detector filling a 100 × 100 window whose long-press timeout
 /// is `timeout`, plus the flag its callback sets.
-fn long_press_probe(timeout: Duration) -> (LaidOut, Rc<Cell<bool>>) {
+fn long_press_probe(timeout: Duration) -> (HeadlessHost, Rc<Cell<bool>>) {
     let fired = Rc::new(Cell::new(false));
     let in_callback = Rc::clone(&fired);
-    let mut laid = lay_out(
-        GestureDetector::new()
-            .on_long_press(move |_| in_callback.set(true))
-            .child(ColoredBox::new(Color::RED)),
-        tight(100.0, 100.0),
-    );
-    laid.set_system_preferences(
+    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+    let detector = GestureDetector::new()
+        .on_long_press(move |_| in_callback.set(true))
+        .child(ColoredBox::new(Color::RED));
+    host.attach(&detector).expect("a fresh window takes a root");
+    host.set_system_preferences(
         SystemPreferences::default()
             .with_gestures(GesturePreferences::default().with_long_press_timeout(timeout)),
     );
-    laid.pump();
-    (laid, fired)
+    let _outcome = host.pump(Duration::ZERO);
+    (host, fired)
 }
 
 #[test]
 fn a_long_press_script_held_past_the_deadline_fires_it() {
-    let (mut laid, fired) = long_press_probe(Duration::from_millis(500));
+    let (mut host, fired) = long_press_probe(Duration::from_millis(500));
 
-    laid.replay(&PointerScript::long_press(
+    host.run_script(&PointerScript::long_press(
         at(10.0, 10.0),
         Duration::from_millis(600),
     ));
@@ -62,12 +61,12 @@ fn a_long_press_script_held_past_the_deadline_fires_it() {
 
 #[test]
 fn the_same_script_released_before_the_deadline_does_not() {
-    let (mut laid, fired) = long_press_probe(Duration::from_millis(500));
+    let (mut host, fired) = long_press_probe(Duration::from_millis(500));
 
     // Byte-for-byte the same event sequence as the test above — only the hold
-    // duration differs. If `replay` stopped advancing the clock, both tests
+    // duration differs. If `run_script` stopped advancing the clock, both tests
     // would agree, and one of them would then be wrong.
-    laid.replay(&PointerScript::long_press(
+    host.run_script(&PointerScript::long_press(
         at(10.0, 10.0),
         Duration::from_millis(300),
     ));
