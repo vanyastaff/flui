@@ -177,7 +177,7 @@ fn column(pitch: f64, paints: Paints) -> Column {
             }
             Paints::Some => paint(ctx, 8..30),
             Paints::Apart => {
-                (0..count).for_each(|row| ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS))
+                (0..count).for_each(|row| ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS));
             }
             Paints::SomeApart => (0..count).for_each(|row| match row % 2 {
                 0 => ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS),

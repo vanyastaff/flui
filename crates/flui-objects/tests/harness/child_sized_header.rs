@@ -3048,15 +3048,8 @@ impl RenderBox for CountsPaints {
 /// ```
 /// ```diff
 /// src/sliver/sliver_persistent_header.rs
-/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space(self.core.stays);
-/// +        ctx.paint_child();
-/// ```
-/// ```diff
-/// src/sliver/sliver_persistent_header.rs
-/// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space(self.core.stays);
-/// +        ctx.paint_child();
+/// -            Some(within) => ctx.paint_child_in_own_space(within),
+/// +            Some(_) => ctx.paint_child(),
 /// ```
 #[test]
 fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls() {

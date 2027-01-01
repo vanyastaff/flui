@@ -67,10 +67,10 @@ Taking a path away marks the viewport, so a run that is stopped is stopped on th
 §3 **A viewport keeps a reserve and states a `ScrollTrack`.** The rows a viewport lays out past its edges are as far
 as its cache reaches, and farther where the path goes farther. A frame makes good what the content went since the
 last one, or what it goes in a frame at the mean pace of the path where that is more, and adds a half of that, 30
-logical pixels at least and 160 in all at most. So the reserve grows at every refresh rate, under every run of up to
-160 pixels a frame, and before one that speeds up has done so, and no fling builds it whole at once. The rows are
-painted where the path brings them into view within
-its time: the clip around the moved space is asked about its own extent and about that extent along the path. The
+logical pixels at least and 180 in all at most, of which it lays out no more than 200 anew. So the reserve grows at every
+refresh rate, under every run of up to 180 pixels a frame, and before one that speeds up has done so, and no fling builds
+it whole at once. The rows are painted where the path brings them into view within its time: the clip around the moved
+space is asked about its own extent and about that extent along the path. The
 clip of the semantics stays that of the cache. The layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset
 and the place it was laid out at, the offsets for which the rows are there, the ends of the content and the device
 pixel ratio. At a time it stands at the offset of the path, held within the rows, and snapped by the rule of layout
@@ -128,9 +128,10 @@ and no row gets it (`RenderObject::keeps_hits_at`).
   X11 and Windows, in every application, with nothing to turn on.
 - Good, because the same path lets the UI thread sleep during a coast, which another record may decide.
 - Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay nothing.
-- Bad, because a frame of a coast over cheap rows takes 5 to 11 µs more, 7 % more instructions, where the target is 3 %:
-  the samples, the track in the geometry of the scene and the rows of the reserve. The longest one takes 1.3 times as
-  long. The UI thread gets more than that back once it sleeps during the coast.
+- Bad, because a frame of the first second of a coast over cheap rows takes 5, 9 and 15 µs more at 1020, 4020 and
+  7980 px/s (34, 57 and 77 µs before), 12 % more instructions, where the target is 3 %: most of it is the rows of the
+  reserve, which are in the tree and the scene sooner, and some 1.5 % the samples of the path. The longest frame takes
+  1.45 times as long at most, 139 µs for 95. The UI thread gets more than that back once it sleeps during the coast.
 - Bad, because a freeze of 200 ms in the first eighth of a second of a fling at 4000 px/s meets the edge of the rows
   laid out so far, and the list stands there.
 - Bad, because rows up to some 1000 pixels ahead are built sooner and hold memory for the time of a fast coast.

@@ -15,13 +15,13 @@ use flui_rendering::constraints::{GrowthDirection, MovesAlong};
 fn step_after(travel: f64, pace: f64) -> f64 {
     const MOST: f64 = 120.0;
     const LEAST_ADDED: f64 = 30.0;
-    /// The rows a frame builds say how long the longest frame of a run is.
-    const MOST_BUILT: f64 = 160.0;
     let [travel, pace] = [travel, pace].map(|by| by.clamp(0.0, MOST));
-    (travel.max(pace) * 1.5)
-        .max(travel + LEAST_ADDED)
-        .min(MOST_BUILT)
+    (travel.max(pace) * 1.5).max(travel + LEAST_ADDED)
 }
+
+/// How much one frame lays out anew along a path at most, in logical pixels: the longest frame of a run is
+/// the one that builds the most rows.
+const MOST_BUILT: f64 = 200.0;
 
 /// The refresh of a 60 Hz display, for a path with no frame before it.
 const FRAME: f64 = 1.0 / 60.0;
@@ -105,8 +105,20 @@ impl WayAhead {
             };
         };
         let (back, on) = path.extent();
+        let lasts = (path.settles_at().saturating_duration_since(path.start())).as_secs_f64();
+        let pace = |way: f64, since: f64| {
+            if since > 0.0 {
+                way * (since / lasts).min(1.0)
+            } else {
+                0.0
+            }
+        };
         let (rows, travel, since) = match &self.last {
-            None => ((pixels - cache, pixels + cache), 0.0, FRAME),
+            // The frame before had the cache around where the run came from.
+            None => {
+                let (back, on) = (pace(back, FRAME), pace(on, FRAME));
+                ((pixels - cache - back, pixels + cache - on), 0.0, FRAME)
+            }
             Some(last) => (
                 last.rows,
                 pixels - last.pixels,
@@ -117,16 +129,19 @@ impl WayAhead {
         };
         // A frame that lays out more than once goes one step farther, not several.
         let steps = (since > 0.0).then(|| {
-            let lasts = path.settles_at().saturating_duration_since(path.start());
-            let pace = |way: f64| way * (since / lasts.as_secs_f64()).min(1.0);
             (
-                step_after(-travel, pace(-back)),
-                step_after(travel, pace(on)),
+                step_after(-travel, pace(-back, since)),
+                step_after(travel, pace(on, since)),
             )
         });
         let (step_back, step_on) = steps.unwrap_or_default();
         let (had_before, had_after) = (pixels - rows.0, rows.1 - pixels);
-        let reserve = |had: f64, step: f64, way: f64| (had.max(cache) + step).min(way).max(cache);
+        let reserve = |had: f64, step: f64, way: f64| {
+            (had.max(cache) + step)
+                .min(had + MOST_BUILT)
+                .min(way)
+                .max(cache)
+        };
         CacheExtents {
             before: reserve(had_before, step_back, -back),
             after: reserve(had_after, step_on, on),
@@ -225,8 +240,8 @@ mod tests {
     /// Red-check: lay the whole way out at once.
     /// ```diff
     /// src/sliver/viewport/way.rs
-    /// -            |had: f64, step: f64, way: f64| (had.max(cache) + step).min(way).max(cache);
-    /// +            |_: f64, _: f64, way: f64| way.max(cache);
+    /// -            (had.max(cache) + step)
+    /// +            (had + step * 0.0 + way)
     /// ```
     #[test]
     fn rows_ahead_grow_by_a_step_a_frame_up_to_the_end_of_the_path() {
