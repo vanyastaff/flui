@@ -1267,6 +1267,10 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 ///
 /// Red-check: drop the Focus action from the link node (the request is
 /// refused and Enter opens nothing).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -config.add_action(SemanticsAction::Focus, handler.clone());
+/// ```
 #[test]
 pub(crate) fn assistive_technology_focuses_a_link() {
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
