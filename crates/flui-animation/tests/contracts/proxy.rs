@@ -465,3 +465,42 @@ fn switch_runs_on_switched_and_value_listeners_when_new_current_status_panics() 
     );
     drop(switch);
 }
+
+#[test]
+fn switch_on_switched_dropping_switch_does_not_panic_on_value_notify() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let current = Rc::new(
+        AnimationController::builder(Duration::from_millis(100))
+            .initial_value(0.2)
+            .build(),
+    );
+    let next = Rc::new(
+        AnimationController::builder(Duration::from_millis(100))
+            .initial_value(0.8)
+            .build(),
+    );
+
+    let slot: Rc<RefCell<Option<flui_animation::AnimationSwitch>>> = Rc::new(RefCell::new(None));
+    let drop_slot = Rc::clone(&slot);
+    let switched = Rc::new(Cell::new(false));
+    let switch = flui_animation::AnimationSwitch::new(
+        Rc::clone(&current) as Rc<dyn Animation<f64>>,
+        Some(Rc::clone(&next) as Rc<dyn Animation<f64>>),
+    )
+    .on_switched({
+        let switched = Rc::clone(&switched);
+        move || {
+            switched.set(true);
+            // Dropping the last handle disposes the switch and its ChangeNotifier
+            // before `setup_listeners` reaches its trailing value notification.
+            drop(drop_slot.borrow_mut().take());
+        }
+    });
+    *slot.borrow_mut() = Some(switch);
+
+    next.set_value(0.1).unwrap();
+    assert!(switched.get(), "on_switched ran and dropped the switch");
+    assert!(slot.borrow().is_none());
+}
