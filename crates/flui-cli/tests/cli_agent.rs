@@ -44,7 +44,7 @@ fn main() {
     }
     if std::env::var_os("FIXTURE_ABORT").is_some() {
         // The default hook writes the panic's text and location to standard error.
-        let _ = flui_foundation::panic::catch(|| panic!("fixture panicked on purpose"));
+        let _ = std::panic::catch_unwind(|| panic!("fixture panicked on purpose"));
         // A child that outlives the app holds its standard error open past the exit, so the
         // run reads the line left under way at the grace's end, not at the stream's.
         let _ = std::process::Command::new("sleep")
