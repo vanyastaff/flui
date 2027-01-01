@@ -32,6 +32,17 @@ fn coasting() -> AnimationController {
     run
 }
 
+/// A coast so slow that it comes to rest within the samples.
+fn coming_to_rest() -> AnimationController {
+    let run = AnimationController::builder(Duration::from_millis(250))
+        .unbounded()
+        .build();
+    let friction = FrictionSimulation::try_new(1e-14, 50.0, 4.0, Tolerance::DEFAULT);
+    run.animate_with(Box::new(friction.expect("finite")))
+        .expect("a run");
+    run
+}
+
 /// Red-check: sample from the start of the run instead of its last position, or answer no end.
 /// ```diff
 /// src/controller/ahead.rs
@@ -49,9 +60,10 @@ fn samples_ahead_are_what_ticks_at_their_times_sample() {
         run.set_playback_rate(PlaybackRate::try_new(2.0).expect("a rate"));
         run
     };
-    let runs: [(&str, &dyn Fn() -> AnimationController); 3] = [
+    let runs: [(&str, &dyn Fn() -> AnimationController); 4] = [
         ("eased", &eased),
         ("coasting", &coasting),
+        ("coming to rest", &coming_to_rest),
         ("eased at double rate", &|| doubled(eased())),
     ];
     for (name, start) in runs {
