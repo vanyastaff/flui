@@ -103,19 +103,29 @@ impl AfterASpace {
     /// that ends there may start at a letter that is shaped again with this space.
     fn at(edge: usize, start: usize, text: &str, letters: &[Letter]) -> Option<Self> {
         let is_kept = |letter: &Letter| letter.has_glyph() && !letter.is_joined();
-        let from = letters[..edge].iter().rposition(is_kept).unwrap_or(0);
+        let (mut from, mut first, mut in_word) = (edge, start, false);
+        while from > 0 {
+            from -= 1;
+            first -= letters[from].len();
+            let is_space = text.as_bytes()[first] == b' ';
+            if is_space && in_word {
+                // No farther, so that a text all of whose letters are marked is walked once.
+                return None;
+            }
+            in_word |= !is_space;
+            if is_kept(&letters[from]) {
+                break;
+            }
+        }
         let past = letters[edge + 1..].iter().position(is_kept);
         let until = past.map_or(letters.len(), |past| edge + 1 + past);
-        let bytes = |letters: &[Letter]| letters.iter().map(|letter| letter.len()).sum::<usize>();
-        let before = start - bytes(&letters[from..edge])..start;
-        let after = start..start + bytes(&letters[edge..until]);
-        let is_one_word = !text[before.clone()].trim_end_matches(' ').contains(' ');
-        is_one_word.then_some(Self {
+        let after = letters[edge..until].iter().map(|letter| letter.len());
+        Some(Self {
             edge,
             from,
             until,
-            before,
-            after,
+            before: first..start,
+            after: start..start + after.sum::<usize>(),
             among: 0.0,
         })
     }

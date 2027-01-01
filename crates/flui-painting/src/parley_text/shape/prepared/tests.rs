@@ -208,7 +208,7 @@ fn a_kern_past_a_space_is_kept() {
 #[test]
 fn what_a_style_does_not_tell_is_parleys() {
     let long = "one more and another, ".repeat(100) + "last";
-    let texts: [(&str, Ask, &str); 10] = [
+    let texts: [(&str, Ask, &str); 11] = [
         (
             "cut",
             |spec| spec.overflow(TextOverflow::Ellipsis),
@@ -239,6 +239,11 @@ fn what_a_style_does_not_tell_is_parleys() {
             |spec| spec.max_width(40.0),
             "Delivered late",
         ),
+        (
+            "ended where its next line shapes the space again",
+            |spec| spec.max_width(26.0),
+            "T T T",
+        ),
         ("of two scripts", |spec| spec, "Name имя"),
         ("with a mark", |spec| spec, "e\u{301}"),
         ("with a space at its end", |spec| spec, "Name "),
@@ -252,6 +257,21 @@ fn what_a_style_does_not_tell_is_parleys() {
         page.ask = |spec| spec;
         assert!(page.check(&format!("Known {number}")), "premise: {name}");
     }
+}
+
+/// A style whose letters move the pen back tells nothing by any text, and is not asked for ever.
+#[test]
+fn a_style_no_text_tells_of_is_given_up() {
+    let mut page = Page::new(roboto().with_letter_spacing(-12.0), |spec| spec);
+    for text in ["Name", "Known", "Third", "Fourth", "Fifth"] {
+        assert!(!page.check(text), "{text:?}");
+    }
+    let styles = &page.context.prepared.styles;
+    assert!(
+        styles
+            .iter()
+            .all(|style| matches!(style.taught, super::Taught::Nothing))
+    );
 }
 
 /// Styles that tell nothing of their next label: each is Parley's.

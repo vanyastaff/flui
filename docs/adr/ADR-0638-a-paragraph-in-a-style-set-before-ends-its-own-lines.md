@@ -67,7 +67,7 @@ of the others an even share, as Parley shares it out. A line that may end inside
 that synthetic bold sets wider, are Parley's.
 
 §5. **A paragraph teaches too.** A style is learnt from the second text in it, on one line or on several: Parley's
-lines are put on one again in a copy, once a style. A text set in a known style is at most 2048 bytes long.
+lines are put on one again in a copy, and a style no text of the first four tells of is not asked again. A text set in a known style is at most 2048 bytes long.
 
 ### Consequences
 
@@ -84,9 +84,10 @@ lines are put on one again in a copy, once a style. A text set in a known style 
 ### Confirmation
 
 - `a_paragraph_in_a_known_style_answers_as_parleys_does`: an English text, a Russian one and one of kerned capitals in four
-  styles and under six rules, at 44 widths, set there and moved there from the width before, against Parley's: every answer
+  styles, under six rules in one and two in the others, at 44 widths, set there and moved there from the width before, against Parley's: every answer
   ADR-0533 compares, bit for bit.
-- `what_a_style_does_not_tell_is_parleys` has a text for each rule left.
+- `what_a_style_does_not_tell_is_parleys` has a text for the rules left; the ligature that synthetic bold sets wider is
+  in the test before it.
 - `dashboard_page_messages_1000` holds the instructions.
 
 ## Pros and cons of the options

@@ -37,6 +37,10 @@ mod edge_spaces;
 /// How many styles are kept: a page has a dozen or two.
 const MOST_STYLES: usize = 32;
 
+/// How many texts of a style are asked of it at most. A text may tell nothing that another tells, and a style
+/// whose letters move the pen back tells nothing by any.
+const MOST_ASKED: u8 = 4;
+
 /// The longest text that is set here, in bytes: a few screens of a phone.
 const LONGEST_TEXT: usize = 2048;
 
@@ -63,9 +67,9 @@ struct PreparedStyle {
 
 /// What the labels of a style have told of it.
 enum Taught {
-    /// One was set in it. A text whose size moves with each frame has a style of its own in each, which
+    /// As many were set in it, and none has told of it. A text whose size moves with each frame has a style of its own in each, which
     /// no other label is set in.
-    Once,
+    NotYet(u8),
     /// All its texts are Parley's.
     Nothing,
     Settings(Box<Settings>),
@@ -75,7 +79,7 @@ impl PreparedStyle {
     fn settings(&self) -> Option<&Settings> {
         match &self.taught {
             Taught::Settings(settings) => Some(settings),
-            Taught::Once | Taught::Nothing => None,
+            Taught::NotYet(_) | Taught::Nothing => None,
         }
     }
 }
@@ -215,14 +219,19 @@ impl PreparedStyles {
             self.make_room();
             self.styles.push(PreparedStyle {
                 key: StyleKey::of(paragraph, script),
-                taught: Taught::Once,
+                taught: Taught::NotYet(1),
                 asked: self.asked,
             });
             return;
         };
-        let style = &self.styles[at];
-        if !matches!(style.taught, Taught::Once) {
+        let style = &mut self.styles[at];
+        let Taught::NotYet(texts) = &mut style.taught else {
             return;
+        };
+        *texts += 1;
+        if *texts == MOST_ASKED {
+            // Unless this one tells.
+            style.taught = Taught::Nothing;
         }
         let Some(label) = on_one_line(paragraph, layout) else {
             return;
@@ -231,7 +240,13 @@ impl PreparedStyles {
         if label.letter_count() != text.chars().count() {
             return;
         }
-        let letters = LetterShaper::of(fonts, host_han, &style.key, &label, self.opened(&label));
+        let letters = LetterShaper::of(
+            fonts,
+            host_han,
+            &self.styles[at].key,
+            &label,
+            self.opened(&label),
+        );
         let settings = letters
             .filter(|letters| {
                 let again = letters.shape(text, &mut self.buffer);
