@@ -604,7 +604,8 @@ impl<T: Render> Hooks<T> {
 
     /// Whether the child is asked at a position in the node's own coordinates, for a box whose child
     /// is hit in a part of it: inside the frame it is drawn in, or inside the area it is aligned in,
-    /// which the layout [keeps](super::Cx::keep). It narrows what [`hit`](Self::hit) says of the child.
+    /// computed from its size or [kept](super::Cx::keep) by the layout. It narrows what
+    /// [`hit`](Self::hit) says of the child.
     /// Where it answers `false` the node itself may still be hit. Without the hook, the child is
     /// asked wherever the node is.
     ///

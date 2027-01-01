@@ -120,8 +120,9 @@ heterogeneous dynamic children.
 
 ## Keys And Reconciliation
 
-`ObjectKey`, `ValueKey`, `UniqueKey`, and `GlobalKey` are stored on each
-`ElementNode` as `Option<Box<dyn ViewKey>>`. A mounted element is
+An `ObjectKey`, `ValueKey`, `UniqueKey` or `GlobalKey` stays in the view its
+element holds (`ElementNode::key`); the tree also keeps the `GlobalKey` an
+element is registered under (`ElementTree::registered_global_key`). A mounted element is
 updated in place only when the new view has the same type and a semantically
 equal key.
 

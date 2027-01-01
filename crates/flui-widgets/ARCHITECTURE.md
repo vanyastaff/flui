@@ -396,8 +396,9 @@ against the same margin with a real padding level added (the identical tap does
 NOT). `padding` is `Option<EdgeInsets>` on `ContainerStackCase` for the same
 reason it is on `RenderContainer` — a composed tree that always inserted a
 zero-inset `Padding` level would silently endorse the difference instead of
-detecting it. The hook `hit_child` states both gates, and the content box is the area the body
-aligned the child in (`Laid::place_in`, read by `Shown::child_area`).
+detecting it. The hook `hit_child` states both gates, and the content box is computed from
+the size, the margin, the padding and the border, at the pixel ratio the layout left
+(`#[keeps(DevicePixelRatio)]`).
 `harness_container_hits_its_child_across_its_inset_box` pins that one: padding with an alignment does
 not expose an overflowing child.
 
