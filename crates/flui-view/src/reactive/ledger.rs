@@ -1350,6 +1350,13 @@ mod tests {
     /// The half of a reader that held no edge keeps no record of what it held, so what it meets
     /// must come out right by the edges alone: a source read twice, one marked before and one
     /// after its read, and one released between two reads.
+    ///
+    /// Red-check: treat its edges as those of a later half, and they stay in a half that ended.
+    /// ```diff
+    /// src/reactive/ledger.rs
+    /// -if edge.in_half || half.first {
+    /// +if edge.in_half {
+    /// ```
     #[test]
     fn a_first_build_records_one_edge_a_source_and_what_it_read_before_a_mark() {
         for completed in [true, false] {
