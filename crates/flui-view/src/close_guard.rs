@@ -30,8 +30,9 @@
 //! anything where it happens; it signals the owner, and waiters wake on the
 //! owner's turn.
 //!
-//! Whether a presentation holds anything is also told to its window (ADR-0645): a browser, which
-//! lets no application refuse, asks its user then.
+//! Whether a presentation holds anything is also told to its window
+//! (ADR-0645): a browser, which lets no application refuse, asks its user
+//! then.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -83,7 +84,7 @@ impl From<flui_platform::CloseAsker> for CloseReason {
 
 /// Which of the two kinds of hold a [`CloseHold`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HoldKind {
+pub(crate) enum HoldKind {
     /// From [`CloseGuard::hold`]: work that finishes by itself.
     Work,
     /// From [`CloseGuard::require_decision`]: a state only the user resolves.
@@ -225,6 +226,20 @@ fn transition(
     }
 }
 
+/// What [`CloseGuard::take_unsignalled`] owes the owner.
+#[must_use = "the owner is not told of the hold until the signal is sent"]
+pub(crate) struct HoldSignal(Option<(LifecycleEvent, OwnerNotify)>);
+
+impl HoldSignal {
+    /// Tell the owner. One it cannot receive loses nothing: the hold stays
+    /// for the next settle.
+    pub(crate) fn send(&self) {
+        if let Some((event, notify)) = &self.0 {
+            let _undelivered = notify.notify(*event);
+        }
+    }
+}
+
 /// A presentation's capability to hold its close while work finishes.
 ///
 /// Cheap to clone; every clone is the same guard. Owner-thread only
@@ -262,20 +277,34 @@ impl CloseGuard {
     }
 
     fn take(&self, kind: HoldKind) -> CloseHold {
-        transition(&self.state, |state| {
-            let count = match kind {
-                HoldKind::Work => &mut state.work_holds,
-                HoldKind::Decision => &mut state.decision_holds,
-            };
-            *count = count
-                .checked_add(1)
-                .expect("BUG: more close holds than addressable memory");
-            state.holds_changed()
-        });
-        CloseHold {
+        // The hold exists before the owner hears of it: an owner whose wake
+        // panics leaves nothing counted that no value releases.
+        let (hold, signal) = self.take_unsignalled(kind);
+        signal.send();
+        hold
+    }
+
+    /// Take a hold, and the signal the owner is owed for it. The signal runs
+    /// the host's wake, so a caller with state of its own borrowed sends it
+    /// once the borrow ended.
+    pub(crate) fn take_unsignalled(&self, kind: HoldKind) -> (CloseHold, HoldSignal) {
+        let mut state = self.state.borrow_mut();
+        let count = match kind {
+            HoldKind::Work => &mut state.work_holds,
+            HoldKind::Decision => &mut state.decision_holds,
+        };
+        *count = count
+            .checked_add(1)
+            .expect("BUG: more close holds than addressable memory");
+        let signal = state
+            .holds_changed()
+            .map(|event| (event, state.notify.clone()));
+        drop(state);
+        let hold = CloseHold {
             state: Rc::clone(&self.state),
             kind,
-        }
+        };
+        (hold, HoldSignal(signal))
     }
 
     /// The earliest close recorded and not yet carried out, withdrawn or
@@ -309,7 +338,7 @@ impl CloseGuard {
 
     /// Whether the platform lets the application refuse a close for
     /// `reason`. Where it does not (a session that is already ending, the
-    /// web, Android, iOS), holds are not consulted: only the framework's
+    /// web, Android, iOS), holds refuse nothing: only the framework's
     /// flush writes what was published. A browser asks its user while there
     /// is a hold (ADR-0645).
     #[must_use]

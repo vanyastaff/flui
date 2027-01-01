@@ -1,6 +1,6 @@
 # ADR-0645: A window says that it holds unsaved work, and a browser asks before it goes
 
-- **Status:** Accepted (2027-01-01)
+- **Status:** Implemented (2027-01-01)
 - **Date:** 2027-01-01
 - **Related:** [ADR-0259](ADR-0259-close-guard-close-reasons-and-flush-registry.md) (the holds this reads; a
   page still refuses no close), [ADR-0260](ADR-0260-session-end-flushes-before-it-tears-down.md) (what is written
@@ -60,20 +60,25 @@ that went through `pagehide` alone.
 - Good, because an application that holds its window on a desktop is asked for in a browser with no line more.
 - Good, because a saved document leaves no listener behind.
 - Bad, because a phone that ends a page in the background asks nobody; there only the flush helps.
+- Bad, because a page that holds something is asked about whatever sends it away, its own reload included; the one of
+  `flui run` waits for the next build when the user stays.
 - Bad, because the application cannot put words of its own into the browser's question.
 
 ### Confirmation
 
-`a_window_marks_the_work_its_content_holds` (`flui-testing`), `a_window_hears_of_unsaved_work_on_its_owners_turn`
-(`flui-app`) and `the_page_asks_before_it_goes_while_it_holds_work` (`flui-native`, in Chrome). The dot is type-checked
-and was seen on no Mac.
+`a_window_says_whether_its_content_holds_work` (a row of `close_conformance`, run on the kit's host and on the runner),
+`a_hold_whose_signal_panics_is_not_left_behind` (`flui-view`),
+`a_restart_takes_back_the_kept_windows_mark_of_unsaved_work` (`flui-app`) and
+`the_page_asks_before_it_goes_while_it_holds_work` (`flui-native`, in Chrome). The dot of macOS waits for a Mac, as the
+parity row says.
 
 ## Pros and cons of the options
 
 ### 1. From the holds
 
 - Good, because one fact serves the veto of a desktop, the mark of macOS and the question of a browser.
-- Bad, because each hold of a short write costs the owner a turn.
+- Bad, because taking a hold and letting it go each wake the owner, and each change told wakes it once more, also where
+  the system shows nothing.
 
 ### 2. A switch of the application
 

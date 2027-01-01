@@ -167,44 +167,6 @@ fn two_held_windows() -> (
     (host, first, second, failing, other)
 }
 
-/// A window says that closing it would lose work while its content holds any, and a hold it let go of is
-/// told though nothing asks for a frame. Each window speaks for its own content.
-#[test]
-fn a_window_marks_the_work_its_content_holds() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
-    let (held, other) = (Seen::default(), Seen::default());
-    let [first, second] = [&held, &other].map(|seen| {
-        let window = host.open_window(HeadlessWindow::new(10, 10));
-        let seen = seen.clone();
-        host.attach_to(window, &Guarded { hold: true, seen })
-            .expect("a root");
-        window
-    });
-    let _ = host.pump(Duration::ZERO);
-    // The holds are taken as the roots are built, and told on the turn that follows.
-    let _ = host.pump(Duration::ZERO);
-    let marks = |host: &HeadlessHost| {
-        [host.primary_window(), first, second].map(|one| host.window_of(one).marks_unsaved_work())
-    };
-    assert_eq!(marks(&host), [false, true, true]);
-
-    // A second hold of the window changes nothing until both are gone.
-    let guard = held.guard.borrow().clone().expect("acquired");
-    let decision = guard.require_decision();
-    held.holds.borrow_mut().clear();
-    let _ = host.pump(Duration::ZERO);
-    assert_eq!(marks(&host), [false, true, true]);
-    drop(decision);
-    let _ = host.pump(Duration::ZERO);
-    assert_eq!(marks(&host), [false, false, true]);
-
-    // Held and let go between two turns: nothing to tell.
-    drop(guard.hold());
-    other.holds.borrow_mut().clear();
-    let _ = host.pump(Duration::ZERO);
-    assert_eq!(marks(&host), [false, false, false]);
-}
-
 /// The guard belongs to the presentation, not to the root: a hold taken
 /// before the root is replaced still refuses the close, and the new root
 /// finds the same recorded close.
@@ -702,6 +664,12 @@ impl ClosingApp for HeadlessApp {
 
     fn is_closed(&self, window: usize) -> bool {
         self.host.is_closed(self.windows[window])
+    }
+
+    fn marks_unsaved_work(&self, window: usize) -> bool {
+        self.host
+            .window_of(self.windows[window])
+            .marks_unsaved_work()
     }
 
     fn request_quit(&mut self) {

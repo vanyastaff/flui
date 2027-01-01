@@ -270,6 +270,35 @@ fn releasing_the_last_hold_queues_one_close() {
     assert_eq!(source.settle().close, None, "and carried out once");
 }
 
+/// A hold whose signal panics the owner is not taken: nothing is left that no
+/// value releases, and the window is not told of work it does not hold.
+#[test]
+fn a_hold_whose_signal_panics_is_not_left_behind() {
+    let fails = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let owner = Arc::clone(&fails);
+    let notify = OwnerNotify::new(move |_| {
+        assert!(
+            !owner.swap(false, std::sync::atomic::Ordering::SeqCst),
+            "the owner's wake fails"
+        );
+        Ok(())
+    });
+    let source = CloseGuardSource::new(&EVERY_REASON, notify);
+    let guard = source.guard();
+
+    assert!(flui_foundation::panic::catch(|| guard.hold()).is_err());
+    assert!(
+        !source.refuses(CloseReason::User),
+        "nothing holds the close"
+    );
+    assert_eq!(source.settle().unsaved_work, None);
+
+    let hold = guard.hold();
+    assert_eq!(source.settle().unsaved_work, Some(true));
+    drop(hold);
+    assert_eq!(source.settle().unsaved_work, Some(false));
+}
+
 /// A repeated request for the same reason records nothing more: resolving
 /// the one record leaves none.
 #[test]

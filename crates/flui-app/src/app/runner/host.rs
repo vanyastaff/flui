@@ -860,6 +860,8 @@ pub(super) fn attach_window_control(
     ui_runtime: &crate::app::ui_runtime::UiRuntime,
     window: &Rc<dyn flui_platform::PlatformWindow>,
 ) {
+    // A restart keeps its window, whose mark is of the earlier application.
+    window.mark_unsaved_work(false);
     let (queues, wake, router) = APP_RUNTIME.with(|slot| {
         let state = slot.borrow();
         (

@@ -575,7 +575,8 @@ pub trait PlatformWindow {
     /// asks it. A runner tells it from the holds of the window's close guard
     /// (ADR-0645), on the owner thread.
     ///
-    /// The default does nothing: the other systems show no such thing.
+    /// The default does nothing: Windows, Linux, iOS and Android show no such
+    /// thing, and an embedded window is told nothing (`docs/gaps.md`).
     fn mark_unsaved_work(&self, held: bool) {
         let _ = held;
     }

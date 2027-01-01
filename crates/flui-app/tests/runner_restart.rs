@@ -978,6 +978,58 @@ fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
     run.join().expect("the run ends");
 }
 
+/// The kept window stops saying that it holds unsaved work, which was the
+/// earlier application's. Fails if the later application's window control is
+/// attached without a word to the window.
+#[test]
+fn a_restart_takes_back_the_kept_windows_mark_of_unsaved_work() {
+    #[derive(Clone, flui_view::StatefulView)]
+    struct HoldsItsWindow;
+
+    struct Held {
+        _hold: flui_view::CloseHold,
+    }
+
+    impl flui_view::StatefulView for HoldsItsWindow {
+        type State = Held;
+
+        fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+            let guard = ctx.close_guard().expect("the window has a close guard");
+            Held {
+                _hold: guard.hold(),
+            }
+        }
+    }
+
+    impl flui_view::ViewState<HoldsItsWindow> for Held {
+        fn build(
+            &self,
+            _: &HoldsItsWindow,
+            _: &dyn flui_view::BuildContext,
+        ) -> impl flui_view::IntoView {
+            SizedBox::square(10.0)
+        }
+    }
+
+    let hook = ScriptedReload::new();
+    hook.entry(runs(note(&Lives::new())));
+    let application = Application::new().config(development(&hook));
+    let run = running_with(&hook, application, HoldsItsWindow);
+    let marks = || {
+        run.open_windows()
+            .iter()
+            .map(flui_native::testing::HeadlessHostWindow::marks_unsaved_work)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(), [true]);
+
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert_eq!(marks(), [false]);
+    run.join().expect("the run ends");
+}
+
 /// §4 step 1: the font collection is add-only, so the later application
 /// shapes over a fresh one, and a face only the earlier application
 /// registered is not in it. Fails if the restart keeps the collection.

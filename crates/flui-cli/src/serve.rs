@@ -82,13 +82,18 @@ const MAX_PAGE: u64 = 4 * 1024 * 1024;
 /// serving the page and its first poll reloads it too. A poll answered at
 /// once because too many wait (`short`) is asked again a second later.
 const RELOAD_SCRIPT: &str = r#"(async () => {
-  const seen = new URL(document.currentScript.src).searchParams.get("generation");
+  let seen = new URL(document.currentScript.src).searchParams.get("generation");
   const pause = () => new Promise((resolve) => setTimeout(resolve, 1000));
   for (;;) {
     try {
       const response = await fetch(`/__flui/reload?since=${seen}`, { cache: "no-store" });
       const { generation, short } = await response.json();
-      if (String(generation) !== seen) { location.reload(); return; }
+      if (String(generation) !== seen) {
+        // The user may keep a page that holds unsaved work: wait for the next one.
+        seen = String(generation);
+        location.reload();
+        continue;
+      }
       if (short) await pause();
     } catch (_) {
       await pause();
