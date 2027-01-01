@@ -103,6 +103,7 @@ fn column(children: Vec<BoxedView>) -> Column {
 /// -        self.ambient.style = self.ambient.style.with_fill(None);
 /// +        self.ambient.style = self.ambient.style.with_color(Color::RED);
 /// ```
+#[test]
 pub(crate) fn text_that_names_no_colour_repaints_in_the_live_one() {
     let named = |color: Color| TextStyle::new().with_color(color);
     let [before, after] = repainted(|ink| {
@@ -121,6 +122,7 @@ pub(crate) fn text_that_names_no_colour_repaints_in_the_live_one() {
 }
 
 /// The style that animates carries the live colour, which applies at once.
+#[test]
 pub(crate) fn an_animated_style_carries_the_live_colour() {
     let [before, after] = repainted(|ink| {
         AnimatedDefaultTextStyle::new(TextStyle::new().with_color(Color::RED), Text::new("title"))
@@ -146,6 +148,7 @@ pub(crate) fn an_animated_style_carries_the_live_colour() {
 /// -            icon.set_live_color(self.live_color.clone(), self.opacity);
 /// +            icon.set_live_color(self.live_color.clone(), 1.0);
 /// ```
+#[test]
 pub(crate) fn icons_that_name_no_colour_repaint_in_the_live_one() {
     let glyph = || Icon::new(IconData::new(0xe88a).with_font_family("Material Icons"));
     let paths = || AnimatedIcon::new(SQUARE, ConstantAnimation::new(0.0));
@@ -171,6 +174,7 @@ pub(crate) fn icons_that_name_no_colour_repaint_in_the_live_one() {
 /// src/text/animated_default_text_style.rs
 /// -        self.style = self.style.with_fill(None);
 /// ```
+#[test]
 pub(crate) fn a_replaced_colour_of_an_animated_style_does_not_animate() {
     let ink: Ink = PaintRecord::source((INK,), ());
     let title = |ignored: Color| {
@@ -229,6 +233,7 @@ fn font_size(t: &mut Tester) -> Option<f64> {
 /// +        let _ = ctx;
 /// +        let mut ambient = AmbientText::default();
 /// ```
+#[test]
 pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
     let [before, after] = repainted(|ink| {
         column(vec![
@@ -261,6 +266,7 @@ pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
 /// src/text/default_text_style.rs
 /// -            ambient.live_color = None;
 /// ```
+#[test]
 pub(crate) fn a_merged_scope_follows_the_one_above() {
     let ink: Ink = PaintRecord::source((INK,), ());
     let other: Ink = PaintRecord::source((NEXT,), ());

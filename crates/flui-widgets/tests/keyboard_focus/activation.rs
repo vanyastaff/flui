@@ -89,6 +89,7 @@ fn hold(t: &mut Tester, pressed: &Key, count: impl Fn() -> u32) -> (bool, u32) {
 /// of them activates once. Each keyboard sequence ends with the activation
 /// count a click gives. A disabled control activates nothing and leaves the
 /// key unconsumed for whatever encloses it.
+#[test]
 pub(crate) fn keyboard_activation_matches_click() {
     let enter = Key::Named(NamedKey::Enter);
     let select = Key::Named(NamedKey::Select);
@@ -152,6 +153,7 @@ pub(crate) fn keyboard_activation_matches_click() {
 
 /// Escape asks to dismiss, the platform's back chord and `BrowserBack` ask to
 /// go back, once per press; the other platform's back chord does nothing.
+#[test]
 pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
     let backs = Rc::new(Cell::new(0));
     let dismissals = Rc::new(Cell::new(0));
@@ -218,6 +220,7 @@ pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
 /// Typing a space or pressing Escape in a field inside an activatable,
 /// dismissible control neither activates nor dismisses it: the field keeps
 /// those keys.
+#[test]
 pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
     use flui_widgets::{EditableText, TextEditingController};
 
@@ -248,6 +251,7 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
 /// Space pressed on one button and released after Tab moved the focus to the
 /// next activates neither: the release belongs to the press, not to the
 /// focus. A fresh press on the next button activates it once.
+#[test]
 pub(crate) fn a_space_released_after_tab_activates_nothing() {
     let (first, second) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (counted_first, counted_second) = (Rc::clone(&first), Rc::clone(&second));
@@ -281,6 +285,7 @@ pub(crate) fn a_space_released_after_tab_activates_nothing() {
 /// A panic in a button's press or in a focus listener reaches the caller of
 /// that dispatch; the next Tab still moves the focus and the next button still
 /// activates.
+#[test]
 pub(crate) fn keyboard_continues_after_callback_panic() {
     // A press that panics.
     let activations = Rc::new(Cell::new(0));

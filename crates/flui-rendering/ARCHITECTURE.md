@@ -2021,8 +2021,8 @@ Semantics geometry ignores the area.
 space: it is not comparable across differently scaled subtrees, and it ignores a child's
 shape (a circle is measured to its box). A `HitSlop` reads its
 default `min_target` from the scope's provider on every hit test for the asking pointer kind,
-so a live host update applies with no rebuild. Covered by the `hit_slop::` rows of the widgets'
-`pointer_and_gesture_recognition` table and `harness_hit_slop_extends_the_child_hit_area`.
+so a live host update applies with no rebuild. Covered by `flui-widgets/tests/hit_slop.rs`
+and `harness_hit_slop_extends_the_child_hit_area`.
 
 ### Input regions follow what paint draws, mapped once per reporter
 

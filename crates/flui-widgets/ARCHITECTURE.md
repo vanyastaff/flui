@@ -114,12 +114,10 @@ edits the list in the same change, which is where it is reviewed (ADR-0081 §5).
 ### Integration tests
 
 Most integration tests are modules of one binary (`tests/main.rs`); the few that need a
-process of their own are `[[test]]` targets of `Cargo.toml`. The scenario functions in
-`tests/*.rs` are mostly rows of the capability-family tables in `tests/contracts.rs`, and a
-few files keep a table of their own (`tests/router.rs`, `tests/url_owner.rs`,
-`tests/controller_labels.rs`): one `#[test]` per family, each row run in turn through
-`run_cases` and every failing row named in the panic message. The test names cited in this
-document are those row names or plain test names; find one with `rg <name> tests/ src/`.
+process of their own are `[[test]]` targets of `Cargo.toml`. Each behavioural scenario in
+`tests/*.rs` is a `#[test]` function in its topic module; a few files keep a local `run_cases`
+table (`tests/url_owner.rs`, `tests/controller_labels.rs`). Find a cited test name with
+`rg <name> tests/ src/`.
 
 ### Event callback phase boundary
 
@@ -581,8 +579,7 @@ pointers against allocated bounds, honors inherited or explicit direction, and
 keeps extreme interpolation finite. Disclosure unmounts its collapsed body and
 keeps a real focusable header. Both recheck mounted writer and focus authority
 after reentry, and guard independently owned callback and view retirement tails.
-`controlled_slider_input_and_geometry` and
-`controlled_disclosure_state_and_geometry` pin these decisions through
+`tests/catalog_slider.rs` and `tests/catalog_disclosure.rs` pin these decisions through
 actual input, frame geometry, semantics and retirement producers.
 
 Captured gesture groups share their owning state's mounted admission. Disposal
@@ -986,8 +983,8 @@ rather than being stopped from inside its listener; a burst starts a new run. Ev
 that reaches the atlas is checked when a particle is placed, and a particle whose sprite is not
 finite, leaves the engine's `f32` range or lies farther than its size outside the box is
 removed in that step. A `ParticleController` holds a weak link to at most one mounted emitter:
-a second emitter built with it runs without it until the first unmounts. The particles cases
-of `animation_and_visibility` pin each rule (`a_paused_ticker_catches_up_in_fixed_steps`,
+a second emitter built with it runs without it until the first unmounts. `tests/particles.rs`
+pins each rule (`a_paused_ticker_catches_up_in_fixed_steps`,
 `non_finite_particles_never_reach_the_atlas`, `a_controller_drives_one_emitter`,
 `presets_never_flash`, …).
 
@@ -1275,7 +1272,7 @@ width fills, a loose one takes the content's width) through a
 stacks its focus decorations over the content, which keeps its constraints
 and its element. Announcements go through the owner announcer (`BuildContext::announcer`),
 whose live-region nodes `assert_gesture_alternatives` compares across paths.
-Pinned by the `gesture_alternatives` family in `tests/contracts.rs` and by
+Pinned by `tests/gesture_alternatives.rs` and by
 `a_package_gesture_widget_reaches_its_intent_on_every_path` in flui-sdk.
 
 An `Alternative::Companion` draws no control: its `CompanionSpec` holds the
@@ -1544,8 +1541,8 @@ theater), so a navigator that does not start at the window's corner still
 places the menu at the pointer. The overlay does not inherit the area's
 `Directionality`, so the panel takes the area's direction explicitly. There
 is no type-ahead and no press-drag-release selection after a long press; the
-design packages style the panel. Pinned by the `context_menu_area` family in
-`tests/contracts.rs` (`the_menu_opens_where_the_pointer_points`,
+design packages style the panel. Pinned by `tests/context_menu_area.rs`
+(`the_menu_opens_where_the_pointer_points`,
 `the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
 `the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
 `the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
@@ -1601,11 +1598,9 @@ real extra Control+AltGraph is likewise indistinguishable from aliases through
 ordinary activators. Raw observations and authored raw Focus handlers are intact.
 This does not complete native provenance or Web IME transport.
 
-The public rows in `text_editing`, `focus_actions_and_shortcuts` and
-`controlled_slider_input_and_geometry` cover actual field text/selection,
+The scenarios in `tests/keyboard_modifiers.rs` cover actual field text/selection,
 primary-focus actions, both shortcut forms, source composition, default refusal,
-glyph/Meta/Shift policy, word movement, locks and Slider proposals. The
-`keyboard_modifiers` module supplies these table rows through public runtime and
+glyph/Meta/Shift policy, word movement, locks and Slider proposals through public runtime and
 mounted-consumer seams.
 
 ### `RawButton` is a widgets-layer button whose press writes through `EventContext`
@@ -1734,7 +1729,7 @@ the caret: sideways in a field of one line, down its lines in one of many
 (ADR-0485). Pointer queries add that displacement; IME
 rectangles subtract it and intersect the actual allocated viewport. Exact
 queries outside it return `PointOutside`. Glyphs, selection, composition and
-caret paint share the viewport clip. The `text_editing` rows
+caret paint share the viewport clip. In `tests/editable_text.rs`,
 `long_input_reveals_the_caret_and_maps_visible_pointer_positions` and
 `editable_paint_places_long_text_under_the_viewport_clip` pin the producer and
 paint commands, including RTL and obscured cases.
@@ -1749,8 +1744,8 @@ caret in view; no callback after the frame scrolls. The scrollable is part of
 the control (`Scrollable::part_of_control`): no focus node and no semantics node
 of its own, since the field has both. The keys that move by line are one table
 by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
-answer, since only the layout knows the lines. The family `many_line_editing`
-(`tests/editable_text_lines.rs`) pins each rule.
+answer, since only the layout knows the lines. `tests/editable_text_lines.rs`
+pins each rule.
 
 ### A field brings its caret into view in the page after the frame
 
@@ -1781,7 +1776,7 @@ resolution (ADR-0023, ADR-0079). `EditableText` records its nearest action on
 its focus node. Selection covers the complete UTF-8 document, including an
 obscured field, without changing text, reporting `on_changed`, or acquiring a
 clipboard. The action declines during IME composition and resumes after commit.
-Disabled fields cannot retain focus. The `text_editing` family pins this with
+Disabled fields cannot retain focus. `tests/editable_text_clipboard.rs` pins this with
 `select_all_replaces_the_complete_unicode_document_without_reporting_selection_as_an_edit`,
 `select_all_without_a_focused_text_field_leaves_the_key_unconsumed`, and
 `select_all_defers_to_an_active_composition_and_recovers_after_commit`.
@@ -1857,7 +1852,7 @@ A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_
 `clear` put another value in the field and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
-a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
+a user edit, which `on_changed` hears. `tests/editable_text_history.rs`
 pins the steps, the bounds and the chords, and `tests/editing_model.rs` holds the public calls in any order
 to a plain model of the controller.
 
@@ -1961,8 +1956,8 @@ Copy and cut stay disabled on an obscured `EditableText`, as on `NSSecureTextFie
 `UITextField` with `isSecureTextEntry` and an Android password field: the key is left
 unconsumed and the clipboard untouched. A concealed clipboard entry
 (`ClipboardWrite::concealed`, ADR-0152 §6) is an application's own write through
-`ClipboardHandle::write`, such as a "copy code" button, not a field's. The `text_editing`
-family pins this with
+`ClipboardHandle::write`, such as a "copy code" button, not a field's.
+`tests/editable_text_clipboard.rs` pins this with
 `copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed`.
 
 ### A platform that draws the selection UI owns it while the field holds the input
@@ -2002,7 +1997,7 @@ apart from the layout change every caret move sends. The platform's edit menu re
 field as `EditCommand`s through its store (`TextStore::perform_edit_command`), performed by
 the actions its chords invoke, under the same rules; Select picks the word at a collapsed
 caret, the word before it past punctuation, never one past a line break, and is not offered
-in an obscured field. The `text_editing` family pins this with
+in an obscured field. `tests/editable_text_platform_selection.rs` pins this with
 `a_field_leaves_its_selection_ui_to_a_platform_that_draws_it`,
 `the_fields_own_handles_go_when_the_platform_takes_the_selection_ui`,
 `a_control_over_the_field_keeps_its_press`, `a_button_of_a_chip_in_the_field_keeps_its_press`,
@@ -2161,7 +2156,7 @@ them with the features `southeast-asian-words` and `chinese-japanese-words` of `
 Every other script works without.
 
 **Tests:** `the_editor_steps_the_graphemes_the_painter_snaps_to`
-(`tests/editable_text.rs`, the `text_editing` table) steps the arrow keys and
+(`tests/editable_text.rs`) steps the arrow keys and
 Backspace through a ZWJ family, two flags, stacked combining marks, CR LF and
 the conjunct "क्षि", and compares the stops with
 `flui_painting::text_boundaries::graphemes`. The row pins the shared contract; the
@@ -2281,8 +2276,8 @@ enabled but unfocusable document remains writable; Focus separately checks
 eligibility and is advertised only while eligible. Disposal withdraws authority
 before cleanup, so queued work cannot edit or detach a later owner.
 
-The `native_actions` rows in `tests/editable_text.rs`, registered in
-`text_editing`, exercise queued Focus and SetValue through the headless host,
+The `native_actions` tests in `tests/editable_text.rs`
+exercise queued Focus and SetValue through the headless host,
 current controller replacement, Unicode and empty edits, disabled and retired
 targets, deferred grant ordering and same-parent attachment takeover before and
 during delivery. These are producer and UI runtime-routing contracts; native UIA
@@ -2573,7 +2568,7 @@ split over many events lands where one event would. Public rows `bouncing_lower_
 `bouncing_stationary_input_preserves_overscroll`,
 `bouncing_inward_motion_and_crossing_respect_the_new_edge` and
 `bouncing_resistance_stiffens_toward_the_viewport_length` pin these decisions in
-`scroll_physics_and_activity`.
+`tests/scroll.rs`.
 
 Extents are validated where they enter: `ScrollController::update_dimensions` refuses
 values that are not finite, a negative viewport or `min > max` with `InvalidExtents`, and
@@ -2760,9 +2755,9 @@ frames and then perform a new gesture.
 drag at its full extent: the return replaces the settle the cancellation started,
 and a rest out is acted on only after the frame, when the return already moved
 the card. It applies no dismissal threshold or release velocity. Public horizontal
-and vertical rows `a_cancelled_horizontal_dismiss_restores_the_card` and
+and vertical tests `a_cancelled_horizontal_dismiss_restores_the_card` and
 `a_cancelled_vertical_dismiss_restores_the_card` check no dismissal, restored
-hit location and the next completed dismissal in `animation_and_visibility`.
+hit location and the next completed dismissal in `tests/dismissible.rs`.
 The row `cancelling_a_fully_slid_card_restores_it_without_dismissal` covers the
 completed-bound bypass through an actual out-of-bounds pointer move.
 A cancelled back swipe restores the still-current route regardless of its
@@ -3101,8 +3096,8 @@ reads the position at paint time from the source's listenable and draws no motio
 Under reduced motion a tap or a step jumps the pager rather than animating it. Tests:
 `tests/page_indicator.rs`.
 
-The `nested_scroll_channel` table holds the channel's rows, each scripted for touch
-and mouse, and the `nested_fling_*` and `show_on_screen_*` rows ADR-0209 keeps (both axes, reversal,
+`tests/nested_scroll.rs` and `tests/scroll.rs` hold the channel's scenarios, each scripted for touch
+and mouse, and the `nested_fling_*` and `show_on_screen_*` scenarios ADR-0209 keeps (both axes, reversal,
 local bounce, nearest willing parent, same-controller rebuild, replacement,
 equal-edge cancellation, custom physics failure and fresh gesture recovery).
 `steady_state_dispatch_through_several_links_allocates_nothing` pins allocation-free
@@ -3234,8 +3229,7 @@ rebuild with another controller hands it the running refresh and the pull
 and leaves the outgoing one idle, and a rebuild with none keeps the current
 one. The overlay is the only part of the indicator that rebuilds while a
 contact pulls; the content rebuilds for its own reasons (a drag gives the
-list the focus). **Tests:** the `refresh_indicator::*` rows of
-`nested_scroll_channel` (release past and short of the threshold, the
+list the focus). **Tests:** `tests/refresh_indicator.rs` (release past and short of the threshold, the
 give-back, wheel, trackpad momentum, a fling into the top on both remainder
 rules, cancellation, refresh during refresh by pull, custom action and key,
 completion on the next frame, unmount mid-refresh, the horizontal axis from its reading
@@ -3279,7 +3273,7 @@ finite, negative, past `HeaderExtents::MAX` or inverted. Vertical only: a horizo
 (and its RTL reading) is not built. The header takes no `GestureAlternatives`: its collapse is
 what scrolling the body does, never an operation, and what it clips stays reachable by the
 banner's scroll actions, the focus reveal and the body's scroll keys, which these rows pin
-(ADR-0216 §1). **Tests:** the `collapsing_header_*` rows of `nested_scroll_channel`.
+(ADR-0216 §1). **Tests:** `tests/collapsing_header.rs`.
 
 ### Floating header snap ownership
 
@@ -3367,7 +3361,7 @@ rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defe
 hit-testing to it, so the drag is hit where the child is painted and the strip a drag
 uncovers reaches what lies under the drag. `offset_listenable` is the position's own
 listenable, which hears each move as the drag publishes it, before the frame that shows it.
-**Tests:** the `anchored_drag_*` rows of `nested_scroll_channel`, among them
+**Tests:** `tests/anchored_drag.rs`, among them
 `anchored_drag_is_a_tab_stop_and_a_named_slider` and
 `anchored_drag_offset_listenable_follows_every_move`; `dismissible_slides_without_rebuilding_per_frame`
 pins the rebuild-free motion.
@@ -3427,10 +3421,9 @@ gives a `Scrollable` its keys. **Tests:** `photo_in_pager_hands_pan_remainder_to
 `viewer_fling_into_its_boundary_overshoots_and_settles`,
 `photo_in_rtl_pager_turns_toward_the_reading_end`,
 `viewer_inertia_is_a_side_effect_of_the_releasing_sequence` and
-`plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list` in `nested_scroll_channel`;
-the `interactive_viewer::viewer_*` rows of `pointer_and_gesture_recognition`; and
+`plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list` and the `viewer_*` scenarios in `tests/interactive_viewer.rs`; and
 `interactive_viewer_with_zoom_controls` and `interactive_viewer_with_pan_controls` in
-`gesture_alternatives`.
+`tests/gesture_alternatives.rs`.
 
 ### A carousel is a `Scrollable` over keylines, and every move goes through its position
 
@@ -3780,10 +3773,10 @@ row (a Tab stop), and the single-pointer alternative; the drag's own slider is w
 touch that goes down in the window's system-gesture strip (`swipe_edge_width` at either end
 of the axis, from `MediaQuery`'s size) is refused by the drag's admission and left to the
 operating system's edge swipe and a navigator's swipe back; a row never publishes a system
-gesture exclusion. **Tests:** the `swipe_actions_*` rows of `nested_scroll_channel`, the
-`dismissible::*` rows of `animation_and_visibility`, the matrix rows
+gesture exclusion. **Tests:** `tests/swipe_actions.rs`,
+`tests/dismissible.rs`, the matrix scenarios
 `swipe_actions_with_visible_controls`, `swipe_actions_with_a_presented_menu` and
-`swipe_actions_with_the_plain_context_menu`, and the anchored-leaf rows of flui-testing's
+`swipe_actions_with_the_plain_context_menu` (`tests/gesture_alternatives.rs`), and the anchored-leaf rows of flui-testing's
 ownership table.
 
 ### Gesture release retains the painted position
@@ -4118,8 +4111,7 @@ keeps the restored stack or the floor's and reaches `on_unknown` from a post-fra
 where the hook may navigate. The first frame that builds a tree drops a
 location nobody took.
 
-**Pinned by:** the `url_owner::` rows of `router_and_widgets_app`
-(`tests/url_owner.rs`), through `HeadlessHost::navigate` and
+**Pinned by:** `tests/url_owner.rs`, through `HeadlessHost::navigate` and
 `HeadlessHost::open_url`.
 
 A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
@@ -4550,11 +4542,10 @@ level, and each `OpeningRoute` carries its start through the guard to `runs_for`
 which mints new runs from that depth on. `hidden_in` and `branched_run` read the
 starts too, so two such runs may show two branches.
 
-**Pinned by:** the rows `a_floor_opens_with_the_pages_its_path_derives`,
+**Pinned by:** `a_floor_opens_with_the_pages_its_path_derives`,
 `a_floor_its_path_does_not_parse_back_to_opens_alone` and
 `an_empty_restore_changes_nothing` (`tests/router.rs`), and
-`a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`), of
-`router_and_widgets_app`. Parked runs: `parked_runs_restore`,
+`a_cold_url_replaces_a_restored_stack` (`tests/url_owner.rs`). Parked runs: `parked_runs_restore`,
 `parked_runs_inside_a_parked_run_restore`,
 `a_restored_parked_run_is_refused_by_kind`,
 `a_parked_run_fits_the_runs_the_router_opens_on`,
@@ -4685,7 +4676,7 @@ reenter navigation. Outgoing and temporary route values retire outside stack
 borrows; after a failure the remaining owners are still destroyed, each under
 containment, and the first failure is the one raised (ADR-0281). This implements
 ADR-0330's single navigation authority.
-`router_and_widgets_app` covers reentrant push/replace/go, popup-prefix changes,
+`tests/router.rs` covers reentrant push/replace/go, popup-prefix changes,
 observer failure and next navigation; `router_observer_failure_and_terminal_retirement`
 covers an observer failure followed by route-value and terminal retirement.
 

@@ -1,6 +1,5 @@
 //! `CollapsingHeader` (ADR-0209, a participant of the nested scroll
-//! channel): rows of the `nested_scroll_channel` table in `contracts.rs`,
-//! each pointer row driven by touch and mouse scripts.
+//! channel): each pointer scenario driven by touch and mouse scripts.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -229,6 +228,7 @@ fn near(value: f64, expected: f64) -> bool {
 /// A scroll toward the content's end collapses the header before the
 /// content moves by default, and only once the content has reached its end
 /// with `AfterContent`, in a later sequence under the default latch.
+#[test]
 pub(crate) fn collapsing_header_collapses_before_or_after_the_content() {
     for device in DEVICES {
         let mut screen = Screen::new(extents(), |header| header);
@@ -286,6 +286,7 @@ pub(crate) fn collapsing_header_collapses_before_or_after_the_content() {
 
 /// A body narrower than the window is dragged from beside it: the body's scroll view fills what
 /// the header leaves, across the scroll as well.
+#[test]
 pub(crate) fn collapsing_header_takes_a_drag_beside_a_narrow_body() {
     for device in DEVICES {
         let list = ScrollController::new();
@@ -315,6 +316,7 @@ pub(crate) fn collapsing_header_takes_a_drag_beside_a_narrow_body() {
 /// back at its start by default, and before the content moves with
 /// `BeforeContent`; under the mid-drag hand-off preset the header expands
 /// within the same contact once the content reaches its start.
+#[test]
 pub(crate) fn collapsing_header_expands_first_or_last() {
     for device in DEVICES {
         for order in [HeaderOrder::AfterContent, HeaderOrder::BeforeContent] {
@@ -433,6 +435,7 @@ pub(crate) fn collapsing_header_expands_first_or_last() {
 /// A wheel over the list's scrollbar collapses the header as one over the
 /// list does: the bar hands the tick to the list's own wheel handling, a
 /// user scroll the header takes first.
+#[test]
 pub(crate) fn collapsing_header_takes_a_wheel_over_the_list_scrollbar() {
     let mut screen = Screen::with_scrollbar(extents());
     screen.t.perform(&seq::notches(
@@ -460,6 +463,7 @@ pub(crate) fn collapsing_header_takes_a_wheel_over_the_list_scrollbar() {
 /// list, all under the sequence of the contact that released it; a fling
 /// toward the start that the list cannot carry past its edge carries on
 /// into a header that expands after the content, under the same sequence.
+#[test]
 pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
     for device in DEVICES {
         let mut screen = Screen::new(extents(), |header| header);
@@ -543,6 +547,7 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
 
 /// With a snap policy the header rests fully expanded or fully collapsed
 /// once the scroll that moved it ends: the nearest at rest.
+#[test]
 pub(crate) fn collapsing_header_snaps_to_an_extent() {
     for device in DEVICES {
         let snap =
@@ -579,6 +584,7 @@ pub(crate) fn collapsing_header_snaps_to_an_extent() {
 /// Tab onto a row scrolled under the header's edge brings it into the body,
 /// Tab onto content the collapsed header clips expands it, and assistive
 /// technology's reveal and focus requests do the same (WCAG 2.4.11).
+#[test]
 pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_request() {
     let mut screen = Screen::new(extents(), |header| header);
     screen.list.jump_to(300.0).expect("no build is running");
@@ -671,6 +677,7 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
 /// The header is a labelled banner landmark whose scroll actions move it:
 /// up expands it, down collapses it, each offered only where it moves the
 /// header, and neither moves the content.
+#[test]
 pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collapse() {
     let mut screen = Screen::new(extents(), |header| header);
     screen.t.pump();
@@ -715,6 +722,7 @@ pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collaps
 /// Equal extents make a header that takes no scroll and offers no scroll
 /// actions; extents that are not finite, negative, too large or inverted are
 /// refused.
+#[test]
 pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
     for device in DEVICES {
         let fixed = HeaderExtents::try_new(EXPANDED, EXPANDED).expect("equal extents");
@@ -767,6 +775,7 @@ pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
 /// device pixel ratio: three quarters of a logical pixel short of expanded
 /// is expanded at a ratio of one half, where a device pixel is two logical
 /// ones, and is not at a ratio of one.
+#[test]
 pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
     for device in DEVICES {
         for (ratio, expanded) in [(0.5, true), (1.0, false)] {
@@ -802,6 +811,7 @@ pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
 /// of the shown list moves neither the other list nor what the header decides by. With the
 /// first list away from its start, a pull on the second at its start expands the header, and a
 /// scroll of the second collapses it again without moving the first.
+#[test]
 pub(crate) fn two_kept_alive_bodies_under_one_header_scroll_apart() {
     for device in DEVICES {
         let (first, second, probe) = (
@@ -933,6 +943,7 @@ pub(crate) fn two_kept_alive_bodies_under_one_header_scroll_apart() {
 /// the contact stays latched to it (§5) and the next contact pulls the indicator; under the
 /// mid-drag hand-off preset (§6) the contact that opens the header goes on to pull it. A pull
 /// that opens the header less than half way settles it back and refreshes nothing.
+#[test]
 pub(crate) fn a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes() {
     for device in DEVICES {
         for handoff in [

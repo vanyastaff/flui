@@ -280,6 +280,7 @@ fn tick_without_rebuilding<E, F>(
     }
 }
 
+#[test]
 pub(crate) fn slide_ticks_without_rebuilding() {
     let c = controller();
     let view =
@@ -287,6 +288,7 @@ pub(crate) fn slide_ticks_without_rebuilding() {
     tick_without_rebuilding(view, &c, 1, |v| slide_by(v, 0.5 * v), "slide");
 }
 
+#[test]
 pub(crate) fn slide_rtl_mirrors_dx_without_rebuilding() {
     let c = controller();
     let view = SlideTransition::new(fraction(&c, TranslationFraction::new(1.0, 0.5)))
@@ -295,12 +297,14 @@ pub(crate) fn slide_rtl_mirrors_dx_without_rebuilding() {
     tick_without_rebuilding(view, &c, 1, |v| slide_by(-v, 0.5 * v), "rtl slide");
 }
 
+#[test]
 pub(crate) fn scale_ticks_without_rebuilding() {
     let c = controller();
     let view = ScaleTransition::new(scalar(&c)).child(child_box());
     tick_without_rebuilding(view, &c, 1, scale_by, "scale");
 }
 
+#[test]
 pub(crate) fn rotation_ticks_without_rebuilding() {
     let c = controller();
     let view = RotationTransition::new(scalar(&c)).child(child_box());
@@ -364,6 +368,7 @@ fn assert_between(value: f64, low: f64, high: f64, what: &str) {
 
 /// The child's height scales with the factor and, centred on the axis, the
 /// clipped child overflows the shrunken box equally at both ends.
+#[test]
 pub(crate) fn size_ticks_without_rebuilding() {
     let c = controller();
     let view = SizeTransition::new(scalar(&c)).child(child_box());
@@ -377,6 +382,7 @@ pub(crate) fn size_ticks_without_rebuilding() {
     });
 }
 
+#[test]
 pub(crate) fn align_ticks_without_rebuilding() {
     let c = controller();
     let alignment: std::rc::Rc<dyn Animation<Alignment>> = std::rc::Rc::new(
@@ -394,6 +400,7 @@ pub(crate) fn align_ticks_without_rebuilding() {
     });
 }
 
+#[test]
 pub(crate) fn positioned_ticks_without_rebuilding() {
     let c = controller();
     let rect: std::rc::Rc<dyn Animation<RelativeRect>> = std::rc::Rc::new(
@@ -419,6 +426,7 @@ pub(crate) fn positioned_ticks_without_rebuilding() {
     });
 }
 
+#[test]
 pub(crate) fn decorated_box_ticks_without_rebuilding() {
     let c = controller();
     let decoration: std::rc::Rc<dyn Animation<BoxDecoration>> = std::rc::Rc::new(
@@ -442,6 +450,7 @@ pub(crate) fn decorated_box_ticks_without_rebuilding() {
 
 /// Under reduced motion a registered controller settles on the first tick,
 /// and each transition shows its end value on that frame.
+#[test]
 pub(crate) fn reduced_motion_lands_on_the_end_value() {
     use crate::common::lay_out_animated;
     use flui_animation::MotionOverride;
@@ -518,6 +527,7 @@ pub(crate) fn reduced_motion_lands_on_the_end_value() {
 }
 
 /// Two transitions on one controller both follow the same tick.
+#[test]
 pub(crate) fn shared_controller_moves_both_transitions_on_one_tick() {
     let c = controller();
     let view = Column::new((
@@ -530,6 +540,7 @@ pub(crate) fn shared_controller_moves_both_transitions_on_one_tick() {
 /// A registered controller driven by virtual time: a repeated frame time
 /// paints nothing, a reverse mid-run shows the controller's current value,
 /// and a jump past the end lands on the end value in one frame.
+#[test]
 pub(crate) fn virtual_time_ticks_follow_the_controller_value() {
     let vsync = flui_animation::Vsync::new();
     let owner = AnimationController::builder(Duration::from_millis(300)).build_on(Some(&vsync));
@@ -592,6 +603,7 @@ fn taps_at(
 
 /// A selected path owns its coordinate mapping through delivery, while a
 /// later selection observes the newly committed animation sample.
+#[test]
 pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -683,6 +695,7 @@ pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
     }
 }
 
+#[test]
 pub(crate) fn hit_test_follows_the_painted_transform() {
     let slide = |transform_hit_tests: bool| {
         move |c: &AnimationController, child: GestureDetector| -> BoxedView {
@@ -720,6 +733,7 @@ pub(crate) fn hit_test_follows_the_painted_transform() {
 
 /// A parent rebuild that hands the transition a new animation retargets the
 /// same render object, and the new value shows on that frame.
+#[test]
 pub(crate) fn swapping_the_animation_keeps_the_render_object() {
     let first = controller();
     first.set_value(0.5).expect("no build is running");
@@ -764,6 +778,7 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
 /// -        let motion = Motion::when(source.is_animating());
 /// +        let motion = Motion::when(source.is_animating() || true);
 /// ```
+#[test]
 pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
     let c = controller();
     let slide = SlideTransition::new(fraction(&c, TranslationFraction::new(1.0, 0.0)));
@@ -791,6 +806,7 @@ pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
 
 /// A scale whose reading panics stays where the last one put it, and takes the next one
 /// that can be read.
+#[test]
 pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
     #[derive(Clone, Debug)]
     struct Failing {
@@ -865,6 +881,7 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
 
 /// The same of a decoration, whose animation is a field of the render object: the new one is shown
 /// on the frame of the swap, and a side that changed with it is too.
+#[test]
 pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
     let (first, second) = (controller(), controller());
     let fading = |c: &AnimationController, end| -> std::rc::Rc<dyn Animation<BoxDecoration>> {
@@ -913,6 +930,7 @@ pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
 
 /// Removing one of two transitions on a shared controller leaves the other
 /// subscribed, and ticks after the removal neither panic nor rebuild.
+#[test]
 pub(crate) fn unmounted_transition_leaves_its_sibling_ticking() {
     let c = controller();
     let mut t = Tester::mount(loosely(Column::new((
@@ -937,6 +955,7 @@ pub(crate) fn unmounted_transition_leaves_its_sibling_ticking() {
 
 /// The tree keeps the animation alive while mounted, even after the caller
 /// dropped its own handle, and releases it on unmount.
+#[test]
 pub(crate) fn the_animation_is_released_after_unmount() {
     let c = controller();
     c.set_value(0.5).expect("no build is running");

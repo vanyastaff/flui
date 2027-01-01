@@ -2,11 +2,6 @@
 //! module here (files stay in place) so cargo links ONE binary instead of 49 — cutting
 //! link time and target/ disk. The shared harness is mounted once as `crate::common`.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "scenario functions are rows of the contract tables, so clippy no longer sees them as test functions"
-)]
-
 /// Counts what each test thread asks of the heap, so a contract can hold an
 /// allocation bar (`routable_derive::a_nested_location_allocates_only_its_values`).
 #[global_allocator]
@@ -22,7 +17,6 @@ mod catalog_slider;
 mod collapsing_header;
 mod common;
 mod context_menu_area;
-mod contracts;
 mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;

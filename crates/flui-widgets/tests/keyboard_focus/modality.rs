@@ -210,6 +210,7 @@ fn visible_focus_change_reports_each_edge() {
 }
 /// The ring shows for focus the keyboard or assistive technology moved, and
 /// not once a pointer is in use.
+#[test]
 pub(crate) fn focus_indicator_follows_input_modality() {
     tab_shows_the_ring();
     assistive_focus_shows_the_ring();

@@ -50,6 +50,7 @@ impl StatelessView for Swapper {
     }
 }
 
+#[test]
 pub(crate) fn a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mounted() {
     // The tester mounts the view under a root that forms no render object, so the view's
     // render object is the window's render root, which the window lays out at its own size.
@@ -93,6 +94,7 @@ pub(crate) fn a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mount
 /// Below the root the parent sizes itself from the child it just laid out: the fixture's box
 /// under loose constraints takes the size of the form it holds, which only a replacement laid
 /// out in the frame of the swap gives it.
+#[test]
 pub(crate) fn a_replaced_child_render_object_is_laid_out_in_the_frame_it_is_mounted() {
     let view = |wrapped| Constrain::loose(Size::new(1000.0, 1000.0)).child(Swapper { wrapped });
     let parent_size = |t: &mut Tester| {

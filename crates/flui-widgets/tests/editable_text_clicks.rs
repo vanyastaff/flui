@@ -44,6 +44,7 @@ fn press_again(scene: &mut Scene, mouse: &HeldPointer, offset: usize) {
 /// -.map_or(1, |run| run.count + 1);
 /// +.map_or(1, |_| 1);
 /// ```
+#[test]
 pub(crate) fn a_third_click_selects_a_paragraph_or_a_line() {
     let text = "one two three four five six seven\neight nine";
     let paragraph = 0..34;
@@ -101,6 +102,7 @@ pub(crate) fn a_third_click_selects_a_paragraph_or_a_line() {
 }
 
 /// In a field of one line the third click selects all of it, in one that hides its text too.
+#[test]
 pub(crate) fn a_third_click_in_a_field_of_one_line_selects_all_of_it() {
     for platform in [TargetPlatform::Linux, TargetPlatform::MacOS] {
         for hidden in [false, true] {
@@ -122,6 +124,7 @@ pub(crate) fn a_third_click_in_a_field_of_one_line_selects_all_of_it() {
 }
 
 /// A click later than the double-click interval, or away from the last, begins a run again.
+#[test]
 pub(crate) fn a_late_or_a_distant_click_begins_a_run_again() {
     let text = "one two three four six";
     for (pause, at) in [(Duration::from_secs(2), 1), (BETWEEN, 21)] {
@@ -176,6 +179,7 @@ fn dragged(clicks: usize, from: usize, to: &[usize]) -> Vec<(Range<usize>, usize
 /// -let Some((range, end)) = self.select_unit(drag.unit, position) else {
 /// +let Some((range, end)) = self.select_unit(PressUnit::Character, position) else {
 /// ```
+#[test]
 pub(crate) fn a_drag_goes_on_by_what_the_clicks_selected() {
     assert_eq!(
         dragged(2, 5, &[6, 10, 2, 5]),
@@ -209,6 +213,7 @@ fn shift_click(scene: &mut Scene, offset: usize) {
 /// -let extends = press.modifiers.contains(Modifiers::SHIFT);
 /// +let extends = false;
 /// ```
+#[test]
 pub(crate) fn a_click_with_shift_extends_the_selection() {
     let text = "one two three four";
     for platform in [
@@ -255,6 +260,7 @@ pub(crate) fn a_click_with_shift_extends_the_selection() {
 /// -PressUnit::Paragraph if !self.scrolls => {
 /// +PressUnit::Paragraph if false => {
 /// ```
+#[test]
 pub(crate) fn a_break_does_not_end_what_a_third_click_selects_in_one_line() {
     for hidden in [false, true] {
         let mut scene = Scene::with(
@@ -281,6 +287,7 @@ pub(crate) fn a_break_does_not_end_what_a_third_click_selects_in_one_line() {
 /// -if run.is_some_and(|run| run.count > 1 || run.extends) {
 /// +if run.is_some_and(|run| run.count > 1) {
 /// ```
+#[test]
 pub(crate) fn a_click_with_shift_after_a_click_is_no_double_click() {
     let mut scene = Scene::on(
         TargetPlatform::Windows,
@@ -305,6 +312,7 @@ pub(crate) fn a_click_with_shift_after_a_click_is_no_double_click() {
 /// -if stays && ctrl.caret_byte_offset() == to.offset {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
     let mut scene = Scene::on(
         TargetPlatform::Windows,
@@ -339,6 +347,7 @@ pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
 /// -let offset = text.floor_char_boundary(at.offset);
 /// +let offset = at.offset;
 /// ```
+#[test]
 pub(crate) fn a_third_click_selects_in_a_text_its_commit_cut_short() {
     let controller = Rc::new(OnceCell::<TextEditingController>::new());
     let shortened = Rc::clone(&controller);
@@ -382,6 +391,7 @@ pub(crate) fn a_third_click_selects_in_a_text_its_commit_cut_short() {
 /// -&& contact == Some(run.pointer.id)
 /// +&& contact.is_none()
 /// ```
+#[test]
 pub(crate) fn a_finger_that_slides_ends_the_run() {
     let mut scene = Scene::on(
         TargetPlatform::Android,
@@ -402,6 +412,7 @@ pub(crate) fn a_finger_that_slides_ends_the_run() {
 
 /// A drag by paragraph past the bottom of the field scrolls it, from a paragraph on the last
 /// line it shows too.
+#[test]
 pub(crate) fn a_drag_by_paragraph_past_the_edge_scrolls() {
     let mut scene = Scene::on(
         TargetPlatform::Windows,
@@ -433,6 +444,7 @@ pub(crate) fn a_drag_by_paragraph_past_the_edge_scrolls() {
 /// -.is_some_and(|run| contact == Some(run.pointer.id))
 /// +.is_some_and(|_| contact.is_none())
 /// ```
+#[test]
 pub(crate) fn a_press_taken_away_ends_the_run() {
     let mut scene = Scene::on(
         TargetPlatform::Windows,
@@ -466,6 +478,7 @@ pub(crate) fn a_press_taken_away_ends_the_run() {
 /// -if kind.is_some_and(|kind| self.left_tap(kind, from, position)) {
 /// +if kind.is_some_and(|kind| self.left_tap(kind, from, position) || from != position) {
 /// ```
+#[test]
 pub(crate) fn a_finger_drags_by_word_after_a_double_tap() {
     for lines in [FieldLines::ONE, FieldLines::many(..)] {
         let mut scene = Scene::on(TargetPlatform::Android, "one two three four", lines);
@@ -491,6 +504,7 @@ pub(crate) fn a_finger_drags_by_word_after_a_double_tap() {
 
 /// The drag of a double tap is the field's in a page that scrolls, while a finger that only
 /// drags over the field scrolls the page.
+#[test]
 pub(crate) fn a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls() {
     let page = ScrollController::new();
     let mut scene = Scene::with(
@@ -545,6 +559,7 @@ pub(crate) fn a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls()
 /// -if !own {
 /// +if !own && run.is_some() {
 /// ```
+#[test]
 pub(crate) fn a_second_fingers_double_tap_leaves_the_first_ones_drag() {
     let mut scene = Scene::on(
         TargetPlatform::Android,

@@ -1,6 +1,5 @@
 //! Keyboard focus through the default bindings: activation, the focus
-//! indicator's input modality, and requests on retired nodes. Each file is one
-//! family's rows; `contracts.rs` runs them as `keyboard_focus_contracts`.
+//! indicator's input modality, and requests on retired nodes.
 
 pub(crate) mod activation;
 pub(crate) mod list;

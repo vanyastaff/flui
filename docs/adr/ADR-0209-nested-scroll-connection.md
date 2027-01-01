@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{nested_scroll,interactive_viewer,refresh_indicator,collapsing_header,anchored_drag,scroll}.rs`.
 - **Amended:** 2026-10-17 — §8: a new physics value no longer closes the endpoint (it is taken
   in place, as a snap policy is), and a change that does close it on the same position hands the
   contact, the run and the sequences in progress to the successor. 2026-10-17 — §3 and §7: a
@@ -339,8 +340,10 @@ need their own channel ([followups](https://github.com/vanyastaff/flui/blob/083b
 
 ## Consequences and verification
 
-The `nested_scroll_channel` table in `crates/flui-widgets/tests/contracts.rs`, driven by
-`PointerScript` for touch and mouse at least, holds `list_in_pager_shares_deltas_by_axis`,
+The nested-scroll scenarios in `crates/flui-widgets/tests/` (`nested_scroll.rs`,
+`interactive_viewer.rs`, `refresh_indicator.rs`, `collapsing_header.rs`, `anchored_drag.rs`,
+`scroll.rs`), driven by `PointerScript` or `Tester` gestures for touch and mouse at least, hold
+`list_in_pager_shares_deltas_by_axis`,
 `photo_in_pager_hands_pan_remainder_to_pager` (30° and 50° starts, edge at start, second finger,
 cancel), `pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss`,
 `a_trackpad_pan_and_its_momentum_never_pull`,

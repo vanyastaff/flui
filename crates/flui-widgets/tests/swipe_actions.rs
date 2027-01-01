@@ -1,5 +1,4 @@
-//! `SwipeActions`: rows of the `nested_scroll_channel` table in
-//! `contracts.rs`. A 300 × 60 row at the top of a 300 × 300 window, Pin at
+//! `SwipeActions`: a 300 × 60 row at the top of a 300 × 300 window, Pin at
 //! its leading edge and Delete then Archive at its trailing one; each action
 //! reached by the swipe is the same command the row's alternatives perform
 //! (its matrix rows sit in `gesture_alternatives`).
@@ -132,6 +131,7 @@ fn near(value: f64, target: f64) -> bool {
 /// the reading end the leading one: a release past halfway or a fling leaves
 /// them shown, a short release or a fling back closes the row, and tapping a
 /// revealed action closes the row and performs its command.
+#[test]
 pub(crate) fn swipe_actions_reveal_settle_and_perform_a_tapped_action() {
     for device in DEVICES {
         let log = Log::default();
@@ -190,6 +190,7 @@ pub(crate) fn swipe_actions_reveal_settle_and_perform_a_tapped_action() {
 /// With a full swipe, a release far past the trailing actions performs the
 /// edge's first action once and closes the row; without one, the same
 /// release leaves the actions shown.
+#[test]
 pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
     for device in DEVICES {
         for full_swipe in [true, false] {
@@ -223,6 +224,7 @@ pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
 
 /// Under right-to-left text the trailing actions are at the left: a swipe to
 /// the right reveals them, Delete outermost at the row's left edge.
+#[test]
 pub(crate) fn swipe_actions_mirror_right_to_left() {
     for device in DEVICES {
         let log = Log::default();
@@ -253,6 +255,7 @@ pub(crate) fn swipe_actions_mirror_right_to_left() {
 /// Swipe rows in a vertical list share each contact by axis: a horizontal
 /// swipe opens the row under it and leaves the list, a vertical drag on a row
 /// scrolls the list and leaves the rows closed.
+#[test]
 pub(crate) fn swipe_rows_in_a_vertical_list_share_contacts_by_axis() {
     for device in DEVICES {
         let (log, list) = (Log::default(), ScrollController::new());
@@ -293,6 +296,7 @@ pub(crate) fn swipe_rows_in_a_vertical_list_share_contacts_by_axis() {
 /// side is the operating system's edge swipe (going back): the row does not
 /// take it, and asks the OS to exclude nothing. A mouse there, or a touch
 /// just inside the strip, swipes the row.
+#[test]
 pub(crate) fn swipe_actions_leave_the_system_edges_to_the_os() {
     use flui_platform::input::regions::InputRegionKind;
     let rows: [(&str, Device, f64, f64, f64); 5] = [
@@ -342,6 +346,7 @@ pub(crate) fn swipe_actions_leave_the_system_edges_to_the_os() {
 
 /// Unmounting a row in the middle of a full swipe performs nothing; the row
 /// mounted again rests closed and swipes on.
+#[test]
 pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
     let log = Log::default();
     let options = Options {
@@ -380,6 +385,7 @@ pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
 /// An action that panics leaves the row closed: the close is committed
 /// before the command runs, whether a tap or a full swipe performed it, and
 /// the next swipe works.
+#[test]
 pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
     let log = Log::default();
     let options = Options {
@@ -421,6 +427,7 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
 
 /// A cancelled contact undoes its swipe: past the full swipe it performs
 /// nothing and the row returns closed; from an open row it returns open.
+#[test]
 pub(crate) fn a_cancelled_swipe_returns_where_it_began() {
     let cancelled = |from: f64, to: f64| {
         let (first, rest) = (at(from, 30.0), line(at(from, 30.0), at(to, 30.0), 8));
@@ -457,6 +464,7 @@ pub(crate) fn a_cancelled_swipe_returns_where_it_began() {
 }
 
 /// A row needs an action, and its commands must be told apart.
+#[test]
 pub(crate) fn swipe_actions_refuse_rows_without_distinct_actions() {
     let menu = || SwipeAlternative::PresentedMenu(MenuPresenter::new(|_ctx, _request| {}));
     let none = SwipeActions::try_new(SizedBox::shrink(), [], [], menu());

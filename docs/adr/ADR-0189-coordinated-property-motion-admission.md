@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-09
+- **Revised:** 2026-12-31: widget container and align evidence tests run directly in `crates/flui-widgets/tests/implicit_animations.rs`.
 - **Related:** [ADR-0176](ADR-0176-presentation-animation-playback.md),
   [ADR-0178](ADR-0178-notification-first-failure-custody.md),
   [ADR-0179](ADR-0179-controller-registration-ownership.md)
@@ -75,7 +76,7 @@ and value delivery, ignored refusal, caught preparation panic, cross-owner
 converter reentry, rejected optional-owner registration cleanup and grouped
 removal with cancellation failure and accepted tail delivery.
 
-`animation_and_visibility` mounts
+`crates/flui-widgets/tests/implicit_animations.rs` mounts
 `container_refused_property_motion_preserves_the_admitted_goals` and
 `container_refused_transform_motion_preserves_the_admitted_matrix`, including
 refusal after numeric preparation succeeds. They inspect actual laid-out size

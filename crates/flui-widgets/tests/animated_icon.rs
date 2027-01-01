@@ -79,6 +79,7 @@ fn icon_at(progress: f64) -> AnimatedIcon {
 }
 
 /// Constant data passes its check, and run-time data is refused for each rule it breaks.
+#[test]
 pub(crate) fn icon_data_is_checked() {
     assert_eq!(BAR.check(), Ok(()));
     let bar = |frames: Vec<[f64; 2]>| {
@@ -154,6 +155,7 @@ pub(crate) fn icon_data_is_checked() {
 /// The frame drawn at 0, 0.25, 0.5 and 1, scaled from the 24-unit view box to the icon's
 /// 48 px; progress outside [0, 1] is clamped, and a progress that is not finite keeps the last
 /// finite frame.
+#[test]
 pub(crate) fn the_frame_follows_the_progress() {
     let corner = |laid: &LaidOut| drawn(laid).0[0];
     let at = |progress: f64| {
@@ -195,6 +197,7 @@ pub(crate) fn the_frame_follows_the_progress() {
 
 /// The icon's size and color come from the ambient theme; data that matches the text
 /// direction mirrors under right-to-left text.
+#[test]
 pub(crate) fn theme_and_direction_shape_the_icon() {
     let red = Color::rgb(255, 0, 0);
     let laid = mount(IconTheme::new(
@@ -240,6 +243,7 @@ pub(crate) fn theme_and_direction_shape_the_icon() {
 
 /// Under reduced motion a controller's run lands at its target on the next tick, and the icon
 /// shows the target frame at once; without reduced motion it is part of the way.
+#[test]
 pub(crate) fn reduced_motion_shows_the_target_frame() {
     let run = |reduce: bool| {
         let vsync = Vsync::new();
@@ -273,6 +277,7 @@ pub(crate) fn reduced_motion_shows_the_target_frame() {
 }
 
 /// The label lives on the icon, with no role of its own; the animation is not announced.
+#[test]
 pub(crate) fn the_label_lives_on_the_icon() {
     let mut laid = mount(icon_at(0.5).semantic_label("Menu"));
     laid.enable_semantics();
@@ -292,6 +297,7 @@ pub(crate) fn the_label_lives_on_the_icon() {
 /// `IconData::match_text_direction` flips the glyph in paint under RTL: the painted glyph is
 /// recorded under a transform whose x axis is negated, mapping the icon's box onto itself, and
 /// LTR (or a glyph that does not match the direction) paints it unflipped.
+#[test]
 pub(crate) fn icon_mirrors_under_rtl() {
     /// The x scale and x translation of the transform the glyph paragraph is recorded under,
     /// relative to the icon's own offset.

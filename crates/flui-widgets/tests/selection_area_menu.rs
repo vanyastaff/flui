@@ -458,6 +458,7 @@ fn strings(labels: &[&str]) -> Vec<String> {
 /// -        if self.handles.menu.policy().after_long_press() {
 /// +        if false {
 /// ```
+#[test]
 pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
     let mut scene = HarnessScene::build(
         |area| area.menu_command(GestureCommand::new("Whisper", Whisper)),
@@ -492,6 +493,7 @@ pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
 
 /// The toolbar of a selection that runs past the box which clips its text is centred over what the
 /// box shows of it, and stays so when a neighbour gives the text a wider box.
+#[test]
 pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection() {
     use flui_painting::typography::{TextOverflow, TextWrap};
 
@@ -543,6 +545,7 @@ pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selectio
 /// -        let listener = listener.recognizer_when(&self.secondary_tap, move |_| has_menu);
 /// +        let listener = listener.recognizer_when(&self.secondary_tap, |_| false);
 /// ```
+#[test]
 pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     let mut scene = Scene::with(|area| area);
     let word = scene.along(width_of("alpha be"));
@@ -588,6 +591,7 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
 /// -        if let Some(held) = held {
 /// +        if let Some(held) = held.filter(|_| false) {
 /// ```
+#[test]
 pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
     let area = SelectionArea::new(Text::new(WORDS).style(style()));
     let controller = TextEditingController::with_text(WORDS);
@@ -630,6 +634,7 @@ pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
 /// -        .child(actions)
 /// +        semantics.child(actions)
 /// ```
+#[test]
 pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
     let mut scene = HarnessScene::with(|area| area);
     scene.select_word(scene.along(width_of("alpha be")));
@@ -679,6 +684,7 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
 /// -        if self.handles.menu.policy().after_handle_drag() {
 /// +        if false {
 /// ```
+#[test]
 pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
     let mut scene = Scene::with(|area| area);
     let word = scene.along(width_of("alpha be"));
@@ -723,6 +729,7 @@ pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
 /// -        let has_menu = view.model.handles.menu.look().is_some();
 /// +        let has_menu = true;
 /// ```
+#[test]
 pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
     let enclosing = |page: BoxedView| {
         ContextMenuArea::try_new(GestureCommand::new("Shout", Shout), [])
@@ -759,6 +766,7 @@ pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
 /// -            self.hide_toolbar(&mut failure);
 ///  self.show_toolbar(&mut failure);
 /// ```
+#[test]
 pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
     let off = Rc::new(Cell::new(false));
     let count: Rc<RefCell<Option<Signal<u32>>>> = Rc::default();
@@ -830,6 +838,7 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
 /// -            view.magnifier.as_ref(),
 /// +            None,
 /// ```
+#[test]
 pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     use flui_testing::replay::TouchScript;
     use flui_widgets::{MagnifierInfo, PlainMagnifier};
@@ -943,6 +952,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 /// -        let along = held.dx - end.dx;
 /// +        let along = 0.0;
 /// ```
+#[test]
 pub(crate) fn an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks() {
     use flui_platform::HapticFeedback;
     use flui_testing::replay::TouchScript;

@@ -102,6 +102,7 @@ fn seeded() -> NavigatorHandle {
 /// -                    if already_manual {
 /// +                    if true {
 /// ```
+#[test]
 pub(crate) fn a_hero_push_flight_runs_and_settles() {
     let vsync = Vsync::new();
     let navigator = seeded();
@@ -116,6 +117,7 @@ pub(crate) fn a_hero_push_flight_runs_and_settles() {
     assert_eq!(navigator.route_ids().len(), 2, "the push completed");
 }
 
+#[test]
 pub(crate) fn replacing_the_hero_observer_inside_its_builder_cancels_the_flight() {
     for divert in [false, true] {
         let vsync = Vsync::new();
@@ -193,6 +195,7 @@ pub(crate) fn replacing_the_hero_observer_inside_its_builder_cancels_the_flight(
     }
 }
 
+#[test]
 pub(crate) fn replacing_the_hero_observer_cancels_queued_measurement() {
     let vsync = Vsync::new();
     let navigator = seeded();
@@ -213,6 +216,7 @@ pub(crate) fn replacing_the_hero_observer_cancels_queued_measurement() {
     assert_eq!(end, 0);
 }
 
+#[test]
 pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight() {
     for divert in [false, true] {
         let vsync = Vsync::new();
@@ -278,6 +282,7 @@ pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight
     }
 }
 
+#[test]
 pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail() {
     for behavior in ["cancel", "one_failure", "competing"] {
         let replace = behavior == "cancel";

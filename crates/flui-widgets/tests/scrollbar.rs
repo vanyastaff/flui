@@ -1,7 +1,6 @@
 //! `Scrollbar`: the bar's geometry along both axes and both text directions,
 //! its input (thumb drag, track paging, the wheel over it), its fade, and the
 //! scroll observer scope that binds it to the scroll view nearest below.
-//! Rows of the `scrollbar` table in `contracts.rs`.
 //!
 //! The rows run on the scenario `Tester`; a thumb's look is read from `Frame::draw_list`.
 
@@ -135,6 +134,7 @@ fn wheel_line(t: &mut Tester, x: f64, y: f64) {
 /// of the track as the position goes from one end to the other, and it sits
 /// on the trailing edge of a vertical list (the left one under RTL), the
 /// bottom of a horizontal one, and starts from the far end when reversed.
+#[test]
 pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
     fn vertical() {
         let scroll = ScrollController::new();
@@ -286,6 +286,7 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
 
 /// The thumb never leaves a track shorter than its minimum length, and past
 /// either end it shrinks with the overscroll below that minimum.
+#[test]
 pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() {
     fn short_track() {
         let scroll = ScrollController::new();
@@ -366,6 +367,7 @@ pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() 
 }
 
 /// A scroll frame repaints the bar and rebuilds nothing.
+#[test]
 pub(crate) fn scrolling_repaints_the_bar_without_rebuilding() {
     let scroll = ScrollController::new();
     let mut t = mount(shown(column(&scroll, 3000.0)));
@@ -386,6 +388,7 @@ pub(crate) fn scrolling_repaints_the_bar_without_rebuilding() {
 /// Dragging the thumb moves the position by the content the thumb's travel
 /// stands for, with a mouse as with a finger, and takes the position from a
 /// running animation before it moves.
+#[test]
 pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
     fn drag(device: PointerDevice) {
         let scroll = ScrollController::new();
@@ -459,6 +462,7 @@ pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
 
 /// A tap on the track pages toward it by most of a viewport; a tap on the
 /// thumb does not page; a wheel over the bar scrolls what it follows.
+#[test]
 pub(crate) fn the_track_pages_and_the_wheel_scrolls_over_the_bar() {
     let scroll = ScrollController::new();
     let mut t = mount(shown(column(&scroll, 3000.0)));
@@ -504,6 +508,7 @@ fn system_scroll_bars(preferences: ScrollBarPreferences) -> SystemPreferences {
 /// -        if landing == Landing::Track && self.jumps_to_spot() {
 /// +        if landing == Landing::Track && self.jumps_to_spot() && false {
 /// ```
+#[test]
 pub(crate) fn a_track_tap_jumps_to_the_spot_where_the_system_asks() {
     for (track_click, after_tap) in [
         // 300 of 3000 show: a thumb of 30 travels 270; its middle at 150 is
@@ -578,6 +583,7 @@ pub(crate) fn a_track_tap_jumps_to_the_spot_where_the_system_asks() {
 /// -            .unwrap_or_else(|| self.system.get().visibility() == Some(ScrollBarVisibility::Always))
 /// +            .unwrap_or(false)
 /// ```
+#[test]
 pub(crate) fn an_unset_thumb_follows_the_systems_scroll_bar_visibility() {
     let always = system_scroll_bars(
         ScrollBarPreferences::default().with_visibility(ScrollBarVisibility::Always),
@@ -627,6 +633,7 @@ pub(crate) fn an_unset_thumb_follows_the_systems_scroll_bar_visibility() {
 
 /// The bar shows while its scroll view scrolls or jumps, stays for the time
 /// to fade, then fades out; under reduced motion it appears and goes at once.
+#[test]
 pub(crate) fn the_bar_fades_in_while_scrolling_and_out_after_it_stops() {
     fn faded(reduced: bool) {
         let scroll = ScrollController::new();
@@ -699,6 +706,7 @@ pub(crate) fn the_bar_fades_in_while_scrolling_and_out_after_it_stops() {
 /// A bar follows the scroll view at depth zero below it: a list nested inside
 /// that one neither replaces nor moves the outer bar, and a bar over the
 /// nested list follows it alone.
+#[test]
 pub(crate) fn a_bar_follows_the_nearest_scroll_view_and_ignores_nested_ones() {
     let outer = ScrollController::new();
     let inner = ScrollController::new();
@@ -756,6 +764,7 @@ pub(crate) fn a_bar_follows_the_nearest_scroll_view_and_ignores_nested_ones() {
 
 /// A bar follows the scroll view that replaces the one it followed, and a
 /// controller handed to the same scroll view.
+#[test]
 pub(crate) fn a_bar_follows_a_replaced_scroll_view_or_controller() {
     let first = ScrollController::new();
     let second = ScrollController::new();
@@ -788,6 +797,7 @@ pub(crate) fn a_bar_follows_a_replaced_scroll_view_or_controller() {
 
 /// A `ScrollBehavior` adds its bar to every scroll view under it, except one
 /// a bar above already follows.
+#[test]
 pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
     #[derive(Debug)]
     struct Bars;
@@ -985,6 +995,7 @@ fn a_scrollbar_over_two_scroll_views_leaves_the_earlier_one_its_behavior_bar() {
 /// debug builds report: its painter panics, and the frame reports that paint
 /// panic (ADR-0478).
 #[cfg(debug_assertions)]
+#[test]
 pub(crate) fn a_shown_thumb_without_a_scroll_view_fails_loudly() {
     if crate::common::is_not_for_recomputation("the bar panics again at each paint") {
         return;
@@ -1010,6 +1021,7 @@ pub(crate) fn a_shown_thumb_without_a_scroll_view_fails_loudly() {
 
 /// A line of the wheel over the bar moves the list as far as over its
 /// content, by the distances the scroll view names.
+#[test]
 pub(crate) fn a_wheel_over_the_bar_keeps_the_scroll_views_line_distance() {
     // Each tick goes to a fresh tree, so no latch from the first carries
     // the second to the content.
@@ -1029,6 +1041,7 @@ pub(crate) fn a_wheel_over_the_bar_keeps_the_scroll_views_line_distance() {
 
 /// A bar that starts following a scroll view already under way shows for
 /// that run, though no change of activity follows.
+#[test]
 pub(crate) fn a_bar_attached_mid_scroll_shows_for_the_run_under_way() {
     let scroll = ScrollController::new();
     let layout = |with_bar: bool| {
@@ -1069,6 +1082,7 @@ pub(crate) fn a_bar_attached_mid_scroll_shows_for_the_run_under_way() {
 
 /// A second finger that lands on the content or the track while the first
 /// holds the thumb leaves the first finger's drag of the thumb as it was.
+#[test]
 pub(crate) fn a_second_finger_leaves_the_thumb_drag_to_the_first() {
     for (name, second) in [("content", at(150.0, 150.0)), ("track", at(297.0, 250.0))] {
         let scroll = ScrollController::new();
@@ -1187,6 +1201,7 @@ impl std::fmt::Debug for FollowingState {
 /// A bar that turns to another controller tells the scroll view under it, though nothing
 /// else of that scroll view changed: its behavior gives it a bar of its own, and takes the
 /// bar away again when the explicit one comes back.
+#[test]
 pub(crate) fn a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar() {
     #[derive(Debug)]
     struct Bars;
@@ -1237,6 +1252,7 @@ pub(crate) fn a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_
 /// Hovering the thumb or track, or dragging the thumb across the content,
 /// shows the basic arrow cursor even when an ancestor or descendant sets
 /// `CursorIcon::Text`; over the content itself, the text cursor stays.
+#[test]
 pub(crate) fn hovering_or_dragging_the_scrollbar_uses_the_basic_cursor() {
     use flui_interaction::events::{Cursor, CursorIcon};
     use flui_protocol::geometry::LogicalPoint;

@@ -149,6 +149,7 @@ fn span(anchor: &SemanticsAnchor, from: usize, to: usize) -> DocumentSelection {
 /// text and nothing, and reads back what the area holds; the area's listener
 /// hears each change as programmatic and the controller notifies after each,
 /// and a selection the area already holds is no change.
+#[test]
 pub(crate) fn a_controller_selects_reads_and_clears() {
     let mut scene = Scene::new();
     let texts = scene.controller.texts();
@@ -217,6 +218,7 @@ pub(crate) fn a_controller_selects_reads_and_clears() {
 
 /// A controller's selection does not take the focus, so the keys do not
 /// reach the area until the user selects in it.
+#[test]
 pub(crate) fn a_controller_selection_leaves_the_focus_where_it_is() {
     let mut scene = Scene::new();
     let first = scene.controller.texts()[0].clone();
@@ -239,6 +241,7 @@ pub(crate) fn a_controller_selection_leaves_the_focus_where_it_is() {
 /// text's end or inside a character; the selection and the listener are
 /// left alone. A controller given to no area, or to an area that left, is
 /// not attached.
+#[test]
 pub(crate) fn a_controller_refuses_ends_the_area_does_not_present() {
     let detached = SelectionController::new();
     assert_eq!(
@@ -300,6 +303,7 @@ pub(crate) fn a_controller_refuses_ends_the_area_does_not_present() {
 
 /// The listener hears what made each change: a mouse drag, a key, a text
 /// that left while holding an end, and a controller.
+#[test]
 pub(crate) fn the_listener_hears_what_changed_the_selection() {
     let mut scene = Scene::new();
     let (from, to) = (scene.at(FIRST, 0.0), scene.at(SECOND, 1.0));
@@ -334,6 +338,7 @@ pub(crate) fn the_listener_hears_what_changed_the_selection() {
 
 /// A listener that panics on a controller's change still lets the
 /// controller notify; the panic reaches the caller afterwards.
+#[test]
 pub(crate) fn a_panicking_listener_still_lets_the_controller_notify() {
     let controller = SelectionController::new();
     let notified = Rc::new(Cell::new(0));
@@ -373,6 +378,7 @@ impl StatelessView for SelectsInBuild {
 
 /// A controller called while an element builds refuses before anything
 /// changes: no selection, no report, no notification.
+#[test]
 pub(crate) fn a_controller_refuses_a_change_during_a_build() {
     let mut scene = Scene::new();
     let answer = Rc::new(RefCell::new(None));
@@ -454,6 +460,7 @@ fn named(names: &[&'static str]) -> BoxedView {
 /// -        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
 /// +        let Some(selection) = selection else {
 /// ```
+#[test]
 pub(crate) fn an_end_inside_a_new_character_stands_before_it() {
     let shown = |words| Column::new(vec![Text::new(words).boxed()]).boxed();
     let mut scene = Scene::new();
@@ -500,6 +507,7 @@ pub(crate) fn an_end_inside_a_new_character_stands_before_it() {
 /// -            this.follow_order();
 /// +            let _ = this;
 /// ```
+#[test]
 pub(crate) fn texts_that_change_places_take_their_part_of_the_selection() {
     let mut scene = Scene::new();
     scene.replace(named(&["one", "two", "three", "four"]));
@@ -543,6 +551,7 @@ pub(crate) fn texts_that_change_places_take_their_part_of_the_selection() {
 /// -        self.ordered().iter().all(follows)
 /// +        self.ordered().len() == self.parts_order.borrow().len()
 /// ```
+#[test]
 pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
     let page = |hides: bool| {
         Column::new((
@@ -577,6 +586,7 @@ pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
 /// -            TextsChange::Left(text) => holds_an_end(text) || self.drag_began_in(text),
 /// +            TextsChange::Left(text) => holds_an_end(text),
 /// ```
+#[test]
 pub(crate) fn a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of() {
     let mut scene = Scene::new();
     scene.replace(named(&["one", "two", "three"]));

@@ -79,6 +79,7 @@ fn shown(t: &mut Tester) -> Vec<String> {
 /// -        let controller = self.in_use().clone();
 /// +        let controller = self.own.clone();
 /// ```
+#[test]
 pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
     let controller = ToolbarItemsController::new();
     let offered: Rc<RefCell<Vec<Range<usize>>>> = Rc::default();
@@ -125,6 +126,7 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
 /// src/text/selection_menu/toolbar_items.rs
 /// -            self.own.inner.expanded.set(false);
 /// ```
+#[test]
 pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_change() {
     let mut t = mount(ToolbarItems::new(items(3)));
     let row = shown(&mut t);
@@ -167,6 +169,7 @@ pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_chan
 /// -        ExcludeFocus::new(ToolbarRow {
 /// +        (ToolbarRow {
 /// ```
+#[test]
 pub(crate) fn nothing_in_a_toolbar_takes_the_focus() {
     let node = FocusNode::with_debug_label("item");
     let focusable = Focus::new(SizedBox::new(40.0, 20.0))

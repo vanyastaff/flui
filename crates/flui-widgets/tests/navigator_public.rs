@@ -110,6 +110,7 @@ fn default_back_stack_parser_failure_destroys_accepted_routes() {
     });
 }
 
+#[test]
 pub(crate) fn delivered_route_results_remain_completed() {
     use std::future::Future as _;
     use std::pin::Pin;
@@ -209,6 +210,7 @@ fn leaf(_ctx: &dyn BuildContext) -> BoxedView {
 
 /// An application finishes its authored page entrance without canceling the
 /// navigator's original completion future or leaving the old page alive.
+#[test]
 pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route() {
     use std::cell::Cell;
     use std::time::Duration;
@@ -462,6 +464,7 @@ impl NavigatorRoute for DeferredExitRoute {
 /// +let mismatched = typed.is_none();
 /// +if mismatched { drop(value); None } else { value }
 /// ```
+#[test]
 pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_history_lock() {
     thread_local! {
         static OWNER_NAVIGATOR: RefCell<Option<NavigatorHandle>> = const { RefCell::new(None) };
@@ -553,6 +556,7 @@ pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_histor
 /// -        failure.contain(|| report_undelivered("maybe_pop", undelivered));
 /// +        drop(undelivered);
 /// ```
+#[test]
 pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
     /// Drive one scenario and report how many "no route" warnings it emitted.
     fn warnings_from(drive: impl FnOnce(&NavigatorHandle)) -> Vec<String> {

@@ -74,6 +74,7 @@ fn width(laid: &crate::common::LaidOut) -> f64 {
     laid.size(laid.current_root()).width
 }
 
+#[test]
 pub(crate) fn an_active_size_run_migrates_between_registries() {
     let old = Vsync::new();
     let next = Vsync::new();
@@ -107,6 +108,7 @@ pub(crate) fn an_active_size_run_migrates_between_registries() {
     assert!(next.is_empty(), "unmount withdraws the active size run");
 }
 
+#[test]
 pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
     let vsync = Vsync::new();
     let side = Rc::new(RefCell::new(20.0));
@@ -162,6 +164,7 @@ pub(crate) fn animated_size_interpolates_to_a_new_child_size_over_frames() {
 
 /// The box follows a child that animates itself and rests with it, however many frames that takes, so
 /// that the next change is animated and not taken at once.
+#[test]
 pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
     // Among these runs are ones that end at the ninth and at the eighteenth change in a row, where a
     // node that asks for its own layouts is heard no more.
@@ -202,6 +205,7 @@ pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
     }
 }
 
+#[test]
 pub(crate) fn animated_size_completion_writes_a_signal_after_build() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_view::SignalWriteExt;
@@ -245,6 +249,7 @@ pub(crate) fn animated_size_completion_writes_a_signal_after_build() {
     }
 }
 
+#[test]
 pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_animation::MotionClock;
@@ -358,6 +363,7 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
 /// overshoots, is still short of the target where a 200 ms curve would have
 /// arrived, settles exactly, and a retarget mid-flight starts from the size
 /// shown.
+#[test]
 pub(crate) fn animated_size_defaults_to_a_critically_damped_spring() {
     let registry = Vsync::new();
     let tree = |side: f64| {
@@ -404,6 +410,7 @@ fn spring(stiffness: f64, ratio: f64) -> SpringDescription {
 
 /// A resize retargeted mid-flight carries the laid-out size's velocity into
 /// the new run instead of restarting from rest.
+#[test]
 pub(crate) fn size_retarget_preserves_the_laid_out_velocity() {
     let registry = Vsync::new();
     let tree = |side: f64| {
@@ -437,6 +444,7 @@ pub(crate) fn size_retarget_preserves_the_laid_out_velocity() {
 }
 
 /// An underdamped spring overshoots the new size, then settles exactly on it.
+#[test]
 pub(crate) fn an_underdamped_spring_overshoots_the_new_size_and_settles() {
     let registry = Vsync::new();
     let tree = |side: f64| {
@@ -467,6 +475,7 @@ pub(crate) fn an_underdamped_spring_overshoots_the_new_size_and_settles() {
 
 /// Under reduced motion even a spring far too slow to settle within any
 /// probe lands on the new size in the first frame.
+#[test]
 pub(crate) fn a_slow_spring_lands_on_the_new_size_under_reduced_motion() {
     use flui_animation::MotionOverride;
 
@@ -492,6 +501,7 @@ pub(crate) fn a_slow_spring_lands_on_the_new_size_under_reduced_motion() {
 
 /// A rebuild that changes only the motion while a resize is in flight keeps
 /// the size shown, and the run still lands on the target.
+#[test]
 pub(crate) fn a_motion_change_mid_resize_keeps_the_size_shown() {
     let registry = Vsync::new();
     let tree = |motion: MotionSpec, side: f64| {
@@ -534,6 +544,7 @@ pub(crate) fn a_motion_change_mid_resize_keeps_the_size_shown() {
 
 /// A spring that finishes before the next layout completes the resize once:
 /// the size at its target is not run again.
+#[test]
 pub(crate) fn a_spring_finishing_before_layout_completes_once() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_animation::MotionClock;
@@ -575,6 +586,7 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
 /// A resize thousands of pixels long comes to rest in geometry units: its
 /// last moving frame is already within a hundredth of a pixel or so of the
 /// target, so landing does not jump.
+#[test]
 pub(crate) fn a_long_spring_resize_lands_without_a_jump() {
     let registry = Vsync::new();
     let tree = |side: f64| {
@@ -604,6 +616,7 @@ pub(crate) fn a_long_spring_resize_lands_without_a_jump() {
 /// A curve resize follows the same motion segment as every implicit value,
 /// starting and arriving at rest: a linear 100 ms run at a quarter of its
 /// duration shows `3t² − 2t³ = 0.15625` of the span, not the raw 0.25.
+#[test]
 pub(crate) fn a_curve_resize_follows_the_motion_segment() {
     let registry = Vsync::new();
     let tree = |side: f64| {
@@ -630,6 +643,7 @@ pub(crate) fn a_curve_resize_follows_the_motion_segment() {
 /// One rebuild that changes both the child size and the motion (here to an
 /// instant one) retargets the run in flight once: the run it displaced never
 /// reached its old target, so only the last resize completes.
+#[test]
 pub(crate) fn a_size_and_motion_change_together_complete_one_resize() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_view::SignalWriteExt;

@@ -51,6 +51,7 @@ impl StatelessView for BoxBuilder {
     }
 }
 
+#[test]
 pub(crate) fn component_child_keeps_slot_order_before_a_render_sibling() {
     // Row 300 wide: a component child FIRST (builds its box in a later
     // iteration), a directly-rendered box SECOND. Slot order must win.
@@ -81,6 +82,7 @@ pub(crate) fn component_child_keeps_slot_order_before_a_render_sibling() {
 
 /// An array of children of one type lays out like the tuple of the same
 /// children: one child per element, in array order.
+#[test]
 pub(crate) fn an_array_of_children_lays_out_in_array_order() {
     let mut t = mount_tight(
         300.0,
@@ -152,6 +154,7 @@ impl Container {
 /// through the sliver's child manager. Its containers still keep their
 /// render children in element-slot order: the deferred first child stays
 /// first instead of being laid out after its render sibling.
+#[test]
 pub(crate) fn a_lazy_list_item_keeps_its_containers_children_in_slot_order() {
     for container in [
         Container::Row,
@@ -245,6 +248,7 @@ fn keyed_column(ids: &[u32]) -> Column {
 /// that stays, the same render object, at its new slot, and lays the rows out in that order;
 /// rows inserted between the kept ones in the same update land at their slots too. A second
 /// update that also drops the unkeyed box at the top keeps them the same way.
+#[test]
 pub(crate) fn a_column_dropping_most_of_its_keyed_rows_keeps_the_rest_in_slot_order() {
     const ROWS: u32 = 400;
     let in_space = |column: Column| Constrain::tight(Size::new(1_000.0, 2_000.0)).child(column);

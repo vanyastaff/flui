@@ -240,6 +240,7 @@ fn paragraph(t: &mut Tester) -> (flui_foundation::RenderId, Size) {
     (laid.render, laid.size.expect("the paragraph is laid out"))
 }
 
+#[test]
 pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
     let c = Counters {
         size: count(),
@@ -275,6 +276,7 @@ pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
 }
 
 /// Provider updates must reach retained text through its inherited dependency.
+#[test]
 pub(crate) fn a_text_scale_change_relayouts_a_preserved_text_subtree() {
     use flui_painting::typography::TextStyle;
     use flui_view::ViewExt;
@@ -402,6 +404,7 @@ pub(crate) fn a_text_scale_change_relayouts_a_preserved_text_subtree() {
     }
 }
 
+#[test]
 pub(crate) fn a_build_that_panics_before_reading_keeps_its_dependency() {
     // Reset-on-build must not treat a recovered panic as "read nothing": the
     // element would lose its dependency and never rebuild after the failing
@@ -457,6 +460,7 @@ fn keyboard_over_home_indicator(keyboard_bottom: f64) -> MediaQueryData {
 
 /// A literal built from `view_padding` and `view_insets` reports the derived
 /// padding, and it never goes negative.
+#[test]
 pub(crate) fn padding_is_derived_from_view_padding_and_view_insets() {
     use flui_foundation::geometry::EdgeInsets;
 
@@ -476,6 +480,7 @@ pub(crate) fn padding_is_derived_from_view_padding_and_view_insets() {
 
 /// Consuming or overriding padding keeps `padding()` equal to what the
 /// consumer meant.
+#[test]
 pub(crate) fn consuming_and_overriding_padding_updates_its_sources() {
     let mut data = keyboard_over_home_indicator(20.0);
     data.remove_bottom_padding();
@@ -489,6 +494,7 @@ pub(crate) fn consuming_and_overriding_padding_updates_its_sources() {
 /// A keyboard that covers the home-indicator area must leave nothing for a
 /// `SafeArea` to reserve: `padding` is the part of `view_padding` the
 /// `view_insets` do not already cover.
+#[test]
 pub(crate) fn safe_area_reserves_the_home_indicator_only_while_the_keyboard_is_down() {
     use flui_widgets::SafeArea;
 
@@ -531,6 +537,7 @@ pub(crate) fn safe_area_reserves_the_home_indicator_only_while_the_keyboard_is_d
 }
 
 /// Consuming the bottom view inset keeps all three fields consistent.
+#[test]
 pub(crate) fn removing_the_bottom_view_inset_shrinks_view_padding_by_what_it_covered() {
     let mut data = keyboard_over_home_indicator(20.0);
     assert_eq!(data.padding().bottom, 14.0);

@@ -113,6 +113,7 @@ fn key(t: &mut Tester, named: NamedKey) -> bool {
     down(t, &Key::Named(named))
 }
 
+#[test]
 pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapping() {
     fn check(space: Constrain) {
         let log = Proposals::default();
@@ -156,6 +157,7 @@ pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapp
     );
 }
 
+#[test]
 pub(crate) fn slider_drag_proposals_do_not_commit_without_parent_update() {
     let log = Proposals::default();
     let mut t = semantic_mount(&log);
@@ -205,6 +207,7 @@ pub(crate) fn slider_drag_proposals_do_not_commit_without_parent_update() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn slider_ambient_rtl_and_explicit_override_mirror_input_and_thumb() {
     let log = Proposals::default();
     let mut t = in_window(
@@ -235,6 +238,7 @@ pub(crate) fn slider_ambient_rtl_and_explicit_override_mirror_input_and_thumb() 
     t.finish();
 }
 
+#[test]
 pub(crate) fn slider_extreme_range_interpolation_and_step_remain_finite() {
     let log = Proposals::default();
     let mut t = in_window(
@@ -267,6 +271,7 @@ pub(crate) fn slider_extreme_range_interpolation_and_step_remain_finite() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn slider_degenerate_geometry_or_span_is_inert() {
     let log = Proposals::default();
     let mut t = mount(Constrain::tight(Size::new(0.0, 32.0)), standard(&log));
@@ -323,6 +328,7 @@ pub(crate) fn slider_degenerate_geometry_or_span_is_inert() {
     numeric.finish();
 }
 
+#[test]
 pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals() {
     let log = Proposals::default();
     let mut t = semantic_mount(&log);
@@ -406,6 +412,7 @@ pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals(
     tiny.finish();
 }
 
+#[test]
 pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions() {
     let log = Proposals::default();
     let replacement = Proposals::default();
@@ -493,6 +500,7 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
     t.finish();
 }
 
+#[test]
 pub(crate) fn slider_focus_manager_close_during_pointer_focus_rejects_proposal() {
     let log = Proposals::default();
     let mut t = in_window(standard(&log), 100, 32);

@@ -44,6 +44,7 @@ fn mouse() -> HeldPointer {
     HeldPointer::mouse()
 }
 
+#[test]
 pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::Alignment;
@@ -114,6 +115,7 @@ pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
     }
 }
 
+#[test]
 pub(crate) fn binding_admits_distinct_drag_sequences_when_pointer_ids_are_reused() {
     use std::{cell::RefCell, rc::Rc};
     let admitted = Rc::new(RefCell::new(Vec::new()));
@@ -153,6 +155,7 @@ pub(crate) fn binding_admits_distinct_drag_sequences_when_pointer_ids_are_reused
     t.finish();
 }
 
+#[test]
 pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
     use flui_foundation::geometry::{Offset, Point};
     use flui_interaction::events::{
@@ -298,6 +301,7 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
 
 /// A pan inside `PanClaimRegion(PanClaim::None)` keeps a horizontal contact an
 /// enclosing horizontal drag would otherwise own (ADR-0208 rule 1).
+#[test]
 pub(crate) fn pan_claim_region_keeps_the_pan_from_an_enclosing_drag() {
     use flui_interaction::gesture::PanClaim;
     use flui_view::BoxedView;
@@ -334,6 +338,7 @@ pub(crate) fn pan_claim_region_keeps_the_pan_from_an_enclosing_drag() {
 /// A detector whose tap and double tap would wait past the preset's
 /// `max_resolution_delay` reports the refused composition as a build
 /// diagnostic (ADR-0208 §3), and its tap still works uncomposed.
+#[test]
 pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
     use std::time::Duration;
     let taps = Arc::new(AtomicUsize::new(0));
@@ -372,6 +377,7 @@ pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
 /// A detector's drag and transform slots carry the recognizers' locks: a
 /// railed pan that starts near the horizontal axis moves on it alone, and a
 /// transform locked against rotation that begins as a pan does not turn.
+#[test]
 pub(crate) fn drag_and_transform_slots_carry_their_locks() {
     use flui_interaction::gesture::{AxisLock, TransformLock};
     use std::{cell::RefCell, rc::Rc};
@@ -558,6 +564,7 @@ impl std::fmt::Debug for SwitchingScopeState {
 /// above a pan turns into a `PanClaim::None` region, the pan keeps the
 /// horizontal contact the enclosing drag took before; and a rebuilt
 /// `PanClaimRegion` is the same region, so the recognizers inside it stay.
+#[test]
 pub(crate) fn recognizers_follow_a_changed_arena_scope() {
     use flui_interaction::gesture::PanClaim;
     use flui_view::prelude::IntoView;
@@ -647,6 +654,7 @@ impl flui_widgets::GestureRecognizerFactory for CountingPan {
 /// A rebuild that retires a recognizer whose cancellation panics still
 /// reconfigures the recognizers it keeps: the kept tap reads the new
 /// factory's configuration.
+#[test]
 pub(crate) fn a_retired_recognizer_panicking_on_cancel_leaves_the_kept_ones_updated() {
     use flui_view::prelude::IntoView;
     use std::cell::Cell;
@@ -780,6 +788,7 @@ impl std::fmt::Debug for RebuildingState {
 /// scales and never pans. The transform's scale needs two contacts, so on a
 /// lone contact it does not take the motion from the pan; it used to, and the
 /// pan was cancelled on every one-contact drag while the scale never started.
+#[test]
 pub(crate) fn drag_and_transform_slots_split_one_contact_from_two() {
     use flui_protocol::input::ActionSequence;
     use std::{cell::RefCell, rc::Rc};
@@ -885,6 +894,7 @@ impl flui_view::ViewState<ComposedDetector> for ComposedDetectorState {
     }
 }
 
+#[test]
 pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
     use std::time::Duration;
     for double in [false, true] {
@@ -959,6 +969,7 @@ impl flui_view::ViewState<ConfiguredGesture> for ConfiguredGestureState {
     }
 }
 
+#[test]
 pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
     use std::{cell::Cell, rc::Rc};
 
@@ -1052,6 +1063,7 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
     }
 }
 
+#[test]
 pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
     use std::{cell::Cell, rc::Rc};
 
@@ -1119,6 +1131,7 @@ pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
     }
 }
 
+#[test]
 pub(crate) fn scoped_settings_control_gesture_deadlines() {
     use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -1184,6 +1197,7 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
     }
 }
 
+#[test]
 pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_foundation::geometry::Offset;
@@ -1280,6 +1294,7 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recovers() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_foundation::geometry::Offset;
@@ -1428,6 +1443,7 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
     }
 }
 
+#[test]
 pub(crate) fn authored_settings_replace_active_owners_and_preserve_equal_profiles() {
     crate::common::cases::run_cases(
         "authored drag owner replacement",
@@ -1581,6 +1597,7 @@ fn authored_drag_owner_replacement(horizontal: bool) {
     }
 }
 
+#[test]
 pub(crate) fn authored_settings_retire_tap_candidates_and_deadlines() {
     crate::common::cases::run_cases(
         "authored contact owner replacement",
@@ -1690,6 +1707,7 @@ fn authored_contact_owner_replacement(family: &'static str) {
     t.finish();
 }
 
+#[test]
 pub(crate) fn authored_settings_retire_native_scale_session_before_fresh_admission() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_foundation::geometry::Point;
@@ -1775,6 +1793,7 @@ pub(crate) fn authored_settings_retire_native_scale_session_before_fresh_admissi
     t.finish();
 }
 
+#[test]
 pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
     use std::{cell::Cell, rc::Rc};
 
@@ -1896,6 +1915,7 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn mounted_native_begin_refused_by_touch_cannot_claim_after_touch_terminal() {
     use std::{cell::Cell, rc::Rc};
 
@@ -1980,6 +2000,7 @@ pub(crate) fn mounted_native_begin_refused_by_touch_cannot_claim_after_touch_ter
     t.finish();
 }
 
+#[test]
 pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_view::{IntoView, SignalWriteExt, ViewExt};
@@ -2052,6 +2073,7 @@ pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn gesture_detector_fires_on_tap_for_a_down_up_on_the_child() {
     let taps = Arc::new(AtomicUsize::new(0));
     let in_cb = Arc::clone(&taps);
@@ -2103,6 +2125,7 @@ impl flui_view::ViewState<CountsMounts> for CountsMountsState {
 /// Setting and clearing `on_tap` (a button being enabled and disabled)
 /// updates the detector in place: the child keeps its state, and a tap
 /// reaches the handler once one is set again.
+#[test]
 pub(crate) fn toggling_on_tap_keeps_the_child_state() {
     let mounts = Arc::new(AtomicUsize::new(0));
     let taps = Arc::new(AtomicUsize::new(0));
@@ -2135,6 +2158,7 @@ pub(crate) fn toggling_on_tap_keeps_the_child_state() {
 /// member not to reject, wins. A drag past the slop makes the tap recognizer
 /// reject itself, leaving the pan recognizer as the last remaining (and thus
 /// winning) member.
+#[test]
 pub(crate) fn gesture_detector_recognizes_a_pan_and_suppresses_the_tap() {
     let taps = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(AtomicUsize::new(0));
@@ -2204,6 +2228,7 @@ pub(crate) fn gesture_detector_recognizes_a_pan_and_suppresses_the_tap() {
 
 /// Once a drag has won its arena, `PointerCancel` takes the accepted branch
 /// and fires `onEnd`, not `onCancel`. The terminal event must still leave the recognizer reusable.
+#[test]
 pub(crate) fn horizontal_drag_pointer_cancel_after_acceptance_ends_and_does_not_wedge_the_detector()
 {
     let reasons = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -2300,6 +2325,7 @@ pub(crate) mod event_context {
         t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
     }
 
+    #[test]
     pub(crate) fn a_tap_writes_a_signal_and_rebuilds_its_reader() {
         let probe = SignalProbe::new(|ProbeSignals { count, .. }| {
             GestureDetector::new()
@@ -2346,10 +2372,12 @@ pub(crate) mod event_context {
             .expect("a click on a node advertising one resolves");
     }
 
+    #[test]
     pub(crate) fn repeated_assistive_taps_run_once_each_in_their_dispatch() {
         assert_repeated_actions_run_once_each(Action::Click);
     }
 
+    #[test]
     pub(crate) fn repeated_assistive_long_presses_run_once_each_in_their_dispatch() {
         assert_repeated_actions_run_once_each(Action::ShowContextMenu);
     }
@@ -2399,6 +2427,7 @@ pub(crate) mod event_context {
 
     /// A panicking assistive tap reaches its dispatcher and costs the next
     /// request nothing: a long press asked for afterwards still runs.
+    #[test]
     pub(crate) fn a_panicking_assistive_action_leaves_the_next_one_deliverable() {
         let long_press_calls = Rc::new(Cell::new(0));
         let observed_long_press = Rc::clone(&long_press_calls);
@@ -2432,6 +2461,7 @@ pub(crate) mod event_context {
     }
 }
 
+#[test]
 pub(crate) fn viewer_reports_cancelled_then_completed_interactions() {
     use flui_interaction::gesture::GestureEndReason;
     use flui_widgets::InteractiveViewer;
@@ -2538,6 +2568,7 @@ impl TimedContact {
 
 /// A vertical drag slot claims only vertical motion: a horizontal drag of
 /// the same length never starts it, a vertical one does.
+#[test]
 pub(crate) fn a_vertical_drag_slot_claims_only_vertical_motion() {
     use flui_platform::input::pointer::PointerKind;
     use std::{cell::Cell, rc::Rc};
@@ -2572,6 +2603,7 @@ pub(crate) fn a_vertical_drag_slot_claims_only_vertical_motion() {
 /// Two contacts down and released together fire the multi-contact tap with
 /// both contacts. A count below two is refused as a value, before any
 /// detector is built, rather than panicking in the parent's `build`.
+#[test]
 pub(crate) fn two_contacts_released_together_fire_on_multi_tap() {
     use flui_interaction::gesture::MultiTapCount;
     use flui_platform::input::pointer::PointerKind;
@@ -2610,6 +2642,7 @@ pub(crate) fn two_contacts_released_together_fire_on_multi_tap() {
 
 /// A pen pressing past the start and then the peak pressure starts, peaks
 /// and ends one force press.
+#[test]
 pub(crate) fn a_pressure_contact_starts_peaks_and_ends_a_force_press() {
     use flui_platform::input::pointer::{PenTool, PointerKind};
     use std::{cell::RefCell, rc::Rc};
@@ -2641,6 +2674,7 @@ pub(crate) fn a_pressure_contact_starts_peaks_and_ends_a_force_press() {
 /// A scope whose settings select One Euro smoothing smooths the positions a
 /// drag slot publishes after recognition: an 8 px sensor jitter reaches the
 /// callback whole without it and much reduced with it.
+#[test]
 pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
     use flui_interaction::gesture::{GestureSettings, OneEuroTuning};
     use flui_platform::input::pointer::PointerKind;
@@ -2697,6 +2731,7 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
 /// cancel, and a tap reports down, up, tap. A detector whose only slot is
 /// the cancel still mounts its tap, as Flutter's `GestureDetector` does for
 /// `onTapCancel` alone, and reports the cancel.
+#[test]
 pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
     use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -2774,6 +2809,7 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
 /// press). The last fails with the members attached without their own
 /// admissions: the inner long press makes the group take a primary press, and
 /// its tap, wired for every button, then joins and wins it.
+#[test]
 pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
     use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::Cell, rc::Rc, time::Duration};
@@ -2844,6 +2880,7 @@ pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
 /// drag inside a quarter turn takes a vertical motion of the root, and wins
 /// the tie against an enclosing vertical drag, which is the outer one's axis
 /// only in root space.
+#[test]
 pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::Alignment;
@@ -2890,6 +2927,7 @@ pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
 /// A smart zoom goes to the innermost detector under the pointer that asks
 /// for it, in that detector's space, and only there; outside the inner one it
 /// reaches the outer one.
+#[test]
 pub(crate) fn a_smart_zoom_reaches_only_the_innermost_detector_under_it() {
     use flui_foundation::geometry::Offset;
     use flui_foundation::geometry::Point;
@@ -3023,6 +3061,7 @@ impl flui_view::ViewState<PolicyReader> for PolicyReaderState {
 /// A scope that authors no settings publishes the policy of the scope above
 /// it, and publishes the new one when that scope's settings change. A
 /// rebuild that changes nothing reaches no consumer.
+#[test]
 pub(crate) fn a_scope_without_settings_follows_the_scope_above() {
     use std::{cell::RefCell, rc::Rc};
 

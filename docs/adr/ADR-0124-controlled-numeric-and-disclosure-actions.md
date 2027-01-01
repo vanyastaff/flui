@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-05)
 - **Date:** 2026-10-05
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{semantics,focus,catalog_slider,catalog_disclosure}.rs`.
 - **Superseded-by:** [ADR-0203](ADR-0203-semantics-vocabulary.md), in part: the action bit
   assignments (bits 27–29 and the reserved bits 23–25). The meaning of the actions stands.
 - **Supersedes:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md), in part: its
@@ -40,14 +41,14 @@ user aggregate retains its own double-panic limit.
 
 ## Verification
 
-`semantics_translation_and_routing` exercises queued platform requests through
+`crates/flui-widgets/tests/semantics.rs` exercises queued platform requests through
 actual frame producers. `numeric_setters_are_checked_against_the_current_range`
 checks numeric admission against the current range, and
 `disclosure_requests_follow_the_expanded_state` drives discrete and tap-only
 disclosure nodes through the wire and platform paths.
-`focus_actions_and_shortcuts` includes real mounted platform focus.
-`controlled_slider_input_and_geometry` covers allocated geometry, RTL, finite
+`crates/flui-widgets/tests/focus.rs` includes real mounted platform focus.
+`crates/flui-widgets/tests/catalog_slider.rs` covers allocated geometry, RTL, finite
 extremes, controlled proposals and retired actions.
-`controlled_disclosure_state_and_geometry` covers retained header focus,
+`crates/flui-widgets/tests/catalog_disclosure.rs` covers retained header focus,
 controlled expansion, clipping, disabled actions and retirement competition.
 Native accessibility execution remains a separate platform validation obligation.

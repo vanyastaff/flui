@@ -67,6 +67,7 @@ fn press(t: &mut Tester, field: &Rc<FocusNode>) -> bool {
 /// +            EnclosingActions::depend_on(ctx).unwrap_or_else(|| layered_chain(None, own)),
 /// +        ));
 /// ```
+#[test]
 pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
     let outer_sum = Arc::new(AtomicUsize::new(0));
     let inner_sum = Arc::new(AtomicUsize::new(0));
@@ -101,6 +102,7 @@ pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
 
 /// A `CallbackAction` runs inside the key event's dispatch: it writes a
 /// signal through the `ctx` it receives, and the signal's reader rebuilds.
+#[test]
 pub(crate) fn callback_action_writes_through_the_key_events_ctx() {
     let field = FocusNode::with_debug_label("writing-field");
     let probe_field = Rc::clone(&field);
@@ -120,6 +122,7 @@ pub(crate) fn callback_action_writes_through_the_key_events_ctx() {
 
 /// A refused write inside an action is reported at the dispatch boundary,
 /// not panicked, and the action still counts as performed.
+#[test]
 pub(crate) fn a_refused_write_in_a_callback_action_is_reported_not_panicked() {
     let field = FocusNode::with_debug_label("refused-field");
     let probe_field = Rc::clone(&field);

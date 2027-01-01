@@ -108,6 +108,7 @@ fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
 /// +            }
 /// +            (value, None, history.take_undelivered())
 /// ```
+#[test]
 pub(crate) fn an_observer_may_push_from_did_push_without_deadlocking() {
     /// Pushes exactly one extra route, the first time it hears about a push.
     #[derive(Default)]

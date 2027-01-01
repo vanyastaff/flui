@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-22)
 - **Date:** 2026-12-22
+- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/editable_text_lines.rs`.
 - **Supersedes:** [ADR-0030](ADR-0030-platform-text-input-ime-capability.md) §6 for its last item only
   (the composing geometry of a field of one line)
 - **Related:** [ADR-0352](ADR-0352-a-text-field-asks-the-input-method-in-one-value-and-acts-on-its-enter-key-itself.md)
@@ -140,8 +141,8 @@ stays on the line it was pressed in.
 - §1 and §2 in the render object: the rows of `crates/flui-objects/tests/harness/editable_lines.rs`,
   the growth between the bounds, the least scroll that shows the caret in the frame that moved it,
   the caret left behind, and a field that turns from one line to many while mounted.
-- §1 to §5 through the widget: the family `many_line_editing`
-  (`crates/flui-widgets/tests/editable_text_lines.rs`), one scenario per rule above, the platform
+- §1 to §5 through the widget: `crates/flui-widgets/tests/editable_text_lines.rs`,
+  one scenario per rule above, the platform
   rows of §4 and §5 among them; `each_platform_reads_the_line_keys_its_own_way` holds the key table.
 - The scroll that builds and lays out nothing:
   `a_mouse_selects_across_lines_and_a_wheel_scrolls`.

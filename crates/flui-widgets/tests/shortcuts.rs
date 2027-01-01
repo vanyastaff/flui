@@ -44,6 +44,7 @@ pub(crate) mod intent_tests {
     /// -                    Some(action) => action.invoke_for_key(ctx, intent),
     /// +                    Some(_) => KeyEventResult::Ignored,
     /// ```
+    #[test]
     pub(crate) fn a_shortcut_dispatches_its_intent_through_the_actions_chain() {
         let saves = Arc::new(AtomicUsize::new(0));
         let field = FocusNode::with_debug_label("intent-field");
@@ -72,6 +73,7 @@ pub(crate) mod intent_tests {
     /// Complete character strings resolve through the primary focus's action
     /// chain. This consumer contract already holds independently of how a
     /// backend admits its logical key value.
+    #[test]
     pub(crate) fn a_multiscalar_character_shortcut_reaches_the_focused_action() {
         for (character, truncated) in [("ḍ̇", "ḍ"), ("का", "क")] {
             let saves = Rc::new(Cell::new(0));
@@ -225,6 +227,7 @@ pub(crate) mod tab_tests {
     ///
     /// The traversal actions come from `DefaultFocusTraversal`, which the
     /// harness's `HeadlessHost` installs through `app_root`.
+    #[test]
     pub(crate) fn tab_and_shift_tab_move_the_focus_through_the_actions_chain() {
         let scope = FocusScopeNode::with_debug_label("tab-scope");
         let left = FocusNode::with_debug_label("left");
@@ -333,6 +336,7 @@ pub(crate) mod tab_tests {
 
     /// A capture destroyed during the failed traversal would abort on a
     /// regression, so the case runs in a child process.
+    #[test]
     pub(crate) fn tab_traversal_preserves_failure_before_policy_and_candidate_retirement() {
         flui_foundation::testing::child::of_this_test().run(policy_and_candidate_retirement_child);
     }
@@ -463,6 +467,7 @@ pub(crate) mod activation_tests {
     /// -                ActivateIntent,
     /// -            )
     /// ```
+    #[test]
     pub(crate) fn enter_space_and_select_activate_the_focused_control() {
         let runs = Rc::new(Cell::new(0));
         let button = FocusNode::with_debug_label("button");
@@ -536,6 +541,7 @@ pub(crate) mod event_context_tests {
         t.platform().key(ctrl_s())
     }
 
+    #[test]
     pub(crate) fn callback_shortcut_writes_a_signal_and_rebuilds_its_reader() {
         let node = FocusNode::with_debug_label("shortcut-write-field");
         let probe_node = Rc::clone(&node);
@@ -554,6 +560,7 @@ pub(crate) mod event_context_tests {
         t.finish();
     }
 
+    #[test]
     pub(crate) fn a_refused_write_in_a_callback_shortcut_is_reported_not_panicked() {
         let node = FocusNode::with_debug_label("shortcut-refused-field");
         let probe_node = Rc::clone(&node);
@@ -577,6 +584,7 @@ pub(crate) mod event_context_tests {
         t.finish();
     }
 
+    #[test]
     pub(crate) fn a_shortcut_action_writes_through_the_key_events_ctx() {
         let node = FocusNode::with_debug_label("action-write-field");
         let probe_node = Rc::clone(&node);
@@ -598,6 +606,7 @@ pub(crate) mod event_context_tests {
         t.finish();
     }
 
+    #[test]
     pub(crate) fn a_refused_write_in_a_shortcut_action_is_reported_not_panicked() {
         let node = FocusNode::with_debug_label("action-refused-field");
         let probe_node = Rc::clone(&node);
@@ -626,6 +635,7 @@ pub(crate) mod event_context_tests {
 
     /// A closure bound with `let` before it reaches `CallbackAction::new`
     /// names its borrowed intent through `callback_ref`.
+    #[test]
     pub(crate) fn a_let_bound_action_closure_compiles_through_callback_ref() {
         let node = FocusNode::with_debug_label("action-let-bound-field");
         let probe_node = Rc::clone(&node);
@@ -665,6 +675,7 @@ pub(crate) mod activator_tests {
     /// A character Shift produces (`?` is Shift+/ on a US keyboard) is
     /// reachable with `character_ignoring_shift`, while the other modifiers still match
     /// exactly; without it the exact-Shift rule keeps `?` unreachable there.
+    #[test]
     pub(crate) fn a_shift_produced_character_matches_when_shift_is_ignored() {
         let question = SingleActivator::character_ignoring_shift("?");
         assert!(
@@ -703,6 +714,7 @@ pub(crate) mod activator_tests {
     /// -            && (trigger_matches(&self.trigger, &event.key) || self.matches_latin_position(event))
     /// +            && trigger_matches(&self.trigger, &event.key)
     /// ```
+    #[test]
     pub(crate) fn a_command_chord_on_a_non_latin_layout_matches_by_its_physical_key() {
         let on = |produced: &str, code: Code, modifiers: Modifiers| {
             KeyEvent::new(

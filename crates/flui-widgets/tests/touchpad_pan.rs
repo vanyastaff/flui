@@ -48,6 +48,7 @@ fn list(controller: &ScrollController, height: f64) -> SingleChildScrollView {
         .child(SizedBox::new(300.0, height))
 }
 
+#[test]
 pub(crate) fn a_touchpad_pan_drives_a_pan_only_gesture_detector() {
     let starts = Rc::new(RefCell::new(0_u32));
     let updates = Rc::new(RefCell::new(0_u32));
@@ -69,6 +70,7 @@ pub(crate) fn a_touchpad_pan_drives_a_pan_only_gesture_detector() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_scrollable_inside_a_horizontal_drag_wins_a_vertical_pan() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
@@ -90,6 +92,7 @@ pub(crate) fn a_scrollable_inside_a_horizontal_drag_wins_a_vertical_pan() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_horizontal_pan_beside_a_vertical_list_goes_to_the_drag() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
@@ -107,6 +110,7 @@ pub(crate) fn a_horizontal_pan_beside_a_vertical_list_goes_to_the_drag() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_list_with_nowhere_to_go_leaves_the_pan_to_the_drag() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
@@ -123,6 +127,7 @@ pub(crate) fn a_list_with_nowhere_to_go_leaves_the_pan_to_the_drag() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_plain_list_scrolls_with_a_touchpad_pan_as_before() {
     let controller = ScrollController::new();
     let mut t = mount(list(&controller, 1000.0));
@@ -254,6 +259,7 @@ mod swipes {
 /// the other axis loses it, and the list under both never moves. A swipe
 /// recognizer that only takes swipes from an edge takes no touchpad swipe,
 /// which starts where the cursor rests, not from an edge.
+#[test]
 pub(crate) fn a_touchpad_swipe_is_a_gesture_and_no_scroll() {
     use flui_foundation::geometry::{Axis, Offset};
     use flui_interaction::gesture::{PhysicalEdge, SwipeStart};

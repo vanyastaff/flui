@@ -34,11 +34,13 @@ fn relay_sees_the_enclosing_failure(listenable: &dyn Listenable, notify: impl Fn
     );
 }
 
+#[test]
 pub fn text_editing_controller_relays_keep_failure_custody() {
     let controller = TextEditingController::new();
     relay_sees_the_enclosing_failure(&controller, || controller.set_text("changed"));
 }
 
+#[test]
 pub fn widget_states_controller_relays_keep_failure_custody() {
     let controller = WidgetStatesController::new(WidgetStates::empty());
     relay_sees_the_enclosing_failure(&controller, || {
@@ -46,6 +48,7 @@ pub fn widget_states_controller_relays_keep_failure_custody() {
     });
 }
 
+#[test]
 pub fn transformation_controller_relays_keep_failure_custody() {
     let controller = TransformationController::new();
     let listenable = controller.listenable();
@@ -54,6 +57,7 @@ pub fn transformation_controller_relays_keep_failure_custody() {
     });
 }
 
+#[test]
 pub fn scroll_position_relays_keep_failure_custody() {
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let listenable = position.listenable();

@@ -84,6 +84,7 @@ fn click(t: &mut Tester, contact: u64, x: f64, first: bool) {
     )));
 }
 
+#[test]
 pub(crate) fn a_first_click_reaches_only_the_widgets_that_accept_it() {
     let accepting = Rc::new(Cell::new(0));
     let plain = Rc::new(Cell::new(0));
@@ -121,6 +122,7 @@ pub(crate) fn a_first_click_reaches_only_the_widgets_that_accept_it() {
 
 /// A widget painted over a `FirstClick` box takes the hit, so the first click there reaches
 /// neither it nor the box under it; an ordinary press reaches the widget on top.
+#[test]
 pub(crate) fn a_widget_painted_over_a_first_click_box_does_not_take_the_first_click() {
     let under = Rc::new(Cell::new(0));
     let over = Rc::new(Cell::new(0));
@@ -153,6 +155,7 @@ pub(crate) fn a_widget_painted_over_a_first_click_box_does_not_take_the_first_cl
 
 /// A translucent target inside a `FirstClick` box lets the hit through, and the box still
 /// joins the path: the first click reaches it.
+#[test]
 pub(crate) fn a_translucent_target_inside_a_first_click_box_takes_the_first_click() {
     let taps = Rc::new(Cell::new(0));
     let mut t = in_window(
@@ -177,6 +180,7 @@ pub(crate) fn a_translucent_target_inside_a_first_click_box_takes_the_first_clic
 /// A translucent widget painted over a `FirstClick` box lets the press through to the box:
 /// the first click reaches the box's widget and not the widget on top, which an ordinary
 /// press reaches as well.
+#[test]
 pub(crate) fn a_translucent_widget_over_a_first_click_box_leaves_it_the_first_click() {
     let under = Rc::new(Cell::new(0));
     let over = Rc::new(Cell::new(0));

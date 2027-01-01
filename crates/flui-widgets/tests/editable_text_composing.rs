@@ -55,6 +55,7 @@ fn check(name: &str, act: impl FnOnce(&mut Scene), left: &Left, then: &str, firs
 /// A key that moves the caret or an end of the selection leaves the composition to the input
 /// method, whose next text takes its place; Ctrl+A waits for it to end. Backspace edits, so it
 /// makes text of what was composed.
+#[test]
 pub(crate) fn a_key_leaves_a_composition_or_edits_its_text() {
     let ni = "one ni three";
     let rows: [(&str, Left); 5] = [
@@ -76,6 +77,7 @@ pub(crate) fn a_key_leaves_a_composition_or_edits_its_text() {
 
 /// A selection made with the mouse commits what was composed first, and the next word goes in its
 /// place.
+#[test]
 pub(crate) fn a_selection_made_with_the_mouse_commits_a_composition() {
     let word = |scene: &mut Scene| {
         let mouse = HeldPointer::mouse();
@@ -102,6 +104,7 @@ pub(crate) fn a_selection_made_with_the_mouse_commits_a_composition() {
 
 /// A text the application puts in the field ends the composition, and the next word goes in after
 /// it. The text and the value the field has already, and a selection, leave the composition.
+#[test]
 pub(crate) fn a_text_the_application_sets_ends_a_composition() {
     let ni = "one ni three";
     let still = Some(4..6);
@@ -161,6 +164,7 @@ pub(crate) fn a_text_the_application_sets_ends_a_composition() {
 
 /// The focus that leaves commits what was composed, once, and one undo brings back what was
 /// selected before it.
+#[test]
 pub(crate) fn the_focus_that_leaves_commits_a_composition_as_one_step() {
     let mut scene = composing();
     let heard = scene.changed.get();

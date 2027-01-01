@@ -74,6 +74,7 @@ fn mount_field_on(
 ///
 /// Fails without the change: the chord was left unconsumed by the field and
 /// bound by nothing, so the clipboard stayed empty.
+#[test]
 pub(crate) fn copy_then_paste_round_trips_text_in_an_editable_text() {
     let controller = TextEditingController::with_text("abc");
     let (mut harness, _node) = mount_field(&controller, |field| field);
@@ -104,6 +105,7 @@ pub(crate) fn copy_then_paste_round_trips_text_in_an_editable_text() {
 
 /// A password field never hands its text to the clipboard, and the chord it
 /// declines keeps bubbling.
+#[test]
 pub(crate) fn copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed()
  {
     let controller = TextEditingController::with_text("secret");
@@ -130,6 +132,7 @@ pub(crate) fn copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_an
 ///
 /// Fails without the change: the cut deleted the selection inside the
 /// chord, whether the clipboard took it or not.
+#[test]
 pub(crate) fn a_cut_deletes_only_what_the_clipboard_took() {
     let controller = TextEditingController::with_text("abc");
     let (mut harness, _node) = mount_field(&controller, |field| field);
@@ -168,6 +171,7 @@ pub(crate) fn a_cut_deletes_only_what_the_clipboard_took() {
 ///
 /// Fails without the change: the cut deleted only on `Ok`, so on such a
 /// host Cut consumed the chord and did nothing.
+#[test]
 pub(crate) fn a_cut_the_application_alone_keeps_deletes_and_pastes_back() {
     let controller = TextEditingController::with_text("abc");
     let (mut harness, _node) = mount_field(&controller, |field| field);
@@ -202,6 +206,7 @@ pub(crate) fn a_cut_the_application_alone_keeps_deletes_and_pastes_back() {
 ///
 /// Fails without the change: the answer checked only that the field was
 /// enabled and drove the same controller, so both fields lost their text.
+#[test]
 pub(crate) fn a_cut_answered_after_its_field_left_deletes_nothing() {
     let cut = |harness: &crate::common::harness::Harness| {
         harness
@@ -255,6 +260,7 @@ pub(crate) fn a_cut_answered_after_its_field_left_deletes_nothing() {
     );
 }
 
+#[test]
 pub(crate) fn select_all_replaces_the_complete_unicode_document_without_reporting_selection_as_an_edit()
  {
     crate::common::cases::run_cases(
@@ -345,6 +351,7 @@ fn select_all_replacement(obscured: bool) {
     );
 }
 
+#[test]
 pub(crate) fn select_all_without_a_focused_text_field_leaves_the_key_unconsumed() {
     let controller = TextEditingController::with_text("retained");
     let (harness, node) = mount_field(&controller, |field| field);
@@ -360,6 +367,7 @@ pub(crate) fn select_all_without_a_focused_text_field_leaves_the_key_unconsumed(
     assert_eq!(controller.text(), "retained");
 }
 
+#[test]
 pub(crate) fn select_all_defers_to_an_active_composition_and_recovers_after_commit() {
     let controller = TextEditingController::new();
     let node = FocusNode::new();
@@ -397,6 +405,7 @@ pub(crate) fn select_all_defers_to_an_active_composition_and_recovers_after_comm
     );
 }
 
+#[test]
 pub(crate) fn paste_rechecks_focus_after_committing_composition() {
     let controller = TextEditingController::new();
     let node = FocusNode::new();
@@ -434,6 +443,7 @@ pub(crate) fn paste_rechecks_focus_after_committing_composition() {
 /// offers its text.
 ///
 /// Fails without the change: nothing claimed the primary selection.
+#[test]
 pub(crate) fn a_field_selection_is_offered_lazily_as_the_primary_selection() {
     let controller = TextEditingController::with_text("hello world");
     let (harness, _node) = mount_linux_field(&controller, |field| field);
@@ -476,6 +486,7 @@ pub(crate) fn a_field_selection_is_offered_lazily_as_the_primary_selection() {
 /// Fails without the change: the press moved the caret and pasted nothing.
 /// The Windows row fails against a headless host that provides a primary
 /// selection on every platform: the press pastes it there too.
+#[test]
 pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
     use flui_interaction::events::PointerButton;
 
@@ -524,6 +535,7 @@ pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
 
 /// A field mounted over a controller that already holds a selection offers
 /// it at once: no change will report it.
+#[test]
 pub(crate) fn a_selection_held_before_mounting_is_offered() {
     let controller = TextEditingController::with_text("hello world");
     controller.set_selection(0, 5);
@@ -535,6 +547,7 @@ pub(crate) fn a_selection_held_before_mounting_is_offered() {
 
 /// A controller listener that panics when the middle-press paste lands
 /// cannot lose the paste: the caret move and the insertion are one edit.
+#[test]
 pub(crate) fn a_panicking_listener_keeps_the_middle_press_paste() {
     use flui_interaction::events::PointerButton;
     use std::cell::Cell;
@@ -617,6 +630,7 @@ impl Drop for CollapsesOnDrop {
 /// The field's claim replaces a selection whose capture empties the field's
 /// selection as it drops, inside the claim: that newer change stands, and
 /// the field holds no claim for a selection it no longer has.
+#[test]
 pub(crate) fn a_selection_changed_while_the_field_claims_stands() {
     let controller = TextEditingController::with_text("hello world");
     let handle = Rc::new(std::cell::RefCell::new(None));
@@ -674,6 +688,7 @@ impl Drop for ReadsOnDrop {
 /// A rebuild that both unobscures a field and replaces its controller
 /// claims for the replacement: what replaced the selection never reads the
 /// old, obscured controller's text.
+#[test]
 pub(crate) fn an_unobscuring_rebuild_claims_for_the_new_controller() {
     let secret = TextEditingController::with_text("secret");
     secret.set_selection(0, 6);
@@ -723,6 +738,7 @@ pub(crate) fn an_unobscuring_rebuild_claims_for_the_new_controller() {
 
 /// A secondary contact through the harness is one consistent stream: its
 /// moves hold, and its release lets go of, the button the press pressed.
+#[test]
 pub(crate) fn the_harness_releases_the_button_it_pressed() {
     use flui_interaction::events::{PointerButton, PointerButtons, PointerEvent};
 
@@ -769,6 +785,7 @@ pub(crate) fn the_harness_releases_the_button_it_pressed() {
 /// Fails without the change: the field and the app-root bindings read the
 /// compile target, so on a Linux host the macOS rows jumped and copied with
 /// Control.
+#[test]
 pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;
@@ -880,6 +897,7 @@ fn named_key(key: flui_interaction::events::NamedKey) -> KeyEvent {
 /// -Key::Character(_) | Key::Named(NamedKey::Enter) if rules.read_only.get() => {
 /// +Key::Character(_) | Key::Named(NamedKey::Enter) if false => {
 /// ```
+#[test]
 pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     use flui_interaction::events::NamedKey;
 
@@ -988,6 +1006,7 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
 ///  }
 /// +calls.run(|| self.focus_node.set_can_request_focus(new_view.enabled));
 /// ```
+#[test]
 pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_method() {
     use flui_testing::text_store_host::StoreHostCall;
 
@@ -1026,6 +1045,7 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
 /// -                if is_field_cut(event, platform.get()) && cut.admits_edit() {
 /// +                if false {
 /// ```
+#[test]
 pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;
@@ -1093,6 +1113,7 @@ pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
 /// -if by_word || !has_any_command_modifier(modifiers) =>
 /// +if by_word || !modifiers.contains(Modifiers::CONTROL) =>
 /// ```
+#[test]
 pub(crate) fn alt_and_an_arrow_are_left_to_the_route_outside_apple() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;

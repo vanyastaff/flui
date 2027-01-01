@@ -13,6 +13,7 @@ use crate::common::tight;
 use flui_animation::{Animation, AnimationController, AnimationStatus};
 use flui_widgets::{FadeTransition, SizedBox};
 
+#[test]
 pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update() {
     use flui_animation::StatusObserver;
     use flui_foundation::{Listenable, ListenerCallback, ListenerObserver};
@@ -90,6 +91,7 @@ pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update()
 
 /// A registered, running controller drives a `FadeTransition`'s opacity upward
 /// frame-to-frame as `pump_for` advances virtual time.
+#[test]
 pub(crate) fn registered_controller_advances_fade_opacity_frame_to_frame() {
     let vsync = flui_animation::Vsync::new();
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));

@@ -105,6 +105,7 @@ fn render_objects(fixture: Constrain) -> usize {
 /// Without a child a widget forms exactly the render objects it forms around
 /// one: given the marker, it holds the marker's render objects more, so a
 /// stand-in it mounted in the child's place would show as a mismatch.
+#[test]
 pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
     let space = || Constrain::loose(Size::new(100.0, 100.0));
     let marker_objects = render_objects(space().child(marker()))

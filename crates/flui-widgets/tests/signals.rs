@@ -126,6 +126,7 @@ impl ViewState<WriterInBuild> for WriterInBuildState {
     }
 }
 
+#[test]
 pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     // Mount a placeholder first: the tree's own graph is the one the build
     // contexts hand out, so the signals must be minted there.
@@ -149,7 +150,8 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     assert_eq!(r.readers_of(a.slot()).len(), 1, "one element reads a");
     assert_eq!(r.readers_of(b.slot()).len(), 1, "one element reads b");
 
-    w.write(|ctx| a.set(ctx, 30)).unwrap();
+    w.write(|ctx| a.set(ctx, 30))
+        .expect("writer writes signal a");
     laid.tick();
 
     assert_eq!(
@@ -167,7 +169,8 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     assert_eq!(laid.size(laid.child(root, 1)), size(20.0, 20.0));
 
     // Equality is opt-in: an equal plain write still rebuilds the reader.
-    w.write(|ctx| a.set(ctx, 30)).unwrap();
+    w.write(|ctx| a.set(ctx, 30))
+        .expect("writer writes signal a");
     laid.tick();
     assert_eq!(
         count(&builds_a),
@@ -175,7 +178,10 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
         "a plain equal write marks readers"
     );
 
-    assert!(!w.write(|ctx| a.set_if_changed(ctx, 30)).unwrap());
+    assert!(
+        !w.write(|ctx| a.set_if_changed(ctx, 30))
+            .expect("writer checks signal a")
+    );
     laid.tick();
     assert_eq!(
         count(&builds_a),
@@ -263,7 +269,7 @@ fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
 
     laid.with_build_owner_mut(|owner| owner.writer_source())
         .write(|ctx| sig.set(ctx, 1))
-        .unwrap();
+        .expect("writer writes ordered signal");
     laid.tick();
     let after_write = log.take();
 
@@ -277,6 +283,7 @@ fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
 /// Both notify through hash maps (the external rebuild inbox, the provider's
 /// dependents) whose iteration order differs from map to map, and the drain
 /// builds same-depth elements in the order they were queued.
+#[test]
 pub(crate) fn same_depth_readers_rebuild_in_child_order() {
     let child_order: Vec<usize> = (0..ORDERED_READERS).collect();
     for mount in 0..3 {
@@ -289,6 +296,7 @@ pub(crate) fn same_depth_readers_rebuild_in_child_order() {
     }
 }
 
+#[test]
 pub(crate) fn a_stale_handle_read_in_build_is_a_typed_error_through_try_get() {
     let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
     let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
@@ -313,6 +321,7 @@ pub(crate) fn a_stale_handle_read_in_build_is_a_typed_error_through_try_get() {
     assert_eq!(laid.size(laid.current_root()), size(1.0, 1.0));
 }
 
+#[test]
 pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
     let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
     let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
@@ -353,6 +362,6 @@ pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
 
     laid.with_build_owner_mut(|owner| owner.writer_source())
         .write(|ctx| sig.set(ctx, 2))
-        .unwrap();
+        .expect("writer writes signal outside build");
     assert_eq!(sig.peek(&r, |v| *v), Ok(2));
 }

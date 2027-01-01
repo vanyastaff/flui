@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-09
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md)); 2026-12-31 (widget confirmation tests run directly in `tests/hero_gesture.rs` rather than `tests/contracts.rs`)
 - **Superseded-by:** [ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md) for §3 the phase list only: a frame polls its tasks, runs its pipeline, then its post-frame callbacks.
 - **Superseded in part by:** ADR-0078 (capability acquisition)
 - **Amended:** 2026-11-03 — gesture-driven flights (edge swipe-back) and flights across nested navigators are implemented and stated as §9; the "not carried" entries for them are removed. §1 to §7 are unchanged, and §8's public surface lists `Hero::transition_on_user_gestures`.
@@ -220,7 +220,7 @@ change. The seam of §3 and §7 is unchanged; these rules add the gesture entry 
 
 Confirmation: `hero_gesture::complete_release_pops_to_the_destination_route_and_the_flight_lands`
 and `hero_gesture::an_excluding_gesture_restores_pending_programmatic_placeholders`
-(`crates/flui-widgets/tests/hero_gesture.rs:260`, `:176`, rows of `crates/flui-widgets/tests/contracts.rs:1239`)
+(`crates/flui-widgets/tests/hero_gesture.rs`)
 drive a gesture through `BackGestureController`;
 `navigator::hero::registry_tests::nested_hero_resolution_preserves_local_identity_through_cycles`
 (`crates/flui-widgets/src/navigator/hero.rs:608`) pins nested registration in `all_heroes`. A row

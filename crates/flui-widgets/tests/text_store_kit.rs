@@ -102,6 +102,7 @@ impl TextStoreFixture for EditableTextFixture {
 
 /// Runs the current conformance version (`KIT_VERSION`), not version 1:
 /// the name predates version 2.
+#[test]
 pub(crate) fn editable_text_conforms_to_kit_v1() {
     text_store_kit::assert_conforms(
         &mut EditableTextFixture::new(false, FieldLines::ONE),
@@ -111,6 +112,7 @@ pub(crate) fn editable_text_conforms_to_kit_v1() {
 
 /// Runs the current conformance version (`KIT_VERSION`), not version 1:
 /// the name predates version 2.
+#[test]
 pub(crate) fn obscured_editable_text_conforms_to_kit_v1() {
     text_store_kit::assert_conforms(
         &mut EditableTextFixture::new(true, FieldLines::ONE),
@@ -119,6 +121,7 @@ pub(crate) fn obscured_editable_text_conforms_to_kit_v1() {
 }
 
 /// A field of many lines keeps the same store contract.
+#[test]
 pub(crate) fn an_editable_text_of_many_lines_conforms_to_the_kit() {
     let mut fixture = EditableTextFixture::new(false, FieldLines::many(2..=4));
     text_store_kit::assert_conforms(&mut fixture, KIT_VERSION);
