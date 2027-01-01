@@ -36,7 +36,7 @@ Three tables answer key questions, and all three now use the same rule: bucket o
 
 Buckets are `Vec`s. Collisions are rare enough that a linear `key_eq` scan over one or two entries beats anything cleverer, and explicit enough that the identity check cannot be optimised away by accident. `Box<dyn ViewKey>` has no blanket `Hash + Eq` to hand a `HashMap` directly, which is why the two halves are written out rather than derived; Dart gets the same semantics for free because `GlobalKey` uses reference equality and `Map` keys on the object.
 
-Consequently `register_global_key` / `unregister_global_key` / `element_for_global_key` / `take_global_key_for_reparent` take `&dyn ViewKey` rather than `u64`, on both `BuildOwner` and the `ElementOwner` split-borrow handle, and `ElementTree` keeps the registered key itself (`registered_global_key`) instead of its hash — unregistering by hash alone could remove a colliding neighbour's entry. It lies beside the slots of the elements, since few have one.
+Consequently `register_global_key` / `unregister_global_key` / `element_for_global_key` / `take_global_key_for_reparent` take `&dyn ViewKey` rather than `u64`, on both `BuildOwner` and the `ElementOwner` split-borrow handle, and `ElementTree` keeps the registered key itself (`registered_global_key`) instead of its hash; unregistering by hash alone could remove a colliding neighbour's entry. It lies beside the slots of the elements, since few have one.
 
 The ambient resolution handle behind `GlobalKey::current_element` / `with_current_state` takes the key too. A hash-only lookup at that boundary would be the one place a caller could still be handed a colliding stranger's element.
 
