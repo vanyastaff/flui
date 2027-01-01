@@ -2203,7 +2203,9 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
         |t| {
             let second = t
                 .frame()
-                .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
+                .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|node| {
+                    node.configuration().opacity()
+                })
                 .last()
                 .map(|(_, opacity)| *opacity)
                 .expect("the second child's layer");
