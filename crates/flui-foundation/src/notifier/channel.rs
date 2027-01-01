@@ -75,6 +75,17 @@ impl<Arg> NotificationCallback<Arg> {
             CallbackKind::Plain(callback) => CallbackKind::Plain(Rc::clone(callback)),
         })
     }
+    /// Whether this handle is the sole remaining owner of the callback closure.
+    /// Dropping a non-unique handle only decrements the `Rc` count and cannot
+    /// invoke user destructors.
+    #[inline]
+    fn is_unique(&self) -> bool {
+        match &self.0 {
+            CallbackKind::User(callback) => Rc::strong_count(callback) == 1,
+            CallbackKind::Relay(callback) => Rc::strong_count(callback) == 1,
+            CallbackKind::Plain(callback) => Rc::strong_count(callback) == 1,
+        }
+    }
     fn invoke(&self, arg: &Arg, recovery: &mut RecoveryScope<'_>) {
         match &self.0 {
             CallbackKind::User(callback) => callback(arg),
@@ -185,6 +196,10 @@ pub(super) struct ListenerStorage<Arg> {
     /// after it, so a channel nobody removes from mid-delivery holds one
     /// empty slot instead of two lists.
     retiring: RefCell<Option<Box<Retiring<Arg>>>>,
+    /// Set when any callback or deferred capture is pushed into `retiring`,
+    /// cleared by `take_retiring`. Lets the common delivery path skip a
+    /// `RefCell::borrow_mut` on `retiring` when nothing was withdrawn.
+    has_retiring: Cell<bool>,
     /// Listener identities: the owner-local mint whose refusal is sticky, so
     /// a listener id is never issued twice.
     next_id: IdMint<ListenerId>,
@@ -239,6 +254,7 @@ impl<Arg> ListenerStorage<Arg> {
             delivery_depth: Cell::new(0),
             failed: Cell::new(false),
             retiring: RefCell::new(None),
+            has_retiring: Cell::new(false),
             next_id: IdMint::new(),
             withdrawals: Cell::new(0),
             is_disposed: Cell::new(disposed),
@@ -275,6 +291,7 @@ impl<Arg> ListenerStorage<Arg> {
     /// The lists of the delivery in progress, made on first use. The borrow
     /// is held only while a value is pushed: nothing is dropped under it.
     fn retiring(&self) -> std::cell::RefMut<'_, Retiring<Arg>> {
+        self.has_retiring.set(true);
         std::cell::RefMut::map(self.retiring.borrow_mut(), |slot| {
             &mut **slot.get_or_insert_with(Box::default)
         })
@@ -292,6 +309,10 @@ impl<Arg> ListenerStorage<Arg> {
         Vec<(ListenerId, NotificationCallback<Arg>)>,
         Vec<Box<dyn Any>>,
     )> {
+        if !self.has_retiring.get() {
+            return None;
+        }
+        self.has_retiring.set(false);
         let mut slot = self.retiring.borrow_mut();
         let retiring = slot.as_mut()?;
         if retiring.removed.is_empty() && retiring.deferred.is_empty() {
@@ -808,7 +829,7 @@ impl<Arg> Notifier<Arg> {
         if !self.check_disposed()
             && let Some(storage) = self.shared()
         {
-            Self::deliver(storage, arg, None, recovery, || {}, Some(watch));
+            Self::deliver(storage, arg, None, recovery, None::<fn()>, Some(watch));
         }
     }
 
@@ -829,7 +850,7 @@ impl<Arg> Notifier<Arg> {
         // The observer may add, withdraw or dispose listeners, and the round
         // keeps what it withdraws in its custody until the round ends: that
         // custody is the storage's, so the observer's round makes it.
-        Self::deliver(self.listeners(), arg, None, recovery, before, None);
+        Self::deliver(self.listeners(), arg, None, recovery, Some(before), None);
     }
 
     /// Deliver previously admitted membership, skipping removed subscriptions.
@@ -854,7 +875,7 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
     ) {
         if let Some(storage) = self.shared() {
-            Self::deliver(storage, arg, ids, recovery, || {}, None);
+            Self::deliver(storage, arg, ids, recovery, None::<fn()>, None);
         }
     }
 
@@ -863,9 +884,15 @@ impl<Arg> Notifier<Arg> {
         arg: &Arg,
         ids: Option<&[ListenerId]>,
         recovery: &mut RecoveryScope<'_>,
-        before: impl FnOnce(),
+        before: Option<impl FnOnce()>,
         watch: Option<&dyn Fn(&RecoveryScope<'_>)>,
     ) {
+        if before.is_none() && storage.entries.borrow().is_empty() {
+            if storage.failed.get() {
+                recovery.inherit_failure();
+            }
+            return;
+        }
         let watch = |recovery: &RecoveryScope<'_>| {
             if let Some(watch) = watch {
                 watch(recovery);
@@ -894,7 +921,9 @@ impl<Arg> Notifier<Arg> {
             // Membership and capture custody precede optional observer reentry.
             // An observer failure joins the same round, preserving the tail.
             let withdrawals_at_start = storage.withdrawals.get();
-            recovery.run(before);
+            if let Some(before) = before {
+                recovery.run(before);
+            }
             for (id, callback) in &snapshot {
                 // Skip a listener individually removed mid-notify (by an earlier
                 // callback), and skip the tail once the channel is disposed.
@@ -927,10 +956,16 @@ impl<Arg> Notifier<Arg> {
             }
             // Retire the snapshot's shares one at a time, each under the round's
             // containment: a destructor panic is a competing failure (ADR-0281).
+            // Non-unique shares only decrement the `Rc` count and cannot run user
+            // destructors, so they skip containment and `watch`.
             snapshot.reverse();
             while let Some((_, callback)) = snapshot.pop() {
-                watch(recovery);
-                recovery.retire_callout_capture(callback);
+                if callback.is_unique() {
+                    watch(recovery);
+                    recovery.retire_callout_capture(callback);
+                } else {
+                    drop(callback);
+                }
             }
             drop(snapshot);
             if storage.delivery_depth.get() == 1 {

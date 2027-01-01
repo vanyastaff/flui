@@ -773,17 +773,27 @@ impl RecoveryScope<'_> {
             channels: Some(&latch),
             class: self.class,
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the containment primitive owners catch through (ADR-0287)"
-        )]
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(&mut child)));
-        if outcome.is_err() {
-            child.mark_active_channels();
+        struct MarkOnUnwind<'a, 'b> {
+            channels: Option<&'a FailureLatch<'b>>,
+            completed: bool,
         }
-        if let Err(payload) = outcome {
-            std::panic::resume_unwind(payload);
+        impl Drop for MarkOnUnwind<'_, '_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    let mut channel = self.channels;
+                    while let Some(latch) = channel {
+                        latch.signal.set(true);
+                        channel = latch.parent;
+                    }
+                }
+            }
         }
+        let mut guard = MarkOnUnwind {
+            channels: child.channels,
+            completed: false,
+        };
+        action(&mut child);
+        guard.completed = true;
     }
 
     fn mark_active_channels(&self) {

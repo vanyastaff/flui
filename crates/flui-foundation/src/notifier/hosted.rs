@@ -99,7 +99,7 @@ impl<T: 'static> SharedListenable<T> {
         let mut recovery = PanicRecovery::new();
         {
             let mut scope = recovery.scope();
-            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {}, None);
+            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, None::<fn()>, None);
             scope.retire(held);
         }
         recovery.finish();

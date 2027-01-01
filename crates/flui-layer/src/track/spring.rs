@@ -219,7 +219,7 @@ fn first_at_or_under(bound: impl Fn(f64) -> f64, from: f64, step: f64, rest: f64
 /// the first time from which the spring stays within the track's rest distance of it. The
 /// step there is at most that distance, which its stater chooses below what the display shows
 /// (half a device pixel for a length, ADR-0415).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub struct SpringTrack {
     spring: Spring,
     start: TrackTime,
@@ -229,6 +229,22 @@ pub struct SpringTrack {
     rest_distance: f64,
     /// From `start` until the value holds `to`.
     settle: Duration,
+    /// Cached closed-form response for `(from - to, velocity)`.
+    response: Response,
+    /// Cached `start.saturating_add(settle)`.
+    settles_at: TrackTime,
+}
+
+impl PartialEq for SpringTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.spring == other.spring
+            && self.start == other.start
+            && self.from == other.from
+            && self.velocity == other.velocity
+            && self.to == other.to
+            && self.rest_distance == other.rest_distance
+            && self.settle == other.settle
+    }
 }
 
 impl SpringTrack {
@@ -267,11 +283,11 @@ impl SpringTrack {
         if !(rest_distance.is_finite() && rest_distance > 0.0) {
             return Err(TrackError::RestDistance);
         }
-        let seconds = spring
-            .response(from.value - to, from.velocity)
-            .rest_seconds(rest_distance);
+        let response = spring.response(from.value - to, from.velocity);
+        let seconds = response.rest_seconds(rest_distance);
         let settle = Duration::try_from_secs_f64(seconds).map_err(|_| TrackError::NeverRests)?;
-        if start.saturating_add(settle) == TrackTime::REST {
+        let settles_at = start.saturating_add(settle);
+        if settles_at == TrackTime::REST {
             return Err(TrackError::NeverRests);
         }
         Ok(Self {
@@ -282,6 +298,8 @@ impl SpringTrack {
             to,
             rest_distance,
             settle,
+            response,
+            settles_at,
         })
     }
 
@@ -313,16 +331,13 @@ impl SpringTrack {
     /// The value and its velocity at `at`.
     #[must_use]
     pub fn evaluate(&self, at: TrackTime) -> TrackSample {
-        if at >= self.settles_at() {
+        if at >= self.settles_at {
             return TrackSample::resting(self.to);
         }
         if at < self.start {
             return TrackSample::resting(self.from);
         }
-        let (displacement, velocity) = self
-            .spring
-            .response(self.from - self.to, self.velocity)
-            .at(at.seconds_since(self.start));
+        let (displacement, velocity) = self.response.at(at.seconds_since(self.start));
         TrackSample {
             value: self.to + displacement,
             velocity,
@@ -332,7 +347,7 @@ impl SpringTrack {
     /// The least and the greatest value of the whole motion, from its release to its rest.
     #[must_use]
     pub fn extent(&self) -> (f64, f64) {
-        let response = self.spring.response(self.from - self.to, self.velocity);
+        let response = self.response;
         let ends = (self.from.min(self.to), self.from.max(self.to));
         response
             .turns()
@@ -346,8 +361,8 @@ impl SpringTrack {
 
     /// The first time from which the track holds its resting value.
     #[must_use]
-    pub fn settles_at(&self) -> TrackTime {
-        self.start.saturating_add(self.settle)
+    pub const fn settles_at(&self) -> TrackTime {
+        self.settles_at
     }
 
     /// The value the track comes to rest at.
