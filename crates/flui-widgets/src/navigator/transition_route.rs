@@ -506,8 +506,9 @@ impl<T> TransitionRoute<T> {
                             None
                         }
                     };
-                    if completed_switch.is_some() {
+                    if let Some(switch) = completed_switch {
                         inner.secondary.set_parent(Rc::clone(&target_for_hop));
+                        switch.dispose();
                     }
                 });
             let previous = std::mem::replace(
@@ -543,8 +544,8 @@ impl<T> TransitionRoute<T> {
                 return;
             }
             let previous = std::mem::replace(&mut *parent, SecondaryParent::Resting);
-            inner.secondary.set_parent(unit_start_animation());
             drop(parent);
+            inner.secondary.set_parent(unit_start_animation());
             if let SecondaryParent::Hopping { switch, .. } = previous {
                 switch.dispose();
             }

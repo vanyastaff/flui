@@ -943,8 +943,16 @@ impl UiRuntime {
             .map(|presentation| {
                 let wanted = !presentation.closing_requested.get()
                     && presentation.wants_high_frame_rate(frames_enabled);
+                let recheck_at = wanted
+                    .then(|| presentation.frame_rate_recheck_at(frames_enabled))
+                    .flatten();
                 let mut governor = presentation.frame_rate.get();
-                governor.observe(wanted, presentation.is_shown(), presentation.clock().now());
+                governor.observe(
+                    wanted,
+                    presentation.is_shown(),
+                    presentation.clock().now(),
+                    recheck_at,
+                );
                 presentation.frame_rate.set(governor);
                 (presentation.id(), governor.decided())
             })
@@ -1033,15 +1041,8 @@ impl UiRuntime {
             .iter()
             .filter(|presentation| !presentation.closing_requested.get())
         {
-            let track_rest = presentation
-                .is_shown()
-                .then(|| match presentation.tracks_rest() {
-                    Some(crate::presentation::TracksRest::At(rest)) => Some(rest),
-                    _ => None,
-                });
             let deadlines = [
                 presentation.frame_rate_hold(),
-                track_rest.flatten(),
                 // The frame an unseen window owes its surface is not here: the
                 // presentation asks its own window for it (`owed_frame_requests`,
                 // ADR-0389).
