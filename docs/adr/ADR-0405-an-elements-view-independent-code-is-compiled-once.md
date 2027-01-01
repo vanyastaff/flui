@@ -91,7 +91,7 @@ that does not panic makes no call:
 | Function | Runs |
 |---|---|
 | `recover_build`, `start_failed`, `armed_hook_failed`, `record_contained_hook`, `provide_failed`, `stage_hook_panic` | only after a hook panicked (`#[cold]`) |
-| `create_boxed`, `insert`, `take_parent_data`, `unmount_any`, `remove_render_object_from_tree` | once per creation and unmount |
+| `create_boxed`, `insert`, `take_parent_data`, `unmount_any` | once per creation and unmount |
 
 The shape, as `render_custody::push` has it:
 

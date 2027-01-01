@@ -590,8 +590,8 @@ the render tree.
   long as the run of composite elements between the two. `PipelineOwner::insert_child_render_object`
   then writes both link directions, with no layout or paint queue entry of the node's
   own, since the work marked on its parent reaches it.
-- *Remove*: `render_custody::unmount` → `remove_render_object_from_tree`
-  (the dispose cascade), with keyed soft-remove relocation tokens for
+- *Remove*: `render_custody::unmount` → `PipelineCell::release_render_object`
+  (the unmount hook, then the dispose cascade), with keyed soft-remove relocation tokens for
   children that are merely leaving view rather than dying. A reconcile
   runs the removals of its dense children in one removal batch for the
   parent's render object (`PipelineCell::with_batched_removals`): each
@@ -680,7 +680,9 @@ one. A lookup scans at most seven layers and then asks one table, so it stays O(
 depth. Where the tables sit depends on provider depth alone: the layer at each multiple of four
 folds its chain into one table, once, the first time a provider four layers below it mounts, and
 every provider four to seven layers below it shares that table. A control whose own providers
-nest fewer than four deep copies no table, however many providers sit above it.
+nest fewer than four deep copies no table, however many providers sit above it. A layer that
+answered 64 lookups, as the one a page of rows shares, folds its own chain too and is asked alone
+from then on.
 `#[derive(Observable)]` generates one `FIELD_<NAME>: &'static FieldOf<Self, T>` constant per field
 and `Observable::changed_fields`, which diffs old and new data per field;
 `InheritedView::changed_fields` returns it. `depend_on_field(field, f)` records the field's bit and
