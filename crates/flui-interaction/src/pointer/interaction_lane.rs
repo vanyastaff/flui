@@ -944,7 +944,8 @@ impl ShaderMaskCell {
 }
 
 /// How a resolved entry maps the dispatched global event into its local space.
-enum LocalEventTransform {
+#[derive(Clone, Copy)]
+pub(super) enum LocalEventTransform {
     /// The entry captured no transform; it receives the global event.
     Global,
     /// The already-composed global-to-local transform, applied directly.
@@ -955,7 +956,7 @@ enum LocalEventTransform {
 }
 
 impl LocalEventTransform {
-    fn capture(transform: Option<&Matrix4>) -> Self {
+    pub(super) fn capture(transform: Option<&Matrix4>) -> Self {
         match transform {
             None => Self::Global,
             // A composed root identity changes no source reading. Borrow the
@@ -3172,6 +3173,106 @@ impl InteractionDispatchHandle {
     /// that unregisters a LATER entry's target mid-walk does not suppress
     /// that later entry, because its handler cell was already captured. A
     /// foreign-lane pointer target aborts the whole dispatch (matching
+    /// Dispatch an ephemeral pointer event directly along `path` without
+    /// inserting or removing a `ResolvedHitRoute` in `lane.routes`.
+    pub(super) fn dispatch_ephemeral_pointer(
+        &self,
+        path: &[HitTestEntry],
+        event: &PointerEvent,
+    ) -> FirstPanic {
+        if !path.iter().any(|entry| entry.pointer_target.is_some()) {
+            return FirstPanic::new();
+        }
+        let lane = match self.active_lane() {
+            Ok(lane) => lane,
+            Err(error) => {
+                tracing::error!(
+                    ?error,
+                    "pointer dispatch outside an active interaction lane; event not delivered"
+                );
+                return FirstPanic::new();
+            }
+        };
+        for entry in path {
+            if let Some(target) = entry.pointer_target.as_ref()
+                && let Err(error) = self.validate_lane(target.lane_id)
+            {
+                tracing::error!(
+                    ?error,
+                    "pointer route resolution failed; event not delivered"
+                );
+                return FirstPanic::new();
+            }
+        }
+        let mut misses: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+        let resolved: smallvec::SmallVec<[(Rc<HandlerCell>, LocalEventTransform, OwnerLatch); 8]> = {
+            let targets = lane.targets.borrow();
+            path.iter()
+                .enumerate()
+                .filter_map(|(path_index, entry)| {
+                    let target = entry.pointer_target.as_ref()?;
+                    if let Some(cell) = targets.get(&target.target_id).cloned() {
+                        Some((
+                            cell,
+                            LocalEventTransform::capture(entry.transform.as_ref()),
+                            lane.owner_latch(target.target_id),
+                        ))
+                    } else {
+                        misses.push(path_index);
+                        None
+                    }
+                })
+                .collect()
+        };
+        for path_index in misses {
+            tracing::debug!(path_index, "hit path target unregistered before resolution");
+        }
+        let mut first_panic = FirstPanic::new();
+        let mut local_event = LocalEvent::default();
+        for (cell, transform, latch) in resolved {
+            let heard = match &transform {
+                LocalEventTransform::Local(local) => local_event.localize(event, local),
+                LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
+            };
+            if !latch.is_closed()
+                && cell.hears(event)
+                && !matches!(transform, LocalEventTransform::NonInvertible)
+                && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
+            {
+                let handler = cell.snapshot();
+                let dispatch = match heard {
+                    Some(local) => {
+                        let dispatch = PointerDispatch::new(local, event);
+                        match &transform {
+                            LocalEventTransform::Local(matrix) => {
+                                dispatch.with_root_to_local(matrix)
+                            }
+                            _ => dispatch,
+                        }
+                    }
+                    None => PointerDispatch::at_root(event),
+                };
+                let delivered = caught(|| {
+                    handler.deliver(dispatch);
+                });
+                keep_first(&mut first_panic, delivered, "pointer target (ephemeral)");
+                let snapshot_cleanup = caught(|| drop(handler));
+                keep_first(
+                    &mut first_panic,
+                    snapshot_cleanup,
+                    "pointer target snapshot cleanup (ephemeral)",
+                );
+            }
+            let cell_cleanup = caught(|| drop(cell));
+            keep_first(
+                &mut first_panic,
+                cell_cleanup,
+                "pointer target cell cleanup (ephemeral)",
+            );
+        }
+        first_panic
+    }
+
     /// `resolve_pointer_route`'s `?`-propagated validation); a foreign-lane
     /// or since-unregistered mouse-hover target is skipped and traced
     /// per-entry instead (matching [`resolve_mouse_region`](Self::resolve_mouse_region)'s
@@ -3229,7 +3330,7 @@ impl InteractionDispatchHandle {
             pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
             mouse_target: Option<(crate::ids::RegionId, MouseRegionTarget)>,
         }
-        let staged: Vec<StagedHoverInterleavedEntry> = {
+        let staged: smallvec::SmallVec<[StagedHoverInterleavedEntry; 8]> = {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
@@ -3257,7 +3358,7 @@ impl InteractionDispatchHandle {
         };
         let mut seen_regions: smallvec::SmallVec<[crate::ids::RegionId; 8]> =
             smallvec::SmallVec::new();
-        let resolved: Vec<ResolvedHoverInterleavedEntry> = staged
+        let resolved: smallvec::SmallVec<[ResolvedHoverInterleavedEntry; 8]> = staged
             .into_iter()
             .filter_map(|staged| {
                 let StagedHoverInterleavedEntry {

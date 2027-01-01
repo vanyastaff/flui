@@ -1478,7 +1478,9 @@ impl GestureBinding {
         };
         failure.invoke(|| self.pointer_router.close_with_mode(router_mode));
         for (_, route) in routes {
-            route.resampler.clear();
+            if let Some(resampler) = route.resampler.as_ref() {
+                resampler.clear();
+            }
             if let Some(token) = route.token.as_ref() {
                 token.retire_route_for_close(&mut failure);
             }
@@ -1935,7 +1937,9 @@ impl GestureBinding {
                             tap.latch_motion(Offset::new(at.x, at.y));
                         }
                     }
-                    if self.is_resampling_enabled() {
+                    if self.is_resampling_enabled()
+                        && let Some(resampler) = resampler
+                    {
                         resampler.add_event_with_arrival(event.clone(), self.clock.now());
                     } else {
                         // A contact queues under the surface that admitted it.
@@ -2182,6 +2186,7 @@ impl GestureBinding {
                         keep_first(&mut first_panic, delivered, "button pending Move dispatch");
                     }
                     if self.is_resampling_enabled()
+                        && let Some(resampler) = resampler
                         && let Some(time) = crate::events::event_time(event)
                     {
                         resampler.flush_through(time, |movement| {
@@ -2990,7 +2995,9 @@ impl GestureBinding {
             tap.tell(&mut first_panic);
         }
         if let Some(cached) = cached {
-            cached.resampler.clear();
+            if let Some(resampler) = cached.resampler.as_ref() {
+                resampler.clear();
+            }
             let release = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(&mut first_panic, release, "abandoned pointer route release");
             let dropped = caught(|| drop(cached));
@@ -3016,11 +3023,11 @@ impl GestureBinding {
             pending_moves,
             arena,
         } = detached;
-        if let Some(cached) = cached.as_ref() {
+        if let Some(resampler) = cached.as_ref().and_then(|c| c.resampler.as_ref()) {
             // The detached contact no longer owns a prepared delivery prefix.
             // Keep queued source samples for the terminal flush, but cancel
             // output already claimed by an outer, reentrant frame/input drive.
-            cached.resampler.cancel_prepared_events();
+            resampler.cancel_prepared_events();
         }
         let mut first_panic = FirstPanic::new();
         let note_close_failure = |first: &FirstPanic| {
@@ -3064,12 +3071,13 @@ impl GestureBinding {
         }
 
         if let Some(cached) = cached.as_ref()
-            && cached.resampler.is_tracked()
+            && let Some(resampler) = cached.resampler.as_ref()
+            && resampler.is_tracked()
         {
             if self.close.withholds_delivery() {
-                cached.resampler.clear();
+                resampler.clear();
             } else {
-                cached.resampler.stop(|event| {
+                resampler.stop(|event| {
                     if self.close.withholds_delivery() {
                         return;
                     }
@@ -3269,7 +3277,9 @@ impl GestureBinding {
         }
 
         for (_, cached) in cached_routes {
-            cached.resampler.clear();
+            if let Some(resampler) = cached.resampler.as_ref() {
+                resampler.clear();
+            }
             let route_cleanup = Self::release_route_capturing_panic(cached.token.clone());
             keep_first(
                 &mut first_panic,
