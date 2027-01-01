@@ -55,7 +55,7 @@ mod headless_drag;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless_redraw;
 #[path = "../src/hold.rs"]
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(windows, all(target_os = "linux", feature = "wayland")))]
 mod hold;
 #[path = "input_capabilities.rs"]
 mod input_capabilities;

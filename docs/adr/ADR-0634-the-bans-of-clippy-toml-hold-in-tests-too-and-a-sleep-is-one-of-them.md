@@ -1,6 +1,6 @@
 # ADR-0634: The bans of `clippy.toml` hold in tests too, and a sleep is one of them
 
-- **Status:** Accepted (2026-12-31)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-31
 - **Supersedes:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md) §5, its last paragraph only: test
   code was exempt from the entries of `clippy.toml` by one allowance a crate. Unchanged: an exception is an expectation
@@ -10,6 +10,7 @@
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §3 (the lock entries),
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md) (no scan of the sources
   holds a rule)
+- **Revised:** 2026-12-31: §3 says what holds now that no crate waits with an allowance, and names `hold_for`.
 
 ## Context and problem statement
 
