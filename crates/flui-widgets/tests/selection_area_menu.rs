@@ -4,41 +4,21 @@
 //! the commands a `DefaultSelectionControls` and the area add. The app is a
 //! `WidgetsApp`, whose `PlainSelectionMenu` draws both, so every button and
 //! item below is found and pressed as assistive technology reads it.
-//!
-//! The tests run on the scenario tester, except five that stay on the widget
-//! harness (`HarnessScene`), each for a read or a verb the tester does not
-//! give; what is missing is listed under ADR-0400 in `docs/gaps.md`:
-//!
-//! - `an_area_s_long_press_shows_its_toolbar` reads the clipboard a Copy wrote;
-//! - `the_menu_key_and_assistive_technology_open_an_area_s_popup` sends the
-//!   `ShowContextMenu` action to a node, which `Tester` has no verb for;
-//! - `an_area_rebuilt_without_its_menu_takes_its_toolbar_away` rebuilds one
-//!   area under a page that stays, by a `SignalProbe`;
-//! - `an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end` and
-//!   `an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks`
-//!   read the magnifier's backdrop bounds through the layers' own transforms
-//!   (`Frame::layers` names the kinds only), and the second counts the
-//!   haptic actuator's clicks.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
-use flui_foundation::{RenderId, ValueNotifier};
+use flui_foundation::ValueNotifier;
 use flui_interaction::focus::FocusNode;
 use flui_painting::typography::TextStyle;
-use flui_platform::EventTime;
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::input::pointer::PointerButton;
 use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role as WireRole;
-use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
-use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 use flui_testing::scenario::find::One;
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -51,8 +31,9 @@ use flui_widgets::{
     Text, TextEditingController, ValueListenableBuilder, WidgetsApp,
 };
 
+use crate::common::SignalProbe;
 use crate::common::paragraphs::{Shown, paragraphs};
-use crate::common::{LaidOut, SignalProbe, lay_out, tight};
+use crate::editable_text_handles::{magnifiers, touch_and_rest};
 use flui_testing::scenario::HeldPointer;
 
 const WORDS: &str = "alpha beta gamma";
@@ -283,153 +264,6 @@ impl Scene {
     }
 }
 
-struct HarnessScene {
-    laid: LaidOut,
-    /// A node outside the area, holding the focus somewhere else.
-    elsewhere: Rc<FocusNode>,
-    log: Rc<RefCell<Vec<&'static str>>>,
-    /// What the area last reported selected.
-    heard: Rc<RefCell<Option<String>>>,
-    paragraph: RenderId,
-}
-
-impl HarnessScene {
-    /// An area over [`WORDS`] in a `WidgetsApp`, configured by `area`,
-    /// under `controls` (the app's own when `None`), with `Actions` above
-    /// answering [`Shout`], [`Whisper`] and the menu key into the log, the
-    /// page put in `frame`. Semantics on.
-    fn build(
-        area: impl FnOnce(SelectionArea) -> SelectionArea,
-        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
-        frame: impl FnOnce(BoxedView) -> BoxedView,
-    ) -> Self {
-        let reports = Reports::default();
-        let app = page(&reports, area, controls, frame);
-        let mut laid = lay_out(app, tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
-        Self {
-            laid,
-            elsewhere: reports.elsewhere,
-            log: reports.log,
-            heard: reports.heard,
-            paragraph,
-        }
-    }
-
-    fn with(area: impl FnOnce(SelectionArea) -> SelectionArea) -> Self {
-        Self::build(area, None, |page| page)
-    }
-
-    fn tree(&self) -> A11yTree {
-        self.laid.a11y_tree().expect("semantics enabled")
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
-        }
-    }
-
-    /// The point `width` along the text, at the line's middle.
-    fn along(&self, width: f64) -> Offset<f64> {
-        let height = self.laid.size(self.paragraph).height;
-        self.laid.absolute_offset(self.paragraph) + Offset::new(width, height / 2.0)
-    }
-
-    /// The middle of the handle under the selection's end `width` along
-    /// the line: its top centre is at the bottom of the line there.
-    fn end_handle(&self, width: f64) -> Offset<f64> {
-        let height = self.laid.size(self.paragraph).height;
-        self.laid.absolute_offset(self.paragraph) + Offset::new(width, height + HANDLE / 2.0)
-    }
-
-    fn long_press(&mut self, at: Offset<f64>) {
-        self.laid
-            .replay(&PointerScript::long_press(at, Duration::from_millis(800)));
-        self.settle();
-    }
-
-    fn clicks(&mut self, at: Offset<f64>, count: usize, button: PointerButton) {
-        let mut script = MouseScript::new("clicks");
-        for _ in 0..count {
-            script = script
-                .press_button(at, button)
-                .wait(Duration::from_millis(16))
-                .release()
-                .wait(Duration::from_millis(40));
-        }
-        let script = script.build().expect("every click releases");
-        self.laid.replay(&script);
-        self.settle();
-    }
-
-    /// Selects the word at `at` with a double click.
-    fn select_word(&mut self, at: Offset<f64>) {
-        self.clicks(at, 2, PointerButton::PRIMARY);
-    }
-
-    fn key(&mut self, key: NamedKey) {
-        let manager = self.laid.focus_manager();
-        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-            let event = KeyEvent::new(
-                state,
-                Key::Named(key),
-                Code::Unidentified,
-                EventTime::from_nanos(0),
-            );
-            let _ = manager.dispatch_key_event(&event);
-        }
-        self.settle();
-    }
-
-    /// What the area holds selected, as it last reported.
-    fn selected(&self) -> Option<String> {
-        self.heard.borrow().clone()
-    }
-
-    /// The labels of the nodes with `role`, in tree order.
-    fn labels(&self, role: Role) -> Vec<String> {
-        self.tree()
-            .nodes()
-            .filter(|node| node.role() == role)
-            .filter_map(|node| node.label().map(str::to_owned))
-            .collect::<Vec<String>>()
-    }
-
-    /// The toolbar's buttons; empty while no toolbar shows.
-    fn toolbar(&self) -> Vec<String> {
-        if self.tree().find(Role::Toolbar).is_err() {
-            return Vec::new();
-        }
-        self.labels(Role::Button)
-    }
-
-    /// The open popup's items; empty while none is open.
-    fn popup(&self) -> Vec<String> {
-        self.labels(Role::MenuItem)
-    }
-
-    /// The middle of the node with `role` and `label`.
-    fn center_of(&self, role: Role, label: &str) -> Offset<f64> {
-        let tree = self.tree();
-        let node = tree
-            .find_by_role_and_label(role, label)
-            .unwrap_or_else(|error| panic!("{label} is shown: {error}"));
-        let bounds = tree.window_bounds(&node).expect("the node has bounds");
-        Offset::new(
-            f64::midpoint(bounds.x0, bounds.x1),
-            f64::midpoint(bounds.y0, bounds.y1),
-        )
-    }
-
-    fn tap(&mut self, at: Offset<f64>) {
-        self.laid.replay(&PointerScript::tap(at));
-        self.settle();
-    }
-}
-
 /// The width of `words` in the area's style.
 fn width_of(words: &str) -> f64 {
     let mut measured = Tester::mount_in(
@@ -460,35 +294,44 @@ fn strings(labels: &[&str]) -> Vec<String> {
 /// ```
 #[test]
 pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
-    let mut scene = HarnessScene::build(
+    let mut scene = Scene::build(
         |area| area.menu_command(GestureCommand::new("Whisper", Whisper)),
         Some(|controls| controls.command(GestureCommand::new("Shout", Shout))),
         |page| page,
     );
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
     assert_eq!(
         scene.toolbar(),
         strings(&["Copy", "Select all", "Shout", "Whisper"])
     );
-    let tree = scene.tree();
-    let bar = tree.find(Role::Toolbar).expect("a toolbar shows");
-    let bounds = tree.window_bounds(&bar).expect("the toolbar has bounds");
-    let line_top = scene.laid.absolute_offset(scene.paragraph).dy;
-    assert!(bounds.y1 <= line_top, "the toolbar is over the line");
+    let bounds = scene.t.rect(&find::role(WireRole::Toolbar));
+    let line_top = scene.paragraph().rect.top();
+    assert!(
+        bounds.y + bounds.height <= line_top,
+        "the toolbar is over the line"
+    );
 
-    scene.tap(scene.center_of(Role::Button, "Whisper"));
-    assert_eq!(*scene.log.borrow(), ["whisper"]);
+    let at = scene.center_of(WireRole::Button, "Whisper");
+    scene.tap(at);
+    assert_eq!(*scene.reports.log.borrow(), ["whisper"]);
     assert!(
         scene.toolbar().is_empty(),
         "a chosen item takes the toolbar"
     );
     assert_eq!(scene.selected().as_deref(), Some("beta"));
 
-    scene.long_press(scene.along(width_of("alpha be")));
-    scene.tap(scene.center_of(Role::Button, "Copy"));
-    assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    let at = scene.center_of(WireRole::Button, "Copy");
+    scene.tap(at);
+    assert_eq!(
+        scene.t.platform().clipboard().text().as_deref(),
+        Some("beta")
+    );
     assert_eq!(scene.toolbar(), Vec::<String>::new());
+    scene.t.finish();
 }
 
 /// The toolbar of a selection that runs past the box which clips its text is centred over what the
@@ -636,25 +479,30 @@ pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
 /// ```
 #[test]
 pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
-    let mut scene = HarnessScene::with(|area| area);
-    scene.select_word(scene.along(width_of("alpha be")));
-    scene.key(NamedKey::ContextMenu);
+    let mut scene = Scene::with(|area| area);
+    let word = scene.along(width_of("alpha be"));
+    scene.select_word(word);
+    scene.key("ContextMenu");
     assert_eq!(scene.popup(), strings(&READING));
-    assert!(scene.log.borrow().is_empty(), "the area answers the key");
-    scene.key(NamedKey::Escape);
+    assert!(
+        scene.reports.log.borrow().is_empty(),
+        "the area answers the key"
+    );
+    scene.key("Escape");
     assert_eq!(scene.popup(), Vec::<String>::new());
 
-    let _ = scene.elsewhere.request_focus();
+    let _ = scene.reports.elsewhere.request_focus();
     scene.settle();
-    let tree = scene.tree();
+    let tree = scene.t.platform().accessibility_tree();
     let document = tree.find(Role::Document).expect("the area's document");
     assert!(
         document.supports_action(Action::ShowContextMenu),
         "the area offers ShowContextMenu"
     );
     scene
-        .laid
-        .invoke_semantics_action(ActionRequest {
+        .t
+        .platform()
+        .accessibility_action(ActionRequest {
             action: Action::ShowContextMenu,
             target_tree: TreeId::ROOT,
             target_node: document.id(),
@@ -663,10 +511,14 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
         .expect("the area takes ShowContextMenu");
     scene.settle();
     assert_eq!(scene.popup(), strings(&READING));
-    scene.key(NamedKey::Escape);
-    assert!(!scene.elsewhere.has_focus(), "the menu focused the area");
-    scene.key(NamedKey::ContextMenu);
+    scene.key("Escape");
+    assert!(
+        !scene.reports.elsewhere.has_focus(),
+        "the menu focused the area"
+    );
+    scene.key("ContextMenu");
     assert_eq!(scene.popup(), strings(&READING), "the area holds the focus");
+    scene.t.finish();
 }
 
 /// A handle drag takes the toolbar away until it lets go, and a key takes
@@ -788,18 +640,18 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
         })
     };
     let page = Column::new((SizedBox::new(400.0, 80.0), probe.view()));
-    let mut laid = lay_out(WidgetsApp::new(page), tight(400.0, 300.0));
-    laid.enable_semantics();
-    laid.pump();
-    let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
-    let mut scene = HarnessScene {
-        laid,
-        elsewhere: FocusNode::with_debug_label("elsewhere"),
-        log: Rc::default(),
-        heard,
-        paragraph,
+    let mut scene = Scene {
+        t: Tester::mount_in(
+            WidgetsApp::new(page),
+            TestWindow::new(WindowSpec::new(400, 300)),
+        ),
+        reports: Reports {
+            heard,
+            ..Reports::default()
+        },
     };
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.toolbar(), strings(&READING));
 
     off.set(true);
@@ -814,6 +666,7 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
         Some("beta"),
         "the selection stays"
     );
+    scene.t.finish();
 }
 
 /// An area's handle drag shows the scope's magnifier over the dragged end
@@ -840,46 +693,23 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
 /// ```
 #[test]
 pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
-    use flui_testing::replay::TouchScript;
     use flui_widgets::{MagnifierInfo, PlainMagnifier};
 
-    let drag_end = |scene: &mut HarnessScene| {
-        scene.long_press(scene.along(width_of("alpha be")));
+    let drag_end = |scene: &mut Scene| {
+        let word = scene.along(width_of("alpha be"));
+        scene.long_press(word);
         let from = scene.end_handle(width_of("alpha beta"));
-        let to = scene.end_handle(width_of("alpha beta ga"));
-        // The finger rests where it moved for two frames, so the end's
-        // leader is where the selection went before the last one.
-        let mut script = TouchScript::new("drag the end handle").down(1, from);
-        for step in 1..=6_u32 {
-            let along = f64::from(step) / 6.0;
-            script = script
-                .wait(Duration::from_millis(16))
-                .move_to(1, from + (to - from) * along)
-                .frame();
-        }
-        let drag = script
-            .wait(Duration::from_millis(16))
-            .frame()
-            .wait(Duration::from_millis(16))
-            .frame()
-            .up(1)
-            .build()
-            .expect("a valid script");
-        let last = drag.steps().len() - 1;
-        let mut during = None;
-        scene.laid.replay_with(&drag, |laid, index| {
-            if index + 1 == last {
-                during = Some(crate::editable_text_handles::magnifiers(laid));
-            }
-        });
+        let way = width_of("alpha beta ga") - width_of("alpha beta");
+        let stops = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+            .map(|step| LogicalPoint::new(from.x + way * step / 6.0, from.y));
+        touch_and_rest(&mut scene.t, from, &stops);
+        let during = magnifiers(&mut scene.t);
+        HeldPointer::touch().release(&mut scene.t);
         scene.settle();
-        (
-            during.expect("the drag ran"),
-            crate::editable_text_handles::magnifiers(&scene.laid),
-        )
+        (during, magnifiers(&mut scene.t))
     };
 
-    let mut scene = HarnessScene::build(
+    let mut scene = Scene::build(
         // As on macOS, letting go shows no toolbar, so only the drag
         // itself takes the magnifier away.
         |area| {
@@ -893,20 +723,21 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     assert_eq!(shown.len(), 1, "one magnifier during the drag: {shown:?}");
     let loupe = shown[0];
     assert_eq!((loupe.width(), loupe.height()), (80.0, 48.0));
-    let line = scene.laid.absolute_offset(scene.paragraph);
-    let end_x = line.dx + width_of("alpha beta ga");
+    let line = scene.paragraph().rect;
+    let end_x = line.left() + width_of("alpha beta ga");
     assert!(
         (loupe.center().x - end_x).abs() < 0.5,
         "centred on the end at {end_x}: {loupe:?}"
     );
     assert!(
-        (loupe.bottom() - (line.dy - MagnifierInfo::GAP)).abs() < 0.5,
+        (loupe.bottom() - (line.top() - MagnifierInfo::GAP)).abs() < 0.5,
         "a gap above the line at {}: {loupe:?}",
-        line.dy
+        line.top()
     );
     assert!(after.is_empty(), "the release takes it: {after:?}");
 
-    let mut scene = HarnessScene::build(
+    scene.t.finish();
+    let mut scene = Scene::build(
         |area| area,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule()).no_magnifier()),
         |page| page,
@@ -915,7 +746,8 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     assert!(shown.is_empty(), "turned off shows none: {shown:?}");
 
     // The area's own choice wins over the scope's.
-    let mut scene = HarnessScene::build(
+    scene.t.finish();
+    let mut scene = Scene::build(
         |area| area.magnifier(PlainMagnifier::rounded()),
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,
@@ -926,13 +758,15 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
         .map(|loupe| (loupe.width(), loupe.height()))
         .collect::<Vec<_>>();
     assert_eq!(sizes, [(78.0, 38.0)], "the area's own look");
-    let mut scene = HarnessScene::build(
+    scene.t.finish();
+    let mut scene = Scene::build(
         flui_widgets::SelectionArea::no_magnifier,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,
     );
     let (shown, _) = drag_end(&mut scene);
     assert!(shown.is_empty(), "the area turned it off: {shown:?}");
+    scene.t.finish();
 }
 
 /// While a drag of an area's end handle steps the end over characters,
@@ -955,15 +789,15 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 #[test]
 pub(crate) fn an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks() {
     use flui_platform::HapticFeedback;
-    use flui_testing::replay::TouchScript;
     use flui_widgets::PlainMagnifier;
 
-    let mut scene = HarnessScene::build(
+    let mut scene = Scene::build(
         |area| area,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,
     );
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     let end = width_of("alpha beta");
     let from = scene.end_handle(end);
     // The prefixes of the line the steps stop after.
@@ -974,52 +808,31 @@ pub(crate) fn an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step
     let stops = [at(12), at(13), at(14), at(14) + letter / 3.0];
     // The finger first goes down past the drag slop, which the line's
     // letters keep: a step of one letter alone would not start the drag.
-    let below = from + Offset::new(0.0, 30.0);
-    let mut script = TouchScript::new("step the end handle")
-        .down(1, from)
-        .wait(Duration::from_millis(16))
-        .move_to(1, below)
-        .frame();
-    for stop in stops {
-        script = script
-            .wait(Duration::from_millis(16))
-            .move_to(1, below + Offset::new(stop - end, 0.0))
-            .frame();
-    }
-    let drag = script
-        .wait(Duration::from_millis(16))
-        .frame()
-        .wait(Duration::from_millis(16))
-        .frame()
-        .up(1)
-        .build()
-        .expect("a valid script");
-    let last = drag.steps().len() - 1;
-    let mut during = None;
-    scene.laid.replay_with(&drag, |laid, index| {
-        if index + 1 == last {
-            during = Some(crate::editable_text_handles::magnifiers(laid));
-        }
-    });
+    let below = LogicalPoint::new(from.x, from.y + 30.0);
+    let mut way = vec![below];
+    way.extend(stops.map(|stop| LogicalPoint::new(below.x + stop - end, below.y)));
+    touch_and_rest(&mut scene.t, from, &way);
+    let shown = magnifiers(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
-    let shown = during.expect("the drag ran");
     assert_eq!(scene.selected().as_deref(), Some(&line[6..14]));
     let clicks = scene
-        .laid
-        .window()
-        .haptic_actuator()
+        .t
+        .platform()
+        .haptics()
         .feedback()
         .iter()
         .filter(|kind| **kind == HapticFeedback::SelectionClick)
         .count();
     assert_eq!(clicks, 3, "one click a step");
     assert_eq!(shown.len(), 1, "one magnifier during the drag: {shown:?}");
-    let line = scene.laid.absolute_offset(scene.paragraph);
-    let finger_x = line.dx + stops[3];
+    let line = scene.paragraph().rect;
+    let finger_x = line.left() + stops[3];
     assert!(
         (shown[0].center().x - finger_x).abs() < 0.5,
         "centred under the finger at {finger_x}, the end at {}: {:?}",
-        line.dx + stops[2],
+        line.left() + stops[2],
         shown[0]
     );
+    scene.t.finish();
 }

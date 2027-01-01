@@ -247,6 +247,21 @@ fn a_frame_hands_each_layer_to_a_closure_depth_first() {
         _ => None,
     });
     assert_eq!(scales, [2.0]);
+    // The tree itself says which layer stands under which.
+    let tree = frame.layer_tree().expect("a scene was presented");
+    let within = |id, kind: &str| {
+        tree.children(id)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find(|child| {
+                tree.layer(*child)
+                    .is_some_and(|layer| layer.kind_name() == kind)
+            })
+            .unwrap_or_else(|| panic!("a {kind} layer stands here"))
+    };
+    let faded = within(tree.root(), "Opacity");
+    let _scaled = within(faded, "Transform");
     t.finish();
 }
 
