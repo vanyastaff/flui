@@ -10,7 +10,7 @@ mod tables;
 mod walk;
 
 pub use catalog::{BoundPack, Catalog, CatalogDef, CatalogKey, CatalogLocale, Pack, PackSize};
-pub use message::{Arguments, Integer, Localized, Message, MessageText};
+pub use message::{Arguments, Integer, LocalizedLabel, Message, MessageText};
 pub use scope::Messages;
 
 /// What `catalog!` and `pack!` expand to: hidden, named by the macros alone.

@@ -96,7 +96,7 @@ pub(crate) enum Beside {
 
 /// What AppKit is told a menu is, which it then fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Named {
+pub(crate) enum MenuRole {
     Windows,
     Help,
 }
@@ -123,7 +123,7 @@ pub(crate) struct Column {
     /// Where an application's entries of this menu go; `None` for the menu of
     /// the application itself.
     pub(crate) place: Option<BarPlace>,
-    pub(crate) named: Option<Named>,
+    pub(crate) named: Option<MenuRole>,
     pub(crate) rows: Vec<Row>,
 }
 
@@ -631,7 +631,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.window,
             place: Some(BarPlace::Window),
-            named: Some(Named::Windows),
+            named: Some(MenuRole::Windows),
             rows: vec![
                 entry(labels.minimize, "performMiniaturize:", plain("m")),
                 entry(labels.zoom, "performZoom:", None),
@@ -642,7 +642,7 @@ pub(crate) fn columns(tag: &str) -> [Column; 6] {
         Column {
             title: labels.help,
             place: Some(BarPlace::Help),
-            named: Some(Named::Help),
+            named: Some(MenuRole::Help),
             rows: Vec::new(),
         },
     ]
@@ -721,7 +721,12 @@ mod tests {
                 }
             }
             assert_eq!(keys.len(), 12, "{}", labels.language);
-            assert_eq!(named, [Named::Windows, Named::Help], "{}", labels.language);
+            assert_eq!(
+                named,
+                [MenuRole::Windows, MenuRole::Help],
+                "{}",
+                labels.language
+            );
         }
     }
 

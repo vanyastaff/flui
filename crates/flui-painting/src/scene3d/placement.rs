@@ -64,7 +64,7 @@ impl Scene3d {
         size: Size,
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
-        let shown = Shown::of(self.instances().get(instance)?);
+        let shown = PlacedMesh::of(self.instances().get(instance)?);
         let to_viewport = self.to_viewport(instance, size, viewport)?;
         let on_plane = (0..shown.triangles.len())
             .find_map(|triangle| shown.plane_of(triangle, size))
@@ -92,7 +92,7 @@ impl Scene3d {
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
         let to_viewport = self.to_viewport(hit.instance_index, size, viewport)?;
-        let shown = Shown::of(&self.instances()[hit.instance_index]);
+        let shown = PlacedMesh::of(&self.instances()[hit.instance_index]);
         let plane = shown.plane_of(hit.triangle_index as usize, size)?;
         let tile = (self.instances()[hit.instance_index].material).tile_of_surface(hit.uv, size);
         finite((to_viewport * plane * tile).flattened())
@@ -197,7 +197,7 @@ impl MeshInstance3d {
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
         let culls = self.material.culls_backs();
         let is_mirrored = self.is_mirrored();
-        let shown = Shown::of(self);
+        let shown = PlacedMesh::of(self);
         let triangles = shown.triangles;
         let mut most = [0.0_f64; 2];
         // All of them, or one of each of so many equal runs, at another place in each: no row of a
@@ -260,13 +260,13 @@ fn from_clip(viewport: Rect<f64>) -> Matrix4 {
 }
 
 /// The mesh of an instance as it is shown, before the transform of the instance.
-struct Shown<'a> {
+struct PlacedMesh<'a> {
     vertices: Cow<'a, [Vertex3d]>,
     triangles: &'a [[u32; 3]],
     bounds: ([f32; 3], [f32; 3]),
 }
 
-impl<'a> Shown<'a> {
+impl<'a> PlacedMesh<'a> {
     fn of(instance: &'a MeshInstance3d) -> Self {
         Self {
             vertices: instance.vertices(),

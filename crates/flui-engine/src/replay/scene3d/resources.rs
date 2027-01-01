@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 
 use crate::device::samples::Samples;
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
 };
 
 use super::{
@@ -592,13 +592,13 @@ impl MemoryHolder for Scene3dResources {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         let bytes = match class {
             MemoryClass::Transient => self.evict_attachments(before.count()),
             MemoryClass::Cache => self.evict_cached(before.count(), need),
-            _ => return Evicted::default(),
+            _ => return EvictionResult::default(),
         };
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {

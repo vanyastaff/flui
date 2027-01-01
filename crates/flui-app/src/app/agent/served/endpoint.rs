@@ -15,7 +15,7 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::session::Epoch;
-use flui_runtime::agent::{Refused, Service, ServiceConfig};
+use flui_runtime::agent::{AcceptRefusal, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{
@@ -24,7 +24,7 @@ use interprocess::local_socket::{
 use web_time::Instant;
 
 use super::super::Disconnect;
-use super::account::Composed;
+use super::account::ServedApplication;
 use super::connection::{self, Closer};
 #[cfg(unix)]
 use super::launch::abstract_name;
@@ -187,7 +187,7 @@ impl Drop for Running {
 pub(super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: Composed,
+    composed: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> io::Result<Running> {
@@ -280,7 +280,7 @@ fn admit(
     let session = match service.accept(Instant::now()) {
         Ok(session) => session,
         Err(refused) => {
-            if refused == Refused::Full {
+            if refused == AcceptRefusal::Full {
                 super::trace(|| {
                     tracing::debug!("agent endpoint full; closing a connection unread");
                 });

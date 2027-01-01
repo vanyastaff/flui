@@ -4,7 +4,6 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::PresentationAddress;
 use flui_painting::styling::Color;
@@ -12,7 +11,7 @@ use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_testing::host::UnshownFrame;
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::{ColoredBox, SizedBox};
 
 fn host_turn(runtime: &mut UiRuntime, sink: &mut ScriptedSink) {
@@ -47,38 +46,31 @@ fn a_frame_not_shown_is_retried_from_the_held_version() {
     let tree = |rgb: (u8, u8, u8)| {
         SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::rgb(rgb.0, rgb.1, rgb.2)))
     };
-    let mut laid = lay_out(tree((10, 20, 30)), tight(200.0, 100.0));
-    let shown = laid.painted_frame_count();
+    let mut t = Tester::mount_unobserved(tree((10, 20, 30)), WindowSpec::new(200, 100));
+    let drawn = |t: &mut Tester<Headless<UnobservedWindow>>| format!("{:?}", t.frame().draw_list());
+    let shown = drawn(&mut t);
 
-    laid.leave_unshown(1, UnshownFrame::Withdrawn);
-    laid.pump_widget(tree((200, 40, 40)));
+    t.platform().leave_unshown(1, UnshownFrame::Withdrawn);
+    t.replace_root(tree((200, 40, 40)));
     assert_eq!(
-        laid.painted_frame_count(),
+        drawn(&mut t),
         shown,
         "the frame of the changed tree is withheld"
     );
 
-    let retry = laid.pump_report(Duration::from_millis(16));
+    t.pump();
+    let retry = t.frame().report().pipeline;
     assert_eq!(
-        laid.painted_frame_count(),
-        shown + 1,
-        "the retry shows the withheld frame"
-    );
-    assert_eq!(
-        (retry.pipeline.nodes_painted, retry.pipeline.scene_ops),
+        (retry.nodes_painted, retry.scene_ops),
         (0, 0),
         "the retry paints nothing and applies no patch: {retry:?}"
     );
-    let reference = lay_out(tree((200, 40, 40)), tight(200.0, 100.0));
-    assert!(
-        !reference.draw_ops().is_empty(),
-        "the tree draws something to compare"
-    );
-    assert_eq!(
-        format!("{:?}", laid.draw_ops()),
-        format!("{:?}", reference.draw_ops()),
-        "the retry shows the changed tree"
-    );
+    let mut reference = Tester::mount_unobserved(tree((200, 40, 40)), WindowSpec::new(200, 100));
+    let changed = drawn(&mut reference);
+    assert_ne!(changed, shown, "the two trees draw differently");
+    assert_eq!(drawn(&mut t), changed, "the retry shows the changed tree");
+    t.finish();
+    reference.finish();
 }
 
 /// The retry republishes the withheld version only while it is what the screen should show. A

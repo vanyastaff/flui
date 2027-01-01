@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::{Alignment, paint::ImageFilter};
 use flui_rendering::{
     RenderUpdateImpact,
@@ -36,21 +36,21 @@ use flui_rendering::{
 /// ```
 #[derive(Debug, RenderConfig)]
 pub struct RenderImageFiltered {
-    #[affects(by = Applied::change)]
-    applied: Applied,
+    #[affects(by = FilterState::change)]
+    applied: FilterState,
 }
 
 /// The filter and whether it applies. The two decide together what a change of either marks: the
 /// value of a filter that is off shows nowhere.
 #[derive(Debug)]
-struct Applied {
+struct FilterState {
     /// Shared with the layer the scene holds.
     filter: Arc<ImageFilter>,
     alignment: Alignment,
     enabled: bool,
 }
 
-impl Applied {
+impl FilterState {
     /// What going from `shown` to `next` marks: first the filter and its pivot go there, then
     /// the flag, with which the layer comes or goes.
     fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
@@ -87,7 +87,7 @@ impl RenderImageFiltered {
 
     const fn sharing(filter: Arc<ImageFilter>) -> Self {
         Self {
-            applied: Applied {
+            applied: FilterState {
                 filter,
                 alignment: Alignment::TOP_LEFT,
                 enabled: true,
@@ -141,7 +141,10 @@ impl Inspect for RenderImageFiltered {
             deprecated,
             reason = "ImageFilter is a composite of blur, matrix and compose variants with no typed value"
         )]
-        out.value("filter", Value::Debug(Untyped::new(&self.applied.filter)));
+        out.value(
+            "filter",
+            Value::Debug(DebugField::new(&self.applied.filter)),
+        );
         out.field("alignment", &self.applied.alignment)
             .default(&Alignment::TOP_LEFT);
         out.field("enabled", &self.applied.enabled).default(&true);

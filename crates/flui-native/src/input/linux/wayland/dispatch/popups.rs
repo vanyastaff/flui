@@ -21,7 +21,7 @@ pub(super) struct AttachedPopup {
 
 /// The surface a pointer, a touch or a pen is on.
 #[derive(Clone, Copy)]
-pub(super) struct Pointed {
+pub(super) struct PointedSurface {
     /// The surface its events are assembled for: a window's or a popup's.
     pub(super) surface: NativeSurface,
     /// The window's own, whose cursor a pointer there shows.
@@ -36,7 +36,7 @@ const fn popup_key(raw: NonZeroU64) -> NativeSurface {
 
 impl Shared {
     /// The surface `surface` is, where it is a window's or one of its popups'.
-    pub(super) fn pointed(&self, surface: &WlSurface) -> Option<Pointed> {
+    pub(super) fn pointed(&self, surface: &WlSurface) -> Option<PointedSurface> {
         self.windows.borrow().iter().find_map(|window| {
             let key = surface_key(window.id);
             let mut popups = window.popups.iter();
@@ -45,7 +45,7 @@ impl Shared {
             } else {
                 popups.find(|popup| popup.surface == *surface)?.key
             };
-            Some(Pointed {
+            Some(PointedSurface {
                 surface: on,
                 window: key,
             })
@@ -79,7 +79,7 @@ impl Shared {
         });
         drop(windows);
         let mut delivering = self.delivering.borrow_mut();
-        delivering.assembly.starts_at(key, popup.corner);
+        delivering.assembly.set_surface_origin(key, popup.corner);
     }
 
     pub(super) fn detach_popup(&self, surface: &WlSurface) {

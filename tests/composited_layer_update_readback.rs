@@ -481,10 +481,14 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
     use flui_animation::{Animatable, Animation, AnimationController, Tween};
     use flui_objects::TranslationFraction;
     use flui_painting::{Alignment, styling::Color};
-    use flui_testing::widgets::{LaidOut, lay_out_animated, tight};
+    use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
     use flui_widgets::{Align, ColoredBox, SizedBox, SlideTransition};
 
-    let vsync = flui_animation::Vsync::new();
+    let mut t = Tester::mount_unobserved(
+        flui_widgets::SizedBox::square(1.0),
+        WindowSpec::new(200, 200),
+    );
+    let vsync = t.platform().vsync();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
     let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
     let position = Rc::new(
@@ -494,20 +498,21 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
         )
         .animate(scalar),
     );
-    let mut laid = lay_out_animated(
+    t.replace_root(
         Align::new(Alignment::TOP_LEFT).child(
             SlideTransition::new(position)
                 .child(SizedBox::new(40.0, 40.0).child(ColoredBox::new(Color::rgb(255, 0, 0)))),
         ),
-        tight(200.0, 200.0),
-        vsync,
     );
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     let renderer =
         pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
-    let rasterize = |laid: &LaidOut| {
+    let rasterize = |t: &mut Tester<Headless<UnobservedWindow>>| {
         renderer
-            .render_layer_tree(laid.layer_tree().expect("mounted slide scene"), SURFACE)
+            .render_layer_tree(
+                t.frame().layer_tree().expect("mounted slide scene"),
+                SURFACE,
+            )
             .expect("rasterizing the moving slide")
     };
     let pixel = |pixels: &[u8], x: usize| {
@@ -519,19 +524,19 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
             pixels[index + 3],
         ]
     };
-    let initial = rasterize(&laid);
+    let initial = rasterize(&mut t);
     assert_eq!(pixel(&initial, 20), [255, 0, 0, 255]);
     assert_eq!(pixel(&initial, 60), [255, 255, 255, 255]);
 
     owner.controller().forward().expect("fresh slide run");
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     for (elapsed, old_pixel, new_pixel) in [
         (0.25, [255, 0, 0, 255], [255, 255, 255, 255]),
         (0.5, [255, 255, 255, 255], [255, 0, 0, 255]),
     ] {
-        laid.pump_for(Duration::from_millis(250));
+        t.pump_for(Duration::from_millis(250));
         assert!((owner.controller().value() - elapsed).abs() < 1e-9);
-        let pixels = rasterize(&laid);
+        let pixels = rasterize(&mut t);
         assert_eq!(
             pixel(&pixels, 10),
             [255, 255, 255, 255],
@@ -552,10 +557,7 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
             new_pixel,
             "incoming interior at {elapsed}"
         );
-        assert_eq!(
-            laid.with_build_owner_mut(|owner| owner.last_frame_build_report().elements_built),
-            0
-        );
+        assert_eq!(t.frame().report().build.elements_built, 0);
     }
 }
 
@@ -568,7 +570,7 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
     use flui_animation::{Animatable, Animation, AnimationController, Tween};
     use flui_foundation::{Listenable, geometry::Rect};
     use flui_painting::styling::Color;
-    use flui_testing::widgets::{lay_out_animated, tight};
+    use flui_testing::scenario::{Tester, WindowSpec};
     use flui_widgets::CustomPaint;
 
     #[derive(Debug)]
@@ -605,23 +607,23 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
         }
     }
 
-    let vsync = flui_animation::Vsync::new();
+    let mut t =
+        Tester::mount_unobserved(flui_widgets::SizedBox::square(1.0), WindowSpec::new(16, 16));
+    let vsync = t.platform().vsync();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
     let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
     let color = Rc::new(Tween::new(Color::rgba(255, 255, 255, 0), Color::WHITE).animate(scalar));
     let painted = Rc::new(std::cell::Cell::new(None));
-    let mut laid = lay_out_animated(
+    t.replace_root(
         CustomPaint::new()
             .size(Size::new(16.0, 16.0))
             .painter(FadePainter(color.clone(), painted.clone())),
-        tight(16.0, 16.0),
-        vsync,
     );
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     let renderer =
         pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
     owner.controller().forward().expect("fresh color run");
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
 
     let mut edges = Vec::new();
     let mut interiors = Vec::new();
@@ -630,7 +632,7 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
         (Duration::from_micros(2500), 0.0025),
         (Duration::from_micros(2500), 0.005),
     ] {
-        laid.pump_for(delta);
+        t.pump_for(delta);
         assert!((owner.controller().value() - elapsed).abs() < 1e-9);
         let [r, g, b, alpha] = color.value().to_rgba_f32_array();
         assert!(
@@ -645,7 +647,10 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
             "paint accepted latest color"
         );
         let pixels = renderer
-            .render_layer_tree(laid.layer_tree().expect("mounted color scene"), (16, 16))
+            .render_layer_tree(
+                t.frame().layer_tree().expect("mounted color scene"),
+                (16, 16),
+            )
             .expect("rasterizing the color tween");
         let pixel = |x: usize| {
             let index = (8 * 16 + x) * 4;
@@ -653,10 +658,7 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
         };
         assert_eq!(pixel(0), [0, 0, 0, 255], "black backdrop at {elapsed}");
         interiors.push(pixel(8));
-        assert_eq!(
-            laid.with_build_owner_mut(|owner| owner.last_frame_build_report().elements_built),
-            0
-        );
+        assert_eq!(t.frame().report().build.elements_built, 0);
         edges.push(pixel(1));
     }
     // The pixel center lies exactly on the straight edge: coverage is 1/2.

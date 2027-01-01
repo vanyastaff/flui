@@ -295,7 +295,7 @@ impl Queue {
 
     /// `entry` is built, and `built` pipelines were not ready before it; `None` where it failed,
     /// which may have left its shaders uncompiled.
-    fn ends(&mut self, entry: Entry, built: Option<u32>) {
+    fn on_entry_built(&mut self, entry: Entry, built: Option<u32>) {
         let index = self.under_way.iter().position(|busy| *busy == entry);
         if let Some(index) = index {
             self.under_way.swap_remove(index);
@@ -431,7 +431,7 @@ impl Shared {
             // asked of a new one.
             asker.sets.clear();
         }
-        self.queue.lock().ends(entry, built);
+        self.queue.lock().on_entry_built(entry, built);
         self.changed.notify_all();
         if let Some(caught) = caught.into_caught() {
             log_contained(
@@ -705,7 +705,7 @@ impl PipelineWarmup {
         while starting > 0 {
             let shared = Arc::clone(&self.shared);
             let started = self.spawn(move || {
-                shared.pulse.is_of_this_thread();
+                shared.pulse.bind_to_this_thread();
                 shared.work();
             });
             let Ok(thread) = started else {
@@ -1011,7 +1011,7 @@ mod tests {
         assert_eq!(queue.next(limits), Next::Build(plus));
         assert_eq!(queue.next(limits), Next::Build(shadow));
         assert_eq!(queue.next(limits), Next::Wait);
-        queue.ends(plus, Some(1));
+        queue.on_entry_built(plus, Some(1));
         assert_eq!(queue.next(limits), Next::Build(modulate));
         assert_eq!(queue.next(limits), Next::Build(clear), "side by side");
         assert_eq!(queue.next(limits), Next::End, "nothing is left to take");
@@ -1044,10 +1044,10 @@ mod tests {
         let limits = ThreadLimits { likely: 2, rest: 2 };
         assert_eq!(queue.next(limits), Next::Build(unclipped));
         assert_eq!(queue.next(limits), Next::Wait);
-        queue.ends(unclipped, Some(0));
+        queue.on_entry_built(unclipped, Some(0));
         assert_eq!(queue.next(limits), Next::Build(clipped[0]));
         assert_eq!(queue.next(limits), Next::Wait);
-        queue.ends(clipped[0], Some(0));
+        queue.on_entry_built(clipped[0], Some(0));
         assert_eq!(queue.next(limits), Next::Build(clipped[1]));
     }
 
@@ -1081,7 +1081,7 @@ mod tests {
     /// ends there spares the next one that; then every so many pipelines, and at the end. One
     /// thread saves, and the others build on.
     ///
-    /// Red-check: leave `save_now` out of `Queue::ends` and the first save comes with the
+    /// Red-check: leave `save_now` out of `Queue::on_entry_built` and the first save comes with the
     /// sixty-fourth pipeline; leave `saving` out of `Queue::next` and two threads save.
     /// ```diff
     /// src/gpu_context/pipeline_warmup.rs
@@ -1105,14 +1105,14 @@ mod tests {
             ..Queue::default()
         };
         assert_eq!(queue.next(ONE_THREAD), Next::Build(likely));
-        queue.ends(likely, Some(1));
+        queue.on_entry_built(likely, Some(1));
         assert_eq!(queue.next(ONE_THREAD), Next::Save);
         assert!(
             matches!(queue.next(ONE_THREAD), Next::Build(_)),
             "no second"
         );
         let first = *queue.under_way.first().expect("it was taken");
-        queue.ends(first, Some(1));
+        queue.on_entry_built(first, Some(1));
         queue.saving = false;
 
         let mut saved_after = Vec::new();
@@ -1121,7 +1121,7 @@ mod tests {
             match queue.next(ONE_THREAD) {
                 Next::Build(entry) => {
                     built += 1;
-                    queue.ends(entry, Some(1));
+                    queue.on_entry_built(entry, Some(1));
                 }
                 Next::Save => {
                     saved_after.push(built);
@@ -1133,7 +1133,7 @@ mod tests {
         }
         assert_eq!(saved_after, [SAVE_EVERY, SAVE_EVERY + 10]);
         // An entry that was ready changes nothing the driver holds.
-        queue.ends(first, Some(0));
+        queue.on_entry_built(first, Some(0));
         assert_eq!(queue.next(ONE_THREAD), Next::End);
         // A save that comes due while another thread saves waits for it.
         let mut saving = Queue {
@@ -1274,7 +1274,7 @@ mod tests {
     /// compiled.
     ///
     /// Red-check: leave the sets as they are in `Shared::build` and the set with what was refused
-    /// serves on; take the shaders in `Queue::ends` whatever came of the entry.
+    /// serves on; take the shaders in `Queue::on_entry_built` whatever came of the entry.
     /// ```diff
     /// src/gpu_context/pipeline_warmup.rs
     /// -            asker.sets.clear();
@@ -1397,7 +1397,7 @@ mod tests {
         first.reached();
 
         let own = Arc::new(Pulse::default());
-        own.is_of_this_thread();
+        own.bind_to_this_thread();
         let worker = Arc::clone(&warmup.shared.pulse);
         std::thread::scope(|threads| {
             threads.spawn(|| {

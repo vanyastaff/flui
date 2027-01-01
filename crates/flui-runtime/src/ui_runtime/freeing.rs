@@ -48,7 +48,7 @@ impl Default for FreeBudget {
     clippy::exhaustive_enums,
     reason = "a portion leaves something or nothing"
 )]
-pub enum Freed {
+pub enum FreeingProgress {
     /// No value waits any more.
     All,
     /// Values wait for another portion.
@@ -141,7 +141,7 @@ impl UiRuntime {
     ///
     /// The host calls it in a turn of its own, once the input that waits was delivered, while
     /// [`has_retired`](Self::has_retired) says so.
-    pub fn free_retired(&mut self) -> Freed {
+    pub fn free_retired(&mut self) -> FreeingProgress {
         self.free_portion(self.free_budget.get())
     }
 
@@ -157,7 +157,7 @@ impl UiRuntime {
 
     /// Destroys everything that waits, whatever the budget: memory is short.
     pub(super) fn free_all_retired(&self) {
-        let _: Freed = self.free_portion(FreeBudget::EVERYTHING);
+        let _: FreeingProgress = self.free_portion(FreeBudget::EVERYTHING);
     }
 
     /// Destroys a portion at the end of a turn that ended with `outcome`, which stays the first
@@ -167,7 +167,7 @@ impl UiRuntime {
         outcome: Result<T, CaughtPanic>,
     ) -> Result<T, CaughtPanic> {
         let freed = catch(|| {
-            if self.free_portion(self.free_budget.get()) == Freed::Waiting
+            if self.free_portion(self.free_budget.get()) == FreeingProgress::Waiting
                 && let Some(owner_turn) = &self.owner_turn
             {
                 owner_turn();
@@ -179,7 +179,7 @@ impl UiRuntime {
         }
     }
 
-    fn free_portion(&self, budget: FreeBudget) -> Freed {
+    fn free_portion(&self, budget: FreeBudget) -> FreeingProgress {
         let mut portion = Portion::new(budget);
         let waiting = self.enter(|ui_runtime| {
             let mut waiting = false;
@@ -188,7 +188,11 @@ impl UiRuntime {
             }
             waiting
         });
-        if waiting { Freed::Waiting } else { Freed::All }
+        if waiting {
+            FreeingProgress::Waiting
+        } else {
+            FreeingProgress::All
+        }
     }
 
     /// Frees `portion` out of the trees of `presentation`, and answers whether any value of them

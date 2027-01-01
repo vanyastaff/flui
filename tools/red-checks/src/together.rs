@@ -9,16 +9,16 @@ use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
 use crate::scan::Break;
-use crate::switch::{Switched, VARIABLE};
+use crate::switch::{SwitchedFile, VARIABLE};
 use crate::tree::{LIST, RUN, Tree, filter_of, listed_in, output, tail};
 use crate::verdict::Verdict;
 
 /// A file that breaks change, and what of them stands in it.
-struct Changed {
+struct ChangedFile {
     whole: String,
     /// As each break leaves it, by the break's number.
     broken: Vec<(usize, String)>,
-    switched: Switched,
+    switched: SwitchedFile,
 }
 
 impl Tree {
@@ -51,7 +51,7 @@ impl Tree {
         &self,
         package: &Path,
         breaks: &[(&Break, &str)],
-    ) -> Result<BTreeMap<PathBuf, Changed>> {
+    ) -> Result<BTreeMap<PathBuf, ChangedFile>> {
         let mut files = BTreeMap::new();
         for (number, (named, _)) in breaks.iter().enumerate() {
             let file = named.file_from_checkout(package);
@@ -63,8 +63,8 @@ impl Tree {
             let broken = named.apply(&whole)?;
             files
                 .entry(file)
-                .or_insert_with(|| Changed {
-                    switched: Switched::of(&whole, &[]),
+                .or_insert_with(|| ChangedFile {
+                    switched: SwitchedFile::of(&whole, &[]),
                     whole,
                     broken: Vec::new(),
                 })
@@ -72,7 +72,7 @@ impl Tree {
                 .push((number, broken));
         }
         for changed in files.values_mut() {
-            changed.switched = Switched::of(&changed.whole, &changed.broken);
+            changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
         }
         files.retain(|_, changed| !changed.switched.held.is_empty());
         Ok(files)
@@ -95,7 +95,7 @@ impl Tree {
     fn built_with_switches(
         &self,
         package: &Path,
-        files: &mut BTreeMap<PathBuf, Changed>,
+        files: &mut BTreeMap<PathBuf, ChangedFile>,
     ) -> Result<()> {
         loop {
             for (file, changed) in files.iter() {
@@ -139,7 +139,7 @@ impl Tree {
                 tail(&build)
             );
             for changed in files.values_mut() {
-                changed.switched = Switched::of(&changed.whole, &changed.broken);
+                changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
             }
         }
     }
@@ -148,7 +148,7 @@ impl Tree {
         &self,
         package: &Path,
         breaks: &[(&Break, &str)],
-        files: &BTreeMap<PathBuf, Changed>,
+        files: &BTreeMap<PathBuf, ChangedFile>,
         says: &mut impl FnMut(usize, &Verdict),
     ) -> Result<Vec<usize>> {
         let mut held: Vec<usize> = files
@@ -165,7 +165,7 @@ impl Tree {
         let mut tests: Vec<&str> = held.iter().map(|&number| breaks[number].1).collect();
         tests.sort_unstable();
         tests.dedup();
-        let built = Built::of(self, package, &tests)?;
+        let built = TestBuild::of(self, package, &tests)?;
         let whole = built.run(&filter_of(&tests), None)?;
         let fails = String::from_utf8_lossy(&whole.stderr).into_owned();
         for number in held {
@@ -190,7 +190,7 @@ impl Tree {
 
 /// The one build of a package's tests, with what cargo knows of it: asked once, and not before
 /// each test.
-struct Built<'a> {
+struct TestBuild<'a> {
     tree: &'a Tree,
     package: &'a Path,
     metadata: PathBuf,
@@ -199,7 +199,7 @@ struct Built<'a> {
     tests: Vec<(String, String)>,
 }
 
-impl<'a> Built<'a> {
+impl<'a> TestBuild<'a> {
     fn of(tree: &'a Tree, package: &'a Path, tests: &[&str]) -> Result<Self> {
         let known = tree.root.join("target");
         let mut built = Self {

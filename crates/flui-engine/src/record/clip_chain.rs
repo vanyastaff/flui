@@ -92,7 +92,7 @@ impl ClipForm {
 
 /// Which of the shapes of a clip cut a draw.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Cut {
+pub(crate) enum ClipSubset {
     /// The one at this place among them, or none where they all hold it whole.
     By(Option<usize>),
     /// More than one.
@@ -100,11 +100,11 @@ pub(crate) enum Cut {
 }
 
 /// Which of `shapes` cut what is drawn over `ink`.
-pub(crate) fn what_cuts(shapes: &[ClipSlot], ink: PixelBox) -> Cut {
+pub(crate) fn what_cuts(shapes: &[ClipSlot], ink: PixelBox) -> ClipSubset {
     let mut cutting = (0..shapes.len()).filter(|&at| !shapes[at].holds(ink));
     match (cutting.next(), cutting.next()) {
-        (cut, None) => Cut::By(cut),
-        (_, Some(_)) => Cut::BySeveral,
+        (cut, None) => ClipSubset::By(cut),
+        (_, Some(_)) => ClipSubset::BySeveral,
     }
 }
 
@@ -480,9 +480,9 @@ impl ClipChain {
         match (self.form(), self.shapes()) {
             (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
                 match what_cuts(&shapes, PixelBox::of(bounds).rounded_out()) {
-                    Cut::By(None) => (ClipForm::Scissor, None),
-                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
-                    Cut::BySeveral => (ClipForm::Mask, None),
+                    ClipSubset::By(None) => (ClipForm::Scissor, None),
+                    ClipSubset::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
+                    ClipSubset::BySeveral => (ClipForm::Mask, None),
                 }
             }
             (ClipForm::Slot, None) => (ClipForm::Mask, None),

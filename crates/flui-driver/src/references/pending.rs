@@ -67,7 +67,7 @@ pub struct Changes {
 pub struct Change {
     record: Record,
     /// Never empty.
-    held: Vec<Held>,
+    held: Vec<PendingPlace>,
 }
 
 /// The two contents of a reference that a change is between.
@@ -81,7 +81,7 @@ pub(super) struct Contents {
 
 /// Where a change waits, and what holds it there.
 #[derive(Debug)]
-struct Held {
+struct PendingPlace {
     slot: PathBuf,
     /// The test, in the writer's words.
     by: String,
@@ -209,7 +209,7 @@ impl Pending {
                         record,
                         held: Vec::new(),
                     });
-                    change.held.push(Held { slot, by });
+                    change.held.push(PendingPlace { slot, by });
                 }
                 // One that was taken away, or that a run takes away now, is none.
                 Err(_) if !slot.exists() || is_void(&slot) => {}

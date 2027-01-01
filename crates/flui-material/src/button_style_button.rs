@@ -378,7 +378,7 @@ struct BuildFields {
 /// last build, the padding, the sizes and the shape only when they can
 /// resolve otherwise for other states.
 #[derive(Debug)]
-struct Built {
+struct BuiltStyle {
     /// The padding, the constraints and the shape the build composed with,
     /// kept apart only when a tier their resolution consults varies by state
     /// ([`StyleTiers::layout_varies`]): `None` holds them as unable to move
@@ -392,7 +392,7 @@ struct Built {
     disabled: bool,
 }
 
-impl Built {
+impl BuiltStyle {
     /// `build` as recorded, reusing `previous`'s layout allocation when the
     /// layout still varies.
     fn record(previous: Option<Self>, build: &BuildFields, layout_varies: bool) -> Self {
@@ -526,7 +526,7 @@ fn button_style_source(tiers: StyleTiers) -> Rc<ButtonStyleSource> {
 impl StateStyle for RefCell<StyleTiers> {
     type Painted = PaintedRecord;
     type Build = BuildFields;
-    type Built = Built;
+    type Built = BuiltStyle;
 
     /// Resolves every painted and build field of the style against
     /// `states` into locals. Runs the style's resolvers, which are
@@ -604,11 +604,11 @@ impl StateStyle for RefCell<StyleTiers> {
         (painted, build)
     }
 
-    fn record_build(&self, previous: Option<Built>, build: &BuildFields) -> Built {
-        Built::record(previous, build, self.borrow().layout_varies())
+    fn record_build(&self, previous: Option<BuiltStyle>, build: &BuildFields) -> BuiltStyle {
+        BuiltStyle::record(previous, build, self.borrow().layout_varies())
     }
 
-    fn needs_build(built: &Built, build: &BuildFields) -> bool {
+    fn needs_build(built: &BuiltStyle, build: &BuildFields) -> bool {
         built.differs(build)
     }
 }
@@ -852,7 +852,7 @@ mod tests {
     use flui_sdk::widgets::WidgetStates;
 
     use super::*;
-    use crate::state_source::{Followed, RESOLVE_ROUNDS};
+    use crate::state_source::{ListenerOutcome, RESOLVE_ROUNDS};
 
     /// The painted fields as last committed: what the surface reads.
     trait Painted {
@@ -1028,7 +1028,7 @@ mod tests {
     /// nothing.
     ///
     /// Red-check: drop a field's arm from `StyleTiers::layout_varies`, or
-    /// the constraints' or the shape's comparison from `Built::differs`, and
+    /// the constraints' or the shape's comparison from `BuiltStyle::differs`, and
     /// its row's press asks for no rebuild.
     /// ```diff
     /// src/button_style_button.rs
@@ -1275,7 +1275,7 @@ mod tests {
             let (controller, source, rebuilds) =
                 (controller.clone(), Rc::clone(&source), Rc::clone(&rebuilds));
             move || {
-                let _: Followed =
+                let _: ListenerOutcome =
                     source.follow_states(&controller, || rebuilds.set(rebuilds.get() + 1));
             }
         }));
@@ -1347,7 +1347,7 @@ mod tests {
     /// ```diff
     /// src/state_source.rs
     /// -        let Some(_resolving) = self.begin() else {
-    /// -            return Followed::Busy;
+    /// -            return ListenerOutcome::Busy;
     /// -        };
     /// +        let _resolving = self.begin();
     /// ```
@@ -1365,7 +1365,7 @@ mod tests {
             move || {
                 let followed =
                     source.follow_states(&controller, || rebuilds.set(rebuilds.get() + 1));
-                if followed == Followed::Busy {
+                if followed == ListenerOutcome::Busy {
                     busy.set(busy.get() + 1);
                 }
             }
@@ -1403,7 +1403,7 @@ mod tests {
     /// src/state_source.rs
     /// -        if !settled {
     /// -            rebuild();
-    /// -            return Followed::Resolved;
+    /// -            return ListenerOutcome::Resolved;
     /// -        }
     /// ```
     #[test]
@@ -1469,7 +1469,7 @@ mod tests {
             let (controller, source, rebuilds) =
                 (controller.clone(), Rc::clone(&source), Rc::clone(&rebuilds));
             move || {
-                let _: Followed =
+                let _: ListenerOutcome =
                     source.follow_states(&controller, || rebuilds.set(rebuilds.get() + 1));
             }
         }));

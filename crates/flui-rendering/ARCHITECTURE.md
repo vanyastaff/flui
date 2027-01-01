@@ -151,7 +151,7 @@ paint reaches past the clip of its child, as a shadow does, and which opens that
 shape that holds nothing shows nothing and is not hit.
 
 **A sliver that is cut keeps its layout.** `Through<Kept>` stores the constraints and the geometry of the
-last layout the walk accepted, for `Shown::laid`; it serves a sliver tree alone, and there alone may a
+last layout the walk accepted, for `LaidOutNode::laid`; it serves a sliver tree alone, and there alone may a
 sliver have `clip` or `clip_in_paint`. The record is emptied as a layout begins, and while it is empty the
 node is neither painted, hit nor published. A hit position becomes one in the coordinates the sliver
 paints in by `constraints::SliverFrame`, the one copy of that rule.
@@ -165,7 +165,7 @@ trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-vie
 ### A box of one child writes its layout once
 
 A box that gives its child another room than its own, or another place, has `Children =
-One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut Cx)` (ADR-0521 §1, §2). The
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut LayoutContext)` (ADR-0521 §1, §2). The
 walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
 a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
 `Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
@@ -176,7 +176,7 @@ question for an infinite width.
   placed, so one dropped at either step is not painted, hit, described or read for a baseline
   (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
   child too, since a child no layout has placed is otherwise taken for a shown one.
-- **A question leaves nothing.** The body has `&self` and a `Cx` whose draft a question throws away, so a run
+- **A question leaves nothing.** The body has `&self` and a `LayoutContext` whose draft a question throws away, so a run
   has nothing to undo (`a_question_answers_what_the_layout_does_and_leaves_nothing`,
   `a_question_leaves_no_draft`).
 - **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
@@ -187,8 +187,8 @@ question for an infinite width.
   could not answer.
 - **Where the child lies is kept where a hook reads it.** `One<BoxProtocol, Kept>` stores the rectangle
   the body placed the child in, once a pass, when it has ended with a size the walk accepts and with no
-  stand-in for a failed descendant below; from its beginning until then `Shown::is_sound` is `false` and
-  `Shown::overflows` is `true`, so a box that cuts what leaves it cuts. No other box pays for it.
+  stand-in for a failed descendant below; from its beginning until then `LaidOutNode::is_sound` is `false` and
+  `LaidOutNode::overflows` is `true`, so a box that cuts what leaves it cuts. No other box pays for it.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
@@ -212,8 +212,8 @@ question for an infinite width.
 ### What a layout remembers or asks for is a draft, handed over once a frame
 
 A body may run twice in a frame, or be thrown away with a question, so it neither writes what the node
-remembers nor starts a motion. It leaves a draft: the memory it would have next (`Cx::remember`,
-`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`Cx::propose`,
+remembers nor starts a motion. It leaves a draft: the memory it would have next (`LayoutContext::remember`,
+`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`LayoutContext::propose`,
 `Decides`). The node keeps the last one (ADR-0521 §5, §7).
 
 - **`run_frame` hands the drafts over** after the last layout and before paint, `PipelineCell::run_frame`
@@ -516,7 +516,7 @@ keeps neither the run nor a paragraph's glyphs, and nothing enters the content; 
 painted, and taken out through `FragmentComposer::leave_out` when no part of it showed. A drawing whose
 painter states how far it reaches (`PaintContext::draw_within`) is not run by a measure, which takes the
 bound for its extent, as a paint does. What shows is
-decided run by run (`Walked::shown`), not by the reach of the whole, which may be the wider one a
+decided run by run (`WalkReport::shown`), not by the reach of the whole, which may be the wider one a
 measure answers. So the content depends on the tree alone, not on which paints came before, which is
 what `Tester::recompute` compares. A subtree that holds a repaint boundary, or anything else the
 scene reads besides its pixels, cannot be measured and is painted. What a measure reads of a caller's
@@ -770,7 +770,7 @@ changes.
 Three rules follow for the paint walk. A clip open around the child is not asked whether it hides it
 (`FragmentReach::open_transform`), and a measure stops at it. A block of children that holds one learns
 nothing, so it is never stepped over. The layer space of the child begins at its place and not at the
-content's origin, so a slot records where (`Placed::space`), from which a boundary served alone derives
+content's origin, so a slot records where (`RelativePlacement::space`), from which a boundary served alone derives
 its paint anchor.
 
 A placement that is not finite is refused, and its child is stamped one generation behind: a child
@@ -793,7 +793,7 @@ scene node through `SceneWriter::with_effects`, sharing the entry stream
 (`refresh_boundary` in `src/pipeline/owner/paint.rs`, `layer_patch` in `paint/layer_updates.rs`),
 with the node still an ordinary non-boundary and nothing repainted. The pass
 stages only the new content and the boundary's placement
-(`Refreshed::Patched`); the committed record keeps every other field. The pass settles every queued
+(`RefreshOutcome::Patched`); the committed record keeps every other field. The pass settles every queued
 update as a patch or a paint before it serves a boundary (`settle_layer_updates`), so a boundary below
 one whose patch is refused is placed by that paint and not by the reach its record had
 (`a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has`).
@@ -842,7 +842,7 @@ never whether the frame is correct.
    boundaries between frames.
 3. **A root that is a repaint boundary is published like any other; a root
    that is not one repaints every frame it is dirty.** `paint_owed` places the
-   root through `place_boundary` when `RenderView`-style roots declare
+   root through `place_boundary` when `RenderRoot`-style roots declare
    themselves boundaries, so a nested mark keeps the root's content and a
    layer update under it republishes that content. The next paint after a pixel-ratio change
    forgets every record, since the recorded output was made for the old ratio.
@@ -934,7 +934,7 @@ Two things this costs, both deliberate:
    a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
-   states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
+   states its motion with its matrix (`PaintTransform`, `TransformMotion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
    is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
    `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static
@@ -1203,6 +1203,23 @@ stretches inside such a child go at the start of a later pass, once twice as man
 `hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
 `flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
 
+### A render object that changed alone is painted alone
+
+**Rule ([ADR-0642](../../docs/adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)):**
+before a queued boundary is walked, `PipelineOwner::paint_in_place` (`pipeline/owner/paint/in_place.rs`) looks at the
+render objects marked in it. For each it walks the innermost settled stretch over the highest one that changed itself,
+at the spot the stretch names, into a content of its own. Where that holds what stood there but for its chunks, and
+the walk reports the same reach, the boundary is published with those chunks replaced (`SceneWriter::with_chunks`)
+and the marks above are cleared. Otherwise the boundary is walked, and the walk takes over each part painted until
+then (`adopt_part`), whose marks stand until it does. The content of a frame whose root is no boundary is patched as a
+boundary's.
+
+**What breaks it:** a mark that is set and not listed (`PaintQueue::list_mark`; `DirtyTracker` is the only caller),
+which leaves a change out of a boundary another change was painted in place for. And a fact a paint depends on that
+is in no `Spot`, as for a stretch taken over.
+
+**Tests:** `tests/painted_in_place.rs`; `random_edits::a_retained_scene_is_a_fresh_one_after_random_edits`.
+
 ### What a node scrolls is painted in a space that moves
 
 **Rule ([ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)):**
@@ -1217,10 +1234,14 @@ of the space.
 its origin. So the place is in no recording, and the walk keeps a stretch of the child though it has no siblings.
 What two spaces add up to comes back within a rounding, so a layer space and a cull are compared by `stands_at`.
 
+`in_scrolled_space` is a moved space the raster side moves on by a track (ADR-0639). Its reach is that of its content
+along the whole track, and its cull is asked about each place of it, so what comes into the clips later is recorded
+now. A child in its own space there has the layer that holds it back, a repaint boundary too.
+
 **What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
 between a space and none.
 
-**Tests:** `tests/moved_space.rs`.
+**Tests:** `tests/moved_space.rs`, `tests/scrolled_space.rs`.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 
@@ -1441,7 +1462,7 @@ adds its own entry.
   documented it in passing ("dead in production") and that stopped nobody.
 
 **Replacement coverage:** `register_self_hit_entry` is exercised end-to-end by
-`mouse_region_cursor_reaches_the_window_through_the_ui_runtime` (`crates/flui-testing/tests/runtime_driver.rs`):
+`the_window_shows_the_cursor_of_the_region_under_the_mouse` (`crates/flui-testing/tests/window_services.rs`):
 `RenderMouseRegion` enters the hit path only through it, and the test asserts the hovered region's
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.
@@ -1530,7 +1551,7 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `Held`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `ResolvedId`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 

@@ -120,10 +120,10 @@ impl AdbReply {
     /// Why the command failed, when it did: an exit code other than 0, or a device-side failure
     /// the device's shell reported with exit 0 (an older `adb` passes no exit code through, and a
     /// Java command prints its exception and may still exit 0). What it printed is searched for a
-    /// failure only when it printed a status (`Printed::Status`): data (a window dump, an image)
-    /// may hold any text.
+    /// failure only when it printed a status (`CommandOutput::Status`): data (a window dump, an
+    /// image) may hold any text.
     #[must_use]
-    pub fn failure(&self, printed: Printed) -> Option<String> {
+    pub fn failure(&self, printed: CommandOutput) -> Option<String> {
         let said = |text: &str| {
             text.lines()
                 .map(str::trim)
@@ -135,8 +135,8 @@ impl AdbReply {
                 .map(str::to_owned)
         };
         let reason = said(&self.stderr).or_else(|| match printed {
-            Printed::Status => said(&self.text()),
-            Printed::Data => None,
+            CommandOutput::Status => said(&self.text()),
+            CommandOutput::Data => None,
         });
         match (self.exit, reason) {
             (Some(0), None) => None,
@@ -157,7 +157,7 @@ impl AdbReply {
 /// What a command prints, which decides whether its output is searched for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Printed {
+pub enum CommandOutput {
     /// A status a Java command or `am` writes, where a failure is written too (`input`, `am`,
     /// `install`, `forward`).
     Status,
@@ -392,7 +392,7 @@ impl HostAdb {
 /// and the device may have done it.
 pub(crate) fn timed_out(command: &AdbCommand, timeout: Duration) -> Error {
     Error::Timeout {
-        awaited: crate::error::Awaited::Host,
+        awaited: crate::error::AwaitedCondition::Host,
         effect: Some(Effect::new(EffectKind::MayHaveRun).detail(format!(
             "`adb {command}` was ended after {} ms; the device may have done it",
             timeout.as_millis()

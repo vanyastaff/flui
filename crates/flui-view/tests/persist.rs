@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -14,15 +15,15 @@ use flui_foundation::Listenable;
 use flui_foundation::testing::goals::Goals;
 use flui_objects::RenderSizedBox;
 use flui_platform::StorageName;
+use flui_platform::capability::ProviderContext;
 use flui_platform::testing::MemoryStorage;
 use flui_platform::{StorageError, UnsupportedReason};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::widgets::{
-    LaidOut, lay_out, lay_out_with_provided_storage, lay_out_with_storage, tight,
-};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::persist::{
-    CodecStep, DecodeError, Document, PersistError, Persisted, ReadOnlyReason, Revision, SaveStatus,
+    CodecStep, DecodeError, Document, PersistError, Persisted, ReadOnlyReason, Revision,
+    SaveStatus, StorageCapability, StorageHandle,
 };
 use flui_view::prelude::*;
 use flui_view::{CloseGuard, CloseReason};
@@ -195,54 +196,61 @@ impl ViewState<TwoOpeners> for TwoOpenersState {
     }
 }
 
+/// The application of one launch.
+type Run = Tester<Headless<UnobservedWindow>>;
+
+/// A window of 10 by 10.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(10, 10))
+}
+
 /// Mount a tree over `storage` and take the document it opened: a fresh
 /// mount over the same storage is a restart.
-fn mount(storage: &MemoryStorage) -> (LaidOut, Persisted<Note>) {
-    let (laid, document, _guard) = mount_guarded(storage);
-    (laid, document)
+fn mount(storage: &MemoryStorage) -> (Run, Persisted<Note>) {
+    let (t, document, _guard) = mount_guarded(storage);
+    (t, document)
 }
 
 /// [`mount`], with the presentation's close guard the document holds.
-fn mount_guarded(storage: &MemoryStorage) -> (LaidOut, Persisted<Note>, CloseGuard) {
+fn mount_guarded(storage: &MemoryStorage) -> (Run, Persisted<Note>, CloseGuard) {
     let (
-        laid,
+        t,
         Opened {
             document, guard, ..
         },
     ) = mount_opened(storage);
     (
-        laid,
+        t,
         document,
         guard.expect("a hosted presentation has a close guard"),
     )
 }
 
 /// [`mount`], with everything `init_state` took.
-fn mount_opened(storage: &MemoryStorage) -> (LaidOut, Opened) {
+fn mount_opened(storage: &MemoryStorage) -> (Run, Opened) {
     let opened = Rc::new(RefCell::new(None));
-    let laid = lay_out_with_storage(
+    let t = Tester::mount_unobserved(
         NoteOpener {
             opened: Rc::clone(&opened),
         },
-        tight(10.0, 10.0),
-        storage.clone(),
+        window().storage(storage.clone()),
     );
     let taken = opened
         .borrow_mut()
         .take()
         .expect("init_state opened the document");
-    (laid, taken)
+    (t, taken)
 }
 
 /// Poll `future` between frames until it completes.
-fn drive<F: Future>(laid: &mut LaidOut, future: F) -> F::Output {
+fn drive<F: Future>(t: &mut Run, future: F) -> F::Output {
     let mut future = pin!(future);
     let mut ctx = Context::from_waker(Waker::noop());
     for _ in 0..20 {
         if let Poll::Ready(output) = future.as_mut().poll(&mut ctx) {
             return output;
         }
-        laid.pump();
+        t.pump();
     }
     panic!("the future did not complete within 20 frames");
 }
@@ -259,8 +267,8 @@ fn a_loaded_document_round_trips_through_memory_storage() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(7, "first"));
 
-    let (mut laid, notes) = mount(&storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let loaded = drive(&mut t, notes.load());
     assert_eq!(
         loaded.as_deref().map(|note| note.0.as_str()),
         Ok("first"),
@@ -274,13 +282,14 @@ fn a_loaded_document_round_trips_through_memory_storage() {
         Ok(8),
         "a set value takes the stored revision's successor"
     );
-    laid.pump();
+    t.pump();
     assert_eq!(storage.contents(&Note::NAME), Some(stored(8, "second")));
     assert_eq!(notes.committed(), revision.ok());
 
-    drop((laid, notes));
-    let (mut laid, notes) = mount(&storage);
-    let reloaded = drive(&mut laid, notes.load());
+    drop(notes);
+    let _storage = t.kill();
+    let (mut t, notes) = mount(&storage);
+    let reloaded = drive(&mut t, notes.load());
     assert_eq!(
         reloaded.as_deref().map(|note| note.0.as_str()),
         Ok("second"),
@@ -294,8 +303,8 @@ fn a_loaded_document_round_trips_through_memory_storage() {
 fn saved_status_appears_only_after_commit() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "first"));
-    let (mut laid, notes) = mount(&storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let loaded = drive(&mut t, notes.load());
     assert!(loaded.is_ok(), "the stored document loads: {loaded:?}");
 
     let barrier = storage.hold_commits();
@@ -304,7 +313,7 @@ fn saved_status_appears_only_after_commit() {
         revision.is_ok(),
         "a loaded document takes a value: {revision:?}"
     );
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Saving, "written, not committed");
     assert!(
         notes.committed() < revision.as_ref().ok().copied(),
@@ -313,7 +322,7 @@ fn saved_status_appears_only_after_commit() {
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
 
     barrier.commit();
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(notes.committed(), revision.ok());
 }
@@ -325,27 +334,28 @@ fn saved_status_appears_only_after_commit() {
 fn drop_before_commit_loses_only_that_edit() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "first"));
-    let (mut laid, notes) = mount(&storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let loaded = drive(&mut t, notes.load());
     assert!(loaded.is_ok(), "the stored document loads: {loaded:?}");
 
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     barrier.commit();
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean, "committed, then saved");
 
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("third".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Saving, "never reported saved");
     // The process dies before its write replaced the file.
-    drop((laid, notes));
+    drop(notes);
+    let _storage = t.kill();
     drop(barrier);
 
-    let (mut laid, notes) = mount(&storage);
-    let reloaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let reloaded = drive(&mut t, notes.load());
     assert_eq!(
         reloaded.as_deref().map(|note| note.0.as_str()),
         Ok("second"),
@@ -355,20 +365,20 @@ fn drop_before_commit_loses_only_that_edit() {
 }
 
 /// Mount a tree with no storage at all, as on a platform without files.
-fn mount_without_storage() -> (LaidOut, Persisted<Note>) {
+fn mount_without_storage() -> (Run, Persisted<Note>) {
     let opened = Rc::new(RefCell::new(None));
-    let laid = lay_out(
+    let t = Tester::mount_unobserved(
         NoteOpener {
             opened: Rc::clone(&opened),
         },
-        tight(10.0, 10.0),
+        window().without_storage(),
     );
     let document = opened
         .borrow_mut()
         .take()
         .expect("init_state opened the document")
         .document;
-    (laid, document)
+    (t, document)
 }
 
 /// One stored state a load meets: its name, the stored bytes, the error a
@@ -470,8 +480,8 @@ fn a_load_reports_each_stored_state() {
             storage.put(&Note::NAME, bytes.clone());
         }
         storage.fail_reads(read_error);
-        let (mut laid, notes) = mount(&storage);
-        let loaded = drive(&mut laid, notes.load());
+        let (mut t, notes) = mount(&storage);
+        let loaded = drive(&mut t, notes.load());
         assert_eq!(
             loaded.map(|note| note.0.clone()),
             expected,
@@ -568,8 +578,8 @@ fn any_stored_bytes_load_or_fail_typed() {
     proptest!(|(bytes in foreign_document())| {
         let storage = MemoryStorage::new();
         storage.put(&Note::NAME, bytes.clone());
-        let (mut laid, notes) = mount(&storage);
-        let loaded = drive(&mut laid, notes.load()).map(|note| note.0.clone());
+        let (mut t, notes) = mount(&storage);
+        let loaded = drive(&mut t, notes.load()).map(|note| note.0.clone());
         let status = notes.status();
         match &loaded {
             Ok(_) => {
@@ -629,12 +639,12 @@ fn only_the_latest_of_several_loads_is_applied() {
     ] {
         let storage = MemoryStorage::new();
         storage.put(&Note::NAME, older);
-        let (mut laid, notes) = mount(&storage);
+        let (mut t, notes) = mount(&storage);
         let first = notes.load();
         storage.put(&Note::NAME, newer);
         let second = notes.load();
-        drop(drive(&mut laid, second));
-        drop(drive(&mut laid, first));
+        drop(drive(&mut t, second));
+        drop(drive(&mut t, first));
         assert_eq!(notes.status(), applied, "{case}");
     }
 }
@@ -645,10 +655,10 @@ fn only_the_latest_of_several_loads_is_applied() {
 fn unmount_during_load_releases_requests() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "kept"));
-    let (laid, notes) = mount(&storage);
+    let (t, notes) = mount(&storage);
     let load = notes.load();
     assert_eq!(storage.live_requests(), 1, "the load reads");
-    drop(laid);
+    let _storage = t.kill();
     drop(load);
     assert_eq!(
         storage.live_requests(),
@@ -662,9 +672,9 @@ fn unmount_during_load_releases_requests() {
 /// load is refused as not registered, without a panic.
 #[test]
 fn unavailable_storage_runs_in_memory_with_status() {
-    let (mut laid, notes) = mount_without_storage();
+    let (mut t, notes) = mount_without_storage();
     assert_eq!(notes.status(), SaveStatus::Unavailable);
-    let loaded = drive(&mut laid, notes.load());
+    let loaded = drive(&mut t, notes.load());
     match loaded {
         Err(PersistError::Storage(StorageError::Unsupported(refusal))) => {
             assert_eq!(refusal.reason, UnsupportedReason::NotRegistered);
@@ -681,8 +691,8 @@ fn unavailable_storage_runs_in_memory_with_status() {
 fn a_value_a_load_replaces_is_dropped_after_the_document_settles() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "one"));
-    let (mut laid, notes) = mount(&storage);
-    drop(drive(&mut laid, notes.load()));
+    let (mut t, notes) = mount(&storage);
+    drop(drive(&mut t, notes.load()));
 
     let seen = Rc::new(RefCell::new(Vec::new()));
     let (reader, record) = (notes.clone(), Rc::clone(&seen));
@@ -690,9 +700,9 @@ fn a_value_a_load_replaces_is_dropped_after_the_document_settles() {
         *hook.borrow_mut() = Some(Box::new(move || record.borrow_mut().push(reader.status())));
     });
     storage.put(&Note::NAME, stored(2, "two"));
-    drop(drive(&mut laid, notes.load()));
+    drop(drive(&mut t, notes.load()));
     storage.put(&Note::NAME, b"no header".to_vec());
-    let failed = drive(&mut laid, notes.load());
+    let failed = drive(&mut t, notes.load());
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
 
     assert!(failed.is_err());
@@ -709,12 +719,12 @@ fn a_value_a_load_replaces_is_dropped_after_the_document_settles() {
 }
 
 /// Mount over `storage` holding `body` at revision 1 and load it.
-fn loaded(storage: &MemoryStorage, body: &str) -> (LaidOut, Persisted<Note>, CloseGuard) {
+fn loaded(storage: &MemoryStorage, body: &str) -> (Run, Persisted<Note>, CloseGuard) {
     storage.put(&Note::NAME, stored(1, body));
-    let (mut laid, notes, guard) = mount_guarded(storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes, guard) = mount_guarded(storage);
+    let loaded = drive(&mut t, notes.load());
     assert!(loaded.is_ok(), "the stored document loads: {loaded:?}");
-    (laid, notes, guard)
+    (t, notes, guard)
 }
 
 /// A set has nothing to write over unless a load produced a writable value:
@@ -763,13 +773,13 @@ fn no_write_without_a_writable_base() {
         if let Some(bytes) = &bytes {
             storage.put(&Note::NAME, bytes.clone());
         }
-        let (mut laid, notes) = mount(&storage);
+        let (mut t, notes) = mount(&storage);
         if load {
-            drop(drive(&mut laid, notes.load()));
+            drop(drive(&mut t, notes.load()));
         }
         let before = notes.status();
         assert_eq!(notes.set(Note("new".into())), Err(expected), "{case}");
-        laid.pump();
+        t.pump();
         assert_eq!(notes.status(), before, "{case}: the status stays");
         assert_eq!(
             storage.contents(&Note::NAME),
@@ -779,14 +789,14 @@ fn no_write_without_a_writable_base() {
         assert_eq!(notes.committed(), None, "{case}");
     }
 
-    let (mut laid, notes) = mount_without_storage();
+    let (mut t, notes) = mount_without_storage();
     match notes.set(Note("new".into())) {
         Err(PersistError::Storage(StorageError::Unsupported(refusal))) => {
             assert_eq!(refusal.reason, UnsupportedReason::NotRegistered);
         }
         other => panic!("without storage a set is refused, got {other:?}"),
     }
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Unavailable);
 }
 
@@ -796,23 +806,23 @@ fn no_write_without_a_writable_base() {
 #[test]
 fn retry_after_failure_publishes_the_latest_value() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     storage.fail_next(StorageError::Full);
     let second = notes.set(Note("second".into()));
-    laid.pump();
+    t.pump();
     let full = PersistError::Storage(StorageError::Full);
     assert_eq!(notes.status(), SaveStatus::Failed(full.clone()));
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
     assert_eq!(notes.committed(), None);
     assert_eq!(
-        drive(&mut laid, notes.load()).map(|_| ()),
+        drive(&mut t, notes.load()).map(|_| ()),
         Err(PersistError::UnsavedChanges),
         "a load would drop the edit"
     );
 
     let third = notes.set(Note("third".into()));
     storage.fail_next(StorageError::Full);
-    laid.pump();
+    t.pump();
     assert_eq!(
         notes.status(),
         SaveStatus::Failed(full),
@@ -823,7 +833,7 @@ fn retry_after_failure_publishes_the_latest_value() {
 
     notes.retry();
     assert_eq!(notes.status(), SaveStatus::Saving);
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(storage.contents(&Note::NAME), Some(stored(3, "third")));
     assert_eq!(notes.committed(), third.ok());
@@ -834,7 +844,7 @@ fn retry_after_failure_publishes_the_latest_value() {
 #[test]
 fn a_later_edit_supersedes_an_unstarted_one() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     let barrier = storage.hold_commits();
     let revisions: Vec<_> = ["a", "b", "c"]
         .into_iter()
@@ -848,10 +858,10 @@ fn a_later_edit_supersedes_an_unstarted_one() {
             .collect::<Vec<_>>(),
         [2, 3, 4]
     );
-    laid.pump();
+    t.pump();
     barrier.commit();
     for _ in 0..3 {
-        laid.pump();
+        t.pump();
     }
     assert_eq!(storage.contents(&Note::NAME), Some(stored(4, "c")));
     assert_eq!(notes.committed(), revisions.last().copied());
@@ -864,24 +874,24 @@ fn a_later_edit_supersedes_an_unstarted_one() {
 #[test]
 fn codec_panic_is_contained_first_failure_kept() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     let panicked = PersistError::Panicked {
         during: CodecStep::Encode,
         message: "the codec broke".into(),
     };
     assert_eq!(notes.set(Note("panic".into())), Err(panicked.clone()));
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Failed(panicked.clone()));
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
 
     let second = notes.set(Note("second".into()));
     assert_eq!(second.map(Revision::get), Ok(2));
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean, "a write succeeded");
 
     storage.fail_next(StorageError::Full);
     assert!(notes.set(Note("third".into())).is_ok());
-    laid.pump();
+    t.pump();
     let full = PersistError::Storage(StorageError::Full);
     assert_eq!(notes.status(), SaveStatus::Failed(full.clone()));
     assert_eq!(notes.set(Note("panic".into())), Err(panicked));
@@ -900,13 +910,16 @@ fn codec_panic_is_contained_first_failure_kept() {
 #[test]
 fn a_saving_document_holds_user_close_only() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, guard) = loaded(&storage, "first");
+    let (mut t, notes, guard) = loaded(&storage, "first");
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Saving);
-    assert!(!laid.request_close(CloseReason::User), "the user waits");
-    assert!(!laid.request_close(CloseReason::Program));
+    assert!(
+        !t.platform().request_close(CloseReason::User),
+        "the user waits"
+    );
+    assert!(!t.platform().request_close(CloseReason::Program));
     assert_eq!(
         guard.pending().map(|pending| pending.reason()),
         Some(CloseReason::User)
@@ -914,8 +927,8 @@ fn a_saving_document_holds_user_close_only() {
 
     barrier.commit();
     // No status read in between: the document follows the write by itself.
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(storage.contents(&Note::NAME), Some(stored(2, "second")));
     assert!(
         guard.pending().is_none(),
@@ -924,23 +937,23 @@ fn a_saving_document_holds_user_close_only() {
     assert_eq!(notes.status(), SaveStatus::Clean);
 
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     let _barrier = storage.hold_commits();
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert!(
-        laid.request_close(CloseReason::SessionEnd),
+        t.platform().request_close(CloseReason::SessionEnd),
         "a session end is not held by a write in flight"
     );
 
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     storage.fail_next(StorageError::Full);
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert!(matches!(notes.status(), SaveStatus::Failed(_)));
     assert!(
-        !laid.request_close(CloseReason::SessionEnd),
+        !t.platform().request_close(CloseReason::SessionEnd),
         "a failed write requires a decision"
     );
 }
@@ -950,11 +963,11 @@ fn a_saving_document_holds_user_close_only() {
 #[test]
 fn two_runtimes_keep_independent_documents() {
     let (left, right) = (MemoryStorage::new(), MemoryStorage::new());
-    let (mut left_laid, left_notes, _left_guard) = loaded(&left, "left");
-    let (mut right_laid, right_notes, _right_guard) = loaded(&right, "right");
+    let (mut left_t, left_notes, _left_guard) = loaded(&left, "left");
+    let (mut right_t, right_notes, _right_guard) = loaded(&right, "right");
     assert!(left_notes.set(Note("left 2".into())).is_ok());
-    left_laid.pump();
-    right_laid.pump();
+    left_t.pump();
+    right_t.pump();
     assert_eq!(left.contents(&Note::NAME), Some(stored(2, "left 2")));
     assert_eq!(right.contents(&Note::NAME), Some(stored(1, "right")));
     assert_eq!(right_notes.status(), SaveStatus::Clean);
@@ -966,7 +979,7 @@ fn two_runtimes_keep_independent_documents() {
 #[test]
 fn an_edit_from_a_replaced_values_drop_wins() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     let (editor, nested) = (notes.clone(), Rc::new(RefCell::new(None)));
     let (record, fired) = (Rc::clone(&nested), std::cell::Cell::new(false));
     ON_NOTE_DROP.with(|hook| {
@@ -980,8 +993,8 @@ fn an_edit_from_a_replaced_values_drop_wins() {
     });
     let outer = notes.set(Note("outer".into()));
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
 
     assert_eq!(outer.map(Revision::get), Ok(2));
     assert_eq!(
@@ -998,15 +1011,15 @@ fn an_edit_from_a_replaced_values_drop_wins() {
 #[test]
 fn a_load_in_flight_is_not_applied_over_a_later_edit() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     let stale = notes.load();
     assert_eq!(notes.set(Note("second".into())).map(Revision::get), Ok(2));
-    let read = drive(&mut laid, stale);
+    let read = drive(&mut t, stale);
     assert_eq!(read.as_deref(), Ok(&Note("first".into())), "returned");
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(notes.set(Note("third".into())).map(Revision::get), Ok(3));
-    laid.pump();
+    t.pump();
     assert_eq!(storage.contents(&Note::NAME), Some(stored(3, "third")));
 }
 
@@ -1016,31 +1029,31 @@ fn a_load_in_flight_is_not_applied_over_a_later_edit() {
 #[test]
 fn a_file_put_back_as_it_was_takes_the_next_edits() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     for round in ["second", "third"] {
         assert!(notes.set(Note(round.into())).is_ok());
-        laid.pump();
+        t.pump();
         assert_eq!(notes.status(), SaveStatus::Clean, "{round}");
         assert!(notes.set(Note(format!("{round} again"))).is_ok());
-        laid.pump();
+        t.pump();
         assert_eq!(notes.status(), SaveStatus::Clean, "{round} again");
         assert_eq!(
             storage.contents(&Note::NAME),
             Some(stored(3, &format!("{round} again")))
         );
         storage.put(&Note::NAME, stored(1, "first"));
-        let reloaded = drive(&mut laid, notes.load());
+        let reloaded = drive(&mut t, notes.load());
         assert_eq!(reloaded.as_deref(), Ok(&Note("first".into())));
     }
 
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"no header".to_vec());
-    let (mut laid, notes, _guard) = mount_guarded(&storage);
+    let (mut t, notes, _guard) = mount_guarded(&storage);
     for round in 0..2 {
-        assert!(drive(&mut laid, notes.load()).is_err(), "round {round}");
+        assert!(drive(&mut t, notes.load()).is_err(), "round {round}");
         notes.start_over();
-        laid.pump();
-        laid.pump();
+        t.pump();
+        t.pump();
         assert_eq!(notes.status(), SaveStatus::Clean, "round {round}");
         assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
         storage.put(&Note::NAME, b"no header".to_vec());
@@ -1052,12 +1065,12 @@ fn a_file_put_back_as_it_was_takes_the_next_edits() {
 #[test]
 fn a_failed_reload_after_a_save_reports_the_load() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     storage.put(&Note::NAME, b"no header".to_vec());
-    assert!(drive(&mut laid, notes.load()).is_err());
+    assert!(drive(&mut t, notes.load()).is_err());
     assert_eq!(
         notes.status(),
         SaveStatus::NotLoaded(Some(PersistError::Corrupt {
@@ -1072,14 +1085,17 @@ fn a_failed_reload_after_a_save_reports_the_load() {
 fn a_provided_storage_receives_the_documents_writes() {
     let (host, provided) = (MemoryStorage::new(), MemoryStorage::new());
     provided.put(&Note::NAME, stored(1, "first"));
+    let widgets_storage: Arc<dyn flui_platform::Storage> = Arc::new(provided.clone());
     let opened = Rc::new(RefCell::new(None));
-    let mut laid = lay_out_with_provided_storage(
+    let mut t = Tester::mount_unobserved(
         NoteOpener {
             opened: Rc::clone(&opened),
         },
-        tight(10.0, 10.0),
-        host.clone(),
-        provided.clone(),
+        window()
+            .storage(host.clone())
+            .capability::<StorageCapability>(move |_: &ProviderContext<'_>| {
+                Ok(StorageHandle::new(Arc::clone(&widgets_storage)))
+            }),
     );
     let Opened {
         document: notes, ..
@@ -1088,10 +1104,10 @@ fn a_provided_storage_receives_the_documents_writes() {
         .take()
         .expect("init_state opened the document");
 
-    let loaded = drive(&mut laid, notes.load());
+    let loaded = drive(&mut t, notes.load());
     assert_eq!(loaded.as_deref(), Ok(&Note("first".into())));
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
 
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(provided.contents(&Note::NAME), Some(stored(2, "second")));
@@ -1108,19 +1124,19 @@ fn a_provided_storage_receives_the_documents_writes() {
 #[test]
 fn busy_retry_follows_the_runtime_clock() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     storage.fail_next(StorageError::Busy);
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(
         notes.status(),
         SaveStatus::Saving,
         "a busy store is retried"
     );
-    laid.pump_for(Duration::from_millis(49));
+    t.pump_for(Duration::from_millis(49));
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump();
+    t.pump_for(Duration::from_millis(1));
+    t.pump();
     assert_eq!(storage.contents(&Note::NAME), Some(stored(2, "second")));
     assert_eq!(notes.status(), SaveStatus::Clean);
 
@@ -1128,7 +1144,7 @@ fn busy_retry_follows_the_runtime_clock() {
         storage.fail_next(StorageError::Busy);
     }
     assert!(notes.set(Note("third".into())).is_ok());
-    laid.pump();
+    t.pump();
     for (backoff, status) in [
         (50, SaveStatus::Saving),
         (100, SaveStatus::Saving),
@@ -1139,8 +1155,8 @@ fn busy_retry_follows_the_runtime_clock() {
             SaveStatus::Failed(PersistError::Storage(StorageError::Busy)),
         ),
     ] {
-        laid.pump_for(Duration::from_millis(backoff));
-        laid.pump();
+        t.pump_for(Duration::from_millis(backoff));
+        t.pump();
         assert_eq!(notes.status(), status, "after the {backoff} ms retry");
     }
     assert_eq!(storage.contents(&Note::NAME), Some(stored(2, "second")));
@@ -1152,25 +1168,25 @@ fn busy_retry_follows_the_runtime_clock() {
 #[test]
 fn a_later_edit_refused_as_busy_starts_its_own_back_off() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     for _ in 0..3 {
         storage.fail_next(StorageError::Busy);
     }
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     for backoff in [50, 100] {
-        laid.pump_for(Duration::from_millis(backoff));
-        laid.pump();
+        t.pump_for(Duration::from_millis(backoff));
+        t.pump();
     }
     assert_eq!(notes.status(), SaveStatus::Saving, "waiting 200 ms");
 
     storage.fail_next(StorageError::Busy);
     assert!(notes.set(Note("third".into())).is_ok());
-    laid.pump();
-    laid.pump_for(Duration::from_millis(49));
+    t.pump();
+    t.pump_for(Duration::from_millis(49));
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump();
+    t.pump_for(Duration::from_millis(1));
+    t.pump();
     assert_eq!(
         storage.contents(&Note::NAME),
         Some(stored(3, "third")),
@@ -1185,48 +1201,53 @@ fn a_later_edit_refused_as_busy_starts_its_own_back_off() {
 #[test]
 fn a_hide_while_clean_does_not_hurry_a_later_busy_retry() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
-    laid.set_window_visible(false);
-    laid.pump();
-    laid.set_window_visible(true);
-    laid.pump();
+    let (mut t, notes, _guard) = loaded(&storage, "first");
+    t.platform().set_window_visible(false);
+    t.pump();
+    t.platform().set_window_visible(true);
+    t.pump();
 
     storage.fail_next(StorageError::Busy);
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         storage.contents(&Note::NAME),
         Some(stored(1, "first")),
         "the earlier hide is not carried into this write"
     );
-    laid.pump_for(Duration::from_millis(50));
-    laid.pump();
+    t.pump_for(Duration::from_millis(50));
+    t.pump();
     assert_eq!(storage.contents(&Note::NAME), Some(stored(2, "second")));
 }
 
 /// A case of a retry hurried: its name and what hurries it.
-struct HurryCase(&'static str, fn(&mut LaidOut));
+struct HurryCase(&'static str, fn(&mut Run));
 
 /// A retry waiting out its back-off runs at once when the application is
 /// hidden or a close is asked for, not when the back-off ends.
 #[test]
 fn a_hidden_application_or_a_close_retries_a_busy_write_at_once() {
     let cases: [HurryCase; 2] = [
-        HurryCase("hidden", |laid| laid.set_window_visible(false)),
-        HurryCase("closed", |laid| {
-            assert!(!laid.request_close(CloseReason::User), "the write holds it");
+        HurryCase("hidden", |t| {
+            t.platform().set_window_visible(false);
+        }),
+        HurryCase("closed", |t| {
+            assert!(
+                !t.platform().request_close(CloseReason::User),
+                "the write holds it"
+            );
         }),
     ];
     for HurryCase(case, hurry) in cases {
         let storage = MemoryStorage::new();
-        let (mut laid, notes, _guard) = loaded(&storage, "first");
+        let (mut t, notes, _guard) = loaded(&storage, "first");
         storage.fail_next(StorageError::Busy);
         assert!(notes.set(Note("second".into())).is_ok());
-        laid.pump();
-        hurry(&mut laid);
-        laid.pump();
-        laid.pump();
+        t.pump();
+        hurry(&mut t);
+        t.pump();
+        t.pump();
         assert_eq!(
             storage.contents(&Note::NAME),
             Some(stored(2, "second")),
@@ -1254,15 +1275,15 @@ fn corrupt_bytes_are_kept_until_start_over() {
     for (case, bytes) in unreadable {
         let storage = MemoryStorage::new();
         storage.put(&Note::NAME, bytes.clone());
-        let (mut laid, notes, _guard) = mount_guarded(&storage);
-        let refused = drive(&mut laid, notes.load()).map(|_| ());
+        let (mut t, notes, _guard) = mount_guarded(&storage);
+        let refused = drive(&mut t, notes.load()).map(|_| ());
         assert!(refused.is_err(), "{case}: the load fails");
         assert_eq!(
             notes.set(Note("edit".into())),
             Err(PersistError::NotLoaded),
             "{case}"
         );
-        laid.pump();
+        t.pump();
         assert_eq!(
             storage.contents(&Note::NAME),
             Some(bytes.clone()),
@@ -1271,8 +1292,8 @@ fn corrupt_bytes_are_kept_until_start_over() {
 
         notes.start_over();
         assert_eq!(notes.status(), SaveStatus::Saving, "{case}");
-        laid.pump();
-        laid.pump();
+        t.pump();
+        t.pump();
         assert_eq!(notes.status(), SaveStatus::Clean, "{case}");
         assert_eq!(storage.kept_aside(&Note::NAME), vec![bytes], "{case}: kept");
         assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")), "{case}");
@@ -1282,7 +1303,7 @@ fn corrupt_bytes_are_kept_until_start_over() {
             Ok(2),
             "{case}: the fresh value is loaded"
         );
-        laid.pump();
+        t.pump();
         assert_eq!(
             storage.contents(&Note::NAME),
             Some(stored(2, "fresh")),
@@ -1293,12 +1314,12 @@ fn corrupt_bytes_are_kept_until_start_over() {
     // A file corrupted after a save: the reload's failure, not the save's
     // success, is the status, and starting over keeps that file.
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     storage.put(&Note::NAME, b"overwritten".to_vec());
-    assert!(drive(&mut laid, notes.load()).is_err());
+    assert!(drive(&mut t, notes.load()).is_err());
     assert!(
         matches!(
             notes.status(),
@@ -1308,8 +1329,8 @@ fn corrupt_bytes_are_kept_until_start_over() {
         notes.status()
     );
     notes.start_over();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         storage.kept_aside(&Note::NAME),
         vec![b"overwritten".to_vec()]
@@ -1318,11 +1339,11 @@ fn corrupt_bytes_are_kept_until_start_over() {
     // A copy that fails writes nothing; a retry makes it.
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"not a document".to_vec());
-    let (mut laid, notes, _guard) = mount_guarded(&storage);
-    assert!(drive(&mut laid, notes.load()).is_err());
+    let (mut t, notes, _guard) = mount_guarded(&storage);
+    assert!(drive(&mut t, notes.load()).is_err());
     storage.fail_copies(Some(StorageError::Full));
     notes.start_over();
-    laid.pump();
+    t.pump();
     assert_eq!(
         notes.status(),
         SaveStatus::Failed(PersistError::Storage(StorageError::Full))
@@ -1333,17 +1354,17 @@ fn corrupt_bytes_are_kept_until_start_over() {
     );
     storage.fail_copies(None);
     notes.retry();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(storage.kept_aside(&Note::NAME).len(), 1);
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
 
     // A readable document never starts over.
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     notes.start_over();
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(storage.kept_aside(&Note::NAME), Vec::<Vec<u8>>::new());
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "first")));
@@ -1356,14 +1377,14 @@ fn corrupt_bytes_are_kept_until_start_over() {
 fn start_over_never_writes_over_a_file_replaced_since_the_load() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"not a document".to_vec());
-    let (mut laid, notes, _guard) = mount_guarded(&storage);
-    assert!(drive(&mut laid, notes.load()).is_err(), "the load fails");
+    let (mut t, notes, _guard) = mount_guarded(&storage);
+    assert!(drive(&mut t, notes.load()).is_err(), "the load fails");
     let newer = b"flui-document notes 3 1\nfrom a newer build".to_vec();
     storage.put(&Note::NAME, newer.clone());
 
     notes.start_over();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         notes.status(),
         SaveStatus::Failed(PersistError::Storage(StorageError::Conflict))
@@ -1379,8 +1400,8 @@ fn start_over_never_writes_over_a_file_replaced_since_the_load() {
 fn an_initial_value_failing_encode_and_drop_fails_the_fresh_start() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"not a document".to_vec());
-    let (mut laid, notes, _guard) = mount_guarded(&storage);
-    assert!(drive(&mut laid, notes.load()).is_err(), "the load fails");
+    let (mut t, notes, _guard) = mount_guarded(&storage);
+    assert!(drive(&mut t, notes.load()).is_err(), "the load fails");
 
     NOTE_INITIAL.with(|initial| initial.set("panic"));
     let fired = Rc::new(Cell::new(false));
@@ -1392,8 +1413,8 @@ fn an_initial_value_failing_encode_and_drop_fails_the_fresh_start() {
     });
     notes.start_over();
     let pumped = flui_foundation::panic::catch(|| {
-        laid.pump();
-        laid.pump();
+        t.pump();
+        t.pump();
     });
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     NOTE_INITIAL.with(|initial| initial.set(""));
@@ -1412,8 +1433,8 @@ fn an_initial_value_failing_encode_and_drop_fails_the_fresh_start() {
         notes.status()
     );
     notes.retry();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean, "a retry finishes it");
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
 }
@@ -1425,13 +1446,13 @@ fn an_initial_value_failing_encode_and_drop_fails_the_fresh_start() {
 fn an_initial_value_that_panics_fails_the_fresh_start() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"not a document".to_vec());
-    let (mut laid, notes, _guard) = mount_guarded(&storage);
-    assert!(drive(&mut laid, notes.load()).is_err(), "the load fails");
+    let (mut t, notes, _guard) = mount_guarded(&storage);
+    assert!(drive(&mut t, notes.load()).is_err(), "the load fails");
 
     NOTE_INITIAL.with(|initial| initial.set("initial panics"));
     notes.start_over();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     NOTE_INITIAL.with(|initial| initial.set(""));
     assert!(
         matches!(
@@ -1445,8 +1466,8 @@ fn an_initial_value_that_panics_fails_the_fresh_start() {
         notes.status()
     );
     notes.retry();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean, "a retry finishes it");
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
 }
@@ -1472,7 +1493,7 @@ fn listen(
 #[test]
 fn a_listener_holding_a_weak_handle_lets_the_document_go() {
     let storage = MemoryStorage::new();
-    let (laid, notes) = mount(&storage);
+    let (t, notes) = mount(&storage);
     let weak = notes.downgrade();
     let alive = Rc::new(());
     let kept = Rc::downgrade(&alive);
@@ -1482,7 +1503,8 @@ fn a_listener_holding_a_weak_handle_lets_the_document_go() {
     }));
     assert!(weak.upgrade().is_some(), "the document is alive while held");
 
-    drop((notes, laid));
+    drop(notes);
+    let _storage = t.kill();
     assert!(
         weak.upgrade().is_none(),
         "the document goes with its last clone"
@@ -1494,18 +1516,18 @@ fn a_listener_holding_a_weak_handle_lets_the_document_go() {
 fn listeners_hear_each_change_once_and_nothing_while_it_stands() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "first"));
-    let (mut laid, notes) = mount(&storage);
+    let (mut t, notes) = mount(&storage);
     let (heard, _listening) = listen(&notes);
-    let loaded = drive(&mut laid, notes.load());
+    let loaded = drive(&mut t, notes.load());
     assert!(loaded.is_ok(), "the stored document loads: {loaded:?}");
-    laid.pump();
+    t.pump();
     assert_eq!(*heard.borrow(), [SaveStatus::Clean], "the load is told");
 
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("second".into())).is_ok());
     assert!(notes.set(Note("third".into())).is_ok());
     assert_eq!(heard.borrow().len(), 1, "never told from inside a call");
-    laid.pump();
+    t.pump();
     assert_eq!(
         heard.borrow()[1..],
         [SaveStatus::Saving],
@@ -1514,8 +1536,8 @@ fn listeners_hear_each_change_once_and_nothing_while_it_stands() {
 
     barrier.commit();
     // The registry's change is seen in one turn and told in the next.
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         heard.borrow()[2..],
         [SaveStatus::Clean],
@@ -1523,17 +1545,19 @@ fn listeners_hear_each_change_once_and_nothing_while_it_stands() {
     );
     assert_eq!(notes.committed().map(Revision::get), Some(3));
 
+    let settled = t.settle().frame();
     for _ in 0..3 {
         assert_eq!(notes.status(), SaveStatus::Clean);
-        laid.pump();
+        t.pump();
     }
     assert_eq!(
         heard.borrow().len(),
         3,
         "a status that stands is not told again"
     );
-    assert!(
-        !laid.scheduler().is_frame_scheduled(),
+    assert_eq!(
+        t.settle().frame(),
+        settled,
         "reading a status that stands wakes no frame"
     );
 }
@@ -1541,8 +1565,8 @@ fn listeners_hear_each_change_once_and_nothing_while_it_stands() {
 #[test]
 fn a_listener_that_writes_and_retries_settles() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes) = mount(&storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let loaded = drive(&mut t, notes.load());
     assert!(
         loaded.is_ok(),
         "nothing stored loads the initial value: {loaded:?}"
@@ -1563,7 +1587,7 @@ fn a_listener_that_writes_and_retries_settles() {
     storage.fail_next(StorageError::Busy);
     assert!(notes.set(Note("edited".into())).is_ok());
     for _ in 0..20 {
-        laid.pump_for(Duration::from_millis(100));
+        t.pump_for(Duration::from_millis(100));
     }
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert!(
@@ -1581,13 +1605,13 @@ fn a_listener_that_writes_and_retries_settles() {
 #[test]
 fn a_listener_panic_leaves_later_changes_told() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes) = mount(&storage);
-    let loaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let loaded = drive(&mut t, notes.load());
     assert!(
         loaded.is_ok(),
         "nothing stored loads the initial value: {loaded:?}"
     );
-    laid.pump();
+    t.pump();
 
     let panicked = Rc::new(Cell::new(false));
     let once = Rc::clone(&panicked);
@@ -1597,7 +1621,7 @@ fn a_listener_panic_leaves_later_changes_told() {
     let (heard, _listening) = listen(&notes);
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("edited".into())).is_ok());
-    let delivery = flui_foundation::panic::catch(|| laid.pump());
+    let delivery = flui_foundation::panic::catch(|| t.pump());
     assert!(panicked.get(), "the panicking listener ran");
     drop(delivery);
     assert_eq!(
@@ -1607,8 +1631,8 @@ fn a_listener_panic_leaves_later_changes_told() {
     );
 
     barrier.commit();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         *heard.borrow(),
         [SaveStatus::Saving, SaveStatus::Clean],
@@ -1630,23 +1654,23 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     };
 
     let storage = MemoryStorage::new();
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    let loaded = drive(&mut laid, notes.load());
+    let loaded = drive(&mut t, notes.load());
     assert!(
         loaded.is_ok(),
         "nothing stored loads the initial value: {loaded:?}"
     );
-    laid.pump();
+    t.pump();
     let (heard, _listening) = listen(&notes);
     failing(&driver, &|| {
         let _ = notes.set(Note("edited".into()));
     });
     assert!(notes.set(Note("edited again".into())).is_ok());
-    laid.pump();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         heard.borrow().last(),
         Some(&SaveStatus::Clean),
@@ -1657,10 +1681,10 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
 
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, b"not a document".to_vec());
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    assert!(drive(&mut laid, notes.load()).is_err(), "the load fails");
+    assert!(drive(&mut t, notes.load()).is_err(), "the load fails");
     failing(&driver, &|| notes.start_over());
     assert_eq!(
         notes.status(),
@@ -1668,22 +1692,22 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
         "the fresh start is not left saving with nothing running"
     );
     notes.retry();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean, "the retry starts over");
     assert_eq!(storage.contents(&Note::NAME), Some(stored(1, "")));
 
     // The hook panics while the save watch tells of a finished write.
     let storage = MemoryStorage::new();
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    assert!(drive(&mut laid, notes.load()).is_ok());
-    laid.pump();
+    assert!(drive(&mut t, notes.load()).is_ok());
+    t.pump();
     let (heard, _listening) = listen(&notes);
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("first".into())).is_ok());
-    laid.pump();
+    t.pump();
     barrier.commit();
     let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ran = std::sync::Arc::clone(&hook_ran);
@@ -1691,7 +1715,7 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
         ran.store(true, std::sync::atomic::Ordering::SeqCst);
         panic!("frame hook failure");
     });
-    let watched = flui_foundation::panic::catch(|| laid.pump());
+    let watched = flui_foundation::panic::catch(|| t.pump());
     driver.set_request_frame(|| {});
     drop(watched);
     assert!(
@@ -1700,11 +1724,11 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     );
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
+    t.pump();
     barrier.commit();
-    laid.pump();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         heard.borrow().last(),
         Some(&SaveStatus::Clean),
@@ -1715,23 +1739,23 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     // A delivery queued by a load runs while the hook still panics: its
     // refresh starts the watch an edit's panic left unstarted, and panics.
     let storage = MemoryStorage::new();
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    assert!(drive(&mut laid, notes.load()).is_ok());
+    assert!(drive(&mut t, notes.load()).is_ok());
     let barrier = storage.hold_commits();
     driver.set_request_frame(|| panic!("frame hook failure"));
     let edit = flui_foundation::panic::catch(|| notes.set(Note("unwatched".into())));
     assert!(edit.is_err(), "the watch's spawn panics");
-    let delivery = flui_foundation::panic::catch(|| laid.pump());
+    let delivery = flui_foundation::panic::catch(|| t.pump());
     driver.set_request_frame(|| {});
     drop(delivery);
     let (heard, _listening) = listen(&notes);
     assert!(notes.set(Note("watched".into())).is_ok());
     barrier.commit();
-    laid.pump();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         heard.borrow().last(),
         Some(&SaveStatus::Clean),
@@ -1745,13 +1769,13 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
 #[test]
 fn a_commit_by_another_document_of_its_name_is_told() {
     let storage = MemoryStorage::new();
-    let (mut laid, outer, inner) = mount_two(&storage);
+    let (mut t, outer, inner) = mount_two(&storage);
     let (heard, _listening) = listen(&outer);
 
     assert!(inner.set(Note("from inner".into())).is_ok());
-    laid.pump();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
+    t.pump();
     assert_eq!(
         *heard.borrow(),
         [SaveStatus::Clean],
@@ -1770,17 +1794,17 @@ fn a_commit_by_another_document_of_its_name_is_told() {
 #[test]
 fn a_revision_is_named_only_by_the_document_that_stored_it() {
     let storage = MemoryStorage::new();
-    let (mut laid, first, second) = mount_two(&storage);
+    let (mut t, first, second) = mount_two(&storage);
 
     let barrier = storage.hold_commits();
     assert!(first.set(Note("first, held".into())).is_ok());
-    laid.pump();
+    t.pump();
     let replaced = second.set(Note("second, replaced".into()));
     assert!(replaced.is_ok());
     let kept = first.set(Note("first again".into()));
     barrier.commit();
     for _ in 0..4 {
-        laid.pump();
+        t.pump();
     }
     assert_eq!(second.status(), SaveStatus::Clean, "the value is stored");
     assert_eq!(
@@ -1801,8 +1825,8 @@ fn a_revision_is_named_only_by_the_document_that_stored_it() {
     // after it: the bytes it read may no longer be stored.
     let reload = second.load();
     assert!(first.set(Note("written after the read".into())).is_ok());
-    laid.pump();
-    assert!(drive(&mut laid, reload).is_ok());
+    t.pump();
+    assert!(drive(&mut t, reload).is_ok());
     assert_eq!(
         second.revision(),
         None,
@@ -1817,13 +1841,13 @@ fn a_revision_is_named_only_by_the_document_that_stored_it() {
 #[test]
 fn a_set_whose_replaced_value_and_frame_hook_both_panic_is_contained() {
     let storage = MemoryStorage::new();
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    assert!(drive(&mut laid, notes.load()).is_ok());
+    assert!(drive(&mut t, notes.load()).is_ok());
     let (heard, _listening) = listen(&notes);
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     heard.borrow_mut().clear();
 
     let armed = Rc::new(Cell::new(true));
@@ -1846,9 +1870,9 @@ fn a_set_whose_replaced_value_and_frame_hook_both_panic_is_contained() {
     assert!(!armed.get(), "the replaced value was destroyed");
 
     assert!(notes.set(Note("edited again".into())).is_ok());
-    laid.pump();
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(heard.borrow().last(), Some(&SaveStatus::Clean));
 }
@@ -1860,11 +1884,11 @@ fn a_set_whose_replaced_value_and_frame_hook_both_panic_is_contained() {
 #[test]
 fn a_refused_value_whose_drop_panics_behind_a_frame_hook_is_contained() {
     let storage = MemoryStorage::new();
-    let (mut laid, opened) = mount_opened(&storage);
+    let (mut t, opened) = mount_opened(&storage);
     let notes = opened.document;
     let driver = opened.driver.expect("a hosted presentation has a driver");
-    assert!(drive(&mut laid, notes.load()).is_ok());
-    laid.pump();
+    assert!(drive(&mut t, notes.load()).is_ok());
+    t.pump();
 
     let armed = Rc::new(Cell::new(true));
     let fire = Rc::clone(&armed);
@@ -1898,15 +1922,14 @@ fn a_refused_value_whose_drop_panics_behind_a_frame_hook_is_contained() {
 }
 
 /// Mount [`TwoOpeners`] over `storage` and load both documents.
-fn mount_two(storage: &MemoryStorage) -> (LaidOut, Persisted<Note>, Persisted<Note>) {
+fn mount_two(storage: &MemoryStorage) -> (Run, Persisted<Note>, Persisted<Note>) {
     let (outer, inner) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(None)));
-    let mut laid = lay_out_with_storage(
+    let mut t = Tester::mount_unobserved(
         TwoOpeners {
             outer: Rc::clone(&outer),
             inner: Rc::clone(&inner),
         },
-        tight(10.0, 10.0),
-        storage.clone(),
+        window().storage(storage.clone()),
     );
     let outer = outer
         .borrow_mut()
@@ -1917,18 +1940,18 @@ fn mount_two(storage: &MemoryStorage) -> (LaidOut, Persisted<Note>, Persisted<No
         .take()
         .expect("the inner document opened")
         .document;
-    assert!(drive(&mut laid, outer.load()).is_ok());
-    assert!(drive(&mut laid, inner.load()).is_ok());
-    laid.pump();
-    (laid, outer, inner)
+    assert!(drive(&mut t, outer.load()).is_ok());
+    assert!(drive(&mut t, inner.load()).is_ok());
+    t.pump();
+    (t, outer, inner)
 }
 
 #[test]
 fn revision_names_only_a_value_on_disk() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes) = mount(&storage);
+    let (mut t, notes) = mount(&storage);
     assert_eq!(notes.revision(), None, "nothing is loaded yet");
-    let loaded = drive(&mut laid, notes.load());
+    let loaded = drive(&mut t, notes.load());
     assert!(
         loaded.is_ok(),
         "nothing stored loads the initial value: {loaded:?}"
@@ -1937,14 +1960,15 @@ fn revision_names_only_a_value_on_disk() {
 
     let barrier = storage.hold_commits();
     let lost = notes.set(Note("lost".into()));
-    laid.pump();
+    t.pump();
     assert_eq!(notes.revision(), None, "a value not yet stored has none");
     // The process dies before its write replaced the file.
-    drop((laid, notes));
+    drop(notes);
+    let _storage = t.kill();
     drop(barrier);
 
-    let (mut laid, notes) = mount(&storage);
-    let reloaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let reloaded = drive(&mut t, notes.load());
     assert!(reloaded.is_ok(), "the file is as it was: {reloaded:?}");
     assert_eq!(notes.revision(), Some(Revision::NONE));
     assert_ne!(
@@ -1954,24 +1978,25 @@ fn revision_names_only_a_value_on_disk() {
     );
 
     let kept = notes.set(Note("kept".into())).ok();
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     assert_eq!(notes.revision(), kept, "a confirmed value has its revision");
     assert_eq!(notes.revision(), notes.committed());
-    drop((laid, notes));
+    drop(notes);
+    let _storage = t.kill();
 
-    let (mut laid, notes) = mount(&storage);
-    let reloaded = drive(&mut laid, notes.load());
+    let (mut t, notes) = mount(&storage);
+    let reloaded = drive(&mut t, notes.load());
     assert!(reloaded.is_ok(), "the kept edit loads: {reloaded:?}");
     assert_eq!(notes.revision(), kept, "and a load reads it back");
 
     // A file another process wrote after this runtime's own write is still
     // named once it is reloaded.
     assert!(notes.set(Note("local".into())).is_ok());
-    laid.pump();
+    t.pump();
     assert_eq!(notes.status(), SaveStatus::Clean);
     storage.put(&Note::NAME, stored(9, "outside"));
-    let reloaded = drive(&mut laid, notes.load());
+    let reloaded = drive(&mut t, notes.load());
     assert!(reloaded.is_ok(), "the outside file loads: {reloaded:?}");
     assert_eq!(
         notes.revision().map(Revision::get),
@@ -1986,12 +2011,12 @@ fn revision_names_only_a_value_on_disk() {
 fn a_reload_whose_replaced_value_panics_in_drop_is_told() {
     let storage = MemoryStorage::new();
     storage.put(&Note::NAME, stored(1, "one"));
-    let (mut laid, notes) = mount(&storage);
-    assert!(drive(&mut laid, notes.load()).is_ok());
-    laid.pump();
+    let (mut t, notes) = mount(&storage);
+    assert!(drive(&mut t, notes.load()).is_ok());
+    t.pump();
     let (heard, _listening) = listen(&notes);
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     heard.borrow_mut().clear();
 
     storage.put(&Note::NAME, b"no header".to_vec());
@@ -2002,13 +2027,13 @@ fn a_reload_whose_replaced_value_panics_in_drop_is_told() {
             assert!(!fire.replace(false), "the replaced value's drop panics");
         }));
     });
-    let reload = flui_foundation::panic::catch(|| drive(&mut laid, notes.load()));
+    let reload = flui_foundation::panic::catch(|| drive(&mut t, notes.load()));
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     assert!(reload.is_err(), "the drop's panic reaches the caller");
     assert!(!armed.get(), "the replaced value was dropped");
 
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert!(
         matches!(
             heard.borrow().last(),
@@ -2025,8 +2050,8 @@ fn a_reload_whose_replaced_value_panics_in_drop_is_told() {
 #[test]
 fn a_revision_round_trips_as_its_number() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes) = mount(&storage);
-    assert!(drive(&mut laid, notes.load()).is_ok());
+    let (mut t, notes) = mount(&storage);
+    assert!(drive(&mut t, notes.load()).is_ok());
     let revision = notes
         .set(Note("first".into()))
         .expect("a loaded document accepts a value");
@@ -2042,7 +2067,7 @@ fn a_revision_round_trips_as_its_number() {
 #[test]
 fn unmounting_the_opening_state_drops_the_listeners() {
     let storage = MemoryStorage::new();
-    let (laid, notes) = mount(&storage);
+    let (t, notes) = mount(&storage);
     let alive = Rc::new(());
     let kept = Rc::downgrade(&alive);
     let reader = notes.clone();
@@ -2051,7 +2076,7 @@ fn unmounting_the_opening_state_drops_the_listeners() {
     }));
     let weak = notes.downgrade();
 
-    drop(laid);
+    let _storage = t.kill();
     assert!(kept.upgrade().is_none(), "the listener goes at unmount");
     let later = Rc::new(());
     let added = Rc::downgrade(&later);
@@ -2072,11 +2097,11 @@ fn unmounting_the_opening_state_drops_the_listeners() {
 #[test]
 fn listeners_hear_a_change_that_came_back_before_the_delivery() {
     let storage = MemoryStorage::new();
-    let (mut laid, notes, _guard) = loaded(&storage, "first");
+    let (mut t, notes, _guard) = loaded(&storage, "first");
     storage.fail_next(StorageError::Full);
     assert!(notes.set(Note("second".into())).is_ok());
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     let failed = SaveStatus::Failed(PersistError::Storage(StorageError::Full));
     assert_eq!(notes.status(), failed);
 
@@ -2088,8 +2113,8 @@ fn listeners_hear_a_change_that_came_back_before_the_delivery() {
         SaveStatus::Saving,
         "a reader sees it saving"
     );
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(notes.status(), failed, "and the write fails again");
     assert!(
         heard.borrow().last() == Some(&failed),

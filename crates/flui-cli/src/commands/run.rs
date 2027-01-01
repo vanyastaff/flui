@@ -18,7 +18,7 @@ use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect, PageOrigin};
 use crate::agent::build_report::BuildReporter;
-use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
+use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, ReloadDisposition};
 
 /// How long a build waits, before it is handed to the running host, for the host's agent to take
 /// the run's subscription: a host still starting takes it within this.
@@ -40,7 +40,7 @@ use crate::watch::{SourceWatcher, canonical_or_given};
 use console::style;
 use flui_protocol::overlay::Diagnostics;
 use flui_protocol::reload::{
-    KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
+    KeptBody, ProcessFallback, ReloadReason, ReloadReply, ReloadReport, ReloadTier, ViewsBehind,
 };
 use std::ffi::OsString;
 use std::num::NonZeroU64;
@@ -218,7 +218,7 @@ struct SessionExtras {
 
 /// The part of `execute` whose outcome `run.stop` reports.
 fn run_session(
-    selected: crate::build::util::cargo::CargoTarget,
+    selected: crate::build::toolchain::cargo::CargoTarget,
     target: &Target,
     hot_reload: bool,
     release: bool,
@@ -427,7 +427,7 @@ fn claim(file: &Path, for_model: bool) -> CliResult<Option<Claim>> {
 /// without debug assertions builds with the `driver` feature. A run that `serves_reloads` names its
 /// run endpoint in the file before `run.agent.ready` reports it.
 fn start_agent_session(
-    selected: &crate::build::util::cargo::CargoTarget,
+    selected: &crate::build::toolchain::cargo::CargoTarget,
     target: &Target,
     release: bool,
     profile: Option<&str>,
@@ -541,7 +541,7 @@ pub(super) struct DesktopBuild {
 /// `release` is the run's mode, which `execute` reads once
 /// ([`Profile::of_run`](crate::build::Profile::of_run)).
 fn desktop_build(
-    selected: &crate::build::util::cargo::CargoTarget,
+    selected: &crate::build::toolchain::cargo::CargoTarget,
     release: bool,
     agent: Option<&Session>,
 ) -> DesktopBuild {
@@ -582,7 +582,7 @@ fn with_build(cmd: &mut Command, build: &DesktopBuild) {
 /// features every member asks of a shared dependency.
 fn run_selection(
     root: &Path,
-) -> crate::build::error::BuildResult<crate::build::util::cargo::CargoTarget> {
+) -> crate::build::error::BuildResult<crate::build::toolchain::cargo::CargoTarget> {
     select_unit(root, &crate::build::BuildUnit::DefaultBinary)
 }
 
@@ -590,7 +590,7 @@ fn run_selection(
 fn select_unit(
     root: &Path,
     unit: &crate::build::BuildUnit,
-) -> crate::build::error::BuildResult<crate::build::util::cargo::CargoTarget> {
+) -> crate::build::error::BuildResult<crate::build::toolchain::cargo::CargoTarget> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -599,7 +599,7 @@ fn select_unit(
                 "could not start the target selection runtime: {error}"
             ))
         })?
-        .block_on(crate::build::util::cargo::select_target(root, unit))
+        .block_on(crate::build::toolchain::cargo::select_target(root, unit))
 }
 
 /// Refuse a desktop run for `host` of `package`, the application at `root`
@@ -1102,7 +1102,7 @@ enum LoopEvent {
 /// What a reload came to, and why a strategy that placed its edit applied it at its tier.
 #[derive(Debug)]
 struct Reload {
-    outcome: Reloaded,
+    outcome: ReloadReply,
     /// Why the strategy placed the edit where it did; `None` for a strategy that places no
     /// edit, whose reason is what started the reload (`Cause::reason`).
     placed: Option<ReloadReason>,
@@ -1111,9 +1111,9 @@ struct Reload {
     fallback: Option<ProcessFallback>,
 }
 
-impl From<Reloaded> for Reload {
+impl From<ReloadReply> for Reload {
     /// A reload whose reason is what started it.
-    fn from(outcome: Reloaded) -> Self {
+    fn from(outcome: ReloadReply) -> Self {
         Self {
             outcome,
             placed: None,
@@ -1124,7 +1124,7 @@ impl From<Reloaded> for Reload {
 
 impl Reload {
     /// `outcome`, placed for `reason`, or for what started it when the placement names none.
-    fn placed(outcome: Reloaded, reason: Option<ReloadReason>) -> Self {
+    fn placed(outcome: ReloadReply, reason: Option<ReloadReason>) -> Self {
         Self {
             outcome,
             placed: reason,
@@ -1201,7 +1201,7 @@ trait ReloadStrategy {
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         stop_and_report(child);
         let reloaded = self.build_and_spawn(child)?;
-        if matches!(reloaded.outcome, Reloaded::Failed(_)) {
+        if matches!(reloaded.outcome, ReloadReply::Failed(_)) {
             ui::warning("Build failed — fix errors and save to retry")?;
         }
         Ok(reloaded)
@@ -1331,7 +1331,7 @@ fn drive(
                         strategy.restart(child)?
                     }
                 };
-                let is_cut_off = matches!(reloaded.outcome, Reloaded::Failed(_))
+                let is_cut_off = matches!(reloaded.outcome, ReloadReply::Failed(_))
                     && crate::interrupt::is_ending();
                 let report = report_reload(reloaded, &Cause::Requested, started);
                 // A build the end of the run cut off says nothing of the sources: the call is let go, and its
@@ -1354,14 +1354,14 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let reason = reload.placed.unwrap_or_else(|| cause.reason());
     let what = match &reload.outcome {
-        Reloaded::Applied { tier, .. } => match tier {
+        ReloadReply::Applied { tier, .. } => match tier {
             ReloadTier::Reassemble => "Reassembled",
             ReloadTier::Restart => "Restarted",
             ReloadTier::ProcessRestart => "Process restarted",
             _ => "Applied",
         },
-        Reloaded::Unchanged => "Unchanged",
-        Reloaded::Failed(_) => "Build failed",
+        ReloadReply::Unchanged => "Unchanged",
+        ReloadReply::Failed(_) => "Build failed",
         _ => "Reloaded",
     };
     #[expect(
@@ -1373,12 +1373,12 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
         "{what} in {seconds:.1}s: {}",
         describe_reason(&reason)
     ));
-    if let Reloaded::Applied { behind, .. } = &reload.outcome
+    if let ReloadReply::Applied { behind, .. } = &reload.outcome
         && let Some(warning) = describe_behind(behind)
     {
         let _ = ui::warning(warning);
     }
-    if let Reloaded::Applied { kept, .. } = &reload.outcome
+    if let ReloadReply::Applied { kept, .. } = &reload.outcome
         && let Some(warning) = describe_kept(kept)
     {
         let _ = ui::warning(warning);
@@ -1822,11 +1822,11 @@ struct DrivenBrowser {
 impl BrowserSession {
     /// What the last build came to: a page reloaded with it, or a failure whose errors this run
     /// does not read for the browser target.
-    fn reloaded(&self) -> Reloaded {
+    fn reloaded(&self) -> ReloadReply {
         if self.built {
-            Reloaded::applied(ReloadTier::ProcessRestart)
+            ReloadReply::applied(ReloadTier::ProcessRestart)
         } else {
-            Reloaded::Failed(Diagnostics::new())
+            ReloadReply::Failed(Diagnostics::new())
         }
     }
 
@@ -2361,10 +2361,12 @@ impl ReloadStrategy for AndroidSession {
                     details: "native compilation or APK packaging failed".into(),
                 });
             }
-            return Ok(Reload::from(Reloaded::Failed(Diagnostics::new())));
+            return Ok(Reload::from(ReloadReply::Failed(Diagnostics::new())));
         };
         *child = Some(self.install_and_start(&apk)?);
-        Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
+        Ok(Reload::from(ReloadReply::applied(
+            ReloadTier::ProcessRestart,
+        )))
     }
 
     fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
@@ -2423,7 +2425,7 @@ impl Outcomes {
     /// [`OUTCOME_DEADLINE`] for it; `None` when the app's outcomes are not watched, and its
     /// build is taken as handed. A watch that ended meanwhile (the app exited, its agent went)
     /// restarts the process.
-    fn settle(&mut self, version: placement::Version) -> Option<Settled> {
+    fn settle(&mut self, version: placement::Version) -> Option<ReloadDisposition> {
         let Self::Watching(watch) = self else {
             return None;
         };
@@ -2431,10 +2433,10 @@ impl Outcomes {
             NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
         Some(
             match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
-                Ok(answer) => Settled::of(answer.as_ref()),
+                Ok(answer) => ReloadDisposition::of(answer.as_ref()),
                 Err(why) => {
                     *self = Self::Unavailable;
-                    Settled::RestartProcess(ProcessFallback::AgentGone { message: why })
+                    ReloadDisposition::RestartProcess(ProcessFallback::AgentGone { message: why })
                 }
             },
         )
@@ -2658,8 +2660,8 @@ fn metadata_identifies_project(bytes: &[u8], manifest: &Path, selected: &str) ->
 /// run names: the one `cargo run` builds there ([`run_selection`]), which at a workspace root
 /// that is a package itself is a default member's. Its dependencies say whether it is a FLUI app
 /// and which crate carries the build switches
-/// ([`CargoTarget::framework`](crate::build::util::cargo::CargoTarget::framework)).
-fn application_target() -> CliResult<crate::build::util::cargo::CargoTarget> {
+/// ([`CargoTarget::framework`](crate::build::toolchain::cargo::CargoTarget::framework)).
+fn application_target() -> CliResult<crate::build::toolchain::cargo::CargoTarget> {
     let cargo_toml = Path::new("Cargo.toml");
 
     if !cargo_toml.exists() {
@@ -2938,7 +2940,7 @@ mod tests {
     fn an_ended_watch_restarts_the_process_for_the_agents_connection() {
         use flui_protocol::reload::ProcessFallback;
 
-        use crate::agent::reload_outcome::{OutcomeWatch, Settled};
+        use crate::agent::reload_outcome::{OutcomeWatch, ReloadDisposition};
 
         let mut outcomes = super::Outcomes::Watching(OutcomeWatch::ended("the app exited"));
         let version = super::placement::Version {
@@ -2947,9 +2949,11 @@ mod tests {
         };
         assert_eq!(
             outcomes.settle(version),
-            Some(Settled::RestartProcess(ProcessFallback::AgentGone {
-                message: "the app exited".to_owned()
-            }))
+            Some(ReloadDisposition::RestartProcess(
+                ProcessFallback::AgentGone {
+                    message: "the app exited".to_owned()
+                }
+            ))
         );
         assert!(matches!(outcomes, super::Outcomes::Unavailable));
         assert_eq!(
@@ -2990,11 +2994,11 @@ mod tests {
 
         // What the reload came to is what its report answers, the views behind included.
         let report = super::report_reload(
-            super::Reload::from(super::Reloaded::reassembled(two.clone())),
+            super::Reload::from(super::ReloadReply::reassembled(two.clone())),
             &super::Cause::Requested,
             std::time::Instant::now(),
         );
-        assert_eq!(report.outcome, super::Reloaded::reassembled(two));
+        assert_eq!(report.outcome, super::ReloadReply::reassembled(two));
     }
 
     /// The bodies a reassemble left to kept state are named with their files and the restart
@@ -3015,7 +3019,7 @@ mod tests {
                  `refresh` (src/lib.rs), `S::tick` (src/a.rs)"
             )
         );
-        let outcome = super::Reloaded::applied(super::ReloadTier::Reassemble).kept(kept);
+        let outcome = super::ReloadReply::applied(super::ReloadTier::Reassemble).kept(kept);
         let report = super::report_reload(
             super::Reload::from(outcome.clone()),
             &super::Cause::Requested,
@@ -3087,7 +3091,7 @@ mod tests {
     #[test]
     fn a_reload_is_reported_by_its_placement_or_its_cause() {
         use super::placement::{Placement, Reason, Tier};
-        use super::{Cause, Reload, ReloadReason, Reloaded, placed_reason, report_reload};
+        use super::{Cause, Reload, ReloadReason, ReloadReply, placed_reason, report_reload};
 
         let here = std::env::current_dir().expect("the run's directory");
         let manifest = here.join("Cargo.toml");
@@ -3160,7 +3164,7 @@ mod tests {
 
         let saved = [manifest];
         let started = std::time::Instant::now();
-        let placed = Reload::placed(Reloaded::Unchanged, Some(ReloadReason::NotRunning));
+        let placed = Reload::placed(ReloadReply::Unchanged, Some(ReloadReason::NotRunning));
         assert_eq!(
             report_reload(placed, &Cause::Saved(&saved), started).reason,
             Some(ReloadReason::NotRunning),
@@ -3168,7 +3172,7 @@ mod tests {
         );
         assert_eq!(
             report_reload(
-                Reload::from(Reloaded::Unchanged),
+                Reload::from(ReloadReply::Unchanged),
                 &Cause::Saved(&saved),
                 started
             )

@@ -129,7 +129,7 @@ impl Turns {
     }
 
     /// Lets the calls after the wait `ticket` go on: the app queued it.
-    pub(super) fn stands_apart(&mut self, ticket: u64) {
+    pub(super) fn unblock_later_calls(&mut self, ticket: u64) {
         let mut under_way = self.under_way.iter_mut();
         if let Some(wait) = under_way.find(|call| call.ticket == ticket) {
             wait.is_apart = true;

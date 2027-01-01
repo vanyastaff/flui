@@ -30,7 +30,7 @@ use flui_painting::styling::Color;
 use flui_painting::{Alignment, DrawOp};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::Tester;
@@ -411,7 +411,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn size() {
+    fn size_transition_lands_on_its_end() {
         let mut t = landed(|run| SizeTransition::new(run).child(child_box()));
         let (size, _) = node_geometry::<Mounted<RenderAnimatedSizeFactor>>(&mut t);
         assert_eq!(size.height, SIDE);
@@ -419,7 +419,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn align() {
+    fn align_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let corner = Tween::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT).animate(run);
             AlignTransition::new(Rc::new(corner), child_box())
@@ -430,7 +430,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn positioned() {
+    fn positioned_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let rect = Tween::new(
                 RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
@@ -445,7 +445,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn decorated_box() {
+    fn decorated_box_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let fill = Tween::new(
                 BoxDecoration::with_color(Color::RED),
@@ -744,8 +744,8 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
 /// Red-check: read a value that no run holds as one under way.
 /// ```diff
 /// /crates/flui-rendering/src/layout/tracked.rs
-/// -        let motion = Motion::when(source.is_animating());
-/// +        let motion = Motion::when(source.is_animating() || true);
+/// -        let motion = TransformMotion::when(source.is_animating());
+/// +        let motion = TransformMotion::when(source.is_animating() || true);
 /// ```
 #[test]
 pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
@@ -758,7 +758,7 @@ pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
     t.pump();
     assert_eq!(
         crate::transform_motion::stated_motions(&mut t),
-        [Motion::Moving]
+        [TransformMotion::Moving]
     );
     let half = matrix(&mut t, 0);
     assert_matrix(half, slide_by(0.5, 0.0), "half-way");
@@ -768,7 +768,7 @@ pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
     assert_no_rebuild(&report, "a stop");
     assert_eq!(
         crate::transform_motion::stated_motions(&mut t),
-        [Motion::AtRest]
+        [TransformMotion::AtRest]
     );
     assert_eq!(matrix(&mut t, 0), half, "where it stopped");
     t.finish();

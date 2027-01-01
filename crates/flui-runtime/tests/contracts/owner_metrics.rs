@@ -2653,7 +2653,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     let sibling_turn = owner
         .runtime_dispatcher(sibling_address.ui_runtime_id)
         .expect("sibling background authority");
-    scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
+    scheduler.handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Hidden);
     let frames_before = scheduler.frame_count();
     let submissions_before = effects.sink.borrow().submit_calls;
     let retry_deadline = || {

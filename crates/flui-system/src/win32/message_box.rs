@@ -238,7 +238,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use flui_platform::capability::{Abandoned, WindowRef};
+    use flui_platform::capability::{AbandonedReason, WindowRef};
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
     use windows::Win32::UI::WindowsAndMessaging::{
         IDABORT, IDCANCEL, IDNO, IDOK, IDYES, MB_DEFBUTTON1, MB_DEFBUTTON2, MB_DEFBUTTON3,
@@ -415,7 +415,7 @@ mod tests {
             &owner.ctx(Some(window)),
         )
         .expect("a window");
-        let landed: Rc<RefCell<Option<Result<MessageBoxResult, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<MessageBoxResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         boxes
             .show(request)

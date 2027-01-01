@@ -167,11 +167,11 @@ impl DrawTick {
 /// or glyph is not dropped with it: the entry's generation tells its next
 /// splice (ADR-0461 §3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Evicted {
+pub(crate) struct EvictionResult {
     pub(crate) bytes: u64,
 }
 
-impl std::ops::AddAssign for Evicted {
+impl std::ops::AddAssign for EvictionResult {
     fn add_assign(&mut self, rhs: Self) {
         self.bytes = self.bytes.saturating_add(rhs.bytes);
     }
@@ -275,7 +275,7 @@ pub(crate) trait MemoryHolder {
 
     /// Evicts its entries of `class` last used before `before`, oldest
     /// first, until `need` bytes are released or none that old is left.
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted;
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult;
 
     /// How many draws an entry of `class` stays after its last use though a
     /// frame's budget asks for its bytes; the host's notice of memory
@@ -327,8 +327,7 @@ pub(crate) struct MemoryLedger {
     spared: u64,
     /// The most bytes past the budget the current draw held.
     overrun: u64,
-    /// The most bytes a chunk boundary of a frame left, and the boundaries
-    /// noted.
+    /// The most bytes the whole held once the budget was held before a list, and how often it was.
     #[cfg(test)]
     held_peak: (u64, u64),
 }
@@ -347,14 +346,13 @@ impl MemoryLedger {
         Self::empty(BudgetFloor::SHARED, explicit)
     }
 
-    /// Notes the bytes a chunk boundary left.
+    /// Notes the bytes left once the budget was held before a list.
     pub(crate) fn note_held(&mut self, held: u64) {
         self.held_peak.0 = self.held_peak.0.max(held);
         self.held_peak.1 += 1;
     }
 
-    /// The most bytes a chunk boundary left since the last call, and the
-    /// boundaries noted.
+    /// The most bytes noted since the last call, and how many were.
     #[cfg(feature = "testing")]
     pub(crate) fn take_held_peak(&mut self) -> (u64, u64) {
         std::mem::take(&mut self.held_peak)
@@ -566,8 +564,8 @@ impl MemoryLedger {
 
     /// Reads the holders as [`Self::measure`] does and answers the bytes the
     /// budget bounds: the whole without the retired charges, which no
-    /// eviction can hurry. It runs at each chunk boundary of a frame, so it
-    /// builds no report.
+    /// eviction can hurry. It runs before each list a frame records,
+    /// so it builds no report.
     pub(crate) fn read(&mut self, holders: &mut [&mut dyn MemoryHolder]) -> u64 {
         self.held = HeldBytes::default();
         let mut report = HolderReport { ledger: self };
@@ -725,7 +723,7 @@ pub(crate) fn evict_to(
     ledger: &mut MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
     target: u64,
-) -> Evicted {
+) -> EvictionResult {
     evict_in_order(ledger, holders, target, |holder, class| {
         holder.spares(class)
     })
@@ -737,7 +735,7 @@ pub(crate) fn evict_under_pressure(
     ledger: &mut MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
     target: u64,
-) -> Evicted {
+) -> EvictionResult {
     evict_in_order(ledger, holders, target, |_, _| 0)
 }
 
@@ -746,12 +744,12 @@ fn evict_in_order(
     holders: &mut [&mut dyn MemoryHolder],
     target: u64,
     spared: impl Fn(&dyn MemoryHolder, MemoryClass) -> u64,
-) -> Evicted {
+) -> EvictionResult {
     debug_assert!(
         holders.len() <= 64,
         "BUG: more holders than the stall mask has bits"
     );
-    let mut evicted = Evicted::default();
+    let mut evicted = EvictionResult::default();
     let now = ledger.tick();
     for class in [MemoryClass::Transient, MemoryClass::Cache] {
         // The holders that reported an entry they then could not evict: a
@@ -786,8 +784,11 @@ fn evict_in_order(
 }
 
 /// Evicts every entry each holder keeps past its age.
-pub(crate) fn evict_aged(ledger: &MemoryLedger, holders: &mut [&mut dyn MemoryHolder]) -> Evicted {
-    let mut evicted = Evicted::default();
+pub(crate) fn evict_aged(
+    ledger: &MemoryLedger,
+    holders: &mut [&mut dyn MemoryHolder],
+) -> EvictionResult {
+    let mut evicted = EvictionResult::default();
     let now = ledger.tick();
     for holder in holders.iter_mut() {
         for class in [MemoryClass::Transient, MemoryClass::Cache] {
@@ -807,8 +808,8 @@ pub(crate) fn evict_class(
     ledger: &MemoryLedger,
     holders: &mut [&mut dyn MemoryHolder],
     class: MemoryClass,
-) -> Evicted {
-    let mut evicted = Evicted::default();
+) -> EvictionResult {
+    let mut evicted = EvictionResult::default();
     let after = ledger.tick().next();
     for holder in holders.iter_mut() {
         evicted += holder.evict_oldest(class, after, u64::MAX);
@@ -931,8 +932,13 @@ mod tests {
                 .flatten()
         }
 
-        fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
-            let mut evicted = Evicted::default();
+        fn evict_oldest(
+            &mut self,
+            class: MemoryClass,
+            before: DrawTick,
+            need: u64,
+        ) -> EvictionResult {
+            let mut evicted = EvictionResult::default();
             if class != self.class {
                 return evicted;
             }
@@ -1023,7 +1029,7 @@ mod tests {
         let mut cache = Holder::new(MemoryClass::Cache, MemoryHolderKind::Paths);
         cache.entries.push((ledger.tick(), 100));
         let evicted = evict_to(&mut ledger, &mut [&mut cache], 0);
-        assert_eq!(evicted, Evicted::default());
+        assert_eq!(evicted, EvictionResult::default());
         assert_eq!(ledger.measure(&mut [&mut cache]).total(), 100);
     }
 
@@ -1037,8 +1043,13 @@ mod tests {
             (class == MemoryClass::Cache).then_some(DrawTick(0))
         }
 
-        fn evict_oldest(&mut self, _class: MemoryClass, _before: DrawTick, _need: u64) -> Evicted {
-            Evicted::default()
+        fn evict_oldest(
+            &mut self,
+            _class: MemoryClass,
+            _before: DrawTick,
+            _need: u64,
+        ) -> EvictionResult {
+            EvictionResult::default()
         }
     }
 

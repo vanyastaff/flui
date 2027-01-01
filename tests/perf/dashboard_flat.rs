@@ -26,7 +26,7 @@ use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::WINDOW_HEIGHT;
 use super::dashboard::{across_row, hold_window, settled, visible_orders, window_rect};
-use flui_testing::perf::Measured;
+use flui_testing::perf::WindowMeasure;
 
 use super::{UnobservedTester, aim, baselines, measured, paragraphs, row_top};
 
@@ -92,7 +92,7 @@ fn perf_hovering_a_row_of_3000_orders() {
 /// The mouse moves from the sidebar's brand onto "Customers", an item that is
 /// not the current section, over `rows` orders: the item's button takes its
 /// hover. Returns the window, which the caller holds.
-fn hover_nav(rows: u32) -> Measured {
+fn hover_nav(rows: u32) -> WindowMeasure {
     let mut t = settled(rows);
     let brand = aim(&mut t, "Acme Admin");
     move_mouse(&mut t, brand);

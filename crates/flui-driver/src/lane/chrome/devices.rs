@@ -14,7 +14,7 @@ use flui_protocol::input::{PointerButton, PointerDevice};
 use serde_json::{Value, json};
 
 use super::ime;
-use super::keys::{self, Key, Typed};
+use super::keys::{self, ClusterInput, Key};
 use crate::coordinates::DevicePoint;
 use crate::error::{Error, Result};
 use crate::steps::OsEvent;
@@ -89,7 +89,7 @@ struct Click {
 
 /// A button that is down, or a contact.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Pressed {
+struct PressedContact {
     button: PointerButton,
     clicks: u32,
     is_certain: bool,
@@ -106,7 +106,7 @@ struct Point {
 struct Pointer {
     device: PointerDevice,
     at: Point,
-    pressed: Vec<Pressed>,
+    pressed: Vec<PressedContact>,
     /// The number of its contact, while it touches.
     contact: Option<u32>,
     click: Option<Click>,
@@ -310,7 +310,7 @@ impl Devices {
             .get(id)
             .map_or_else(Vec::new, |pointer| pointer.pressed.clone());
         let clicks = self.clicks(id, button, at);
-        pressed.push(Pressed {
+        pressed.push(PressedContact {
             button,
             clicks,
             is_certain: true,
@@ -346,7 +346,7 @@ impl Devices {
         let Some(lifted) = pointer.pressed.iter().find(|held| held.button == button) else {
             return Ok(Vec::new());
         };
-        let left: Vec<Pressed> = pointer
+        let left: Vec<PressedContact> = pointer
             .pressed
             .iter()
             .filter(|held| held.button != button)
@@ -386,11 +386,11 @@ impl Devices {
         Ok(typed
             .into_iter()
             .flat_map(|typed| match typed {
-                Typed::Key(key) => {
+                ClusterInput::Key(key) => {
                     let modifiers = self.modifiers_with(&key);
                     vec![key_down(&key, modifiers, false), key_up(&key, modifiers)]
                 }
-                Typed::Inserted(text) => vec![("Input.insertText", json!({ "text": text }))],
+                ClusterInput::Inserted(text) => vec![("Input.insertText", json!({ "text": text }))],
             })
             .collect())
     }
@@ -500,7 +500,7 @@ impl Devices {
             OsEvent::KeyUp(_) | OsEvent::PointerUp { .. } => {}
             OsEvent::Text(text) => {
                 for typed in keys::typed(text).unwrap_or_default() {
-                    if let Typed::Key(key) = typed {
+                    if let ClusterInput::Key(key) = typed {
                         self.hold(key, "a key typing the text", false);
                     }
                 }
@@ -537,7 +537,7 @@ impl Devices {
                         count: clicks,
                     });
                     pointer.pressed.retain(|held| held.button != *button);
-                    pointer.pressed.push(Pressed {
+                    pointer.pressed.push(PressedContact {
                         button: *button,
                         clicks,
                         is_certain,
@@ -690,7 +690,7 @@ impl Devices {
     }
 }
 
-fn button_held(id: &str, pressed: Pressed) -> String {
+fn button_held(id: &str, pressed: PressedContact) -> String {
     held_name(
         &format!("{id} {}", pressed.button.name()),
         pressed.is_certain,
@@ -772,7 +772,7 @@ fn touch_point(number: u32, at: Point) -> Value {
 }
 
 /// The buttons down, as `MouseEvent.buttons` counts them.
-fn mask(pressed: &[Pressed]) -> u8 {
+fn mask(pressed: &[PressedContact]) -> u8 {
     pressed.iter().fold(0, |mask, held| {
         mask | match held.button {
             PointerButton::Primary => 1,

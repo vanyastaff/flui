@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::programs::{Program, Project};
-use crate::build::util::environment::rust_sysroot;
+use crate::build::toolchain::environment::rust_sysroot;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::interrupt::Stop;
 use crate::process_tree::{End, follow};

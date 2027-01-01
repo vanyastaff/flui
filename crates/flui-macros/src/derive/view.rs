@@ -70,7 +70,7 @@ impl ViewKind {
 }
 
 /// A field `#[view(...)]` marks, as `self.<member>` reads it.
-struct Marked<'a> {
+struct MarkedField<'a> {
     member: Member,
     field: &'a Field,
 }
@@ -83,9 +83,9 @@ struct ViewAttrs<'a> {
     /// `should_skip_rebuild` at the trait's default.
     always_rebuild: bool,
     /// The field marked `#[view(key)]`.
-    key: Option<Marked<'a>>,
+    key: Option<MarkedField<'a>>,
     /// The field marked `#[view(site)]`.
-    site: Option<Marked<'a>>,
+    site: Option<MarkedField<'a>>,
 }
 
 impl<'a> ViewAttrs<'a> {
@@ -136,7 +136,7 @@ impl<'a> ViewAttrs<'a> {
                                         "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
                                     ));
                                 };
-                                let marked = Marked {
+                                let marked = MarkedField {
                                     member: member.clone(),
                                     field,
                                 };
@@ -171,10 +171,10 @@ impl<'a> ViewAttrs<'a> {
 
 /// Record the one field that carries `#[view(<name>)]`.
 fn mark<'a>(
-    slot: &mut Option<Marked<'a>>,
+    slot: &mut Option<MarkedField<'a>>,
     name: &str,
     meta: &ParseNestedMeta<'_>,
-    marked: Marked<'a>,
+    marked: MarkedField<'a>,
 ) -> syn::Result<()> {
     match slot {
         Some(earlier) if earlier.member == marked.member => {
@@ -246,7 +246,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 }
             });
         }
-        if let Some(Marked { member, field }) = &attrs.key {
+        if let Some(MarkedField { member, field }) = &attrs.key {
             let ty = &field.ty;
             // A key type the view's parameters decide is a key only for some of them, so the
             // view is a `View` for those. A concrete type needs no bound: the call below
@@ -277,7 +277,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 }
             });
         }
-        if let Some(Marked { member, .. }) = &attrs.site {
+        if let Some(MarkedField { member, .. }) = &attrs.site {
             methods.extend(quote! {
                 fn creation_site(&self) -> #foundation::CreationSite {
                     self.#member
@@ -355,7 +355,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 )]
                 use #runtime::__equal::{
                     ByPartialEq as _, ByViewValue as _, Opaque as _,
-                    Uncompared as _,
+                    UncomparedView as _,
                 };
                 match (&#runtime::__equal::Pair(#this, #prev)).whole() {
                     ::core::option::Option::Some(equal) => equal,
@@ -370,7 +370,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 )]
                 use #runtime::__equal::{
                     ByPartialEq as _, ByViewValue as _, Opaque as _,
-                    Uncompared as _,
+                    UncomparedView as _,
                 };
                 if !#runtime::__equal::NAMED
                     || (&#runtime::__equal::Pair(#this, #this)).compares()

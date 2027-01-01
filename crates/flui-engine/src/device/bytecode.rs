@@ -30,7 +30,7 @@ use siphasher::sip128::{Hasher128 as _, SipHasher24};
 
 use self::hlsl::{Group, Hlsl, NotWritten, ParsedStage};
 use crate::device::{
-    built_once::{Found, Interned},
+    built_once::{InternTable, ObjectOrigin},
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::Modules,
 };
@@ -201,24 +201,24 @@ impl Stages {
 
 /// The bytecode kept of the engine's shaders. A clone names the same.
 #[derive(Clone, Debug)]
-pub(crate) struct Bytecode(Arc<Kept>);
+pub(crate) struct Bytecode(Arc<KeptStage>);
 
 /// A stage is in one of the two tables, and stays there: `left` where an earlier run compiled
 /// it, `compiled` where this one did.
 #[derive(Debug)]
-struct Kept {
+struct KeptStage {
     compiler: Compiler,
-    left: CrossThreadMutex<FxHashMap<Key, Left>>,
+    left: CrossThreadMutex<FxHashMap<Key, StoredBytecode>>,
     /// Each compiled by one thread while the others wait; one the compiler refused is not tried
     /// again.
-    compiled: Interned<Key, Result<Arc<Code>, Arc<str>>>,
+    compiled: InternTable<Key, Result<Arc<Code>, Arc<str>>>,
     /// Whether the stored payload is out of date.
     unsaved: AtomicBool,
 }
 
 /// Bytecode of an earlier run.
 #[derive(Debug)]
-struct Left {
+struct StoredBytecode {
     code: Arc<Code>,
     /// How many runs up to the one that saved it passed it by.
     idle_runs: u8,
@@ -236,7 +236,7 @@ enum InThisRun {
 
 /// A payload that does not divide into entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Malformed;
+pub(crate) struct MalformedPayload;
 
 impl Bytecode {
     /// Nothing kept yet, and `compiler` for what is asked.
@@ -245,23 +245,26 @@ impl Bytecode {
     }
 
     /// What [`Self::unsaved_payload`] wrote in an earlier run with `compiler`.
-    pub(crate) fn from_payload(compiler: Compiler, payload: &[u8]) -> Result<Self, Malformed> {
+    pub(crate) fn from_payload(
+        compiler: Compiler,
+        payload: &[u8],
+    ) -> Result<Self, MalformedPayload> {
         let mut left = FxHashMap::default();
         let mut rest = payload;
         while !rest.is_empty() {
             let (key, after) = rest
                 .split_first_chunk::<{ Key::BYTES }>()
-                .ok_or(Malformed)?;
-            let ([idle_runs], after) = after.split_first_chunk::<1>().ok_or(Malformed)?;
-            let (len, after) = after.split_first_chunk::<4>().ok_or(Malformed)?;
-            let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| Malformed)?;
-            let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+                .ok_or(MalformedPayload)?;
+            let ([idle_runs], after) = after.split_first_chunk::<1>().ok_or(MalformedPayload)?;
+            let (len, after) = after.split_first_chunk::<4>().ok_or(MalformedPayload)?;
+            let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| MalformedPayload)?;
+            let (bytes, after) = after.split_at_checked(len).ok_or(MalformedPayload)?;
             if bytes.is_empty() {
-                return Err(Malformed);
+                return Err(MalformedPayload);
             }
             left.insert(
                 Key(*key),
-                Left {
+                StoredBytecode {
                     code: Code::new(bytes.into()),
                     idle_runs: *idle_runs,
                     now: InThisRun::Nothing,
@@ -272,11 +275,11 @@ impl Bytecode {
         Ok(Self::with(compiler, left))
     }
 
-    fn with(compiler: Compiler, left: FxHashMap<Key, Left>) -> Self {
-        Self(Arc::new(Kept {
+    fn with(compiler: Compiler, left: FxHashMap<Key, StoredBytecode>) -> Self {
+        Self(Arc::new(KeptStage {
             compiler,
             left: CrossThreadMutex::new(left),
-            compiled: Interned::default(),
+            compiled: InternTable::default(),
             unsaved: AtomicBool::new(false),
         }))
     }
@@ -352,7 +355,7 @@ impl Bytecode {
                 .map(Code::new)
                 .map_err(Arc::from)
         });
-        if found == Found::Built && code.is_ok() {
+        if found == ObjectOrigin::Built && code.is_ok() {
             // Once the table has it: a save on another thread that sees this finds the code there.
             self.save_again();
         }

@@ -85,7 +85,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
                 shared: Arc::clone(&served),
             };
             if let Some(pulse) = served.pulse() {
-                pulse.is_of_this_thread();
+                pulse.bind_to_this_thread();
             }
             // Shared on this thread only: the executor's turns wake
             // through it, and so does a failure no turn reports.

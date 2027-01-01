@@ -153,6 +153,7 @@ pub mod arena;
 mod arity;
 // Whether a build is running, for controllers below the signal graph (ADR-0074 §5.2).
 mod build_phase;
+mod call_stack;
 // Generic at-most-once request/reply primitive (ADR-0039 §3): the
 // owner lanes' claim-slot reply protocol composes this; its state-machine
 // tests live here so CI actually runs them (same rationale as `affinity`).
@@ -260,6 +261,7 @@ pub use app_id::{APP_ID_MAX_LEN, AppId, AppIdError, executable_class};
 // them through the crate (`flui_foundation::Range`), never by a glob.
 pub use arity::{Arity, AtLeast, Exact, Leaf, Never, Optional, Range, Single, Variable};
 pub use build_phase::{BuildPhase, BuildPhaseGuard, MutatedDuringBuild};
+pub use call_stack::ensure_stack;
 pub use child_slot::IndexedSlot;
 pub use claim::{ClaimHandle, ClaimOutcome, ClaimSlot, claim_slot};
 pub use clock::{ManualClock, MonotonicClock, SystemClock, event_epoch};
@@ -277,8 +279,9 @@ pub use id::{
 };
 pub use key::{AsViewKey, SaltedKey, UniqueKey, ValueKey, ViewKey};
 pub use notifier::{
-    ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
-    Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, NotificationCallback, Notifier,
+    NotifierCallback, RecoveryCallback, SharedListenable, Subscription, ValueListenable,
+    ValueNotifier,
 };
 pub use paged::{PagedSlab, PagedVec};
 pub use pointer_gestures::PointerGestures;
@@ -289,7 +292,7 @@ pub use raster_counters::{
 pub use raster_phases::{PhaseTime, RasterPhases};
 pub use reading_place::ReadingPlace;
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
-pub use retired::{Retired, RetiredMark};
+pub use retired::{RetiredMark, RetiredStack};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FocusNodeId, FrameCallbackId, IdExhausted, IdMint,
     InputSequenceId, ListenerId, MintedId, NativeViewId, PopupId, PressId,

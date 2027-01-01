@@ -14,13 +14,13 @@ use flui_protocol::session::{Empty, WindowParams};
 use flui_protocol::trail::{TrailEntry, TrailEntryId, TrailKind, TrailParams};
 use flui_protocol::tree::{ElementRef, Node, Tree, WindowId};
 
-use super::screen::{self, LeftAlone, Mix, Shown};
-use super::step::{Act, Gesture, Named, Step};
-use super::violation::{self, Refused, Violation};
+use super::screen::{self, LeftAlone, Mix, WindowView};
+use super::step::{Act, Gesture, LocatorName, Step};
+use super::violation::{self, StepRefusal, Violation};
 use super::{Condition, Conditions, Takes};
 use crate::compose;
 use crate::driver::Driver;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 use crate::window::Window;
 
 /// The most entries of the trail read after one step, several alike as one.
@@ -36,7 +36,7 @@ pub(super) const READS: u32 = 5;
 pub(super) struct Place(pub(super) String);
 
 /// The app running, as the last step left it.
-pub(super) struct Run<'r, 'a> {
+pub(super) struct RunningApp<'r, 'a> {
     driver: Driver,
     /// How many windows the app had open when it was last read.
     windows: usize,
@@ -52,7 +52,7 @@ pub(super) struct Run<'r, 'a> {
     /// The values the last step gave its operation.
     values: ArgumentValues,
     /// What ran since the last step was taken.
-    ran: Ran,
+    ran: StepTrail,
     /// How long a step waits for its element, and for the window to settle after it.
     patience: Duration,
     conditions: &'r Conditions<'a>,
@@ -61,8 +61,8 @@ pub(super) struct Run<'r, 'a> {
 }
 
 /// What came of starting the app.
-pub(super) enum Opened<'r, 'a> {
-    Run(Box<Run<'r, 'a>>),
+pub(super) enum StartOutcome<'r, 'a> {
+    Run(Box<RunningApp<'r, 'a>>),
     /// Something is wrong before anything is done.
     Wrong(Violation),
 }
@@ -92,7 +92,7 @@ pub(super) enum Came {
 /// What an exploration ends with that whoever waits for it gave up.
 pub(super) fn interrupted() -> Error {
     Error::Timeout {
-        awaited: Awaited::Agent,
+        awaited: AwaitedCondition::Agent,
         effect: None,
         message: "the exploration was interrupted".to_owned(),
         retry: Retry::Soon,
@@ -101,7 +101,7 @@ pub(super) fn interrupted() -> Error {
 
 /// What the app's trail says ran in the time of a step.
 #[derive(Debug, Default)]
-struct Ran {
+struct StepTrail {
     /// Where the application's last handler was given.
     handler: Option<String>,
     /// Whether any code did, the application's or the framework's; so it is taken where the app does
@@ -109,13 +109,13 @@ struct Ran {
     any: bool,
 }
 
-impl<'r, 'a> Run<'r, 'a> {
+impl<'r, 'a> RunningApp<'r, 'a> {
     /// See that all is well in the app of `driver` before the first step.
     pub(super) fn open(
         driver: Driver,
         patience: Duration,
         conditions: &'r Conditions<'a>,
-    ) -> Result<Opened<'r, 'a>> {
+    ) -> Result<StartOutcome<'r, 'a>> {
         let held = conditions.held.iter();
         let mut run = Self {
             driver,
@@ -126,7 +126,7 @@ impl<'r, 'a> Run<'r, 'a> {
             trail: None,
             places: BTreeSet::new(),
             values: ArgumentValues::new(),
-            ran: Ran::default(),
+            ran: StepTrail::default(),
             patience,
             conditions,
             held: held.map(|(name, start)| (&**name, start())).collect(),
@@ -134,18 +134,18 @@ impl<'r, 'a> Run<'r, 'a> {
         run.window = run.driver.top_window()?.id();
         let came = run.look();
         match run.unless_interrupted(came)? {
-            Came::Wrong(violation) => Ok(Opened::Wrong(violation)),
+            Came::Wrong(violation) => Ok(StartOutcome::Wrong(violation)),
             Came::Left => Err(Error::not_found(
                 "the app left before the exploration took a step",
             )),
             Came::Barred | Came::Missed(_) | Came::Refused | Came::Taken { .. } => {
-                Ok(Opened::Run(Box::new(run)))
+                Ok(StartOutcome::Run(Box::new(run)))
             }
         }
     }
 
     /// What the window shows, and what it offers in `mix`.
-    pub(super) fn shown(&self, mix: &Mix) -> Shown {
+    pub(super) fn shown(&self, mix: &Mix) -> WindowView {
         screen::read(&self.tree, mix, self.left_alone().as_ref())
     }
 
@@ -317,11 +317,11 @@ impl<'r, 'a> Run<'r, 'a> {
     /// What `error`, answered to `step`, comes to; none when the step was only not possible.
     fn read_refusal(&mut self, error: Error, step: &Step) -> Result<Option<Came>> {
         Ok(match violation::refused(error, &mut self.driver) {
-            Refused::Missed | Refused::Busy(_) | Refused::Late(_) => None,
-            Refused::Left => Some(Came::Left),
-            Refused::Wrong(violation) => Some(Came::Wrong(violation)),
-            Refused::Broke(error) => return Err(error),
-            Refused::FellThrough => {
+            StepRefusal::Missed | StepRefusal::Busy(_) | StepRefusal::Late(_) => None,
+            StepRefusal::Left => Some(Came::Left),
+            StepRefusal::Wrong(violation) => Some(Came::Wrong(violation)),
+            StepRefusal::Broke(error) => return Err(error),
+            StepRefusal::FellThrough => {
                 let Some(on) = step.element() else {
                     return Ok(None);
                 };
@@ -333,7 +333,7 @@ impl<'r, 'a> Run<'r, 'a> {
                 });
                 offers_a_press.then(|| {
                     Came::Wrong(Violation::OutOfReach {
-                        element: Named(on).to_string(),
+                        element: LocatorName(on).to_string(),
                     })
                 })
             }
@@ -343,7 +343,7 @@ impl<'r, 'a> Run<'r, 'a> {
     /// See whether the step just taken failed at once, and wait for nothing: a failure of its handler is told
     /// of that one, and not of the handler of the next step.
     fn glance(&mut self) -> Came {
-        self.ran = Ran::default();
+        self.ran = StepTrail::default();
         let failed = self.read_trail().and_then(|()| {
             let windows = self.driver.windows()?;
             self.read_logs(windows)
@@ -357,7 +357,7 @@ impl<'r, 'a> Run<'r, 'a> {
 
     /// Wait for the window to settle and read what it came to.
     fn look(&mut self) -> Result<Came> {
-        self.ran = Ran::default();
+        self.ran = StepTrail::default();
         let mut reads = 1;
         loop {
             let error = match self.read() {
@@ -365,16 +365,18 @@ impl<'r, 'a> Run<'r, 'a> {
                 Err(error) => error,
             };
             match violation::refused(error, &mut self.driver) {
-                Refused::Left => return Ok(Came::Left),
-                Refused::Wrong(violation) => return Ok(Came::Wrong(violation)),
-                Refused::Late(message) => {
+                StepRefusal::Left => return Ok(Came::Left),
+                StepRefusal::Wrong(violation) => return Ok(Came::Wrong(violation)),
+                StepRefusal::Late(message) => {
                     return Ok(Came::Wrong(Violation::Unresponsive { message }));
                 }
                 // No step was refused this: a window came or went between two of the reads.
-                Refused::Missed | Refused::FellThrough if reads == READS => return Ok(Came::Left),
-                Refused::Busy(error) if reads == READS => return Err(error),
-                Refused::Missed | Refused::FellThrough | Refused::Busy(_) => reads += 1,
-                Refused::Broke(error) => return Err(error),
+                StepRefusal::Missed | StepRefusal::FellThrough if reads == READS => {
+                    return Ok(Came::Left);
+                }
+                StepRefusal::Busy(error) if reads == READS => return Err(error),
+                StepRefusal::Missed | StepRefusal::FellThrough | StepRefusal::Busy(_) => reads += 1,
+                StepRefusal::Broke(error) => return Err(error),
             }
         }
     }

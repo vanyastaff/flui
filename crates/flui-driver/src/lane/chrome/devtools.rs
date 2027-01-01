@@ -97,7 +97,7 @@ impl Failure {
         match self {
             Self::Refused(why) => lane(format!("the browser refused `{method}`: {why}")),
             Self::Timeout => Error::Timeout {
-                awaited: crate::error::Awaited::Host,
+                awaited: crate::error::AwaitedCondition::Host,
                 effect: None,
                 message: format!("the browser did not answer `{method}` in time"),
                 retry: flui_protocol::error::Retry::Soon,
@@ -666,7 +666,7 @@ impl Session {
         params: Value,
         timeout: Duration,
         ended: u64,
-    ) -> std::result::Result<Posted, Failure> {
+    ) -> std::result::Result<PendingCommand, Failure> {
         self.post(method, params, timeout, Addressee::Document { ended })
     }
 
@@ -711,28 +711,28 @@ impl Session {
         function: &str,
         name: &str,
         timeout: Duration,
-    ) -> Result<Connected> {
+    ) -> Result<ConnectReply> {
         let report = format!("(line) => globalThis[{BINDING:?}](line === null ? '' : line)");
         let arguments = [Value::from(name).to_string(), report];
         let ended = self.documents_ended();
         let object = match self.evaluate_as(function, &arguments, false, timeout) {
             Err(Failure::NoDocument(why)) if why == REPLACED => {
                 let why = Failure::NoDocument(why);
-                return Ok(Connected::NoDocument(why.into_error("Runtime.evaluate")));
+                return Ok(ConnectReply::NoDocument(why.into_error("Runtime.evaluate")));
             }
             answer => returned(answer, "Runtime.evaluate")?,
         };
         let Some(connection) = object.get("objectId").and_then(Value::as_str) else {
-            return Ok(Connected::NoExport);
+            return Ok(ConnectReply::NoExport);
         };
         let mut state = self.inner.link.lock();
         if state.document.ended != ended {
             // The connection went with the document that made it.
             let why = Failure::NoDocument(state.document.why.clone());
-            return Ok(Connected::NoDocument(why.into_error("Runtime.evaluate")));
+            return Ok(ConnectReply::NoDocument(why.into_error("Runtime.evaluate")));
         }
         state.page.is_connected = true;
-        Ok(Connected::To(connection.to_owned()))
+        Ok(ConnectReply::To(connection.to_owned()))
     }
 
     /// Hands `function` over to be called on the page's object `this` with `argument`, its result
@@ -743,7 +743,7 @@ impl Session {
         this: &str,
         argument: Option<&str>,
         timeout: Duration,
-    ) -> std::result::Result<Posted, Failure> {
+    ) -> std::result::Result<PendingCommand, Failure> {
         let arguments: Vec<Value> = argument
             .iter()
             .map(|argument| json!({ "value": argument }))
@@ -770,7 +770,7 @@ impl Session {
         mut params: Value,
         timeout: Duration,
         to: Addressee,
-    ) -> std::result::Result<Posted, Failure> {
+    ) -> std::result::Result<PendingCommand, Failure> {
         let (reply, answer) = mpsc::sync_channel(1);
         let now = Instant::now();
         let deadline = now.checked_add(timeout).unwrap_or(now + COMMAND_TIMEOUT);
@@ -820,7 +820,7 @@ impl Session {
             .send(Outgoing::Message { id, deadline, text });
         drop(state);
         sent.map_err(|_| Failure::Gone("the session's thread has ended".to_owned()))?;
-        Ok(Posted {
+        Ok(PendingCommand {
             deadline,
             answer,
             link: Arc::clone(&self.inner.link),
@@ -829,7 +829,7 @@ impl Session {
 }
 
 /// What the page answered to being connected to.
-pub(crate) enum Connected {
+pub(crate) enum ConnectReply {
     /// Its connection object, by the browser's handle.
     To(String),
     /// It has no export yet.
@@ -857,13 +857,13 @@ fn started(
 }
 
 /// A command on its way to the browser. Dropped, its answer is passed over.
-pub(crate) struct Posted {
+pub(crate) struct PendingCommand {
     deadline: Instant,
     answer: Receiver<Answer>,
     link: Arc<CrossThreadMutex<State>>,
 }
 
-impl Posted {
+impl PendingCommand {
     /// Its answer, or [`Failure::Timeout`] when none came in the time the command may take.
     pub(crate) fn answer(self) -> Answer {
         self.answer_by(self.deadline)

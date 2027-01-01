@@ -116,7 +116,7 @@ impl UiRuntime {
     /// as `device_pixel_ratio`; here, `window` is already in hand, so this
     /// method reads it directly instead of requiring every caller to
     /// remember to). Without this, a non-primary presentation's
-    /// `RenderView` and first frame would disagree with its OWN window's
+    /// `RenderRoot` and first frame would disagree with its OWN window's
     /// actual scale — silently defaulting to `1.0` regardless of what
     /// the window's snapshot actually reports.
     ///

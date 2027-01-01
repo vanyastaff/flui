@@ -18,8 +18,10 @@ use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
 use flui_protocol::wait::{ClearedBy, UnsettledReason};
 use flui_runtime::pump::SampledClock;
-use flui_runtime::settledness::Unsettled;
-use flui_runtime::sink::{FrameSettlement, Settled, SubmitVerdict, TracksDrawn, TracksRedraw};
+use flui_runtime::settledness::UnsettledCauses;
+use flui_runtime::sink::{
+    FrameSettlement, SettleOutcome, SubmitVerdict, TracksDrawn, TracksRedraw,
+};
 use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, TurnDue, UiRuntime};
 use flui_view::prelude::*;
@@ -231,7 +233,7 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
     let mut sink = small();
     let runtime = Slid::default().sliding(&host, &mut sink);
     let tickers = || {
-        let mut unsettled = Unsettled::new(host.now());
+        let mut unsettled = UnsettledCauses::new(host.now());
         runtime.unsettled(&mut unsettled);
         let tickers = unsettled
             .causes()
@@ -272,7 +274,7 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
         .flatten()
         .expect("the slide states a cadence");
     let moves = || {
-        let mut unsettled = Unsettled::new(host.now());
+        let mut unsettled = UnsettledCauses::new(host.now());
         runtime.unsettled(&mut unsettled);
         unsettled
             .causes()
@@ -366,15 +368,15 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 /// the box.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
-/// -            self.tracks_shown.set(TracksShown::At(at));
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
+/// -            self.track_times.shown.set(TracksShown::At(at));
 /// -        }
 /// ```
 /// Red-check: take the tracks to stand at the time of a frame that could not draw them again,
 /// and the fourth row misses.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
 /// +        if true {
 /// ```
 /// Red-check: answer `Unchanged` as a present, and the third row says so.
@@ -519,7 +521,7 @@ impl HeldFrames {
             presentation_id: runtime.presentation_id(),
         };
         let settlement = FrameSettlement::new(address, sink.epochs[frame], verdict);
-        assert_eq!(runtime.settle_frame(settlement), Settled::Applied);
+        assert_eq!(runtime.settle_frame(settlement), SettleOutcome::Applied);
         self.settled += 1;
         let at = sink.cadences[frame].map_or(TrackTime::REST, |cadence| cadence.anchor());
         (sink.scenes[frame], at)
@@ -562,7 +564,7 @@ fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
     let (scene, began) = sink.settle(&mut runtime, SubmitVerdict::Presented);
     let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     assert!(sink.held() == 0, "no time has passed");
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
 
     for _ in 0..3 {
@@ -612,7 +614,7 @@ fn a_box_at_rest_is_told_while_another_still_slides() {
     let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     let (both, _) = sink.settle(&mut runtime, SubmitVerdict::Presented);
     let mut painted = Vec::new();
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     while runtime.turn_due(&mut half) == TurnDue::Frame {
         host.advance(Duration::from_millis(100));
         let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
@@ -634,7 +636,7 @@ fn a_refused_scene_is_not_published_again_for_its_tracks() {
     let _ = runtime.pump(&mut host.clone(), &mut sink.sink);
     sink.settle(&mut runtime, SubmitVerdict::Refused);
     host.advance(DEFAULT_REFRESH_PERIOD);
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing, "{half:?}");
 }
 
@@ -659,7 +661,7 @@ fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
     sink.settle(&mut runtime, SubmitVerdict::Refused);
     sink.settle(&mut runtime, SubmitVerdict::Presented);
     host.advance(DEFAULT_REFRESH_PERIOD);
-    let mut half = Unsettled::new(host.now());
+    let mut half = UnsettledCauses::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame, "{half:?}");
 }
 

@@ -94,9 +94,10 @@ pub trait InSliver: Children<Arity = Single> {
 /// extent as a sliver. A type of this kind writes no layout and serves both trees.
 ///
 /// With [`Kept`] it serves a sliver tree alone, and the node keeps the constraints and the
-/// geometry of its last layout, which its hooks read ([`Shown::laid`](super::Shown::laid)): for a
-/// sliver that is cut to, or draws, a shape that follows from them. While no layout has ended
-/// since one began, such a node is neither painted, hit nor presented with its child.
+/// geometry of its last layout, which its hooks read
+/// ([`LaidOutNode::laid`](super::LaidOutNode::laid)): for a sliver that is cut to, or draws, a
+/// shape that follows from them. While no layout has ended since one began, such a node is neither
+/// painted, hit nor presented with its child.
 ///
 /// ```
 /// use flui_foundation::geometry::{Point, Rect, Size};
@@ -162,8 +163,8 @@ const _: () = assert!(size_of::<<Through as Children>::Record>() == 0);
 /// At most one child of the protocol `P`, which the node's layout lays out and places.
 ///
 /// With [`Kept`] the node keeps where it placed the child, and its hooks read it
-/// ([`Shown::child_rect`](super::Shown::child_rect)): for a box that cuts a child that leaves it, or
-/// shows it through a matrix that depends on its size. Every other box keeps nothing.
+/// ([`LaidOutNode::child_rect`](super::LaidOutNode::child_rect)): for a box that cuts a child that
+/// leaves it, or shows it through a matrix that depends on its size. Every other box keeps nothing.
 #[derive(Debug)]
 pub struct One<P, K = Forgotten>(PhantomData<(P, K)>);
 
@@ -217,7 +218,7 @@ where
 /// use flui_foundation::geometry::Size;
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{BoxLayout, LayoutContext, Render, RenderConfig, Room};
 ///
 /// /// As wide as it may be, and one pixel high.
 /// #[derive(RenderConfig, Inspect)]
@@ -228,7 +229,12 @@ where
 /// }
 ///
 /// impl BoxLayout for RenderRule {
-///     fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         (): (),
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         Ok(Size::new(room.fill(Size::ZERO).width, 1.0))
 ///     }
 /// }
@@ -261,13 +267,15 @@ impl InBox for () {
 /// [`Kid::data`] lends a copy of it, and `D::default()` for a child nothing is said of.
 ///
 /// With [`Kept`] the node remembers whether a child it shows leaves it, which its hooks read
-/// ([`Shown::overflows`](super::Shown::overflows)).
+/// ([`LaidOutNode::overflows`](super::LaidOutNode::overflows)).
 ///
 /// ```
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Many, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{
+///     BoxLayout, KidsOf, LayoutContext, Many, Render, RenderConfig, Room,
+/// };
 /// use flui_rendering::parent_data::StackParentData;
 /// use flui_rendering::protocol::BoxProtocol;
 ///
@@ -280,7 +288,12 @@ impl InBox for () {
 /// }
 ///
 /// impl BoxLayout for RenderPinboard {
-///     fn layout(&self, room: Room, children: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         children: KidsOf<'_, Self>,
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         for child in children {
 ///             let top = child.data().top.unwrap_or(0.0);
 ///             child.overlay(room.loosen(), |_| Offset::new(0.0, top))?;

@@ -77,7 +77,7 @@
   `FramingError::LineTooLong`.
 - **The facade's `driver` and `devtools` features**: `driver` keeps the agent in a release
   build; `devtools` re-exports `flui-devtools` as `flui::devtools`.
-- **`flui_protocol::WindowMethod` and `Addressed`**: the methods of the table marked
+- **`flui_protocol::WindowMethod` and `TargetsWindow`**: the methods of the table marked
   `Agent(window)`, and the window their params address; `for_each_window_method!` walks those
   rows, so a server's dispatch is generated from the one table.
 - **`flui_runtime::agent`**: `Service` (the windows a hook serves, `Limits`, the driver's

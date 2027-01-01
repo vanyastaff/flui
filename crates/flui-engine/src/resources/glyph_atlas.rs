@@ -67,7 +67,7 @@ use super::generation::GenerationMint;
 use super::glyph_coverage::CoverageTable;
 use crate::device::encoder::FrameEncoder;
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
 };
 use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 
@@ -779,8 +779,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.evictions += self.gone.len() as u64;
         }
         self.gone.clear();
+        self.gone.shrink_to_fit();
         for source in &mut self.sources {
             source.glyphs.clear();
+            source.glyphs.shrink_to_fit();
         }
         self.blanks = 0;
         self.fields = Fields::Free;
@@ -1051,8 +1053,8 @@ impl<R: GlyphRasterizer> MemoryHolder for GlyphAtlas<R> {
             .filter(|age| *age < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
-        let mut evicted = Evicted::default();
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
+        let mut evicted = EvictionResult::default();
         if class != MemoryClass::Cache {
             return evicted;
         }

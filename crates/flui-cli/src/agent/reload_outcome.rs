@@ -8,7 +8,7 @@
 //! ([`OutcomeWatch::subscribed`]) before it publishes a build, and then waits, up to
 //! [`OUTCOME_DEADLINE`], for the outcome of the build it published or of a later one: a build the
 //! next one replaced before the app loaded it is applied with the next. The run decides from it
-//! ([`Settled::of`]) whether the build is applied or the process is restarted.
+//! ([`ReloadDisposition::of`]) whether the build is applied or the process is restarted.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use flui_driver::{Driver, Error};
 use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent, SubscribeParams};
 use flui_protocol::method::EventsSubscribe;
 use flui_protocol::reload::{
-    ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+    ProcessFallback, ProcessOutcome, ReloadReply, ReloadTier, RestartFailureKind,
 };
 
 use super::Credentials;
@@ -101,7 +101,7 @@ impl OutcomeWatch {
             // The thread sends the subscription before any outcome.
             match self.next(deadline)? {
                 None => return Ok(false),
-                Some(Received::Subscribed | Received::Outcome(_)) => {}
+                Some(WatchMessage::Subscribed | WatchMessage::Outcome(_)) => {}
             }
         }
         Ok(true)
@@ -122,22 +122,22 @@ impl OutcomeWatch {
         loop {
             match self.next(deadline)? {
                 None => return Ok(None),
-                Some(Received::Outcome(event)) => return Ok(Some(event)),
-                Some(Received::Subscribed) => {}
+                Some(WatchMessage::Outcome(event)) => return Ok(Some(event)),
+                Some(WatchMessage::Subscribed) => {}
             }
         }
     }
 
     /// The next message, waiting until `deadline`, with the subscription noted: `None` when none
     /// came by then, an error once the watch ended.
-    fn next(&mut self, deadline: Instant) -> Result<Option<Received>, String> {
+    fn next(&mut self, deadline: Instant) -> Result<Option<WatchMessage>, String> {
         let wait = deadline.saturating_duration_since(Instant::now());
         match self.messages.recv_timeout(wait) {
             Ok(Message::Subscribed) => {
                 self.subscribed = true;
-                Ok(Some(Received::Subscribed))
+                Ok(Some(WatchMessage::Subscribed))
             }
-            Ok(Message::Outcome(event)) => Ok(Some(Received::Outcome(event))),
+            Ok(Message::Outcome(event)) => Ok(Some(WatchMessage::Outcome(event))),
             Ok(Message::Ended(why)) => Err(why),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("the watch's thread ended".to_owned()),
@@ -146,7 +146,7 @@ impl OutcomeWatch {
 }
 
 /// A message of a watch that has not ended.
-enum Received {
+enum WatchMessage {
     Subscribed,
     Outcome(ReloadEvent),
 }
@@ -220,15 +220,15 @@ fn outcome_of(
 
 /// What the run does with a build it handed the running app, from the app's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Settled {
+pub(crate) enum ReloadDisposition {
     /// The app applied the build in its process: what the reload came to, at its tier.
-    Applied(Reloaded),
+    Applied(ReloadReply),
     /// The app did not apply the build in its process; the run restarts the process, and the
     /// report names why.
     RestartProcess(ProcessFallback),
 }
 
-impl Settled {
+impl ReloadDisposition {
     /// The run's decision from `answer`, the outcome that came by the deadline or none.
     pub(crate) fn of(answer: Option<&ReloadEvent>) -> Self {
         let Some(event) = answer else {
@@ -239,11 +239,11 @@ impl Settled {
         };
         match &event.outcome {
             ProcessOutcome::Reassembled { behind, .. } => {
-                Self::Applied(Reloaded::reassembled(behind.clone()))
+                Self::Applied(ReloadReply::reassembled(behind.clone()))
             }
             // A restart that left nothing unapplied runs the build as a new process would.
             ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
-                Self::Applied(Reloaded::applied(ReloadTier::Restart))
+                Self::Applied(ReloadReply::applied(ReloadTier::Restart))
             }
             ProcessOutcome::Restarted { unapplied } => {
                 Self::RestartProcess(ProcessFallback::Unapplied {
@@ -307,11 +307,11 @@ mod tests {
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+        CodeVersion, ProcessFallback, ProcessOutcome, ReloadReply, ReloadTier, RestartFailureKind,
         UnappliedSetting, ViewsBehind,
     };
 
-    use super::{Message, OutcomeWatch, Settled, describe_fallback, outcome_of};
+    use super::{Message, OutcomeWatch, ReloadDisposition, describe_fallback, outcome_of};
 
     fn reload(revision: u64, outcome: ProcessOutcome) -> ReloadEvent {
         ReloadEvent::new(
@@ -336,11 +336,11 @@ mod tests {
             .into_iter()
             .collect::<ViewsBehind>();
         assert_eq!(
-            Settled::of(Some(&reload(
+            ReloadDisposition::of(Some(&reload(
                 1,
                 ProcessOutcome::reassembled(behind.clone())
             ))),
-            Settled::Applied(Reloaded::reassembled(behind))
+            ReloadDisposition::Applied(ReloadReply::reassembled(behind))
         );
     }
 
@@ -360,8 +360,8 @@ mod tests {
             Some(reload(4, ProcessOutcome::reassembled(ViewsBehind::new())))
         );
         assert_eq!(
-            Settled::of(answer.as_ref()),
-            Settled::Applied(Reloaded::reassembled(ViewsBehind::new()))
+            ReloadDisposition::of(answer.as_ref()),
+            ReloadDisposition::Applied(ReloadReply::reassembled(ViewsBehind::new()))
         );
         assert_eq!(
             waited(
@@ -382,12 +382,12 @@ mod tests {
             vec![reload(2, ProcessOutcome::reassembled(ViewsBehind::new()))],
         );
         assert_eq!(answer, None);
-        let settled = Settled::of(answer.as_ref());
+        let settled = ReloadDisposition::of(answer.as_ref());
         assert_eq!(
             settled,
-            Settled::RestartProcess(ProcessFallback::NoOutcome { waited_ms: 10_000 })
+            ReloadDisposition::RestartProcess(ProcessFallback::NoOutcome { waited_ms: 10_000 })
         );
-        let Settled::RestartProcess(why) = settled else {
+        let ReloadDisposition::RestartProcess(why) = settled else {
             unreachable!("asserted above");
         };
         assert_eq!(
@@ -401,7 +401,7 @@ mod tests {
     /// everything does not.
     #[test]
     fn a_failed_restart_restarts_the_process() {
-        let settled = |outcome| Settled::of(Some(&reload(1, outcome)));
+        let settled = |outcome| ReloadDisposition::of(Some(&reload(1, outcome)));
         for (outcome, fallback, printed) in [
             (
                 ProcessOutcome::RestartFailed {
@@ -440,14 +440,17 @@ mod tests {
                 "the app reported an outcome this tool does not know",
             ),
         ] {
-            assert_eq!(settled(outcome), Settled::RestartProcess(fallback.clone()));
+            assert_eq!(
+                settled(outcome),
+                ReloadDisposition::RestartProcess(fallback.clone())
+            );
             assert_eq!(describe_fallback(&fallback), printed);
         }
         assert_eq!(
             settled(ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }),
-            Settled::Applied(Reloaded::applied(ReloadTier::Restart))
+            ReloadDisposition::Applied(ReloadReply::applied(ReloadTier::Restart))
         );
         assert_eq!(
             describe_fallback(&ProcessFallback::AgentGone {

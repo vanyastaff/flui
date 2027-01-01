@@ -11,7 +11,7 @@ use flui_platform::RefreshPeriod;
 use flui_platform::{EventTime, FramePresented, FrameRequest};
 
 #[cfg(any(lead_host, test))]
-use super::{frame_hold::Begun, frame_lead::Start};
+use super::{frame_hold::FrameStart, frame_lead::Start};
 
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
 /// reading of the event clock, and the target present time is unknown (ADR-0347).
@@ -44,7 +44,7 @@ pub fn frame_request_timed(
 /// or of its motion tracks alone where this one keeps to none.
 #[cfg(any(lead_host, test))]
 pub(crate) fn frame_request_of(
-    begun: Begun,
+    begun: FrameStart,
     otherwise: impl FnOnce() -> FrameRequest,
 ) -> FrameRequest {
     let request = begun
@@ -159,7 +159,7 @@ pub(crate) fn rebased_at(
 ///
 /// So the next request carries the newest report that arrived before it, with its own stamp.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct PresentationReports(Arc<CrossThreadMutex<Reported>>);
+pub(crate) struct PresentationReports(Arc<CrossThreadMutex<ReportState>>);
 
 /// How far ahead of the event clock's reading a report's stamp may lie and still be the time of
 /// a frame: milliseconds separate the two for a rebase's error or a display's latency, hours or
@@ -167,7 +167,7 @@ pub(crate) struct PresentationReports(Arc<CrossThreadMutex<Reported>>);
 const REPORT_LEAD: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug, Default)]
-struct Reported {
+struct ReportState {
     /// The presentation and surface generation of the frame the window's newest present carried.
     presenting: Option<(PresentationAddress, SurfaceGeneration)>,
     /// The newest report no request has carried yet.
@@ -179,7 +179,7 @@ struct Reported {
 
 /// Why a report was dropped, named by the trace that says so once the lock is released.
 #[derive(Clone, Copy, Debug)]
-enum Dropped {
+enum DropReason {
     /// Of a presentation or a surface the window does not present now.
     Elsewhere,
     /// Of a frame no newer than one reported, or shown before it.
@@ -202,9 +202,9 @@ impl PresentationReports {
         };
         let mut reported = self.0.lock();
         if reported.presenting != Some(surface_of(frame)) {
-            *reported = Reported {
+            *reported = ReportState {
                 presenting: Some(surface_of(frame)),
-                ..Reported::default()
+                ..ReportState::default()
             };
         }
     }
@@ -229,12 +229,12 @@ impl PresentationReports {
         let dropped = {
             let mut reported = self.0.lock();
             if reported.presenting != Some(surface_of(presented.frame)) {
-                Some(Dropped::Elsewhere)
+                Some(DropReason::Elsewhere)
             } else if reported
                 .newest
                 .is_some_and(|(epoch, at)| presented.frame.epoch <= epoch || presented.at < at)
             {
-                Some(Dropped::Stale)
+                Some(DropReason::Stale)
             } else {
                 reported.pending = Some(presented);
                 reported.newest = Some((presented.frame.epoch, presented.at));
@@ -339,7 +339,7 @@ mod tests {
     fn a_frame_shown_for_several_refreshes_says_when_the_next_one_follows() {
         let refresh = std::time::Duration::from_nanos(6_944_444);
         let requested = |pace: Option<FramePace>, paced| {
-            let begun = Begun {
+            let begun = FrameStart {
                 overrun: false,
                 start: None,
                 pace,

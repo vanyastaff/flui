@@ -198,7 +198,7 @@ pub enum LineOwner {
 /// All default to no-op / `None`. Override on `RenderBox` or `RenderSliver`
 /// (the blanket impls forward every call from `RenderObject<P>` to the
 /// protocol-specific trait). Direct `RenderObject<P>` impls (e.g.
-/// `RenderView`) get the defaults for free.
+/// `RenderRoot`) get the defaults for free.
 ///
 /// # Hot-reload note
 ///
@@ -1034,6 +1034,15 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// doc.
     fn attach(&mut self, handle: crate::pipeline::LocalRenderInvalidationHandle) {
         let _ = handle;
+    }
+
+    /// Whether a hit inside this node at the time `at` is its own and reaches none of its children:
+    /// what the window shows there then is not where the children were laid out. A viewport whose
+    /// content went on by itself while the application was busy answers so (ADR-0639 §7). Asked of a
+    /// box, for a time other than [`TrackTime::REST`](flui_layer::TrackTime::REST). Default: `false`.
+    fn keeps_hits_at(&self, at: flui_layer::TrackTime) -> bool {
+        let _ = at;
+        false
     }
 
     /// The raster side drew the scene this node's paint effects stated a track in at `at`, by when

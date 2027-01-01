@@ -13,7 +13,7 @@ use flui_driver::session::Credentials;
 use flui_driver::time_line::TimeLine;
 use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 
-use crate::build::util::cargo::metadata_failed;
+use crate::build::toolchain::cargo::metadata_failed;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 

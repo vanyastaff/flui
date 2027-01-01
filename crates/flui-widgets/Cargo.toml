@@ -112,15 +112,15 @@ flui-scheduler = { workspace = true }
 # Constructs `PointerEvent`s (make_down_event, behind the `testing` feature) for
 # the `Listener` dispatch test.
 flui-interaction = { workspace = true, features = ["testing"] }
-# The headless harness the integration tests drive (`tests/common/mod.rs`
-# re-exports `flui_testing::widgets`), whose frames poll deadline-driven
+# The scenario tester the integration tests drive
+# (`flui_testing::scenario`), whose frames poll deadline-driven
 # gestures. `flui-testing` depends on this crate, so this is a dev-only cycle
 # (ADR-0083 §4): the integration tests link one copy of the library; the
 # unit-test build compiles a second, and only `log_capture` crosses into it,
 # so no type of this crate meets its twin. Keep the harness checkout-only:
 # Cargo omits this versionless dev edge from archives, breaking the publication
 # cycle while retaining the public, versioned testing-to-widgets dependency.
-flui-testing = { path = "../flui-testing", features = ["http", "images"] }
+flui-testing = { path = "../flui-testing", features = ["http", "images", "conformance"] }
 # The agent protocol's vocabulary a scenario test names: the input path a
 # gesture takes (`GestureOptions`) and the nodes and actions a read returns.
 flui-protocol = { workspace = true }

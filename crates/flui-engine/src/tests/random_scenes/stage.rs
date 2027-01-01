@@ -13,9 +13,9 @@ use flui_foundation::{
 };
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, ColorFilterLayer, ContentBuilder, DamageRegion, Effect, GroupComposite,
-    ImageFilterLayer, OpacityLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, ContentBuilder, DamageRegion, EffectLayer,
+    GroupComposite, ImageFilterLayer, OpacityLayer, Placement, Scene, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
     AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
@@ -229,7 +229,7 @@ impl Publisher<'_, '_> {
     }
 }
 
-fn effect(under: Under, contents: &Contents) -> Effect {
+fn effect(under: Under, contents: &Contents) -> EffectLayer {
     let length = FilterLength::new;
     match under {
         Under::Group {

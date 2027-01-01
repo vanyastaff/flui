@@ -38,7 +38,7 @@ pub(crate) struct FramedScale {
 /// A window's outer size at a new scale, and the logical size of its content
 /// there, which the window keeps for the next change.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Rescaled {
+pub(crate) struct RescaledSize {
     pub(crate) outer: PixelSize,
     pub(crate) logical: Size<f64>,
 }
@@ -60,7 +60,7 @@ pub(crate) fn rescaled_outer(
     from: FramedScale,
     to: FramedScale,
     kept: Option<Size<f64>>,
-) -> Option<Rescaled> {
+) -> Option<RescaledSize> {
     let side = |outer: i32, frame_from: i32, frame_to: i32, kept: Option<f64>| {
         let content = outer
             .checked_sub(frame_from)
@@ -86,7 +86,7 @@ pub(crate) fn rescaled_outer(
         to.frame.height,
         kept.map(|kept| kept.height),
     )?;
-    Some(Rescaled {
+    Some(RescaledSize {
         outer: PixelSize::new(width, height),
         logical: Size::new(logical_width, logical_height),
     })

@@ -121,7 +121,7 @@ pub(crate) enum HeldRetry {
 }
 
 /// What [`PresentationScene::apply`] did with a frame's patch.
-pub(crate) enum Produced {
+pub(crate) enum PatchOutcome {
     /// The patch is the new version: report it to the pipeline and publish.
     Applied {
         version: SceneVersion,
@@ -444,7 +444,7 @@ impl PresentationScene {
     }
 
     /// Applies the buffered patch for `target`.
-    pub(crate) fn apply(&mut self, target: SceneTarget) -> Produced {
+    pub(crate) fn apply(&mut self, target: SceneTarget) -> PatchOutcome {
         let surface = SurfaceKey::new(target.size, SurfaceGeneration::ZERO);
         // A new version, or a renewed lineage, replaces whatever was owed.
         self.owed = None;
@@ -452,7 +452,7 @@ impl PresentationScene {
             Ok(applied) => {
                 self.refusals = 0;
                 self.target = Some(target);
-                Produced::Applied {
+                PatchOutcome::Applied {
                     version: self.owner.current().clone(),
                     released: applied.released,
                 }
@@ -466,7 +466,7 @@ impl PresentationScene {
                     retry,
                     "BUG: the pipeline's scene patch was refused; the scene is rebuilt"
                 );
-                Produced::Refused { released, retry }
+                PatchOutcome::Refused { released, retry }
             }
         }
     }
@@ -840,7 +840,7 @@ mod tests {
 
     /// Publishes this scene's root empty, or `foreign` when given: a node
     /// another owner minted.
-    fn frame(scene: &mut PresentationScene, foreign: Option<SceneNodeId>) -> Produced {
+    fn frame(scene: &mut PresentationScene, foreign: Option<SceneNodeId>) -> PatchOutcome {
         let painted = scene.produce(
             flui_layer::SceneBackground::default(),
             |writer| {
@@ -908,7 +908,7 @@ mod tests {
                 size: (800, 600),
                 scale: DevicePixelRatio::ONE,
             }),
-            Produced::Applied { .. }
+            PatchOutcome::Applied { .. }
         ));
         let publication = scene.publication();
         drop(scene.completed(publication.scene.id()));
@@ -1143,7 +1143,10 @@ mod tests {
         let first = lineage(&slot);
         {
             let mut scene = slot.lend().expect("free");
-            assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+            assert!(matches!(
+                frame(&mut scene, None),
+                PatchOutcome::Applied { .. }
+            ));
             assert_eq!(slot.lend().err(), Some(SceneLent));
             assert_eq!(slot.publication().err(), Some(SceneLent));
             let shown = scene.publication().scene.id();
@@ -1180,14 +1183,17 @@ mod tests {
     #[test]
     fn a_refused_patch_rebuilds_under_a_new_lineage() {
         let mut scene = PresentationScene::default();
-        let Produced::Applied { version, .. } = frame(&mut scene, None) else {
+        let PatchOutcome::Applied { version, .. } = frame(&mut scene, None) else {
             panic!("the first patch applies");
         };
         let _ = scene.completed(version.id());
 
         let foreign = SceneOwner::new().writer().mint_node();
         assert!(
-            matches!(frame(&mut scene, Some(foreign)), Produced::Refused { .. }),
+            matches!(
+                frame(&mut scene, Some(foreign)),
+                PatchOutcome::Refused { .. }
+            ),
             "a node of another lineage is refused"
         );
         let publication = scene.publication();
@@ -1202,7 +1208,7 @@ mod tests {
             DamageRegion::Full(FullReason::Resync(ResyncReason::Rebuilt))
         );
         assert!(
-            matches!(frame(&mut scene, None), Produced::Applied { .. }),
+            matches!(frame(&mut scene, None), PatchOutcome::Applied { .. }),
             "the next patch applies to the new lineage"
         );
     }
@@ -1214,13 +1220,16 @@ mod tests {
         let mut scene = PresentationScene::default();
         let foreign = SceneOwner::new().writer().mint_node();
         let retries = |scene: &mut PresentationScene| match frame(scene, Some(foreign)) {
-            Produced::Refused { retry, .. } => retry,
-            Produced::Applied { .. } => panic!("a node of another lineage is refused"),
+            PatchOutcome::Refused { retry, .. } => retry,
+            PatchOutcome::Applied { .. } => panic!("a node of another lineage is refused"),
         };
         assert!(retries(&mut scene), "the first refusal retries");
         assert!(!retries(&mut scene), "the second in a row does not");
         assert!(!retries(&mut scene));
-        assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+        assert!(matches!(
+            frame(&mut scene, None),
+            PatchOutcome::Applied { .. }
+        ));
         assert!(retries(&mut scene), "an applied patch resets the count");
     }
 
@@ -1240,7 +1249,10 @@ mod tests {
         let doubled = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
         let owing = || {
             let mut scene = PresentationScene::default();
-            assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+            assert!(matches!(
+                frame(&mut scene, None),
+                PatchOutcome::Applied { .. }
+            ));
             let withheld = scene.publication().scene.id();
             scene.owe(withheld);
             (scene, withheld)
@@ -1286,7 +1298,10 @@ mod tests {
         // A withheld settlement that arrives late does not replace a newer debt.
         let (mut scene, older) = owing();
         let _released = scene.completed(older);
-        assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+        assert!(matches!(
+            frame(&mut scene, None),
+            PatchOutcome::Applied { .. }
+        ));
         let newer = scene.publication().scene.id();
         scene.owe(newer);
         scene.owe(older);
@@ -1305,14 +1320,20 @@ mod tests {
         );
 
         let (mut scene, withheld) = owing();
-        assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+        assert!(matches!(
+            frame(&mut scene, None),
+            PatchOutcome::Applied { .. }
+        ));
         scene.owe(withheld);
         assert_eq!(
             scene.held_retry(applied),
             HeldRetry::Repaint,
             "a newer version replaced the withheld one"
         );
-        assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+        assert!(matches!(
+            frame(&mut scene, None),
+            PatchOutcome::Applied { .. }
+        ));
         assert_eq!(
             scene.held_retry(applied),
             HeldRetry::None,
@@ -1321,7 +1342,10 @@ mod tests {
 
         // A settlement that shows a later version pays a debt for an earlier one.
         let (mut scene, withheld) = owing();
-        assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+        assert!(matches!(
+            frame(&mut scene, None),
+            PatchOutcome::Applied { .. }
+        ));
         let later = scene.publication().scene.id();
         scene.owe(withheld);
         let _released = scene.completed(later);
@@ -1346,7 +1370,10 @@ mod tests {
         let slot = SceneSlot::default();
         let withheld = {
             let mut scene = slot.lend().expect("the scene is in its slot");
-            assert!(matches!(frame(&mut scene, None), Produced::Applied { .. }));
+            assert!(matches!(
+                frame(&mut scene, None),
+                PatchOutcome::Applied { .. }
+            ));
             scene.publication().scene.id()
         };
         slot.owe(withheld).expect("the scene is back");

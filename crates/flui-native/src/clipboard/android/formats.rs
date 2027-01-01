@@ -14,10 +14,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
 use flui_platform::{ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead};
 
-use crate::clipboard::lane::{Owed, PayloadRead, report};
+use crate::clipboard::lane::{PayloadRead, PendingReply, report};
 use crate::drag::offers::{PathStyle, TransferUri};
 use crate::host::{MAX_TEXT, MAX_TRANSFERS, TRANSFER_TIMEOUT, admit_payload_bytes};
 
@@ -26,7 +26,7 @@ const URI_LIST: &str = "text/uri-list";
 
 /// What a clip answered a read of one of its representations with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Held<T> {
+pub(super) enum ClipReply<T> {
     /// All of it, within the limit.
     Whole(T),
     /// The clip has none.
@@ -37,13 +37,13 @@ pub(super) enum Held<T> {
     Failed,
 }
 
-impl<T> Held<T> {
-    fn map<U>(self, map: impl FnOnce(T) -> U) -> Held<U> {
+impl<T> ClipReply<T> {
+    fn map<U>(self, map: impl FnOnce(T) -> U) -> ClipReply<U> {
         match self {
-            Self::Whole(whole) => Held::Whole(map(whole)),
-            Self::Absent => Held::Absent,
-            Self::Past(len) => Held::Past(len),
-            Self::Failed => Held::Failed,
+            Self::Whole(whole) => ClipReply::Whole(map(whole)),
+            Self::Absent => ClipReply::Absent,
+            Self::Past(len) => ClipReply::Past(len),
+            Self::Failed => ClipReply::Failed,
         }
     }
 }
@@ -52,16 +52,16 @@ impl<T> Held<T> {
 /// bytes, of the UTF-8 where it is of text.
 pub(super) trait PrimaryClip: Send + Sync + 'static {
     /// The items' text, joined.
-    fn text(&self, limit: u64) -> Held<String>;
+    fn text(&self, limit: u64) -> ClipReply<String>;
     /// The first item's markup.
-    fn html(&self, limit: u64) -> Held<String>;
+    fn html(&self, limit: u64) -> ClipReply<String>;
     /// The items' URIs, their list within the limit.
-    fn uris(&self, limit: u64) -> Held<Vec<String>>;
+    fn uris(&self, limit: u64) -> ClipReply<Vec<String>>;
     /// Whose bytes [`Self::bytes`] has to open.
     fn content(&self) -> Content;
     /// The bytes of a `content:` URI whose provider gives them as `mime`.
     /// Blocks for as long as the provider does.
-    fn bytes(&self, mime: &Mime, limit: u64) -> Held<Vec<u8>>;
+    fn bytes(&self, mime: &Mime, limit: u64) -> ClipReply<Vec<u8>>;
     /// Make a [`Self::bytes`] under way on another thread come back, where the
     /// provider lets go. May block.
     fn cancel(&self);
@@ -142,17 +142,17 @@ fn first_held(
                         bytes: Arc::from(bytes),
                     })
             }
-            _ => Held::Absent,
+            _ => ClipReply::Absent,
         };
         match held {
-            Held::Absent => {}
-            Held::Failed => failed = true,
-            Held::Whole(payload) => {
+            ClipReply::Absent => {}
+            ClipReply::Failed => failed = true,
+            ClipReply::Whole(payload) => {
                 return Some(
                     admit_payload_bytes(payload.byte_len(), limits).map(|()| Some(payload)),
                 );
             }
-            Held::Past(len) => {
+            ClipReply::Past(len) => {
                 return Some(Err(admit_payload_bytes(len, limits)
                     .err()
                     .unwrap_or(ClipboardError::TooLarge)));
@@ -219,7 +219,7 @@ impl Readers {
 /// Read `formats` of `clip` on a thread of its own, give `asker` what it found
 /// or, past `within`, that it was late, and then stop it.
 fn wait<C: PrimaryClip>(
-    asker: &Receiver<Owed<ClipboardPayloadRead>>,
+    asker: &Receiver<PendingReply<ClipboardPayloadRead>>,
     clip: C,
     formats: Vec<ClipboardFormat>,
     limits: TransferLimits,

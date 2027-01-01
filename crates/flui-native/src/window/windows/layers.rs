@@ -17,7 +17,7 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::styling::OpaqueColor;
 use flui_platform::native_view::{FramePlaces, NativeViewPlacement, NativeViewPlaces};
-use flui_platform::{LayerSurface, SurfaceLayers};
+use flui_platform::{CompositionSurface, SurfaceLayers};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
@@ -259,7 +259,7 @@ pub(super) struct WindowLayers {
 }
 
 impl SurfaceLayers for WindowLayers {
-    fn add(&mut self) -> Option<LayerSurface> {
+    fn add(&mut self) -> Option<CompositionSurface> {
         let access = (COMPOSITIONOBJECT_READ | COMPOSITIONOBJECT_WRITE).cast_unsigned();
         // SAFETY: no security attributes: the handle is not inherited.
         let made = unsafe { DCompositionCreateSurfaceHandle(access, None) };
@@ -269,10 +269,10 @@ impl SurfaceLayers for WindowLayers {
                 tracing::warn!(%error, "DirectComposition made no surface for a window's layer");
             })
             .ok()
-            .map(LayerSurface::from_composition)
+            .map(CompositionSurface::from_composition)
     }
 
-    fn show(&mut self, layer: &LayerSurface) -> bool {
+    fn show(&mut self, layer: &CompositionSurface) -> bool {
         // Another thread's, so a handle of its own.
         let Ok(surface) = layer.as_handle().try_clone_to_owned() else {
             return false;
@@ -301,7 +301,7 @@ struct Stage {
     /// The visuals of the views that stand, under the chain.
     views: IDCompositionVisual,
     /// The window's hold on the tree: it shows nothing of it once this is released.
-    shown: Option<Shown>,
+    shown: Option<ShownView>,
     held: Vec<HeldView>,
     /// The views that stand, back to front.
     standing: Vec<NativeViewId>,
@@ -309,7 +309,7 @@ struct Stage {
     backing: Option<Backing>,
 }
 
-struct Shown {
+struct ShownView {
     target: IDCompositionTarget,
     /// Shows the layer of the frame, as large as its swap chain and cut at the window's edge.
     chain: IDCompositionVisual,
@@ -358,7 +358,7 @@ impl Stage {
             root.AddVisual(&chain, false, None)?;
             root.AddVisual(&self.views, false, &chain)?;
             target.SetRoot(&root)?;
-            self.shown = Some(Shown { target, chain });
+            self.shown = Some(ShownView { target, chain });
         }
         Ok(())
     }
@@ -551,7 +551,7 @@ fn in_the_plane(transform: &Matrix4) -> Matrix3x2 {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Matrix4;
-    use flui_platform::{LayerSurface, WindowOptions};
+    use flui_platform::{CompositionSurface, WindowOptions};
     use flui_testing::{
         window_commands::AdmitAndApply as _, window_handler::RecordingWindowHandler,
     };
@@ -611,7 +611,7 @@ mod tests {
             assert!(layers.show(&first));
             let program = std::env::current_exe().expect("this test's program");
             let file = std::fs::File::open(program).expect("it opens for reading");
-            assert!(!layers.show(&LayerSurface::from_composition(file.into())));
+            assert!(!layers.show(&CompositionSurface::from_composition(file.into())));
         }
         window.close_now();
         assert!(target.layers().is_none(), "the window is closed");

@@ -30,7 +30,7 @@ use flui_app::{
     AppConfig, AppHandle, Application, CloseReason, CloseRequestHandler, CloseResponse, ExitPolicy,
 };
 use flui_native::testing::HeadlessPlatform;
-use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, WindowId};
+use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems, PlatformWindow, WindowId};
 use flui_view::LifecycleContextExt as _;
 use flui_view::navigation::OpenDeclarations;
 use flui_view::{CloseGuard, NewWindow, PendingClose, View, Windows};
@@ -76,18 +76,18 @@ fn router(window: &'static str, built: &Built) -> Router<Page> {
     })
 }
 
-/// What bounding `urls` and `files` keeps ([`Opened::bounded`]).
+/// What bounding `urls` and `files` keeps ([`OpenedItems::bounded`]).
 fn kept(
     urls: impl IntoIterator<Item = String>,
     files: impl IntoIterator<Item = OpenedFile>,
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
-    Opened::bounded(urls, files, target, launch).0
+) -> OpenedItems {
+    OpenedItems::bounded(urls, files, target, launch).0
 }
 
 /// What the operating system opens for the application as a whole.
-fn link(url: &str, launch: Launch) -> Opened {
+fn link(url: &str, launch: Launch) -> OpenedItems {
     kept([url.to_owned()], [], OpenTarget::Application, launch)
 }
 
@@ -1306,7 +1306,7 @@ fn a_link_that_finds_the_main_window_opening_is_refused_when_that_opening_fails(
 }
 
 #[test]
-fn a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime() {
+fn panic_in_the_navigation_of_a_reopening_link_is_contained() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let factory_built = Rc::clone(&built);

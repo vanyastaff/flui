@@ -14,7 +14,7 @@ use flui_engine::{
     Error, ExecutorHandle, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, PresentOutcome, RasterCommand,
+        ExecutorFailure, ExecutorHealth, FrameStatus, PresentOutcome, RasterCommand, RasterOutcome,
         RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget,
         WEDGED_AFTER,
     },
@@ -186,7 +186,7 @@ pub(super) fn frame(at: Attached, epoch: u64) -> RasterCommand {
 
 /// The settlements the thread wrote for `slot`, waiting on the owner's wake
 /// for the first.
-fn settled(thread: &Thread, slot: SlotId) -> Vec<FrameOutcome> {
+fn settled(thread: &Thread, slot: SlotId) -> Vec<RasterOutcome> {
     let started = Instant::now();
     let mut settled = Vec::new();
     while thread.sender.drain_outcomes(slot, &mut settled) == 0 {

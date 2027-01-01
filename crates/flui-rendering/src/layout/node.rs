@@ -16,8 +16,8 @@ use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{DueDraft, Leaves, Outcome, Recall, Settled};
 use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
-    Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Pose, Render, Room, Sampling,
-    Shown, Targets, Verdict,
+    Boundary, BoxLayout, Children, End, Hit, LaidOutNode, LayoutContext, Line, Mounted, Pose,
+    Render, Room, Sampling, Targets, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -36,7 +36,7 @@ use crate::traits::{
 use crate::{RenderResult, RenderUpdateImpact};
 
 /// How the child of a box is seen in it.
-enum Seen {
+enum ChildLook {
     /// Where the layout placed it.
     InPlace,
     /// Through a matrix that leaves an area of it.
@@ -54,8 +54,8 @@ const fn draws_with_effects<T: Render>() -> bool {
 }
 
 impl<T: Render> Mounted<T> {
-    fn shown(&self, size: Size) -> Shown<'_, T> {
-        Shown::new(
+    fn shown(&self, size: Size) -> LaidOutNode<'_, T> {
+        LaidOutNode::new(
             self.configuration(),
             size,
             self.child_place(),
@@ -92,7 +92,7 @@ impl<T: Render> Mounted<T> {
         let size = self.configuration().layout(
             room,
             T::Children::lend(walk, count),
-            &mut Cx::new(self.memory(), outcome, walk),
+            &mut LayoutContext::new(self.memory(), outcome, walk),
         )?;
         // Out of the picture the child is laid out as it would be shown, and takes no room.
         if self.is_offstage() {
@@ -132,7 +132,7 @@ impl<T: Render> Mounted<T> {
     /// input regions.
     fn presents(&self, slot: usize, size: Size) -> bool {
         !self.is_awaiting_layout()
-            && !matches!(self.seen(size), Seen::Nowhere)
+            && !matches!(self.seen(size), ChildLook::Nowhere)
             && !self.is_only_drawn(slot)
             && self.visits(slot, size)
     }
@@ -157,13 +157,13 @@ impl<T: Render> Mounted<T> {
     }
 
     /// How the child is seen in a box of `size`.
-    fn seen(&self, size: Size) -> Seen {
+    fn seen(&self, size: Size) -> ChildLook {
         let Some(present) = T::HOOKS.present else {
-            return Seen::InPlace;
+            return ChildLook::InPlace;
         };
         match present(&self.shown(size)) {
-            Some(presented) if !presented.is_collapsed() => Seen::Under(presented),
-            _ => Seen::Nowhere,
+            Some(presented) if !presented.is_collapsed() => ChildLook::Under(presented),
+            _ => ChildLook::Nowhere,
         }
     }
 
@@ -197,13 +197,13 @@ impl<T: Render> Mounted<T> {
             return paint(&self.shown(size), ctx);
         }
         match self.seen(size) {
-            Seen::InPlace => ctx.paint_children_in_order(),
+            ChildLook::InPlace => ctx.paint_children_in_order(),
             // A matrix that is no move is in `paint_effects`.
-            Seen::Under(presented) => match presented.as_move() {
+            ChildLook::Under(presented) => match presented.as_move() {
                 Some(by) => ctx.paint_slot_at(0, self.child_place().origin() + by),
                 None => ctx.paint_children_in_order(),
             },
-            Seen::Nowhere => {}
+            ChildLook::Nowhere => {}
         }
     }
 
@@ -249,9 +249,9 @@ impl<T: Render> Mounted<T> {
         ctx: &mut BoxHitTestContext<'_, <T::Children as Children>::Arity, BoxParentData>,
     ) -> bool {
         let presented = match self.seen(size) {
-            Seen::Nowhere => return false,
-            Seen::Under(presented) if presented.is_hit_where_seen() => presented,
-            Seen::Under(_) | Seen::InPlace => {
+            ChildLook::Nowhere => return false,
+            ChildLook::Under(presented) if presented.is_hit_where_seen() => presented,
+            ChildLook::Under(_) | ChildLook::InPlace => {
                 let asks_each = T::HOOKS.only_drawn.is_some();
                 let runs = T::HOOKS
                     .in_runs
@@ -363,7 +363,7 @@ macro_rules! answers_of_both_protocols {
             if let Some(pose) = self.pose(size) {
                 pose.draw_on(&mut effects);
             }
-            if let Seen::Under(presented) = self.seen(size)
+            if let ChildLook::Under(presented) = self.seen(size)
                 && presented.as_move().is_none()
             {
                 effects.get_or_insert_with(|| PaintEffects::NONE).transform =
@@ -880,9 +880,13 @@ impl<T: Render<Children: InSliver>> RenderObject<SliverProtocol> for Mounted<T> 
             return Ok(SliverGeometry::ZERO);
         }
         let constraints = *ctx.constraints();
-        let geometry = ctx.layout_child(0, constraints)?;
+        let mut geometry = ctx.layout_child(0, constraints)?;
         if self.is_offstage() {
             return Ok(SliverGeometry::ZERO);
+        }
+        if let Some(hook) = T::HOOKS.moves_along {
+            geometry.moves_along =
+                (geometry.moves_along).and(hook(self.configuration(), &constraints, &geometry));
         }
         // The walk refuses a geometry that does not hold together, and the node then has no layout.
         if T::Children::KEEPS_LAYOUT && geometry.validation_error().is_none() {

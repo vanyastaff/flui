@@ -361,7 +361,7 @@ impl HeadlessRunHandle {
     /// application's handler hears it in order with the other reports, and
     /// the runner routes it ([`Application::declares`],
     /// [`Application::on_open_files`]).
-    pub fn open(&self, opened: flui_platform::Opened) {
+    pub fn open(&self, opened: flui_platform::OpenedItems) {
         self.host_events.open(opened);
     }
 

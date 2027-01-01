@@ -246,7 +246,7 @@ pub(crate) fn page_moved(
     if from == to {
         return false;
     }
-    let mut shown = Shown::new(version, popup);
+    let mut shown = PopupContents::new(version, popup);
     for node in version.holders.of(Feature::Track) {
         let Some(record) = version.record(node) else {
             continue;
@@ -273,7 +273,7 @@ pub(crate) fn page_draws(
         return false;
     }
     let geometry = Geometry::new(version);
-    let mut shown = Shown::new(version, popup);
+    let mut shown = PopupContents::new(version, popup);
     textures
         .into_iter()
         .filter_map(|texture| version.textures.get(texture.get()))
@@ -291,13 +291,13 @@ fn painted_at(geometry: Geometry<'_>, at: Address) -> SmallVec<[usize; 8]> {
 }
 
 /// What the surface of a popup shows: its page, and what is drawn over the popups on it.
-struct Shown<'v> {
+struct PopupContents<'v> {
     popup: PopupId,
     above: Above<'v>,
     over: SmallVec<[Address; 1]>,
 }
 
-impl<'v> Shown<'v> {
+impl<'v> PopupContents<'v> {
     fn new(version: &'v VersionInner, popup: PopupId) -> Self {
         let geometry = Geometry::new(version);
         let over = version.popups.over(popup, geometry);

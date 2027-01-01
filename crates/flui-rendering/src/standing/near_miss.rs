@@ -15,7 +15,7 @@ use flui_foundation::geometry::Rect;
 use flui_foundation::{RenderId, SlotSet};
 use flui_layer::SceneVersion;
 
-use super::{End, GapPart, MAX_BESIDE, MEANT, NONE, Shown, Side, TO_THE_EYE};
+use super::{End, FrameDrawing, GapPart, MAX_BESIDE, MEANT, NONE, Side, TO_THE_EYE};
 use crate::audit::backdrop::drawn_by_each;
 use crate::pipeline::PipelineOwner;
 
@@ -68,7 +68,7 @@ impl PipelineOwner {
     #[must_use]
     pub fn near_misses(&self, version: &SceneVersion) -> Option<Vec<NearMiss>> {
         let drawn = drawn_by_each(version, self.scene_frame_node()?)?;
-        let shown = Shown::read(self, &drawn);
+        let shown = FrameDrawing::read(self, &drawn);
         let named = self.nodes_with_semantics();
         let cut = [Side::Down, Side::Across].map(|side| (side, shown.cut_across(side.other())));
         let mut found = Vec::new();
@@ -120,7 +120,7 @@ const SHARED_BY: usize = 2;
 /// The lines a box can share with its neighbours, each with its name.
 type Lines = [Option<(SharedLine, f64)>; 4];
 
-impl Shown<'_> {
+impl FrameDrawing<'_> {
     /// The objects that show an edge a clip made in the direction `side`, themselves or in them: of a list
     /// scrolled on, where its rows end says how far it is scrolled.
     fn cut_across(&self, side: Side) -> SlotSet<RenderId> {

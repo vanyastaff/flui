@@ -62,12 +62,12 @@ pub(super) struct Library {
     device: ID3D11Device,
     create_attributes: CreateAttributes,
     /// The last one to go.
-    _begun: Begun,
+    _begun: ShutdownOnDrop,
 }
 
-struct Begun(Shutdown);
+struct ShutdownOnDrop(Shutdown);
 
-impl Drop for Begun {
+impl Drop for ShutdownOnDrop {
     fn drop(&mut self) {
         // SAFETY: the end of the one beginning this stands for; the module is never unloaded.
         let _ = unsafe { (self.0)() };
@@ -94,9 +94,9 @@ impl Library {
                 std::mem::transmute::<Function, CreateDeviceManager>(manager),
             )
         };
-        // SAFETY: a call without pointers, ended once by `Begun`.
+        // SAFETY: a call without pointers, ended once by `ShutdownOnDrop`.
         unsafe { begins(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
-        let begun = Begun(ends);
+        let begun = ShutdownOnDrop(ends);
         let (devices, device) = devices(create_manager)?;
         Ok(Self {
             // SAFETY: a class of the system's, on a thread with an apartment.

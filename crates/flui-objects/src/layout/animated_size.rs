@@ -3,10 +3,10 @@
 //!
 //! The box shows a size of its own, which a [`SizeMotion`] runs and the view that made the box owns.
 //! The layout only reads it: it answers the size to show, and proposes the run a change of the child
-//! needs ([`Cx::propose`](flui_rendering::layout::Cx::propose)). The motion starts it once the
-//! layout of the frame has ended, however often the body ran, and each tick then lays the box out
-//! again (ADR-0013). The size itself is what moves, not a progress between two: a resize in flight
-//! that is given another target keeps its velocity, and a spring may overshoot.
+//! needs ([`LayoutContext::propose`](flui_rendering::layout::LayoutContext::propose)). The motion
+//! starts it once the layout of the frame has ended, however often the body ran, and each tick then
+//! lays the box out again (ADR-0013). The size itself is what moves, not a progress between two: a
+//! resize in flight that is given another target keeps its velocity, and a spring may overshoot.
 //!
 //! One change of the child is moved to. A child that changes again in the very next layout is
 //! animated by somebody else, so the box follows it without a motion of its own until it rests
@@ -25,7 +25,8 @@ use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Decides, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room, Tracked, Verdict,
+    BoxLayout, Decides, Hooks, Kept, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+    Tracked, Verdict,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -453,7 +454,7 @@ impl RenderAnimatedSize {
     }
 
     /// Follows a child that takes the size `child`, and answers the size to show.
-    fn follow(&self, child: Size, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn follow(&self, child: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         let before = cx.memory();
         let shown = self.shown(before);
         // Asked of the motion itself: its owner may let it go without a word to the box.
@@ -494,7 +495,7 @@ impl RenderAnimatedSize {
     }
 
     /// Sends the box, which is `shown` large, to the size `to`, and answers the size to show.
-    fn go(&self, shown: Size, to: Size, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn go(&self, shown: Size, to: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         let resize = Resize::Move {
             from: shown,
             to,
@@ -523,7 +524,7 @@ impl RenderAnimatedSize {
     }
 
     /// Ends whatever run there is, with the box at `size`.
-    fn rest(&self, state: Phase, size: Size, cx: &mut Cx<'_, Self>) -> RenderResult<()> {
+    fn rest(&self, state: Phase, size: Size, cx: &mut LayoutContext<'_, Self>) -> RenderResult<()> {
         if cx.memory().run.is_some() {
             cx.propose(&self.handle.0, Resize::Stop(size))?;
         }
@@ -558,7 +559,7 @@ impl BoxLayout for RenderAnimatedSize {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let least = room.clamp(Size::ZERO);
         let Some(child) = child else {

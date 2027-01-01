@@ -18,8 +18,7 @@
 
 use flui::prelude::*;
 use flui_testing::scenario::matcher::exists;
-use flui_testing::scenario::{Tester, find};
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::scenario::{Tester, WindowSpec, find};
 
 /// A trivial tree authored entirely off `flui::prelude::*` — the same import
 /// shape `src/lib.rs`'s crate-level doc-test demonstrates.
@@ -47,17 +46,18 @@ fn a_fixed_oval_clip_is_configured_through_the_facade() {
     use flui::widgets::ClipOval;
 
     let bounds = Rect::from_ltrb(20.0, 30.0, 80.0, 70.0);
-    let tree = lay_out(
+    let mut t = Tester::mount_in(
         ClipOval::new()
             .clipper(bounds)
             .child(ColoredBox::new(Color::rgb(20, 40, 60))),
-        tight(100.0, 100.0),
+        WindowSpec::new(100, 100),
     );
 
     // The fixed ellipse is offset from and smaller than the allocated box, so
     // neither a bounds-derived oval nor a rectangular clip produces this layer.
     assert_eq!(
-        tree.clip_rrect_layers(),
+        t.frame().clip_rrects(),
         vec![RRect::from_rect_elliptical(bounds, 30.0, 20.0)],
     );
+    t.finish();
 }

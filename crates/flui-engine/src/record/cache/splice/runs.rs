@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::{Kept, Placing};
+use super::{KeptGlyphCounts, Placing};
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::cache::capture::{ArenaBases, ChunkRecording};
 use crate::record::clip_chain::ClipChain;
@@ -286,7 +286,7 @@ fn rebased_run(
     bases: ArenaBases,
     absorbed: usize,
     resident_absorbed: usize,
-    kept: Option<Kept<'_>>,
+    kept: Option<KeptGlyphCounts<'_>>,
 ) -> Option<DrawRun> {
     let range = kept
         .and_then(|kept| kept.of(run))

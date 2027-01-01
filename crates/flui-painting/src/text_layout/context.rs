@@ -8,7 +8,7 @@ use std::fmt;
 use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FontCollection;
-use crate::parley_text::Unpainted;
+use crate::parley_text::NoBrush;
 use crate::typography::{SharedText, TextStyle};
 
 /// How many moderate trims a loaded font file may go unused before one drops it.
@@ -39,13 +39,13 @@ pub struct TextContext {
     #[cfg(any(test, feature = "testing"))]
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
-    pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
+    pub(crate) layout_ctx: parley::LayoutContext<NoBrush>,
     /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
     /// that fits, and they stay for the next text.
-    pub(crate) working_layout: Option<Box<parley::Layout<Unpainted>>>,
+    pub(crate) working_layout: Option<Box<parley::Layout<NoBrush>>>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
-    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
+    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, NoBrush>>,
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
@@ -58,6 +58,9 @@ pub struct TextContext {
     /// Paragraphs laid out before, by everything they were laid out from, at
     /// the collection's current generation (`parley_text::shape_cache`).
     pub(crate) shape_cache: crate::parley_text::ShapeCache,
+    /// The styles labels were set in, so that the next label in one has its letters shaped alone
+    /// (`parley_text::shape::prepared`).
+    pub(crate) prepared: crate::parley_text::PreparedStyles,
     /// How many times this context has shaped spans, a paragraph its cache
     /// held not counted; read by tests through `testing::text_context_shapings`.
     #[cfg(any(test, feature = "testing"))]
@@ -85,6 +88,7 @@ impl TextContext {
             spare_spans: AuthoredSpans::new(),
             text_scratch: String::new(),
             shape_cache: crate::parley_text::ShapeCache::default(),
+            prepared: crate::parley_text::PreparedStyles::new(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
             #[cfg(any(test, feature = "testing"))]
@@ -149,6 +153,7 @@ impl TextContext {
         self.spare_spans = AuthoredSpans::new();
         self.text_scratch = String::new();
         self.shape_cache.clear();
+        self.prepared = crate::parley_text::PreparedStyles::new();
         match level {
             MemoryPressureLevel::Moderate => self.font_ctx.source_cache.prune(TRIM_MAX_AGE, false),
             _ => self.font_ctx.source_cache.prune(0, true),

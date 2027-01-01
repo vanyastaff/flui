@@ -84,9 +84,9 @@ impl std::fmt::Debug for LockArbiter {
 }
 
 /// Resets the locked flag on every exit from a grant, unwinding included.
-struct Held<'a>(&'a Cell<bool>);
+struct GrantLock<'a>(&'a Cell<bool>);
 
-impl Drop for Held<'_> {
+impl Drop for GrantLock<'_> {
     fn drop(&mut self) {
         self.0.set(false);
     }
@@ -227,7 +227,7 @@ impl LockArbiter {
             return Err(TextStoreError::SyncLockUnavailable);
         }
         self.locked.set(true);
-        let _held = Held(&self.locked);
+        let _held = GrantLock(&self.locked);
         Ok(read())
     }
 
@@ -352,7 +352,7 @@ impl LockArbiter {
         let mut calls = OwnerCalls::new();
         {
             self.locked.set(true);
-            let _held = Held(&self.locked);
+            let _held = GrantLock(&self.locked);
             calls.run(|| open(grant));
         }
         if calls.failed() {

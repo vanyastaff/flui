@@ -32,17 +32,17 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
 use crate::owner::counted_room::CountedRoom;
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait, ShownWait};
-use crate::owner::frame_lead::{Asked, ChainState, beside_refreshes};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait, ShownWait};
+use crate::owner::frame_lead::{ChainState, StartQuery, beside_refreshes};
 use crate::owner::frame_pace::FramePace;
 
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
 #[derive(Debug, Default)]
-pub(crate) struct SwapChainRoom(CrossThreadMutex<Kept>);
+pub(crate) struct SwapChainRoom(CrossThreadMutex<KeptRoom>);
 
 #[derive(Debug, Default)]
-struct Kept {
+struct KeptRoom {
     /// The chain's signal; `None` while there is no chain, or one that gives
     /// none, whose room nobody waits for.
     signal: Option<Arc<OwnedHandle>>,
@@ -107,31 +107,31 @@ impl SwapChainRoom {
                 let before = std::mem::replace(&mut kept.latency, latency);
                 // A deeper chain gives its new room by the signal; what a
                 // shallower one gave before it does not take back.
-                kept.count.holds_fewer(before.saturating_sub(latency));
+                kept.count.reduce_held(before.saturating_sub(latency));
                 return;
             }
         }
         let mut count = std::mem::take(&mut kept.count);
-        count.starts_over();
-        *kept = Kept {
+        count.on_chain_replaced();
+        *kept = KeptRoom {
             signal: signal.map(Arc::new),
             latency,
             count,
             display_refreshed: kept.display_refreshed,
             period: kept.period,
             before_size: kept.before_size,
-            ..Kept::default()
+            ..KeptRoom::default()
         };
     }
 
     /// The presenter makes a present, of `frame` where it shows one
-    /// ([`CountedRoom::presents`]).
-    pub(crate) fn presents(&self, frame: Option<FrameStamp>) {
+    /// ([`CountedRoom::on_present`]).
+    pub(crate) fn on_present(&self, frame: Option<FrameStamp>) {
         let now = Instant::now();
         let mut kept = self.0.lock();
-        let Kept { signal, count, .. } = &mut *kept;
+        let KeptRoom { signal, count, .. } = &mut *kept;
         // A signal the system refuses is given up by the next frame's look at it.
-        count.presents(frame, now, || {
+        count.on_present(frame, now, || {
             signal
                 .as_deref()
                 .is_some_and(|signal| takes_room(signal).unwrap_or(false))
@@ -177,7 +177,7 @@ impl SwapChainRoom {
         if matches!(chain, ChainState::Holds { presents: 0, .. }) {
             kept.shown = ShownWait::default();
         }
-        let asked = Asked {
+        let asked = StartQuery {
             chain,
             refreshed: kept.refreshed,
             left: kept.woke.take(),
@@ -243,7 +243,7 @@ impl SwapChainRoom {
 
     /// A step of a resize ended without that wait.
     pub(crate) fn step_skips_display(&self) {
-        self.0.lock().shown.skips();
+        self.0.lock().shown.on_step_skipped();
     }
 
     /// The window's thread draws the frame it started, of a size the window takes only once
@@ -273,7 +273,7 @@ impl SwapChainRoom {
         asked: impl FnOnce(&mut CountedRoom, u32, &mut dyn FnMut() -> bool) -> T,
     ) -> Option<T> {
         let mut kept = self.0.lock();
-        let Kept {
+        let KeptRoom {
             signal,
             latency,
             count,
@@ -313,11 +313,11 @@ impl SwapChainRoom {
         serve_sent_messages();
     }
 
-    /// A frame has `begun` at `now` ([`CountedRoom::frame_starts`]).
-    pub(crate) fn frame_starts(&self, begun: Begun, now: Instant) {
+    /// A frame has `begun` at `now` ([`CountedRoom::on_frame_started`]).
+    pub(crate) fn on_frame_started(&self, begun: FrameStart, now: Instant) {
         let mut kept = self.0.lock();
         kept.period = begun.pace.map(FramePace::refresh);
-        kept.count.frame_starts(begun, now);
+        kept.count.on_frame_started(begun, now);
     }
 
     /// How long before `now` the display last began a refresh and how long after it begins the
@@ -513,7 +513,7 @@ pub(crate) mod testing {
         }
 
         /// One present leaves the chain.
-        pub(crate) fn shows_one(&self) {
+        pub(crate) fn on_present_left(&self) {
             // SAFETY: the semaphore is open for the call.
             unsafe { ReleaseSemaphore(HANDLE(self.0.as_raw_handle()), 1, None) }
                 .expect("the present leaves");
@@ -557,20 +557,20 @@ mod tests {
         let chain = StandInChain::new(Low);
         room.chain(Some(chain.told(Low)));
         // Its first present, of a frame that started before the chain.
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room));
-        chain.shows_one();
+        chain.on_present_left();
         assert!(has_room(&room));
         room.chain(Some(chain.told(Low)));
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room), "the resized chain is full");
-        chain.shows_one();
+        chain.on_present_left();
         assert!(has_room(&room), "one present left it");
 
         room.chain(Some(StandInChain::new(Balanced).told(Balanced)));
-        room.presents(None);
+        room.on_present(None);
         assert!(has_room(&room), "another chain holds two");
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room));
         room.chain(Some(NewSwapChain::new(Low)));
         assert!(has_room(&room), "a chain without a signal");
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn a_frame_that_waits_for_its_size_is_not_measured() {
         let room = SwapChainRoom::default();
-        let begun = |number| Begun {
+        let begun = |number| FrameStart {
             overrun: false,
             start: Some(Start {
                 ticket: Ticket {
@@ -612,20 +612,20 @@ mod tests {
                 SurfaceGeneration::ZERO,
             );
             room.sent(stamp);
-            room.presents(Some(stamp));
+            room.on_present(Some(stamp));
             room.gpu(GpuFrameTime::new(stamp.epoch, Duration::ZERO));
             room.0.lock().count.turns.frames_took().len()
         };
-        room.frame_starts(begun(1), Instant::now());
+        room.on_frame_started(begun(1), Instant::now());
         assert!(!room.is_before_size());
         assert_eq!(draws(1), 1);
-        room.frame_starts(begun(2), Instant::now());
+        room.on_frame_started(begun(2), Instant::now());
         let before_size = room.frames_come_before_size();
         assert!(room.is_before_size());
         assert_eq!(draws(2), 0);
         drop(before_size);
         assert!(!room.is_before_size());
-        room.frame_starts(begun(3), Instant::now());
+        room.on_frame_started(begun(3), Instant::now());
         assert_eq!(draws(3), 1);
     }
 
@@ -644,14 +644,14 @@ mod tests {
         let period = Duration::from_millis(10);
         let pace = Some(FramePace::of(period, false));
         room.chain(Some(StandInChain::new(Low).told(Low)));
-        let begun = Begun {
+        let begun = FrameStart {
             overrun: false,
             start: None,
             pace,
             paced: false,
         };
         let now = Instant::now();
-        room.frame_starts(begun, now);
+        room.on_frame_started(begun, now);
         assert_eq!(room.beside_refreshes(now), None, "nothing told yet");
         room.showed(Some(now));
         let beside = Some((Duration::from_millis(4), Duration::from_millis(6)));
@@ -672,7 +672,7 @@ mod tests {
     /// first still in the chain.
     /// ```diff windows
     /// src/owner/windows/room.rs
-    /// -                kept.count.holds_fewer(before.saturating_sub(latency));
+    /// -                kept.count.reduce_held(before.saturating_sub(latency));
     /// ```
     #[test]
     fn a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that() {
@@ -683,9 +683,9 @@ mod tests {
         room.chain(Some(chain.told(Low)));
         for _frame in 0..3 {
             assert!(has_room(&room));
-            room.presents(None);
+            room.on_present(None);
             assert!(!has_room(&room), "one is in it");
-            chain.shows_one();
+            chain.on_present_left();
         }
 
         room.chain(None);
@@ -703,7 +703,7 @@ mod tests {
     /// give back.
     /// ```diff windows
     /// src/owner/windows/room.rs
-    ///          count.presents(frame, now, || {
+    ///          count.on_present(frame, now, || {
     /// -            signal
     /// -                .as_deref()
     /// -                .is_some_and(|signal| takes_room(signal).unwrap_or(false))
@@ -715,13 +715,13 @@ mod tests {
         let chain = StandInChain::new(Balanced);
         room.chain(Some(chain.told(Balanced)));
         for _frame in 0..40 {
-            room.presents(None);
-            chain.shows_one();
+            room.on_present(None);
+            chain.on_present_left();
         }
         assert!(has_room(&room));
-        room.presents(None);
+        room.on_present(None);
         assert!(has_room(&room), "one of two is in it");
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room), "both are");
     }
 
@@ -732,7 +732,7 @@ mod tests {
         let room = SwapChainRoom::default();
         let chain = StandInChain::new(Low);
         room.chain(Some(chain.told(Low)));
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room));
 
         let started = Instant::now();
@@ -746,14 +746,14 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 hold_for(Duration::from_millis(30));
-                chain.shows_one();
+                chain.on_present_left();
             });
             let started = Instant::now();
             room.wait(Duration::from_secs(20));
             assert!(started.elapsed() < Duration::from_secs(10));
         });
         assert!(has_room(&room), "the room the wait took");
-        room.presents(None);
+        room.on_present(None);
         assert!(!has_room(&room), "taken once");
     }
 
@@ -771,15 +771,15 @@ mod tests {
         assert!(room.is_empty(Instant::now()), "no chain");
         let chain = StandInChain::new(Balanced);
         room.chain(Some(chain.told(Balanced)));
-        room.presents(None);
+        room.on_present(None);
         assert!(has_room(&room));
         assert!(!room.is_empty(Instant::now()), "one of two is in it");
-        chain.shows_one();
+        chain.on_present_left();
         assert!(room.is_empty(Instant::now()));
 
         room.chain(Some(chain.told(Low)));
         assert!(room.is_empty(Instant::now()), "set to hold one");
-        room.presents(None);
+        room.on_present(None);
         assert!(!room.is_empty(Instant::now()));
         room.chain(Some(NewSwapChain::new(Low)));
         assert!(room.is_empty(Instant::now()), "a chain without a signal");
@@ -801,18 +801,18 @@ mod tests {
     fn a_display_that_answers_is_waited_for_again() {
         let (room, chain) = (SwapChainRoom::default(), StandInChain::new(Balanced));
         room.chain(Some(chain.told(Balanced)));
-        room.presents(None);
+        room.on_present(None);
         assert!(!room.is_empty(Instant::now()));
         assert!(room.awaits_display());
         room.display_is_silent();
         assert!(!room.awaits_display());
         room.chain(Some(chain.told(Balanced)));
         assert!(!room.awaits_display(), "the same chain, resized");
-        chain.shows_one();
+        chain.on_present_left();
         assert!(room.is_empty(Instant::now()));
         assert!(room.awaits_display(), "it answered");
 
-        room.presents(None);
+        room.on_present(None);
         room.display_is_silent();
         let another = StandInChain::new(Balanced);
         room.chain(Some(another.told(Balanced)));
@@ -829,7 +829,7 @@ mod tests {
         let held = HeldPaint::new(HWND::default(), Instant::now(), Some(&room));
         assert!(held.signal().is_some());
         room.chain(Some(second.told(Low)));
-        room.presents(None);
+        room.on_present(None);
         held.took();
         assert!(!has_room(&room));
     }

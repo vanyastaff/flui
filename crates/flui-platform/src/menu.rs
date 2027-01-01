@@ -68,7 +68,7 @@ impl<C> Menu<C> {
     ///
     /// [`MenuError`] for a menu no system would show as it is written.
     pub fn try_new(entries: impl IntoIterator<Item = MenuEntry<C>>) -> Result<Self, MenuError> {
-        let mut told = Checked::default();
+        let mut told = MenuCheck::default();
         let mut kept = Vec::new();
         // One at a time, so an endless iterator is refused rather than collected.
         for entry in entries {
@@ -87,12 +87,12 @@ impl<C> Menu<C> {
 
 /// What the check of a menu has met so far.
 #[derive(Default)]
-struct Checked {
+struct MenuCheck {
     entries: usize,
     has_default: bool,
 }
 
-impl Checked {
+impl MenuCheck {
     fn check<C>(&mut self, entry: &MenuEntry<C>, depth: usize) -> Result<(), MenuError> {
         self.entries += 1;
         if self.entries > Menu::<C>::MAX_ENTRIES {

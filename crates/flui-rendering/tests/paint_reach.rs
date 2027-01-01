@@ -15,7 +15,7 @@ use std::sync::{
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect, Size};
 use flui_foundation::{Leaf, RenderId, Variable};
 use flui_layer::LayerLink;
-use flui_layer::{Entry, LayerTree, Placement, SceneNode};
+use flui_layer::{Entry, LayerTree, Placement, SceneNode, TrackTime};
 use flui_objects::{
     RectClip, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
@@ -31,8 +31,8 @@ use flui_rendering::{
     parent_data::BoxParentData,
     pipeline::PipelineOwner,
     testing::{
-        DrawList, RenderLabelRegistry, SceneHost, TreeNode, box_node, inspect, tree,
-        update_render_object,
+        DrawList, RenderLabelRegistry, SceneHost, TreeNode, box_node, frame::shown_commands,
+        inspect, tree, update_render_object,
     },
     traits::{PaintEffects, PaintTransform, RenderBox},
 };
@@ -217,6 +217,7 @@ pub(crate) struct Strip {
     pub(crate) by_ratio: bool,
     /// The rise it states the bound of its drawing by, right or wrong.
     pub(crate) stated: Option<f64>,
+    pub(crate) color: Color,
 }
 
 impl flui_foundation::inspect::Inspect for Strip {
@@ -244,7 +245,7 @@ impl RenderBox for Strip {
         if self.anchored {
             let _ = ctx.paint_anchor();
         }
-        let paint = Paint::fill(Color::rgb(255, 0, 0));
+        let paint = Paint::fill(self.color);
         if self.unplaced {
             ctx.canvas().set_transform(Matrix4::identity());
         }
@@ -309,6 +310,7 @@ impl Strips {
             fails: false,
             by_ratio: false,
             stated: None,
+            color: Color::rgb(255, 0, 0),
         })
         .label(label)
     }
@@ -405,6 +407,20 @@ impl Stage {
                 DrawOp::Paint { .. } => Some(FLOOD),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// What the window shows at `at` with no frame: as [`Self::drawn`], of what is in the window.
+    pub(crate) fn shown_at(&self, at: TrackTime) -> Vec<Rect<f64>> {
+        let version = self.scene.version();
+        let window = Rect::from_ltwh(0.0, 0.0, 100.0, 50.0);
+        shown_commands(version, version.root(), at, |_| true)
+            .iter()
+            .filter_map(|shown| match &shown.command.op {
+                DrawOp::Rect { rect, .. } => Some(shown.command.transform.transform_rect(rect)),
+                _ => None,
+            })
+            .filter(|rect| rect.overlaps(&window))
             .collect()
     }
 
@@ -1129,6 +1145,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         fails: false,
         by_ratio: false,
         stated: None,
+        color: Color::rgb(255, 0, 0),
     }));
     Stage::of(root, strips)
 }
@@ -2018,6 +2035,7 @@ fn loose_strip() -> TreeNode {
         fails: false,
         by_ratio: false,
         stated: None,
+        color: Color::rgb(255, 0, 0),
     })
 }
 

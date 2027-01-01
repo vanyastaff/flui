@@ -12,7 +12,7 @@ use flui_foundation::{
     geometry::{Offset, Point, RRect, Rect},
 };
 use flui_layer::{
-    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, Effect,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, EffectLayer,
     ImageFilterLayer, Scene, SceneBackground, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::{
@@ -245,7 +245,7 @@ impl Page<'_> {
     }
 
     /// Opens `effect`, which holds what is painted until [`Self::close`].
-    fn open(&mut self, effect: impl Into<Effect>) {
+    fn open(&mut self, effect: impl Into<EffectLayer>) {
         self.content
             .push_effect(effect, RenderId::new(3), self.ordinal);
         self.ordinal += 1;

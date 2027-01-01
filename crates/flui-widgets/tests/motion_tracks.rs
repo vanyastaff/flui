@@ -79,12 +79,12 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
             RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
                 .and_then(|effects| effects.track)
                 .as_deref()
-                .copied()
+                .cloned()
         });
     let [(_, track)] = tracks.as_slice() else {
         panic!("one slide expected, found {}", tracks.len());
     };
-    (*track, frame.shown_at())
+    (track.clone(), frame.shown_at())
 }
 
 /// How far across `track` draws the button at `at` from where it is laid out.
@@ -509,7 +509,7 @@ pub(crate) fn a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown
 /// drawn.
 /// ```diff
 /// /crates/flui-objects/src/proxy/animated_opacity.rs
-/// -        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
+/// -        .skip_paint(|node| OpacityPaint::of(node.opacity.reading()) == OpacityPaint::Nothing)
 /// +        .skip_paint(|node| *node.opacity.value() == 0.0)
 /// ```
 /// ```diff

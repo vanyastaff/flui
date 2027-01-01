@@ -225,7 +225,7 @@ impl UiRuntime {
     /// §2), so the publication's damage can be `Unchanged`. The full redraw is
     /// the raster side's: a slot whose frame failed, panicked or went unshown
     /// owes a full one until it presents (`ExecutorSlot::owe_full` in
-    /// `flui-engine`), and `RasterBase::damage_for` draws in full on a changed
+    /// `flui-engine`), and `DamageBaseline::damage_for` draws in full on a changed
     /// surface or a base the slot does not show.
     ///
     /// [`PipelineOwner::mark_needs_paint`](flui_rendering::pipeline::PipelineOwner::mark_needs_paint), deliberately NOT `mark_needs_
@@ -743,7 +743,8 @@ impl UiRuntime {
     /// serves that has come (`visit_turn_deadlines`, part of the enumeration
     /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by such a
     /// deadline this answer leaves out), a haptic delivery, a dropped frame
-    /// whose backoff is over (a seen window's), or a frame-rate hold that ran
+    /// whose backoff is over (a seen window's), the tick of a motion that the window showed by itself
+    /// until now (ADR-0641), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
     /// pacing deferral (ADR-0353 decision 4). The frame a covered window owes
     /// its surface is none of it: only its own window's served request makes it
@@ -770,6 +771,9 @@ impl UiRuntime {
                     || presentation.haptics().has_pending_delivery()
                     || presentation
                         .frame_rate_hold()
+                        .is_some_and(|due| presentation.clock().now() >= due)
+                    || presentation
+                        .tick_served_at()
                         .is_some_and(|due| presentation.clock().now() >= due)
             })
     }
@@ -943,8 +947,16 @@ impl UiRuntime {
             .map(|presentation| {
                 let wanted = !presentation.closing_requested.get()
                     && presentation.wants_high_frame_rate(frames_enabled);
+                let recheck_at = wanted
+                    .then(|| presentation.frame_rate_recheck_at(frames_enabled))
+                    .flatten();
                 let mut governor = presentation.frame_rate.get();
-                governor.observe(wanted, presentation.is_shown(), presentation.clock().now());
+                governor.observe(
+                    wanted,
+                    presentation.is_shown(),
+                    presentation.clock().now(),
+                    recheck_at,
+                );
                 presentation.frame_rate.set(governor);
                 (presentation.id(), governor.decided())
             })
@@ -1039,6 +1051,7 @@ impl UiRuntime {
                 // presentation asks its own window for it (`owed_frame_requests`,
                 // ADR-0389).
                 presentation.retry_served_at(),
+                presentation.tick_served_at(),
                 presentation.in_flight_floor().filter(|_| {
                     self.owes_floor(PresentationAddress {
                         ui_runtime_id,
@@ -1222,7 +1235,7 @@ mod tests {
         );
 
         let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
-        let mut before = crate::settledness::Unsettled::new(now);
+        let mut before = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut before);
         assert!(
             before
@@ -1236,7 +1249,7 @@ mod tests {
             !ui_runtime.has_pending_input_work(),
             "closing presentations must not report pending input work"
         );
-        let mut after = crate::settledness::Unsettled::new(now);
+        let mut after = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut after);
         assert!(
             after.is_empty(),

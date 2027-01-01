@@ -14,7 +14,7 @@
 use crate::error::{Error, Result};
 use crate::lane::macos::keys::{self, KeyCode, Modifier, SHIFT, TextChunk, TextStroke};
 use crate::lane::macos::safety::{KeyEdge, LANE, ModifierTaps, Refusal};
-use crate::lane::{Delivered, OsInput, SendFailure};
+use crate::lane::{DeliveryCount, OsInput, SendFailure};
 
 /// A key event, its key resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +253,7 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         post: impl FnOnce(Keystroke, u64) -> std::result::Result<(), SendFailure>,
     ) -> Result<()> {
         let flags = self.flags_after(stroke);

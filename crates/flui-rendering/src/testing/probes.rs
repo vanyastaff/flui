@@ -44,6 +44,14 @@ pub struct PipelineProbes {
     /// Children a paint walk came to one by one, whatever it did with them. Those a paint steps over by
     /// blocks (ADR-0490 §5) are not among them, and no other count tells the two apart.
     pub children_looked_at: u64,
+    /// Parts of a boundary that changed and were painted alone, their chunks put in the place of the
+    /// ones before (ADR-0642).
+    pub parts_painted_in_place: u64,
+    /// Parts painted alone that the walk of the whole boundary took over, where another part or they
+    /// themselves kept it from being patched.
+    pub parts_taken_over: u64,
+    /// Those of [`Self::parts_taken_over`] whose paint did not come to each change in them.
+    pub parts_taken_over_with_a_change_left: u64,
 }
 
 impl PipelineProbes {
@@ -65,6 +73,15 @@ impl PipelineProbes {
             children_looked_at: self
                 .children_looked_at
                 .saturating_sub(before.children_looked_at),
+            parts_painted_in_place: self
+                .parts_painted_in_place
+                .saturating_sub(before.parts_painted_in_place),
+            parts_taken_over: self
+                .parts_taken_over
+                .saturating_sub(before.parts_taken_over),
+            parts_taken_over_with_a_change_left: self
+                .parts_taken_over_with_a_change_left
+                .saturating_sub(before.parts_taken_over_with_a_change_left),
         }
     }
 }
@@ -77,6 +94,9 @@ pub(crate) struct ProbeTotals {
     hit_test_nodes_visited: Cell<u64>,
     hit_test_child_rects_read: Cell<u64>,
     children_looked_at: Cell<u64>,
+    parts_painted_in_place: Cell<u64>,
+    parts_taken_over: Cell<u64>,
+    parts_taken_over_with_a_change_left: Cell<u64>,
 }
 
 impl ProbeTotals {
@@ -100,6 +120,20 @@ impl ProbeTotals {
         bump(&self.children_looked_at);
     }
 
+    /// A part of a boundary was painted alone.
+    pub(crate) fn part_painted_in_place(&self) {
+        bump(&self.parts_painted_in_place);
+    }
+
+    /// A walk took over a part painted alone, in which a change may be left that its paint did not
+    /// come to.
+    pub(crate) fn part_taken_over(&self, is_change_left: bool) {
+        bump(&self.parts_taken_over);
+        if is_change_left {
+            bump(&self.parts_taken_over_with_a_change_left);
+        }
+    }
+
     fn read(&self, leaders: &LeaderWatchTotals, followers_read: u64) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
@@ -108,6 +142,9 @@ impl ProbeTotals {
             leaders_read: leaders.leaders_read.get(),
             followers_read,
             children_looked_at: self.children_looked_at.get(),
+            parts_painted_in_place: self.parts_painted_in_place.get(),
+            parts_taken_over: self.parts_taken_over.get(),
+            parts_taken_over_with_a_change_left: self.parts_taken_over_with_a_change_left.get(),
         }
     }
 }

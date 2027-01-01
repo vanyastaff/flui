@@ -4,6 +4,7 @@
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
 use flui_layer::testing::{Present, RasterizeError};
 use flui_platform::popup::PopupArea;
+use flui_platform::text::store::SelectionUi;
 use flui_platform::{InvalidInsets, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::session::Placement;
@@ -232,6 +233,8 @@ pub struct TestWindow {
     has_native_views: bool,
     /// The Activity a test plays to the providers ([`TestWindow::activity`]).
     activity: Option<ScriptedActivity>,
+    /// What the input method reads the focused field through ([`TestWindow::text_services`]).
+    text_services: Option<SelectionUi>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -252,6 +255,7 @@ impl std::fmt::Debug for TestWindow {
             .field("renderer", &self.renderer)
             .field("has_native_views", &self.has_native_views)
             .field("activity", &self.activity)
+            .field("text_services", &self.text_services)
             .finish()
     }
 }
@@ -286,6 +290,7 @@ impl TestWindow {
             renderer: None,
             has_native_views: false,
             activity: None,
+            text_services: None,
         }
     }
 
@@ -309,6 +314,9 @@ impl TestWindow {
         }
         if let Some(area) = self.popups.clone() {
             headless = headless.with_popups(area);
+        }
+        if let Some(ui) = self.text_services {
+            headless = headless.with_text_store_host_drawing(ui);
         }
         if self.has_menu_bar {
             headless = headless.with_menu_bar();
@@ -449,6 +457,16 @@ impl TestWindow {
     #[must_use]
     pub const fn keyboard(mut self, keyboard: SoftKeyboard) -> Self {
         self.keyboard = keyboard;
+        self
+    }
+
+    /// Give the window text services that read and edit the focused field through its store, as
+    /// Windows, macOS and iOS have, in place of an input method that is only told of it. `ui` is who
+    /// draws the handles and the menu of the field: the field itself, or the platform, as on iOS.
+    /// [`TestPlatform::text_services`](super::TestPlatform::text_services) hands them to the test.
+    #[must_use]
+    pub const fn text_services(mut self, ui: SelectionUi) -> Self {
+        self.text_services = Some(ui);
         self
     }
 

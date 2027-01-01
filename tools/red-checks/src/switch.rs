@@ -13,7 +13,7 @@ pub(crate) const VARIABLE: &str = "RED_CHECK";
 
 /// A source file with some of its breaks behind switches.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switched {
+pub struct SwitchedFile {
     /// The file as it is built.
     pub text: String,
     /// Which breaks it holds, by their places in what was asked for.
@@ -24,7 +24,7 @@ pub struct Switched {
     functions: Vec<(Range<usize>, Vec<usize>)>,
 }
 
-impl Switched {
+impl SwitchedFile {
     /// `text` with those of the `broken` texts behind switches that differ from it in the bodies of
     /// functions alone: each is all of `text` as one break leaves it, with the number that turns
     /// it on.
@@ -151,7 +151,7 @@ fn between<'a>(text: &'a str, bodies: &'a [Body]) -> impl Iterator<Item = &'a st
 /// The bodies of the functions of `text` in their order, but for those inside another; `None` for
 /// what is not Rust.
 fn bodies(text: &str) -> Option<Vec<Body>> {
-    let mut found = Found {
+    let mut found = FoundBodies {
         text,
         bodies: Vec::new(),
     };
@@ -159,12 +159,12 @@ fn bodies(text: &str) -> Option<Vec<Body>> {
     Some(found.bodies)
 }
 
-struct Found<'a> {
+struct FoundBodies<'a> {
     text: &'a str,
     bodies: Vec<Body>,
 }
 
-impl Found<'_> {
+impl FoundBodies<'_> {
     fn function(&mut self, signature: &syn::Signature, body: &syn::Block) {
         let braces = body.brace_token.span;
         let at = braces.open().byte_range().start..braces.close().byte_range().end;
@@ -192,7 +192,7 @@ fn holds_impl(returned: &syn::Type) -> bool {
     holds.0
 }
 
-impl Visit<'_> for Found<'_> {
+impl Visit<'_> for FoundBodies<'_> {
     fn visit_item_fn(&mut self, function: &syn::ItemFn) {
         self.function(&function.sig, &function.block);
     }

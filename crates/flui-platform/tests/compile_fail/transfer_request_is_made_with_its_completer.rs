@@ -2,5 +2,5 @@
 
 fn main() {
     let (_slot, handle) = flui_foundation::claim_slot(std::sync::Arc::new(|| {}));
-    let _ = flui_platform::transfer::data::TransferRequest::pending(handle);
+    let _ = flui_platform::transfer::TransferRequest::pending(handle);
 }

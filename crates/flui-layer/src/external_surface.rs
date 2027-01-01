@@ -706,9 +706,9 @@ impl fmt::Debug for ExternalSurface {
 /// each submitted frame that sampled it. The access ends, and the producer is
 /// told, when the last clone drops.
 #[derive(Clone)]
-pub struct SurfaceAccess(Arc<Held>);
+pub struct SurfaceAccess(Arc<SurfaceContents>);
 
-struct Held {
+struct SurfaceContents {
     size: (u32, u32),
     format: SurfaceFormat,
     memory: SurfaceMemory,
@@ -739,7 +739,7 @@ impl SurfaceAccess {
             buffer_key,
             ended,
         } = surface;
-        Self(Arc::new(Held {
+        Self(Arc::new(SurfaceContents {
             size,
             format,
             memory,
@@ -828,7 +828,7 @@ impl fmt::Debug for SurfaceAccess {
     }
 }
 
-impl Drop for Held {
+impl Drop for SurfaceContents {
     fn drop(&mut self) {
         let ending = self.ending.get_mut();
         let Some(ended) = ending.ended.take() else {

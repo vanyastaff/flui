@@ -8,14 +8,15 @@ use std::time::Duration;
 use flui_sdk::animation::{
     Animatable, Animation, Cubic, Curve, CurvedAnimation, Interval, Tween, curves,
 };
+use flui_sdk::foundation::TextDirection;
+use flui_sdk::geometry::Matrix4;
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::rendering::Motion;
 use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::view::prelude::BuildContext;
 use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::{
-    FadeTransition, PageTransitionBuilder, ParallaxPageTransition, RouteAnimation, ScaleTransition,
-    SlideTransition, Transform,
+    Directionality, FadeTransition, MatrixTransition, PageTransitionBuilder,
+    ParallaxPageTransition, RouteAnimation, ScaleTransition, SlideTransition,
 };
 
 /// Fade-forwards' duration.
@@ -38,7 +39,8 @@ const FADE_THROUGH_IN: Cubic = Cubic::new(0.0, 0.0, 0.2, 1.0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum SharedAxis {
-    /// Pages move along x: forward navigation enters from the right.
+    /// Pages move along x: forward navigation enters from the trailing edge
+    /// (right in LTR, left in RTL).
     #[default]
     Horizontal,
     /// Pages move along y: forward navigation enters from below.
@@ -76,9 +78,9 @@ pub enum SharedAxis {
 /// page, so a route settled on its first reduced-motion frame shows no trace
 /// of the transition.
 ///
-/// Not modelled: right-to-left mirroring of the horizontal shared axis and of
-/// fade-forwards' slide direction (the slides move toward the leading edge
-/// in left-to-right terms), and the predictive-back variants.
+/// Not modelled: the predictive-back variants. Horizontal shared-axis and
+/// fade-forwards transitions mirror their slide direction under right-to-left
+/// [`Directionality`].
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum PageTransition {
@@ -108,7 +110,7 @@ impl PageTransition {
             Self::Cupertino => Rc::new(ParallaxPageTransition::new()),
             Self::SharedAxis(axis) => Rc::new(SharedAxisTransition(*axis)),
             Self::FadeThrough => Rc::new(FadeThrough),
-            Self::None => Rc::new(Cut),
+            Self::None => Rc::new(InstantCut),
             Self::Custom(builder) => Rc::clone(builder),
         }
     }
@@ -247,6 +249,33 @@ fn slid(parent: RouteAnimation, begin: f64, end: f64) -> Rc<dyn Animation<Transl
     )
 }
 
+/// Linear translation matrix along `(dx, dy)` driven by a normalized animation.
+#[derive(Debug, Clone, Copy)]
+struct TranslationMatrix {
+    begin_x: f64,
+    begin_y: f64,
+    end_x: f64,
+    end_y: f64,
+}
+
+impl Animatable for TranslationMatrix {
+    type Value = Matrix4;
+
+    fn transform(&self, t: f64) -> Matrix4 {
+        let dx = self.begin_x + (self.end_x - self.begin_x) * t;
+        let dy = self.begin_y + (self.end_y - self.begin_y) * t;
+        Matrix4::translation(dx, dy, 0.0)
+    }
+}
+
+fn horizontal_sign(ctx: &dyn BuildContext) -> f64 {
+    if Directionality::maybe_of(ctx) == Some(TextDirection::Rtl) {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 /// Android's fade-forwards.
 struct FadeForwards;
 
@@ -257,16 +286,17 @@ impl PageTransitionBuilder for FadeForwards {
 
     fn build(
         &self,
-        _ctx: &dyn BuildContext,
+        ctx: &dyn BuildContext,
         primary: &RouteAnimation,
         secondary: &RouteAnimation,
         child: BoxedView,
     ) -> BoxedView {
+        let sign = horizontal_sign(ctx);
         let entering = curved(primary, curves::EASE_IN_OUT_CUBIC_EMPHASIZED);
         let covered = curved(secondary, curves::EASE_IN_OUT_CUBIC_EMPHASIZED);
-        let page = SlideTransition::new(slid(Rc::clone(&entering), 0.25, 0.0))
+        let page = SlideTransition::new(slid(Rc::clone(&entering), 0.25 * sign, 0.0))
             .child(FadeTransition::new(entering).child(child));
-        SlideTransition::new(slid(Rc::clone(&covered), 0.0, -0.25))
+        SlideTransition::new(slid(Rc::clone(&covered), 0.0, -0.25 * sign))
             .child(FadeTransition::new(tweened(covered, 1.0, 0.0)).child(page))
             .transform_hit_tests(false)
             .boxed()
@@ -315,7 +345,7 @@ impl PageTransitionBuilder for SharedAxisTransition {
 
     fn build(
         &self,
-        _ctx: &dyn BuildContext,
+        ctx: &dyn BuildContext,
         primary: &RouteAnimation,
         secondary: &RouteAnimation,
         child: BoxedView,
@@ -326,40 +356,64 @@ impl PageTransitionBuilder for SharedAxisTransition {
             1.0,
             0.0,
         );
-        let entering = curves::FAST_OUT_SLOW_IN.transform(primary.value());
-        let leaving = curves::FAST_OUT_SLOW_IN.transform(secondary.value());
-        // Each transform states the motion of the animations its matrix reads
-        // (ADR-0425 §2). The route rebuilds this on either animation's
-        // notification, a change of `is_animating()` included, so the frame
-        // after a run ends reads at rest.
-        let entering_motion = Motion::when(primary.is_animating());
-        let leaving_motion = Motion::when(secondary.is_animating());
+        let entering = curved(primary, curves::FAST_OUT_SLOW_IN);
+        let leaving = curved(secondary, curves::FAST_OUT_SLOW_IN);
         let page = FadeTransition::new(fade_in).child(child);
         let moved = match self.0 {
             SharedAxis::Scaled => {
-                let scale_in = 0.8 + 0.2 * entering;
-                let scale_away = 1.0 + 0.1 * leaving;
-                Transform::scale(scale_away, scale_away)
-                    .motion(leaving_motion)
-                    .child(
-                        Transform::scale(scale_in, scale_in)
-                            .motion(entering_motion)
-                            .child(page),
-                    )
+                let scale_in = tweened(entering, 0.8, 1.0);
+                let scale_away = tweened(leaving, 1.0, 1.1);
+                ScaleTransition::new(scale_away)
+                    .child(ScaleTransition::new(scale_in).child(page))
                     .boxed()
             }
-            axis => {
-                // Enters from 30 px on, leaves 30 px back.
-                let offset = SHARED_AXIS_TRAVEL * (1.0 - entering) - SHARED_AXIS_TRAVEL * leaving;
-                let (dx, dy) = if axis == SharedAxis::Vertical {
-                    (0.0, offset)
-                } else {
-                    (offset, 0.0)
-                };
-                let motion = Motion::when(primary.is_animating() || secondary.is_animating());
-                Transform::translate(dx, dy)
-                    .motion(motion)
-                    .child(page)
+            SharedAxis::Vertical => {
+                // Enters from 30 px below, leaves 30 px above.
+                let enter_matrix: Rc<dyn Animation<Matrix4>> = Rc::new(
+                    TranslationMatrix {
+                        begin_x: 0.0,
+                        begin_y: SHARED_AXIS_TRAVEL,
+                        end_x: 0.0,
+                        end_y: 0.0,
+                    }
+                    .animate(entering),
+                );
+                let leave_matrix: Rc<dyn Animation<Matrix4>> = Rc::new(
+                    TranslationMatrix {
+                        begin_x: 0.0,
+                        begin_y: 0.0,
+                        end_x: 0.0,
+                        end_y: -SHARED_AXIS_TRAVEL,
+                    }
+                    .animate(leaving),
+                );
+                MatrixTransition::new(leave_matrix)
+                    .child(MatrixTransition::new(enter_matrix).child(page))
+                    .boxed()
+            }
+            SharedAxis::Horizontal => {
+                // Enters from 30 px on the trailing side, leaves 30 px toward the leading side.
+                let sign = horizontal_sign(ctx);
+                let enter_matrix: Rc<dyn Animation<Matrix4>> = Rc::new(
+                    TranslationMatrix {
+                        begin_x: SHARED_AXIS_TRAVEL * sign,
+                        begin_y: 0.0,
+                        end_x: 0.0,
+                        end_y: 0.0,
+                    }
+                    .animate(entering),
+                );
+                let leave_matrix: Rc<dyn Animation<Matrix4>> = Rc::new(
+                    TranslationMatrix {
+                        begin_x: 0.0,
+                        begin_y: 0.0,
+                        end_x: -SHARED_AXIS_TRAVEL * sign,
+                        end_y: 0.0,
+                    }
+                    .animate(leaving),
+                );
+                MatrixTransition::new(leave_matrix)
+                    .child(MatrixTransition::new(enter_matrix).child(page))
                     .boxed()
             }
         };
@@ -398,9 +452,9 @@ impl PageTransitionBuilder for FadeThrough {
 }
 
 /// An instant cut.
-struct Cut;
+struct InstantCut;
 
-impl PageTransitionBuilder for Cut {
+impl PageTransitionBuilder for InstantCut {
     fn duration(&self) -> Duration {
         Duration::ZERO
     }

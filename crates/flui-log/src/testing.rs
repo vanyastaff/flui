@@ -411,7 +411,7 @@ impl Drop for SinkGuard {
 /// # Example
 ///
 /// ```rust,ignore
-/// let (laid, log) = flui_testing::log_capture::capture(|| lay_out(root, constraints));
+/// let (tester, log) = flui_log::testing::capture(|| Tester::mount(root));
 /// assert!(!log.is_empty(), "vacuous-pass guard: the tree must have logged something");
 /// assert_eq!(log.count_containing("unbounded main axis declares"), 1, "{log}");
 /// ```

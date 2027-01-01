@@ -3,7 +3,7 @@
 //!
 //! A `Picture` draws; every other variant is a container that applies a
 //! clip, a transform, an effect, or a link to the subtree beneath it, and is
-//! what an [`Effect`] holds. The per-variant types live in the sibling modules
+//! what an [`EffectLayer`] holds. The per-variant types live in the sibling modules
 //! and are re-exported from the crate root.
 //!
 //! An external texture (`DrawOp::Texture`, ADR-0233) and a view of the system
@@ -45,7 +45,7 @@ pub use clip_shape::{LayerClip, RoundedShape};
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
 pub use crossing::{CrossingLayer, PlanePart};
-pub use effect::{Effect, EffectReach};
+pub use effect::{EffectLayer, EffectReach};
 pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
@@ -61,7 +61,7 @@ pub use picture::PictureLayer;
 pub use picture_motion::{MovingDecoration, MovingPicture, PictureMotionLayer};
 pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
-pub use transform::{Motion, TransformLayer};
+pub use transform::{TransformLayer, TransformMotion};
 
 use crate::track::{BlurTrack, ClipTrack, ColorTrack, MotionTrack, TrackTime, TransformTrack};
 
@@ -80,7 +80,7 @@ use crate::track::{BlurTrack, ClipTrack, ColorTrack, MotionTrack, TrackTime, Tra
 /// ([`LayerClip`]), so steady animation ticks and `SceneWriter::with_effects`
 /// updates allocate nothing; the seven larger path clip, mask, backdrop, follower,
 /// annotation, surface and popup payloads sit behind `Arc` so a [`Layer`] and an
-/// [`Effect`] fit in one 64-byte cache line and clone without heap allocation.
+/// [`EffectLayer`] fit in one 64-byte cache line and clone without heap allocation.
 ///
 /// ```rust
 /// use flui_layer::{ClipRectLayer, Layer, OpacityLayer};
@@ -214,6 +214,32 @@ impl Layer {
             | Layer::MeshSurface(_)
             | Layer::Popup(_)
             | Layer::OverPopups(_) => None,
+        }
+    }
+
+    /// Whether dropping this layer may run caller-provided `Drop` code.
+    pub(crate) fn holds_callers_value(&self) -> bool {
+        match self {
+            Layer::AnnotatedRegion(_) | Layer::Picture(_) => true,
+            Layer::Offset(_)
+            | Layer::Transform(_)
+            | Layer::Opacity(_)
+            | Layer::ClipRect(_)
+            | Layer::ClipRRect(_)
+            | Layer::ClipPath(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::ColorFilter(_)
+            | Layer::Crossing(_)
+            | Layer::MeshMotion(_)
+            | Layer::PictureMotion(_)
+            | Layer::ImageFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::BackdropFilter(_)
+            | Layer::Leader(_)
+            | Layer::Follower(_)
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => false,
         }
     }
 
@@ -468,9 +494,9 @@ mod tests {
             std::mem::size_of::<Layer>()
         );
         assert!(
-            std::mem::size_of::<Effect>() <= 64,
-            "size_of::<Effect>() must fit in one 64-byte cache line, got {}",
-            std::mem::size_of::<Effect>()
+            std::mem::size_of::<EffectLayer>() <= 64,
+            "size_of::<EffectLayer>() must fit in one 64-byte cache line, got {}",
+            std::mem::size_of::<EffectLayer>()
         );
         assert!(
             std::mem::size_of::<TransformLayer>() <= 64,

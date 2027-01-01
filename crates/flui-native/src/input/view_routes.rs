@@ -66,11 +66,11 @@ pub(crate) struct Route {
 /// The pointers of a window and whose each is.
 #[derive(Debug, Default)]
 pub(crate) struct ViewRoutes {
-    pointers: Vec<Routed>,
+    pointers: Vec<PointerRoute>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Routed {
+struct PointerRoute {
     pointer: PointerKey,
     /// Who heard of it last.
     of: Whose,
@@ -104,7 +104,7 @@ impl ViewRoutes {
         if step == PointerStep::Asks {
             return Route { to, left: None };
         }
-        let now = Routed {
+        let now = PointerRoute {
             pointer,
             of: to,
             is_pressed: match step {

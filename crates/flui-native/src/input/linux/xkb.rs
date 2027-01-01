@@ -608,12 +608,12 @@ mod keyboard {
     }
 
     /// A libxkbcommon object held by one reference, released on drop.
-    struct Held<T> {
+    struct XkbRef<T> {
         pointer: NonNull<T>,
         release: unsafe extern "C" fn(*mut T),
     }
 
-    impl<T> Held<T> {
+    impl<T> XkbRef<T> {
         /// `pointer` as a constructor returned it; `None` for a null one.
         fn try_new(pointer: *mut T, release: unsafe extern "C" fn(*mut T)) -> Option<Self> {
             NonNull::new(pointer).map(|pointer| Self { pointer, release })
@@ -624,7 +624,7 @@ mod keyboard {
         }
     }
 
-    impl<T> Drop for Held<T> {
+    impl<T> Drop for XkbRef<T> {
         fn drop(&mut self) {
             // SAFETY: the pointer is a reference this value owns, taken from
             // the constructor `release` pairs with, released once.
@@ -636,8 +636,8 @@ mod keyboard {
     struct Compose {
         api: &'static XkbCommonCompose,
         // Field order: the state goes before the table it reads.
-        state: Held<xkb_compose_state>,
-        _table: Held<xkb_compose_table>,
+        state: XkbRef<xkb_compose_state>,
+        _table: XkbRef<xkb_compose_table>,
     }
 
     /// A keyboard: its keymap, the state its source reports and compose, and
@@ -647,10 +647,10 @@ mod keyboard {
         api: &'static XkbCommon,
         // Field order: the state goes before the keymap it names, the
         // keymap before the context.
-        state: Held<xkb_state>,
-        keymap: Held<xkb_keymap>,
+        state: XkbRef<xkb_state>,
+        keymap: XkbRef<xkb_keymap>,
         compose: Option<Compose>,
-        context: Held<xkb_context>,
+        context: XkbRef<xkb_context>,
         modifiers: [xkb_mod_index_t; XkbModifier::ALL.len()],
         /// The key codes the keymap defines.
         keycodes: std::ops::RangeInclusive<u32>,
@@ -694,7 +694,7 @@ mod keyboard {
         pub(crate) fn try_new(source: &KeymapSource) -> Option<Self> {
             let api = xkbcommon_dl::xkbcommon_option()?;
             // SAFETY: a constructor that takes flags only.
-            let context = Held::try_new(
+            let context = XkbRef::try_new(
                 unsafe {
                     (api.xkb_context_new)(xkbcommon_dl::xkb_context_flags::XKB_CONTEXT_NO_FLAGS)
                 },
@@ -717,7 +717,7 @@ mod keyboard {
             })
         }
 
-        fn keycodes(api: &XkbCommon, keymap: &Held<xkb_keymap>) -> std::ops::RangeInclusive<u32> {
+        fn keycodes(api: &XkbCommon, keymap: &XkbRef<xkb_keymap>) -> std::ops::RangeInclusive<u32> {
             // SAFETY: a live keymap.
             unsafe {
                 (api.xkb_keymap_min_keycode)(keymap.as_ptr())
@@ -728,16 +728,16 @@ mod keyboard {
         /// The keymap and state `source` holds now.
         fn read(
             api: &'static XkbCommon,
-            context: &Held<xkb_context>,
+            context: &XkbRef<xkb_context>,
             source: &KeymapSource,
-        ) -> Option<(Held<xkb_keymap>, Held<xkb_state>)> {
+        ) -> Option<(XkbRef<xkb_keymap>, XkbRef<xkb_state>)> {
             match source {
                 #[cfg(wayland_host)]
                 KeymapSource::Compositor { text, .. } => {
                     let source = CString::new(text.as_str()).ok()?;
                     // SAFETY: the live context and a NUL-terminated string that
                     // outlives the call; the keymap copies what it reads.
-                    let keymap = Held::try_new(
+                    let keymap = XkbRef::try_new(
                         unsafe {
                             (api.xkb_keymap_new_from_string)(
                                 context.as_ptr(),
@@ -749,7 +749,7 @@ mod keyboard {
                         *api.xkb_keymap_unref,
                     )?;
                     // SAFETY: the keymap just made.
-                    let state = Held::try_new(
+                    let state = XkbRef::try_new(
                         unsafe { (api.xkb_state_new)(keymap.as_ptr()) },
                         *api.xkb_state_unref,
                     )?;
@@ -761,7 +761,7 @@ mod keyboard {
                     let raw = connection.xcb().get_raw_xcb_connection();
                     // SAFETY: the libxcb connection the source holds open, and
                     // the live context.
-                    let keymap = Held::try_new(
+                    let keymap = XkbRef::try_new(
                         unsafe {
                             (x11.xkb_x11_keymap_new_from_device)(
                                 context.as_ptr(),
@@ -773,7 +773,7 @@ mod keyboard {
                         *api.xkb_keymap_unref,
                     )?;
                     // SAFETY: as above, with the keymap just made.
-                    let state = Held::try_new(
+                    let state = XkbRef::try_new(
                         unsafe {
                             (x11.xkb_x11_state_new_from_device)(keymap.as_ptr(), raw, *device)
                         },
@@ -786,12 +786,12 @@ mod keyboard {
 
         /// Compose for the locale, when libxkbcommon has its module and the
         /// locale a table.
-        fn open_compose(context: &Held<xkb_context>) -> Option<Compose> {
+        fn open_compose(context: &XkbRef<xkb_context>) -> Option<Compose> {
             let api = xkbcommon_dl::xkbcommon_compose_option()?;
             let locale = compose_locale();
             // SAFETY: a live context and a NUL-terminated locale that
             // outlives the call.
-            let table = Held::try_new(
+            let table = XkbRef::try_new(
                 unsafe {
                     (api.xkb_compose_table_new_from_locale)(
                         context.as_ptr(),
@@ -802,7 +802,7 @@ mod keyboard {
                 *api.xkb_compose_table_unref,
             )?;
             // SAFETY: the live table just made.
-            let state = Held::try_new(
+            let state = XkbRef::try_new(
                 unsafe {
                     (api.xkb_compose_state_new)(
                         table.as_ptr(),
@@ -820,7 +820,7 @@ mod keyboard {
 
         fn indices(
             api: &XkbCommon,
-            keymap: &Held<xkb_keymap>,
+            keymap: &XkbRef<xkb_keymap>,
         ) -> [xkb_mod_index_t; XkbModifier::ALL.len()] {
             // SAFETY: a live keymap and NUL-terminated static names.
             XkbModifier::ALL.map(|modifier| unsafe {

@@ -39,12 +39,13 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Offset, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_foundation::{ShortSort as _, TextDirection};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kept, KidsOf, Limit, Line, Many, Render, RenderConfig, Room, Runs,
+    BoxLayout, End, Hooks, Kept, KidsOf, LayoutContext, Limit, Line, Many, Render, RenderConfig,
+    Room, Runs,
 };
 use flui_rendering::parent_data::ParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -660,7 +661,7 @@ impl BoxLayout for RenderGrid {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let specs: SmallVec<[GridParentData; INLINE_CELLS]> = (0..children.len())
             .filter_map(|child| children.peek(child))
@@ -766,7 +767,7 @@ impl Inspect for RenderGrid {
                 deprecated,
                 reason = "TrackSize carries fractions and nested sizes, with no single typed value"
             )]
-            out.value(name, Value::Debug(Untyped::new(tracks)));
+            out.value(name, Value::Debug(DebugField::new(tracks)));
         }
         #[expect(
             deprecated,
@@ -774,7 +775,7 @@ impl Inspect for RenderGrid {
         )]
         out.value(
             "implicit_track",
-            Value::Debug(Untyped::new(&self.implicit_track)),
+            Value::Debug(DebugField::new(&self.implicit_track)),
         );
         out.field("column_gap", &self.column_gap)
             .unit(Unit::LogicalPx);

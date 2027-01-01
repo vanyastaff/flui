@@ -19,7 +19,7 @@ use crate::{LayerLink, LeaderClip};
 
 /// Why a follower draws nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unresolved {
+pub(crate) enum UnresolvedReason {
     /// Unlinked and hidden, or a singular or non-finite chain.
     Hidden,
     /// Followers nest past [`MAX_FOLLOWER_NESTING`], or cycle through their
@@ -38,7 +38,7 @@ enum Up {
 
 /// The node is not under the root, so nothing of it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Unattached;
+pub(crate) struct UnattachedNode;
 
 /// Where an entry stands in the paint order of its scene: the slots down to its node, outermost
 /// first, and its own entry. The greater is painted later.
@@ -110,31 +110,31 @@ impl<'v> Geometry<'v> {
     /// Tracks are read at rest whenever the scene is drawn, as the renderer reads them: a
     /// follower inside a tracked transform moves with it, and one whose leader is stands where
     /// the leader stops.
-    pub(crate) fn resolve(self, at: Address, nesting: usize) -> Result<Matrix4, Unresolved> {
+    pub(crate) fn resolve(self, at: Address, nesting: usize) -> Result<Matrix4, UnresolvedReason> {
         self.at(TrackTime::REST).resolve_at_rest(at, nesting)
     }
 
     /// [`Self::resolve`], by a reader at rest.
-    fn resolve_at_rest(self, at: Address, nesting: usize) -> Result<Matrix4, Unresolved> {
+    fn resolve_at_rest(self, at: Address, nesting: usize) -> Result<Matrix4, UnresolvedReason> {
         if let Some(resolutions) = self.resolutions {
             resolutions.set(resolutions.get().saturating_add(1));
         }
         if nesting > MAX_FOLLOWER_NESTING {
-            return Err(Unresolved::TooDeep);
+            return Err(UnresolvedReason::TooDeep);
         }
         // A follower on either chain resolves one level deeper, as
         // `resolve_follower_transform` counts it.
         let chains = nesting + 1;
         let Some(Layer::Follower(follower)) = self.record(at.node).content().effect_layer(at.entry)
         else {
-            return Err(Unresolved::Hidden);
+            return Err(UnresolvedReason::Hidden);
         };
         let unlinked = || {
             if follower.show_when_unlinked() {
                 let offset = follower.target_offset();
                 finite(Matrix4::translation(offset.dx, offset.dy, 0.0))
             } else {
-                Err(Unresolved::Hidden)
+                Err(UnresolvedReason::Hidden)
             }
         };
         let Some(leader_at) = self.leader(follower.link()) else {
@@ -162,7 +162,9 @@ impl<'v> Geometry<'v> {
             return unlinked();
         };
         leader_up.insert(0, Up::Effect(leader_at));
-        let mut follower_up = self.ancestry(at).map_err(|Unattached| Unresolved::Hidden)?;
+        let mut follower_up = self
+            .ancestry(at)
+            .map_err(|UnattachedNode| UnresolvedReason::Hidden)?;
         while leader_up.last().is_some() && leader_up.last() == follower_up.last() {
             leader_up.pop();
             follower_up.pop();
@@ -183,10 +185,10 @@ impl<'v> Geometry<'v> {
         let leader_ctm = product(&leader_links)?;
         let follower_ctm = product(&follower_links)?;
         let linked = follower.linked_offset(leader);
-        let transform = invert(&follower_ctm).ok_or(Unresolved::Hidden)?
+        let transform = invert(&follower_ctm).ok_or(UnresolvedReason::Hidden)?
             * leader_ctm
             * Matrix4::translation(linked.dx, linked.dy, 0.0);
-        invert(&transform).ok_or(Unresolved::Hidden)?;
+        invert(&transform).ok_or(UnresolvedReason::Hidden)?;
         finite(transform)
     }
 
@@ -194,7 +196,7 @@ impl<'v> Geometry<'v> {
     /// each effect over it in its node, the node's placement, then the
     /// effects over the slot that names it, and so on to the root's
     /// placement.
-    fn ancestry(self, at: Address) -> Result<SmallVec<[Up; 16]>, Unattached> {
+    fn ancestry(self, at: Address) -> Result<SmallVec<[Up; 16]>, UnattachedNode> {
         let mut steps = SmallVec::new();
         let (mut node, mut entry) = (at.node, at.entry);
         loop {
@@ -211,7 +213,7 @@ impl<'v> Geometry<'v> {
             match self.version.slot_of(node) {
                 Some(slot) => (node, entry) = (slot.node, slot.entry),
                 None if node == self.version.root => return Ok(steps),
-                None => return Err(Unattached),
+                None => return Err(UnattachedNode),
             }
         }
     }
@@ -372,7 +374,7 @@ impl<'v> Geometry<'v> {
         links: &Links<'_>,
         ends: &[usize],
         anchor: Offset,
-    ) -> Result<(), Unresolved> {
+    ) -> Result<(), UnresolvedReason> {
         let mut chain = Matrix4::IDENTITY;
         for (index, step) in steps.iter().enumerate() {
             if index > 0
@@ -381,18 +383,18 @@ impl<'v> Geometry<'v> {
             {
                 let (x, y) = chain
                     .project_plane_point(anchor.dx, anchor.dy)
-                    .ok_or(Unresolved::Hidden)?;
+                    .ok_or(UnresolvedReason::Hidden)?;
                 if let Layer::Popup(popup) = layer {
                     // The page is shown whole on its surface: what clips it above cuts
                     // nothing of it.
                     return if popup.page().contains(Point::new(x, y)) {
                         Ok(())
                     } else {
-                        Err(Unresolved::Hidden)
+                        Err(UnresolvedReason::Hidden)
                     };
                 }
                 if !layer.clip_admits(Point::new(x, y)) {
-                    return Err(Unresolved::Hidden);
+                    return Err(UnresolvedReason::Hidden);
                 }
             }
             let outer = ends.len() - 1 - index;
@@ -459,13 +461,13 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
 
 /// The map `links`, outermost first, lead out through. A popup among them keeps the scale and the
 /// turn above it.
-pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, UnresolvedReason> {
     product_of(links, links.steps(), |_| Ok(()))
 }
 
 /// As [`product`], for links that start at the surface: what is above a popup moves the corner of its
 /// page alone, which is drawn on a surface of its own (ADR-0536 §5).
-fn surface_product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+fn surface_product(links: &Links<'_>) -> Result<Matrix4, UnresolvedReason> {
     product_of(links, links.steps(), |ctm| {
         *ctm = at_its_corner(ctm)?;
         Ok(())
@@ -473,10 +475,10 @@ fn surface_product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
 }
 
 /// The move that takes the origin where `ctm` does: where the page of a popup laid out under it lies.
-fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, Unresolved> {
+fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, UnresolvedReason> {
     let (x, y) = ctm
         .project_plane_point(0.0, 0.0)
-        .ok_or(Unresolved::Hidden)?;
+        .ok_or(UnresolvedReason::Hidden)?;
     finite(Matrix4::translation(x, y, 0.0))
 }
 
@@ -484,12 +486,12 @@ fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, Unresolved> {
 fn product_of<'v>(
     links: &Links<'v>,
     steps: &[Link<'v>],
-    at_popup: impl Fn(&mut Matrix4) -> Result<(), Unresolved>,
-) -> Result<Matrix4, Unresolved> {
+    at_popup: impl Fn(&mut Matrix4) -> Result<(), UnresolvedReason>,
+) -> Result<Matrix4, UnresolvedReason> {
     let mut ctm = Matrix4::IDENTITY;
     for link in steps {
         match link {
-            Link::Hidden => return Err(Unresolved::Hidden),
+            Link::Hidden => return Err(UnresolvedReason::Hidden),
             Link::Popup(_) => at_popup(&mut ctm)?,
             Link::Clip(..)
             | Link::Swept(_)
@@ -510,11 +512,11 @@ fn product_of<'v>(
     finite(ctm)
 }
 
-fn finite(transform: Matrix4) -> Result<Matrix4, Unresolved> {
+fn finite(transform: Matrix4) -> Result<Matrix4, UnresolvedReason> {
     if transform.m.iter().all(|value| value.is_finite()) {
         Ok(transform)
     } else {
-        Err(Unresolved::Hidden)
+        Err(UnresolvedReason::Hidden)
     }
 }
 

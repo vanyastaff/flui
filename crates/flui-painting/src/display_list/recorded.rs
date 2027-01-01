@@ -1,11 +1,11 @@
 //! A payload that is read only where its kind is marked as recorded (ADR-0594).
 
-use flui_foundation::reached::Reached;
+use flui_foundation::reached::ReachedMark;
 
 /// A kind of value whose recording is marked.
 pub trait MarkedKind {
     /// The kind's own mark: whether this program ever records one.
-    fn mark() -> &'static Reached;
+    fn mark() -> &'static ReachedMark;
 }
 
 /// A payload as its list holds it.
@@ -16,9 +16,9 @@ pub trait MarkedKind {
 /// payload of a kind holds, under whole-program optimisation, none of the code
 /// that is handed what `read` answers.
 #[derive(Debug, Clone)]
-pub struct Recorded<T>(T);
+pub struct RecordedPayload<T>(T);
 
-impl<T: MarkedKind> Recorded<T> {
+impl<T: MarkedKind> RecordedPayload<T> {
     /// Holds a payload being recorded.
     pub(super) fn new(payload: T) -> Self {
         T::mark().mark();

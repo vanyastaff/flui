@@ -69,7 +69,7 @@ mod lane {
     }
 
     /// The connection and what keeps it open.
-    struct Connected {
+    struct WaylandConnection {
         session: EiSession,
         _portal: Option<PortalSession>,
     }
@@ -82,7 +82,7 @@ mod lane {
         session_bus: Option<String>,
         origin: Option<DevicePoint>,
         scale: f64,
-        connected: Option<Connected>,
+        connected: Option<WaylandConnection>,
         keys: Vec<Keysym>,
         buttons: Vec<u32>,
     }
@@ -179,7 +179,7 @@ mod lane {
                         (socket, Some(portal))
                     }
                 };
-                self.connected = Some(Connected {
+                self.connected = Some(WaylandConnection {
                     session: EiSession::connect(socket)?,
                     _portal: portal,
                 });

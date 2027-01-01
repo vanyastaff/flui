@@ -138,7 +138,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     use super::*;
 
     #[test]
-    fn vertical() {
+    fn vertical_thumb_follows_the_right_edge() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
         // 300 of 3000 show: a tenth of the track, at the right edge.
@@ -177,7 +177,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     }
 
     #[test]
-    fn horizontal() {
+    fn horizontal_thumb_follows_the_bottom_edge() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(row(&scroll, 3000.0, SIDE)));
         assert_eq!(
@@ -196,7 +196,7 @@ mod the_thumb_follows_the_position_on_both_axes_and_directions {
     }
 
     #[test]
-    fn reversed() {
+    fn thumb_of_a_reversed_list_starts_at_the_bottom() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0).reverse(true)));
         assert_eq!(
@@ -289,7 +289,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     use super::*;
 
     #[test]
-    fn short_track() {
+    fn thumb_fits_a_short_track() {
         let scroll = ScrollController::new();
         let mut t = show(
             100.0,
@@ -323,7 +323,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     }
 
     #[test]
-    fn minimum_length() {
+    fn thumb_is_never_shorter_than_18() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
         assert_close(thumb(&mut t, THUMB).height(), 18.0, "the minimum length");
@@ -338,7 +338,7 @@ mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
     }
 
     #[test]
-    fn overscroll() {
+    fn thumb_shrinks_past_the_end() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
         // Half a viewport past the start: half of the viewport shows.
@@ -690,12 +690,12 @@ mod the_bar_fades_in_while_scrolling_and_out_after_it_stops {
     }
 
     #[test]
-    fn full() {
+    fn bar_fades_with_full_motion() {
         faded(false);
     }
 
     #[test]
-    fn reduced() {
+    fn bar_fades_with_reduced_motion() {
         faded(true);
     }
 }

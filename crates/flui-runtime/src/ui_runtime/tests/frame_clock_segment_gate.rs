@@ -379,7 +379,7 @@ fn gated_presentations_hold_samples_then_catch_up_when_visible() {
         if hidden {
             runtime.set_presentation_hidden(runtime.presentation_id(), true);
         } else {
-            scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
+            scheduler.handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Hidden);
         }
         let held_frames = runtime.presentations.primary().clock().produced_count();
         for delta_ms in [250, 500, 1_000] {
@@ -404,7 +404,8 @@ fn gated_presentations_hold_samples_then_catch_up_when_visible() {
         if hidden {
             runtime.set_presentation_hidden(runtime.presentation_id(), false);
         } else {
-            scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Resumed);
+            scheduler
+                .handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Resumed);
         }
         clock.advance(Duration::from_millis(100));
         let _ = runtime.render_frame(&mut sink);
@@ -809,7 +810,7 @@ fn surface_lost_retry_preserves_the_original_input_epoch_for_the_presented_frame
 /// (ADR-0305 §5).
 #[test]
 fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
-    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+    use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
     use flui_animation::AnimationController;
     use flui_foundation::{ManualClock, PresentationAddress};
     use std::time::Duration;
@@ -842,7 +843,7 @@ fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
             sink.epochs[0],
             SubmitVerdict::Presented
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(
         runtime.needs_redraw(),

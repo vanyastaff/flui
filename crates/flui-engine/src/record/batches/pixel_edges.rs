@@ -5,7 +5,7 @@
 //! scissor, the clip chain's rectangles and the analytic clip's slot.
 
 use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
-use flui_layer::Motion;
+use flui_layer::TransformMotion;
 use flui_painting::paint::{BlendMode, Paint, PaintStyle, StrokeCap};
 use flui_painting::styling::Color;
 
@@ -263,7 +263,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
 
 /// The device sizes of the boxes drawn under a translation at `offset` device pixels,
 /// stating `motion`, at `ratio`.
-fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
+fn sizes_under(ratio: f64, offset: f64, motion: TransformMotion) -> Vec<(f64, f64)> {
     let mut state = placed(ratio, 0.3);
     let translation =
         flui_foundation::geometry::Matrix4::translation(offset / ratio, offset / ratio, 0.0);
@@ -305,10 +305,10 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
 fn a_moving_translation_keeps_every_device_size() {
     for ratio in [1.0, 1.25, 1.5] {
         let offsets = (0..16).map(|step| f64::from(step) / 3.0);
-        let first = sizes_under(ratio, 0.0, Motion::Moving);
+        let first = sizes_under(ratio, 0.0, TransformMotion::Moving);
         for offset in offsets.clone() {
             assert_eq!(
-                sizes_under(ratio, offset, Motion::Moving),
+                sizes_under(ratio, offset, TransformMotion::Moving),
                 first,
                 "ratio {ratio}: a box changed its device size at a moving offset of {offset}"
             );
@@ -316,7 +316,7 @@ fn a_moving_translation_keeps_every_device_size() {
         assert!(
             offsets
                 .into_iter()
-                .any(|offset| sizes_under(ratio, offset, Motion::AtRest) != first),
+                .any(|offset| sizes_under(ratio, offset, TransformMotion::AtRest) != first),
             "ratio {ratio}: at rest the same offsets refit each edge and change a size"
         );
     }

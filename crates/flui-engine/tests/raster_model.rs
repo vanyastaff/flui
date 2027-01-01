@@ -21,7 +21,7 @@ use std::{collections::VecDeque, sync::Arc};
 use flui_engine::{
     Error, PendingSurface, SurfaceFactory,
     executor::{
-        FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, RasterSendError, SendOutcome,
+        FrameStatus, PresentOutcome, RasterCommand, RasterOutcome, RasterSendError, SendOutcome,
         SlotChange, SlotFailure, SlotPhase, SlotSize, SlotStatus, SlotVisibility,
     },
     surface::SurfaceState,
@@ -660,7 +660,7 @@ impl<'a> Run<'a> {
         });
         let settled: Vec<_> = outcomes
             .iter()
-            .map(|outcome: &FrameOutcome| Settled {
+            .map(|outcome: &RasterOutcome| Settled {
                 n: (1..=self.drawn)
                     .find(|n| epoch(*n) == outcome.epoch)
                     .expect("a settled frame was sent"),
@@ -867,7 +867,7 @@ fn cases() -> impl Strategy<Value = Case> {
 ///
 /// Red-check: each of these fails it with a case of two to eleven acts.
 ///
-/// Take a frame in `Taken::from` while a restore is on its way.
+/// Take a frame in `InboxBatch::from` while a restore is on its way.
 /// ```diff
 /// src/executor/turn.rs
 /// -        let frame = if !restoring && has_room {

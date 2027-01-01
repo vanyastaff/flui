@@ -9,7 +9,7 @@ use flui_foundation::RenderId;
 use flui_protocol::audit::{AuditFinding, AuditRule};
 use flui_protocol::tree::{ElementRef, WindowId};
 use flui_rendering::PipelineOwner;
-use flui_rendering::standing::Placed;
+use flui_rendering::standing::RelativePlacement;
 use rustc_hash::FxHashMap;
 
 use super::{RuleOutcome, semantics_outcome};
@@ -53,7 +53,7 @@ pub(super) fn run(state: &PresentationState, window: WindowId) -> RuleOutcome {
 }
 
 /// How far off the label is, and by whose doing.
-fn detail(pipeline: &PipelineOwner, placed: &Placed) -> String {
+fn detail(pipeline: &PipelineOwner, placed: &RelativePlacement) -> String {
     let down = placed.off_centre.dy;
     let mut text = format!(
         "its label stands {} px {} the middle of the {} × {} px box drawn around it, {} px from its \

@@ -14,8 +14,8 @@ use flui_driver::protocol::tree::ReadQuery;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::testing::ScriptedLane;
 use flui_driver::{
-    Awaited, Driver, Error, GestureOptions, InputPath, InputPolicy, Isolation, Launch, Locator,
-    TapParams, TextMatch, method,
+    AwaitedCondition, Driver, Error, GestureOptions, InputPath, InputPolicy, Isolation, Launch,
+    Locator, TapParams, TextMatch, method,
 };
 
 use crate::fixtures::{Counter, Gallery, Probe};
@@ -196,7 +196,7 @@ fn an_accepted_action_times_out(app: App) {
         matches!(
             error,
             Error::Timeout {
-                awaited: Awaited::App,
+                awaited: AwaitedCondition::App,
                 ..
             }
         ),

@@ -19,7 +19,7 @@
   [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   §1's clause that `Placement` carries the platform convention (§6); §2's verbs `enter_text` and
   `scroll_until` and §5's `Tester::semantics` (§3); and the method name `audit.a11y` in §3 and
-  §5 (§3). Its `settle`, `Settled` and `wait_settled` stand.
+  §5 (§3). Its `settle`, `StillFrame` and `wait_settled` stand.
   [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's names of `flui mcp`'s tools and of the
   operations they call, only (§3, §7).
   [ADR-0176](ADR-0176-presentation-animation-playback.md)'s sentence that the operation is
@@ -454,7 +454,7 @@ a table in the kit lists every verb with its kind:
 | `semantics` | `snapshot` | method verb, `window.snapshot` |
 | `inspect_widgets`, `inspect_render` | `inspect_widget_tree`, `inspect_render_tree` | method verbs |
 | `scroll_until` (ADR-0400 §2; not built) | `scroll_until_visible` | method verb |
-| `pump_and_settle` | `settle` | kit verb of `Tester<C>`, answers a `Settled` (ADR-0400) |
+| `pump_and_settle` | `settle` | kit verb of `Tester<C>`, answers a `StillFrame` (ADR-0400) |
 | `background`, `foreground` | unchanged | kit verbs of the headless host; they take their methods' names when `app.background` and `app.activate` are rows |
 
 Each `try_` twin follows.

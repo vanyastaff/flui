@@ -117,9 +117,9 @@ impl std::fmt::Debug for InputTaps {
 
 struct TapState {
     /// Rows admitted for the next pass.
-    queue: RefCell<VecDeque<Admitted>>,
+    queue: RefCell<VecDeque<AdmittedRow>>,
     /// The rows of the running delivery pass not yet offered.
-    in_flight: RefCell<VecDeque<Admitted>>,
+    in_flight: RefCell<VecDeque<AdmittedRow>>,
     /// The row the running pass is offering, and to which registration.
     offering: Cell<Option<Offering>>,
     /// The registrations in the order they were installed, so by generation.
@@ -134,7 +134,7 @@ struct TapState {
 }
 
 /// A row admitted for delivery, numbered in the order it was admitted.
-struct Admitted {
+struct AdmittedRow {
     number: u64,
     record: InputRecord,
 }
@@ -273,7 +273,7 @@ impl InputTaps {
             self.state
                 .queue
                 .borrow_mut()
-                .push_back(Admitted { number, record });
+                .push_back(AdmittedRow { number, record });
         }
     }
 
@@ -311,7 +311,7 @@ impl TapState {
         }
     }
 
-    fn next_in_flight(&self) -> Option<Admitted> {
+    fn next_in_flight(&self) -> Option<AdmittedRow> {
         self.in_flight.borrow_mut().pop_front()
     }
 
@@ -347,7 +347,7 @@ impl TapState {
     /// not started) and rows admitted for a later pass. The other
     /// registrations are still offered them.
     fn skip_undelivered(&self, registration: &Registration) {
-        let wanted = |admitted: &&Admitted| registration.wants(admitted.number);
+        let wanted = |admitted: &&AdmittedRow| registration.wants(admitted.number);
         let ahead = self.in_flight.borrow().iter().filter(wanted).count()
             + self.queue.borrow().iter().filter(wanted).count();
         let running = self.offering.get().is_some_and(|offering| {
@@ -365,7 +365,7 @@ impl TapState {
     /// Offer `admitted` to `registration`, after the gap it still owes; a
     /// panic loses the row for that registration alone and sends the loss as
     /// a `Gap` right away.
-    fn offer(&self, registration: &Registration, admitted: &Admitted) {
+    fn offer(&self, registration: &Registration, admitted: &AdmittedRow) {
         let mut offering = Offering {
             row: admitted.number,
             generation: registration.generation,

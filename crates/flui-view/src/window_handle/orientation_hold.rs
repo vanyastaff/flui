@@ -42,7 +42,7 @@ impl OrientationHold {
         let was_turned_over = before.is_covered && before.is_turned_over;
         let is_turned_over =
             was_turned_over || shared.is_turned() && !shared.orientation.decides(self.id);
-        let wanted = Wanted {
+        let wanted = OrientationRequest {
             orientation,
             stood: if is_turned_over {
                 stood
@@ -111,7 +111,7 @@ impl Drop for OrientationHold {
 
 /// What a hold asks for.
 #[derive(Clone, Copy, Debug)]
-struct Wanted {
+struct OrientationRequest {
     /// In the words of its page.
     orientation: ScreenOrientation,
     /// Which way up the screen was as the page asked.
@@ -123,7 +123,7 @@ struct Wanted {
     is_covered: bool,
 }
 
-impl Wanted {
+impl OrientationRequest {
     fn new(orientation: ScreenOrientation, stood: ScreenOrientation) -> Self {
         Self {
             orientation,
@@ -155,7 +155,7 @@ impl Wanted {
 #[derive(Default)]
 pub(super) struct OrientationHolds {
     /// The one that decides is the last that is not covered.
-    holds: RefCell<Vec<(u64, Wanted)>>,
+    holds: RefCell<Vec<(u64, OrientationRequest)>>,
     taken: Cell<u64>,
     /// The [`WindowCommand::HoldOrientation`] the window took last.
     asked: Cell<Option<ScreenOrientation>>,
@@ -163,7 +163,7 @@ pub(super) struct OrientationHolds {
 
 impl OrientationHolds {
     /// The hold that decides.
-    fn deciding(&self) -> Option<(u64, Wanted)> {
+    fn deciding(&self) -> Option<(u64, OrientationRequest)> {
         let holds = self.holds.borrow();
         holds.iter().rfind(|hold| !hold.1.is_covered).copied()
     }
@@ -172,12 +172,12 @@ impl OrientationHolds {
         self.deciding().is_some_and(|hold| hold.0 == id)
     }
 
-    fn wanted_by(&self, id: u64) -> Option<Wanted> {
+    fn wanted_by(&self, id: u64) -> Option<OrientationRequest> {
         let holds = self.holds.borrow();
         holds.iter().find(|hold| hold.0 == id).map(|hold| hold.1)
     }
 
-    fn set(&self, id: u64, wanted: Wanted) {
+    fn set(&self, id: u64, wanted: OrientationRequest) {
         let mut holds = self.holds.borrow_mut();
         if let Some(hold) = holds.iter_mut().find(|hold| hold.0 == id) {
             hold.1 = wanted;
@@ -194,7 +194,7 @@ impl OrientationHolds {
     /// A covered hold becomes the newest, on a screen that `stands` that way.
     fn uncover(&self, id: u64, stands: ScreenOrientation) {
         let mut holds = self.holds.borrow_mut();
-        let covered = |hold: &(u64, Wanted)| hold.0 == id && hold.1.is_covered;
+        let covered = |hold: &(u64, OrientationRequest)| hold.0 == id && hold.1.is_covered;
         if let Some(at) = holds.iter().position(covered) {
             let (id, mut wanted) = holds.remove(at);
             wanted.is_covered = false;
@@ -298,7 +298,7 @@ impl WindowHandle {
         shared.admits_orientation(orientation)?;
         let id = shared.orientation.taken.get();
         shared.orientation.taken.set(id + 1);
-        let wanted = Wanted::new(orientation, shared.stands());
+        let wanted = OrientationRequest::new(orientation, shared.stands());
         shared.orientation.holds.borrow_mut().push((id, wanted));
         let hold = OrientationHold {
             shared: Rc::downgrade(&shared),

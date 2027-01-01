@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 
 use flui_foundation::AtomicIdMint;
 use flui_foundation::geometry::Matrix4;
-use flui_foundation::inspect::{Shared, ToValue, Value};
+use flui_foundation::inspect::{SharedObject, ToValue, Value};
 
 /// The identity shared by one leader and any number of followers.
 ///
@@ -63,7 +63,7 @@ impl LayerLink {
 /// the number a snapshot gives it and not by the identity the process minted.
 impl ToValue for LayerLink {
     fn to_value(&self) -> Value<'_> {
-        Value::Shared(Shared::minted("LayerLink", self.id.get()))
+        Value::Shared(SharedObject::minted("LayerLink", self.id.get()))
     }
 }
 

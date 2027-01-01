@@ -68,7 +68,7 @@ pub(super) struct Primary {
     /// What the compositor told of the offers of the devices.
     told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
-    owned: Option<Owned>,
+    owned: Option<OwnedSelection>,
     /// The application's closures the dispatch retired, dropped at the
     /// next turn: their captures' destructors are user code, which must not
     /// run inside the dispatch.
@@ -100,12 +100,12 @@ impl PrimaryDevice {
 
 /// The application's selection: what answers it, and the seat and source
 /// the compositor asks for it under; `None` while no seat took it.
-struct Owned {
+struct OwnedSelection {
     text: SelectionText,
     source: Option<(WlSeat, ZwpPrimarySelectionSourceV1)>,
 }
 
-impl Owned {
+impl OwnedSelection {
     fn holds(&self, seat: Option<&WlSeat>) -> bool {
         match &self.source {
             Some((owner, _)) => seat == Some(owner),
@@ -132,7 +132,7 @@ struct Request {
 }
 
 /// What a read does once the state is let go of.
-enum Read {
+enum ReadAction {
     Now(ClipboardRead),
     Ask(SelectionText),
     /// Another client owns the selection: its offer is asked for the text
@@ -199,10 +199,10 @@ impl Primary {
     }
 
     /// Everything to let go of as the loop ends.
-    pub(super) fn take(&mut self) -> Released {
+    pub(super) fn take(&mut self) -> ReleasedState {
         self.released = true;
         self.told = ToldOffers::default();
-        Released {
+        ReleasedState {
             devices: std::mem::take(&mut self.devices),
             owned: self.owned.take(),
             sends: std::mem::take(&mut self.sends),
@@ -226,21 +226,21 @@ impl PrimaryDeviceGone {
 
 /// What the loop's end lets go of, outside the state's borrow: the
 /// application's closure among it.
-pub(super) struct Released {
+pub(super) struct ReleasedState {
     devices: Vec<PrimaryDevice>,
-    owned: Option<Owned>,
+    owned: Option<OwnedSelection>,
     sends: Vec<Request>,
     retired: Vec<SelectionText>,
 }
 
-impl Released {
+impl ReleasedState {
     /// The current closure drops first and the retired ones after it, in
     /// one protected sequence: once one destructor panics, the rest are still
     /// dropped, contained, and the first failure goes on (ADR-0281).
     pub(super) fn release(self) {
         self.devices.into_iter().for_each(PrimaryDevice::release);
         drop(self.sends);
-        let current = self.owned.map(Owned::release);
+        let current = self.owned.map(OwnedSelection::release);
         drop_retired(current.into_iter().chain(self.retired).collect());
     }
 }
@@ -266,7 +266,7 @@ impl super::SeatClipboard {
                 device.device.set_selection(Some(&source), input.serial);
                 Some((input.seat, source))
             });
-            primary.owned.replace(Owned { text, source })
+            primary.owned.replace(OwnedSelection { text, source })
         };
         // The closure replaced is dropped with nothing held.
         if let Some(previous) = previous {
@@ -291,7 +291,7 @@ impl super::SeatClipboard {
         let read = {
             let primary = self.primary.borrow();
             if primary.released {
-                Read::Now(Err(ClipboardError::Gone))
+                ReadAction::Now(Err(ClipboardError::Gone))
             } else {
                 let device = primary
                     .devices
@@ -306,24 +306,24 @@ impl super::SeatClipboard {
                 if let Some(owned) = &primary.owned
                     && owned.holds(device.map(|device| &device.seat))
                 {
-                    Read::Ask(Rc::clone(&owned.text))
+                    ReadAction::Ask(Rc::clone(&owned.text))
                 } else {
                     device
                         .and_then(|device| device.offers.selection())
                         .and_then(|offer| {
                             let (form, mime) = super::preferred(primary.told.get(offer)?)?;
-                            Some(Read::Offer(offer.clone(), form, mime))
+                            Some(ReadAction::Offer(offer.clone(), form, mime))
                         })
-                        .unwrap_or(Read::Now(Ok(None)))
+                        .unwrap_or(ReadAction::Now(Ok(None)))
                 }
             }
         };
         match read {
             // A retired owner has nobody left to answer.
-            Read::Now(text) => drop(answer.resolve(text)),
+            ReadAction::Now(text) => drop(answer.resolve(text)),
             // Asked with nothing held: the closure may call back in.
-            Read::Ask(text) => answer_with(text, answer),
-            Read::Offer(offer, form, mime) => {
+            ReadAction::Ask(text) => answer_with(text, answer),
+            ReadAction::Offer(offer, form, mime) => {
                 let admitted = self.primary.borrow_mut().reads.admit(offer.id(), answer);
                 super::read_offer(
                     admitted,
@@ -622,9 +622,9 @@ mod tests {
     #[test]
     fn the_loops_end_drops_the_retired_after_the_current_fails() {
         let drops = Rc::new(std::cell::Cell::new(0));
-        let released = Released {
+        let released = ReleasedState {
             devices: Vec::new(),
-            owned: Some(Owned {
+            owned: Some(OwnedSelection {
                 text: counted(&drops),
                 source: None,
             }),

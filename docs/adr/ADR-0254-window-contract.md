@@ -27,7 +27,7 @@
   no `&OwnerPlatform`, because `WindowHandler` is the contract's and `OwnerPlatform` is the host
   crate's, which the contract cannot name without the edge ADR-0083 and the layers forbid; a
   handler that drives the platform captures what it needs; (2) `frame_requested` answers a
-  `FrameOutcome { Produced, Declined }`, because without it the host cannot tell a frame that was
+  `FrameRequestOutcome { Produced, Declined }`, because without it the host cannot tell a frame that was
   served from one nothing ran, and a wake deadline delivered to a handler with nothing to draw
   with re-arms on every paint and spins the loop.
 - **Amended:** 2026-10-27 — decision 4, approved by the owner: `AppHandler::exit_policy` answers
@@ -166,7 +166,7 @@ The triad is the best shape of the group. `PlatformWindow` around it is not fini
 - **An escape hatch nobody can reach.** `as_any` is a required method of the open window trait
   (`PlatformWindow::as_any` at `b4ff641e5`); the per-OS extension traits sit in the host crate, which the facade
   does not publish (`crates/flui-native/src/window/windows/backdrop.rs:48`,
-  `crates/flui-native/src/window/apple/macos/ext.rs:41`; `src/lib.rs:147`).
+  `crates/flui-native/src/window/apple/macos/appkit_window.rs:41`; `src/lib.rs:147`).
   `WindowEvent` and `Platform::on_window_event` have no production caller above the host.
 
 winit pairs a `Send + Sync` window with a single handler trait and pays with blocking
@@ -351,7 +351,7 @@ none has a default body:
 |---|---|---|
 | `input` | A platform input event for this window arrives. The first is the capability snapshot, `PlatformInput::Capabilities` | `DispatchEventResult`, with its deferred forms for an event queued behind a reentrant callback (ADR-0207) |
 | `state_changed` | A new snapshot has been published, outside any lock or borrow of the host. A change the window system reported is announced from the host's own callback; a revision that a read publishes (`PlatformWindow::state` finding the window system ahead of the snapshot) is announced at the owner's turn, in the window's FIFO, never from inside the read, which answers with the new snapshot | Nothing; no payload, the handler re-reads the snapshot |
-| `frame_requested` | The platform wants a frame for this window | A `FrameOutcome`: `Produced` when a frame ran, `Declined` when the handler had nothing to run one with, `Failed` when the frame ran and the handler contained its failure ([ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) §4). A frame that ran, produced or failed, counts as serving work due at one instant (a wake deadline); a declined one does not |
+| `frame_requested` | The platform wants a frame for this window | A `FrameRequestOutcome`: `Produced` when a frame ran, `Declined` when the handler had nothing to run one with, `Failed` when the frame ran and the handler contained its failure ([ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) §4). A frame that ran, produced or failed, counts as serving work due at one instant (a wake deadline); a declined one does not |
 | `close_requested` | The user, the OS or `WindowControl::request_close` asks the window to close | A `CloseDecision`: proceed, or veto and keep the window |
 | `closed` | The window has closed, once, after it left the host's tracking | Nothing |
 | `surface_changed` | The surface behind the window is about to become invalid, or a valid one must exist again; the two directions keep the asymmetry of ADR-0063 decision 6 | Nothing |

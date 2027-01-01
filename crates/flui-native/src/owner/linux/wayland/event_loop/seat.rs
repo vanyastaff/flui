@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
 use flui_foundation::{PopupId, PressId};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure, WindowId};
 use wayland_client::backend::ObjectId;

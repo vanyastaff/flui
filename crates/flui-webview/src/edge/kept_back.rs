@@ -18,7 +18,7 @@ pub(super) struct KeptBack(VecDeque<(String, Instant)>);
 
 impl KeptBack {
     /// The page does not go to `uri`.
-    pub(super) fn stays(&mut self, uri: String, now: Instant) {
+    pub(super) fn keep(&mut self, uri: String, now: Instant) {
         if self.0.len() == MAX_KEPT {
             self.0.pop_front();
         }
@@ -26,7 +26,7 @@ impl KeptBack {
     }
 
     /// The page goes to `uri`, whatever became of it before.
-    pub(super) fn goes(&mut self, uri: &str) {
+    pub(super) fn release(&mut self, uri: &str) {
         self.0.retain(|(kept, _)| !is_one_request(kept, uri));
     }
 
@@ -63,8 +63,8 @@ mod tests {
     fn the_request_of_a_refused_navigation_is_kept_back_once() {
         let mut kept = KeptBack::default();
         let start = Instant::now();
-        kept.stays("https://flui.rs/a#part".to_owned(), start);
-        kept.stays("https://flui.rs/b".to_owned(), start);
+        kept.keep("https://flui.rs/a#part".to_owned(), start);
+        kept.keep("https://flui.rs/b".to_owned(), start);
         assert!(!kept.takes("https://flui.rs/ab", start));
         // One that was refused since does not let it out.
         assert!(kept.takes("https://flui.rs/a", start));
@@ -81,8 +81,8 @@ mod tests {
     fn a_navigation_that_goes_on_is_asked_for() {
         let mut kept = KeptBack::default();
         let now = Instant::now();
-        kept.stays("https://flui.rs/a".to_owned(), now);
-        kept.goes("https://flui.rs/a#part");
+        kept.keep("https://flui.rs/a".to_owned(), now);
+        kept.release("https://flui.rs/a#part");
         assert!(!kept.takes("https://flui.rs/a", now));
     }
 }

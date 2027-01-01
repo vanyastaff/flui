@@ -11,9 +11,9 @@
 //! cells reading one setting), apply the same one-value change, pump one frame,
 //! and report:
 //!
-//! - `elements_built` and its `RebuildReason` split, from
-//!   `BuildOwner::last_frame_build_report` (the drain's own telemetry);
-//! - `layout_roots`, the frame's difference of `PipelineOwner::layout_roots_total`
+//! - `elements_built` and its `RebuildReason` split, from the build part of the
+//!   step's `FrameReport`;
+//! - `layout_roots`, from its pipeline part
 //!   (dirty layout entries the frame's `run_layout` passes drained);
 //! - the wall time of `change + tick`, from criterion.
 //!
@@ -27,7 +27,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use flui_testing::widgets::{LaidOut, lay_out, loose};
+use flui_foundation::geometry::Size;
+use flui_testing::FrameReport;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow};
 use flui_view::__runtime::FrameBuildReport;
 use flui_view::{Reactive, RebuildHandle, RebuildReason, Signal, View};
 use flui_widgets::prelude::*;
@@ -247,7 +250,7 @@ impl StatelessView for ListB {
 }
 
 /// B: the form root reads nothing; each field subscribes individually. The
-/// "Save" cell reads every field (a derived value is ADR-0075's subject), so
+/// "Save" cell reads every field itself, with no computed value (ADR-0640), so
 /// it rebuilds on any keystroke in both variants.
 #[derive(Clone, Debug, StatelessView)]
 struct FormB {
@@ -309,55 +312,56 @@ impl StatelessView for AppB {
     }
 }
 
-// ------------------------------------------------------------------ harness
+// ------------------------------------------------------------------ driver
 
-/// Applies "the change" for step `i` to a mounted tree.
-type Change = Box<dyn FnMut(&mut LaidOut, u64)>;
+/// The window a scenario changes: nothing reads it, so a frame is the application's own work.
+type Bench = Tester<Headless<UnobservedWindow>>;
+
+/// Applies "the change" for step `i` to what the mounted tree reads.
+type Change = Box<dyn FnMut(u64)>;
 
 /// One mounted tree plus the closure that applies "the change" for step `i`.
 struct Scenario {
     name: &'static str,
     variant: &'static str,
-    laid: LaidOut,
+    t: Bench,
     change: Change,
 }
 
-struct Measured {
-    build: FrameBuildReport,
-    layout_roots: usize,
-}
-
 impl Scenario {
-    fn step(&mut self, i: u64) -> Measured {
-        let before = self
-            .laid
-            .pipeline_owner()
-            .with(flui_rendering::pipeline::PipelineOwner::layout_roots_total);
-        (self.change)(&mut self.laid, i);
-        self.laid.tick();
-        let after = self
-            .laid
-            .pipeline_owner()
-            .with(flui_rendering::pipeline::PipelineOwner::layout_roots_total);
-        Measured {
-            build: self
-                .laid
-                .with_build_owner_mut(|owner| owner.last_frame_build_report()),
-            layout_roots: (after - before) as usize,
-        }
+    /// One change and the frame that shows it.
+    fn step(&mut self, i: u64) {
+        (self.change)(i);
+        self.t.pump();
+    }
+
+    /// [`step`](Self::step), and what it did.
+    fn counted_step(&mut self, i: u64) -> FrameReport {
+        let change = &mut self.change;
+        let measured = self.t.measure(|t| {
+            change(i);
+            t.pump();
+        });
+        let report = measured.report().expect("the window stays open");
+        report.clone()
     }
 }
 
-fn reactive(laid: &mut LaidOut) -> Reactive {
-    laid.with_build_owner_mut(|owner| owner.signal_graph().clone())
+/// `view` with no bound on its size but the tree's own 4096 pixels.
+fn loosely(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(4096.0, 4096.0)).child(view)
 }
 
-fn mount_b<V: View>(make: impl FnOnce(&Reactive) -> V) -> LaidOut {
-    // The tree's own graph hands out the signals, so mount a placeholder first.
-    let mut laid = lay_out(SizedBox::square(1.0), loose(4096.0));
-    let r = reactive(&mut laid);
-    laid.pump_widget(make(&r));
-    laid
+fn mounted(view: impl IntoView) -> Bench {
+    Tester::mount_unobserved(loosely(view), TestWindow::default())
+}
+
+/// A tree over signals of its own window, which hands them out once it is mounted.
+fn mounted_over_signals<V: View>(make: impl FnOnce(&Reactive) -> V) -> Bench {
+    let mut t = mounted(SizedBox::square(1.0));
+    let signals = t.platform().signals();
+    t.replace_root(loosely(make(&signals)));
+    t
 }
 
 fn scenarios() -> Vec<Scenario> {
@@ -366,34 +370,31 @@ fn scenarios() -> Vec<Scenario> {
     // 1. List: one visible row changes value.
     {
         let values = OwnerState::new((0..LIST_ROWS as u32).collect::<Vec<_>>());
-        let laid = lay_out(
-            ListA {
-                values: values.clone(),
-            },
-            loose(4096.0),
-        );
+        let t = mounted(ListA {
+            values: values.clone(),
+        });
         out.push(Scenario {
             name: "list 10k: one row changes",
             variant: "A setState",
-            laid,
-            change: Box::new(move |_, i| values.update(|v| v[4217] = 100 + (i as u32 % 2))),
+            t,
+            change: Box::new(move |i| values.update(|v| v[4217] = 100 + (i as u32 % 2))),
         });
         let rows: Rc<RefCell<Vec<Signal<u32>>>> = Rc::new(RefCell::new(Vec::new()));
         let rows_for_mount = Rc::clone(&rows);
-        let mut laid = mount_b(|r| {
+        let mut t = mounted_over_signals(|r| {
             rows_for_mount.replace((0..LIST_ROWS as u32).map(|v| r.signal(v)).collect());
             ListB {
                 count: r.signal(LIST_ROWS),
                 rows: Rc::clone(&rows_for_mount),
             }
         });
-        let w = laid.with_build_owner_mut(|owner| owner.writer_source());
+        let w = t.platform().writer();
         let row = rows.borrow()[4217];
         out.push(Scenario {
             name: "list 10k: one row changes",
             variant: "B signals",
-            laid,
-            change: Box::new(move |_, i| {
+            t,
+            change: Box::new(move |i| {
                 w.write(|ctx| row.set(ctx, 100 + (i as u32 % 2)))
                     .expect("row alive");
             }),
@@ -403,17 +404,14 @@ fn scenarios() -> Vec<Scenario> {
     // 2. List: append one row (then remove it, so the tree stays bounded).
     {
         let values = OwnerState::new((0..LIST_ROWS as u32).collect::<Vec<_>>());
-        let laid = lay_out(
-            ListA {
-                values: values.clone(),
-            },
-            loose(4096.0),
-        );
+        let t = mounted(ListA {
+            values: values.clone(),
+        });
         out.push(Scenario {
             name: "list 10k: append one row",
             variant: "A setState",
-            laid,
-            change: Box::new(move |_, i| {
+            t,
+            change: Box::new(move |i| {
                 values.update(|v| {
                     if i % 2 == 0 {
                         v.push(7);
@@ -427,7 +425,7 @@ fn scenarios() -> Vec<Scenario> {
         let rows_for_mount = Rc::clone(&rows);
         let count_cell: Rc<RefCell<Option<Signal<usize>>>> = Rc::new(RefCell::new(None));
         let count_for_mount = Rc::clone(&count_cell);
-        let mut laid = mount_b(|r| {
+        let mut t = mounted_over_signals(|r| {
             rows_for_mount.replace((0..=LIST_ROWS as u32).map(|v| r.signal(v)).collect());
             let count = r.signal(LIST_ROWS);
             count_for_mount.replace(Some(count));
@@ -436,13 +434,13 @@ fn scenarios() -> Vec<Scenario> {
                 rows: Rc::clone(&rows_for_mount),
             }
         });
-        let w = laid.with_build_owner_mut(|owner| owner.writer_source());
+        let w = t.platform().writer();
         let count = count_cell.borrow().expect("mounted");
         out.push(Scenario {
             name: "list 10k: append one row",
             variant: "B signals",
-            laid,
-            change: Box::new(move |_, i| {
+            t,
+            change: Box::new(move |i| {
                 let rows = if i % 2 == 0 { LIST_ROWS + 1 } else { LIST_ROWS };
                 w.write(|ctx| count.set(ctx, rows)).expect("count alive");
             }),
@@ -457,34 +455,31 @@ fn scenarios() -> Vec<Scenario> {
             .map(|i| if i % 3 == 0 { 0 } else { 5 })
             .collect();
         let fields = OwnerState::new(initial.clone());
-        let laid = lay_out(
-            FormA {
-                fields: fields.clone(),
-            },
-            loose(4096.0),
-        );
+        let t = mounted(FormA {
+            fields: fields.clone(),
+        });
         out.push(Scenario {
             name: "form 20: keystroke in one field",
             variant: "A setState",
-            laid,
-            change: Box::new(move |_, i| fields.update(|f| f[7] = 5 + (i % 2) as u32)),
+            t,
+            change: Box::new(move |i| fields.update(|f| f[7] = 5 + (i % 2) as u32)),
         });
         let fields_cell: Rc<RefCell<Vec<Signal<u32>>>> = Rc::new(RefCell::new(Vec::new()));
         let fields_for_mount = Rc::clone(&fields_cell);
-        let mut laid = mount_b(|r| {
+        let mut t = mounted_over_signals(|r| {
             let fields: Vec<Signal<u32>> = initial.iter().map(|v| r.signal(*v)).collect();
             fields_for_mount.replace(fields.clone());
             FormB {
                 fields: Rc::new(fields),
             }
         });
-        let w = laid.with_build_owner_mut(|owner| owner.writer_source());
+        let w = t.platform().writer();
         let field7 = fields_cell.borrow()[7];
         out.push(Scenario {
             name: "form 20: keystroke in one field",
             variant: "B signals",
-            laid,
-            change: Box::new(move |_, i| {
+            t,
+            change: Box::new(move |i| {
                 w.write(|ctx| field7.set(ctx, 5 + (i % 2) as u32))
                     .expect("field alive");
             }),
@@ -494,27 +489,27 @@ fn scenarios() -> Vec<Scenario> {
     // 5. Setting read by 600 cells across three screens.
     {
         let unit = OwnerState::new(1u32);
-        let laid = lay_out(AppA { unit: unit.clone() }, loose(4096.0));
+        let t = mounted(AppA { unit: unit.clone() });
         out.push(Scenario {
             name: "setting read by 3x200 cells",
             variant: "A setState",
-            laid,
-            change: Box::new(move |_, i| unit.update(|u| *u = 1 + (i as u32 % 2))),
+            t,
+            change: Box::new(move |i| unit.update(|u| *u = 1 + (i as u32 % 2))),
         });
         let unit_cell: Rc<RefCell<Option<Signal<u32>>>> = Rc::new(RefCell::new(None));
         let unit_for_mount = Rc::clone(&unit_cell);
-        let mut laid = mount_b(|r| {
+        let mut t = mounted_over_signals(|r| {
             let unit = r.signal(1u32);
             unit_for_mount.replace(Some(unit));
             AppB { unit }
         });
-        let w = laid.with_build_owner_mut(|owner| owner.writer_source());
+        let w = t.platform().writer();
         let unit = unit_cell.borrow().expect("mounted");
         out.push(Scenario {
             name: "setting read by 3x200 cells",
             variant: "B signals",
-            laid,
-            change: Box::new(move |_, i| {
+            t,
+            change: Box::new(move |i| {
                 w.write(|ctx| unit.set(ctx, 1 + (i as u32 % 2)))
                     .expect("unit alive");
             }),
@@ -524,16 +519,16 @@ fn scenarios() -> Vec<Scenario> {
     // 6. Idle: no change at all.
     {
         let values = OwnerState::new((0..LIST_ROWS as u32).collect::<Vec<_>>());
-        let laid = lay_out(ListA { values }, loose(4096.0));
+        let t = mounted(ListA { values });
         out.push(Scenario {
             name: "idle frame (list 10k mounted)",
             variant: "A setState",
-            laid,
-            change: Box::new(|_, _| {}),
+            t,
+            change: Box::new(|_| {}),
         });
         let rows: Rc<RefCell<Vec<Signal<u32>>>> = Rc::new(RefCell::new(Vec::new()));
         let rows_for_mount = Rc::clone(&rows);
-        let laid = mount_b(|r| {
+        let t = mounted_over_signals(|r| {
             rows_for_mount.replace((0..LIST_ROWS as u32).map(|v| r.signal(v)).collect());
             ListB {
                 count: r.signal(LIST_ROWS),
@@ -543,8 +538,8 @@ fn scenarios() -> Vec<Scenario> {
         out.push(Scenario {
             name: "idle frame (list 10k mounted)",
             variant: "B signals",
-            laid,
-            change: Box::new(|_, _| {}),
+            t,
+            change: Box::new(|_| {}),
         });
     }
 
@@ -574,15 +569,15 @@ fn print_counts_table(scenarios: &mut [Scenario]) {
     for scenario in &mut *scenarios {
         // Warm up once so the measured frame is a steady-state change, not the
         // first mutation after mount.
-        let _ = scenario.step(1);
-        let measured = scenario.step(2);
+        scenario.step(1);
+        let measured = scenario.counted_step(2);
         println!(
             "| {} | {} | {} | {} | {} |",
             scenario.name,
             scenario.variant,
             measured.build.elements_built,
             reasons(&measured.build),
-            measured.layout_roots
+            measured.pipeline.layout_roots
         );
         debug_assert!(
             measured.build.count(RebuildReason::SignalChange) == 0

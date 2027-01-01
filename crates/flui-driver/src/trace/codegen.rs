@@ -15,7 +15,7 @@ use flui_protocol::tree::WindowId;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
-use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_protocol::wire::{ActionName, CheckedState, Role};
 use serde_json::Value;
 
 use super::format::Privacy;
@@ -1361,7 +1361,7 @@ fn state_matcher(state: &StateFilter) -> Option<&'static str> {
         set(&mut required);
         *state == required
     };
-    if only(|state| state.checked = Some(Checked::True)) {
+    if only(|state| state.checked = Some(CheckedState::True)) {
         Some("checked()")
     } else if only(|state| state.disabled = Some(false)) {
         Some("enabled()")

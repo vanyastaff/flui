@@ -147,6 +147,7 @@ impl<'runtime> PresentationSampling<'runtime> {
                     return;
                 }
                 let driver = presentation.vsync_driver();
+                presentation.samples_at(runtime.track_time(now));
                 let tick = presentation.motion_tick(raw);
                 presentation.sampled_motion_tick.set(Some(tick));
                 let was_running =
@@ -579,7 +580,7 @@ mod tests {
         HitMetadata, HitTestEntry, HitTestHandle, HitTestProbe, HitTestResult,
         InteractionDispatchError, LocalPayloadTarget,
     };
-    use flui_platform::transfer::data::{DropFeedback, TransferActions};
+    use flui_platform::transfer::{DropFeedback, TransferActions};
 
     use super::*;
 

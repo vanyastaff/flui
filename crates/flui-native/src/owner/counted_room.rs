@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_foundation::FrameStamp;
 use web_time::Instant;
 
-use super::frame_hold::Begun;
+use super::frame_hold::FrameStart;
 use super::frame_lead::ChainState;
 use super::frame_turns::{Awaits, FrameTurns};
 
@@ -68,8 +68,8 @@ impl CountedRoom {
 
     /// A frame of the window has `begun` at `now`: with room or, as an overrun,
     /// without, and then what its present lacks stays unpaid.
-    pub(crate) fn frame_starts(&mut self, begun: Begun, now: Instant) {
-        self.turns.frame_starts(begun.start, now);
+    pub(crate) fn on_frame_started(&mut self, begun: FrameStart, now: Instant) {
+        self.turns.on_frame_started(begun.start, now);
         let needed = self.on_their_way().saturating_add(1);
         if begun.overrun && self.taken < needed {
             self.unpaid = self.unpaid.saturating_add(self.taken.abs_diff(needed));
@@ -165,20 +165,20 @@ impl CountedRoom {
         })
     }
 
-    /// A present is made, of `frame` where it shows one ([`FrameTurns::presents`]).
+    /// A present is made, of `frame` where it shows one ([`FrameTurns::on_present`]).
     ///
     /// A present with no room taken for it takes its own here with `take`, where
     /// the chain has it: such a frame may be followed by none that waits (a covered
     /// window's), and what the chain gives back meanwhile would add up past the most
     /// its signal counts, where the rest is lost. Where the chain has none, it
     /// leaves what is on its way short of one.
-    pub(crate) fn presents(
+    pub(crate) fn on_present(
         &mut self,
         frame: Option<FrameStamp>,
         now: Instant,
         take: impl FnOnce() -> bool,
     ) {
-        self.turns.presents(frame, now);
+        self.turns.on_present(frame, now);
         if self.taken > self.on_their_way() || !take() {
             self.taken = self.taken.saturating_sub(1);
         }
@@ -186,14 +186,14 @@ impl CountedRoom {
 
     /// Another chain replaced this one, empty: what was taken of this one is gone
     /// with it, while what is on its way presents to the other.
-    pub(crate) fn starts_over(&mut self) {
+    pub(crate) fn on_chain_replaced(&mut self) {
         (self.taken, self.unpaid) = (0, 0);
     }
 
     /// The chain holds `by` presents fewer than it did and takes back none of the
     /// room it gave: that much is taken from it, for no present, before the next
     /// frame starts.
-    pub(crate) fn holds_fewer(&mut self, by: u32) {
+    pub(crate) fn reduce_held(&mut self, by: u32) {
         self.taken = self.taken.saturating_sub(i64::from(by));
     }
 }
@@ -205,7 +205,7 @@ mod tests {
     use flui_foundation::GpuFrameTime;
 
     use super::super::frame_hold::{FrameHold, RoomWait};
-    use super::super::frame_lead::{Asked, Start, Ticket};
+    use super::super::frame_lead::{Start, StartQuery, Ticket};
     use super::super::frame_pace::FramePace;
     use super::*;
 
@@ -236,14 +236,14 @@ mod tests {
             if taken {
                 room.took();
             }
-            room.holds_fewer(1);
+            room.reduce_held(1);
             for left in (0..in_chain).rev() {
                 assert!(!room.has_room(take), "{} in it", left + 1);
                 signal.set(signal.get() + 1);
             }
             for _frame in 0..3 {
                 assert!(room.has_room(take), "none in it");
-                room.presents(None, Instant::now(), take);
+                room.on_present(None, Instant::now(), take);
                 assert!(!room.has_room(take), "one in it");
                 signal.set(signal.get() + 1);
             }
@@ -278,29 +278,29 @@ mod tests {
         assert!(room.has_room(take));
         assert!(room.has_room(take), "asked again");
         assert_eq!(signal.get(), 1, "taken once");
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         assert!(room.has_room(take));
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         assert!(!room.has_room(take), "both presents are in the chain");
 
         // The first leaves; a wait elsewhere takes its room.
         room.took();
         assert!(room.has_room(take));
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         // One more, forced past a full chain, then two leave it.
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         signal.set(1);
         assert!(!room.has_room(take), "the forced one is paid for first");
         assert_eq!(signal.get(), 0);
         signal.set(1);
         assert!(room.has_room(take));
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
 
         // The chain gives nothing for a grace: the frame goes ahead, and the
         // next one waits for one present. Both leave at once.
         assert!(!room.has_room(take));
-        room.frame_starts(BEGUN_WITHOUT_ROOM, Instant::now());
-        room.presents(None, Instant::now(), take);
+        room.on_frame_started(BEGUN_WITHOUT_ROOM, Instant::now());
+        room.on_present(None, Instant::now(), take);
         assert!(!room.has_room(take));
         signal.set(1);
         assert!(room.has_room(take), "one present is enough");
@@ -344,10 +344,10 @@ mod tests {
         let mut room = CountedRoom::default();
         assert!(room.is_empty(2, take), "nothing was presented");
         for _frame in 0..3 {
-            room.presents(None, Instant::now(), take);
+            room.on_present(None, Instant::now(), take);
             assert!(room.has_room(take));
             assert!(!room.is_empty(2, take), "one of two is in it");
-            room.presents(None, Instant::now(), take);
+            room.on_present(None, Instant::now(), take);
             assert!(!room.has_room(take), "both are");
             shows_one();
             assert!(!room.is_empty(2, take), "the other still is");
@@ -358,11 +358,11 @@ mod tests {
         // A frame goes ahead of a chain that did not answer: three are in it, and
         // each leaves by a wait's end or by a look.
         for waited in [true, false] {
-            room.presents(None, Instant::now(), take);
-            room.presents(None, Instant::now(), take);
+            room.on_present(None, Instant::now(), take);
+            room.on_present(None, Instant::now(), take);
             assert!(!room.has_room(take));
-            room.frame_starts(BEGUN_WITHOUT_ROOM, Instant::now());
-            room.presents(None, Instant::now(), take);
+            room.on_frame_started(BEGUN_WITHOUT_ROOM, Instant::now());
+            room.on_present(None, Instant::now(), take);
             for left in [2, 1, 0] {
                 if waited {
                     room.took();
@@ -377,23 +377,23 @@ mod tests {
         // present before it in there.
         let mut one = CountedRoom::default();
         signal.set(1);
-        one.presents(None, Instant::now(), take);
+        one.on_present(None, Instant::now(), take);
         assert!(!one.has_room(take));
-        one.frame_starts(BEGUN_WITHOUT_ROOM, Instant::now());
+        one.on_frame_started(BEGUN_WITHOUT_ROOM, Instant::now());
         assert!(!one.is_empty(1, take));
         shows_one();
         assert!(one.is_empty(1, take));
 
         // Two of three leave at once: room for one frame more, and no third.
-        room.presents(None, Instant::now(), take);
-        room.presents(None, Instant::now(), take);
-        room.frame_starts(BEGUN_WITHOUT_ROOM, Instant::now());
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
+        room.on_frame_started(BEGUN_WITHOUT_ROOM, Instant::now());
+        room.on_present(None, Instant::now(), take);
         shows_one();
         shows_one();
         assert!(!room.is_empty(2, take));
         assert!(room.has_room(take));
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         assert!(!room.has_room(take), "both are");
     }
 
@@ -422,7 +422,7 @@ mod tests {
             room.sent(frame(number));
         }
         assert!(!room.has_room(take), "both are on their way");
-        room.presents(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
         assert!(!room.has_room(take), "one is in the chain");
         assert!(!room.is_empty(2, take));
         signal.set(1);
@@ -434,11 +434,11 @@ mod tests {
         room.sent(frame(4));
         assert!(!room.has_room(take));
 
-        room.frame_starts(BEGUN_WITHOUT_ROOM, Instant::now());
+        room.on_frame_started(BEGUN_WITHOUT_ROOM, Instant::now());
         assert!(room.has_room(take), "its grace is over");
         room.sent(frame(5));
         for number in [2, 4, 5] {
-            room.presents(Some(frame(number)), Instant::now(), take);
+            room.on_present(Some(frame(number)), Instant::now(), take);
         }
         signal.set(3);
         assert!(room.has_room(take), "all three left the chain");
@@ -480,7 +480,7 @@ mod tests {
         assert!(!room.turns.ticked());
         assert!(room.tick_has_room(start, interval, 2, || true));
         assert!(room.turns.ticked());
-        room.frame_starts(BEGUN, start);
+        room.on_frame_started(BEGUN, start);
         assert!(!room.turns.ticked(), "the frame shows what it drew");
         assert!(!room.tick_has_room(start + interval / 2, interval, 2, || true));
         assert!(!room.turns.ticked(), "it had no room");
@@ -520,9 +520,9 @@ mod tests {
             let take = || takes(&signal);
             let mut room = CountedRoom::default();
             assert!(room.has_room(take));
-            room.frame_starts(begun(due.map(at)), at(starts));
+            room.on_frame_started(begun(due.map(at)), at(starts));
             room.sent(frame(1));
-            room.presents(Some(frame(1)), at(starts + 1), take);
+            room.on_present(Some(frame(1)), at(starts + 1), take);
             for &(look, has) in looks {
                 signal.set(signal.get() + u32::from(look == shown));
                 assert_eq!(
@@ -539,31 +539,31 @@ mod tests {
             let take = || takes(&signal);
             let mut room = CountedRoom::default();
             assert!(room.has_room(take));
-            room.frame_starts(begun(Some(at(32))), start);
+            room.on_frame_started(begun(Some(at(32))), start);
             assert_eq!(room.tick_has_room(at(2), INTERVAL, holds, take), has);
             assert!(!room.tick_has_room(at(17), INTERVAL, holds, take));
         }
 
         // One that is drawn for longer than it had.
         let mut room = CountedRoom::default();
-        room.frame_starts(begun(Some(at(16))), start);
+        room.on_frame_started(begun(Some(at(16))), start);
         assert!(!room.tick_has_room(at(15), INTERVAL, 2, || true));
         assert!(room.tick_has_room(at(16), INTERVAL, 2, || true));
 
         let mut room = CountedRoom::default();
-        room.frame_starts(begun(Some(at(16))), start);
+        room.on_frame_started(begun(Some(at(16))), start);
         assert!(!room.tick_has_room(at(1), INTERVAL, 2, || true));
         room.turns.window_rests();
         assert!(room.tick_has_room(at(2), INTERVAL, 2, || true));
-        room.frame_starts(begun(Some(at(16))), start);
+        room.on_frame_started(begun(Some(at(16))), start);
         room.sent(frame(1));
-        room.presents(Some(frame(1)), at(1), || true);
-        room.starts_over();
+        room.on_present(Some(frame(1)), at(1), || true);
+        room.on_chain_replaced();
         assert!(room.tick_has_room(at(2), INTERVAL, 2, || true));
     }
 
     /// A frame that starts with room, on a display whose pace is not known.
-    const BEGUN: Begun = Begun {
+    const BEGUN: FrameStart = FrameStart {
         overrun: false,
         start: None,
         pace: None,
@@ -571,7 +571,7 @@ mod tests {
     };
 
     /// One that went ahead without.
-    const BEGUN_WITHOUT_ROOM: Begun = Begun {
+    const BEGUN_WITHOUT_ROOM: FrameStart = FrameStart {
         overrun: true,
         start: None,
         pace: None,
@@ -579,8 +579,8 @@ mod tests {
     };
 
     /// One that is to be seen at the refresh `due`.
-    fn begun(due: Option<Instant>) -> Begun {
-        Begun {
+    fn begun(due: Option<Instant>) -> FrameStart {
+        FrameStart {
             overrun: false,
             start: Some(Start {
                 ticket: Ticket {
@@ -626,27 +626,27 @@ mod tests {
             assert!(room.has_room(take));
             room.sent(frame(number));
         }
-        room.presents(Some(frame(1)), Instant::now(), take);
-        room.presents(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
         room.settled(Some(frame(1)));
         // The second present of the first took room of its own.
         assert_eq!((room.turns.on_their_way(), signal.get()), (1, 0));
         assert!(!room.has_room(take), "one is left, which the second needs");
 
-        room.starts_over();
+        room.on_chain_replaced();
         signal.set(2);
         assert!(room.has_room(take), "another chain holds two");
         assert_eq!(signal.get(), 0, "one of them the second's");
         room.sent(frame(3));
         room.sent(frame(4));
-        room.presents(Some(frame(4)), Instant::now(), take);
+        room.on_present(Some(frame(4)), Instant::now(), take);
         assert_eq!(
             room.turns.on_their_way(),
             0,
             "nothing presents a frame before it"
         );
 
-        room.starts_over();
+        room.on_chain_replaced();
         signal.set(1);
         assert!(room.has_room(take));
         room.sent(frame(5));
@@ -808,7 +808,7 @@ mod tests {
             };
             let shown = frame(self.frames - self.unshown.len() as u64);
             let (now, signal) = (self.at(), &self.signal);
-            (self.room).presents(Some(shown), now, || takes(signal));
+            (self.room).on_present(Some(shown), now, || takes(signal));
             let gpu_free = self.chain.back().map_or(0, |last| last.done);
             let work = if tick { self.tick } else { self.window.frame };
             let done = gpu_free.max(self.now) + work.gpu;
@@ -839,7 +839,7 @@ mod tests {
             let (now, signal) = (self.at(), &self.signal);
             let refreshed = self.now - self.now % Self::REFRESH;
             let at = |ms| self.started + Duration::from_millis(ms);
-            let asked = Asked {
+            let asked = StartQuery {
                 chain: (self.room).state_for_frame(self.depth, || takes(signal)),
                 refreshed: Some(at(refreshed)),
                 left: Some(at(refreshed)),
@@ -857,7 +857,7 @@ mod tests {
                     }
                     FrameHold::Free => {
                         let refresh = Duration::from_millis(Self::REFRESH);
-                        Some(wait.starts(Some(FramePace::of(refresh, false)), now))
+                        Some(wait.start_frame(Some(FramePace::of(refresh, false)), now))
                     }
                     _ => None,
                 },
@@ -877,7 +877,7 @@ mod tests {
                     let since = (due - self.started).as_millis();
                     u64::try_from(since).unwrap() / Self::REFRESH
                 });
-                self.room.frame_starts(begun, now);
+                self.room.on_frame_started(begun, now);
             }
             begun.is_some()
         }
@@ -1231,9 +1231,9 @@ mod tests {
             !room.tick_has_room(start, INTERVAL, 2, take),
             "one on its way"
         );
-        room.presents(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
         assert!(room.tick_has_room(start, INTERVAL, 2, take), "it presented");
-        room.presents(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
         assert_eq!(signal.get(), 1, "each took one");
 
         // A frame waits, and its window's thread is away for long.
@@ -1248,7 +1248,7 @@ mod tests {
             room.tick_has_room(start + 2 * INTERVAL, INTERVAL, 2, take),
             "nobody asks for it"
         );
-        room.presents(Some(frame(1)), Instant::now(), take);
+        room.on_present(Some(frame(1)), Instant::now(), take);
 
         // It asks again, and starts.
         signal.set(1);
@@ -1311,7 +1311,7 @@ mod tests {
         assert!(room.tick_has_room(start, INTERVAL, 2, take));
         assert!(!room.tick_settled(), "no frame waits");
         assert!(room.tick_has_room(start, INTERVAL, 2, take));
-        room.presents(None, Instant::now(), take);
+        room.on_present(None, Instant::now(), take);
         assert!(!room.has_room(take), "the tick presented with it");
         signal.set(1);
         assert!(room.has_room(take));
@@ -1329,7 +1329,7 @@ mod tests {
     /// Red-check: leave it the frame that waits, which asked long ago.
     /// ```diff
     /// src/owner/counted_room.rs
-    /// -        self.turns.frame_starts(begun.start, now);
+    /// -        self.turns.on_frame_started(begun.start, now);
     /// ```
     #[test]
     fn a_tick_waits_for_a_frame_that_went_ahead() {
@@ -1340,14 +1340,14 @@ mod tests {
         let started = asked + 6 * INTERVAL;
         let mut room = CountedRoom::default();
         asks(&mut room, false, asked);
-        room.frame_starts(BEGUN_WITHOUT_ROOM, started);
+        room.on_frame_started(BEGUN_WITHOUT_ROOM, started);
         assert!(!room.tick_has_room(started, INTERVAL, 2, take));
         assert!(room.tick_has_room(started + INTERVAL, INTERVAL, 2, take));
 
         // Its handler panicked, so nothing said that it is over.
         let next = started + 10 * INTERVAL;
         asks(&mut room, true, next);
-        room.frame_starts(BEGUN, next);
+        room.on_frame_started(BEGUN, next);
         assert!(
             !room.tick_has_room(next, INTERVAL, 2, take),
             "the next started"
@@ -1379,13 +1379,13 @@ mod tests {
             };
             let mut room = CountedRoom::default();
             for _present in 0..MOST * 3 {
-                room.presents(None, Instant::now(), take);
+                room.on_present(None, Instant::now(), take);
                 // It leaves the chain at the next refresh.
                 signal.set((signal.get() + 1).min(MOST));
             }
             for _frame in 0..depth {
                 assert!(room.has_room(take), "a chain of {depth}");
-                room.presents(None, Instant::now(), take);
+                room.on_present(None, Instant::now(), take);
             }
             assert!(!room.has_room(take), "a chain of {depth} is full");
         }

@@ -5,7 +5,7 @@ use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 use super::super::{
     camera::Camera3d,
     mesh::MAX_MESH_INDICES,
-    model::{Followed, Held, Node, NodeLight, Place, Pose},
+    model::{InstanceAnchor, InstanceMotion, Node, NodeLight, Place, Pose},
     morph::MorphWeights3d,
     scene::{MeshInstance3d, Scene3d},
 };
@@ -23,12 +23,12 @@ const MAX_SCENE_INSTANCES: usize = 16_384;
 const MAX_SCENE_LIGHTS: usize = 1_024;
 
 /// The nodes of a file's scene and what they hold, the instances of `scene` not yet put in their place.
-pub(super) struct Placed {
+pub(super) struct PlacedNodes {
     pub(super) scene: Scene3d,
     /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
-    pub(super) held: Vec<Held>,
+    pub(super) held: Vec<InstanceMotion>,
     /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
     pub(super) weights: Vec<(usize, MorphWeights3d)>,
     pub(super) lights: Vec<(usize, NodeLight)>,
@@ -38,14 +38,14 @@ pub(super) struct Placed {
 
 /// What the scene of `root` holds: what its nodes name, or every one of `meshes` as it stands where the
 /// file has no node.
-pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbError> {
+pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<PlacedNodes, GlbError> {
     let nodes = root.get("nodes").and_then(JsonValue::as_arr).unwrap_or(&[]);
     let mut walk = Walk {
         nodes,
         meshes,
         lights: Lights::read(root),
         bent: [0; 3],
-        placed: Placed {
+        placed: PlacedNodes {
             scene: Scene3d::new(Camera3d::default()),
             nodes: Vec::new(),
             held: Vec::new(),
@@ -107,7 +107,7 @@ struct Walk<'a> {
     /// The vertices, the indices and the offsets of the instances that bend, each of which is bent and looked
     /// through on its own.
     bent: [usize; 3],
-    placed: Placed,
+    placed: PlacedNodes,
 }
 
 impl Walk<'_> {
@@ -182,8 +182,8 @@ impl Walk<'_> {
                     return Err(GlbError::InvalidAccessor);
                 }
             }
-            self.placed.held.push(Held {
-                by: skin.map_or(Followed::Node(node), Followed::Skin),
+            self.placed.held.push(InstanceMotion {
+                by: skin.map_or(InstanceAnchor::Node(node), InstanceAnchor::Skin),
                 weights,
             });
         }

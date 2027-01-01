@@ -852,7 +852,7 @@ fn a_hello_names_its_role_only_when_it_observes() {
 /// the report.
 #[test]
 fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
-    use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
+    use flui_protocol::reload::{ReloadReason, ReloadReply, ReloadReport, ReloadTier};
 
     let report = round_trips::<ReloadReport>(json!({
         "outcome": { "applied": { "tier": "restart" } },
@@ -861,7 +861,7 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
     }));
     assert_eq!(
         report,
-        ReloadReport::new(Reloaded::applied(ReloadTier::Restart), 900).reason(
+        ReloadReport::new(ReloadReply::applied(ReloadTier::Restart), 900).reason(
             ReloadReason::Shape {
                 file: "logic/src/lib.rs".to_owned(),
                 item: "struct Counter".to_owned(),
@@ -877,7 +877,7 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
     }))
     .expect("a newer reason reads");
     assert_eq!(newer.reason, Some(ReloadReason::Unknown));
-    assert_eq!(newer.outcome, Reloaded::Unchanged);
+    assert_eq!(newer.outcome, ReloadReply::Unchanged);
     for (reason, kind) in [
         (ReloadReason::NotRunning, "not_running"),
         (ReloadReason::Requested, "requested"),
@@ -895,7 +895,8 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
 #[test]
 fn a_reload_report_names_why_it_replaced_the_process() {
     use flui_protocol::reload::{
-        ProcessFallback, ReloadReport, ReloadTier, Reloaded, RestartFailureKind, UnappliedSetting,
+        ProcessFallback, ReloadReply, ReloadReport, ReloadTier, RestartFailureKind,
+        UnappliedSetting,
     };
 
     let report = round_trips::<ReloadReport>(json!({
@@ -905,7 +906,7 @@ fn a_reload_report_names_why_it_replaced_the_process() {
     }));
     assert_eq!(
         report,
-        ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 10_400)
+        ReloadReport::new(ReloadReply::applied(ReloadTier::ProcessRestart), 10_400)
             .fallback(ProcessFallback::NoOutcome { waited_ms: 10_000 })
     );
     for (fallback, spelled) in [
@@ -952,7 +953,10 @@ fn a_reload_report_names_why_it_replaced_the_process() {
     }))
     .expect("a newer cause reads");
     assert_eq!(newer.fallback, Some(ProcessFallback::Unknown));
-    assert_eq!(newer.outcome, Reloaded::applied(ReloadTier::ProcessRestart));
+    assert_eq!(
+        newer.outcome,
+        ReloadReply::applied(ReloadTier::ProcessRestart)
+    );
 }
 
 /// What the process did with a build is the `app.reloaded` event: it names the version and the outcome
@@ -1054,7 +1058,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
 #[test]
 fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
     use flui_protocol::reload::{
-        MAX_VIEWS_BEHIND, ProcessOutcome, ReloadReport, Reloaded, ViewsBehind,
+        MAX_VIEWS_BEHIND, ProcessOutcome, ReloadReply, ReloadReport, ViewsBehind,
     };
 
     let behind = ["Column<(Text,)>", "Row<(Text,)>"]
@@ -1078,10 +1082,10 @@ fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
             },
             "elapsed_ms": 2560
         })),
-        ReloadReport::new(Reloaded::reassembled(behind), 2560)
+        ReloadReport::new(ReloadReply::reassembled(behind), 2560)
     );
     assert_eq!(
-        serde_json::to_value(Reloaded::reassembled(ViewsBehind::new())).expect("serializes"),
+        serde_json::to_value(ReloadReply::reassembled(ViewsBehind::new())).expect("serializes"),
         json!({ "applied": { "tier": "reassemble" } }),
         "none behind is left out"
     );
@@ -1119,7 +1123,7 @@ fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
 /// bound, leaves them out when there are none, and a reload at a higher tier names none.
 #[test]
 fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
-    use flui_protocol::reload::{KeptBody, MAX_KEPT_BODIES, ReloadReport, ReloadTier, Reloaded};
+    use flui_protocol::reload::{KeptBody, MAX_KEPT_BODIES, ReloadReply, ReloadReport, ReloadTier};
 
     let body = |n: usize| KeptBody::new("src/lib.rs".to_owned(), format!("helper{n}"));
     assert_eq!(
@@ -1133,29 +1137,30 @@ fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
             "elapsed_ms": 900
         })),
         ReloadReport::new(
-            Reloaded::applied(ReloadTier::Reassemble).kept([body(0)]),
+            ReloadReply::applied(ReloadTier::Reassemble).kept([body(0)]),
             900
         )
     );
-    let named = Reloaded::applied(ReloadTier::Reassemble).kept((0..MAX_KEPT_BODIES + 3).map(body));
-    let Reloaded::Applied { kept, .. } = &named else {
+    let named =
+        ReloadReply::applied(ReloadTier::Reassemble).kept((0..MAX_KEPT_BODIES + 3).map(body));
+    let ReloadReply::Applied { kept, .. } = &named else {
         panic!("a reassemble stays applied: {named:?}");
     };
     assert_eq!(kept.len(), MAX_KEPT_BODIES);
     assert_eq!(
-        Reloaded::applied(ReloadTier::Reassemble)
+        ReloadReply::applied(ReloadTier::Reassemble)
             .kept([body(0)])
             .kept([body(1)]),
-        Reloaded::applied(ReloadTier::Reassemble).kept([body(1)]),
+        ReloadReply::applied(ReloadTier::Reassemble).kept([body(1)]),
         "the bodies named last replace the earlier ones"
     );
     assert_eq!(
-        Reloaded::applied(ReloadTier::Restart).kept([body(0)]),
-        Reloaded::applied(ReloadTier::Restart),
+        ReloadReply::applied(ReloadTier::Restart).kept([body(0)]),
+        ReloadReply::applied(ReloadTier::Restart),
         "a restart applies every body"
     );
     assert_eq!(
-        serde_json::to_value(Reloaded::applied(ReloadTier::Reassemble).kept([]))
+        serde_json::to_value(ReloadReply::applied(ReloadTier::Reassemble).kept([]))
             .expect("serializes"),
         json!({ "applied": { "tier": "reassemble" } })
     );
@@ -1164,7 +1169,7 @@ fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
     over.as_array_mut()
         .expect("an array")
         .push(json!("not a body"));
-    let refused = serde_json::from_value::<Reloaded>(json!({
+    let refused = serde_json::from_value::<ReloadReply>(json!({
         "applied": { "tier": "reassemble", "kept": over }
     }))
     .expect_err("more than the bound is refused");

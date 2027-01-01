@@ -2,9 +2,9 @@
 //! state and the frame-rate hold.
 
 use flui_animation::__runtime::VsyncDriver;
-use flui_animation::{FrameTick, Vsync};
+use flui_animation::{FrameTick, NextTick, Vsync};
 use flui_scheduler::FrameClock;
-use web_time::Duration;
+use web_time::{Duration, Instant};
 
 use super::PresentationState;
 use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
@@ -75,6 +75,42 @@ impl PresentationState {
             && !self.motion_is_paused()
     }
 
+    /// Takes down, after a frame, until when the window shows each running animation by itself
+    /// (ADR-0641). A time that has come, or that the clock cannot tell, is none: such an animation asks
+    /// for the next frame, which the window paces as it does any. Runs each
+    /// [`TickDemand`](flui_animation::TickDemand), which may be an application's.
+    pub(crate) fn settle_next_tick(&self) {
+        // What stands if one of them panics.
+        self.sleeps_until.set(None);
+        let NextTick::At(at) = self.vsync_driver.vsync().next_tick() else {
+            return;
+        };
+        let at = flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at);
+        self.sleeps_until
+            .set(at.filter(|at| *at > self.clock.now()));
+    }
+
+    /// Whether a running animation asks this presentation for the next frame, rather than for one at a
+    /// later time of its own, until which the window shows it by itself (ADR-0641).
+    pub(crate) fn animation_asks_next_frame(&self) -> bool {
+        !self.motion_is_paused()
+            && self.vsync_driver.vsync().has_running()
+            && (self.sleeps_until.get()).is_none_or(|until| self.clock.now() >= until)
+    }
+
+    /// The instant at which the running animations want a frame, where they want none sooner and a
+    /// frame at it serves them: none while this presentation cannot be seen or its sink is full, whose
+    /// settlement wakes it, and none while a dropped frame waits for its retry, which ticks them.
+    pub(crate) fn tick_served_at(&self) -> Option<Instant> {
+        let until = self.sleeps_until.get()?;
+        let waits = !self.is_shown()
+            || self.motion_is_paused()
+            || self.frames_in_flight().is_saturated()
+            || self.device_abandoned()
+            || self.failure_retry_at().is_some();
+        (!waits && self.vsync_driver.vsync().has_running()).then_some(until)
+    }
+
     /// Whether this presentation can draw: it is neither hidden nor closing.
     pub(crate) fn is_shown(&self) -> bool {
         !self.closing_requested.get() && !self.clock.is_hidden()
@@ -90,9 +126,31 @@ impl PresentationState {
     }
 
     /// Whether this presentation wants the display's highest refresh rate right
-    /// now: an animation runs or a pointer is down.
+    /// now: an animation runs, raster-side motion tracks are moving, or a pointer is down.
     pub(crate) fn wants_high_frame_rate(&self, frames_enabled: bool) -> bool {
-        self.animation_running(frames_enabled) || self.gestures.active_pointer_count() != 0
+        self.animation_running(frames_enabled)
+            || (frames_enabled
+                && self.is_shown()
+                && (self.tracks_rest().is_some() || self.owes_tracks()))
+            || self.gestures.active_pointer_count() != 0
+    }
+
+    /// When demand is sustained solely by finite raster-side motion tracks
+    /// (no UI-thread animation or active pointer contact), returns the instant
+    /// those tracks settle so the governor can re-evaluate and start its hold.
+    pub(crate) fn frame_rate_recheck_at(&self, frames_enabled: bool) -> Option<web_time::Instant> {
+        if !frames_enabled
+            || !self.is_shown()
+            || self.animation_running(frames_enabled)
+            || self.gestures.active_pointer_count() != 0
+            || self.owes_tracks()
+        {
+            return None;
+        }
+        match self.tracks_rest() {
+            Some(super::TracksRest::At(rest)) => Some(rest),
+            _ => None,
+        }
     }
 
     pub(crate) fn motion_policy(&self) -> flui_animation::MotionPolicy {

@@ -309,7 +309,7 @@ impl Recorder<'_, '_> {
                 },
                 content: node.content(),
             }),
-            Site::Node(..) => None,
+            Site::Node(_) => None,
         };
         let bounds = chunk.commands().bounds();
         match scope.finish(self.backend.painter_mut(), origin) {
@@ -597,13 +597,9 @@ impl SceneVisitor for Recorder<'_, '_> {
         if self.record_halves(site, item) || self.record_crossing(site, item) {
             return Step::SkipSubtree;
         }
-        if let Site::Node(version, id) = site {
+        if let Site::Node(node) = site {
             self.counters.nodes_entered = self.counters.nodes_entered.saturating_add(1);
-            if let Some(node) = version.node(id) {
-                self.backend
-                    .painter_mut()
-                    .sync_scene_node(id, node.content());
-            }
+            (self.backend.painter_mut()).sync_scene_node(node.id(), node.content());
         }
         if !self.begin_entry(site, item) {
             return Step::SkipSubtree;

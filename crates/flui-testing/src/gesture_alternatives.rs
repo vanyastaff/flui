@@ -184,13 +184,13 @@ struct Run<'a, M> {
 }
 
 /// A mounted copy, its model reading and the initial model.
-struct Mounted<M> {
+struct MountedCopy<M> {
     t: Tester,
     alternatives: GestureAlternatives,
     model: Rc<dyn Fn() -> M>,
 }
 
-impl<M> Mounted<M> {
+impl<M> MountedCopy<M> {
     /// The path is over: what it left was read, and the screen of a subject is its own test's to
     /// audit.
     fn end(self) {
@@ -276,12 +276,12 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         self.escape_changes_nothing(commands.first().map(|(label, ..)| label.as_str()), &initial);
     }
 
-    fn mount(&self) -> Mounted<M> {
+    fn mount(&self) -> MountedCopy<M> {
         let subject = (self.check.mount)();
         let view = flui_view::environment::PlatformConvention::new(PLATFORM, subject.view);
         let mut t = Tester::mount_in(view, TestWindow::new(self.check.window));
         t.pump();
-        Mounted {
+        MountedCopy {
             t,
             alternatives: subject.alternatives,
             model: subject.model,
@@ -294,7 +294,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         &mut self,
         label: &str,
         path: &str,
-        act: impl FnOnce(&mut Self, &mut Mounted<M>) -> Option<()>,
+        act: impl FnOnce(&mut Self, &mut MountedCopy<M>) -> Option<()>,
     ) -> Option<Outcome<M>> {
         let mut mounted = self.mount();
         if act(self, &mut mounted).is_none() {
@@ -306,7 +306,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         Some(Self::settle(mounted))
     }
 
-    fn settle(mut mounted: Mounted<M>) -> Outcome<M> {
+    fn settle(mut mounted: MountedCopy<M>) -> Outcome<M> {
         let step = Duration::from_millis(16);
         let mut elapsed = Duration::ZERO;
         while elapsed < SETTLE {
@@ -319,7 +319,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     }
 
     /// The model and the live-region announcements as they are now.
-    fn outcome(mounted: &mut Mounted<M>) -> Outcome<M> {
+    fn outcome(mounted: &mut MountedCopy<M>) -> Outcome<M> {
         Outcome {
             model: (mounted.model)(),
             announcements: tree(mounted)
@@ -399,7 +399,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         }
     }
 
-    fn invoke_custom_action(mounted: &mut Mounted<M>, label: &str) -> Option<()> {
+    fn invoke_custom_action(mounted: &mut MountedCopy<M>, label: &str) -> Option<()> {
         let (target, id) = {
             let tree = tree(mounted);
             tree.nodes().find_map(|node| {
@@ -427,7 +427,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     /// a list or grid with roving focus is entered once and walked by its
     /// arrows, onto the first node that offers it, the one the assistive
     /// path invokes.
-    fn focus_row(mounted: &mut Mounted<M>, label: &str) -> Option<()> {
+    fn focus_row(mounted: &mut MountedCopy<M>, label: &str) -> Option<()> {
         for _ in 0..MAX_TABS {
             press(mounted, &SingleActivator::named(NamedKey::Tab));
             mounted.t.pump();
@@ -449,7 +449,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     /// Walk focus from where it is to `target` with the arrow keys: along a
     /// row of a grid to its end, down a row, back along that row, and so on,
     /// which in a list (whose cross-axis arrows move nothing) walks it down.
-    fn walk_to(mounted: &mut Mounted<M>, target: NodeId) -> bool {
+    fn walk_to(mounted: &mut MountedCopy<M>, target: NodeId) -> bool {
         let mut along = NamedKey::ArrowRight;
         for _ in 0..MAX_TABS {
             for _ in 0..MAX_TABS {
@@ -478,14 +478,14 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     }
 
     /// Whether the focused node offers `label` as a custom action.
-    fn focus_offers(mounted: &mut Mounted<M>, label: &str) -> bool {
+    fn focus_offers(mounted: &mut MountedCopy<M>, label: &str) -> bool {
         tree(mounted)
             .focus()
             .is_some_and(|node| offers(&node, label))
     }
 
     /// The focused node.
-    fn focused(mounted: &mut Mounted<M>) -> Option<NodeId> {
+    fn focused(mounted: &mut MountedCopy<M>) -> Option<NodeId> {
         tree(mounted).focus().map(|node| node.id())
     }
 
@@ -643,7 +643,12 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         }
     }
 
-    fn open_menu(&mut self, mounted: &mut Mounted<M>, label: &str, opener: &Opener) -> Option<()> {
+    fn open_menu(
+        &mut self,
+        mounted: &mut MountedCopy<M>,
+        label: &str,
+        opener: &Opener,
+    ) -> Option<()> {
         match opener {
             Opener::SecondaryClick(device) => {
                 let center = row_center(mounted, label)?;
@@ -785,7 +790,7 @@ fn tap(device: PointerDevice, at: LogicalPoint) -> ActionSequence {
     press_at(device, at, PointerButton::Primary, PRESS)
 }
 
-fn tree<M>(mounted: &mut Mounted<M>) -> A11yTree {
+fn tree<M>(mounted: &mut MountedCopy<M>) -> A11yTree {
     mounted.t.platform().accessibility_tree()
 }
 
@@ -805,7 +810,7 @@ enum CompanionFailure {
 /// The published node the companion registered on `mounted`'s link names for
 /// `command`.
 fn companion_node<M>(
-    mounted: &mut Mounted<M>,
+    mounted: &mut MountedCopy<M>,
     command: &GestureCommand,
 ) -> Result<NodeId, CompanionFailure> {
     let Alternative::Companion(spec) = mounted.alternatives.alternative() else {
@@ -828,7 +833,7 @@ fn companion_node<M>(
     }
 }
 
-fn node_bounds<M>(mounted: &mut Mounted<M>, node: NodeId) -> Option<crate::a11y::A11yRect> {
+fn node_bounds<M>(mounted: &mut MountedCopy<M>, node: NodeId) -> Option<crate::a11y::A11yRect> {
     let tree = tree(mounted);
     let node = tree.nodes().find(|candidate| candidate.id() == node)?;
     tree.window_bounds(&node)
@@ -857,7 +862,7 @@ fn request(action: Action, target: NodeId, data: Option<ActionData>) -> ActionRe
 
 /// Press and release `activator`'s key with its modifiers; on-release
 /// activators match the release.
-fn press<M>(mounted: &mut Mounted<M>, activator: &SingleActivator) {
+fn press<M>(mounted: &mut MountedCopy<M>, activator: &SingleActivator) {
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
         let event = KeyEvent::new(
             state,
@@ -874,7 +879,7 @@ fn is_menu_item(role: Role) -> bool {
     matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::Button)
 }
 
-fn buttons<M>(mounted: &mut Mounted<M>) -> Vec<String> {
+fn buttons<M>(mounted: &mut MountedCopy<M>) -> Vec<String> {
     tree(mounted)
         .nodes()
         .filter(|node| node.role() == Role::Button)
@@ -886,7 +891,7 @@ fn buttons<M>(mounted: &mut Mounted<M>) -> Vec<String> {
 /// as assistive technology does, and answer its line: "Export, CSV" is "CSV" in
 /// the submenu "Export". Each part of the name is looked for in the menu the
 /// one before it opened, since the menus over it may have a line of that name.
-fn open_submenus<M>(mounted: &mut Mounted<M>, name: &str) -> Option<NodeId> {
+fn open_submenus<M>(mounted: &mut MountedCopy<M>, name: &str) -> Option<NodeId> {
     let mut label = name;
     let mut behind: Vec<NodeId> = Vec::new();
     loop {
@@ -937,18 +942,18 @@ fn offers(node: &A11yNode<'_>, label: &str) -> bool {
 }
 
 /// The window rect of the node offering `label` as a custom action: the row.
-fn row_center<M>(mounted: &mut Mounted<M>, label: &str) -> Option<LogicalPoint> {
+fn row_center<M>(mounted: &mut MountedCopy<M>, label: &str) -> Option<LogicalPoint> {
     let tree = tree(mounted);
     let row = tree.nodes().find(|node| offers(node, label))?;
     Some(center_of(tree.window_bounds(&row)?))
 }
 
-fn control_bounds<M>(mounted: &mut Mounted<M>, label: &str) -> Option<crate::a11y::A11yRect> {
+fn control_bounds<M>(mounted: &mut MountedCopy<M>, label: &str) -> Option<crate::a11y::A11yRect> {
     let tree = tree(mounted);
     let node = tree.find_by_role_and_label(Role::Button, label).ok()?;
     tree.window_bounds(&node)
 }
 
-fn control_center<M>(mounted: &mut Mounted<M>, label: &str) -> Option<LogicalPoint> {
+fn control_center<M>(mounted: &mut MountedCopy<M>, label: &str) -> Option<LogicalPoint> {
     control_bounds(mounted, label).map(center_of)
 }

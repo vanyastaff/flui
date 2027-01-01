@@ -18,7 +18,7 @@ use crate::build::apple_opening::ApplePlatform;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
 use crate::build::staging::{RunTool, ToolRunner};
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::declarations::{Build, Declarations};
 
 /// The most bytes a provisioning profile file is read with. A profile is
@@ -173,12 +173,12 @@ struct Profile {
     bytes: Vec<u8>,
     /// What it states and the certificate checked against it, read on a
     /// host that signs; `None` in a dry run on a host that cannot decode it.
-    decoded: Option<Decoded>,
+    decoded: Option<DecodedProfile>,
 }
 
 /// A decoded profile and the certificate that signs with it.
 #[derive(Debug, Clone, PartialEq)]
-struct Decoded {
+struct DecodedProfile {
     profile: ProvisioningProfile,
     /// The upper-case SHA-1 of the certificate that signs: the hash
     /// `identity` names, or the one the keychain holds under its common
@@ -363,7 +363,7 @@ impl Plan {
                         refusal,
                     }
                 })?;
-            Some(Decoded {
+            Some(DecodedProfile {
                 profile,
                 certificate: signing_certificate(&identity, request.list_identities)?,
             })

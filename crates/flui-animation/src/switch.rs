@@ -196,12 +196,13 @@ impl AnimationSwitch {
             (current, None, None)
         };
 
+        let initial_status = actual_current.status();
         let inner = AnimationSwitchInner {
             current: actual_current,
             next: actual_next,
             mode,
             on_switched: None,
-            last_status: None,
+            last_status: Some(initial_status),
             current_listener: None,
             next_listener: None,
             current_status_subscription: None,
@@ -276,98 +277,122 @@ impl AnimationSwitch {
             Self::make_status_callback(&inner_weak, self.owner.channels.statuses());
         let status_callback_for_handler = Rc::clone(&status_callback);
 
-        let value_handler = move |recovery: &mut RecoveryScope<'_>| {
-            if let Some(state) = inner_weak.upgrade() {
-                let (current, next, mode) = {
-                    let inner = state.borrow();
-                    if inner.disposed {
+        let make_value_handler = move |source: Weak<dyn Animation<f64>>| {
+            let inner_weak = Weak::clone(&inner_weak);
+            let notifier = Rc::clone(&notifier);
+            let status_callback_for_handler = Rc::clone(&status_callback_for_handler);
+            move |recovery: &mut RecoveryScope<'_>| {
+                if let Some(state) = inner_weak.upgrade() {
+                    let (current, next, mode) = {
+                        let inner = state.borrow();
+                        if inner.disposed {
+                            return;
+                        }
+                        (Rc::clone(&inner.current), inner.next.clone(), inner.mode)
+                    };
+                    // Parent methods are user code and may re-enter this switch.
+                    let should_switch = if let (Some(mode), Some(next)) = (mode, &next) {
+                        let current_value = current.value();
+                        let next_value = next.value();
+
+                        match mode {
+                            SwitchMode::Minimize => next_value <= current_value,
+                            SwitchMode::Maximize => next_value >= current_value,
+                        }
+                    } else {
+                        false
+                    };
+                    let mut inner = state.borrow_mut();
+                    if inner.disposed || !Rc::ptr_eq(inner.current.get(), &current) {
                         return;
                     }
-                    (Rc::clone(&inner.current), inner.next.clone(), inner.mode)
-                };
-                // Parent methods are user code and may re-enter this switch.
-                let should_switch = if let (Some(mode), Some(next)) = (mode, &next) {
-                    let current_value = current.value();
-                    let next_value = next.value();
 
-                    match mode {
-                        SwitchMode::Minimize => next_value <= current_value,
-                        SwitchMode::Maximize => next_value >= current_value,
+                    // On switch, rebind all listener bookkeeping so the ids stored
+                    // in `inner` always describe live registrations on `current`:
+                    //  - the old current's value + status listeners are removed
+                    //    (it may be externally alive long after the hop);
+                    //  - the promoted next's value listener becomes the current one;
+                    //  - a fresh status listener is attached to the new current.
+                    let mut callback = None;
+                    let mut rebind = None;
+                    if should_switch && let Some(next) = inner.next.take() {
+                        let old_current =
+                            std::mem::replace(&mut inner.current, Terminal::new(Rc::clone(&next)));
+                        inner.mode = None;
+                        let old_value_listener = inner.current_listener.take();
+                        let old_status_subscription = inner.current_status_subscription.take();
+                        inner.current_listener = inner.next_listener.take();
+                        callback.clone_from(&inner.on_switched);
+                        rebind = Some((
+                            old_current,
+                            old_value_listener,
+                            old_status_subscription,
+                            next,
+                        ));
                     }
-                } else {
-                    false
-                };
-                let mut inner = state.borrow_mut();
-                if inner.disposed || !Rc::ptr_eq(inner.current.get(), &current) {
-                    return;
-                }
+                    let should_notify = rebind.is_some()
+                        || source
+                            .upgrade()
+                            .is_some_and(|src| Rc::ptr_eq(inner.current.get(), &src));
+                    // Release the lock before touching other animations' listener
+                    // registries or running user callbacks.
+                    drop(inner);
 
-                // On switch, rebind all listener bookkeeping so the ids stored
-                // in `inner` always describe live registrations on `current`:
-                //  - the old current's value + status listeners are removed
-                //    (it may be externally alive long after the hop);
-                //  - the promoted next's value listener becomes the current one;
-                //  - a fresh status listener is attached to the new current.
-                let mut callback = None;
-                let mut rebind = None;
-                if should_switch && let Some(next) = inner.next.take() {
-                    let old_current =
-                        std::mem::replace(&mut inner.current, Terminal::new(Rc::clone(&next)));
-                    inner.mode = None;
-                    let old_value_listener = inner.current_listener.take();
-                    let old_status_subscription = inner.current_status_subscription.take();
-                    inner.current_listener = inner.next_listener.take();
-                    callback.clone_from(&inner.on_switched);
-                    rebind = Some((
+                    if let Some((
                         old_current,
                         old_value_listener,
                         old_status_subscription,
-                        next,
-                    ));
-                }
-                // Release the lock before touching other animations' listener
-                // registries or running user callbacks.
-                drop(inner);
-
-                if let Some((
-                    old_current,
-                    old_value_listener,
-                    old_status_subscription,
-                    new_current,
-                )) = rebind
-                {
-                    if let Some(listener) = old_value_listener {
-                        recovery.run(|| listener.detach());
-                    }
-                    // The old current releases only under this delivery's
-                    // containment (it may be externally alive long after).
-                    recovery.retire(old_current);
-                    cancel_status_subscription(old_status_subscription, recovery);
-                    let mut subscription = Some(Terminal::new(
-                        new_current
-                            .listen_status_with_recovery(Rc::clone(&status_callback_for_handler)),
-                    ));
-                    let admitted = {
-                        let mut inner = state.borrow_mut();
-                        if !inner.disposed && Rc::ptr_eq(inner.current.get(), &new_current) {
-                            inner.current_status_subscription = subscription.take();
-                            true
+                        new_current,
+                    )) = rebind
+                    {
+                        if let Some(listener) = old_value_listener {
+                            recovery.run(|| listener.detach());
+                        }
+                        // The old current releases only under this delivery's
+                        // containment (it may be externally alive long after).
+                        recovery.retire(old_current);
+                        cancel_status_subscription(old_status_subscription, recovery);
+                        let mut subscription = None;
+                        recovery.run(|| {
+                            subscription =
+                                Some(Terminal::new(new_current.listen_status_with_recovery(
+                                    Rc::clone(&status_callback_for_handler),
+                                )));
+                        });
+                        let admitted = if subscription.is_some() {
+                            let mut inner = state.borrow_mut();
+                            if !inner.disposed && Rc::ptr_eq(inner.current.get(), &new_current) {
+                                inner.current_status_subscription = subscription.take();
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
+                        };
+                        if admitted {
+                            let mut status = None;
+                            recovery.run(|| {
+                                status = Some(new_current.status());
+                            });
+                            if let Some(status) = status {
+                                status_callback_for_handler(status, recovery);
+                            }
                         }
-                    };
-                    if admitted {
-                        status_callback_for_handler(new_current.status(), recovery);
+                        cancel_status_subscription(subscription, recovery);
                     }
-                    cancel_status_subscription(subscription, recovery);
-                }
-                if let Some(callback) = callback {
-                    recovery.run(&**callback);
-                    recovery.retire(callback);
-                }
+                    if let Some(callback) = callback {
+                        recovery.run(&**callback);
+                        recovery.retire(callback);
+                    }
 
-                // Notify listeners of value change
-                notifier.notify_listeners_with_recovery(recovery);
+                    // Notify listeners only when the active animation ticked or
+                    // a crossover just promoted `next` into `current`, and only
+                    // if `on_switched` did not dispose or drop this switch.
+                    if should_notify && !state.borrow().disposed {
+                        notifier.notify_listeners_with_recovery(recovery);
+                    }
+                }
             }
         };
 
@@ -378,10 +403,12 @@ impl AnimationSwitch {
                 inner.next.clone(),
             )
         };
-        let current_listener = current.listen_with_recovery(Rc::new(value_handler.clone()));
+        let current_listener =
+            current.listen_with_recovery(Rc::new(make_value_handler(Rc::downgrade(&current))));
         self.admit_value_subscription(&current, current_listener);
         if let Some(next) = next.as_ref() {
-            let next_listener = next.listen_with_recovery(Rc::new(value_handler));
+            let next_listener =
+                next.listen_with_recovery(Rc::new(make_value_handler(Rc::downgrade(next))));
             self.admit_value_subscription(next, next_listener);
         }
         let status_parent = Terminal::new(self.current());

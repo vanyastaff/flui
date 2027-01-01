@@ -161,7 +161,7 @@ enum Kept {
   DXC of its own.
 - *An application ships a `d3dcompiler_47.dll` of its own.* wgpu may load that one. The engine loads the system's by its
   whole path, and keeps what that one compiled.
-- *Two threads need one stage.* One compiles, and the other waits for that stage alone (`Interned`, ADR-0513 §1). No lock
+- *Two threads need one stage.* One compiles, and the other waits for that stage alone (`InternTable`, ADR-0513 §1). No lock
   is held while the compiler runs.
 - *A save runs while a stage is compiled.* The stage is in that save or in the next: it is marked unsaved after it can
   be found.
@@ -248,7 +248,7 @@ compiler's version, looked up in a cache of blobs the browser keeps on disk.
 - Bad, because `wgpu::PipelineCache` is created empty or from data at once and has no entry for a stage; what it would be for
   Direct3D 12 is an open design upstream, and FLUI would wait for its release.
 
-If wgpu grows one, `Kept::Bytecode` goes and `KeptCode::Driver` serves both backends.
+If wgpu grows one, `CacheBackend::Bytecode` goes and `KeptCode::Driver` serves both backends.
 
 ### 5. DXC in place of FXC
 

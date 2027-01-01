@@ -9,7 +9,7 @@ use std::any::Any;
 use std::rc::{Rc, Weak};
 
 use super::entry::ArenaEntryData;
-use super::{Carried, GestureArena, GestureArenaMember, GestureContest, Resolution};
+use super::{AdmittedSuccessor, GestureArena, GestureArenaMember, GestureContest, Resolution};
 use crate::gesture::arena::composition::CompositionNode;
 use crate::ids::PointerId;
 
@@ -153,7 +153,7 @@ impl GestureArena {
             });
         }
         let carried = self.shared.carried.borrow();
-        let mine = |carried: &&Carried| carried.contest.pointer() == pointer;
+        let mine = |carried: &&AdmittedSuccessor| carried.contest.pointer() == pointer;
         let hold = carried
             .iter()
             .filter(mine)
@@ -162,7 +162,7 @@ impl GestureArena {
             .iter()
             .filter(mine)
             .filter(|carried| carried.is_successor_of(&hold));
-        let chosen = Carried::chosen(of_hold)?;
+        let chosen = AdmittedSuccessor::chosen(of_hold)?;
         Some(Lift {
             candidate: LiftCandidate {
                 member: Weak::clone(&chosen.member),

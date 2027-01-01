@@ -163,7 +163,7 @@ use static_assertions::{assert_impl_all, assert_not_impl_any};
 use crate::error::PlatformError;
 use crate::host_window::{HostWindow, OwnerThreadToken};
 use crate::platform::Platform;
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{WindowHandler, WindowId, WindowOptions};
 use signal::{OwnerSignal, OwnerTurnSlot, SignalTransport};
 
@@ -190,7 +190,7 @@ pub struct OwnerPlatform {
     /// What the operating system opened the application with before its
     /// handler was ready; only the capability `AppHandler::ready` receives
     /// has one, and what `ready` leaves is reported after it returns.
-    launch: Option<Rc<std::cell::Cell<Option<flui_platform::Opened>>>>,
+    launch: Option<Rc<std::cell::Cell<Option<flui_platform::OpenedItems>>>>,
     // `_owner_affine` makes the type `!Send + !Sync`, so owner-thread state stays
     // on the thread that created it; the fields stay private so a caller cannot
     // swap the backend or hooks out from under that affinity.
@@ -223,7 +223,7 @@ impl OwnerPlatform {
     /// operating system opened the application with before it was ready.
     pub(crate) fn with_launch(
         mut self,
-        launch: Rc<std::cell::Cell<Option<flui_platform::Opened>>>,
+        launch: Rc<std::cell::Cell<Option<flui_platform::OpenedItems>>>,
     ) -> Self {
         self.launch = Some(launch);
         self
@@ -239,7 +239,7 @@ impl OwnerPlatform {
     /// does not take reaches [`AppHandler::opened`](crate::AppHandler::opened)
     /// after it returns, so nothing the operating system opened is lost.
     #[must_use]
-    pub fn take_launch_opened(&self) -> Option<flui_platform::Opened> {
+    pub fn take_launch_opened(&self) -> Option<flui_platform::OpenedItems> {
         self.launch.as_ref()?.take()
     }
 
@@ -454,7 +454,7 @@ impl OwnerPlatform {
     /// The drag-and-drop transport (ADR-0312 §4): clones of the one
     /// transport the platform holds, whose offer table every window of the
     /// platform shares. A host without drag and drop answers
-    /// [`NullDragTransport`](flui_platform::transfer::data::NullDragTransport).
+    /// [`NullDragTransport`](flui_platform::transfer::NullDragTransport).
     ///
     /// Outside this crate, reached only here (and, for a platform a test
     /// never runs, through `testing::data_transfer`): the host's own method
@@ -635,14 +635,14 @@ pub type WindowHandlerFactory = Box<dyn FnOnce() -> Rc<dyn WindowHandler> + Send
 
 /// A window opened from another thread: its options, and what builds its
 /// handler on the owner thread. A refused request hands both back.
-pub struct WindowRequest {
+pub struct MainWindowReceipt {
     /// The window's options.
     pub options: WindowOptions,
     /// Builds the window's handler, once, on the owner thread.
     pub handler: WindowHandlerFactory,
 }
 
-impl WindowRequest {
+impl MainWindowReceipt {
     /// A request for a window with `options`, whose handler `handler` builds
     /// on the owner thread.
     #[must_use]
@@ -657,7 +657,7 @@ impl WindowRequest {
     }
 }
 
-impl WindowRequest {
+impl MainWindowReceipt {
     /// Run the factory, once, on the owner thread: the window's options and
     /// its handler. The factory is application code: its panic is contained
     /// here (logged, its payload discarded) and the open fails with what it
@@ -681,9 +681,9 @@ impl WindowRequest {
     }
 }
 
-impl fmt::Debug for WindowRequest {
+impl fmt::Debug for MainWindowReceipt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WindowRequest")
+        f.debug_struct("MainWindowReceipt")
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
@@ -738,8 +738,8 @@ impl PlatformProxy {
     )]
     pub fn open_window(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>> {
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>> {
         self.transport.open_window(request)
     }
 
@@ -1121,8 +1121,8 @@ pub(crate) trait ProxyTransport: Send + Sync {
     )]
     fn open_window(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>>;
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>>;
 
     /// Requests application quit — coalesced, non-starvable.
     ///

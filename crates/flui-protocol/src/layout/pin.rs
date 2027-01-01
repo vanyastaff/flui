@@ -335,7 +335,7 @@ fn listed<T>(
 }
 
 /// One pin with who holds whom.
-struct Held<'p> {
+struct HeldPin<'p> {
     elements: &'p [PinnedElement],
     parents: Vec<Option<usize>>,
     children: Vec<Vec<usize>>,
@@ -344,7 +344,7 @@ struct Held<'p> {
     called: Vec<Option<&'p str>>,
 }
 
-impl<'p> Held<'p> {
+impl<'p> HeldPin<'p> {
     fn new(pin: &'p LayoutPin) -> Self {
         let elements = pin.elements.as_slice();
         let mut parents = Vec::with_capacity(elements.len());
@@ -414,8 +414,8 @@ impl<'p> Held<'p> {
 
 /// Two pins, and which element of one is which of the other.
 struct Comparison<'p> {
-    before: Held<'p>,
-    after: Held<'p>,
+    before: HeldPin<'p>,
+    after: HeldPin<'p>,
     /// For each element of `before` its match, and the other way round.
     later: Vec<Option<usize>>,
     earlier: Vec<Option<usize>>,
@@ -426,8 +426,8 @@ impl<'p> Comparison<'p> {
         let mut this = Self {
             later: vec![None; before.elements.len()],
             earlier: vec![None; after.elements.len()],
-            before: Held::new(before),
-            after: Held::new(after),
+            before: HeldPin::new(before),
+            after: HeldPin::new(after),
         };
         let mut open = this.matched(&this.before.roots, &this.after.roots);
         while let Some((before, after)) = open.pop() {
@@ -542,7 +542,7 @@ impl<'p> Comparison<'p> {
     }
 
     fn shifts(&self) -> LayoutShifts {
-        let unmatched = |held: &Held<'_>, matches: &[Option<usize>]| -> Vec<PinnedElement> {
+        let unmatched = |held: &HeldPin<'_>, matches: &[Option<usize>]| -> Vec<PinnedElement> {
             (0..matches.len())
                 .filter(|&id| matches[id].is_none())
                 .filter(|&id| held.parents[id].is_none_or(|parent| matches[parent].is_some()))

@@ -1,0 +1,46 @@
+/* Written by `flui build`. No margin and no scrolling, so the host's root
+   covers the viewport, and no pull-to-refresh or bounce past the content. */
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+
+/* Before the first frame the page is light or dark as the device is. */
+:root { color-scheme: light dark; }
+
+.flui-loading, .flui-failed {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+    font: 16px/1.5 system-ui, sans-serif;
+    text-align: center;
+    color: CanvasText;
+}
+
+/* A page that is there within half a second shows no indicator at all. */
+.flui-loading { opacity: 0; animation: flui-appear 200ms 500ms forwards; }
+.flui-loading::before {
+    content: "";
+    width: 32px;
+    height: 32px;
+    border: 3px solid;
+    border-block-start-color: transparent;
+    border-radius: 50%;
+    opacity: 0.6;
+    animation: flui-turn 1s linear infinite;
+}
+
+.flui-failed { background: Canvas; }
+.flui-failed p { margin: 0; max-width: 32em; }
+.flui-failed p:first-child { font-size: 20px; }
+.flui-failed button { margin-block-start: 16px; min-height: 48px; padding-inline: 24px; font: inherit; }
+
+@keyframes flui-appear { to { opacity: 1; } }
+@keyframes flui-turn { to { rotate: 1turn; } }
+@keyframes flui-breathe { 50% { opacity: 0.2; } }
+
+@media (prefers-reduced-motion: reduce) {
+    .flui-loading::before { border-block-start-color: currentColor; animation: flui-breathe 3s infinite; }
+}

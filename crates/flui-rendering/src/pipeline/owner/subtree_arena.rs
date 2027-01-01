@@ -27,7 +27,7 @@ use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 use std::marker::PhantomData;
 
 use flui_foundation::geometry::{Matrix4, Offset};
-use flui_foundation::{RenderId, SlotSet};
+use flui_foundation::{RenderId, SlotSet, ensure_stack};
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -832,7 +832,7 @@ pub(super) struct ChainLine {
 
 /// What the boxes [`distance_to_actual_baseline`] entered are to its reader.
 #[derive(Debug, Clone, Copy, Default)]
-struct Crossed {
+struct CrossedBoxes {
     boundary: bool,
     unbuilt: bool,
 }
@@ -851,7 +851,7 @@ pub(super) fn distance_to_actual_baseline(
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut crossed = Crossed::default();
+    let mut crossed = CrossedBoxes::default();
     let line = line_below(lease, id, None, baseline, &mut crossed);
     ChainLine {
         line,
@@ -867,7 +867,7 @@ fn line_below(
     id: RenderId,
     mut above: Option<(RenderId, u32)>,
     baseline: crate::traits::TextBaseline,
-    crossed: &mut Crossed,
+    crossed: &mut CrossedBoxes,
 ) -> crate::error::RenderResult<Option<f64>> {
     let mut node_id = id;
     let mut offset_y = 0.0;
@@ -973,42 +973,6 @@ impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
     pub(super) fn child_parent_data(&self, child: RenderId) -> Option<Box<dyn ParentData>> {
         let entered = self.lease.enter(child).ok()?;
         entered.node().parent_data().map(CloneParentData::clone_box)
-    }
-}
-
-// ============================================================================
-// Stack guard
-// ============================================================================
-
-/// Grows the stack ahead of each pipeline-walk recursion level so
-/// arbitrarily deep render trees cannot overflow the fixed OS stack
-/// (the Windows main thread gets 1 MiB by default; a ~1000-level
-/// single-child chain blew it in the `layout/deep/1000` bench, and a
-/// production tree of that depth would crash the app identically).
-///
-/// Same discipline as rustc's `ensure_sufficient_stack`: when fewer
-/// than the red-zone bytes remain, the continuation runs on a fresh
-/// heap-allocated stack segment.  Cost on the hot path is one
-/// stack-pointer probe per recursion level (sub-ns next to the
-/// per-node layout/paint work).
-///
-/// Falls back to a direct call under miri (psm's stack-switching
-/// assembly cannot be interpreted) and on wasm32 (no stack switching;
-/// the dependency is compiled out in Cargo.toml) — those environments
-/// keep plain recursion and its pre-existing depth limits.
-#[inline]
-pub(super) fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
-    #[cfg(any(miri, target_arch = "wasm32"))]
-    {
-        f()
-    }
-    #[cfg(not(any(miri, target_arch = "wasm32")))]
-    {
-        // 128 KiB red zone: covers the deepest single-level frame
-        // chain between two probes (driver frame + typed ctx + the
-        // render object's own perform_layout/paint locals).  2 MiB
-        // segments amortize one allocation across many levels.
-        stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, f)
     }
 }
 

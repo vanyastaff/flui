@@ -218,7 +218,7 @@ pub(crate) fn connect_function(origin: &PageOrigin) -> String {
             }}
             return connection;
         }}",
-        foreign = origin.is_foreign(),
+        foreign = origin.foreign_origin_script(),
         relay = relay_record!(),
     )
 }

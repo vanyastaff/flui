@@ -416,7 +416,7 @@ impl Storage for PostedStore {
         &self,
         name: &StorageName,
         limit: u64,
-    ) -> flui_platform::StorageFuture<flui_platform::Stored> {
+    ) -> flui_platform::StorageFuture<flui_platform::StoredValue> {
         self.inner.read(name, limit)
     }
 
@@ -613,7 +613,7 @@ impl Storage for OrderedStore {
         &self,
         name: &StorageName,
         limit: u64,
-    ) -> flui_platform::StorageFuture<flui_platform::Stored> {
+    ) -> flui_platform::StorageFuture<flui_platform::StoredValue> {
         self.inner.read(name, limit)
     }
 

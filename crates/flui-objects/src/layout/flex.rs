@@ -5,7 +5,8 @@ use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kid, KidsOf, Laid, Limit, Line, Many, Render, RenderConfig, Room,
+    BoxLayout, Hooks, Kid, KidsOf, Laid, LayoutContext, Limit, Line, Many, Render, RenderConfig,
+    Room,
 };
 use flui_rendering::parent_data::{FlexFit, FlexParentData};
 use flui_rendering::protocol::BoxProtocol;
@@ -494,7 +495,7 @@ impl BoxLayout for RenderFlex {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if self.is_on_line() {
             self.lay_out::<Option<f64>>(room, children)

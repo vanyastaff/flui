@@ -1,9 +1,9 @@
 //! A controlled horizontal numeric slider with pointer, keyboard and assistive input.
 
-use crate::support::{command_modifiers, retirement::Terminal};
 use crate::{
     CustomPaint, Directionality, DragSlot, Focus, GestureDetector, LayoutBuilder, Semantics,
 };
+use crate::{command_modifiers::command_modifiers, retirement::Terminal};
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;

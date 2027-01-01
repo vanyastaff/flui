@@ -1322,7 +1322,10 @@ pub(in crate::app) struct DesktopLoop {
     /// The restart that composed and what it composed, while its
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
-    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, super::restart::Composed)>,
+    pub(super) restarting: Option<(
+        crate::app::hot_reload::DueRestart,
+        super::restart::RestartComposition,
+    )>,
     /// The loop's window table (ADR-0446): every UI runtime's widgets and the
     /// launch callbacks open windows through it. Kept across a development
     /// restart and dropped with the loop, which ends every record.
@@ -1922,7 +1925,7 @@ mod tests {
             RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
             prepare_ui_runtime_alongside,
         };
-        use flui_platform::{Launch, OpenTarget, Opened};
+        use flui_platform::{Launch, OpenTarget, OpenedItems};
         use flui_runtime::ui_runtime::UiRuntime;
 
         flui_testing::log_capture::disarm_interest_cache();
@@ -1932,7 +1935,7 @@ mod tests {
         let _cleanup = LoopTeardown::default();
         let platform = HeadlessPlatform::new();
         platform.host_events().open(
-            Opened::bounded(
+            OpenedItems::bounded(
                 ["myapp:///note/3".to_owned()],
                 [],
                 OpenTarget::Application,

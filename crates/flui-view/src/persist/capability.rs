@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui_platform::capability::Capability;
 use flui_platform::{
-    CopiedAside, Storage, StorageFuture, StorageName, Stored, StoredVersion, WriteMode,
+    CopiedAside, Storage, StorageFuture, StorageName, StoredValue, StoredVersion, WriteMode,
 };
 
 /// The storage capability: `ctx.capability::<StorageCapability>()` hands out
@@ -50,7 +50,7 @@ impl StorageHandle {
 
     /// Read the value stored under `name`, refusing one longer than `limit`
     /// bytes; see [`Storage::read`].
-    pub fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    pub fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         self.store.read(name, limit)
     }
 

@@ -39,6 +39,7 @@ mod kept_lines;
 mod label;
 mod line_boxes;
 mod line_ink;
+mod prepared;
 mod shaper;
 mod shifted;
 mod shown;
@@ -61,14 +62,15 @@ pub(super) use kept_line::KeptLine;
 pub(super) use kept_lines::KeptLines;
 pub(super) use label::Label;
 pub(crate) use line_ink::LineBand;
+pub(crate) use prepared::PreparedStyles;
 use shaper::one_break_per_crlf;
-pub(crate) use shaper::{Dropped, Purpose};
+pub(crate) use shaper::{Purpose, ReusableShaping};
 use shown::ShownLine;
 pub(super) use shown::Shows;
 pub use spec::ParagraphSpec;
 use spec::set_one_line_box;
-use widths::Counted;
-pub(crate) use widths::Moved;
+use widths::CountedLines;
+pub(crate) use widths::RewidthOutcome;
 
 /// A shaped, line-broken paragraph.
 ///
@@ -109,7 +111,7 @@ pub struct ParagraphLayout {
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
-    counted: Option<Box<Counted>>,
+    counted: Option<Box<CountedLines>>,
     /// Whether something has read where the lines stand. A flag and not a `OnceLock<()>`, which is a
     /// pointer wide where `std` has no futex, macOS among them.
     read: AtomicBool,
@@ -133,6 +135,14 @@ pub(super) struct ShapedSpan {
 }
 
 impl ShapedSpan {
+    /// The same of a span `len` bytes long.
+    fn of_length(&self, len: usize) -> Self {
+        Self {
+            len,
+            ..self.clone()
+        }
+    }
+
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
     /// `fill` where it is painted with another than the paragraph
     /// command's.
@@ -294,7 +304,7 @@ impl ParagraphLayout {
             let caret = f64::from(self.shaping.indent().of_line(After::Nothing));
             return (caret, caret);
         }
-        let (min, max) = self.shaping.content_widths;
+        let (min, max) = self.shaping.content_widths();
         let ellipsis = self.cutting.as_ref().map_or(0.0, |cutting| {
             box_for(cutting.ellipsis_width, self.shaping.indent().amount())
         });
@@ -362,6 +372,11 @@ impl ParagraphLayout {
                 let face = run.font_metrics();
                 ((face.ascent - face.descent) - (line.ascent - line.descent)) / 2.0
             })
+    }
+
+    /// Whether it is held as a label whose lines are found at most widths without a shaping (ADR-0638).
+    pub(crate) fn breaks_itself(&self) -> bool {
+        self.shaping.label().is_some_and(Label::breaks_itself)
     }
 
     /// Whether its line is held as a label (ADR-0533).
@@ -435,7 +450,7 @@ impl fmt::Debug for ParagraphLayout {
 /// glyph, so it is given to a painting (`GlyphFills`) and never to the shaper, which
 /// splits the runs of a line at each brush.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Unpainted;
+pub(crate) struct NoBrush;
 
 /// The buffers of a layout nothing reads any more, to shape another text into.
 pub(crate) struct ShapingBuffers(Arc<Shaping>);

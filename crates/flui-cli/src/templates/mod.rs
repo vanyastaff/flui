@@ -18,7 +18,7 @@ use crate::Template;
 use crate::app_id::AppId;
 use crate::build::scaffold::{ScaffoldParams, scaffold_platform_plan};
 use crate::error::CliResult;
-use crate::types::ProjectName;
+use crate::project_names::ProjectName;
 use std::path::Path;
 
 /// `src/main.rs` of a single-crate template: the entry of the desktop, iOS
@@ -292,9 +292,9 @@ impl TemplateBuilder {
         }
 
         // Every cargo invocation in the project, an editor's included, builds
-        // the application with its identifier; `flui build` and `flui run`
-        // keep the key in line with `flui.toml`.
-        let cargo_config = crate::config::cargo_config_with_app(None, &self.app_id, None)
+        // the application with its identifier and its name; `flui build` and `flui run`
+        // keep the keys in line with `flui.toml`.
+        let cargo_config = crate::config::cargo_config_with_app(None, &self.app_id, name_str, None)
             .expect("BUG: a new cargo configuration is valid TOML")
             .expect("BUG: a new cargo configuration has no identifier yet");
         let plan = plan.file(crate::config::CARGO_CONFIG, cargo_config);

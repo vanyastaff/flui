@@ -13,7 +13,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
 
-use flui_foundation::{Hosted, Listenable};
+use flui_foundation::{Listenable, SharedListenable};
 
 /// The record a control paints and the state its owner keeps to resolve it,
 /// shared through one `Rc` with the listener list that tells its readers.
@@ -35,7 +35,7 @@ use flui_foundation::{Hosted, Listenable};
 /// source.notify();
 /// assert_eq!(fill.get(), 3.0);
 /// ```
-pub type PaintSource<R, O = ()> = Hosted<PaintRecord<R, O>>;
+pub type PaintSource<R, O = ()> = SharedListenable<PaintRecord<R, O>>;
 
 /// The value a [`PaintSource`] holds: the record its readers paint, in a
 /// `Cell`, beside the owner's own state, which it dereferences to.
@@ -48,7 +48,7 @@ impl<R: Copy + 'static, O: 'static> PaintRecord<R, O> {
     /// A source painting `record` until its owner replaces it, beside
     /// `owner`.
     pub fn source(record: R, owner: O) -> Rc<PaintSource<R, O>> {
-        Hosted::new(Self {
+        SharedListenable::new(Self {
             record: Cell::new(record),
             owner,
         })

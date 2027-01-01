@@ -22,6 +22,8 @@
 pub(crate) mod client;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod floating_cursor;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod input_traits;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(any(apple_host, test, feature = "testing"))]
@@ -32,5 +34,3 @@ pub(crate) mod macos;
 pub(crate) mod secure_input;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod selection_rects;
-#[cfg(any(target_os = "ios", test))]
-pub(crate) mod traits;

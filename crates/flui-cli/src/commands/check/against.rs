@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::explore::{Audits, Defect, Exploration, Growth, Repeated};
+use flui_driver::explore::{Audits, Defect, Exploration, Growth, RepeatedLoop};
 use flui_protocol::audit::{AuditRule, without_measures};
 use flui_protocol::check::SinceCheck;
 use serde::{Deserialize, Serialize};
@@ -109,7 +109,7 @@ impl Earlier {
     }
 
     /// Refuses a report of another application than the target `app` of `package`.
-    pub(super) fn is_of(&self, package: &str, app: &str) -> CliResult<()> {
+    pub(super) fn check_same_app(&self, package: &str, app: &str) -> CliResult<()> {
         if self.package == package && self.app == app {
             return Ok(());
         }
@@ -199,7 +199,7 @@ impl Keep {
 
 /// A kind of defect more elements show at once than did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct Spread {
+pub(super) struct DefectGrowth {
     /// The kind, as this check found it.
     pub(super) kind: Defect,
     /// The most elements that showed it at once in the earlier check.
@@ -233,7 +233,7 @@ pub(super) struct Against {
     /// Those it had and this one did not come upon.
     pub(super) unseen_defects: Vec<Defect>,
     /// The kinds both had that more elements show at once now.
-    pub(super) spread_defects: Vec<Spread>,
+    pub(super) spread_defects: Vec<DefectGrowth>,
     /// Why no defect of a screen is compared: a check audited none.
     pub(super) unaudited: Option<&'static str>,
     /// Why none that only larger text shows is, though one of the checks looked for them.
@@ -383,7 +383,7 @@ impl Against {
             match then_defects.iter().find(|had| is_known_by(kind, had)) {
                 None => new_defects.push(kind.clone()),
                 Some(had) if at_one_size(had, kind) && had.elements < kind.elements => {
-                    spread_defects.push(Spread {
+                    spread_defects.push(DefectGrowth {
                         kind: kind.clone(),
                         then: had.elements,
                     });
@@ -406,7 +406,8 @@ impl Against {
             // from several screens, it is told only what holds from each of them.
             let alike = then.exploration.repeated.iter();
             let had: Vec<_> = alike.filter(|had| had.round == way.round).collect();
-            let all = |is: fn(&Repeated) -> bool| !had.is_empty() && had.iter().all(|had| is(had));
+            let all =
+                |is: fn(&RepeatedLoop) -> bool| !had.is_empty() && had.iter().all(|had| is(had));
             if all(|had| had.growth == Growth::Settled) {
                 new_leaks.push(way.to_string());
             } else if !all(|had| had.keeps().is_some()) {
@@ -516,7 +517,7 @@ impl Against {
             .spread_defects
             .iter()
             .map(|spread| {
-                let Spread { kind, then } = spread;
+                let DefectGrowth { kind, then } = spread;
                 let now = counted(kind.elements.into(), "element", "elements");
                 format!(
                     "{}: {} ({now} at once, {then} then)",
@@ -933,9 +934,9 @@ SINCE THE EARLIER CHECK, WHICH SCORED 60
         keep.write(&report, &then.exploration).expect("it is kept");
         let read = Earlier::read(&file).expect("the report");
         assert_eq!(read.score.total, 60);
-        assert!(read.is_of("shop", "shop").is_ok());
-        assert!(read.is_of("shop", "counter").is_err());
-        assert!(read.is_of("market", "shop").is_err());
+        assert!(read.check_same_app("shop", "shop").is_ok());
+        assert!(read.check_same_app("shop", "counter").is_err());
+        assert!(read.check_same_app("market", "shop").is_err());
 
         let mut early = checked(&[], Vec::new()).exploration;
         early.cut_short = Some("the app is gone".to_owned());

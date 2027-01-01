@@ -8,17 +8,18 @@
 //! A type whose child is laid out in its own constraints at its origin has the children [`Through`],
 //! in a box tree and in a sliver tree alike, and writes no layout. A sliver whose hooks compute from its
 //! last layout, to be cut or decorated over all it can paint, says `Through<Kept>`
-//! ([`Shown::laid`]). A box that gives its one child
+//! ([`LaidOutNode::laid`]). A box that gives its one child
 //! another room, or stands it elsewhere, has the children [`One`] and writes one body,
 //! [`BoxLayout::layout`], which lays it out and answers every question about its size. With [`Kept`]
-//! the node also keeps where that was, for a hook that reads it ([`Shown::child_rect`]). A box of
-//! several children has the children [`Many`] and the same body, given them in their order, each with
-//! what the box is told of it ([`Kid::data`]). A type of any
+//! the node also keeps where that was, for a hook that reads it ([`LaidOutNode::child_rect`]). A
+//! box of several children has the children [`Many`] and the same body, given them in their order,
+//! each with what the box is told of it ([`Kid::data`]). A type of any
 //! other kind implements [`RenderBox`](crate::traits::RenderBox) or
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
 //! A box whose layout depends on the frames before it, or starts a motion, names what it remembers with
-//! `#[remembers(..)]` and leaves both in the [`Cx`] of its body, for the end of the layout ([`Decides`]).
+//! `#[remembers(..)]` and leaves both in the [`LayoutContext`] of its body, for the end of the
+//! layout ([`Decides`]).
 //!
 //! ```
 //! use flui_foundation::geometry::Size;
@@ -73,14 +74,14 @@ pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Runs};
 pub(crate) use memory::Rerun;
-pub use memory::{Cx, Decides, Gathers, Memory, Verdict};
+pub use memory::{Decides, Gathers, LayoutContext, Memory, Verdict};
 #[doc(hidden)]
 pub use memory::{DueDraft, Leaves, Recall, Remembered, Settled};
 pub use mounted::{Mounted, Render};
 pub use pose::Pose;
 pub use room::{End, Limit, Room};
 pub use sampling::Sampling;
-pub use shown::{Presented, Shown, SliverLaid};
+pub use shown::{LaidOutNode, Presented, SliverLaid};
 #[doc(hidden)]
 pub use stated::JudgedStated;
 pub use stated::{Settles, Stated};

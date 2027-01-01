@@ -311,10 +311,20 @@ A row that the scroll moved is recorded at the place it was recorded at before, 
 edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window. What it
 keeps still there moves in the space, so it is painted with `paint_child_in_own_space`: the headers that pin or
 float, and the stuck row of a list (`PartsBuilder::show_in_own_space`). A new sliver that holds something at the edge
-does the same, or each frame of a scroll paints it whole. The offset is taken modulo
+does the same, or each frame of a scroll paints it whole and a late UI thread lets it ride off with the rows. The
+offset is taken modulo
 `MOVED_SPACE_EXTENT`, so that places keep their precision; across that step the rows are painted once more.
 `harness_viewport_holds_its_scroll_in_one_layer` covers the three types in four directions.
 `harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls` counts the paints of each header.
+
+### A viewport lays out the way ahead of a run
+
+While a run states a path, a viewport lays rows out as far as the path goes, a step farther in each pass
+(`src/sliver/viewport/way.rs`,
+[ADR-0639](../../docs/adr/ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)),
+and gives its layer a `ScrollTrack` held within those rows. What a sliver keeps in the window says over which stretch
+(`src/sliver/kept_place.rs`). The track belongs to an accepted pass: one that fails has the content stand. The
+semantics clip reads the cache the author set, not the way.
 
 ### A viewport is a repaint boundary
 
@@ -754,7 +764,7 @@ child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
 the fitted child outside the box unclipped. An overflow box written as its configuration
-(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+(ADR-0521) cuts by `LaidOutNode::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
 whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
@@ -837,7 +847,7 @@ units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrore
 logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
 movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
 scale does not compile. The node works the track of its matrices out over its size once
-(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
+(`FittedTrack`), at rest once no corner is an eighth of a logical pixel from where it stops
 (`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
 widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
 so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use cargo_metadata::{MetadataCommand, PackageId};
 
-use crate::build::util::cargo::metadata_failed;
+use crate::build::toolchain::cargo::metadata_failed;
 use crate::error::{CliError, CliResult};
 use crate::watch::{SourceWatcher, canonical_or_given};
 

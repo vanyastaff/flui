@@ -185,7 +185,7 @@ impl X11Window {
             self.map_at_level(level);
             return;
         }
-        self.is_mapped_at_level_instead(level);
+        self.set_pending_level(level);
         match level {
             WindowLevel::Normal => {
                 self.send_state(StateAction::Remove, levels.above, levels.below);
@@ -224,7 +224,7 @@ impl X11Window {
             self.map_with_attention(asks);
             return;
         }
-        self.is_mapped_with_attention_instead(asks);
+        self.set_pending_attention(asks);
         if asks {
             self.send_state(StateAction::Add, mark, 0);
         } else {

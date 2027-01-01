@@ -139,7 +139,7 @@ fn shares(sigma: f64, radius: u32) -> impl Fn(u32) -> f64 {
 }
 
 /// What a pass gives the shader beside its map.
-struct Drawn<'a> {
+struct BlurPassParams<'a> {
     label: &'static str,
     pipeline: &'a wgpu::RenderPipeline,
     kernel: Kernel,
@@ -148,7 +148,7 @@ struct Drawn<'a> {
     reach: [f32; 2],
 }
 
-impl<'a> Drawn<'a> {
+impl<'a> BlurPassParams<'a> {
     /// `pass` of `plan`.
     fn of(pass: &BlurPass, plan: &BlurPlan, pipeline: &'a BlurPipeline) -> Self {
         let resized = |label, pipeline, reach| Self {
@@ -213,7 +213,7 @@ impl<'a> Drawn<'a> {
 fn uniforms(
     plan: &BlurPlan,
     index: usize,
-    drawn: &Drawn<'_>,
+    drawn: &BlurPassParams<'_>,
     shared: Option<Between>,
 ) -> blur::BlurUniforms {
     let pass = &plan.passes()[index];
@@ -279,7 +279,7 @@ pub(super) fn draw<'a>(
     pipeline: &'a BlurPipeline,
     uniform_pool: &mut UniformPool,
 ) -> StepDraw<'a> {
-    let drawn = Drawn::of(&plan.passes()[index], plan, pipeline);
+    let drawn = BlurPassParams::of(&plan.passes()[index], plan, pipeline);
     let uniforms = uniforms(plan, index, &drawn, between);
     StepDraw {
         label: drawn.label,

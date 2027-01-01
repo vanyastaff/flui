@@ -14,7 +14,7 @@ use flui_view::{
 };
 
 use crate::Directionality;
-use crate::support::generic_render_view_element;
+use crate::generic_render_view::generic_render_view_element;
 
 /// Lays its children out on a grid of column and row tracks, each sized by a [`TrackSize`]: a
 /// fixed length, a share of the free room, the content's size, a fraction of the room left

@@ -131,7 +131,7 @@ pub enum GoingBy {
 /// What an engine does with a navigation it asked about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "an engine matches it whole")]
-pub enum MayGo {
+pub enum NavigationDecision {
     /// It goes on, and is this one in every report.
     Go(NavigationId, PageChannel),
     /// It goes nowhere.
@@ -177,7 +177,7 @@ const MAX_HANDED: usize = 16;
 
 /// A target the engine was handed.
 #[derive(Debug)]
-struct Handed {
+struct HandedTarget {
     target: PageTarget,
     /// The application asks for it no more, and for nothing in its place.
     is_given_up: bool,
@@ -197,7 +197,7 @@ pub(super) struct Passage {
     is_taken: bool,
     /// What the engine was handed and did not ask about yet, the oldest first. It asks in the middle
     /// of the call or turns later, in this order, and about one it dropped never.
-    handed: VecDeque<Handed>,
+    handed: VecDeque<HandedTarget>,
     last: NavigationId,
     /// The application's navigation, until its document came.
     own: Option<NavigationId>,
@@ -265,7 +265,7 @@ impl Passage {
         if self.handed.len() == MAX_HANDED {
             self.handed.pop_front();
         }
-        self.handed.push_back(Handed {
+        self.handed.push_back(HandedTarget {
             target: self.target.clone(),
             is_given_up: false,
         });
@@ -282,7 +282,7 @@ impl Passage {
     }
 
     /// Another engine is to show the target, and was handed nothing.
-    pub(super) fn starts_over(&mut self) {
+    pub(super) fn restart_for_new_engine(&mut self) {
         self.aim_again();
         self.handed.clear();
     }
@@ -298,7 +298,7 @@ impl Passage {
     }
 
     /// Lets `navigation` of the target's go on.
-    fn takes_the_target(&mut self, navigation: NavigationId) {
+    fn accept_navigation(&mut self, navigation: NavigationId) {
         self.is_taken = true;
         self.own = Some(navigation);
     }
@@ -330,7 +330,7 @@ impl Passage {
                 }
                 let navigation = self.next();
                 if is_text(&self.target) {
-                    self.takes_the_target(navigation);
+                    self.accept_navigation(navigation);
                 }
                 return Verdict::Go(navigation, PageChannel::Closed);
             }
@@ -385,7 +385,7 @@ impl Passage {
         };
         let navigation = redirected.unwrap_or_else(|| self.next());
         if is_the_target {
-            self.takes_the_target(navigation);
+            self.accept_navigation(navigation);
         }
         if is_a_pressed_link {
             self.pressed = Some(navigation);

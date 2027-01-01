@@ -22,7 +22,7 @@ use super::super::selection_rects::SelectionRect;
 use crate::input::apple::ios_keys::KeyboardField;
 use crate::text::mirror_host::MirrorHost;
 
-use super::{DocumentChange, InputContext, MarkedText, TextClient, Typed};
+use super::{DocumentChange, InputContext, MarkedText, TextClient, TypedTextOutcome};
 
 /// The input method's context as the client reaches it: the calls it got,
 /// what the input method does when told to discard its marked text, and
@@ -1378,10 +1378,10 @@ fn a_lone_line_break_is_the_return_key() {
     let store = InMemoryTextStore::new("");
     let (client, _context) = serving(&store);
     for (typed, answer, text) in [
-        ("a", Typed::Inserted, "a"),
-        ("\n", Typed::Return, "a"),
-        ("b\nc", Typed::Inserted, "ab\nc"),
-        ("\n\n", Typed::Inserted, "ab\nc\n\n"),
+        ("a", TypedTextOutcome::Inserted, "a"),
+        ("\n", TypedTextOutcome::Return, "a"),
+        ("b\nc", TypedTextOutcome::Inserted, "ab\nc"),
+        ("\n\n", TypedTextOutcome::Inserted, "ab\nc\n\n"),
     ] {
         assert_eq!(client.type_text(typed.to_owned()), answer, "{typed:?}");
         assert_eq!(store.text(), text, "{typed:?}");
@@ -1408,15 +1408,15 @@ fn a_key_that_ends_a_composition_types_nothing_else() {
     };
     given(KeyState::Down(KeyPress::First));
     for (typed, answer, text) in [
-        ("´", Typed::Inserted, "´"),
-        ("\n", Typed::Dropped, "´"),
-        ("\n", Typed::Dropped, "´"),
+        ("´", TypedTextOutcome::Inserted, "´"),
+        ("\n", TypedTextOutcome::Dropped, "´"),
+        ("\n", TypedTextOutcome::Dropped, "´"),
     ] {
         assert_eq!(client.type_text(typed.to_owned()), answer, "{typed:?}");
         assert_eq!(store.text(), text, "{typed:?}");
     }
     given(KeyState::Up);
-    assert_eq!(client.type_text("\n".to_owned()), Typed::Return);
+    assert_eq!(client.type_text("\n".to_owned()), TypedTextOutcome::Return);
 }
 
 /// A synchronous keyboard callback cannot publish an older field after a

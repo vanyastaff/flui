@@ -104,7 +104,7 @@ pub(super) fn perform(
         _ => Announcement::new(devices_of(&events), played(&events), isolation),
     };
     driver.announce_once(|| announcement.to_string());
-    let expected = Expected::of(&events);
+    let expected = ExpectedDelivery::of(&events);
     let tree_before = match snapshot {
         Snapshot::Delta => Some(TreeSnapshot::new(window, tree(driver, window)?)),
         _ => None,
@@ -192,7 +192,7 @@ fn counted(driver: &mut Driver, window: WindowId) -> Result<Journal> {
 fn arrived(
     driver: &mut Driver,
     window: WindowId,
-    expected: &Expected,
+    expected: &ExpectedDelivery,
     before: &Journal,
 ) -> Result<ActOutcome> {
     let held = match expected.condition(before) {
@@ -231,14 +231,14 @@ fn arrived(
 ///   that scrolling arrived, not that all of it did;
 /// - moves, pauses and the steps of a composition count nothing.
 #[derive(Default)]
-struct Expected {
+struct ExpectedDelivery {
     /// Of each kind, how many.
     counts: Vec<InputCount>,
     /// How much text, in UTF-16 code units, a line break as the one key that types it.
     typed: u64,
 }
 
-impl Expected {
+impl ExpectedDelivery {
     fn of(events: &[OsEvent]) -> Self {
         let mut expected = Self::default();
         // The keys held after the events counted so far.

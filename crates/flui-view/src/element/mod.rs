@@ -21,7 +21,6 @@ pub(crate) mod notification;
 pub(crate) mod provided;
 mod render_custody;
 pub(crate) mod render_object_element;
-pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
@@ -35,7 +34,7 @@ pub(crate) mod stream_builder;
 // New generic infrastructure
 mod arity;
 mod behavior;
-pub(crate) mod behavior_commons;
+pub(crate) mod build_recovery;
 mod component_build;
 // `dispatch` is the only View-update routing path:
 // `ElementCore::update_view` unconditionally routes through
@@ -44,7 +43,7 @@ mod component_build;
 pub(crate) mod dispatch;
 mod generic;
 mod kind;
-mod unified;
+mod typed_element;
 
 use flui_foundation::ElementId;
 // `IndexedSlot` lives in flui-foundation. flui-view re-exports it and aliases
@@ -97,7 +96,7 @@ pub use sliver_varied_extent_list::{SliverVariedExtentList, VariedExtentConfig};
 pub use sliver_wheel::SliverWheel;
 pub use stateful_render::StatefulRenderBehavior;
 pub use stream_builder::{BoxedResultStream, StreamBuilder, StreamBuilderState, StreamFactory};
-pub use unified::Element;
+pub use typed_element::Element;
 
 /// Slot describing a child element's position in its parent's children list.
 ///

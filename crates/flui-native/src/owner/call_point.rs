@@ -52,7 +52,7 @@ pub(crate) trait HandlerSlot {
 
 /// How one [`call`] ended.
 #[must_use = "a handler's panic is the operation's first failure: resume or contain it"]
-pub(crate) enum Called<R> {
+pub(crate) enum CallOutcome<R> {
     /// The slot held no handler; nothing ran.
     Vacant,
     /// The handler returned.
@@ -61,7 +61,7 @@ pub(crate) enum Called<R> {
     Panicked(Failure),
 }
 
-impl<R> Called<R> {
+impl<R> CallOutcome<R> {
     /// What the handler returned, or `vacant` when none ran. A panic resumes
     /// unwinding here, with the handler's own payload.
     pub(crate) fn or_resume(self, vacant: R) -> R {
@@ -142,19 +142,19 @@ impl std::fmt::Debug for Failure {
 /// one stays, and the one that ran is dropped here, its destructor contained,
 /// after a panic too (ADR-0281). The handler's panic is returned as the
 /// call's [`Failure`]; a panic of that destructor is logged and discarded.
-pub(crate) fn call<S, R>(slot: &S, body: impl FnOnce(&mut S::Handler) -> R) -> Called<R>
+pub(crate) fn call<S, R>(slot: &S, body: impl FnOnce(&mut S::Handler) -> R) -> CallOutcome<R>
 where
     S: HandlerSlot + ?Sized,
 {
     let Some(mut handler) = slot.take() else {
-        return Called::Vacant;
+        return CallOutcome::Vacant;
     };
     let outcome = catch(|| body(&mut handler));
     let displaced = slot.restore(handler);
     retire(displaced);
     match outcome {
-        Ok(value) => Called::Returned(value),
-        Err(caught) => Called::Panicked(Failure(Some(caught))),
+        Ok(value) => CallOutcome::Returned(value),
+        Err(caught) => CallOutcome::Panicked(Failure(Some(caught))),
     }
 }
 

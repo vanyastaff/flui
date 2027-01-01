@@ -3,7 +3,7 @@
 use std::{borrow::Cow, fmt, hash, sync::Arc};
 
 use flui_foundation::geometry::Rect;
-use flui_foundation::inspect::Shared;
+use flui_foundation::inspect::SharedObject;
 use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 
 use super::LayerFilter;
@@ -38,8 +38,8 @@ impl BackdropGroupKey {
     }
 
     /// The group as a description names it: the same for clones of this key.
-    pub(crate) fn shared(&self) -> Shared<'_> {
-        Shared::arc("BackdropGroup", &self.0)
+    pub(crate) fn shared(&self) -> SharedObject<'_> {
+        SharedObject::arc("BackdropGroup", &self.0)
     }
 }
 

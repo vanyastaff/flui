@@ -21,7 +21,7 @@ use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::super::eviction::evict_records;
-use super::reach::{Cull, Reach, Walked};
+use super::reach::{Cull, Reach, WalkReport};
 
 /// How many neighbours a block covers: as many as a block of the scene's walk does
 /// (`flui-layer`, `scene/siblings.rs`).
@@ -72,7 +72,7 @@ pub(super) struct ChildBlocks {
 pub(super) enum BlockLook {
     /// The clips hide all of it: what a walk of its children would learn together, once each is
     /// known to hold the reach kept of it when `ask` is set.
-    Hidden { walked: Walked, ask: bool },
+    Hidden { walked: WalkReport, ask: bool },
     /// Its children are looked at one by one.
     Each,
 }
@@ -118,17 +118,18 @@ impl ChildBlocks {
             return BlockLook::Each;
         }
         BlockLook::Hidden {
-            walked: Walked {
+            walked: WalkReport {
                 reach,
                 shown: None,
                 measurable: block.measurable,
+                follows_scroll: false,
             },
             ask: block.epoch != self.epoch,
         }
     }
 
     /// Notes that each child of the block that starts at `slot` was asked, and holds its reach.
-    pub(super) fn stands(&mut self, slot: usize) {
+    pub(super) fn mark_block_current(&mut self, slot: usize) {
         if let Some(Some(block)) = self.blocks.get_mut(slot / BLOCK) {
             block.epoch = self.epoch;
         }
@@ -156,7 +157,7 @@ impl ChildBlocks {
 
     /// Adds `walked`, what the walk learned of the child in `slot` it just came to and the reach
     /// cache keeps.
-    pub(super) fn learn(&mut self, slot: usize, walked: Walked) {
+    pub(super) fn learn(&mut self, slot: usize, walked: WalkReport) {
         let Some((block, next)) = &mut self.walking else {
             return;
         };
@@ -255,9 +256,9 @@ mod tests {
     }
 
     /// A row 100 units wide and 20 tall at `top`.
-    fn row(top: f64) -> Walked {
+    fn row(top: f64) -> WalkReport {
         let ink = Rect::from_min_max(Point::new(0.0, top), Point::new(100.0, top + 20.0));
-        Walked::of(Reach::Within(ink), WINDOW)
+        WalkReport::of(Reach::Within(ink), WINDOW)
     }
 
     #[expect(clippy::cast_precision_loss, reason = "a few rows")]
@@ -323,10 +324,11 @@ mod tests {
         let ink = Rect::from_min_max(Point::new(0.0, 640.0), Point::new(100.0, 800.0));
         assert_eq!(
             walked,
-            Walked {
+            WalkReport {
                 reach: Reach::Within(ink),
                 shown: None,
-                measurable: true
+                measurable: true,
+                follows_scroll: false,
             },
             "the last block holds the eight rows that remain"
         );
@@ -374,7 +376,7 @@ mod tests {
         let mut blocks = cache.take(parent(), 56, EDITS, 1).expect("blocks");
         let asked = [(16, true), (32, true), (48, true)];
         assert_eq!(hidden(&blocks, Offset::ZERO), asked);
-        blocks.stands(16);
+        blocks.mark_block_current(16);
         for slot in 32..48 {
             blocks.come_to(slot, Offset::ZERO);
             blocks.learn(slot, row(top(slot)));
@@ -453,7 +455,7 @@ mod tests {
         let mut blocks = painted(40).take(parent(), 40, EDITS, 1).expect("blocks");
         for slot in 0..16 {
             blocks.come_to(slot, Offset::ZERO);
-            blocks.learn(slot, Walked::of(Reach::Nothing, WINDOW));
+            blocks.learn(slot, WalkReport::of(Reach::Nothing, WINDOW));
         }
         let moved = Offset::new(0.0, 5.0);
         assert_ne!(blocks.look(0, Offset::ZERO, WINDOW), BlockLook::Each);

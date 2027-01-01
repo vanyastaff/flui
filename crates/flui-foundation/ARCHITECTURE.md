@@ -377,7 +377,7 @@ which the workspace has left. Invariants:
   numbering for everything written into a record, which borrows it all for its lifetime so
   that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
   node has no id, a `Value::Link` field prints its name alone, and an identity the process
-  minted is a shared object (`Shared::minted`: a layer link, a texture), numbered as the
+  minted is a shared object (`SharedObject::minted`: a layer link, a texture), numbered as the
   others are, so two mounts of one tree print one text and two nodes that hold one identity
   still read as holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a
   value is escaped, so a line is always a node.
@@ -473,15 +473,15 @@ Items below are concrete cleanups visible from `flui-foundation` outward. Each i
 
 ## Mapping decisions
 
-### A value shared through one `Rc` holds its listeners in a `Hosted`
+### A value shared through one `Rc` holds its listeners in a `SharedListenable`
 
 `Hosted<T>` is a value and a `ChangeNotifier`'s listener list held inline in the one `Rc`
-allocation the value is shared through. `Hosted::new` builds it with `Rc::new_cyclic` and keeps a
+allocation the value is shared through. `SharedListenable::new` builds it with `Rc::new_cyclic` and keeps a
 weak reference to that allocation in it; a `Subscription` holds that weak reference as its
 channel and detaches from the list of the allocation it holds, so the list needs no allocation of
 its own, where a `ChangeNotifier` allocates its list apart the first time it is listened to. The
 layout is this crate's: no code of the value runs to find the list, so the `SubscribedChannel`
-implementations stay this crate's storages. A `Hosted` moved out of its `Rc` (`Rc::into_inner`)
+implementations stay this crate's storages. A `SharedListenable` moved out of its `Rc` (`Rc::into_inner`)
 is orphaned, since the subscriptions made while it was shared can no longer reach it: it admits
 no listener (the subscription is inert), and its next `notify` delivers nothing and drops the
 listeners it still holds. Either use is its caller's defect, so a debug build panics after that

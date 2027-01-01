@@ -109,7 +109,7 @@ use flui_view::prelude::LifecycleContextExt as _;
 use flui_view::{RebuildHandle, RebuildReason};
 
 use super::cache_key::ImageCacheKey;
-use super::display_size::{DisplaySize, Held};
+use super::display_size::{DisplaySize, HeldSize};
 use super::provider::{ImageProvider, ImageProviderError, ImageServices};
 
 /// What a load answers, polled on the owner thread.
@@ -154,7 +154,7 @@ impl Future for ContainedAnswer {
 
 /// Pixels on show, and the source generation they were answered for.
 #[derive(Debug)]
-struct Shown {
+struct ShownPixels {
     decoded: DecodedImage,
     generation: u64,
 }
@@ -180,7 +180,7 @@ enum Due {
         /// shown and is published.
         ask: (u32, u32),
         /// The pixels shown, which the request keeps on each axis.
-        held: Held,
+        held: HeldSize,
     },
 }
 
@@ -194,7 +194,7 @@ fn per_axis_max(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
     (a.0.max(b.0), a.1.max(b.1))
 }
 
-/// How many refused sizes [`Refused`] keeps apart before it folds them.
+/// How many refused sizes [`RefusedSizes`] keeps apart before it folds them.
 const REFUSED_KEPT: usize = 4;
 
 /// The upgrade sizes of one generation that failed, panicked, were answered
@@ -207,9 +207,9 @@ const REFUSED_KEPT: usize = 4;
 /// record to that many sizes. A generation whose loads keep failing at sizes
 /// that do not cover each other so asks each of them once.
 #[derive(Debug, Default)]
-struct Refused(Vec<(u32, u32)>);
+struct RefusedSizes(Vec<(u32, u32)>);
 
-impl Refused {
+impl RefusedSizes {
     /// Whether a refused size covers `need`.
     fn covers(&self, need: (u32, u32)) -> bool {
         self.0.iter().any(|&size| covers(size, need))
@@ -244,20 +244,20 @@ struct Resolution {
     /// The pixels on show, of this generation or, while a gapless image
     /// waits for its new source, of an older one. `None` is the empty-box
     /// placeholder.
-    shown: Option<Shown>,
+    shown: Option<ShownPixels>,
     loading: Option<Loading>,
     /// Whether the first load of this generation failed: nothing more is
     /// asked of it.
     first_failed: bool,
     /// The upgrade sizes of this generation not asked again.
-    refused: Refused,
+    refused: RefusedSizes,
     /// The last ticket handed out.
     tickets: u64,
 }
 
 /// What [`Resolution::publish`] did with an answer.
 #[must_use = "the released pixels are dropped by the caller, after the borrow ends"]
-struct Published {
+struct PublishOutcome {
     /// Whether the answer shows.
     shows: bool,
     /// What the resolution let go of: the pixels the answer replaced, or the
@@ -265,7 +265,7 @@ struct Published {
     released: Option<DecodedImage>,
 }
 
-impl Published {
+impl PublishOutcome {
     /// An answer that does not show.
     fn dropped(decoded: DecodedImage) -> Self {
         Self {
@@ -310,7 +310,7 @@ impl Resolution {
         }
         Some(Due::Upgrade {
             ask: per_axis_max(held, need),
-            held: Held {
+            held: HeldSize {
                 source: shown.source_size,
                 pixels: held,
             },
@@ -334,9 +334,9 @@ impl Resolution {
         generation: u64,
         size: Option<(u32, u32)>,
         decoded: DecodedImage,
-    ) -> Published {
+    ) -> PublishOutcome {
         if generation != self.generation {
-            return Published::dropped(decoded);
+            return PublishOutcome::dropped(decoded);
         }
         let answer = dimensions(&decoded);
         let shows = self
@@ -348,13 +348,13 @@ impl Resolution {
             self.refused.record(size);
         }
         if !shows {
-            return Published::dropped(decoded);
+            return PublishOutcome::dropped(decoded);
         }
-        let replaced = self.shown.replace(Shown {
+        let replaced = self.shown.replace(ShownPixels {
             decoded,
             generation,
         });
-        Published {
+        PublishOutcome {
             shows: true,
             released: replaced.map(|shown| shown.decoded),
         }
@@ -375,11 +375,11 @@ impl Resolution {
 
     /// Opens the next generation, keeping the pixels shown only when
     /// `keep_shown`; returns the pixels it stopped showing.
-    fn next_generation(&mut self, keep_shown: bool) -> Option<Shown> {
+    fn next_generation(&mut self, keep_shown: bool) -> Option<ShownPixels> {
         self.generation += 1;
         self.loading = None;
         self.first_failed = false;
-        self.refused = Refused::default();
+        self.refused = RefusedSizes::default();
         if keep_shown { None } else { self.shown.take() }
     }
 }
@@ -919,7 +919,7 @@ impl Core {
     ) -> Option<CaughtPanic> {
         match answered {
             Ok(Ok(decoded)) => {
-                let Published { shows, released } = {
+                let PublishOutcome { shows, released } = {
                     let mut resolution = this.resolution.borrow_mut();
                     resolution.end_load(ticket);
                     resolution.publish(generation, size, decoded)
@@ -1006,7 +1006,7 @@ mod tests {
 
     use flui_painting::paint::{DecodedImage, Image};
 
-    use super::{Refused, Resolution, device_ratio};
+    use super::{RefusedSizes, Resolution, device_ratio};
 
     fn decoded(width: u32, height: u32) -> DecodedImage {
         DecodedImage::new(
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn refused_sizes_keep_apart_until_the_bound_and_then_fold() {
-        let mut refused = Refused::default();
+        let mut refused = RefusedSizes::default();
         refused.record((200, 100));
         refused.record((100, 200));
         refused.record((150, 50));
@@ -1150,7 +1150,7 @@ mod tests {
             "a size that covers the others replaces them"
         );
 
-        let mut refused = Refused::default();
+        let mut refused = RefusedSizes::default();
         for size in [(10, 50), (20, 40), (30, 30), (40, 20)] {
             refused.record(size);
         }

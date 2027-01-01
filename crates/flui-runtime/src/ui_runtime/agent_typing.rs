@@ -53,15 +53,15 @@ use flui_protocol::{
 
 use super::agent::{self, AgentError, IssuedHandles, ReplySender, record_issued_outcome};
 use super::agent_gesture::{
-    Aimed, Checks, Forms, Readiness, answer, deadline_of, focus_by_action, focusing_tap, no_point,
-    readiness, takes_semantic_path,
+    Checks, Forms, GestureTarget, Readiness, answer, deadline_of, focus_by_action, focusing_tap,
+    no_point, readiness, takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting};
 use super::agent_journal;
 use super::agent_lease::{InputThrough, hold};
 use super::agent_serve::{Answer, Serve, ServeContext};
-use super::agent_step::{Step, Stepped};
+use super::agent_step::{Step, StepProgress};
 use super::agent_trail::ActTrail;
 use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
@@ -72,7 +72,7 @@ const FOCUS_SHOWS: u32 = 2;
 
 /// `element.type_text`, or `element.press_keys` with a target, held until its input goes out.
 pub(super) struct TypingAct {
-    target: Aimed,
+    target: GestureTarget,
     checks: Checks,
     /// Whose held input it types through.
     through: InputThrough,
@@ -229,7 +229,7 @@ impl TypingAct {
             .map_err(NotFocused::Never)?;
         let on = match (element, &self.target) {
             (Some(element), _) => FocusOn::Element(element),
-            (None, Aimed::Point(at)) => {
+            (None, GestureTarget::Point(at)) => {
                 if agent_input::is_busy(ctx.state) {
                     // What plays before the tap may move the focus, and the tap did not.
                     return Err(NotFocused::Yet(AgentError::InputTimedOut));
@@ -367,17 +367,17 @@ impl Focusing {
             return Ok(());
         };
         match tap.poll(ctx) {
-            Stepped::Waiting => Err(NotFocused::Yet(AgentError::InputTimedOut)),
-            Stepped::Stopped { sent } => {
+            StepProgress::Waiting => Err(NotFocused::Yet(AgentError::InputTimedOut)),
+            StepProgress::Stopped { sent } => {
                 self.acted = sent;
                 Err(NotFocused::Never(AgentError::InputTimedOut))
             }
-            Stepped::Failed(failed) => {
+            StepProgress::Failed(failed) => {
                 // An effect on it says part of the tap went out.
                 self.acted = failed.effect.is_some();
                 Err(NotFocused::Never(AgentError::InputFailed(failed)))
             }
-            Stepped::Played(tapped) => {
+            StepProgress::Played(tapped) => {
                 self.tap = None;
                 self.acted = true;
                 self.observed = tapped.observed;
@@ -492,7 +492,7 @@ fn hold_typing(
         Entry::Keys => FocusBy::Action,
         Entry::Text(_) => FocusBy::Tap,
     };
-    let target = match Aimed::try_new(target, ctx.window) {
+    let target = match GestureTarget::try_new(target, ctx.window) {
         Ok(target) => target,
         Err(error) => return Answer::Now(Err(error)),
     };

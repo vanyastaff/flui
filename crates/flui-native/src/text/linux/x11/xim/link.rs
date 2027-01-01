@@ -60,9 +60,9 @@ impl Atoms {
 }
 
 /// The connection, owned by the watch on its descriptor.
-struct Watched(RustConnection);
+struct WatchedConnection(RustConnection);
 
-impl AsRawFd for Watched {
+impl AsRawFd for WatchedConnection {
     fn as_raw_fd(&self) -> RawFd {
         self.0.stream().as_raw_fd()
     }
@@ -70,7 +70,7 @@ impl AsRawFd for Watched {
 
 /// A connection to the X server and the readiness of its descriptor.
 pub(crate) struct Display {
-    watched: AsyncFd<Watched>,
+    watched: AsyncFd<WatchedConnection>,
     root: xproto::Window,
     atoms: Atoms,
 }
@@ -87,10 +87,10 @@ impl Display {
             unsafe_code,
             reason = "watches the X connection's socket; the block names its contract"
         )]
-        // SAFETY: `Watched` owns the connection, which owns the socket and
+        // SAFETY: `WatchedConnection` owns the connection, which owns the socket and
         // never replaces it, so the descriptor stays open and the same for
         // as long as the watch holds it.
-        let watched = unsafe { AsyncFd::register(Watched(conn)) }
+        let watched = unsafe { AsyncFd::register(WatchedConnection(conn)) }
             .inspect_err(|error| tracing::debug!(%error, "the XIM connection is not watched"))
             .ok()?;
         Some(Self {
@@ -216,7 +216,7 @@ pub(crate) struct Link {
 }
 
 /// What [`Link::receive`] read.
-pub(crate) enum Received {
+pub(crate) enum ReceivedData {
     /// A whole message's bytes.
     Message(Vec<u8>),
     /// An event the transport does not carry messages in.
@@ -386,23 +386,23 @@ impl Link {
     }
 
     /// The next message from the peer, or the next event that carries none.
-    pub(crate) async fn receive(&mut self) -> Received {
+    pub(crate) async fn receive(&mut self) -> ReceivedData {
         let atoms = self.display.atoms;
         loop {
             let Some(event) = self.display.event().await else {
-                return Received::Gone;
+                return ReceivedData::Gone;
             };
             let message = match event {
                 Event::ClientMessage(message) if message.window == self.window => message,
                 Event::DestroyNotify(destroyed) if destroyed.window == self.peer => {
-                    return Received::Gone;
+                    return ReceivedData::Gone;
                 }
-                _ => return Received::Other,
+                _ => return ReceivedData::Other,
             };
             if message.type_ == atoms.moredata && message.format == 8 {
                 if self.pieces.len() + 20 > MAX_MESSAGE {
                     tracing::debug!("an XIM message past the longest read: the link ends");
-                    return Received::Gone;
+                    return ReceivedData::Gone;
                 }
                 self.pieces.extend_from_slice(&message.data.as_data8());
                 continue;
@@ -414,16 +414,16 @@ impl Link {
                 8 => {
                     let mut bytes = std::mem::take(&mut self.pieces);
                     bytes.extend_from_slice(&message.data.as_data8());
-                    return Received::Message(bytes);
+                    return ReceivedData::Message(bytes);
                 }
                 32 => {
                     let [length, property, ..] = message.data.as_data32();
                     let Some(bytes) = self.display.take_property(self.window, property, length)
                     else {
                         tracing::debug!("an XIM message past the longest read: the link ends");
-                        return Received::Gone;
+                        return ReceivedData::Gone;
                     };
-                    return Received::Message(bytes);
+                    return ReceivedData::Message(bytes);
                 }
                 _ => {}
             }

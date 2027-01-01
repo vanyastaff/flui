@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 /// cargo's own default.
 #[must_use]
 pub(crate) fn project_output_root(workspace_root: &Path) -> PathBuf {
-    let (target_dir, project) = match crate::build::util::cargo::cargo_project(workspace_root) {
+    let (target_dir, project) = match crate::build::toolchain::cargo::cargo_project(workspace_root)
+    {
         Ok(cargo) => (cargo.target_dir, cargo.package),
         Err(error) => {
             crate::ui::debug(format!(
@@ -55,14 +56,14 @@ pub(crate) fn default_output_dir(workspace_root: &Path, platform: &str) -> PathB
 /// What a clean removed, and the first removal that failed. The clean went
 /// on past that failure.
 #[derive(Debug, Default)]
-pub(crate) struct Cleaned {
+pub(crate) struct CleanReport {
     /// The directories removed.
     pub(crate) removed: Vec<PathBuf>,
     /// The first removal that failed, naming the path.
     pub(crate) failure: Option<io::Error>,
 }
 
-impl Cleaned {
+impl CleanReport {
     /// Remove `dir` if it exists: record it on success, keep the first
     /// failure otherwise. A directory that cannot be inspected (anything but
     /// "not found") is a failure too, so an incomplete clean never reports
@@ -92,7 +93,7 @@ impl Cleaned {
     }
 
     /// Add what another clean removed; the earlier failure stays first.
-    pub(crate) fn merge(&mut self, other: Cleaned) {
+    pub(crate) fn merge(&mut self, other: CleanReport) {
         self.removed.extend(other.removed);
         if let Some(failure) = other.failure {
             self.fail(failure);
@@ -159,7 +160,7 @@ mod tests {
         for dir in &dirs {
             std::fs::create_dir_all(dir).expect("dir");
         }
-        let mut cleaned = Cleaned::default();
+        let mut cleaned = CleanReport::default();
         for dir in &dirs {
             cleaned.remove(dir.clone(), remove_unless_locked);
         }
@@ -189,7 +190,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("output dir");
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).expect("lock");
         let unreachable = std::fs::symlink_metadata(&dir).is_err();
-        let mut first = Cleaned::default();
+        let mut first = CleanReport::default();
         first.remove(dir.clone(), remove_dir_all);
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).expect("unlock");
         if !unreachable {
@@ -200,7 +201,7 @@ mod tests {
             first.failure.is_some(),
             "an unreachable directory was skipped as missing"
         );
-        let mut retry = Cleaned::default();
+        let mut retry = CleanReport::default();
         retry.remove(dir.clone(), remove_dir_all);
         assert!(
             retry.failure.is_none() && !dir.exists(),

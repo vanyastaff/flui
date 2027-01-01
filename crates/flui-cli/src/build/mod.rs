@@ -71,20 +71,26 @@ pub(crate) mod app_version;
 
 mod gradle_project;
 
+mod android_icon;
 /// The resource that lists an Android application's languages.
 pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
+mod android_resources;
 mod android_theme;
 
 pub(crate) mod platform;
 /// Platform scaffolding for new projects
 pub(crate) mod scaffold;
 
+/// PNG headers and pixels, read and written for icons
+pub(crate) mod png;
 /// The rustflags cargo is given on top of the author's
 pub(crate) mod rustflags;
-/// Utility functions and helpers
-pub(crate) mod util;
+/// Cargo, the host tools a build runs and where they stand
+pub(crate) mod toolchain;
+/// Text in XML
+pub(crate) mod xml;
 
 #[cfg(test)]
 mod tests;

@@ -25,7 +25,7 @@ const KEPT: usize = AWAIT_GPU + 2;
 
 /// A frame that started and is not measured yet.
 #[derive(Clone, Copy, Debug)]
-struct Timed {
+struct UnmeasuredFrame {
     ticket: Ticket,
     /// When it was to start.
     planned: Instant,
@@ -44,7 +44,7 @@ pub(crate) type FramesTook = SmallVec<[Took; AWAIT_GPU]>;
 #[derive(Debug, Default)]
 pub(crate) struct FrameTimes {
     /// The oldest first.
-    frames: SmallVec<[Timed; KEPT]>,
+    frames: SmallVec<[UnmeasuredFrame; KEPT]>,
     /// The newest frame named.
     newest: Option<FrameStamp>,
     /// When the GPU was done with the last frame it told of.
@@ -56,7 +56,7 @@ pub(crate) struct FrameTimes {
 impl FrameTimes {
     /// The window's thread starts a frame, whose time is measured where it was to `start`
     /// at a time. One it started before and gave no stamp has ended with nothing to show.
-    pub(crate) fn starts(&mut self, start: Option<Start>) {
+    pub(crate) fn on_frame_started(&mut self, start: Option<Start>) {
         self.frames.retain(|frame| frame.stamp.is_some());
         if self.frames.len() == KEPT {
             self.frames.remove(0);
@@ -64,7 +64,7 @@ impl FrameTimes {
         if let Some((ticket, planned)) =
             start.and_then(|start| Some((start.ticket, start.planned?)))
         {
-            self.frames.push(Timed {
+            self.frames.push(UnmeasuredFrame {
                 ticket,
                 planned,
                 stamp: None,
@@ -75,7 +75,7 @@ impl FrameTimes {
 
     /// The frame that started last is not measured.
     #[cfg(any(windows, test))]
-    pub(crate) fn leaves_out_started(&mut self) {
+    pub(crate) fn exclude_started_frame(&mut self) {
         self.frames.retain(|frame| frame.stamp.is_some());
     }
 
@@ -89,7 +89,7 @@ impl FrameTimes {
 
     /// `stamp` is presented at `now`; no frame before it is, any more. One nobody named
     /// yet is the window's thread's own, which draws and presents it in one go.
-    pub(crate) fn presents(&mut self, stamp: FrameStamp, now: Instant) {
+    pub(crate) fn on_present(&mut self, stamp: FrameStamp, now: Instant) {
         let named = (self.newest)
             .is_some_and(|newest| newest.address == stamp.address && newest.epoch >= stamp.epoch);
         if !named {
@@ -206,7 +206,7 @@ mod tests {
             match told {
                 Starts(planned) => {
                     started += 1;
-                    times.starts(Some(Start {
+                    times.on_frame_started(Some(Start {
                         ticket: ticket(started),
                         due: None,
                         planned: Some(at(planned)),
@@ -215,11 +215,11 @@ mod tests {
                 }
                 StartsUnmeasured => {
                     started += 1;
-                    times.starts(None);
+                    times.on_frame_started(None);
                 }
-                HeldBack => times.leaves_out_started(),
+                HeldBack => times.exclude_started_frame(),
                 Drawn(epoch) => times.stamped(frame(epoch)),
-                Presents(epoch, now) => times.presents(frame(epoch), at(now)),
+                Presents(epoch, now) => times.on_present(frame(epoch), at(now)),
 
                 Gpu(epoch, ms) => times.gpu(GpuFrameTime::new(
                     FrameEpoch::from_raw(epoch),
@@ -252,7 +252,7 @@ mod tests {
     /// too early.
     /// ```diff
     /// src/owner/frame_times.rs
-    ///  pub(crate) fn leaves_out_started(&mut self) {
+    ///  pub(crate) fn exclude_started_frame(&mut self) {
     /// -        self.frames.retain(|frame| frame.stamp.is_some());
     /// ```
     #[test]

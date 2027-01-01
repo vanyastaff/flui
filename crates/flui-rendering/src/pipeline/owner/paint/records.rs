@@ -32,7 +32,7 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
-    pub(super) placed: Placed,
+    pub(super) placed: SlotPlacement,
     /// Each node whose own effect layers this content holds, the entries of
     /// those layers, and the origin they were built at: what a
     /// composited-layer update rebuilds; `None` when there are none.
@@ -90,18 +90,18 @@ pub(in crate::pipeline::owner) struct Orphan {
     clippy::large_enum_variant,
     reason = "a pass's staged value, moved into the committed records when the pass commits; boxing the repainted record would add an allocation for each boundary a frame repaints"
 )]
-pub(super) enum Refreshed {
+pub(super) enum RefreshOutcome {
     /// Painted afresh: the record replaces the committed one.
     Repainted(BoundaryRecord),
     /// The committed record, republished with `content` at `placed`: its
     /// node, effect slots, followers and children stay as they are.
     Patched {
         content: Arc<BoundaryContent>,
-        placed: Placed,
+        placed: SlotPlacement,
     },
 }
 
-impl Refreshed {
+impl RefreshOutcome {
     /// The content the pass published.
     fn into_content(self) -> Arc<BoundaryContent> {
         match self {
@@ -111,7 +111,7 @@ impl Refreshed {
     }
 
     /// Where the boundary's slot puts it.
-    pub(super) fn placed_mut(&mut self) -> &mut Placed {
+    pub(super) fn placed_mut(&mut self) -> &mut SlotPlacement {
         match self {
             Self::Repainted(record) => &mut record.placed,
             Self::Patched { placed, .. } => placed,
@@ -121,7 +121,7 @@ impl Refreshed {
 
 /// Where a boundary's slot put it, as its parent's paint last placed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Placed {
+pub(super) struct SlotPlacement {
     /// The parent's accumulated origin in its layer space at the slot.
     pub(super) origin: Offset,
     /// The offset the parent painted it at instead of its own, if any.
@@ -141,7 +141,7 @@ pub(super) struct Placed {
     pub(super) clipped: bool,
 }
 
-impl Placed {
+impl SlotPlacement {
     /// A record not placed yet; the slot that names it places it.
     pub(super) const UNPLACED: Self = Self {
         origin: Offset::ZERO,
@@ -182,14 +182,16 @@ impl FrameRecord {
 pub(in crate::pipeline::owner) struct StagedScene {
     /// What the pass made of each boundary it republished (`Some`), and the
     /// records it dropped (`None`).
-    pub(super) records: FxHashMap<RenderId, Option<Refreshed>>,
+    pub(super) records: FxHashMap<RenderId, Option<RefreshOutcome>>,
     /// New placements of records the pass kept.
-    pub(super) placed: FxHashMap<RenderId, Placed>,
+    pub(super) placed: FxHashMap<RenderId, SlotPlacement>,
     /// Records the residue scan found owing a paint.
     pub(super) stale: Vec<RenderId>,
     /// Records whose reach a boundary served alone below them made stale.
     pub(super) reach_stale: Vec<RenderId>,
     pub(super) frame: Option<FrameRecord>,
+    /// What the committed frame holds from here on, where the pass replaced a few chunks of it.
+    pub(super) frame_content: Option<Arc<BoundaryContent>>,
     /// Removed boundaries whose node is still named by a parent the pass did not
     /// republish.
     pub(super) orphans: Vec<Orphan>,
@@ -245,6 +247,7 @@ impl PipelineOwner {
             mut stale,
             reach_stale,
             frame,
+            frame_content,
             mut orphans,
             orphans_read,
             retires_abandoned,
@@ -257,7 +260,9 @@ impl PipelineOwner {
         }
         for (id, refreshed) in records.drain() {
             match refreshed {
-                Some(Refreshed::Repainted(mut record)) if self.render_tree.get(id).is_none() => {
+                Some(RefreshOutcome::Repainted(mut record))
+                    if self.render_tree.get(id).is_none() =>
+                {
                     if let (Some(slots), Some(scratch)) =
                         (record.effect_slots.take(), self.paint_scratch.as_mut())
                     {
@@ -265,7 +270,7 @@ impl PipelineOwner {
                     }
                     orphans.push(record.into_orphan());
                 }
-                Some(Refreshed::Repainted(record)) => {
+                Some(RefreshOutcome::Repainted(record)) => {
                     if record.followers.entries.is_empty() {
                         self.follower_boundaries.remove(&id);
                     } else {
@@ -277,7 +282,7 @@ impl PipelineOwner {
                     let replaced = self.boundary_records.insert(id, record);
                     self.let_go_of_record(replaced);
                 }
-                Some(Refreshed::Patched { content, placed }) => {
+                Some(RefreshOutcome::Patched { content, placed }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
                         self.settled_tracks
                             .came_into_view(Some(&record.content), &content);
@@ -315,6 +320,9 @@ impl PipelineOwner {
         // left, retired every abandoned node it could still find.
         if frame.is_some() || retires_abandoned {
             self.abandoned_nodes.clear();
+        }
+        if let (Some(content), Some(frame)) = (frame_content, &mut self.scene_frame) {
+            frame.content = content;
         }
         if let Some(frame) = frame
             && let Some(replaced) = self.scene_frame.replace(frame)
@@ -373,10 +381,14 @@ impl PipelineOwner {
             placed,
             stale,
             orphans,
+            frame_content,
             ..
         } = staged;
+        if let Some(content) = frame_content {
+            writer.discard(content);
+        }
         for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
-            if let Refreshed::Repainted(ref mut record) = refreshed
+            if let RefreshOutcome::Repainted(ref mut record) = refreshed
                 && let Some(scratch) = self.paint_scratch.as_mut()
             {
                 scratch.composer.reuse_lists(record);

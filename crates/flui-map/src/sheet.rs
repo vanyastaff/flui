@@ -27,8 +27,8 @@ use crate::camera::MapCamera;
 use crate::cut::Shape;
 use crate::geo::World;
 use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side};
-use crate::loader::{Services, Viewer, Wanted};
-use crate::picture::{Drawn, compose};
+use crate::loader::{Services, TileFormat, Viewer};
+use crate::picture::{DrawnPicture, compose};
 use crate::rules::{MapRules, Place};
 use crate::shapes::Over;
 use crate::source::{MapSource, TileSource};
@@ -121,11 +121,11 @@ struct Lists {
     around: Vec<grid::Cell>,
     wishes: Wishes,
     /// What is drawn, with where it is counted from.
-    drawn: Vec<Drawn>,
+    drawn: Vec<DrawnPicture>,
     base: Option<Base>,
     /// How many layers of the style are there ([`MapStyle::there_at`]).
     there: usize,
-    next: Vec<Drawn>,
+    next: Vec<DrawnPicture>,
 }
 
 /// The tiles that are wanted, each once, the most wanted first.
@@ -439,11 +439,11 @@ impl Sheet {
     /// How many bytes a tile takes: a picture at most, and shapes as a rule.
     fn bytes_a_tile(&self) -> usize {
         match self.loader.wanted() {
-            Wanted::Pictures { dense } => {
+            TileFormat::Pictures { dense } => {
                 let pixels = usize::from(self.loader.source().pixels(*dense));
                 pixels * pixels * 4
             }
-            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles().borrow().usual()),
+            TileFormat::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles().borrow().usual()),
         }
     }
 
@@ -494,7 +494,13 @@ impl Sheet {
 
     /// Paints the tiles of one level after those of the one it lies over: the ground of each, and
     /// then layer by layer over all of them.
-    fn paint_shapes(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn], style: &MapStyle) {
+    fn paint_shapes(
+        &self,
+        canvas: &mut Canvas,
+        base: Base,
+        drawn: &[DrawnPicture],
+        style: &MapStyle,
+    ) {
         let source = self.loader.source();
         let ratio = self.look.get().ratio;
         let zoom = self.camera(self.scene.place()).zoom().get();
@@ -575,7 +581,7 @@ impl Sheet {
         }
     }
 
-    fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn]) {
+    fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn: &[DrawnPicture]) {
         let source = self.loader.source();
         let reach = if source.is_see_through() { 0.0 } else { REACH };
         let tiles = self.loader.tiles().borrow();
@@ -638,10 +644,10 @@ pub(crate) fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth
 }
 
 /// What the tiles of `source` are made into for a display of `ratio`.
-fn wanted(source: &MapSource, ratio: f64) -> Wanted {
+fn wanted(source: &MapSource, ratio: f64) -> TileFormat {
     match source.style() {
-        Some(style) => Wanted::Shapes(std::sync::Arc::clone(style.picks())),
-        None => Wanted::Pictures {
+        Some(style) => TileFormat::Shapes(std::sync::Arc::clone(style.picks())),
+        None => TileFormat::Pictures {
             dense: source.tiles().is_dense_at(ratio),
         },
     }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use flui_foundation::durable::{sync_file, sync_folder};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, StoredVersionBuilder,
+    CopiedAside, StorageError, StorageName, StoredValue, StoredVersion, StoredVersionBuilder,
     Unsupported, UnsupportedReason, WriteMode,
 };
 
@@ -126,10 +126,10 @@ impl FileStore {
     /// length. [`StorageError::Busy`] while another
     /// process holds the file; [`StorageError::Inaccessible`] when it cannot
     /// be read (no permission, a directory in its place).
-    pub fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
+    pub fn read(&self, name: &StorageName, limit: u64) -> Result<StoredValue, StorageError> {
         let target = self.root_of(name).dir.join(name.as_str());
         let Some((value, len)) = open_value(&target)? else {
-            return Ok(Stored {
+            return Ok(StoredValue {
                 bytes: None,
                 version: StoredVersion::ABSENT,
             });
@@ -148,7 +148,7 @@ impl FileStore {
         if len > limit {
             return Err(StorageError::TooLarge { len, limit });
         }
-        Ok(Stored {
+        Ok(StoredValue {
             version: StoredVersion::of_bytes(&bytes),
             bytes: Some(bytes),
         })
@@ -533,7 +533,7 @@ fn sweep_staged_files(root: &Path) -> bool {
 fn remove_leftover(path: &Path) -> io::Result<()> {
     // Before the lock too: the lock of a file made just now is its writer's to
     // take.
-    has_age_of_leftover(&fs::symlink_metadata(path)?)?;
+    check_stale(&fs::symlink_metadata(path)?)?;
     let file = File::options().read(true).write(true).open(path)?;
     // Held until the file is gone. Without locks nothing tells a killed writer
     // from a slow one, and the age is by the clock of another machine.
@@ -541,13 +541,13 @@ fn remove_leftover(path: &Path) -> io::Result<()> {
         TryLockError::WouldBlock => ErrorKind::ResourceBusy.into(),
         TryLockError::Error(error) => error,
     })?;
-    has_age_of_leftover(&file.metadata()?)?;
+    check_stale(&file.metadata()?)?;
     fs::remove_file(path)
 }
 
 /// Refuse a staged file last written less than [`STALE_STAGED_AGE`] ago. A time
 /// in the future is no age.
-fn has_age_of_leftover(staged: &fs::Metadata) -> io::Result<()> {
+fn check_stale(staged: &fs::Metadata) -> io::Result<()> {
     match staged.modified()?.elapsed() {
         Ok(age) if age > STALE_STAGED_AGE => Ok(()),
         _ => Err(ErrorKind::ResourceBusy.into()),

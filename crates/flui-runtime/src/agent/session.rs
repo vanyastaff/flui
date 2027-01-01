@@ -22,9 +22,9 @@ use serde::Serialize;
 use serde_json::Value;
 use web_time::Instant;
 
-use super::dispatch::{self, Admitted, AppSubscriptions, Leases, Running, Withdrawn};
-use super::payload::{Answered, Payloads};
-use super::service::{Shared, Taken};
+use super::dispatch::{self, AdmittedRequest, AppSubscriptions, Leases, Running, Withdrawn};
+use super::payload::{Payloads, RequestAnswer};
+use super::service::{SeatConflict, Shared};
 
 /// What the service writes: a result is the method's output as a JSON value.
 type Line = ServerLine<Value>;
@@ -99,13 +99,13 @@ pub struct Session {
     phase: Phase,
     /// Woken by the service when a window opens or the service stops.
     wake: Arc<WakeSlot>,
-    waiting: VecDeque<Admitted>,
+    waiting: VecDeque<AdmittedRequest>,
     running: Option<Running>,
     /// The requests withdrawn before their window took them, while their calls wait in its inbox.
     withdrawn: Vec<Withdrawn>,
     /// The answer of the running request, held until every line its window's lease stream held
     /// when it came has gone out.
-    answered: Option<Result<Answered, ErrorObject>>,
+    answered: Option<Result<RequestAnswer, ErrorObject>>,
     /// The payloads its answers carried.
     payloads: Payloads,
     /// Its subscriptions to the app's events, each a cursor on the service's log.
@@ -431,11 +431,11 @@ impl Session {
             && let Err(taken) = self.shared.claim_driver()
         {
             let error = match taken {
-                Taken::Ended => ErrorObject::new(
+                SeatConflict::Ended => ErrorObject::new(
                     ErrorCode::ShuttingDown,
                     "the app's driver went and the app is ending",
                 ),
-                Taken::Held => ErrorObject::new(
+                SeatConflict::Held => ErrorObject::new(
                     ErrorCode::NotDriver,
                     "the app has a driver; connect as an observer, or once it goes",
                 )
@@ -531,7 +531,7 @@ impl Session {
         } else {
             params
         };
-        self.waiting.push_back(Admitted {
+        self.waiting.push_back(AdmittedRequest {
             id,
             method,
             tells_queued,
@@ -579,9 +579,9 @@ impl Session {
     }
 
     /// Queue `id`'s answer, and right behind it the payload it announces.
-    fn answer(&mut self, id: RequestId, outcome: Result<Answered, ErrorObject>) {
+    fn answer(&mut self, id: RequestId, outcome: Result<RequestAnswer, ErrorObject>) {
         let (outcome, payload) = match outcome {
-            Ok(Answered { value, payload }) => (Ok(value), payload),
+            Ok(RequestAnswer { value, payload }) => (Ok(value), payload),
             Err(error) => (Err(error), None),
         };
         // An output that does not serialize is answered as such, not dropped.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::value_parser;
-use flui_driver::explore::{Exploration, Found, Mix, Progress};
+use flui_driver::explore::{Exploration, FoundDefect, Mix, Progress};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Explore, Launch, Locator, TextScale};
 use serde::Deserialize as _;
@@ -268,7 +268,7 @@ impl Tests {
                     file.display()
                 ))
             })?;
-            can_be_written(&file)?;
+            check_writable(&file)?;
             Ok((file, name))
         };
         (1..=failures)
@@ -291,7 +291,7 @@ impl Tests {
     /// # Errors
     ///
     /// The first of what kept one back.
-    fn write(self, found: &[Found], launch: &str) -> CliResult<()> {
+    fn write(self, found: &[FoundDefect], launch: &str) -> CliResult<()> {
         let mut kept_back = Ok(());
         for ((file, name), found) in self.0.into_iter().zip(found) {
             kept_back = kept_back.and(written(&file, &name, found, launch));
@@ -301,7 +301,7 @@ impl Tests {
 }
 
 /// Finds out that `file` can be written, by writing it. Nothing of that is left, nor a directory made for it.
-fn can_be_written(file: &Path) -> CliResult<()> {
+fn check_writable(file: &Path) -> CliResult<()> {
     let made: Vec<&Path> = file
         .ancestors()
         .skip(1)
@@ -334,7 +334,7 @@ fn tested_package(file: &Path) -> Option<PathBuf> {
 }
 
 /// Writes the test `name` of `found` to `file`, and says so.
-fn written(file: &Path, name: &str, found: &Found, launch: &str) -> CliResult<()> {
+fn written(file: &Path, name: &str, found: &FoundDefect, launch: &str) -> CliResult<()> {
     let source = found
         .to_test(&CodegenOptions::new(name, launch))
         .map_err(|error| CliError::Usage(printable(&error)))?;

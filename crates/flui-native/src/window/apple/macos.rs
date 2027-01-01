@@ -24,26 +24,26 @@
     reason = "the few objc2 sends marked `unsafe` (an initializer, `setReleasedWhenClosed:`) and the raw pointers handed to other features have no safe form"
 )]
 
+pub(crate) mod appkit_window;
 mod attention;
 pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
-pub(crate) mod ext;
 mod menus;
 mod native_views;
 mod popups;
 mod redraw;
 mod screen;
 
-pub use backdrop::{
-    GlassStyle, GlassTint, LiquidGlass, MacOSBackdrop, MacOSBackdropError, MacOSMaterial,
-};
-use delegate::{create_window_delegate, display_of_screen};
-pub use ext::{
+pub use appkit_window::{
     AppKitWindow, AppKitWindowError, InvalidWindowAlpha, MacOSCollectionBehavior,
     MacOSMissionControl, MacOSSpaces, MacOSWindowAlpha, MacOSWindowCycle, MacOSWindowExt,
     MacOSWindowLevel, TabJoinError,
 };
+pub use backdrop::{
+    GlassStyle, GlassTint, LiquidGlass, MacOSBackdrop, MacOSBackdropError, MacOSMaterial,
+};
+use delegate::{create_window_delegate, display_of_screen};
 
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -2099,7 +2099,7 @@ impl MacOSWindow {
         let _followed = ModeWaitFollowed(self);
         self.snapshot
             .publish_report(&self.delivery, || self.sample_state());
-        self.popups_follow();
+        self.schedule_popup_update();
         self.native_views_follow();
     }
 

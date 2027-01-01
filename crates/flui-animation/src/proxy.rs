@@ -226,38 +226,51 @@ where
         let _guard = DeliveringGuard(&self.inner.delivering);
         loop {
             let delivery = self.inner.pending.borrow_mut().pop_front();
-            let Some(delivery) = delivery else { break };
-            match delivery {
-                ProxyDelivery::Retire {
-                    parent,
-                    previous,
-                    value_sub,
-                    status_sub,
-                } => {
-                    value_sub.detach(retirement);
-                    status_sub.into_inner().detach_with_recovery(retirement);
-                    retirement.retire(value_sub);
-                    retirement.retire(parent);
-                    retirement.retire(previous);
-                }
-                ProxyDelivery::Value => retirement.run_with(|recovery| {
-                    self.inner
-                        .channels
-                        .values()
-                        .notify_listeners_with_recovery(recovery);
-                }),
-                ProxyDelivery::Status(status, callbacks) => {
-                    retirement.run_with(|recovery| {
+            let had_delivery = delivery.is_some();
+            if let Some(delivery) = delivery {
+                match delivery {
+                    ProxyDelivery::Retire {
+                        parent,
+                        previous,
+                        value_sub,
+                        status_sub,
+                    } => {
+                        value_sub.detach(retirement);
+                        status_sub.into_inner().detach_with_recovery(retirement);
+                        retirement.retire(value_sub);
+                        retirement.retire(parent);
+                        retirement.retire(previous);
+                    }
+                    ProxyDelivery::Value => retirement.run_with(|recovery| {
                         self.inner
                             .channels
-                            .statuses()
-                            .notify_selected_with_recovery(&status, &callbacks, recovery);
-                    });
+                            .values()
+                            .notify_listeners_with_recovery(recovery);
+                    }),
+                    ProxyDelivery::Status(status, callbacks) => {
+                        retirement.run_with(|recovery| {
+                            self.inner
+                                .channels
+                                .statuses()
+                                .notify_selected_with_recovery(&status, &callbacks, recovery);
+                        });
+                    }
                 }
             }
-            let retired = std::mem::take(&mut *self.inner.retired.borrow_mut());
-            for callback in retired {
-                retirement.retire(callback);
+            // Retiring a status callback can drop a capture that detaches
+            // another status subscription while `delivering` is still true,
+            // pushing into `retired` again. Drain until empty before leaving.
+            loop {
+                let retired = std::mem::take(&mut *self.inner.retired.borrow_mut());
+                if retired.is_empty() {
+                    break;
+                }
+                for callback in retired {
+                    retirement.retire(callback);
+                }
+            }
+            if !had_delivery && self.inner.pending.borrow().is_empty() {
+                break;
             }
         }
     }

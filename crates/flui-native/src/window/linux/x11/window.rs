@@ -167,7 +167,8 @@ use crate::owner::window_delivery::{NativeFate, Publication, WindowDelivery};
 use crate::window::desktop::DisplayFrame;
 use crate::window::screen_on::ScreenOn;
 use crate::window::state::{
-    Published, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of, not_carried_out,
+    PublishedState, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of,
+    not_carried_out,
 };
 
 /// `_NET_WM_STATE` and `WM_STATE` are read this far, in 4-byte units.
@@ -668,7 +669,7 @@ impl X11Window {
     /// command's own at its end, or the next turn's, which the read asks for
     /// so that a command that ends early (refused, failed, unwound) leaves
     /// nobody waiting for something else to wake the loop.
-    fn read_if_stale(&self) -> Published {
+    fn read_if_stale(&self) -> PublishedState {
         let published = self.cell.read_unannounced(&self.delivery, || self.sample());
         if published.changed {
             self.unannounced.set(true);
@@ -1291,7 +1292,7 @@ impl X11Window {
         let current = self.mode_now();
         self.expect_mode(mode);
         self.hold_the_size_of_the_mode();
-        self.is_mapped_in_mode_instead(mode);
+        self.set_pending_mode(mode);
         let minimized = current == WindowMode::Minimized;
         match mode {
             WindowMode::Minimized => self.send_to_root(ClientMessageEvent::new(
@@ -1480,7 +1481,7 @@ impl X11Window {
             || modes.contains(&Some(WindowMode::Fullscreen));
         if !self.unmapped() && covers {
             self.expect_mode(WindowMode::Normal);
-            self.is_mapped_in_mode_instead(WindowMode::Normal);
+            self.set_pending_mode(WindowMode::Normal);
             let states = self.atoms.states;
             self.send_state(StateAction::Remove, states.fullscreen, 0);
             self.send_state(

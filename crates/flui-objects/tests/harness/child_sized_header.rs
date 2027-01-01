@@ -2675,7 +2675,7 @@ fn harness_floating_header_snaps_open_when_released_past_half() {
 /// viewport resizes to another must not cache the poisoned descendant's
 /// zero-based intrinsic answer as the header's maximum.
 #[test]
-fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_resize_recovery() {
+fn harness_resizing_header_drops_a_poisoned_intrinsic() {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -3032,31 +3032,24 @@ impl RenderBox for CountsPaints {
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
-/// -        pass.show_in_own_space(0);
+/// -        pass.show_in_own_space(0, kept_place::pinned(&constraints));
 /// +        pass.show(0, None);
 /// ```
 /// ```diff
 /// src/sliver/sliver_persistent_header.rs
-/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
-/// +        ctx.paint_child();
-/// ```
-/// ```diff
-/// src/sliver/sliver_persistent_header.rs
-/// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
-/// +        ctx.paint_child();
+/// -            Some(within) => ctx.paint_child_in_own_space(within),
+/// +            Some(_) => ctx.paint_child(),
 /// ```
 #[test]
 fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls() {

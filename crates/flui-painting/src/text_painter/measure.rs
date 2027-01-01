@@ -14,7 +14,7 @@ use super::decor::SpanDecor;
 use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
 use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
-use crate::parley_text::{Dropped, GlyphFills, Purpose};
+use crate::parley_text::{GlyphFills, Purpose, ReusableShaping};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -64,7 +64,7 @@ impl TextPainter {
                     .then(|| self.next_shaping.take_measured(&fonts, &sizing, language))
                     .flatten();
                 let layout = measured.map_or(cache.layout, |probe| probe.layout);
-                Some(Dropped::Shaping(layout))
+                Some(ReusableShaping::Shaping(layout))
             }
             _ => self.next_shaping.take(&fonts, &sizing, language),
         };

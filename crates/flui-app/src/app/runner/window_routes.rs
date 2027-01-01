@@ -41,8 +41,8 @@ use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
-    SurfaceChange, WindowHandler, WindowId,
+    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
+    PlatformWindow, SurfaceChange, WindowHandler, WindowId,
 };
 
 use flui_native::HostWindow;
@@ -109,7 +109,7 @@ impl<A, R> Slot<A, R> {
 
 /// What arrived before its route was set, handed to the route when it is.
 #[derive(Default)]
-struct Held {
+struct PendingArrivals {
     /// Every input, in order, with no bound on their number: a bound would
     /// drop input, and a release that is dropped leaves its press held for
     /// good. What bounds them is how long a window is without its input
@@ -173,7 +173,7 @@ type PopupSurfaceRoute = Rc<dyn Fn(PopupId, PopupSurfaceChange)>;
 pub(crate) struct WindowRoutes {
     input: Slot<WindowInput, DispatchEventResult>,
     state_changed: Slot<(), ()>,
-    frame_requested: Slot<FrameRequest, FrameOutcome>,
+    frame_requested: Slot<FrameRequest, FrameRequestOutcome>,
     close_requested: Slot<(), CloseDecision>,
     closed: RefCell<Option<Box<dyn FnOnce()>>>,
     /// `closed` arrived before its route.
@@ -195,7 +195,7 @@ pub(crate) struct WindowRoutes {
     menu_bar: Slot<MenuBarEvent, ()>,
     menu_entry: Slot<MenuEntryId, bool>,
     lift: Slot<PressId, Option<OsDragRequest>>,
-    held: RefCell<Held>,
+    held: RefCell<PendingArrivals>,
 }
 
 impl WindowRoutes {
@@ -299,12 +299,12 @@ impl WindowRoutes {
     /// Route the window's frame requests. The route answers each one with
     /// what became of it: the platform asks again for work due at one instant
     /// only after a frame that ran, so a route that ran none says
-    /// [`FrameOutcome::Declined`]. The newest request from before is
+    /// [`FrameRequestOutcome::Declined`]. The newest request from before is
     /// delivered; the platform was answered `Declined` when it asked, so that
     /// frame's answer has nobody to hear it.
     pub(crate) fn route_frame_requested(
         &self,
-        route: impl FnMut(FrameRequest) -> FrameOutcome + 'static,
+        route: impl FnMut(FrameRequest) -> FrameRequestOutcome + 'static,
     ) {
         self.frame_requested.set(Box::new(route));
         self.deliver_held_frame_requested();
@@ -528,7 +528,7 @@ impl WindowRoutes {
 // whether the application's or the routing's own, is the loop's terminal
 // failure and the method answers the platform as if nothing ran, so no
 // application panic reaches the OS entry that called it. A frame is the
-// exception: its failure is answered `FrameOutcome::Failed`.
+// exception: its failure is answered `FrameRequestOutcome::Failed`.
 impl WindowHandler for WindowRoutes {
     fn input(&self, event: PlatformInput) -> DispatchEventResult {
         self.take_input(None, event)
@@ -548,7 +548,7 @@ impl WindowHandler for WindowRoutes {
         });
     }
 
-    fn frame_requested(&self, request: FrameRequest) -> FrameOutcome {
+    fn frame_requested(&self, request: FrameRequest) -> FrameRequestOutcome {
         // A frame is the one method whose failure is not terminal: the
         // platform counts it as a frame that ran, and the next one is asked
         // for as any frame is (ADR-0258 §4).
@@ -559,7 +559,7 @@ impl WindowHandler for WindowRoutes {
             }
             // Answered with one frame once the route is set; nothing ran now.
             self.held.borrow_mut().frame = Some(request);
-            FrameOutcome::Declined
+            FrameRequestOutcome::Declined
         });
         ran.unwrap_or_else(|payload| {
             super::terminal::contain_diagnostic(|| {
@@ -569,7 +569,7 @@ impl WindowHandler for WindowRoutes {
                 );
             });
             drop(payload);
-            FrameOutcome::Failed
+            FrameRequestOutcome::Failed
         })
     }
 
@@ -682,14 +682,14 @@ impl WindowHandler for WindowRoutes {
 /// nothing else of the runner holds (one the application opened bare) to
 /// close it.
 #[derive(Default)]
-pub(crate) struct RouteBook(Vec<Adopted>);
+pub(crate) struct RouteBook(Vec<AdoptedWindow>);
 
-struct Adopted {
+struct AdoptedWindow {
     window: Rc<dyn HostWindow>,
     routes: Weak<WindowRoutes>,
 }
 
-impl Adopted {
+impl AdoptedWindow {
     fn routes_while_open(&self) -> Option<Rc<WindowRoutes>> {
         self.routes
             .upgrade()
@@ -722,7 +722,7 @@ impl RouteBook {
                     adopted.window.id() != id && adopted.routes_while_open().is_some()
                 });
         self.0 = kept;
-        self.0.push(Adopted { window, routes });
+        self.0.push(AdoptedWindow { window, routes });
         left.into_iter().map(|adopted| adopted.window).collect()
     }
 
@@ -745,10 +745,10 @@ impl RouteBook {
 /// method called meanwhile fails in the routing itself, before any route
 /// runs, which is how a test reaches a panic of the routing's own.
 #[cfg(test)]
-pub(crate) struct Jammed<'a> {
+pub(crate) struct RouteBlocker<'a> {
     _input: std::cell::RefMut<'a, Option<Route<WindowInput, DispatchEventResult>>>,
     _state_changed: std::cell::RefMut<'a, Option<Route<(), ()>>>,
-    _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameOutcome>>>,
+    _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameRequestOutcome>>>,
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
@@ -760,14 +760,14 @@ pub(crate) struct Jammed<'a> {
     _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
     _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _lift: std::cell::RefMut<'a, Option<Route<PressId, Option<OsDragRequest>>>>,
-    _held: std::cell::RefMut<'a, Held>,
+    _held: std::cell::RefMut<'a, PendingArrivals>,
 }
 
 #[cfg(test)]
 impl WindowRoutes {
-    /// Borrow every route and everything held, see [`Jammed`].
-    pub(crate) fn jam(&self) -> Jammed<'_> {
-        Jammed {
+    /// Borrow every route and everything held, see [`RouteBlocker`].
+    pub(crate) fn jam(&self) -> RouteBlocker<'_> {
+        RouteBlocker {
             _input: self.input.0.borrow_mut(),
             _state_changed: self.state_changed.0.borrow_mut(),
             _frame_requested: self.frame_requested.0.borrow_mut(),

@@ -11,7 +11,7 @@
 //! is asked: it is the user's own, so a call on it comes from the user's
 //! session, and what it carries is read as any launch's arguments are.
 
-use flui_platform::{Launch, OpenTarget, Opened};
+use flui_platform::{Launch, OpenTarget, OpenedItems};
 
 use crate::owner::file_uri::{PathConvention, opened_by_urls};
 
@@ -37,7 +37,7 @@ pub(crate) fn object_path(bus_name: &str) -> String {
 /// What a second instance hands the first: the URIs its launch opens and the
 /// token its launcher gave it to activate a window with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Forwarded {
+pub(crate) struct ForwardedLaunch {
     /// Links as they were given, files as absolute `file:` URIs.
     pub(crate) uris: Vec<String>,
     /// The Wayland activation token or X11 startup id, if the launcher gave
@@ -45,9 +45,9 @@ pub(crate) struct Forwarded {
     pub(crate) token: Option<String>,
 }
 
-impl Forwarded {
+impl ForwardedLaunch {
     /// The longest URI a forwarded launch carries: a link as long as
-    /// [`Opened`] keeps one ([`flui_platform::MAX_OPENED_URL_LEN`], which the
+    /// [`OpenedItems`] keeps one ([`flui_platform::MAX_OPENED_URL_LEN`], which the
     /// first instance applies again as it opens it), or the `file:` URI of a
     /// path as long as Linux names one (`PATH_MAX`, every byte escaped).
     #[cfg(any(feature = "single-instance", test))]
@@ -73,7 +73,7 @@ impl Forwarded {
     /// read them against this process's working directory, which the first
     /// instance does not share), with `token`.
     #[cfg(any(feature = "single-instance", test))]
-    pub(crate) fn of_launch(launch: Opened, token: Option<String>) -> Self {
+    pub(crate) fn of_launch(launch: OpenedItems, token: Option<String>) -> Self {
         let mut uris = launch.urls;
         uris.extend(launch.files.iter().filter_map(|file| {
             let uri = crate::owner::file_uri::file_uri(&file.path);
@@ -90,7 +90,7 @@ impl Forwarded {
 
     /// What a forwarded call opens in this instance: its URIs, split into
     /// links and documents, as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> Opened {
+    pub(crate) fn opened(&self) -> OpenedItems {
         opened_by_urls(
             self.uris.iter().cloned(),
             PathConvention::Unix,
@@ -167,7 +167,7 @@ pub(crate) use off::FirstInstance;
 mod off {
     use std::sync::Arc;
 
-    use super::Forwarded;
+    use super::ForwardedLaunch;
     use crate::owner::signal::OwnerSignal;
     use crate::owner::single_instance::Delivery;
 
@@ -182,7 +182,7 @@ mod off {
         }
 
         /// Unreachable: no value exists.
-        pub(crate) fn take_next(&self) -> Option<(Forwarded, Delivery)> {
+        pub(crate) fn take_next(&self) -> Option<(ForwardedLaunch, Delivery)> {
             match *self {}
         }
 
@@ -202,12 +202,12 @@ mod bus {
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
     use zbus::{OwnedVariant as OwnedValue, Variant as Value};
 
-    use super::{Forwarded, object_path, platform_data, token_of};
+    use super::{ForwardedLaunch, object_path, platform_data, token_of};
     use crate::RefusedLinks;
     use crate::executor::NativeExecutor;
     use crate::owner::panic_boundary::contain_owner_callback;
     use crate::owner::signal::OwnerSignal;
-    use crate::owner::single_instance::{Delivery, HOLD, OwnerWake, Posted, Refused};
+    use crate::owner::single_instance::{Delivery, HOLD, LaunchRefusal, OwnerWake, PostedLaunch};
 
     /// A D-Bus `a{sv}` dictionary: the map type zbus (de)serializes.
     #[expect(
@@ -217,7 +217,7 @@ mod bus {
     type DBusDict<K, V> = std::collections::HashMap<K, V>;
 
     /// The launches waiting for the owner.
-    type Inbox = crate::owner::single_instance::Inbox<Forwarded>;
+    type Inbox = crate::owner::single_instance::Inbox<ForwardedLaunch>;
 
     /// The D-Bus interface a first instance serves.
     const INTERFACE: &str = "org.freedesktop.Application";
@@ -258,11 +258,11 @@ mod bus {
     }
 
     /// A refusal as D-Bus names it to the caller.
-    fn refusal(refused: Refused) -> zbus::fdo::Error {
+    fn refusal(refused: LaunchRefusal) -> zbus::fdo::Error {
         let reason = refused.reason().to_owned();
         match refused {
-            Refused::Full => zbus::fdo::Error::LimitsExceeded(reason),
-            Refused::Ending => zbus::fdo::Error::Failed(reason),
+            LaunchRefusal::Full => zbus::fdo::Error::LimitsExceeded(reason),
+            LaunchRefusal::Ending => zbus::fdo::Error::Failed(reason),
         }
     }
 
@@ -278,11 +278,11 @@ mod bus {
     }
 
     /// What a call to the first instance asks of it.
-    enum Asked {
+    enum InstanceCall {
         /// Answer at once, with no value.
         Nothing,
         /// Answer once the owner takes the launch the call posted.
-        Launch(Posted),
+        Launch(PostedLaunch),
     }
 
     /// Serve `org.freedesktop.Application` at `path` from `calls` until the
@@ -316,7 +316,7 @@ mod bus {
             match calls.next().await {
                 Some(Ok(call)) => {
                     let Ok(room) = Arc::clone(&answering).try_acquire_owned() else {
-                        let refused = Answer::of(call, Err(refusal(Refused::Full)));
+                        let refused = Answer::of(call, Err(refusal(LaunchRefusal::Full)));
                         respond(connection.clone(), Arc::clone(&inbox), refused).await;
                         continue;
                     };
@@ -344,7 +344,7 @@ mod bus {
     /// What `call` asks: a launch is posted to `inbox` now. A call to
     /// another object, interface or method, or with arguments of another
     /// signature, is refused as D-Bus names the refusal.
-    fn ask(inbox: &Inbox, path: &str, call: &zbus::Message) -> zbus::fdo::Result<Asked> {
+    fn ask(inbox: &Inbox, path: &str, call: &zbus::Message) -> zbus::fdo::Result<InstanceCall> {
         use zbus::fdo::Error;
 
         let header = call.header();
@@ -352,7 +352,7 @@ mod bus {
         let interface = header.interface().map(zbus::names::InterfaceName::as_str);
         // Every object answers `Ping`, as D-Bus asks of each peer.
         if interface == Some(PEER) && member == "Ping" {
-            return Ok(Asked::Nothing);
+            return Ok(InstanceCall::Nothing);
         }
         if header.path().map(zbus::ObjectPath::as_str) != Some(path) {
             return Err(Error::UnknownObject(format!(
@@ -372,7 +372,7 @@ mod bus {
                 let (platform_data,) = body
                     .deserialize::<(DBusDict<String, OwnedValue>,)>()
                     .map_err(invalid)?;
-                Forwarded {
+                ForwardedLaunch {
                     uris: Vec::new(),
                     token: token(&platform_data),
                 }
@@ -381,11 +381,11 @@ mod bus {
                 let (uris, platform_data) = body
                     .deserialize::<(Vec<String>, DBusDict<String, OwnedValue>)>()
                     .map_err(invalid)?;
-                Forwarded {
+                ForwardedLaunch {
                     uris: uris
                         .into_iter()
                         .take(flui_platform::MAX_OPENED_ITEMS)
-                        .filter(|uri| uri.len() <= Forwarded::MAX_URI_LEN)
+                        .filter(|uri| uri.len() <= ForwardedLaunch::MAX_URI_LEN)
                         .collect(),
                     token: token(&platform_data),
                 }
@@ -400,8 +400,8 @@ mod bus {
                     .first()
                     .filter(|_| action == flui_platform::OPEN_LINK_ACTION)
                     .and_then(|link| <&str>::try_from(link).ok())
-                    .filter(|link| link.len() <= Forwarded::MAX_URI_LEN);
-                Forwarded {
+                    .filter(|link| link.len() <= ForwardedLaunch::MAX_URI_LEN);
+                ForwardedLaunch {
                     uris: link.map(str::to_owned).into_iter().collect(),
                     token: token(&platform_data),
                 }
@@ -415,7 +415,7 @@ mod bus {
         // A call arrives whole: it reached the instance as it is read.
         inbox
             .post(forwarded, Instant::now())
-            .map(Asked::Launch)
+            .map(InstanceCall::Launch)
             .map_err(refusal)
     }
 
@@ -430,7 +430,7 @@ mod bus {
         Launch {
             /// The answers, unless the caller asked for none.
             replies: Option<Box<Replies>>,
-            taken: Posted,
+            taken: PostedLaunch,
         },
     }
 
@@ -449,9 +449,9 @@ mod bus {
 
     impl Answer {
         /// The answer to `call`, which `asked` what is in it.
-        fn of(call: zbus::Message, asked: zbus::fdo::Result<Asked>) -> Self {
+        fn of(call: zbus::Message, asked: zbus::fdo::Result<InstanceCall>) -> Self {
             match asked {
-                Ok(Asked::Launch(taken)) => {
+                Ok(InstanceCall::Launch(taken)) => {
                     let header = call.header();
                     let expects_answer = !header
                         .primary()
@@ -469,7 +469,7 @@ mod bus {
                     });
                     Self::Launch { replies, taken }
                 }
-                Ok(Asked::Nothing) => Self::Now(call, Ok(())),
+                Ok(InstanceCall::Nothing) => Self::Now(call, Ok(())),
                 Err(refused) => Self::Now(call, Err(refused)),
             }
         }
@@ -584,7 +584,7 @@ mod bus {
         /// caller waits for: taken once the application holds the launch,
         /// refused when it is dropped. One at a time, so the ones behind it
         /// stay withdrawable while the application handles it.
-        pub(crate) fn take_next(&self) -> Option<(Forwarded, Delivery)> {
+        pub(crate) fn take_next(&self) -> Option<(ForwardedLaunch, Delivery)> {
             self.inbox.take_next()
         }
 
@@ -613,7 +613,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Option<Forwarded>,
+        launch: Option<ForwardedLaunch>,
     ) -> zbus::Result<Claim> {
         claim_holding(executor, address, bus_name, launch, HOLD)
     }
@@ -623,7 +623,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Option<Forwarded>,
+        launch: Option<ForwardedLaunch>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let host = executor.handle();
@@ -666,7 +666,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Option<Forwarded>,
+        launch: Option<ForwardedLaunch>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let path = object_path(bus_name);
@@ -730,7 +730,7 @@ mod bus {
         connection: &zbus::Connection,
         bus_name: &str,
         path: &str,
-        launch: Forwarded,
+        launch: ForwardedLaunch,
     ) -> zbus::Result<RefusedLinks> {
         let data: DBusDict<&str, Value<'_>> = platform_data(launch.token.as_deref())
             .into_iter()
@@ -776,9 +776,11 @@ mod bus {
 mod tests {
     use std::path::PathBuf;
 
-    use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+    use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
-    use super::{Forwarded, launch_token, object_path, platform_data, startup_time, token_of};
+    use super::{
+        ForwardedLaunch, launch_token, object_path, platform_data, startup_time, token_of,
+    };
 
     /// An app id is the application's bus name, whose object path
     /// GApplication derives (the rules of the name are `AppId`'s).
@@ -795,14 +797,14 @@ mod tests {
     /// launch: links stay links, files come back as their paths.
     #[test]
     fn a_second_launch_forwards_what_it_opens() {
-        let launch = Opened::bounded(
+        let launch = OpenedItems::bounded(
             ["notes:///note/3".to_owned()],
             [OpenedFile::new("/home/ana/Notes/a b.note")],
             OpenTarget::Application,
             Launch::Cold,
         )
         .0;
-        let forwarded = Forwarded::of_launch(launch, Some("token-1".to_owned()));
+        let forwarded = ForwardedLaunch::of_launch(launch, Some("token-1".to_owned()));
         assert_eq!(
             forwarded.uris,
             ["notes:///note/3", "file:///home/ana/Notes/a%20b.note"]
@@ -817,8 +819,8 @@ mod tests {
         assert_eq!(opened.launch, Launch::Running);
 
         // A launch with nothing to open still brings the window forward.
-        let bare = Forwarded::of_launch(
-            Opened::bounded([], [], OpenTarget::Application, Launch::Cold).0,
+        let bare = ForwardedLaunch::of_launch(
+            OpenedItems::bounded([], [], OpenTarget::Application, Launch::Cold).0,
             None,
         );
         assert!(bare.uris.is_empty() && bare.opened().is_empty());
@@ -826,8 +828,8 @@ mod tests {
         // A path as long as Linux names one still travels; a launch that
         // carries a longer URI runs on its own instead of losing it.
         let long_path = format!("/{}", "ü/".repeat(1365));
-        let long = Forwarded::of_launch(
-            Opened::bounded(
+        let long = ForwardedLaunch::of_launch(
+            OpenedItems::bounded(
                 [],
                 [OpenedFile::new(long_path)],
                 OpenTarget::Application,
@@ -838,8 +840,8 @@ mod tests {
         );
         assert!(long.uris[0].len() > flui_platform::MAX_OPENED_URL_LEN);
         assert!(long.fits(), "a long path's URI is within the bound");
-        let too_long = Forwarded {
-            uris: vec!["x".repeat(Forwarded::MAX_URI_LEN + 1)],
+        let too_long = ForwardedLaunch {
+            uris: vec!["x".repeat(ForwardedLaunch::MAX_URI_LEN + 1)],
             token: None,
         };
         assert!(!too_long.fits());
@@ -902,7 +904,7 @@ mod bus_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{Claim, FirstInstance, Forwarded};
+    use super::{Claim, FirstInstance, ForwardedLaunch};
     use crate::RefusedLinks;
     use crate::executor::NativeExecutor;
     use crate::owner::signal::OwnerSignal;
@@ -943,13 +945,13 @@ mod bus_tests {
         executor: &NativeExecutor,
         address: Option<&str>,
         name: &str,
-        launch: Forwarded,
+        launch: ForwardedLaunch,
     ) -> zbus::Result<Claim> {
         super::bus::claim(executor, address, name, Some(launch))
     }
 
-    fn launch(uris: &[&str], token: Option<&str>) -> Forwarded {
-        Forwarded {
+    fn launch(uris: &[&str], token: Option<&str>) -> ForwardedLaunch {
+        ForwardedLaunch {
             uris: uris.iter().map(|uri| (*uri).to_owned()).collect(),
             token: token.map(str::to_owned),
         }
@@ -957,13 +959,13 @@ mod bus_tests {
 
     /// Every launch `first` holds, taken one at a time and each answered as
     /// the application's owner answers one it handed on.
-    fn delivered(first: &FirstInstance) -> Vec<Forwarded> {
+    fn delivered(first: &FirstInstance) -> Vec<ForwardedLaunch> {
         std::iter::from_fn(|| first.take_next())
             .map(|(launch, delivery)| {
                 delivery.delivered(RefusedLinks::default());
                 launch
             })
-            .collect::<Vec<Forwarded>>()
+            .collect::<Vec<ForwardedLaunch>>()
     }
 
     /// Claim with `launch` from another thread, as a later process does,
@@ -973,8 +975,8 @@ mod bus_tests {
         executor: &NativeExecutor,
         address: &str,
         first: &FirstInstance,
-        launch: Forwarded,
-    ) -> (zbus::Result<Claim>, Vec<Forwarded>) {
+        launch: ForwardedLaunch,
+    ) -> (zbus::Result<Claim>, Vec<ForwardedLaunch>) {
         std::thread::scope(|scope| {
             let claiming = scope.spawn(|| claim(executor, Some(address), NAME, launch));
             let mut taken = Vec::new();
@@ -1262,7 +1264,10 @@ mod bus_tests {
             panic!("the first launch owns the name");
         };
         let path = super::object_path(NAME);
-        let long = format!("notes:///{}", "a".repeat(super::Forwarded::MAX_URI_LEN));
+        let long = format!(
+            "notes:///{}",
+            "a".repeat(super::ForwardedLaunch::MAX_URI_LEN)
+        );
         let presses = [
             (
                 flui_platform::OPEN_LINK_ACTION,
@@ -1493,7 +1498,7 @@ mod bus_tests {
                 .into_string()
                 .expect("the test's bus address is text");
             let arguments = std::env::var(SECOND_ARGUMENTS).unwrap_or_default();
-            let launch = Forwarded::of_launch(
+            let launch = ForwardedLaunch::of_launch(
                 crate::owner::launch_arguments::launched_by(
                     arguments.lines().map(std::ffi::OsString::from).collect(),
                 ),

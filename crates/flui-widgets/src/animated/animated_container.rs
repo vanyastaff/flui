@@ -9,7 +9,7 @@ use flui_foundation::{ChangeNotifier, CreationSite, Subscription};
 use flui_layer::DecorationTrack;
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_scheduler::ClockSource;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -431,7 +431,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             {
                 container = container
                     .transform(value)
-                    .transform_motion(Motion::when(progress.is_animating()));
+                    .transform_motion(TransformMotion::when(progress.is_animating()));
             }
             container.child_slot(child.clone())
         })
@@ -460,47 +460,58 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         });
         let color = Cell::new(None);
         let decoration = Cell::new(None);
+        let relays = std::cell::RefCell::new(smallvec::SmallVec::<[_; 6]>::new());
         // Closed once the others have told of their change.
         let mut gone = None;
         let mut gone_decoration = None;
         let mut replaced = None;
         let result = MotionUpdate::run_with(
             |update| {
-                self.alignment.stage(
+                if let Some(staged) = self.alignment.stage(
                     update,
                     new_view.alignment,
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
-                )?;
-                self.padding.stage(
+                )? {
+                    relays.borrow_mut().push(staged);
+                }
+                if let Some(staged) = self.padding.stage(
                     update,
                     new_view.padding,
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
-                )?;
-                self.width.stage(
+                )? {
+                    relays.borrow_mut().push(staged);
+                }
+                if let Some(staged) = self.width.stage(
                     update,
                     new_view.width.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
-                )?;
-                self.height.stage(
+                )? {
+                    relays.borrow_mut().push(staged);
+                }
+                if let Some(staged) = self.height.stage(
                     update,
                     new_view.height.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
-                )?;
-                self.margin.stage(
+                )? {
+                    relays.borrow_mut().push(staged);
+                }
+                if let Some(staged) = self.margin.stage(
                     update,
                     new_view.margin,
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),
-                )?;
+                )? {
+                    relays.borrow_mut().push(staged);
+                }
                 if restart {
                     self.transform_progress.stage_restart(
                         update,
@@ -508,14 +519,14 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                         1.0,
                         new_view.motion.clone(),
                     )?;
-                } else {
-                    self.transform_progress.stage(
-                        update,
-                        new_view.transform.map(|_| 1.0),
-                        new_view.motion.clone(),
-                        &self.notifications,
-                        self.vsync.as_ref(),
-                    )?;
+                } else if let Some(staged) = self.transform_progress.stage(
+                    update,
+                    new_view.transform.map(|_| 1.0),
+                    new_view.motion.clone(),
+                    &self.notifications,
+                    self.vsync.as_ref(),
+                )? {
+                    relays.borrow_mut().push(staged);
                 }
                 color.set(match (&mut self.color, new_view.color) {
                     (Some(color), Some(target)) => color
@@ -535,6 +546,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 Ok(())
             },
             || {
+                for relay in relays.borrow_mut().drain(..) {
+                    relay.commit();
+                }
                 self.transform.retarget(new_view.transform, restart_at);
                 match color.take() {
                     Some(StagedColor::Run(run)) => run.commit(),

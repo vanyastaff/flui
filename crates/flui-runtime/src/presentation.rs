@@ -477,9 +477,8 @@ pub struct PresentationState {
     /// The display this presentation's window is on, and how often its frames
     /// follow one another.
     pub(super) pace: Rc<window_pace::WindowPace>,
-    /// Where the raster side shows the tracks of this presentation's scene, which a pointer
-    /// event's time is mapped through (ADR-0439 §4).
-    tracks_shown: Cell<tracks::TracksShown>,
+    /// The times of this presentation's frames and tracks.
+    track_times: Rc<tracks::TrackTimes>,
     /// What the scene submitted last stated of its tracks; `None` for one with none.
     tracks_stated: Cell<Option<tracks::TracksStated>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
@@ -758,6 +757,9 @@ pub struct PresentationState {
     /// to the monotonic animation time [`Self::vsync_driver`] ticks with.
     /// Borrowed only inside [`Self::motion_tick`], never across user code.
     motion_clock: RefCell<MotionClock>,
+    /// Until when the window shows each running animation by itself, as the last frame left it
+    /// ([`Self::settle_next_tick`]); none once one of them asks for a frame.
+    sleeps_until: Rc<Cell<Option<Instant>>>,
     /// This presentation's own physical-time produce-gate state machine
     /// — the per-presentation half of the `UpdateScheduler`/
     /// `FrameClock`/raster three-owner split. `UiRuntime::draw_frame_entered`'s

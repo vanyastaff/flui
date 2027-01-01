@@ -9,11 +9,11 @@ use std::time::Instant;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{DataTransferId, PopupId};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, Mime, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{ClipboardError, ClipboardFormat, DragDropEvent, PlatformInput};
 use objc2::rc::Weak as ViewWeak;
 use objc2::runtime::ProtocolObject;
@@ -39,7 +39,7 @@ use super::session::OwnDrag;
 const MARK: &str = "dev.flui.drag-session";
 
 /// What a drop is read from.
-enum Dropped {
+enum DropContents {
     /// The pasteboard of a drag of another application.
     Board(Arc<DroppedBoard>),
     /// The source, where the drag began in a window of the application.
@@ -72,7 +72,7 @@ impl Surface {
 /// The macOS host's drag and drop: the drags over its windows and what was dropped on them.
 #[derive(Default)]
 pub(crate) struct AppKitDrops {
-    drops: RefCell<Drops<Surface, Dropped>>,
+    drops: RefCell<Drops<Surface, DropContents>>,
     reads: BoardReads,
     /// Whether AppKit runs a drag of the application, which has one at a time.
     dragging: Rc<Cell<bool>>,
@@ -171,11 +171,11 @@ impl ViewDrops for AppKitDrops {
         let over = Surface::of(view, popup);
         let own = own(drag);
         let dropped = if let Some(own) = &own {
-            Dropped::Own(Rc::clone(own))
+            DropContents::Own(Rc::clone(own))
         } else {
             let board = drag.draggingPasteboard();
             let board = DroppedBoard::new(board.name().to_string(), board.changeCount());
-            Dropped::Board(Arc::new(board))
+            DropContents::Board(Arc::new(board))
         };
         let at = at(view, drag);
         let performed = self.drops.borrow_mut().perform(&over, at, dropped);
@@ -270,12 +270,12 @@ impl DragTransport for AppKitDrops {
         limits: TransferLimits,
     ) -> TransferRequest {
         let read = match self.drops.borrow().source(id, representation) {
-            Ok((Dropped::Board(board), format)) => Ok(BoardRead {
+            Ok((DropContents::Board(board), format)) => Ok(BoardRead {
                 board: Arc::clone(board),
                 format: asked_as(format),
                 limits,
             }),
-            Ok((Dropped::Own(own), _)) => Err(Rc::clone(own)),
+            Ok((DropContents::Own(own), _)) => Err(Rc::clone(own)),
             Err(error) => return TransferRequest::ready(Err(error)),
         };
         let read = match read {
@@ -297,13 +297,13 @@ impl DragTransport for AppKitDrops {
     /// application is told now.
     fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let dropped = self.drops.borrow_mut().conclude(id);
-        if let Some(Dropped::Board(board)) = &dropped {
+        if let Some(DropContents::Board(board)) = &dropped {
             board.conclude();
         }
         let mut after = After::default();
         self.reads.0.lock().retire(id, &mut after);
         reads::run(&self.reads, after);
-        if let Some(Dropped::Own(own)) = dropped {
+        if let Some(DropContents::Own(own)) = dropped {
             own.concluded(conclusion);
         }
     }

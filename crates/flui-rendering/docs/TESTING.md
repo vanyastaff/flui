@@ -305,7 +305,7 @@ _Design reference: [`docs/plans/2026-06-14-render-harness-paint-phase-design.md`
 Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 - **A.1** — Phase-granular run handles (compile-checked, not runtime-gated).
-- **A.2** — Structural layer-tree + display-list snapshot via `insta`.
+- **A.2**: structural layer-tree + display-list snapshot, compared with a text in the test.
 - **A.3** — Fallible run entry points, and reading an overflow answer from the object.
 
 ### A.1 — Phase-granular run handles
@@ -360,7 +360,7 @@ Offset dx=0.00 dy=0.00
     DrawRect rect=(0.00,0.00 40.00x40.00) fill #FF0000FF
 ```
 
-**Pin snapshots with `insta`:**
+**Pin a snapshot in the test that reads it:**
 
 ```rust
 use flui_objects::RenderDecoratedBox;
@@ -372,12 +372,11 @@ let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(/* d
     .with_size(Size::new(80.0, 60.0))
     .run_to_paint();                    // or .run_frame()
 
-insta::assert_snapshot!("my_widget", run.snapshot());    // pinned to tests/snapshots/
+assert_eq!(run.snapshot(), "Offset dx=0.00 dy=0.00\n  …");
 ```
 
-**`insta` workflow:** run `cargo insta review` to inspect diffs and accept or reject them.
-Committed `.snap` files are reviewed like code — never auto-accept blindly.  Snapshot files
-live in `crates/flui-objects/tests/snapshots/`.
+A change of the text is a change of what the object paints: read it against the object's contract
+before the expectation moves.
 
 ### A.2.1: typed reads of a frame
 
@@ -480,12 +479,12 @@ answer for each such box.
 ### Dogfood integration tests
 
 [`flui-objects/tests/harness_snapshot.rs`](../../flui-objects/tests/harness_snapshot.rs) covers paint-logic-heavy objects
-(not tautological single-rect tests) in the `paint_snapshots` test:
+with the expected text in each test:
 
-| Snapshot | Object | What the snapshot proves |
+| Test | Object | What its text proves |
 |----------|--------|--------------------------|
-| `colored_box` | `RenderColoredBox` | Structural paint snapshot of a plain fill |
-| `decorated_box` | `RenderDecoratedBox` | Shadow → fill → border command order |
+| `a_colored_box_paints_its_fill_alone` | `RenderColoredBox` | Structural paint snapshot of a plain fill |
+| `a_decorated_box_paints_its_shadow_then_its_fill_then_its_border` | `RenderDecoratedBox` | Shadow → fill → border command order |
 
 The same file's `scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded`
 (a test of `tests/render_object_harness.rs`, not a snapshot) proves `RenderSliverList`'s render-side windowing math tracks scroll

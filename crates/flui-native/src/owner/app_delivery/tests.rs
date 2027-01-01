@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use flui_platform::{Launch, OpenTarget, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+use flui_platform::{
+    Launch, OpenTarget, OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice,
+};
 
 use super::testing::{AppCall, AppLog, Bound, bind, bound};
 use super::*;
@@ -18,18 +20,18 @@ const COLD_LINK: AppCall = AppCall::Opened {
     launch: Launch::Cold,
 };
 
-/// What bounding `urls` keeps ([`Opened::bounded`]).
+/// What bounding `urls` keeps ([`OpenedItems::bounded`]).
 fn kept(
     urls: impl IntoIterator<Item = String>,
     files: [flui_platform::OpenedFile; 0],
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
-    Opened::bounded(urls, files, target, launch).0
+) -> OpenedItems {
+    OpenedItems::bounded(urls, files, target, launch).0
 }
 
 /// A link the operating system opened the application with.
-fn link(url: &str, launch: Launch) -> Opened {
+fn link(url: &str, launch: Launch) -> OpenedItems {
     kept([url.to_owned()], [], OpenTarget::Application, launch)
 }
 
@@ -47,20 +49,20 @@ fn a_report_raised_inside_a_method_is_heard_after_it() {
         if call == SLEEP {
             assert!(matches!(
                 delivery.host_notice(SystemNotice::Wake),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
             assert!(matches!(
                 delivery.opened(link("myapp:///a", Launch::Running)),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
-            assert!(matches!(delivery.quit_requested(), Called::Vacant));
+            assert!(matches!(delivery.quit_requested(), CallOutcome::Vacant));
             seen.borrow_mut().push(("end", call));
         }
     });
 
     assert!(matches!(
         run.delivery.host_notice(SystemNotice::Sleep),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(
         *log.borrow(),
@@ -116,17 +118,17 @@ fn a_report_before_ready_waits_for_it() {
     // its handler, as AppKit delivers `application:openURLs:` before
     // `applicationDidFinishLaunching:`.
     let cold = link("myapp:///note/3", Launch::Cold);
-    assert!(matches!(delivery.opened(cold.clone()), Called::Vacant));
+    assert!(matches!(delivery.opened(cold.clone()), CallOutcome::Vacant));
     assert!(matches!(
         delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
     let inside = Rc::clone(&delivery);
     app.react(move |call, _| {
         if call == AppCall::Ready {
             assert!(matches!(
                 inside.host_notice(SystemNotice::Wake),
-                Called::Vacant
+                CallOutcome::Vacant
             ));
         }
     });
@@ -145,9 +147,9 @@ fn a_report_between_bind_and_ready_waits_for_ready() {
     let run = bind(Rc::new(AppDelivery::new()), app.clone());
     assert!(matches!(
         run.delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
-    assert!(matches!(run.delivery.deliver_queued(), Called::Vacant));
+    assert!(matches!(run.delivery.deliver_queued(), CallOutcome::Vacant));
     assert_eq!(app.calls(), [], "heard before its bootstrap");
     run.delivery.ready(run.owner()).expect("bootstrap");
     assert_eq!(app.calls(), [AppCall::Ready, SLEEP]);
@@ -157,7 +159,7 @@ fn a_report_between_bind_and_ready_waits_for_ready() {
     run.delivery.release();
     assert!(matches!(
         run.delivery.wake_deadline().answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 }
 
@@ -187,7 +189,7 @@ fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
     let asked = run.delivery.session_end(SessionEndPhase::Query);
     assert!(matches!(
         asked.answer,
-        Called::Returned(SessionEndAnswer::Block)
+        CallOutcome::Returned(SessionEndAnswer::Block)
     ));
     assert!(asked.after.is_some(), "the report's panic was dropped");
     assert_eq!(
@@ -244,7 +246,7 @@ fn a_report_after_the_wake_deadline_is_no_terminal_failure() {
         "nothing parked"
     );
     // Delivered alone, the same report's panic comes back to the caller too.
-    assert!(matches!(run.delivery.reopen(), Called::Panicked(_)));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Panicked(_)));
 }
 
 /// An exit policy that panics is terminal: the host's default answers, the
@@ -275,7 +277,7 @@ fn a_panicking_exit_policy_is_terminal() {
         Some("the policy"),
         "the first failure comes out"
     );
-    assert!(matches!(run.delivery.reopen(), Called::Returned(())));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Returned(())));
 }
 
 /// Opened URLs that wait for the handler are bounded: past
@@ -291,7 +293,10 @@ fn opened_reports_waiting_for_ready_are_bounded() {
         .map(|n| link(&format!("myapp:///note/{n}"), Launch::Cold))
         .collect::<Vec<_>>();
     for opened in &links {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+        assert!(matches!(
+            delivery.opened(opened.clone()),
+            CallOutcome::Vacant
+        ));
     }
     // A host that answers whoever handed it a launch gets the one past the
     // bound back, and answers nothing.
@@ -305,7 +310,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     );
     assert!(matches!(
         delivery.host_notice(SystemNotice::Sleep),
-        Called::Vacant
+        CallOutcome::Vacant
     ));
     let run = bind(delivery, app.clone());
     run.delivery.ready(run.owner()).expect("bootstrap");
@@ -325,7 +330,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
     let next = link("myapp:///later", Launch::Running);
     assert!(matches!(
         run.delivery.opened(next.clone()),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(app.opens().last(), Some(&next));
     // With room, the launch is answered once it is queued, before the
@@ -338,7 +343,7 @@ fn opened_reports_waiting_for_ready_are_bounded() {
             answered_after.set(Some(app.opens().len()));
         })
         .expect("room for the launch");
-    assert!(matches!(called, Called::Returned(())));
+    assert!(matches!(called, CallOutcome::Returned(())));
     assert_eq!(
         answered_after.get(),
         Some(app.opens().len() - 1),
@@ -368,7 +373,10 @@ fn ready_takes_what_launched_the_application() {
         link("myapp:///note/3", Launch::Cold),
     ];
     for opened in &reports {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+        assert!(matches!(
+            delivery.opened(opened.clone()),
+            CallOutcome::Vacant
+        ));
     }
     let taken = Rc::new(std::cell::RefCell::new(Vec::new()));
     let into = Rc::clone(&taken);
@@ -412,7 +420,10 @@ fn a_launch_too_large_to_join_keeps_the_rest_queued() {
     };
     let reports = [batch(0), batch(40), batch(80)];
     for opened in &reports {
-        assert!(matches!(delivery.opened(opened.clone()), Called::Vacant));
+        assert!(matches!(
+            delivery.opened(opened.clone()),
+            CallOutcome::Vacant
+        ));
     }
     let run = bind(delivery, app.clone());
     run.delivery.ready(run.owner()).expect("bootstrap");
@@ -437,10 +448,14 @@ fn a_failed_bootstrap_keeps_the_reports() {
         fn quit_asked(&self, owner: &OwnerPlatform) -> QuitAnswer {
             self.0.quit_asked(owner)
         }
-        fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
+        fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
             self.0.opened(owner, opened);
         }
-        fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
+        fn refused_links(
+            &self,
+            owner: &OwnerPlatform,
+            opened: &OpenedItems,
+        ) -> Option<RefusedLinks> {
             self.0.refused_links(owner, opened)
         }
         fn reopen(&self, owner: &OwnerPlatform) {
@@ -471,7 +486,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
     assert_eq!(app.calls(), []);
     assert!(matches!(
         run.delivery.deliver_queued(),
-        Called::Returned(())
+        CallOutcome::Returned(())
     ));
     assert_eq!(app.calls(), [SLEEP], "the report waited, it was not lost");
 }
@@ -494,7 +509,7 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
         WAKE => std::panic::panic_any("second"),
         _ => {}
     });
-    let Called::Panicked(failure) = run.delivery.host_notice(SystemNotice::Sleep) else {
+    let CallOutcome::Panicked(failure) = run.delivery.host_notice(SystemNotice::Sleep) else {
         panic!("the method's panic was not returned");
     };
     let payload = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
@@ -505,7 +520,7 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
         "the link queued behind two panics is heard"
     );
     // The delivery carries on.
-    assert!(matches!(run.delivery.reopen(), Called::Returned(())));
+    assert!(matches!(run.delivery.reopen(), CallOutcome::Returned(())));
 }
 
 /// The quit is one per run, however many times the platform reports it.
@@ -574,7 +589,7 @@ fn a_question_with_no_handler_is_vacant() {
     run.delivery.release();
     assert!(matches!(
         run.delivery.wake_deadline().answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 
     let gone = bound(AppLog::new());
@@ -587,7 +602,7 @@ fn a_question_with_no_handler_is_vacant() {
     drop((platform, hooks));
     assert!(matches!(
         delivery.session_end(SessionEndPhase::Query).answer,
-        Called::Vacant
+        CallOutcome::Vacant
     ));
 }
 
@@ -611,8 +626,8 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
             QuitAnswer::Quit
         }
         fn reopen(&self, _: &OwnerPlatform) {}
-        fn opened(&self, _: &OwnerPlatform, _: Opened) {}
-        fn refused_links(&self, _: &OwnerPlatform, _: &Opened) -> Option<RefusedLinks> {
+        fn opened(&self, _: &OwnerPlatform, _: OpenedItems) {}
+        fn refused_links(&self, _: &OwnerPlatform, _: &OpenedItems) -> Option<RefusedLinks> {
             Some(RefusedLinks::default())
         }
         fn session_end(&self, _: &OwnerPlatform, _: SessionEndPhase) -> SessionEndAnswer {
@@ -662,7 +677,7 @@ fn a_quit_raised_as_the_loop_ends_inside_a_method_is_heard_once() {
     end_loop(&run.delivery);
     assert_eq!(app.count(AppCall::Quit), 1);
     assert!(
-        matches!(run.delivery.wake_deadline().answer, Called::Vacant),
+        matches!(run.delivery.wake_deadline().answer, CallOutcome::Vacant),
         "the handler was released once the delivery ended"
     );
 

@@ -227,12 +227,12 @@ impl fmt::Debug for FileGiven {
 /// What a reply that was taken came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Taken {
+pub struct ReplyOutcome {
     /// What a save answered by [`Reply::SaveAs`] would have written.
     pub saved: Option<SavedContents>,
 }
 
-impl Taken {
+impl ReplyOutcome {
     /// A save taken under a name, of `contents`.
     #[must_use]
     pub const fn saving(contents: SavedContents) -> Self {
@@ -277,7 +277,7 @@ pub enum ReplyRefused {
 
 /// A question a window asks now.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asked {
+pub struct PendingQuestion {
     /// Its number.
     pub number: QuestionNumber,
     /// What is asked.
@@ -293,7 +293,7 @@ pub struct Asked {
 /// Owner thread only. No method is called with a borrow of the implementer's held.
 pub trait Asks: 'static {
     /// The question `window` asks.
-    fn open_in(&self, window: WindowId) -> Option<Asked>;
+    fn open_in(&self, window: WindowId) -> Option<PendingQuestion>;
 
     /// The number of the question `window` asks, without reading it.
     fn number_in(&self, window: WindowId) -> Option<QuestionNumber>;
@@ -306,7 +306,7 @@ pub trait Asks: 'static {
         window: WindowId,
         number: QuestionNumber,
         reply: Reply,
-        heard: Resolver<Result<Taken, ReplyRefused>>,
+        heard: Resolver<Result<ReplyOutcome, ReplyRefused>>,
     );
 
     /// Has the system show the question of `window` it was not asked, once no reply to it is on its way

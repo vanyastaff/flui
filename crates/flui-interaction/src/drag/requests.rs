@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::transfer::data::DropConclusion;
+use flui_platform::transfer::DropConclusion;
 use slab::Slab;
 
 use crate::pointer::LocalPayloadId;
@@ -29,7 +29,7 @@ pub(crate) struct Requests {
 
 #[derive(Default)]
 struct Log {
-    awaited: Slab<Awaited>,
+    awaited: Slab<PendingRequest>,
     /// What each receiver has to show for the requests that ended: at most one entry per receiver
     /// and [`Outcome`].
     ended: Vec<(LocalPayloadId, Outcome)>,
@@ -37,16 +37,16 @@ struct Log {
 }
 
 #[derive(Clone, Copy)]
-struct Awaited {
+struct PendingRequest {
     by: LocalPayloadId,
-    asked: Asked,
+    asked: RequestOrigin,
     /// Its payload is in memory, so a drop does not wait for the receiver to read it.
     in_memory: bool,
 }
 
 /// When a request was made, and by whom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked {
+enum RequestOrigin {
     /// Before the drop.
     Hovering,
     /// As the receiver took the drop.
@@ -186,7 +186,7 @@ impl Requests {
         log.ended.retain(|(asker, _)| *asker != by);
         for (_, request) in &mut log.awaited {
             if request.by == by {
-                request.asked = Asked::Formerly;
+                request.asked = RequestOrigin::Formerly;
             }
         }
     }
@@ -210,13 +210,13 @@ impl Log {
     }
 
     /// A request `by` makes now.
-    fn asked_by(&self, by: LocalPayloadId) -> Awaited {
+    fn asked_by(&self, by: LocalPayloadId) -> PendingRequest {
         let asked = if self.is_taking(by) {
-            Asked::AtDrop
+            RequestOrigin::AtDrop
         } else {
-            Asked::Hovering
+            RequestOrigin::Hovering
         };
-        Awaited {
+        PendingRequest {
             by,
             asked,
             in_memory: false,
@@ -230,16 +230,18 @@ impl Log {
 
     /// A request ended as `answer` says. One that ended before the drop is not held against the
     /// receiver's other data: it took the drop knowing.
-    fn end(&mut self, request: Awaited, answer: Answer) {
+    fn end(&mut self, request: PendingRequest, answer: Answer) {
         let hovering = self.drop == DropStage::Hovering;
         let outcome = match (answer, request.asked) {
-            (Answer::Given, Asked::AtDrop) => Outcome::Given { at_drop: true },
-            (Answer::Given, Asked::Hovering) => Outcome::Given { at_drop: false },
-            (Answer::Given, Asked::Formerly) => return,
+            (Answer::Given, RequestOrigin::AtDrop) => Outcome::Given { at_drop: true },
+            (Answer::Given, RequestOrigin::Hovering) => Outcome::Given { at_drop: false },
+            (Answer::Given, RequestOrigin::Formerly) => return,
             (Answer::LetGo, _) if request.in_memory => return,
-            (_, Asked::Formerly) if hovering => return,
+            (_, RequestOrigin::Formerly) if hovering => return,
             (_, _) if hovering => Outcome::Empty,
-            (Answer::LetGo, Asked::Hovering) | (_, Asked::Formerly) => Outcome::Unread,
+            (Answer::LetGo, RequestOrigin::Hovering) | (_, RequestOrigin::Formerly) => {
+                Outcome::Unread
+            }
             (Answer::Refused | Answer::LetGo, _) => Outcome::Lacking,
         };
         self.note(request.by, outcome);
@@ -266,7 +268,9 @@ impl Log {
         let has = |outcome| self.ended.contains(&(taker, outcome));
         let asked_again = has(Outcome::Given { at_drop: true });
         // One in memory that the receiver holds is its to read.
-        let holds = |request: &Awaited| request.by == taker && request.asked == Asked::Hovering;
+        let holds = |request: &PendingRequest| {
+            request.by == taker && request.asked == RequestOrigin::Hovering
+        };
         let has_data = asked_again
             || has(Outcome::Given { at_drop: false })
             || self.awaited.iter().any(|(_, request)| holds(request));
@@ -303,7 +307,7 @@ impl Pending {
             let mut log = self.requests.log.lock();
             let request = &mut log.awaited[self.key];
             request.in_memory = true;
-            request.asked == Asked::Hovering
+            request.asked == RequestOrigin::Hovering
         };
         if hovering {
             return Some(self);

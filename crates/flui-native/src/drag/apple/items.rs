@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
-use flui_platform::transfer::data::{
-    TransferError, TransferFormat, TransferLimits, TransferPayload,
-};
+use flui_platform::transfer::{TransferError, TransferFormat, TransferLimits, TransferPayload};
 
 use crate::clipboard::apple::markup::{unmarked, unmarked_text};
 use crate::clipboard::apple::media_type_of;
@@ -23,15 +21,15 @@ pub(super) type Part = (usize, String);
 
 /// A representation the items of a drag offer.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Offered {
+pub(super) struct OfferedRepresentation {
     pub(super) format: TransferFormat,
     /// One, or for a list of links one for each item that has a link.
     pub(super) parts: Vec<Part>,
 }
 
 /// What the items that name `types` offer, in the source's order, each format once.
-pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
-    let mut offered: Vec<Offered> = Vec::new();
+pub(super) fn offered(items: &[Vec<String>]) -> Vec<OfferedRepresentation> {
+    let mut offered: Vec<OfferedRepresentation> = Vec::new();
     for (item, types) in items.iter().enumerate() {
         for name in offered_types(types.iter().map(String::as_str)) {
             if name == FILE_URL {
@@ -48,7 +46,7 @@ pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
                         links.parts.push(part);
                     }
                 }
-                None if offered.len() < MAX_OFFERED_TYPES => offered.push(Offered {
+                None if offered.len() < MAX_OFFERED_TYPES => offered.push(OfferedRepresentation {
                     format,
                     parts: vec![part],
                 }),
@@ -339,7 +337,7 @@ pub(super) fn payload(
             }
             limits.enforce(list.len() as u64)?;
             TransferPayload::Custom {
-                mime: flui_platform::transfer::data::Mime::new("text/uri-list"),
+                mime: flui_platform::transfer::Mime::new("text/uri-list"),
                 bytes: Arc::from(list.into_bytes()),
             }
         }

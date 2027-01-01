@@ -37,9 +37,13 @@ use crate::{AnimationTime, FrameTick};
 use std::time::Duration;
 
 mod driver;
+mod next_tick;
 mod retirement;
+mod screen_time;
 pub use driver::VsyncDriver;
+pub use next_tick::NextTick;
 pub use retirement::VsyncRetirement;
+pub use screen_time::ScreenTime;
 
 /// Opaque identity for one admission to a [`Vsync`] registry.
 ///
@@ -334,6 +338,9 @@ struct VsyncInner {
     /// Whether runs on the presentation this registry ticks for move with the frame clock, as
     /// its [`VsyncDriver`] says; a registry without a word reads its parent's.
     real_time: Option<bool>,
+    /// The times of the presentation this registry ticks for; a registry without them reads its
+    /// parent's.
+    screen_time: Option<Rc<dyn ScreenTime>>,
     /// Told when [`Vsync::runs_in_real_time`] may answer otherwise than before; made by the first
     /// that listens.
     pace: Option<Rc<ChangeNotifier>>,
@@ -452,7 +459,7 @@ impl Vsync {
             }
         };
         let mut retirement = Retirement::new();
-        if self.has_frame_demand(None) {
+        if self.has_frame_demand(self.inherited_ancestor_tick()) {
             Self::request_frame_from(&self.inner, &mut retirement.scope());
         }
         retirement.retire(outgoing);
@@ -603,7 +610,7 @@ impl Vsync {
         self.invalidate_walks();
         self.clear_quiet_chain();
         let mut retirement = Retirement::new();
-        let tick = self.inner.borrow().last_tick;
+        let tick = self.effective_tick();
         if child.has_frame_demand(tick) {
             registration.request_frame(&mut retirement.scope());
         }
@@ -714,11 +721,25 @@ impl Vsync {
     /// Tells those that listen to the pace here and below, with no registry borrowed; one that
     /// fails keeps none of the others from it.
     fn tell_pace(&self, retirement: &mut RecoveryScope<'_>) {
+        if !self.has_pace_listeners() {
+            return;
+        }
         let mut told = Vec::new();
         self.collect_pace(&mut told);
         for pace in told {
             retirement.run(|| pace.notify_listeners());
         }
+    }
+
+    fn has_pace_listeners(&self) -> bool {
+        let inner = self.inner.borrow();
+        if inner.pace.as_ref().is_some_and(|pace| pace.has_listeners()) {
+            return true;
+        }
+        inner
+            .children
+            .iter()
+            .any(|registered| registered.child.has_pace_listeners())
     }
 
     fn collect_pace(&self, into: &mut Vec<Rc<ChangeNotifier>>) {
@@ -880,12 +901,50 @@ impl Vsync {
         let mut retirement = Retirement::new();
         if !muted {
             self.clear_quiet_chain();
-            if self.has_frame_demand(None) {
+            if self.has_frame_demand(self.inherited_ancestor_tick()) {
                 Self::request_frame_from(&self.inner, &mut retirement.scope());
             }
         }
         self.tell_pace(&mut retirement.scope());
         retirement.finish();
+    }
+
+    /// The effective tick inherited from live ancestors above `self`, folded
+    /// top-down with `hold_after` so unmuting a nested registry sees policy
+    /// transitions delivered to its parents while it was muted.
+    fn inherited_ancestor_tick(&self) -> Option<FrameTick> {
+        let mut ticks = Vec::new();
+        let mut current = self
+            .inner
+            .borrow()
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.owner.upgrade())
+            .map(|inner| Vsync { inner });
+        while let Some(ancestor) = current {
+            let inner = ancestor.inner.borrow();
+            if let Some(tick) = inner.last_tick {
+                ticks.push(tick);
+            }
+            current = inner
+                .parent
+                .as_ref()
+                .and_then(|parent| parent.owner.upgrade())
+                .map(|inner| Vsync { inner });
+        }
+        ticks.into_iter().rev().reduce(FrameTick::hold_after)
+    }
+
+    /// The effective tick at `self`, folding live ancestor ticks above `self`
+    /// with `self`'s own `last_tick` so attaching a child sees policy changes
+    /// delivered to ancestors while `self` was bypassed by a muted parent.
+    fn effective_tick(&self) -> Option<FrameTick> {
+        let own = self.inner.borrow().last_tick;
+        match (self.inherited_ancestor_tick(), own) {
+            (Some(inherited), Some(own)) => Some(inherited.hold_after(own)),
+            (Some(inherited), None) => Some(inherited),
+            (None, own) => own,
+        }
     }
 
     /// Include one-shot settlement and resumption in wake demand, without
@@ -1148,13 +1207,17 @@ impl Vsync {
                 // rest of this frame's entries from ticking.
                 if inner.muted {
                     RegistryWalkStep::Finished
-                } else if let Some((&id, registered)) =
-                    inner.controllers.range_mut(cursor..fence).next()
-                {
-                    cursor = id + 1;
-                    registered.step(tick, frame)
                 } else {
-                    RegistryWalkStep::Finished
+                    let mut next_step = RegistryWalkStep::Finished;
+                    for (&id, registered) in inner.controllers.range_mut(cursor..fence) {
+                        cursor = id + 1;
+                        let candidate = registered.step(tick, frame);
+                        if !matches!(candidate, RegistryWalkStep::NotRunning) {
+                            next_step = candidate;
+                            break;
+                        }
+                    }
+                    next_step
                 }
             };
 

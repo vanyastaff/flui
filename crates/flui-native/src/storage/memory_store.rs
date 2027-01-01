@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, Unsupported, UnsupportedReason,
-    WriteMode,
+    CopiedAside, StorageError, StorageName, StoredValue, StoredVersion, Unsupported,
+    UnsupportedReason, WriteMode,
 };
 
 /// Named byte values in memory, with the comparisons and copies of a
@@ -44,10 +44,10 @@ impl MemoryStore {
     /// # Errors
     ///
     /// [`StorageError::TooLarge`] for a value over `limit` bytes.
-    pub(crate) fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
+    pub(crate) fn read(&self, name: &StorageName, limit: u64) -> Result<StoredValue, StorageError> {
         let values = self.values.lock();
         let Some(bytes) = values.stored.get(name) else {
-            return Ok(Stored {
+            return Ok(StoredValue {
                 bytes: None,
                 version: StoredVersion::ABSENT,
             });
@@ -56,7 +56,7 @@ impl MemoryStore {
         if len > limit {
             return Err(StorageError::TooLarge { len, limit });
         }
-        Ok(Stored {
+        Ok(StoredValue {
             version: StoredVersion::of_bytes(bytes),
             bytes: Some(bytes.clone()),
         })

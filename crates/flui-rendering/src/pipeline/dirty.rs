@@ -247,7 +247,17 @@ pub struct PaintEntry {
 pub struct PaintQueue {
     entries: Vec<PaintEntry>,
     index: SlotIndex<RenderId>,
+    /// The render objects whose marks queued the entries, each at least once: where in a queued
+    /// boundary something changed, so that its paint need not look for it (ADR-0642 §1). One that
+    /// left the tree since stays until the queue is cleared. At most [`MOST_MARKED`]: with one more
+    /// the list is left empty, and `marked_past_most` says so.
+    marked: Vec<RenderId>,
+    marked_past_most: bool,
 }
+
+/// How many marks a [`PaintQueue`] lists: a frame with more of them is painted whole, and marks set
+/// while no paint runs do not add up.
+const MOST_MARKED: usize = 4096;
 
 impl PaintQueue {
     /// Queues `id`, or raises an existing entry's kind. Returns `true` when a
@@ -290,6 +300,24 @@ impl PaintQueue {
         self.index.insert(id, self.entries.len());
         self.entries.push(PaintEntry { id, depth, kind });
         true
+    }
+
+    /// Lists `id` among the render objects whose marks queued the entries.
+    pub fn list_mark(&mut self, id: RenderId) {
+        if self.marked.len() == MOST_MARKED {
+            self.marked.clear();
+            self.marked_past_most = true;
+        }
+        if !self.marked_past_most {
+            self.marked.push(id);
+        }
+    }
+
+    /// The render objects whose marks queued the entries, in the order they were marked, one that
+    /// was marked again after a pass that unwound twice. `None` where there were too many to list.
+    #[inline]
+    pub fn marked(&self) -> Option<&[RenderId]> {
+        (!self.marked_past_most).then_some(&self.marked)
     }
 
     /// Whether `id` is queued at all.
@@ -349,6 +377,7 @@ impl PaintQueue {
     /// still queued (see [`DirtySet::release_room`]).
     pub fn release_room(&mut self) {
         self.entries.shrink_to_fit();
+        self.marked.shrink_to_fit();
         self.index.shrink();
     }
 
@@ -357,6 +386,7 @@ impl PaintQueue {
     pub fn room_bytes(&self) -> usize {
         self.entries.capacity() * std::mem::size_of::<PaintEntry>()
             + self.index.capacity() * std::mem::size_of::<u32>()
+            + self.marked.capacity() * std::mem::size_of::<RenderId>()
     }
 
     /// Clears the queue, retaining capacity. Costs the entries it held.
@@ -364,6 +394,8 @@ impl PaintQueue {
     pub fn clear(&mut self) {
         self.index.remove_all(self.entries.iter().map(|e| e.id));
         self.entries.clear();
+        self.marked.clear();
+        self.marked_past_most = false;
     }
 
     /// Moves every entry of `other` into `self`, clearing `other`.
@@ -373,20 +405,22 @@ impl PaintQueue {
     /// same boundary with different kinds, and dropping the incoming one would
     /// lose a repaint that arrived mid-paint.
     pub fn append(&mut self, other: &mut Self) {
+        if std::mem::take(&mut other.marked_past_most) {
+            self.marked.clear();
+            self.marked_past_most = true;
+        }
+        for id in other.marked.drain(..) {
+            self.list_mark(id);
+        }
         other.index.remove_all(other.entries.iter().map(|e| e.id));
         for entry in other.entries.drain(..) {
             self.enqueue(entry.id, entry.depth, entry.kind);
         }
     }
 
-    /// The kind queued for `id`, cloned — a test-only read.
-    ///
-    /// Production code never asks: the paint pass reads the whole slice once
-    /// and derives its dispositions from it, so a per-id accessor would be a
-    /// second way to answer a question that already has one.
-    #[cfg(test)]
-    pub(crate) fn kind_for_test(&self, id: RenderId) -> Option<PaintKind> {
-        self.position(id).map(|i| self.entries[i].kind.clone())
+    /// Why `id` is queued, `None` where it is not.
+    pub fn kind(&self, id: RenderId) -> Option<&PaintKind> {
+        self.position(id).map(|at| &self.entries[at].kind)
     }
 
     #[inline]
@@ -610,5 +644,34 @@ mod room_tests {
         sets.release_room();
         assert_eq!(each(&sets), [0; 3], "every set lets its room go");
         assert_eq!(sets.room_bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marks set while no paint runs do not add up: past the most listed the queue says that it
+    /// lists none, in a queue another was appended to too, and lists again once it is cleared.
+    #[test]
+    fn a_queue_lists_no_more_marks_than_the_most() {
+        let id = RenderId::new(7);
+        let (mut queue, mut other) = (PaintQueue::default(), PaintQueue::default());
+        for _ in 0..MOST_MARKED {
+            queue.list_mark(id);
+        }
+        assert_eq!(queue.marked().map(<[_]>::len), Some(MOST_MARKED));
+        other.list_mark(id);
+        queue.append(&mut other);
+        assert_eq!(other.marked(), Some(&[][..]));
+        assert_eq!(queue.marked(), None);
+        assert_eq!(queue.marked, []);
+        other.list_mark(id);
+        other.append(&mut queue);
+        assert_eq!(other.marked(), None);
+        assert_eq!(other.marked, []);
+        other.clear();
+        other.list_mark(id);
+        assert_eq!(other.marked(), Some(&[id][..]));
     }
 }

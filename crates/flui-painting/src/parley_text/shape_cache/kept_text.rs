@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use super::super::shape::ParagraphSpec;
 use super::kept_paragraph::KeptParagraph;
-use super::{BoxSides, Held, LineRules};
+use super::{BoxSides, CacheLookup, LineRules};
 
 /// How many boxes and rules one text is kept laid out in: a word at the right of a column has a layout
 /// in each width of it. In one more it is laid out from its shaping by each painter, where no painter
@@ -38,9 +38,9 @@ impl KeptText {
     /// What is held of the paragraph of `spec`, a layout of this text: where it is not kept itself,
     /// one of its rules around boxes of its sizes, and of those one whose lines the box of `spec`
     /// leaves as they are.
-    pub(super) fn held(&mut self, spec: &ParagraphSpec<'_>) -> Held {
+    pub(super) fn held(&mut self, spec: &ParagraphSpec<'_>) -> CacheLookup {
         let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
-        // The first whose lines stand in the box, then the first a box can break: a label is
+        // The first whose lines stand in the box, then the first a box can break: a label Parley set is
         // shaped again for that.
         let mut start: Option<(usize, bool)> = None;
         for (at, layout) in self.layouts.iter_mut().enumerate() {
@@ -48,10 +48,10 @@ impl KeptText {
                 continue;
             }
             if layout.is_within(within) {
-                return Held::Paragraph(layout.found());
+                return CacheLookup::Paragraph(layout.found());
             }
             let stands = layout.stands_at(spec.max_width);
-            if !stands && layout.is_label() {
+            if !stands && layout.breaks_by_a_shaping() {
                 continue;
             }
             if start.is_none_or(|(_, before)| stands && !before) {
@@ -59,11 +59,13 @@ impl KeptText {
             }
         }
         if let Some((at, _)) = start {
-            return Held::InAnotherBox(self.layouts[at].found());
+            return CacheLookup::InAnotherBox(self.layouts[at].found());
         }
         let set = self.layouts.iter().position(|layout| !layout.is_label());
         let first = self.layouts.get_mut(set.unwrap_or_default());
-        first.map_or(Held::Nothing, |layout| Held::ByOtherRules(layout.found()))
+        first.map_or(CacheLookup::Nothing, |layout| {
+            CacheLookup::ByOtherRules(layout.found())
+        })
     }
 
     /// Whether it is kept in a layout that has its lines, which any box and any rules can be found from.

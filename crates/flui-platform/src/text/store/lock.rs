@@ -262,7 +262,7 @@ impl CommitGate {
             if held.is_some() {
                 Some(payload)
             } else {
-                *held = Some(Parked {
+                *held = Some(HeldFailure {
                     payload,
                     while_unwinding: std::thread::panicking(),
                 });
@@ -289,7 +289,7 @@ impl CommitGate {
 
     /// [`Self::take_failure`], with whether the thread was unwinding when it
     /// was parked.
-    pub(crate) fn take_parked(&self) -> Option<Parked> {
+    pub(crate) fn take_parked(&self) -> Option<HeldFailure> {
         self.failure.0.borrow_mut().take()
     }
 }
@@ -297,7 +297,7 @@ impl CommitGate {
 /// A failure a gate holds, and whether the thread was unwinding when it was
 /// parked (by the cleanup of a panic, a guard's `Drop` that requested a
 /// grant whose settle failed).
-pub(crate) struct Parked {
+pub(crate) struct HeldFailure {
     pub(crate) payload: Box<dyn Any + Send>,
     pub(crate) while_unwinding: bool,
 }
@@ -306,7 +306,7 @@ pub(crate) struct Parked {
 /// the last clone of the gate went (the presentation closed first) is
 /// discarded under containment (ADR-0281): its destructor is user code.
 #[derive(Default)]
-struct ParkedFailure(RefCell<Option<Parked>>);
+struct ParkedFailure(RefCell<Option<HeldFailure>>);
 
 impl Drop for ParkedFailure {
     fn drop(&mut self) {

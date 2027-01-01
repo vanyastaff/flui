@@ -27,7 +27,9 @@ use crate::{
     device::domain::DeviceDomain,
     device::slot::SlotId,
     error::{ExternalTextureError, Result},
-    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::memory::{
+        DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
+    },
     resources::texture_cache::TexelRoute,
 };
 use flui_foundation::MemoryHolderKind;
@@ -1142,9 +1144,9 @@ impl MemoryHolder for ExternalTextureRegistry {
             .min()
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache || need == 0 || self.import_cache.is_empty() {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let mut candidates: Vec<(ImportCacheKey, DrawTick)> = self
             .import_cache
@@ -1162,7 +1164,7 @@ impl MemoryHolder for ExternalTextureRegistry {
             }
             freed = freed.saturating_add(self.evict_cache_key(&key));
         }
-        Evicted { bytes: freed }
+        EvictionResult { bytes: freed }
     }
 
     fn max_age(&self, class: MemoryClass) -> Option<u64> {
@@ -1300,7 +1302,7 @@ enum KeptFrame {
 }
 
 /// Why a kept frame did not become its texture's allocation.
-enum Unplaced {
+enum PlacementFailure {
     Upload(crate::error::Error),
     Import(TextureId, SurfaceRefusal),
 }
@@ -1521,11 +1523,13 @@ impl KeptTextures {
             match frame {
                 KeptFrame::Image(image) => {
                     wrote = true;
-                    registry.upload(domain, id, image).map_err(Unplaced::Upload)
+                    registry
+                        .upload(domain, id, image)
+                        .map_err(PlacementFailure::Upload)
                 }
                 KeptFrame::Surface(access) => registry
                     .import(domain, id, access, *importer)
-                    .map_err(|refusal| Unplaced::Import(id, refusal)),
+                    .map_err(|refusal| PlacementFailure::Import(id, refusal)),
             }
         };
         let mut refused = Vec::new();
@@ -1574,10 +1578,10 @@ impl KeptTextures {
         }
         for error in refused {
             match error {
-                Unplaced::Upload(error) => {
+                PlacementFailure::Upload(error) => {
                     tracing::warn!(target: "flui.gpu", %error, "external texture upload refused a frame; the texture keeps its previous image");
                 }
-                Unplaced::Import(id, refusal) => {
+                PlacementFailure::Import(id, refusal) => {
                     if refused_logged.insert((id, refusal)) {
                         #[cfg(test)]
                         {

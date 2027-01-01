@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 
 use super::aimed;
 use super::format::{
-    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, Shown,
-    TraceError, leave_out_trail,
+    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
+    WindowEvidence, leave_out_trail,
 };
 use super::handles::WireSchema;
 use super::native::{INDEX_FILE, NativeFiles, WrittenStream, at};
@@ -169,7 +169,7 @@ pub(crate) struct TraceWriter {
     /// The window the trace is of, the main one as it began.
     window: Option<WindowId>,
     /// What the last look at a window found, which the next is compared with.
-    looked: Option<Looked>,
+    looked: Option<WindowLook>,
     pending_evidence: Vec<String>,
     pending_gap: u64,
     pending_withheld: u64,
@@ -177,22 +177,22 @@ pub(crate) struct TraceWriter {
     /// The first write that failed; nothing is written after it.
     failure: Option<io::Error>,
     /// What this writer made in the trace's directory beside its rows, in the order it made it.
-    created: Vec<Made>,
+    created: Vec<CreatedFiles>,
     /// Whether this writer made the trace's directory.
     made_dir: bool,
 }
 
 /// What a look at a window found.
 #[derive(Debug)]
-struct Looked {
-    shown: Shown,
+struct WindowLook {
+    shown: WindowEvidence,
     /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
     picture: Option<(Image, String)>,
 }
 
 /// What a writer made, which it removes when the trace is not kept.
 #[derive(Debug)]
-enum Made {
+enum CreatedFiles {
     File(PathBuf),
     /// Removed only when it is empty: another's file in it stays.
     Directory(PathBuf),
@@ -269,12 +269,13 @@ impl TraceWriter {
         // is another's, and is refused rather than written over.
         let input_path = self.dir.join(INPUT_FILE);
         let mut input = create_new(&input_path).map_err(|error| refused(&input_path, error))?;
-        self.created.push(Made::File(input_path));
+        self.created.push(CreatedFiles::File(input_path));
         input.write_all(&line(header)?)?;
         let native = if native {
             let native_path = self.dir.join(NATIVE_DIR);
             fs::create_dir(&native_path).map_err(|error| refused(&native_path, error))?;
-            self.created.push(Made::Directory(native_path.clone()));
+            self.created
+                .push(CreatedFiles::Directory(native_path.clone()));
             Some(NativeFiles::new(native_path))
         } else {
             None
@@ -322,8 +323,8 @@ impl TraceWriter {
         // A directory was made before what is in it, so it is emptied first.
         for path in created.iter().rev() {
             removed = removed.and(match path {
-                Made::File(path) => remove_file(path),
-                Made::Directory(path) => remove_dir(path),
+                CreatedFiles::File(path) => remove_file(path),
+                CreatedFiles::Directory(path) => remove_dir(path),
             });
         }
         removed = removed.and(remove_file(&dir.join(ROWS_FILE)));
@@ -384,7 +385,7 @@ impl TraceWriter {
         method: &str,
         mut params: Value,
         locators: Vec<(String, DerivedLocator)>,
-        shown: Option<Shown>,
+        shown: Option<WindowEvidence>,
         now: Duration,
     ) -> u64 {
         self.write_gap();
@@ -438,7 +439,7 @@ impl TraceWriter {
         seq: u64,
         method: &str,
         outcome: std::result::Result<Value, &Error>,
-        shown: Option<Shown>,
+        shown: Option<WindowEvidence>,
         now: Duration,
     ) {
         self.write_gap();
@@ -631,7 +632,7 @@ impl TraceWriter {
     }
 
     /// What the last look found.
-    pub(crate) fn showed_last(&self) -> Option<Shown> {
+    pub(crate) fn showed_last(&self) -> Option<WindowEvidence> {
         self.looked.as_ref().map(|looked| looked.shown.clone())
     }
 
@@ -641,7 +642,7 @@ impl TraceWriter {
         window: WindowId,
         tree: Option<String>,
         picture: Option<Image>,
-    ) -> Shown {
+    ) -> WindowEvidence {
         let last = self.looked.take().and_then(|looked| looked.picture);
         let picture = picture.and_then(|image| {
             let name = match last {
@@ -650,12 +651,12 @@ impl TraceWriter {
             };
             Some((image, name))
         });
-        let shown = Shown {
+        let shown = WindowEvidence {
             window,
             tree,
             picture: picture.as_ref().map(|(_, name)| name.clone()),
         };
-        self.looked = Some(Looked {
+        self.looked = Some(WindowLook {
             shown: shown.clone(),
             picture,
         });
@@ -672,7 +673,7 @@ impl TraceWriter {
     fn write_evidence(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let folder = self.dir.join(EVIDENCE_DIR);
         match fs::create_dir(&folder) {
-            Ok(()) => self.created.push(Made::Directory(folder)),
+            Ok(()) => self.created.push(CreatedFiles::Directory(folder)),
             // A link there would take the captures elsewhere, where no reader follows it.
             Err(error)
                 if error.kind() == io::ErrorKind::AlreadyExists
@@ -698,7 +699,7 @@ impl TraceWriter {
             let _ = fs::remove_file(&path);
             return Err(at(&path, error));
         }
-        self.created.push(Made::File(path));
+        self.created.push(CreatedFiles::File(path));
         Ok(())
     }
 
@@ -724,7 +725,7 @@ impl TraceWriter {
                         self.created.extend(
                             files
                                 .chain([INDEX_FILE])
-                                .map(|file| Made::File(dir.join(file))),
+                                .map(|file| CreatedFiles::File(dir.join(file))),
                         );
                         streams
                     }

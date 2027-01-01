@@ -37,7 +37,7 @@ use android_activity::AndroidApp;
 #[cfg(target_os = "android")]
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardPayloadRead, ClipboardRead, ClipboardWrite,
-    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver, transfer::data::Mime,
+    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver, transfer::Mime,
 };
 #[cfg(target_os = "android")]
 use jni::objects::JObject;
@@ -50,9 +50,9 @@ use crate::android_sdk::android::content::{
 use crate::android_sdk::android::os::{BaseBundle, PersistableBundle};
 
 #[cfg(target_os = "android")]
-use self::copies::{Copy, Served};
+use self::copies::{Copy, ServedCopies};
 #[cfg(target_os = "android")]
-use self::formats::{ClipParts, Content, Held, Media, PrimaryClip, Readers, parts_of};
+use self::formats::{ClipParts, ClipReply, Content, Media, PrimaryClip, Readers, parts_of};
 #[cfg(target_os = "android")]
 use super::lane::{PayloadRead, ServedClipboard, thread::QueuedClipboard};
 #[cfg(target_os = "android")]
@@ -63,7 +63,7 @@ use crate::host::{
 #[cfg(target_os = "android")]
 use crate::owner::android::activity::with_activity;
 #[cfg(target_os = "android")]
-use crate::owner::android::java_clip::{Counted, JavaClip, clip_data, served_copies};
+use crate::owner::android::java_clip::{CountedRead, JavaClip, clip_data, served_copies};
 #[cfg(target_os = "android")]
 use crate::version::gate::android::{AndroidApi, ClearPrimaryClip, ClipExtras};
 
@@ -172,7 +172,7 @@ struct SystemClipboard {
     readers: Readers,
     /// The copies `FluiClips` serves for this application, once a request
     /// asked; `None` where the manifest declares no such provider.
-    copies: OnceCell<Option<Served>>,
+    copies: OnceCell<Option<ServedCopies>>,
 }
 
 /// The marks an expiring clip carries in its description's extras: the
@@ -208,15 +208,15 @@ fn clipboard_manager<'local>(
 /// What `read` found, or [`ClipboardError::Unavailable`] and a line in the log
 /// where the call failed.
 #[cfg(target_os = "android")]
-fn held<T>(read: Result<Counted<T>, String>, limit: u64) -> Held<T> {
+fn held<T>(read: Result<CountedRead<T>, String>, limit: u64) -> ClipReply<T> {
     match read {
-        Ok(Counted::Whole(whole)) => Held::Whole(whole),
-        Ok(Counted::Stopped(None)) => Held::Absent,
-        Ok(Counted::Stopped(Some(len))) if len > limit => Held::Past(len),
-        Ok(Counted::Stopped(Some(_))) => Held::Failed,
+        Ok(CountedRead::Whole(whole)) => ClipReply::Whole(whole),
+        Ok(CountedRead::Stopped(None)) => ClipReply::Absent,
+        Ok(CountedRead::Stopped(Some(len))) if len > limit => ClipReply::Past(len),
+        Ok(CountedRead::Stopped(Some(_))) => ClipReply::Failed,
         Err(error) => {
             tracing::warn!(target: "flui_native::android", %error, "a clipboard read failed");
-            Held::Failed
+            ClipReply::Failed
         }
     }
 }
@@ -224,26 +224,28 @@ fn held<T>(read: Result<Counted<T>, String>, limit: u64) -> Held<T> {
 /// `FluiClip` answers text as UTF-8; anything else is a defect of one side,
 /// which no retry changes.
 #[cfg(target_os = "android")]
-fn utf8(bytes: Held<Vec<u8>>) -> Held<String> {
+fn utf8(bytes: ClipReply<Vec<u8>>) -> ClipReply<String> {
     match bytes {
-        Held::Whole(bytes) => String::from_utf8(bytes).map_or(Held::Failed, Held::Whole),
-        Held::Absent => Held::Absent,
-        Held::Past(len) => Held::Past(len),
-        Held::Failed => Held::Failed,
+        ClipReply::Whole(bytes) => {
+            String::from_utf8(bytes).map_or(ClipReply::Failed, ClipReply::Whole)
+        }
+        ClipReply::Absent => ClipReply::Absent,
+        ClipReply::Past(len) => ClipReply::Past(len),
+        ClipReply::Failed => ClipReply::Failed,
     }
 }
 
 #[cfg(target_os = "android")]
 impl PrimaryClip for JavaClip {
-    fn text(&self, limit: u64) -> Held<String> {
+    fn text(&self, limit: u64) -> ClipReply<String> {
         utf8(held(Self::text(self, false, limit), limit))
     }
 
-    fn html(&self, limit: u64) -> Held<String> {
+    fn html(&self, limit: u64) -> ClipReply<String> {
         utf8(held(Self::text(self, true, limit), limit))
     }
 
-    fn uris(&self, limit: u64) -> Held<Vec<String>> {
+    fn uris(&self, limit: u64) -> ClipReply<Vec<String>> {
         held(Self::uris(self, limit), limit)
     }
 
@@ -257,7 +259,7 @@ impl PrimaryClip for JavaClip {
         )
     }
 
-    fn bytes(&self, mime: &Mime, limit: u64) -> Held<Vec<u8>> {
+    fn bytes(&self, mime: &Mime, limit: u64) -> ClipReply<Vec<u8>> {
         held(Self::bytes(self, mime.as_str(), limit), limit)
     }
 
@@ -280,9 +282,9 @@ impl SystemClipboard {
             && copies.is_curious()
         {
             match PrimaryClip::uris(clip, MAX_TEXT as u64) {
-                Held::Whole(uris) => copies.seen(&uris),
-                Held::Absent => copies.seen(&[]),
-                Held::Past(_) | Held::Failed => {}
+                ClipReply::Whole(uris) => copies.seen(&uris),
+                ClipReply::Absent => copies.seen(&[]),
+                ClipReply::Past(_) | ClipReply::Failed => {}
             }
         }
         Ok(clip)
@@ -290,13 +292,14 @@ impl SystemClipboard {
 
     /// The application's copies, `None` where its manifest declares no
     /// provider to serve them; asked until Android answered once.
-    fn copies(&mut self) -> Result<Option<&mut Served>, ClipboardError> {
+    fn copies(&mut self) -> Result<Option<&mut ServedCopies>, ClipboardError> {
         if self.copies.get().is_none() {
             let served = with_activity(&self.app, served_copies).map_err(|error| {
                 tracing::warn!(target: "flui_native::android", %error, "FluiClips cannot be asked");
                 ClipboardError::Unavailable
             })?;
-            let served = served.map(|(folder, authority)| Served::new(folder.into(), authority));
+            let served =
+                served.map(|(folder, authority)| ServedCopies::new(folder.into(), authority));
             let _ = self.copies.set(served);
         }
         Ok(self.copies.get_mut().and_then(Option::as_mut))
@@ -339,13 +342,13 @@ impl ServedClipboard for SystemClipboard {
             return Ok(None);
         };
         match PrimaryClip::text(&clip, MAX_TEXT as u64) {
-            Held::Whole(text) => host_text(text),
-            Held::Absent => Ok(None),
-            Held::Past(len) => {
+            ClipReply::Whole(text) => host_text(text),
+            ClipReply::Absent => Ok(None),
+            ClipReply::Past(len) => {
                 admit_text(usize::try_from(len).unwrap_or(usize::MAX))?;
                 Err(ClipboardError::TooLarge)
             }
-            Held::Failed => Err(ClipboardError::Unavailable),
+            ClipReply::Failed => Err(ClipboardError::Unavailable),
         }
     }
 

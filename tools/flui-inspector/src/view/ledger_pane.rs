@@ -96,7 +96,7 @@ impl Table {
 
 /// What a person left the tables at, for as long as the pane of the time line is there.
 #[derive(Clone)]
-pub(super) struct Kept {
+pub(super) struct TableViewState {
     /// The column that each table is sorted by.
     slowest_by: Signal<By>,
     heaviest_by: Signal<By>,
@@ -108,7 +108,7 @@ pub(super) struct Kept {
     openings: TreeSliverController<Way>,
 }
 
-impl Kept {
+impl TableViewState {
     pub(super) fn new(ctx: &dyn LifecycleContext) -> Self {
         Self {
             slowest_by: ctx.signal(By::Longest),
@@ -150,7 +150,7 @@ pub(super) struct Ledger {
     /// The bar that is chosen on the chart.
     pub(super) chosen: Option<Mark>,
     pub(super) hands: Hands,
-    pub(super) kept: Kept,
+    pub(super) kept: TableViewState,
 }
 
 impl PartialEq for Ledger {

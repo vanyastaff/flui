@@ -95,7 +95,7 @@ struct Late;
 /// or did not finish within its allowance.
 #[derive(Debug, thiserror::Error)]
 #[error("a write to the X server did not go out in time")]
-struct Broken;
+struct BrokenConnection;
 
 /// What one step of the thread knows of the server: the one record of it,
 /// replaced as each step and the close begin ([`ReplyStream::begin_step`]).
@@ -113,7 +113,7 @@ enum Step {
 
 /// What a wait for a reply came to.
 #[derive(Debug)]
-pub(super) enum Replied<R> {
+pub(super) enum ReplyOutcome<R> {
     /// The server's reply.
     Reply(R),
     /// The server did not answer in time, now or earlier in the step: the
@@ -183,7 +183,7 @@ impl ReplyStream {
     }
 
     /// The step's batch holds `Stop`: no reply is waited for in the rest of
-    /// it, each wait answering [`Replied::Stopping`].
+    /// it, each wait answering [`ReplyOutcome::Stopping`].
     pub(super) fn stopping(&self) {
         self.step.set(Step::Stopping);
     }
@@ -263,7 +263,7 @@ impl ReplyStream {
     }
 
     fn broken_error() -> io::Error {
-        io::Error::new(io::ErrorKind::BrokenPipe, Broken)
+        io::Error::new(io::ErrorKind::BrokenPipe, BrokenConnection)
     }
 }
 
@@ -397,20 +397,20 @@ fn is_late(error: &ConnectionError) -> bool {
 /// The reply to `cookie`, waited for until [`REPLY_TIMEOUT`] from now (or
 /// the deadline the thread set as it ends). A reply that does not come by then, or a server
 /// held since a reply earlier in the step was late, answers
-/// [`Replied::Late`]: the request failed, and its reply, should it come
+/// [`ReplyOutcome::Late`]: the request failed, and its reply, should it come
 /// later, is discarded by sequence. A step that stops answers
-/// [`Replied::Stopping`] without waiting.
+/// [`ReplyOutcome::Stopping`] without waiting.
 pub(super) fn reply_within<R: TryParse>(
     connection: &Connection,
     cookie: Cookie<'_, Connection, R>,
-) -> Result<Replied<R>, ReplyError> {
+) -> Result<ReplyOutcome<R>, ReplyError> {
     if connection.stream().step.get() == Step::Stopping {
         cookie.discard_reply_and_errors();
-        return Ok(Replied::Stopping);
+        return Ok(ReplyOutcome::Stopping);
     }
     Ok(match serving_reply_within(connection, cookie)? {
-        Some(reply) => Replied::Reply(reply),
-        None => Replied::Late,
+        Some(reply) => ReplyOutcome::Reply(reply),
+        None => ReplyOutcome::Late,
     })
 }
 
@@ -464,24 +464,24 @@ pub(super) fn due_reply<R: TryParse>(
 pub(super) fn checked(
     connection: &Connection,
     cookie: VoidCookie<'_, Connection>,
-) -> Result<Replied<Result<(), X11Error>>, ReplyOrIdError> {
+) -> Result<ReplyOutcome<Result<(), X11Error>>, ReplyOrIdError> {
     let sync = connection.get_input_focus()?;
     match reply_within(connection, sync)? {
-        Replied::Reply(_) => {}
-        Replied::Late => {
+        ReplyOutcome::Reply(_) => {}
+        ReplyOutcome::Late => {
             cookie.ignore_error();
-            return Ok(Replied::Late);
+            return Ok(ReplyOutcome::Late);
         }
-        Replied::Stopping => {
+        ReplyOutcome::Stopping => {
             cookie.ignore_error();
-            return Ok(Replied::Stopping);
+            return Ok(ReplyOutcome::Stopping);
         }
     }
     // The round trip came back behind the request, so its refusal, if any,
     // is already read: the check reads nothing more, and waits on nothing.
     match cookie.check() {
-        Ok(()) => Ok(Replied::Reply(Ok(()))),
-        Err(ReplyError::X11Error(error)) => Ok(Replied::Reply(Err(error))),
+        Ok(()) => Ok(ReplyOutcome::Reply(Ok(()))),
+        Err(ReplyError::X11Error(error)) => Ok(ReplyOutcome::Reply(Err(error))),
         Err(ReplyError::ConnectionError(error)) => Err(error.into()),
     }
 }

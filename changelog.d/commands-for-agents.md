@@ -18,5 +18,5 @@
   `GestureAlternatives` may be, is a group for assistive technology. It was left out of the tree with all it
   offers. A row that offers commands and takes a press now needs a name, from its content or its `target`: the
   `unnamed` finding of the audit names one that has none.
-- **`flui-driver`**: an exploration no longer calls steps the fewest (`Found::is_minimal`) when its time to
+- **`flui-driver`**: an exploration no longer calls steps the fewest (`FoundDefect::is_minimal`) when its time to
   shorten them ended in the run that would have told.

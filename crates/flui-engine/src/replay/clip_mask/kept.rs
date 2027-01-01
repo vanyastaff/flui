@@ -14,7 +14,7 @@ use super::sheet::SheetMask;
 use crate::{
     record::clip_contour::ClipContours,
     resources::{
-        memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+        memory::{DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder},
         texture_pool::PooledTexture,
     },
 };
@@ -73,7 +73,7 @@ struct KeptMask {
 #[derive(Debug)]
 struct KeptSheet {
     texture: PooledTexture,
-    drawn: Drawn,
+    drawn: MaskOwner,
     /// The texels of the masks in it that are kept, and those of all that were drawn in it.
     texels: u64,
     drawn_texels: u64,
@@ -82,7 +82,7 @@ struct KeptSheet {
 
 /// Whose commands draw a mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drawn {
+enum MaskOwner {
     /// A frame that was submitted: any later one may read it.
     Submitted,
     /// This replay of the open frame. A caller that replays a frame in parts
@@ -113,8 +113,8 @@ impl KeptMasks {
         let mask = self.masks.get_mut(&key)?;
         let sheet = self.sheets.get_mut(&mask.sheet)?;
         let readable = match sheet.drawn {
-            Drawn::Submitted => true,
-            Drawn::Open(replay) => replay == self.replay,
+            MaskOwner::Submitted => true,
+            MaskOwner::Open(replay) => replay == self.replay,
         };
         // The key is a hash, so the contours are compared.
         if !readable || !mask.contours.cut_alike(contours) {
@@ -162,7 +162,7 @@ impl KeptMasks {
         self.count += 1;
         let sheet = KeptSheet {
             texture,
-            drawn: Drawn::Open(self.replay),
+            drawn: MaskOwner::Open(self.replay),
             texels,
             drawn_texels: drawn,
             used: self.now,
@@ -175,14 +175,14 @@ impl KeptMasks {
     /// no fault was captured, so its masks hold what it drew.
     pub(crate) fn commit(&mut self) {
         for sheet in self.sheets.values_mut() {
-            sheet.drawn = Drawn::Submitted;
+            sheet.drawn = MaskOwner::Submitted;
             sheet.texture.keep();
         }
     }
 
     /// The frame ended: gives back the masks of one that was not submitted.
     pub(crate) fn end_frame(&mut self) {
-        self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
+        self.give_back(|sheet| sheet.drawn != MaskOwner::Submitted);
     }
 
     /// Every window of the draw has had its frame: forgets the masks none
@@ -226,7 +226,7 @@ impl KeptMasks {
     fn submitted(&self) -> impl Iterator<Item = (&u64, &KeptSheet)> {
         self.sheets
             .iter()
-            .filter(|(_, sheet)| sheet.drawn == Drawn::Submitted)
+            .filter(|(_, sheet)| sheet.drawn == MaskOwner::Submitted)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -272,8 +272,8 @@ impl MemoryHolder for KeptMasks {
             .filter(|used| *used < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
-        let mut evicted = Evicted::default();
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
+        let mut evicted = EvictionResult::default();
         if class != MemoryClass::Cache {
             return evicted;
         }

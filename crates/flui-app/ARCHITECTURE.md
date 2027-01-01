@@ -575,11 +575,11 @@ ordering remain explicit and tested.
 
 ### A frame route answers what became of its request
 
-A window's handler answers `frame_requested` with a `FrameOutcome`
+A window's handler answers `frame_requested` with a `FrameRequestOutcome`
 (ADR-0254 §4), and a loop that waits on a wake deadline asks again for the
 same due instant only after a frame that ran. Once a window's frame route is
 set the route gives the answer (`WindowRoutes::route_frame_requested` takes
-`FnMut(FrameRequest) -> FrameOutcome`), and every runner's route is
+`FnMut(FrameRequest) -> FrameRequestOutcome`), and every runner's route is
 `dispatch_platform_frame`:
 
 - a frame the owner accepted is `Produced`, whether it ran in the call or
@@ -651,7 +651,7 @@ run with nothing borrowed.
   (`PlacementShared::announce_turn_deadline`), after which every host reads the
   deadline again.
 - **The read never blocks the owner.** `PlacementRecall` starts the read
-  before the window opens and settles with a typed outcome (`Recalled`). The
+  before the window opens and settles with a typed outcome (`RestoredPlacement`). The
   window waits at most `RECALL_BOUND`, measured on the run's clock
   (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a

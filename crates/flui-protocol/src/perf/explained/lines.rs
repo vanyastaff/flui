@@ -44,13 +44,13 @@ impl PerfExplanation {
                 let _ = writeln!(cautions, "  {caution}");
             }
         }
-        let mut text = Bounded {
+        let mut text = BoundedLines {
             text: String::new(),
             most: budget.saturating_sub(cautions.len() + LEFT_OUT.len()),
             left_out: false,
         };
         self.write(&mut text);
-        let Bounded {
+        let BoundedLines {
             mut text, left_out, ..
         } = text;
         if left_out {
@@ -61,7 +61,7 @@ impl PerfExplanation {
         text
     }
 
-    fn write(&self, text: &mut Bounded) {
+    fn write(&self, text: &mut BoundedLines) {
         let is_one = self.slowest.len() == 1 && self.heaviest.is_empty();
         let budget = format!("{} ms ({})", self.budget_ms, whose(self.budget_from));
         if self.frames == 0 {
@@ -131,13 +131,13 @@ impl PerfExplanation {
 const LEFT_OUT: &str = "… the rest did not fit\n";
 
 /// Lines, until one does not fit: what comes after it would stand out of its place.
-struct Bounded {
+struct BoundedLines {
     text: String,
     most: usize,
     left_out: bool,
 }
 
-impl Bounded {
+impl BoundedLines {
     fn line(&mut self, line: &str) {
         self.left_out |= self.text.len() + line.len() + 1 > self.most;
         if !self.left_out {
@@ -193,7 +193,7 @@ fn parts(parts: &WorkParts) -> String {
     )
 }
 
-fn write_frame(frame: &FrameCost, text: &mut Bounded) {
+fn write_frame(frame: &FrameCost, text: &mut BoundedLines) {
     let name = frame.frame.map_or_else(
         || "a frame not counted yet".to_owned(),
         |frame| format!("frame {frame}"),
@@ -208,7 +208,7 @@ fn write_frame(frame: &FrameCost, text: &mut Bounded) {
     more(frame.more_work, "    ", text);
 }
 
-fn more(count: u32, indent: &str, text: &mut Bounded) {
+fn more(count: u32, indent: &str, text: &mut BoundedLines) {
     if count > 0 {
         text.line(&format!("{indent}… {count} more"));
     }

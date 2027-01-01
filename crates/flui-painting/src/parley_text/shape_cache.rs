@@ -11,7 +11,7 @@
 //! breaks no line, and neither does it in any other box its lines fit as they are: a label
 //! at the left of its box is one shaping and one painting in every box it fits.
 //!
-//! In a box that ends the lines elsewhere the kept layout is a start ([`Held`]). Its lines
+//! In a box that ends the lines elsewhere the kept layout is a start ([`CacheLookup`]). Its lines
 //! are added up at the new width (`shape::widths`), or a copy of its shaping is broken by
 //! Parley, as Skia breaks the runs it finds; a paragraph of another alignment, line limit,
 //! wrapping or ellipsis, or around boxes of other sizes, takes a copy of the shaping alone. A
@@ -19,9 +19,10 @@
 //! on, for as many boxes as one text is kept in ([`KeptText`]). The text is found, and
 //! not shaped, while any of its layouts is kept.
 //!
-//! A text on one line that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
-//! it answers every box it fits, and the first box that breaks it shapes its lines once, which are
-//! kept from then on beside it.
+//! A text that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
+//! it answers every box it fits. One in a known style has its lines counted in the others too
+//! (ADR-0638); any other is shaped once more by the first box that breaks it, into lines that are kept
+//! from then on beside it.
 //!
 //! A colour is in no key: the shaping has none (`glyph_fills`), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.
@@ -59,8 +60,9 @@ use super::indent::Indent;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
+use super::once_width::OnceWidth;
 use super::shape::{
-    Hyphenated, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
+    Hyphenated, KeptLine, Label, NoBrush, ParagraphLayout, ParagraphSpec, ShapedSpan,
     narrowest_with_hyphens,
 };
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
@@ -146,7 +148,7 @@ const STYLE_BYTES: usize = 128;
 enum Form {
     /// As Parley set them. Boxed, since most shapings are labels.
     Lines {
-        layout: Box<Layout<Unpainted>>,
+        layout: Box<Layout<NoBrush>>,
         /// How far the lines stand in, as the layout was told. A label stands at its side.
         indent: Indent,
     },
@@ -154,7 +156,7 @@ enum Form {
 }
 
 impl Form {
-    fn unindented(layout: Box<Layout<Unpainted>>) -> Self {
+    fn unindented(layout: Box<Layout<NoBrush>>) -> Self {
         let indent = Indent::NONE;
         Self::Lines { layout, indent }
     }
@@ -187,9 +189,11 @@ pub(super) struct Shaping {
     pub(super) language: Option<TextLanguage>,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
-    /// The narrowest and widest width of the text: `(min, max)`, with every soft
-    /// break taken and with none.
-    pub(super) content_widths: (f32, f32),
+    /// The narrowest width of the text, with every soft break taken, once it is known: that of a label
+    /// whose style was known before it is added up where something asks.
+    narrowest: OnceWidth,
+    /// The widest, with no soft break taken.
+    widest: f32,
     /// Whether some of the text is set closer than its font sets it.
     pub(super) set_closer: bool,
     /// Whether a cluster moves the pen back, once something has asked.
@@ -224,9 +228,14 @@ impl Shaping {
     }
 
     /// A shaping of no text, to be made in `layout`.
-    pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
+    pub(super) fn over(layout: Box<Layout<NoBrush>>) -> Self {
+        Self::held_as(Form::unindented(layout))
+    }
+
+    /// A shaping in `form` of which nothing else is known.
+    fn held_as(form: Form) -> Self {
         Self {
-            form: Form::unindented(layout),
+            form,
             has_broken: false,
             room: 0,
             parted: 0,
@@ -234,7 +243,8 @@ impl Shaping {
             breaks: Breaks::default(),
             language: None,
             spans: SmallVec::new(),
-            content_widths: (0.0, 0.0),
+            narrowest: OnceWidth::new(),
+            widest: 0.0,
             set_closer: false,
             steps_back: OnceBool::new(),
             hard_white_space: OnceBool::new(),
@@ -246,8 +256,42 @@ impl Shaping {
         }
     }
 
+    /// The text as `label`, which is all of it, in a style whose span is `span`.
+    pub(super) fn of_label(
+        label: Label,
+        text: SharedText,
+        language: Option<TextLanguage>,
+        span: ShapedSpan,
+        set_closer: bool,
+    ) -> Self {
+        let widest = label.advances();
+        let mut shaping = Self::held_as(Form::Label(label));
+        shaping.widest = widest;
+        shaping.text = text;
+        shaping.language = language;
+        shaping.spans.push(span);
+        shaping.set_closer = set_closer;
+        // One span, of letters alone.
+        shaping.one_line_box = true;
+        shaping
+    }
+
+    /// The narrowest and the widest width of the text: with every soft break taken and with none.
+    pub(super) fn content_widths(&self) -> (f32, f32) {
+        let of_label = || {
+            let of = |label: &Label| label.narrowest(&self.text, &self.breaks);
+            self.label().map_or(0.0, of)
+        };
+        (self.narrowest.get_or_init(of_label), self.widest)
+    }
+
+    pub(super) fn set_content_widths(&mut self, (narrowest, widest): (f32, f32)) {
+        self.narrowest = OnceWidth::known(narrowest);
+        self.widest = widest;
+    }
+
     /// The lines as Parley set them; `None` where they are a label.
-    pub(super) fn layout(&self) -> Option<&Layout<Unpainted>> {
+    pub(super) fn layout(&self) -> Option<&Layout<NoBrush>> {
         match &self.form {
             Form::Lines { layout, .. } => Some(layout),
             Form::Label(_) => None,
@@ -275,7 +319,7 @@ impl Shaping {
     }
 
     /// Has the next text shaped in `layout`.
-    pub(super) fn shape_in(&mut self, layout: Box<Layout<Unpainted>>) {
+    pub(super) fn shape_in(&mut self, layout: Box<Layout<NoBrush>>) {
         self.form = Form::unindented(layout);
     }
 
@@ -284,7 +328,7 @@ impl Shaping {
         clippy::expect_used,
         reason = "asked while a shaping is laid out, which makes a label of it last"
     )]
-    pub(super) fn laid_out(&self) -> &Layout<Unpainted> {
+    pub(super) fn laid_out(&self) -> &Layout<NoBrush> {
         self.layout()
             .expect("BUG: a label is made of lines that are broken and placed")
     }
@@ -297,7 +341,7 @@ impl Shaping {
     }
 
     /// The layout, to shape into or to break: one with nothing in it takes the place of a label.
-    pub(super) fn layout_mut(&mut self) -> &mut Layout<Unpainted> {
+    pub(super) fn layout_mut(&mut self) -> &mut Layout<NoBrush> {
         if let Form::Label(_) = self.form {
             self.form = Form::unindented(Box::default());
         }
@@ -309,7 +353,7 @@ impl Shaping {
 
     /// Holds `label` in place of the layout it was made of, which it answers; `None` where that
     /// was no layout.
-    pub(super) fn hold(&mut self, label: Label) -> Option<Box<Layout<Unpainted>>> {
+    pub(super) fn hold(&mut self, label: Label) -> Option<Box<Layout<NoBrush>>> {
         (self.room, self.parted) = (0, 0);
         self.ends = OnceLock::new();
         self.spans.shrink_to_fit();
@@ -331,7 +375,8 @@ impl Shaping {
             text,
             breaks,
             language,
-            content_widths,
+            narrowest,
+            widest,
             set_closer,
             steps_back,
             hard_white_space,
@@ -345,7 +390,7 @@ impl Shaping {
         *text = SharedText::default();
         *breaks = Breaks::default();
         *language = None;
-        *content_widths = (0.0, 0.0);
+        (*narrowest, *widest) = (OnceWidth::new(), 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
         (*moved, *ends) = (OnceLock::new(), OnceLock::new());
@@ -384,7 +429,7 @@ impl Shaping {
         };
         let indent = self.indent();
         let narrowest = narrowest_with_hyphens(self.layout_mut(), of, indent, widths);
-        self.content_widths = indent.with_room((narrowest, widths.1));
+        self.set_content_widths(indent.with_room((narrowest, widths.1)));
         Ok(true)
     }
 
@@ -395,9 +440,7 @@ impl Shaping {
     /// Its lines, each from the left.
     pub(super) fn lines(&self) -> impl Iterator<Item = KeptLine<'_>> {
         let set = self.layout().into_iter().flat_map(Layout::lines);
-        let label = self
-            .label()
-            .map(|label| KeptLine::Label { label, start: 0.0 });
+        let label = self.label().map(|label| KeptLine::Label(label.unbroken()));
         set.map(KeptLine::Set).chain(label)
     }
 
@@ -406,7 +449,7 @@ impl Shaping {
     /// Parley builds a layout in buffers that grow by doubling, and reserves a glyph for every
     /// character though most are held in their cluster: a label of a dozen letters fills
     /// 1.2 kB of 3.2.
-    pub(super) fn fit(&mut self) -> Option<Box<Layout<Unpainted>>> {
+    pub(super) fn fit(&mut self) -> Option<Box<Layout<NoBrush>>> {
         (self.room, self.parted) = (0, 0);
         self.spans.shrink_to_fit();
         // A clone of a `Vec` takes the room its items need.
@@ -468,7 +511,7 @@ impl Shaping {
 
 /// How a paragraph offered to the cache was made.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Made {
+pub(super) enum ParagraphOrigin {
     /// Of its spans.
     Shaped,
     /// Of its spans, its text being kept as a label that did not answer: its lines answer for all.
@@ -478,7 +521,7 @@ pub(super) enum Made {
 }
 
 /// What the cache holds of a paragraph asked for.
-pub(super) enum Held {
+pub(super) enum CacheLookup {
     /// Nothing: its text is to be shaped.
     Nothing,
     /// The paragraph.
@@ -651,7 +694,7 @@ fn spans_text_is(spans: &[(SharedText, Option<TextStyle>)], text: &str) -> bool 
 
 /// Whether text is shaped the same in both styles, whatever they paint: the fields
 /// [`TextStyle::hash_layout_affecting`] hashes.
-fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
+pub(super) fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
     match (one, other) {
         (None, None) => true,
         (Some(one), Some(other)) => one.layout_affecting_eq(other),
@@ -785,11 +828,7 @@ struct SetLines {
 }
 
 impl SetLines {
-    fn of(
-        layout: &Layout<Unpainted>,
-        paragraph: &ParagraphLayout,
-        spec: &ParagraphSpec<'_>,
-    ) -> Self {
+    fn of(layout: &Layout<NoBrush>, paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> Self {
         let shaping = &paragraph.shaping;
         let characters = shaping.text.chars().count();
         let mut glyphs = 0;
@@ -833,7 +872,7 @@ impl SetLines {
         } else {
             0
         };
-        let bytes = size_of::<Layout<Unpainted>>()
+        let bytes = size_of::<Layout<NoBrush>>()
             + characters * CHARACTER_BYTES
             + characters * CLUSTER_BYTES
             + stored_glyphs * GLYPH_BYTES
@@ -867,11 +906,20 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         bytes,
     } = match (shaping.layout(), shaping.label()) {
         (Some(layout), _) => SetLines::of(layout, paragraph, spec),
-        (None, label) => SetLines {
-            glyphs: label.map_or(0, Label::count),
-            line_runs: 1,
-            bytes: label.map_or(0, Label::heap_bytes),
-        },
+        (None, label) => {
+            // Its lines are counted from a table too, once a box ends some.
+            let may_break = |label: &Label| label.breaks_itself() && spec.wrap.wraps();
+            let ends = if label.is_some_and(may_break) {
+                LineEnds::bytes_for(shaping.hyphenated(), false)
+            } else {
+                0
+            };
+            SetLines {
+                glyphs: label.map_or(0, Label::glyph_count),
+                line_runs: paragraph.kept(),
+                bytes: label.map_or(0, Label::heap_bytes) + ends,
+            }
+        }
     };
     let of_shaping = size_of::<KeptText>()
         + key_bytes(spec)
@@ -891,6 +939,7 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         |shaping| shaping.painted_gradient_bytes(),
     );
     let own = KeptParagraph::BYTES
+        + paragraph.counted_bytes()
         + paragraph
             .cutting
             .as_ref()
@@ -1030,12 +1079,19 @@ impl ShapeCache {
     /// registered since may shape the same text differently. A paragraph kept after a
     /// registration that came while it was shaped carries the generation read before it,
     /// and the next call drops it with the rest.
-    pub(super) fn find(&mut self, generation: u64, spec: &ParagraphSpec<'_>) -> (SpecHashes, Held) {
+    pub(super) fn find(
+        &mut self,
+        generation: u64,
+        spec: &ParagraphSpec<'_>,
+    ) -> (SpecHashes, CacheLookup) {
         self.retire_older_than(generation);
         self.trim_to(self.bounds.idle_bytes.max(self.bytes_at_trim));
         let hashes = SpecHashes::of(spec);
         let held = self.text_of(hashes, spec);
-        (hashes, held.map_or(Held::Nothing, |text| text.held(spec)))
+        (
+            hashes,
+            held.map_or(CacheLookup::Nothing, |text| text.held(spec)),
+        )
     }
 
     /// The text of `spec`, where it is kept.
@@ -1058,16 +1114,16 @@ impl ShapeCache {
         &mut self,
         hashes: SpecHashes,
         spec: &ParagraphSpec<'_>,
-        made: Made,
+        made: ParagraphOrigin,
         paragraph: &mut ParagraphLayout,
     ) {
         if self.bounds.paragraphs == 0 || self.bounds.seen == 0 {
             return;
         }
         let is_due = match made {
-            Made::Shaped => self.seen.meet(hashes.text),
-            Made::Moved => self.seen.meet(hashes.spec),
-            Made::ShapedAgain => true,
+            ParagraphOrigin::Shaped => self.seen.meet(hashes.text),
+            ParagraphOrigin::Moved => self.seen.meet(hashes.spec),
+            ParagraphOrigin::ShapedAgain => true,
         };
         if !is_due {
             return;

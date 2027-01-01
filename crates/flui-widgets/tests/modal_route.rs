@@ -32,7 +32,9 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
 use flui_widgets::RouteId;
 use flui_widgets::SizedBox;
 
-use crate::common::harness::{Harness, mount};
+use flui_objects::{RenderAbsorbPointer, RenderListener};
+use flui_rendering::layout::Mounted;
+use flui_testing::scenario::Tester;
 
 const FRAME: Duration = Duration::from_millis(300);
 
@@ -62,12 +64,12 @@ fn plain_page() -> SimpleRoute<i32> {
 }
 
 /// A navigator with `bottom` seeded, mounted and settled.
-fn navigator_with_seed() -> (NavigatorHandle, Harness, RouteId) {
+fn navigator_with_seed() -> (NavigatorHandle, Tester, RouteId) {
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(plain_page());
-    let harness = mount(Navigator::new(handle.clone()));
+    let t = Tester::mount(Navigator::new(handle.clone()));
     let bottom = handle.route_ids()[0];
-    (handle, harness, bottom)
+    (handle, t, bottom)
 }
 
 /// Run the modal's entrance transition to completion, then settle the owner
@@ -78,14 +80,14 @@ fn navigator_with_seed() -> (NavigatorHandle, Harness, RouteId) {
 /// queued by the animation listener and drained from owner-local `ModalScope`
 /// build. The resulting `OverlayEntry.opaque` write schedules the overlay
 /// rebuild that applies occlusion on the following tick.
-fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
+fn complete_entrance(transition: &TransitionHandle, t: &mut Tester) {
     let controller = transition
         .controller()
         .expect("install must have created the controller");
     controller.set_value(1.0).expect("no build is running");
     assert_eq!(controller.status(), AnimationStatus::ForwardSettled);
-    harness.tick();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
 }
 
 // ============================================================================
@@ -98,7 +100,7 @@ fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
 /// the tree entirely, because that route has no `maintain_state`.
 #[test]
 pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_completes() {
-    let (navigator, mut harness, bottom) = navigator_with_seed();
+    let (navigator, mut t, bottom) = navigator_with_seed();
     let bottom_entry = navigator
         .entry_of(bottom)
         .expect("seeded route has an entry");
@@ -106,7 +108,7 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
     let route = modal(&Built::default(), &Recording::new()).opaque(true);
     let transition = route.transition_handle();
     let _result = navigator.push(route);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     let top = *navigator.route_ids().last().expect("the modal is on top");
     let top_entry = navigator.entry_of(top).expect("the modal has an entry");
@@ -114,13 +116,14 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
     assert!(!top_entry.opaque(), "a route mid-transition never occludes");
     assert!(bottom_entry.is_mounted());
 
-    complete_entrance(&transition, &mut harness);
+    complete_entrance(&transition, &mut t);
 
     assert!(top_entry.opaque(), "completed: opaque = opaque");
     assert!(
         !bottom_entry.is_mounted(),
         "the occluded route has no maintain_state, so it left the tree"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -144,30 +147,32 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
 /// assistive technology are pinned in `modal_barrier.rs`. See the module docs.
 #[test]
 pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gesture_detector() {
-    let (navigator, mut harness, _bottom) = navigator_with_seed();
+    let (navigator, mut t, _bottom) = navigator_with_seed();
     let _result = navigator.push(modal(&Built::default(), &Recording::new()));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
-    let names = harness.render_kinds();
     assert!(
-        names.contains(&"RenderAbsorbPointer"),
-        "every modal barrier absorbs pointers: {names:?}"
+        !t.frame()
+            .render_all::<Mounted<RenderAbsorbPointer>>()
+            .is_empty(),
+        "every modal barrier absorbs pointers"
     );
     assert!(
-        !names.contains(&"RenderListener"),
-        "a non-dismissible barrier installs no gesture recogniser: {names:?}"
+        t.frame().render_all::<Mounted<RenderListener>>().is_empty(),
+        "a non-dismissible barrier installs no gesture recogniser"
     );
+    t.finish();
 
-    let (navigator, mut harness, _bottom) = navigator_with_seed();
+    let (navigator, mut t, _bottom) = navigator_with_seed();
     let dismissible = modal(&Built::default(), &Recording::new()).barrier_dismissible(true);
     let _result = navigator.push(dismissible);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
-    let names = harness.render_kinds();
     assert!(
-        names.contains(&"RenderListener"),
-        "a dismissible barrier listens for the dismiss tap: {names:?}"
+        !t.frame().render_all::<Mounted<RenderListener>>().is_empty(),
+        "a dismissible barrier listens for the dismiss tap"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -184,14 +189,14 @@ pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gestur
 /// Characterization: this holds on the code as it is.
 #[test]
 pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_registry() {
-    let (navigator, mut harness, _bottom) = navigator_with_seed();
+    let (navigator, mut t, _bottom) = navigator_with_seed();
     let built = Built::default();
     let recording = Recording::new();
     let route = modal(&built, &recording);
     let transition = route.transition_handle();
     let _result = navigator.push(route);
-    harness.tick();
-    complete_entrance(&transition, &mut harness);
+    t.pump_for(Duration::ZERO);
+    complete_entrance(&transition, &mut t);
     drop(transition);
 
     let top = *navigator.route_ids().last().expect("the modal is on top");
@@ -205,7 +210,7 @@ pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_reg
         "its page is built"
     );
 
-    drop(harness);
+    drop(t);
     assert!(
         Arc::strong_count(&built.0) > 1,
         "the application's handle still owns the route once the window is gone"

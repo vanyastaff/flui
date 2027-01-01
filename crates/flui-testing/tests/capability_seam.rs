@@ -16,8 +16,8 @@ use flui_interaction::text_input::{
 };
 use flui_platform::capability::scripted::{Answer, Expect, ScenarioFailure};
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityProvider, CapabilityRegistrar, Completion, InvalidResultKey,
-    Plugin, ProviderContext, Resolver,
+    AbandonedReason, Capability, CapabilityProvider, CapabilityRegistrar, Completion,
+    InvalidResultKey, Plugin, ProviderContext, Resolver,
 };
 use flui_platform::{
     ClipboardError, ClipboardExpiry, ClipboardRead, ClipboardWrite, Concealment, ExpiryClearing,
@@ -130,7 +130,7 @@ fn linux_window() -> HeadlessWindow {
 }
 
 /// Where a test keeps what a completion settled with.
-type Settled<T = ClipboardRead> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Settled<T = ClipboardRead> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 /// The text a read of `text` settles with.
 fn answered(text: &str) -> Arc<str> {
@@ -665,7 +665,7 @@ fn a_read_pending_when_its_runtime_drops_ends_as_owner_retired() {
              {last_window_closes})"
         );
         assert!(!ran.get(), "and never runs");
-        assert_eq!(polled.poll(), Some(Err(Abandoned::OwnerRetired)));
+        assert_eq!(polled.poll(), Some(Err(AbandonedReason::OwnerRetired)));
         assert_eq!(
             scripted.answer_held_reads(),
             1,
@@ -689,7 +689,10 @@ fn a_read_whose_answer_is_dropped_ends_as_provider_dropped() {
     assert_eq!(scripted.drop_held_reads(), 1);
     assert_eq!(*settled.borrow(), None, "ends at the owner's turn");
     let _ = host.pump(Duration::ZERO);
-    assert_eq!(*settled.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        *settled.borrow(),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
 }
 
 /// The text a settled read holds, which the test compares by allocation.
@@ -868,7 +871,10 @@ fn an_abandoned_read_abandons_its_joiners_and_the_next_read_asks_again() {
     assert_eq!(scripted.drop_held_reads(), 1);
     let _ = host.pump(Duration::ZERO);
     for reader in &readers {
-        assert_eq!(*reader.borrow(), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(
+            *reader.borrow(),
+            Some(Err(AbandonedReason::ProviderDropped))
+        );
     }
 
     scripted.answer_held_reads();
@@ -1043,7 +1049,7 @@ fn a_capture_panicking_at_teardown_reaches_the_runtime_owner() {
     );
     assert_eq!(
         later.as_mut().poll(&mut Context::from_waker(&waker)),
-        Poll::Ready(Err(Abandoned::OwnerRetired))
+        Poll::Ready(Err(AbandonedReason::OwnerRetired))
     );
     let owed = scenario.verify().expect_err("the read was held to the end");
     assert!(

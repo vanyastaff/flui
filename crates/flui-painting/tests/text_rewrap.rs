@@ -86,16 +86,23 @@ pub(crate) fn everything(
             painter.max_intrinsic_width(ctx)
         ),
     ];
-    out.extend(paragraph.runs().map(|run| {
-        format!(
-            "{:?} {:?} {:?} {:?} {:?}",
+    // A line whose letters Parley shaped again at its edges is a few runs, which draw as one does.
+    let mut drawn: Vec<(String, Vec<_>)> = Vec::new();
+    for run in paragraph.runs() {
+        let like = format!(
+            "{:?} {:?} {:?} {:?}",
             run.face().key(),
             run.font_size(),
             run.baseline(),
             run.fill(),
-            run.glyphs()
-        )
-    }));
+        );
+        match drawn.last_mut() {
+            Some((last, glyphs)) if *last == like => glyphs.extend_from_slice(run.glyphs()),
+            _ => drawn.push((like, run.glyphs().to_vec())),
+        }
+    }
+    let drawn = drawn.into_iter();
+    out.extend(drawn.map(|(like, glyphs)| format!("{like} {glyphs:?}")));
     out
 }
 

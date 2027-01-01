@@ -75,7 +75,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Bounds, Size};
 use flui_platform::capability::{Bell, DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
-use flui_platform::transfer::data::{DragTransport, NullDragTransport};
+use flui_platform::transfer::{DragTransport, NullDragTransport};
 use flui_platform::{
     AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome, SystemBar,
     SystemPreferences, SystemUiOverlayStyle, Unsupported, UnsupportedReason, WindowCapabilities,

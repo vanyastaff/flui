@@ -45,7 +45,7 @@ deprecated. Two names for one concept had already drifted, and would again.
 
 ### 2. The re-enable leg
 
-`handle_app_lifecycle_state_change` swaps `frames_enabled` atomically and calls
+`handle_app_lifecycle_state_changed` swaps `frames_enabled` atomically and calls
 `request_frame()` only on the false → true edge; repeated states, `Resumed` ↔ `Inactive` and the
 enabled → disabled edge schedule nothing. FLUI keeps no retained scene to re-present on resume,
 so the re-enable edge also re-dirties the presentation's root; the first frame after a long hide

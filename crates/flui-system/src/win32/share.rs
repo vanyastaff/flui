@@ -336,7 +336,7 @@ mod tests {
     use std::rc::Rc;
 
     use flui_platform::UnsupportedReason;
-    use flui_platform::capability::{Abandoned, WindowRef};
+    use flui_platform::capability::{AbandonedReason, WindowRef};
     use flui_platform::launch::{ExternalUri, Scheme};
 
     use super::{Payload, ShareSystem, WindowsShare, sheet_title};
@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn shared(owner: &TestOwner, share: &Share, request: ShareRequest) -> Option<ShareResult> {
-        let landed: Rc<RefCell<Option<Result<ShareResult, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<ShareResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         share
             .share(request)

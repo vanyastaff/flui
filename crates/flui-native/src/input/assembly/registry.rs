@@ -38,7 +38,10 @@ pub fn decode(
     contacts: &mut ContactRegistry,
     reading: &NativeReading,
 ) -> Result<Assembled, DecodeError> {
-    journal!(contacts.journal, super::capture::Captured::Reading(reading));
+    journal!(
+        contacts.journal,
+        super::capture::CapturedCall::Reading(reading)
+    );
     contacts.assemble(reading, None)
 }
 
@@ -423,7 +426,7 @@ pub const MAX_TOUCHES: usize = 32;
 
 /// What a validated reading measured.
 #[derive(Debug, Clone, Copy)]
-struct Measured {
+struct ReadingMeasure {
     time: EventTime,
     position: Option<(PointerPosition, RawPoint)>,
     sample: Option<PointerSample>,
@@ -451,7 +454,7 @@ impl ContactRegistry {
     /// Report `call`, made on this registry from outside it, to the native
     /// capture the registry reports to.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
-    pub(crate) fn report(&self, call: super::capture::Captured<'_>) {
+    pub(crate) fn report(&self, call: super::capture::CapturedCall<'_>) {
         self.journal.record(call);
     }
 
@@ -461,7 +464,7 @@ impl ContactRegistry {
     pub fn with_reserved_contact(mut self, contact: NativeContact) -> Self {
         journal!(
             self.journal,
-            super::capture::Captured::ReservedContact(contact)
+            super::capture::CapturedCall::ReservedContact(contact)
         );
         self.reserved = Some(contact);
         self.pointers.reserve_through(RESERVED_POINTER.get());
@@ -471,7 +474,10 @@ impl ContactRegistry {
     /// This registry minting pointer identities from `first`.
     #[must_use]
     pub fn with_first_pointer(mut self, first: NonZeroU64) -> Self {
-        journal!(self.journal, super::capture::Captured::FirstPointer(first));
+        journal!(
+            self.journal,
+            super::capture::CapturedCall::FirstPointer(first)
+        );
         self.pointers = IdMint::starting_after(first.get() - 1);
         self
     }
@@ -479,7 +485,10 @@ impl ContactRegistry {
     /// This registry minting device identities from `first`.
     #[must_use]
     pub fn with_first_device(mut self, first: NonZeroU64) -> Self {
-        journal!(self.journal, super::capture::Captured::FirstDevice(first));
+        journal!(
+            self.journal,
+            super::capture::CapturedCall::FirstDevice(first)
+        );
         self.devices = DeviceRegistry::starting_at(first);
         self
     }
@@ -493,7 +502,7 @@ impl ContactRegistry {
         }
         journal!(
             self.journal,
-            super::capture::Captured::ClickSettings(settings)
+            super::capture::CapturedCall::ClickSettings(settings)
         );
         self.clicks.set_settings(settings);
     }
@@ -736,7 +745,7 @@ impl ContactRegistry {
     ) -> Option<PointerDeviceChange> {
         journal!(
             self.journal,
-            super::capture::Captured::AddDevice {
+            super::capture::CapturedCall::AddDevice {
                 device: native,
                 kind,
                 time,
@@ -758,7 +767,7 @@ impl ContactRegistry {
     ) {
         journal!(
             self.journal,
-            super::capture::Captured::RemoveDevice {
+            super::capture::CapturedCall::RemoveDevice {
                 device: native,
                 time,
             }
@@ -781,7 +790,7 @@ impl ContactRegistry {
     ) -> Vec<PlatformInput> {
         journal!(
             self.journal,
-            super::capture::Captured::CancelSurface {
+            super::capture::CapturedCall::CancelSurface {
                 surface,
                 time,
                 reason,
@@ -806,7 +815,7 @@ impl ContactRegistry {
     ) -> Vec<PlatformInput> {
         journal!(
             self.journal,
-            super::capture::Captured::CancelContact {
+            super::capture::CapturedCall::CancelContact {
                 surface,
                 contact,
                 time,
@@ -859,7 +868,7 @@ impl ContactRegistry {
         choice: ClockChoice,
         floor: Option<EventTime>,
         fallback: Option<(PointerPosition, RawPoint)>,
-    ) -> Result<Measured, DecodeFault> {
+    ) -> Result<ReadingMeasure, DecodeFault> {
         let time = self
             .clock
             .stamp(reading.time, choice)
@@ -880,7 +889,7 @@ impl ContactRegistry {
         let sample = position
             .map(|(position, _)| sample(time, position, reading))
             .transpose()?;
-        Ok(Measured {
+        Ok(ReadingMeasure {
             time,
             position,
             sample,

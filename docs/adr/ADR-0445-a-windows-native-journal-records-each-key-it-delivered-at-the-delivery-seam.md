@@ -49,7 +49,7 @@ Chosen option: 1, because it journals every host's keys at the one place they al
 window stream's order, and replays anywhere.
 
 - `journal::capture::Captured::Key(&KeyEvent)` is reported by `WindowDelivery::deliver` for each
-  `PlatformInput::Keyboard` it hands the window's handler, as `Captured::Ime` is for each input
+  `PlatformInput::Keyboard` it hands the window's handler, as `CapturedCall::Ime` is for each input
   method event, in the order the handler receives them. A platform's follow-up for a key the seam
   answered early is recognized at dispatch and never delivered, a key queued behind a running
   method is journalled when the drain reaches it, and an input queued behind a close is dropped

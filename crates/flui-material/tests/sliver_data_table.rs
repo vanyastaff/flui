@@ -11,7 +11,7 @@ use flui_material::{
 };
 use flui_objects::{RenderAlign, RenderParagraph};
 use flui_painting::BoxShape;
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::{TextDirection, ValueKey};
 use flui_sdk::geometry::{Offset, Radius, Rect, Size};
@@ -106,7 +106,7 @@ fn shown(t: &mut Tester) -> Vec<(String, usize)> {
 }
 
 /// The name and the state of each checkbox, from the heading down.
-fn checkboxes(t: &mut Tester) -> Vec<(String, Option<Checked>)> {
+fn checkboxes(t: &mut Tester) -> Vec<(String, Option<CheckedState>)> {
     t.find_all(&find::role(Role::CheckBox).all())
         .into_iter()
         .map(|found| {
@@ -314,13 +314,13 @@ fn the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler() {
         .selection(selection)
     };
     let rows = [
-        ("Select row 1".to_owned(), Some(Checked::True)),
-        ("Select row 2".to_owned(), Some(Checked::False)),
+        ("Select row 1".to_owned(), Some(CheckedState::True)),
+        ("Select row 2".to_owned(), Some(CheckedState::False)),
     ];
     for (selection, state, asks) in [
-        (RowSelection::None, Checked::False, true),
-        (RowSelection::Some, Checked::Mixed, true),
-        (RowSelection::All, Checked::True, false),
+        (RowSelection::None, CheckedState::False, true),
+        (RowSelection::Some, CheckedState::Mixed, true),
+        (RowSelection::All, CheckedState::True, false),
     ] {
         let asked = Rc::new(Cell::new(None));
         let handler = Rc::clone(&asked);
@@ -358,7 +358,7 @@ fn a_tap_on_a_row_selects_it() {
         .into_iter()
         .map(|(_, state)| state)
         .collect();
-    let [off, on] = [Some(Checked::False), Some(Checked::True)];
+    let [off, on] = [Some(CheckedState::False), Some(CheckedState::True)];
     assert_eq!(
         states,
         [off, on, off],

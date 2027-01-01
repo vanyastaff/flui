@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Axis, DevicePixelRatio, EdgeInsets, Matrix4, Offset, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ColorTrack, DecorationTrack};
 use flui_painting::Alignment;
@@ -45,7 +45,8 @@ use flui_painting::paint::Paint;
 use flui_painting::styling::{BoxDecoration, Color, DecorationPaintOptions};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, KidsOf, One, Pose, Reading, Render, RenderConfig, Room, Stated,
+    BoxLayout, Hit, Hooks, KidsOf, LayoutContext, One, Pose, Reading, Render, RenderConfig, Room,
+    Stated,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::PaintTransform;
@@ -392,7 +393,7 @@ impl Inspect for RenderContainer {
                 deprecated,
                 reason = "BoxDecoration is a composite with no typed value"
             )]
-            out.value("decoration", Value::Debug(Untyped::new(decoration)));
+            out.value("decoration", Value::Debug(DebugField::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
         if let Some(limits) = self.additional_constraints {
@@ -463,7 +464,7 @@ impl BoxLayout for RenderContainer {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let decorated = room.deflate(self.margin);
         let decorated = match self.additional_constraints {

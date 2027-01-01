@@ -557,7 +557,7 @@ One function resolves every painted and build field of the style against the con
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's
 `Resolving` mark over the resolve and the commit, so a resolver or a reader of the record that
-writes the controller re-enters the listener as `Followed::Busy`, which changes nothing, and the
+writes the controller re-enters the listener as `ListenerOutcome::Busy`, which changes nothing, and the
 running resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the
 listener commits nothing and schedules a rebuild. A reader that moves the states during the
 listener's commit also schedules one; `build` reads the states again after its commit and
@@ -565,7 +565,7 @@ resolves and commits again when they moved, up to `RESOLVE_ROUNDS` commits, and 
 since a rebuild asked during a build joins the same drain. A write the controller takes while a
 control under it disposes (`WidgetStatesController::is_disposing`, held over the whole of
 `InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
-`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
+`ListenerOutcome::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
 a press builds nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
 the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
 states moved as above, or when a resolver panics; it schedules before a panicking reader's panic

@@ -21,7 +21,7 @@ use flui_platform::video::{
     EngineClock, EngineVideo, Length, PicturePlace, SeekId, SeekTo, Stop, VideoCapability,
     VideoEnd, VideoEngine, VideoFacts, VideoFailure, VideoFailureKind, VideoOrder, VideoSource,
 };
-use flui_platform::{Told, Unsupported, UnsupportedReason};
+use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
 use windows::Win32::Foundation::{CloseHandle, E_NOTIMPL, HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -188,7 +188,7 @@ impl TimeHeard {
     }
 
     /// It is heard once `time` went by, or never.
-    fn is_heard_after(&self, time: Option<Duration>) {
+    fn unmute_after(&self, time: Option<Duration>) {
         let from = time.and_then(|time| self.since.elapsed().checked_add(time));
         let from = from.and_then(|from| u64::try_from(from.as_millis()).ok());
         self.from.store(from.unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -230,7 +230,7 @@ impl Player {
         match Film::new(engines, library, end.clone(), order) {
             Ok(film) => {
                 film.waits();
-                if let Err(failure) = film.begins(source, from) {
+                if let Err(failure) = film.start(source, from) {
                     end.failed(failure);
                 }
                 Self(Some(film))
@@ -300,7 +300,7 @@ impl Film {
         });
     }
 
-    fn begins(&self, source: &VideoSource, from: Duration) -> Result<(), VideoFailure> {
+    fn start(&self, source: &VideoSource, from: Duration) -> Result<(), VideoFailure> {
         let address = match source {
             VideoSource::Address(address) => BSTR::from(address.as_str()),
             VideoSource::File(path) => {
@@ -319,12 +319,12 @@ impl Film {
                 let _ = self.engine.SetCurrentTime(from.as_secs_f64());
             }
         }
-        self.obeys();
+        self.apply_order();
         Ok(())
     }
 
     /// Has the engine do as the order says.
-    fn obeys(&self) {
+    fn apply_order(&self) {
         let (order, engine) = (self.order.get(), &self.engine);
         // SAFETY: calls on an object of this thread, with plain values.
         let _ = unsafe {
@@ -338,7 +338,7 @@ impl Film {
                 false => engine.Pause(),
                 // A start there is one from the beginning, which the contract asks for as a seek.
                 true if self.is_at_its_end() => {
-                    self.stands_at_its_end();
+                    self.report_end();
                     Ok(())
                 }
                 true => engine.Play(),
@@ -388,7 +388,7 @@ impl Film {
     }
 
     /// Tells that the film is at its end, where the engine is there.
-    fn stands_at_its_end(&self) {
+    fn report_end(&self) {
         if self.is_at_its_end() && self.seek.get().is_none() {
             let order = self.order.get().id;
             self.end.stopped(order, Stop::Ended, self.clock());
@@ -415,7 +415,7 @@ impl Film {
     /// with a film of a server mostly, and its clock goes on and on. Until the clock goes after a
     /// start it is heard each time: a film at another speed says that it plays some tenths of a
     /// second before.
-    fn hears_the_time(&self) {
+    fn schedule_end_check(&self) {
         /// What the engine gets to say that the film ended.
         const PATIENCE: Duration = Duration::from_millis(150);
         /// When a film is looked at again that waits for more of itself.
@@ -436,13 +436,13 @@ impl Film {
                 Some(PAUSE)
             }
         };
-        self.time.is_heard_after(next);
+        self.time.unmute_after(next);
     }
 
     /// Tells the end where the engine went past it without a word, or begins the round, which it
     /// tells as every other. A clock that is only near the end says nothing: a stream that is
     /// still written waits there for more of itself.
-    fn ends_or_goes_round(&self) {
+    fn finish_or_repeat(&self) {
         /// How far past the end the clock is not where the engine says that the film ended.
         const PAST_AN_END: f64 = 0.1;
         /// How far it is where the engine is late to begin a round, with a film of a server: up to
@@ -464,16 +464,16 @@ impl Film {
         let begins =
             unsafe { self.engine.GetLoop().as_bool() && self.engine.SetCurrentTime(0.0).is_ok() };
         if !begins {
-            self.stands_at_its_end();
+            self.report_end();
         }
     }
 
     fn did(&self, event: MF_MEDIA_ENGINE_EVENT) {
-        self.tells(event);
-        self.hears_the_time();
+        self.on_engine_event(event);
+        self.schedule_end_check();
     }
 
-    fn tells(&self, event: MF_MEDIA_ENGINE_EVENT) {
+    fn on_engine_event(&self, event: MF_MEDIA_ENGINE_EVENT) {
         let order = self.order.get();
         match event {
             MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA
@@ -506,8 +506,8 @@ impl Film {
                 self.started_at.set(None);
                 self.end.stopped(order.id, Stop::Waiting, self.clock());
             }
-            MF_MEDIA_ENGINE_EVENT_ENDED => self.stands_at_its_end(),
-            MF_MEDIA_ENGINE_EVENT_PAUSE if self.is_at_its_end() => self.stands_at_its_end(),
+            MF_MEDIA_ENGINE_EVENT_ENDED => self.report_end(),
+            MF_MEDIA_ENGINE_EVENT_PAUSE if self.is_at_its_end() => self.report_end(),
             MF_MEDIA_ENGINE_EVENT_PAUSE if self.is_paused() => {
                 let why = if order.plays {
                     Stop::BySystem
@@ -523,7 +523,7 @@ impl Film {
                     // It went round.
                     None => self.end.course(self.clock()),
                 }
-                self.stands_at_its_end();
+                self.report_end();
             }
             MF_MEDIA_ENGINE_EVENT_RATECHANGE => self.end.course(self.clock()),
             MF_MEDIA_ENGINE_EVENT_TIMEUPDATE => {
@@ -532,7 +532,7 @@ impl Film {
                 self.started_at
                     .set(started.filter(|started| started.to_bits() == at.to_bits()));
                 self.end.course(self.clock());
-                self.ends_or_goes_round();
+                self.finish_or_repeat();
             }
             MF_MEDIA_ENGINE_EVENT_ERROR => {
                 // SAFETY: a call on an object of this thread.
@@ -558,14 +558,16 @@ impl Film {
         // SAFETY: a call on an object of this thread.
         let length = unsafe { self.engine.GetDuration() };
         facts.length = if length == f64::INFINITY {
-            Told::Is(Length::Live)
+            EngineFact::Is(Length::Live)
         } else {
             let whole = Duration::try_from_secs_f64(length);
-            whole.map_or(Told::NotYet, |whole| Told::Is(Length::Whole(whole)))
+            whole.map_or(EngineFact::NotYet, |whole| {
+                EngineFact::Is(Length::Whole(whole))
+            })
         };
-        facts.size = Told::Is(self.size().unwrap_or_default());
-        facts.buffered = self.buffered().map_or(Told::NotYet, Told::Is);
-        facts.has_volume = Told::Is(true);
+        facts.size = EngineFact::Is(self.size().unwrap_or_default());
+        facts.buffered = self.buffered().map_or(EngineFact::NotYet, EngineFact::Is);
+        facts.has_volume = EngineFact::Is(true);
         self.end.facts(facts);
     }
 
@@ -647,7 +649,7 @@ impl EngineVideo for Player {
     fn order(&self, order: &VideoOrder) {
         let Some(film) = &self.0 else { return };
         let before = film.order.replace(*order);
-        film.obeys();
+        film.apply_order();
         // Where the engine does already what is asked, no event says so.
         let is_paused = film.is_paused();
         if order.plays && before.plays && !is_paused && !film.is_at_its_end() {
@@ -682,12 +684,12 @@ impl EngineVideo for Player {
         // SAFETY: a call on an object of this thread.
         let goes = unsafe { film.more.SetCurrentTimeEx(place, mode) }.is_ok() && film.is_seeking();
         if had_ended && film.order.get().plays {
-            film.obeys();
+            film.apply_order();
         }
         // A stream that is live goes nowhere, and no event says so.
         if !goes && film.seek.take().is_some() {
             film.end.sought(seek, film.clock());
-            film.stands_at_its_end();
+            film.report_end();
         }
     }
 

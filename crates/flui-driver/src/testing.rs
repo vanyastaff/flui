@@ -75,8 +75,8 @@ use serde_json::Value;
 use crate::coordinates::WindowGeometry;
 use crate::error::{Error, Result};
 use crate::lane::{
-    AccessibilityApi, ActingInput, ActivityGuard, Delivered, ForeignInput, Lane, LaneCapabilities,
-    PositionFidelity,
+    AccessibilityApi, ActingInput, ActivityGuard, DeliveryCount, ForeignInput, Lane,
+    LaneCapabilities, PositionFidelity,
 };
 use crate::pixels::Image;
 use crate::steps::OsEvent;
@@ -340,7 +340,7 @@ impl ScriptedLane {
         }
         if self.hanging_sends {
             return Err(Error::Timeout {
-                awaited: crate::error::Awaited::Host,
+                awaited: crate::error::AwaitedCondition::Host,
                 effect: Some(Effect::new(EffectKind::MayHaveRun)),
                 message: "the scripted OS did not answer the send".into(),
                 retry: Retry::Never,
@@ -442,7 +442,7 @@ impl Lane for ScriptedLane {
         Ok(())
     }
 
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+    fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
         // Typed one keystroke per character: the OS answers before any keystroke, and one budget
         // across the lane's events is spent where it is held.
         if matches!(event, OsEvent::Text(_)) && self.keystrokes_before_focus_lost.is_some() {

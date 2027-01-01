@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
 use flui_platform::{ClipboardError, ClipboardFormat};
 use web_time::Instant;
 use x11rb::errors::ReplyOrIdError;
@@ -38,8 +38,8 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
-use super::super::command::{Found, Held, Reader, Want};
-use super::super::connection::{Connection, Replied, reply_within};
+use super::super::command::{Found, Reader, SelectionReply, Want};
+use super::super::connection::{Connection, ReplyOutcome, reply_within};
 use super::Selection;
 use super::atoms::{Atoms, MAX_NAME, Names};
 use super::own::Content;
@@ -131,7 +131,7 @@ impl Takes {
     fn decode(self, bytes: Vec<u8>, limits: TransferLimits) -> Found {
         let payload = match self {
             Self::Targets => return Ok(None),
-            Self::Text(form) => return Ok(form.answer(bytes)?.map(Held::Text)),
+            Self::Text(form) => return Ok(form.answer(bytes)?.map(SelectionReply::Text)),
             Self::Html => TransferPayload::Html(decode_html(bytes)?),
             Self::Media(mime) => TransferPayload::Custom {
                 mime,
@@ -139,7 +139,7 @@ impl Takes {
             },
         };
         admit_payload_bytes(payload.byte_len(), limits)?;
-        Ok(Some(Held::Payload(payload)))
+        Ok(Some(SelectionReply::Payload(payload)))
     }
 }
 
@@ -265,11 +265,11 @@ impl Selection {
             failure.contain(|| {
                 let found = match (content, reader.want()) {
                     (Some(Content::Text(encodings)), Want::Text) => {
-                        owned_text(&encodings.text).map(|text| text.map(Held::Text))
+                        owned_text(&encodings.text).map(|text| text.map(SelectionReply::Text))
                     }
                     (Some(Content::Text(encodings)), Want::Formats(ask)) => {
                         read_owned_payload(&encodings.text, &encodings.extra, &ask)
-                            .map(|payload| payload.map(Held::Payload))
+                            .map(|payload| payload.map(SelectionReply::Payload))
                     }
                     (Some(Content::Offered(_)) | None, _) => Ok(None),
                 };
@@ -557,9 +557,9 @@ impl Selection {
         let cookie =
             connection.get_property(true, window, self.destination(), AtomEnum::ANY, 0, longs)?;
         let failed = match reply_within(connection, cookie)? {
-            Replied::Reply(reply) => return Ok(Some(reply)),
-            Replied::Late => ClipboardError::Timeout,
-            Replied::Stopping => ClipboardError::Gone,
+            ReplyOutcome::Reply(reply) => return Ok(Some(reply)),
+            ReplyOutcome::Late => ClipboardError::Timeout,
+            ReplyOutcome::Stopping => ClipboardError::Gone,
         };
         // Its answer, should it come, lands where no read looks.
         self.retire_destination();

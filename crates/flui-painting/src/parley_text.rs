@@ -22,6 +22,7 @@
 //! - `line_ends`: the lines of shaped text at a width, found by addition
 //!   (ADR-0491).
 //! - `once_bool`: a yes or no of a shaped text, found when it is first asked.
+//! - `once_width`: a width of it, found likewise.
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
@@ -33,6 +34,7 @@ mod indent;
 mod inline_box;
 mod line_ends;
 mod once_bool;
+mod once_width;
 mod shape;
 mod shape_cache;
 mod stable_widths;
@@ -43,8 +45,8 @@ pub use inline_box::InlineBoxSpec;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{
-    ClusterSite, DecoratedStretch, DecorationMetrics, Dropped, LineBand, LinePlacement, Moved,
-    Purpose, ShapingBuffers, Unpainted,
+    ClusterSite, DecoratedStretch, DecorationMetrics, LineBand, LinePlacement, NoBrush,
+    PreparedStyles, Purpose, ReusableShaping, RewidthOutcome, ShapingBuffers,
 };
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;

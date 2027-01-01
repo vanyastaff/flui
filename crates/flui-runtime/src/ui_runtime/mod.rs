@@ -31,7 +31,7 @@ pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
 pub use presentation_factory::{AssemblyRefusal, PresentationFactory, RefusedAssembly};
 mod presentation_lifecycle;
-pub use freeing::{FreeBudget, Freed};
+pub use freeing::{FreeBudget, FreeingProgress};
 use presentation_lifecycle::HostLifecycle;
 pub use presentation_lifecycle::SettledCloses;
 
@@ -157,7 +157,7 @@ pub(crate) use agent::{DevAgentSlot, PendingActRead};
 pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame, WINDOW_EVENTS};
 pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
-pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
+pub(crate) use agent_input::{AbandonedJob as AbandonedInput, AgentInput};
 pub(crate) use agent_inspect::{PendingLayerRead, StagedLayerRead, deliver_each};
 pub(crate) use agent_perf::FrameFact;
 pub use agent_record::{NativeForms, NativeLines};

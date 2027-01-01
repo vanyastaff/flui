@@ -24,8 +24,6 @@ use flui_widgets::{
     Semantics, SizedBox, Text, TextEditingController,
 };
 
-use crate::common::harness::mount;
-
 // `Localizations::of`/`locale_of`'s no-ancestor panic path is
 // deliberately not exercised via `mount` + `#[should_panic]`: a panic
 // inside `build()` is caught by the framework's build-error boundary
@@ -78,7 +76,7 @@ fn capture<T: Clone + Send + Sync + 'static>(
 #[test]
 pub(crate) fn a_right_to_left_locale_makes_its_subtree_right_to_left() {
     let (probe, captured) = capture(Directionality::of);
-    let _harness = mount(
+    let t = Tester::mount(
         Localizations::new(
             Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
             probe,
@@ -86,6 +84,7 @@ pub(crate) fn a_right_to_left_locale_makes_its_subtree_right_to_left() {
         .boxed(),
     );
     assert_eq!(captured.borrow().clone(), Some(TextDirection::Rtl));
+    t.finish();
 }
 
 /// Counts its builds, and reads the ambient direction in each.

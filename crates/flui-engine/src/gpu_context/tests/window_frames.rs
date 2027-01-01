@@ -605,7 +605,7 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
 /// first frame owing a region paints in full into one, and the one after
 /// draws its region alone. wgpu refuses no call of either window.
 ///
-/// Red-check: answer `true` from `Configured::needs_intermediate` and the
+/// Red-check: answer `true` from `SurfaceSettings::needs_intermediate` and the
 /// two first frames count the same render passes; answer `false` and the
 /// window without `COPY_SRC` paints its first corner in full; drop the blit
 /// from `FrameProtocol::run` and the two first frames count the same.
@@ -704,7 +704,7 @@ fn a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture() 
 /// place of the swapchain's and wgpu refuses the pass that draws with it;
 /// drop the blit from `FrameProtocol::run` and the frame counts the direct
 /// window's passes; answer for the surface's `COPY_SRC` alone in
-/// `Configured::needs_intermediate` and the row that offers it draws straight
+/// `SurfaceSettings::needs_intermediate` and the row that offers it draws straight
 /// into its texture, one pass short.
 /// ```diff
 /// src/blit/transform.rs

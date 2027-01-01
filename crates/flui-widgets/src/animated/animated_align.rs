@@ -195,27 +195,40 @@ impl ViewState<AnimatedAlign> for AnimatedAlignState {
             tracing::warn!("alignment targets refused; retaining the published motion");
             return;
         }
-        let result = MotionUpdate::run(|update| {
-            update.retarget(
-                &mut self.alignment,
-                new_view.alignment,
-                new_view.motion.clone(),
-            )?;
-            self.width_factor.stage(
-                update,
-                new_view.width_factor,
-                new_view.motion.clone(),
-                &self.notifications,
-                self.vsync.as_ref(),
-            )?;
-            self.height_factor.stage(
-                update,
-                new_view.height_factor,
-                new_view.motion.clone(),
-                &self.notifications,
-                self.vsync.as_ref(),
-            )
-        });
+        let width_relay = std::cell::Cell::new(None);
+        let height_relay = std::cell::Cell::new(None);
+        let result = MotionUpdate::run_with(
+            |update| {
+                update.retarget(
+                    &mut self.alignment,
+                    new_view.alignment,
+                    new_view.motion.clone(),
+                )?;
+                width_relay.set(self.width_factor.stage(
+                    update,
+                    new_view.width_factor,
+                    new_view.motion.clone(),
+                    &self.notifications,
+                    self.vsync.as_ref(),
+                )?);
+                height_relay.set(self.height_factor.stage(
+                    update,
+                    new_view.height_factor,
+                    new_view.motion.clone(),
+                    &self.notifications,
+                    self.vsync.as_ref(),
+                )?);
+                Ok(())
+            },
+            || {
+                if let Some(relay) = width_relay.take() {
+                    relay.commit();
+                }
+                if let Some(relay) = height_relay.take() {
+                    relay.commit();
+                }
+            },
+        );
         if let Err(error) = result {
             tracing::warn!(%error, "alignment motion refused; retaining its admitted properties");
         }

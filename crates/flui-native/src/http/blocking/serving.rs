@@ -10,11 +10,11 @@ use flui_platform::http::{
 };
 
 use super::body::{Body, Wire};
-use super::coding::{self, Offered};
+use super::coding::{self, CodingOffer};
 use super::exchange::Exchange;
-use super::kept::{BodyDigest, Era, Found, KeptAnswers, Name};
+use super::kept::{BodyDigest, CachedAnswer, Era, KeptAnswers, Name};
 use super::watchdog::Watchdog;
-use super::workers::{Job, Moved, Place};
+use super::workers::{Job, MovedJob, Place};
 use super::{Head, Stack, Upload};
 use crate::http::decoded::sent_length;
 
@@ -45,7 +45,7 @@ pub(super) struct Service<S> {
 }
 
 /// A kept answer whose server is asked whether it holds.
-struct Asked {
+struct Revalidation {
     name: Name,
     head: KeptHead,
     /// Which body it is that is asked for.
@@ -93,7 +93,7 @@ impl Keeping {
     }
 
     /// The job that writes it, for the disk.
-    fn write(self) -> Moved {
+    fn write(self) -> MovedJob {
         on_the_disk_behind(move || {
             self.kept.keep(self.name, &self.head, &self.body, self.era);
             drop(self.renewal);
@@ -102,8 +102,8 @@ impl Keeping {
 }
 
 /// `work` for a thread of the disk's, once nobody waits for another.
-fn on_the_disk_behind(work: impl FnOnce() + Send + 'static) -> Moved {
-    Moved {
+fn on_the_disk_behind(work: impl FnOnce() + Send + 'static) -> MovedJob {
+    MovedJob {
         origin: Arc::from(DISK),
         job: Box::new(move |_| {
             work();
@@ -136,10 +136,10 @@ impl<S: Stack> Service<S> {
     }
 
     /// Has `request` go on to its first place, as one sent anew.
-    fn go_on(self: &Arc<Self>, request: HttpRequest, serving: Serving) -> Moved {
+    fn go_on(self: &Arc<Self>, request: HttpRequest, serving: Serving) -> MovedJob {
         let origin = Arc::from(self.first_of(&request));
         serving.0.put_back(request);
-        Moved {
+        MovedJob {
             is_awaited: !serving.0.is_unread(),
             job: self.job_at(&origin, serving),
             origin,
@@ -151,12 +151,12 @@ impl<S: Stack> Service<S> {
         self: &Arc<Self>,
         request: HttpRequest,
         serving: Serving,
-        asked: Option<Asked>,
-    ) -> Moved {
+        asked: Option<Revalidation>,
+    ) -> MovedJob {
         let origin = Arc::from(request.url.origin());
         serving.0.put_back(request);
         let service = Arc::clone(self);
-        Moved {
+        MovedJob {
             origin,
             is_awaited: !serving.0.is_unread(),
             job: Box::new(move |place| service.serve(serving, asked, place)),
@@ -164,15 +164,15 @@ impl<S: Stack> Service<S> {
     }
 
     /// Answers with what is kept, or has the server asked, or both.
-    fn look(self: &Arc<Self>, serving: Serving, place: &Place<'_>) -> Option<Moved> {
+    fn look(self: &Arc<Self>, serving: Serving, place: &Place<'_>) -> Option<MovedJob> {
         // A disk serves more at once than one connection does.
-        place.multiplexes(true);
+        place.set_multiplexed(true);
         // Nobody waits for a request that is gone since it was queued.
         let request = serving.0.take_request()?;
         let name = Name::of(&request.url);
         let kept = self.kept.as_ref()?;
         let found = (kept.look(name)).filter(|found| found.head.answers(&request));
-        let Some(Found { head, body, digest }) = found else {
+        let Some(CachedAnswer { head, body, digest }) = found else {
             return Some(self.ask(request, serving, None));
         };
         let answer = Head {
@@ -202,7 +202,7 @@ impl<S: Stack> Service<S> {
             }
         };
 
-        let asked = Asked {
+        let asked = Revalidation {
             name,
             head,
             digest,
@@ -217,9 +217,9 @@ impl<S: Stack> Service<S> {
     fn serve(
         self: &Arc<Self>,
         serving: Serving,
-        mut asked: Option<Asked>,
+        mut asked: Option<Revalidation>,
         place: &Place<'_>,
-    ) -> Option<Moved> {
+    ) -> Option<MovedJob> {
         let exchange = &*serving.0;
         // Nobody waits for a request that is gone since it was queued.
         let mut request = exchange.take_request()?;
@@ -244,7 +244,7 @@ impl<S: Stack> Service<S> {
                 return None;
             }
         };
-        let Answered {
+        let CallerAnswer {
             wire,
             head: Head {
                 status,
@@ -341,7 +341,7 @@ impl<S: Stack> Service<S> {
     fn hop<'a>(
         &self,
         request: &mut HttpRequest,
-        asked: Option<&Asked>,
+        asked: Option<&Revalidation>,
         exchange: &'a Exchange,
         place: &Place<'_>,
     ) -> Result<Hop<'a>, HttpError> {
@@ -369,7 +369,7 @@ impl<S: Stack> Service<S> {
         let head = head?;
         let arrived = seconds_since_epoch(SystemTime::now());
         if connection.multiplexes() {
-            place.multiplexes(true);
+            place.set_multiplexed(true);
         }
         if let Some(kept) = &self.kept
             && request.outdates_the_kept(head.status)
@@ -379,7 +379,7 @@ impl<S: Stack> Service<S> {
         let mut wire = Wire::new(connection, exchange);
         let has_body = request.has_body(head.status);
         if !request.follow(head.status, &head.headers)? {
-            return Ok(Hop::Answered(Answered {
+            return Ok(Hop::Answered(CallerAnswer {
                 wire,
                 head,
                 offered,
@@ -415,18 +415,18 @@ impl Renewal {
 
 /// What sending a request once came to.
 enum Hop<'a> {
-    Answered(Answered<'a>),
+    Answered(CallerAnswer<'a>),
     /// A redirect: the request is now the next to send.
     Redirected,
 }
 
 /// The answer for the caller.
-struct Answered<'a> {
+struct CallerAnswer<'a> {
     /// The body to read.
     wire: Wire<'a>,
     head: Head,
     /// What the request offered.
-    offered: Offered,
+    offered: CodingOffer,
     times: AnswerTimes,
 }
 

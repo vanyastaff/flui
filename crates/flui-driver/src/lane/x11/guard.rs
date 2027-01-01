@@ -18,7 +18,7 @@ use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use super::activity::{EchoCount, Observed, RawKind, XTEST_DEVICES};
+use super::activity::{EchoCount, RawGuardEvent, RawKind, XTEST_DEVICES};
 use super::safety::LANE;
 use crate::error::{Error, Result};
 use crate::lane::pacing::ECHO_WITHIN;
@@ -41,11 +41,11 @@ const ROOM: usize = 1024;
 /// What the guard reports when the watcher's queue overflowed.
 const OVERFLOWED: &str = "more input than the user-activity guard keeps between two looks";
 
-enum Seen {
+enum GuardMessage {
     /// The watcher selected its events: input from here on is seen.
     Ready,
     /// A raw event.
-    Raw(Observed),
+    Raw(RawGuardEvent),
     /// The watcher stopped, and why.
     Stopped(String),
 }
@@ -54,19 +54,19 @@ struct Watcher {
     stop: Arc<AtomicBool>,
     /// Set by the watcher when the queue had no room for what it saw.
     overflowed: Arc<AtomicBool>,
-    seen: mpsc::Receiver<Seen>,
+    seen: mpsc::Receiver<GuardMessage>,
     thread: Option<JoinHandle<()>>,
 }
 
 /// The watcher's end of the queue: a post that finds no room is recorded, never dropped unheard.
 struct Post {
-    queue: mpsc::SyncSender<Seen>,
+    queue: mpsc::SyncSender<GuardMessage>,
     overflowed: Arc<AtomicBool>,
 }
 
 impl Post {
     /// Post `seen`; whether the guard still listens.
-    fn send(&self, seen: Seen) -> bool {
+    fn send(&self, seen: GuardMessage) -> bool {
         match self.queue.try_send(seen) {
             Ok(()) => true,
             Err(mpsc::TrySendError::Full(_)) => {
@@ -139,11 +139,11 @@ impl X11Guard {
     }
 
     /// Count `seen` as the lane's own, or keep it as the first foreign input.
-    fn judge(&mut self, seen: &Seen) {
+    fn judge(&mut self, seen: &GuardMessage) {
         let foreign = match seen {
-            Seen::Ready => None,
-            Seen::Raw(observed) => self.count.foreign(*observed).map(ForeignInput::new),
-            Seen::Stopped(_) => Some(ForeignInput::new(STOPPED_WATCHING)),
+            GuardMessage::Ready => None,
+            GuardMessage::Raw(observed) => self.count.foreign(*observed).map(ForeignInput::new),
+            GuardMessage::Stopped(_) => Some(ForeignInput::new(STOPPED_WATCHING)),
         };
         if self.foreign.is_none() {
             self.foreign = foreign;
@@ -206,15 +206,15 @@ impl ActivityGuard for X11Guard {
             thread: Some(thread),
         };
         match watcher.seen.recv_timeout(ARM_WITHIN) {
-            Ok(Seen::Ready) => {}
-            Ok(Seen::Stopped(why)) => {
+            Ok(GuardMessage::Ready) => {}
+            Ok(GuardMessage::Stopped(why)) => {
                 return Err(Error::Lane {
                     lane: LANE.to_owned(),
                     unavailable: true,
                     message: format!("the user-activity guard cannot watch: {why}"),
                 });
             }
-            Ok(Seen::Raw(_)) | Err(_) => {
+            Ok(GuardMessage::Raw(_)) | Err(_) => {
                 return Err(Error::Lane {
                     lane: LANE.to_owned(),
                     unavailable: true,
@@ -245,12 +245,12 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
     let connection = match select(display) {
         Ok(selected) => selected,
         Err(why) => {
-            post.send(Seen::Stopped(why));
+            post.send(GuardMessage::Stopped(why));
             return;
         }
     };
     let (connection, xtest) = connection;
-    if !post.send(Seen::Ready) {
+    if !post.send(GuardMessage::Ready) {
         return;
     }
     while !stop.load(Ordering::Acquire) {
@@ -259,8 +259,8 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                 let Some((kind, source)) = raw(&event) else {
                     continue;
                 };
-                let observed = Observed::new(kind, xtest.contains(&source));
-                if !post.send(Seen::Raw(observed)) {
+                let observed = RawGuardEvent::new(kind, xtest.contains(&source));
+                if !post.send(GuardMessage::Raw(observed)) {
                     return;
                 }
             }
@@ -272,7 +272,7 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                 thread::sleep(IDLE);
             }
             Err(error) => {
-                post.send(Seen::Stopped(error.to_string()));
+                post.send(GuardMessage::Stopped(error.to_string()));
                 return;
             }
         }

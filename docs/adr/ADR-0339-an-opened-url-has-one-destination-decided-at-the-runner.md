@@ -213,7 +213,7 @@ of an installation (§5) in-crate: `a_root_that_is_not_attached_refuses_the_link
 `a_reopen_during_a_deferred_quit_is_dropped_when_the_quit_goes_ahead` (§4),
 `a_panic_in_on_open_files_ends_the_run_and_refuses_the_link`,
 `a_panic_in_the_first_urls_navigation_does_not_lose_the_second` and
-`a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime` (§6:
+`panic_in_the_navigation_of_a_reopening_link_is_contained` (§6:
 a Router hook's panic is held by the window's runtime, open or reopened by the URL), the in-crate
 `a_loan_whose_navigation_panics_is_refused_for_the_panic` (§6: a panic that escapes it while the
 window is installed refuses the URL for it); the failed-bootstrap tests of

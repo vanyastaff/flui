@@ -12,7 +12,7 @@
 #[path = "contracts/diagnostics.rs"]
 mod diagnostics;
 
-#[path = "support/motion_trace.rs"]
+#[path = "common/motion_trace.rs"]
 mod motion_trace;
 
 #[path = "contracts/animated_value.rs"]
@@ -29,6 +29,12 @@ mod controller_commands;
 
 #[path = "contracts/vsync.rs"]
 mod vsync;
+
+#[path = "contracts/samples_ahead.rs"]
+mod samples_ahead;
+
+#[path = "contracts/next_tick.rs"]
+mod next_tick;
 
 #[path = "contracts/sampling.rs"]
 mod sampling;

@@ -104,7 +104,7 @@ impl Textures {
 }
 
 /// What a material has of a map it names.
-enum Taken {
+enum MapReference {
     Map(Image),
     /// Nothing of a picture that is there but is read at a third pair of coordinates: it would lie on the wrong
     /// places.
@@ -134,12 +134,12 @@ impl Maps<'_> {
         &mut self,
         map: Option<MaterialMap>,
         info: Option<&JsonValue>,
-    ) -> Result<Taken, GlbError> {
+    ) -> Result<MapReference, GlbError> {
         let Some(info) = info.and_then(JsonValue::as_obj) else {
-            return Ok(Taken::Nothing);
+            return Ok(MapReference::Nothing);
         };
         let Some(texture) = info.get("index").and_then(JsonValue::as_usize) else {
-            return Ok(Taken::Nothing);
+            return Ok(MapReference::Nothing);
         };
         let coordinates = Coordinates::read(info)?;
         let sampling = self
@@ -159,9 +159,9 @@ impl Maps<'_> {
             }
         }
         Ok(match self.textures.image(texture) {
-            Some(image) if has_a_place => Taken::Map(image),
-            Some(_) => Taken::LeftOut,
-            None => Taken::Nothing,
+            Some(image) if has_a_place => MapReference::Map(image),
+            Some(_) => MapReference::LeftOut,
+            None => MapReference::Nothing,
         })
     }
 }
@@ -324,19 +324,19 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         info.and_then(|info| info.get(name)?.as_f32())
             .unwrap_or(1.0)
     };
-    if let Taken::Map(normals) =
+    if let MapReference::Map(normals) =
         maps.take(Some(MaterialMap::Normal), stated.get("normalTexture"))?
     {
         let scale = part("normalTexture", "scale");
         material = material.normal_map(normals).normal_scale(scale);
     }
     match maps.take(Some(MaterialMap::Emissive), stated.get("emissiveTexture"))? {
-        Taken::Map(glow) => material = material.emissive_map(glow),
+        MapReference::Map(glow) => material = material.emissive_map(glow),
         // The factor is for the texels that glow. Without them the whole surface would.
-        Taken::LeftOut => material.emissive = [0.0; 3],
-        Taken::Nothing => {}
+        MapReference::LeftOut => material.emissive = [0.0; 3],
+        MapReference::Nothing => {}
     }
-    if let Taken::Map(open) =
+    if let MapReference::Map(open) =
         maps.take(Some(MaterialMap::Occlusion), stated.get("occlusionTexture"))?
     {
         let strength = part("occlusionTexture", "strength");
@@ -393,11 +393,11 @@ fn read_surface(
     if let Some(roughness) = surface.get("roughnessFactor").and_then(JsonValue::as_f32) {
         material.roughness = roughness.clamp(0.04, 1.0);
     }
-    if let Taken::Map(color) = maps.take(None, surface.get("baseColorTexture"))? {
+    if let MapReference::Map(color) = maps.take(None, surface.get("baseColorTexture"))? {
         material = material.base_color_image(color);
     }
     let finish = surface.get("metallicRoughnessTexture");
-    if let Taken::Map(finish) = maps.take(Some(MaterialMap::MetallicRoughness), finish)? {
+    if let MapReference::Map(finish) = maps.take(Some(MaterialMap::MetallicRoughness), finish)? {
         material = material.metallic_roughness_map(finish);
     }
     Ok(material)

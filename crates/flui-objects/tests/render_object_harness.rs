@@ -161,8 +161,7 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 // Single-binary consolidation (`autotests = false` in `Cargo.toml`): the
 // snapshot dogfood suite compiles as a module of this target instead of
-// linking the full dependency stack a second time. Its insta snapshots are
-// prefixed `render_object_harness__harness_snapshot__` accordingly.
+// linking the full dependency stack a second time.
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
 
@@ -18463,8 +18462,7 @@ fn harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_cros
 }
 
 #[test]
-fn harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent()
-{
+fn harness_sliver_persistent_header_pinned_stays_and_obstructs() {
     let header = RenderSliverPinnedPersistentHeader::new(40.0, 120.0);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
         0.0,
@@ -18649,8 +18647,7 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
 }
 
 #[test]
-fn harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal()
- {
+fn harness_floating_header_reveals_on_reverse_and_pointer_started_scroll() {
     let header: RenderSliverFloatingPersistentHeader =
         RenderSliverFloatingPersistentHeader::new(40.0, 120.0, None);
     let mut run = RenderTester::mount(viewport_multi_with_scroll(
@@ -18847,8 +18844,7 @@ fn harness_sliver_persistent_header_scrolling_stretches_by_over_scroll_alone() {
 }
 
 #[test]
-fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned()
- {
+fn harness_sliver_persistent_header_floating_pinned_reveals_and_stays() {
     // Same re-reveal state machine as plain Floating (shared, not
     // duplicated — see the module docs) — reusing steps 1+2 of the Floating
     // reveal test, but asserting FloatingPinned's DISTINCT contract: paint

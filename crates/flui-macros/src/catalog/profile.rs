@@ -88,7 +88,7 @@ pub(crate) struct Selector {
 
 /// A message in the profile.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Compiled {
+pub(crate) struct CompiledMessage {
     /// The arguments in the order the `.input` declarations give them.
     pub(crate) inputs: Vec<String>,
     /// Every argument the message reads or declares, in the order it is
@@ -100,7 +100,7 @@ pub(crate) struct Compiled {
     pub(crate) variants: Vec<(Vec<CompiledKey>, Vec<Piece>)>,
 }
 
-impl Compiled {
+impl CompiledMessage {
     /// Whether the message is one text with nothing to select or fill.
     pub(crate) fn text(&self) -> Option<String> {
         if !self.selectors.is_empty() {
@@ -132,7 +132,7 @@ enum Value {
 }
 
 /// Compile `message` within the profile, or the construct that leaves it.
-pub(crate) fn compile(message: &Message) -> Result<Compiled, String> {
+pub(crate) fn compile(message: &Message) -> Result<CompiledMessage, String> {
     let mut compiler = Compiler::default();
     for declaration in &message.declarations {
         match declaration {
@@ -202,7 +202,7 @@ pub(crate) fn compile(message: &Message) -> Result<Compiled, String> {
             compiler.arguments.len()
         ));
     }
-    Ok(Compiled {
+    Ok(CompiledMessage {
         inputs: compiler.inputs,
         arguments: compiler.arguments,
         selectors,

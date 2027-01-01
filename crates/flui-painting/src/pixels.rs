@@ -19,4 +19,4 @@ pub use golden::{
     AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore, Mismatch, write_png,
 };
 pub use likeness::Likeness;
-pub use run::{GoldenRun, Held, HoldFailure};
+pub use run::{GoldenMatch, GoldenRun, HoldFailure};

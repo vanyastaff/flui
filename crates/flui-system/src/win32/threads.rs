@@ -68,7 +68,7 @@ impl Drop for Apartment {
 /// The work was refused: the runtime's off-owner places are all taken, or no
 /// thread could be started.
 #[derive(Debug)]
-pub(crate) struct Refused;
+pub(crate) struct WorkRefusal;
 
 /// The runtime's off-owner places ([`crate::off_owner`]) as its shell
 /// threads take them: what any thread that starts shell work takes a place
@@ -85,15 +85,15 @@ impl ShellPool {
     ///
     /// # Errors
     ///
-    /// [`Refused`] when every place is taken, or the thread could not be
+    /// [`WorkRefusal`] when every place is taken, or the thread could not be
     /// started; `work` is dropped unrun, on this thread.
     pub(crate) fn spawn(
         &self,
         name: &str,
         kind: ApartmentKind,
         work: impl FnOnce() + Send + 'static,
-    ) -> Result<Arc<Place>, Refused> {
-        let taken = self.places.place().ok_or(Refused)?;
+    ) -> Result<Arc<Place>, WorkRefusal> {
+        let taken = self.places.place().ok_or(WorkRefusal)?;
         let place = Arc::new(Place(CrossThreadMutex::new(Some(taken))));
         let held = PlaceHold(Arc::clone(&place));
         std::thread::Builder::new()
@@ -104,7 +104,7 @@ impl ShellPool {
                 let _apartment = Apartment::enter_kind(kind);
                 work();
             })
-            .map_err(|_| Refused)?;
+            .map_err(|_| WorkRefusal)?;
         Ok(place)
     }
 }
@@ -228,7 +228,7 @@ impl ShellThreads {
                 place,
                 abandon: Some(Box::new(move || here.resolve(refused))),
             }),
-            Err(Refused) => here.resolve(refused),
+            Err(WorkRefusal) => here.resolve(refused),
         }
     }
 
@@ -355,14 +355,14 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use flui_platform::capability::Abandoned;
+    use flui_platform::capability::AbandonedReason;
 
     use super::{ApartmentKind, ShellThreads};
     use crate::off_owner::MAX_IN_FLIGHT;
     use crate::testing::win32::TestOwner;
 
     /// Where a request's answer lands.
-    type Landed = Rc<RefCell<Option<Result<&'static str, Abandoned>>>>;
+    type Landed = Rc<RefCell<Option<Result<&'static str, AbandonedReason>>>>;
 
     fn wait_until_free(threads: &ShellThreads) {
         while threads.running() > 0 {
@@ -437,7 +437,10 @@ mod tests {
         let into = Rc::clone(&landed);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         owner.turn_until(|| landed.borrow().is_some());
-        assert_eq!(*landed.borrow(), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(
+            *landed.borrow(),
+            Some(Err(AbandonedReason::ProviderDropped))
+        );
     }
     #[test]
     fn a_request_past_its_deadline_is_abandoned_its_caller_refused_and_its_place_reclaimed() {

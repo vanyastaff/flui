@@ -420,7 +420,7 @@ host.
 - **The test driver shares the transaction, not the production host.**
   `flui-testing` sits above this crate: its `HeadlessHost` drives
   `UiRuntime::pump` directly with its manual clock and headless sink, and its
-  widget harness runs every frame through it. It neither constructs
+  scenario tester runs every frame through it. It neither constructs
   `OwnerHost` nor reproduces native event-loop routing; owner-turn behavior
   is tested in this crate's own host tests.
 - **A UI runtime reads time from one `ClockSource`.** `UiRuntime::try_new` takes the
@@ -983,7 +983,7 @@ the death settles `Failed`); their layer reads wait for a later scene. A frame i
 undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
 version it held is offered again at once, with no streak and no backoff; one painted from an older
 tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
-matches is `Settled::Stale` (ADR-0305 §4). The frame's
+matches is `SettleOutcome::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
@@ -1288,7 +1288,7 @@ lowered by `input_lowering` into the events a window takes (`input_lowering::low
 the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
 text, a composition caret outside its text). The same module holds the held
 input that steps each lowered input into the `PlatformInput` a platform would deliver
-(`Held::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
+(`PressedInput::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
 the two streams a platform reports a trackpad as (ADR-0217 §4), a `PanZoom` of the cumulative
 pinch and rotation and a precise `Scroll` with a phase for a pan, each stream started by the
 first step of its kind and ended with the gesture; a step outside a gesture, a gesture begun
@@ -1303,7 +1303,7 @@ trackpad step of one source while another source's gesture is under way fails at
 (`invalid_argument`), and a pointer's cancel, which withdraws the device's streams in the window,
 takes the gesture back ahead of itself (`AgentDevice::take_back`). A release takes it back when a
 source of its lease began it and
-counts it in `Released::gestures`. The gesture is the device's side of it: a window that ends
+counts it in `ReleasedInput::gestures`. The gesture is the device's side of it: a window that ends
 its own record first (a latch idle past its time, focus lost, a pause) leaves it under way.
 The other player of the held input beside the agent,
 `input_lowering::host_input`, plays a sequence whole,
@@ -1333,7 +1333,7 @@ keys pressed) is kept under its `LeaseId`, and the scroll or trackpad gesture un
 window's one `AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest
 to go down first, and ahead of them takes the device's gesture back, each stream the window was
 told of cancelled, in two cases: a source of this lease began it, which the release counts in
-`Released::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
+`ReleasedInput::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
 `pointers: 0, gestures: 1`), or the release cancels a contact, since that cancel withdraws the
 gesture in the window, and then a gesture `host_input` began is taken back and counted by neither.
 A lease's end is served in the order the inbox gives (above): a call asked through the lease was
@@ -1346,7 +1346,7 @@ full, whenever an event of the sequence reached the window: none in full include
 tick that stopped may have sent inputs ahead of the one that stopped it
 (`Injection::stopped_by`). A failure with nothing sent is the failure alone. What the ticks
 before it pressed or began stays held after an `input.inject`, until a release, and an act lets
-go of what it pressed since it started (`Held::let_go_since`). A window that closes
+go of what it pressed since it started (`PressedInput::let_go_since`). A window that closes
 answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
 `input_lowering.rs`.
 
@@ -1398,7 +1398,7 @@ answers `timeout` with the ticks played. An act's input is a gesture whole: when
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
 as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
-and what the lease held before it started stays held, button by button (`Held::let_go_since`),
+and what the lease held before it started stays held, button by button (`PressedInput::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
 the cancel, so
 the lease's next gesture
@@ -1458,7 +1458,7 @@ once more, so no scroll goes out after the answer; a read of more than 4096 desc
 refused, never taken for the whole. The conversation asks every window it calls through one
 lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
 counts a gesture's act timeout and the time its input plays in the reply's deadline
-(`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
+(`RouteTarget::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
 `element.perform_action` is held the same way until its element is there, for its own timeout, and then
@@ -1565,7 +1565,7 @@ only from the list of what keeps the application from being idle (ADR-0400 §3, 
 no host's answer can be made from a half it does not see. A condition that counts frames asks
 for a redraw while it is parked, because an idle window presents none. The deadline is on the
 presentation's clock (a manual clock expires it deterministically) and is a wake of the list
-(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+(`UnsettledCauses::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
 ending `unsatisfied` with the last observation and the causes. The window closing answers `gone`,
 unless the close is what the wait held out for: its `window.closed`, or the input that closed it.
 A tree that cannot be read keeps its waits parked for the frame that mends it, and
@@ -1576,8 +1576,8 @@ that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/age
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list
-(`flui_runtime::settledness::Unsettled`): after each turn and its own steps it gathers the
-runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `Unsettled::wake`, a settle
+(`flui_runtime::settledness::UnsettledCauses`): after each turn and its own steps it gathers the
+runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `UnsettledCauses::wake`, a settle
 ends when the list names no cause, and, while an agent's wait is parked
 (`UiRuntime::awaits_settled_answer`), it hands the list to `UiRuntime::answer_settled`
 (`HostHalf::Complete`); a turn nobody waits on gathers nothing. A cause is added through the
@@ -2160,7 +2160,7 @@ drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of
-another runtime or of a closed presentation is `Settled::Stale`, otherwise the presentation's
+another runtime or of a closed presentation is `SettleOutcome::Stale`, otherwise the presentation's
 root pipeline tells each render object whose track rests at `at`
 (`PipelineOwner::settle_tracks`). A track still moving at `at` is not told, so a late report or
 one for an older frame tells nothing wrong. flui-widgets' `motion_tracks` contract and

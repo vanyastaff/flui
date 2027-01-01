@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 
 use flui_foundation::IdMint;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::OsDragEnd;
+use flui_platform::transfer::{
     DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferLimits,
 };
-use flui_platform::transfer::drag::OsDragEnd;
 
 use super::super::session::tests::own_drag;
 use super::*;
@@ -61,7 +61,7 @@ fn signal(lifts: &RefCell<Lifts<u8>>, session: u8, signal: Signal) -> Option<Log
             return Some(log);
         }
         Signal::Begin => {
-            let hook = lifts.borrow_mut().begins(&session);
+            let hook = lifts.borrow_mut().on_session_started(&session);
             if let Some(hook) = hook {
                 hook();
             }

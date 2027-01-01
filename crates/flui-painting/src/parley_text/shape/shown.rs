@@ -8,12 +8,12 @@ use std::ops::Range;
 
 use parley::{Alignment, Layout};
 
-use super::cutting::{CutLine, Hidden};
-use super::display::{Placed, PlacedGlyphs, ShownHyphen};
+use super::cutting::{CutLine, HiddenText};
+use super::display::{GlyphPlacement, PlacedGlyphs, ShownHyphen};
 use super::hyphen::{Hyphen, Stands};
 use super::kept_line::{KeptCluster, KeptLine};
-use super::label::Label;
-use super::{ParagraphLayout, Unpainted};
+use super::label::LabelRow;
+use super::{NoBrush, ParagraphLayout};
 
 /// A kept line and the box it stands in.
 pub(super) struct Standing<'l> {
@@ -38,7 +38,7 @@ fn narrow(height: f64) -> f32 {
 
 /// The first `count` lines of `layout` one below the other, the last of them cut as `cuts` says.
 pub(super) fn standing<'l>(
-    layout: &'l Layout<Unpainted>,
+    layout: &'l Layout<NoBrush>,
     count: usize,
     cuts: &'l [CutLine],
 ) -> impl Iterator<Item = Standing<'l>> {
@@ -89,17 +89,17 @@ fn advance_beside(hyphen: Option<Hyphen>, cluster: &KeptCluster<'_>) -> f32 {
         .map_or(0.0, |hyphen| hyphen.advance)
 }
 
-/// The line of `label`, which starts at `start`.
-fn alone(label: &Label, start: f32) -> Standing<'_> {
-    let line = label.line;
+/// The line `row` of a label where it stands.
+fn of_label(row: LabelRow<'_>) -> Standing<'_> {
     Standing {
-        line: KeptLine::Label { label, start },
+        line: KeptLine::Label(row),
         cut: None,
-        top: line.top,
-        baseline: line.baseline,
-        bottom: line.bottom,
-        height: line.height,
-        below: line.height,
+        top: row.top,
+        baseline: row.baseline(),
+        bottom: row.bottom(),
+        height: row.height(),
+        // Nothing is set below it by where it ends.
+        below: row.top + row.height(),
     }
 }
 
@@ -115,7 +115,7 @@ pub(in crate::parley_text) struct ShownLine<'l> {
     pub(in crate::parley_text) width: f32,
     /// and how far that hangs.
     pub(in crate::parley_text) hang: f32,
-    pub(super) hidden: Option<&'l Hidden>,
+    pub(super) hidden: Option<&'l HiddenText>,
     pub(super) ellipsis_width: f32,
     /// The hyphen it ends with.
     pub(super) hyphen: Option<Hyphen>,
@@ -181,7 +181,7 @@ impl<'l> ShownLine<'l> {
     pub(super) fn place_glyphs(
         &self,
         mut across: f32,
-        place: impl Fn(usize, f32) -> Option<Placed>,
+        place: impl Fn(usize, f32) -> Option<GlyphPlacement>,
         placed: &mut PlacedGlyphs,
     ) -> Option<f32> {
         let mut ellipsis_at = None;
@@ -200,7 +200,7 @@ impl<'l> ShownLine<'l> {
             set += advance;
             let to = hidden.is_none().then(|| place(start, across)).flatten();
             let of_cluster = self.hyphen.filter(|hyphen| hyphen.at == start);
-            let to = to.map(|to| Placed {
+            let to = to.map(|to| GlyphPlacement {
                 hyphen: of_cluster
                     .filter(|hyphen| hyphen.stands == Stands::InPlace)
                     .map(|hyphen| ShownHyphen::InPlace(hyphen.glyph)),
@@ -218,7 +218,7 @@ impl<'l> ShownLine<'l> {
                 });
             }
             across += after;
-            let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
+            let is_carriage_return = |hidden: &HiddenText| hidden.carriage_return == Some(start);
             if self.hidden.is_some_and(is_carriage_return) {
                 across -= advance;
             }
@@ -249,10 +249,7 @@ impl ParagraphLayout {
             .into_iter()
             .flat_map(move |layout| standing(layout, self.kept(), cuts));
         let justified = self.alignment == Some(Alignment::Justify);
-        let label = self
-            .shaping
-            .label()
-            .map(|label| alone(label, self.line_start(0.0, label.line.advance)));
+        let label = self.label_rows().map(of_label);
         set.chain(label).map(move |stands| {
             let hyphen = match (stands.cut, &stands.line) {
                 (None, KeptLine::Set(line)) => Hyphen::ending(line, self.shaping.hyphenated()),
@@ -265,7 +262,7 @@ impl ParagraphLayout {
                     Self::visible_line_width(line, self.shaping.hyphenated(), justified),
                     line.metrics().hanging_advance,
                 ),
-                (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
+                (None, KeptLine::Label(row)) => (row.start(), row.width(), row.hang),
             };
             ShownLine {
                 line: stands.line,

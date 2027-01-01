@@ -476,42 +476,55 @@ impl<T> TransitionRoute<T> {
             Some(train) => train.value() == next_animation.value() || !is_moving,
         };
 
-        let previous = std::mem::replace(&mut *parent, SecondaryParent::Resting);
-
-        if jump {
-            self.inner.secondary.set_parent(Rc::clone(&next_animation));
-            *parent = SecondaryParent::Direct(next_id);
+        let (previous, new_secondary): (SecondaryParent, Rc<dyn Animation<f64>>) = if jump {
+            let previous = std::mem::replace(&mut *parent, SecondaryParent::Direct(next_id));
+            (previous, Rc::clone(&next_animation))
         } else {
             let train = current_train.expect("jump == false implies a current train");
             // Weak: the proxy parents this switch, so a strong capture would form
             // `proxy -> switch -> callback -> proxy` and outlive a route dropped
             // without `dispose`.
-            let proxy = Rc::downgrade(&self.inner.secondary);
+            let inner_weak = Rc::downgrade(&self.inner);
             let target_for_hop = super::lifecycle::Terminal::new(Rc::clone(&next_animation));
             let switch = AnimationSwitch::new(train, Some(Rc::clone(&next_animation)))
-                // On the switch: point the proxy **directly** at the target and
-                // drop the hopper.
+                // On the switch: transition `secondary_parent` to `Direct`,
+                // point the proxy directly at the target, and dispose the hopper.
                 .on_switched(move || {
-                    if let Some(proxy) = proxy.upgrade() {
-                        proxy.set_parent(Rc::clone(&target_for_hop));
+                    let Some(inner) = inner_weak.upgrade() else {
+                        return;
+                    };
+                    let completed_switch = {
+                        let mut parent = inner.secondary_parent.borrow_mut();
+                        if matches!(&*parent, SecondaryParent::Hopping { target, .. } if *target == next_id)
+                        {
+                            match std::mem::replace(&mut *parent, SecondaryParent::Direct(next_id))
+                            {
+                                SecondaryParent::Hopping { switch, .. } => Some(switch),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(switch) = completed_switch {
+                        inner.secondary.set_parent(Rc::clone(&target_for_hop));
+                        switch.dispose();
                     }
                 });
-            self.inner
-                .secondary
-                .set_parent(Rc::new(switch.clone()) as std::rc::Rc<dyn Animation<f64>>);
-            *parent = SecondaryParent::Hopping {
-                target: next_id,
-                switch,
-            };
-        }
+            let previous = std::mem::replace(
+                &mut *parent,
+                SecondaryParent::Hopping {
+                    target: next_id,
+                    switch: switch.clone(),
+                },
+            );
+            (previous, Rc::new(switch) as Rc<dyn Animation<f64>>)
+        };
 
-        // The old hopper is disposed only after its replacement exists.
-        //
-        // No test reaches this ordering: `ProxyAnimation::set_parent` re-subscribes
-        // eagerly, so once the new parent is installed the proxy holds no reference
-        // to the old hopper and disposing it early is invisible. Kept because it is
-        // free; stated rather than claimed.
+        // Release the `secondary_parent` borrow before `ProxyAnimation::set_parent`
+        // invokes user listeners (which may re-enter this route).
         drop(parent);
+        self.inner.secondary.set_parent(new_secondary);
         if let SecondaryParent::Hopping { switch, .. } = previous {
             switch.dispose();
         }
@@ -531,8 +544,8 @@ impl<T> TransitionRoute<T> {
                 return;
             }
             let previous = std::mem::replace(&mut *parent, SecondaryParent::Resting);
-            inner.secondary.set_parent(unit_start_animation());
             drop(parent);
+            inner.secondary.set_parent(unit_start_animation());
             if let SecondaryParent::Hopping { switch, .. } = previous {
                 switch.dispose();
             }

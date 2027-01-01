@@ -1,6 +1,6 @@
 //! The items `#[derive(Routable)]` generates for its `#[nest]` variants
 //! (ADR-0443 §1): one marker type and one `Nest<Marker>` impl per variant,
-//! `__nest_site`, `Branched` for a type of nests alone (§4), and
+//! `__nest_site`, `BranchedRoute` for a type of nests alone (§4), and
 //! `From<Child>` for a variant with no prefix parameter whose child type no
 //! other variant nests (see [`only_nest_of_its_child`]).
 //!
@@ -18,7 +18,7 @@ use super::{Child, Route, nest_value};
 use crate::hygiene::local;
 
 /// What the `#[nest]` variants add to the expansion.
-pub(super) struct Generated {
+pub(super) struct NestExpansion {
     /// `fn __nest_site`, inside `impl Routable`; empty without a `#[nest]`
     /// variant, which keeps the trait's default.
     pub(super) nest_site: TokenStream,
@@ -26,13 +26,13 @@ pub(super) struct Generated {
     pub(super) impls: TokenStream,
 }
 
-pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Generated {
+pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> NestExpansion {
     let nests: Vec<&Route<'_>> = routes
         .iter()
         .filter(|route| route.child.is_some())
         .collect();
     if nests.is_empty() {
-        return Generated {
+        return NestExpansion {
             nest_site: TokenStream::new(),
             impls: TokenStream::new(),
         };
@@ -58,7 +58,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         .filter(|route| route.fields.is_empty() && only_nest_of_its_child(route, &nests))
         .map(|route| from_impl(name, route, widgets));
     let branched = (routes.len() == nests.len()).then(|| branched_impl(name, &nests, widgets));
-    Generated {
+    NestExpansion {
         nest_site: quote! {
             fn __nest_site(&self) -> ::core::option::Option<#widgets::__derive::NestSite<Self>> {
                 match self {
@@ -125,7 +125,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         quote_spanned! {ty.span()=>
             fn branch(&self) -> ::core::option::Option<usize> {
                 <Self as #widgets::__derive::Nest<#marker>>::child(self)
-                    .map(<#ty as #widgets::__derive::Branched>::branch)
+                    .map(<#ty as #widgets::__derive::BranchedRoute>::branch)
             }
         }
     });
@@ -258,7 +258,7 @@ fn branched_impl(name: &Ident, nests: &[&Route<'_>], widgets: &Path) -> TokenStr
     });
     quote! {
         #[automatically_derived]
-        impl #widgets::__derive::Branched for #name {
+        impl #widgets::__derive::BranchedRoute for #name {
             fn branch(&self) -> usize {
                 match self {
                     #(#arms)*

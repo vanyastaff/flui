@@ -959,14 +959,22 @@ fn a_named_family_costs_a_shaping_no_allocation() {
         .with_font_size(14.0)
         .with_font_weight(FontWeight::W500)
         .with_font_style(FontStyle::Italic)
-        .with_letter_spacing(0.5)
-        .with_word_spacing(0.5);
-    let (unstyled, _) = shaped(&TextStyle::new());
-    let (unnamed, _) = shaped(&set);
-    let (named, size) = shaped(&set.with_font_family("Roboto"));
-    assert!(size.width > 0.0, "the text is shaped: {size:?}");
-    assert_eq!(unnamed, unstyled, "allocations of a text with settings");
-    assert_eq!(named, unnamed, "allocations of a text with a named family");
+        .with_letter_spacing(0.5);
+    // Parley lays out every text with its words set apart, and the first alone in the other (ADR-0637).
+    for (settings, plain) in [
+        (
+            set.clone().with_word_spacing(0.5),
+            TextStyle::new().with_word_spacing(0.5),
+        ),
+        (set, TextStyle::new()),
+    ] {
+        let (unstyled, _) = shaped(&plain);
+        let (unnamed, _) = shaped(&settings);
+        let (named, size) = shaped(&settings.with_font_family("Roboto"));
+        assert!(size.width > 0.0, "the text is shaped: {size:?}");
+        assert_eq!(unnamed, unstyled, "allocations of a text with settings");
+        assert_eq!(named, unnamed, "allocations of a text with a named family");
+    }
 }
 
 /// A placeholder that is the whole text reserves its own box on a line of the default style, not

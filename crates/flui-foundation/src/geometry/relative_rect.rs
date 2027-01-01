@@ -4,7 +4,7 @@
 
 use std::ops::{Add, Mul, Neg, Sub};
 
-use super::traits::{CoordinateSpace, NumericUnit};
+use super::coordinate::{CoordinateSpace, NumericUnit};
 use crate::geometry::{Offset, Size};
 
 /// A rectangle expressed as distances from the edges of a parent rectangle.

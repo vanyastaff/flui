@@ -52,12 +52,12 @@ impl Cost {
 /// [`Tester::measure`](crate::scenario::Tester::measure) returns it: its
 /// [`Cost`], and its [`FrameReport`], the work of everything its steps ran.
 #[derive(Clone, Debug)]
-pub struct Measured {
+pub struct WindowMeasure {
     cost: Cost,
     report: Option<FrameReport>,
 }
 
-impl Measured {
+impl WindowMeasure {
     pub(crate) fn new(cost: Cost, report: Option<FrameReport>) -> Self {
         Self { cost, report }
     }

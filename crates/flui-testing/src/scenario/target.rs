@@ -9,7 +9,7 @@ use flui_protocol::report::UnpassedCheck;
 use flui_protocol::tree::{ReadParams, WindowId};
 use flui_protocol::wait::{Condition, WaitOutcome};
 
-use super::headless::{Headless, Unobserved};
+use super::headless::{Headless, UnobservedWindow};
 
 pub(super) mod sealed {
     use std::time::Duration;
@@ -66,7 +66,7 @@ pub(super) mod sealed {
 }
 
 /// What a [`Tester`](super::Tester) runs over: every [`Connection`], and
-/// [`Headless<Unobserved>`](Headless), the in-process host with no agent attached, which
+/// [`Headless<UnobservedWindow>`](Headless), the in-process host with no agent attached, which
 /// resolves no locator and is therefore no `Connection` (ADR-0400 §1).
 ///
 /// The verbs that find, aim and expect need a `Connection`; the virtual clock's need a
@@ -77,7 +77,7 @@ pub trait Target: sealed::Ends {}
 
 impl<C: Connection> Target for C {}
 
-impl Target for Headless<Unobserved> {}
+impl Target for Headless<UnobservedWindow> {}
 
 impl<C: Connection> sealed::Ends for C {
     fn reading(&self) -> ClockReading {

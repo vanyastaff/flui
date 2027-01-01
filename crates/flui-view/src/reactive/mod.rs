@@ -12,7 +12,7 @@
 //! - writing a signal ([`SignalWriteExt::set`] / [`SignalWriteExt::update`])
 //!   marks its source and schedules nobody: the drain's fan-out, before its next
 //!   pop, wakes each reader that read before the mark
-//!   ([`RebuildReason::SignalChange`](flui_foundation::RebuildReason::SignalChange)).
+//!   ([`RebuildReason::SignalChange`]).
 //!   A write nobody reads asks for no frame.
 //!
 //! # The read contract
@@ -32,9 +32,9 @@
 //! id passes through, so the depth-ordered drain, the mid-drain absorb budget
 //! and the `catch_unwind` around `build` all apply unchanged.
 //!
-//! Derived values and effects are **not** part of this module: ADR-0075
-//! (Proposed) designs them separately, with the glitch-freedom and panic
-//! safety the first prototype did not have.
+//! A value worked out from others is a source like a signal (`computed.rs`, ADR-0640), and so is
+//! the selection of one key among many (`selected_key.rs`). Effects are not part of this module:
+//! ADR-0075 (Proposed) designs them.
 //!
 //! Equality is opt-in, never implied: a plain `set` marks its source even when
 //! the value is equal (there is no `PartialEq` bound on `T`); only
@@ -90,22 +90,29 @@ use flui_foundation::generation::GenSlots;
 use flui_foundation::panic::{FirstPanic, catch};
 pub use flui_foundation::read_scope::{
     Field, FieldSet, Model, ModelSender, ReadGraph, ReadScope, ReadSignal, ReaderSink, ScopeRef,
-    Signal, SignalError, SignalSender, SignalSlot,
+    SelectedKey, Signal, SignalError, SignalSender, SignalSlot,
 };
-use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
+use flui_foundation::trail::{Place, TRAIL_TARGET, TrailStep, WindowTrail};
 use flui_foundation::{
     AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
-    RebuildReasons,
+    RebuildReason, RebuildReasons,
 };
 use smallvec::SmallVec;
 
 use crate::owner::BuildAdmission;
 
+mod computed;
+pub use computed::ComputeScope;
+use computed::{Compute, ComputedValues, Listed};
+
 mod ledger;
-use ledger::{Ledger, Marked, SourceValue};
+use ledger::{Ledger, MarkOutcome, SourceValue};
 
 mod model;
-pub use model::{FieldWriteExt, ModelWriteExt, Tracked};
+pub use model::{FieldWriteExt, ModelWrite, ModelWriteExt};
+
+mod selected_key;
+pub use selected_key::SelectedKeyWriteExt;
 
 mod writer;
 pub use writer::{
@@ -154,6 +161,8 @@ struct ActiveBuild {
 #[derive(Clone, Default)]
 pub struct BuildInProgress {
     active: Rc<std::cell::Cell<Option<ActiveBuild>>>,
+    /// The computed value whose closure runs now in any of the graphs.
+    computing: Rc<Cell<Option<SignalSlot>>>,
     phase: BuildPhase,
 }
 
@@ -197,6 +206,10 @@ struct Inner {
     /// Who reads what: the sources at their slots, their edges, and the build half in progress
     /// (ADR-0549 §1).
     ledger: Ledger,
+    /// The values worked out from other sources, and what each reads (ADR-0640).
+    computed: ComputedValues,
+    /// The computed value whose closure runs now, while the graph is in no runtime.
+    computing: Rc<Cell<Option<SignalSlot>>>,
     /// The slots' generations in circulation: minted and stepped through
     /// `GenSlots`, so a slot's ids are never carried twice, and a slot
     /// whose generation space is exhausted closes at its release.
@@ -270,6 +283,14 @@ impl Inner {
         }
     }
 
+    /// The computed value whose closure runs now in this graph, or in another of its runtime.
+    fn running_compute(&self) -> Option<SignalSlot> {
+        self.build_in_progress
+            .as_ref()
+            .map_or(&self.computing, |shared| &shared.computing)
+            .get()
+    }
+
     /// Whether `slot` names a live node carrying the generation the handle
     /// names: the one staleness compare every read, write and put-back runs.
     fn generation_matches(&self, slot: &SignalSlot) -> bool {
@@ -279,6 +300,12 @@ impl Inner {
                 .generation(slot.index())
                 .is_some_and(|live| live.as_u32() == slot.generation())
     }
+}
+
+/// What a released slot held: user code runs when either part is dropped.
+struct Retired {
+    value: Option<SourceValue>,
+    compute: Option<Compute>,
 }
 
 /// A snapshot of one live slot, for tests, tooling and agents
@@ -342,7 +369,7 @@ impl Reactive {
     /// framework's own code at TRACE, since a person follows the application's. Called
     /// with nothing of the graph borrowed: a subscriber is user code, and one that panics keeps
     /// neither the handler from running nor the write from being told.
-    pub(crate) fn ran(&self, site: CreationSite, ran: Ran) {
+    pub(crate) fn ran(&self, site: CreationSite, ran: TrailStep) {
         if !CreationSite::KEPT {
             return;
         }
@@ -405,6 +432,21 @@ impl Reactive {
         let mut inner = self.inner.borrow_mut();
         if inner.closed {
             return Err((SignalError::OwnerClosed, value));
+        }
+        if let Some(computed) = inner.running_compute() {
+            drop(inner);
+            tracing::warn!(
+                target: "flui.signals",
+                ?computed,
+                ?owner,
+                "refused: a signal was created while a computed value was worked out (create it in create_state)"
+            );
+            return Err((
+                SignalError::CreatedDuringCompute {
+                    index: computed.index(),
+                },
+                value,
+            ));
         }
         if let Some(element) = Self::building_element(&inner, self.id) {
             tracing::warn!(
@@ -635,9 +677,12 @@ impl Reactive {
     }
 
     /// Takes the source at `index` out of the ledger, its edges left as tombstones, and gives
-    /// the slot back. Returns its value, which the caller drops outside the graph borrow.
-    fn release_index(inner: &mut Inner, index: u32) -> Option<SourceValue> {
-        let retired = inner.ledger.release(index);
+    /// the slot back. Returns what it held, which the caller drops outside the graph borrow.
+    fn release_index(inner: &mut Inner, index: u32) -> Retired {
+        let retired = Retired {
+            value: inner.ledger.release(index),
+            compute: inner.computed.release(index),
+        };
         // A slot whose generation space is exhausted closes here: re-listing
         // it would step into a generation one of its old handles carries.
         if inner.generations.peek(index).is_some() {
@@ -650,7 +695,7 @@ impl Reactive {
     /// destructors run without a graph borrow, each under containment; after
     /// the first failure the rest are still destroyed and the first failure
     /// is the one resumed (ADR-0281 §3).
-    fn retire_released(values: impl IntoIterator<Item = Option<SourceValue>>) {
+    fn retire_released(values: impl IntoIterator<Item = Retired>) {
         let mut first = FirstPanic::new();
         Self::retire_released_into(values, &mut first);
         raise_held(first);
@@ -658,12 +703,10 @@ impl Reactive {
 
     /// [`Self::retire_released`] for one batch of a larger release: `first`
     /// is the failure an earlier batch already caught, if any.
-    fn retire_released_into(
-        values: impl IntoIterator<Item = Option<SourceValue>>,
-        first: &mut FirstPanic,
-    ) {
+    fn retire_released_into(values: impl IntoIterator<Item = Retired>, first: &mut FirstPanic) {
         for value in values {
-            first.contain(|| drop(value));
+            first.contain(|| drop(value.value));
+            first.contain(|| drop(value.compute));
         }
     }
 
@@ -784,11 +827,11 @@ impl Reactive {
         let mut inner = self.inner.borrow_mut();
         self.check(&inner, source).ok()?;
         match inner.ledger.mark(source.index(), fields) {
-            Marked::Pending { fresh } => {
+            MarkOutcome::Pending { fresh } => {
                 self.flags.marked.set(true);
                 Some(fresh)
             }
-            Marked::Unread => None,
+            MarkOutcome::Unread => None,
         }
     }
 
@@ -840,6 +883,7 @@ impl Reactive {
         if !self.flags.marked.get() {
             return;
         }
+        self.settle_computed();
         let found_open = self.inner.borrow_mut().ledger.fan_out(landed);
         self.flags.marked.set(false);
         if found_open {
@@ -852,12 +896,19 @@ impl Reactive {
         self.flags.marked.get()
     }
 
-    /// The reasons the next fan-out would wake `element` for.
+    /// The reasons the next fan-out would wake `element` for. A computed value that waits to be
+    /// worked out counts as a change, though it may come out equal.
     pub(crate) fn pending_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
         if !self.flags.marked.get() {
             return None;
         }
-        self.inner.borrow().ledger.pending_reasons(element)
+        let inner = self.inner.borrow();
+        inner.ledger.pending_reasons(element).or_else(|| {
+            inner
+                .computed
+                .may_wake(element, &inner.ledger)
+                .then(|| RebuildReasons::from_reason(RebuildReason::SignalChange))
+        })
     }
 
     /// Gives back the room the ledger grew beyond what it holds (`BuildOwner::reclaim`).
@@ -867,6 +918,7 @@ impl Reactive {
             inner.free.shrink_to_fit();
             inner.generations.shrink_to_fit();
             inner.retiring.shrink_to_fit();
+            inner.computed.release_room();
             inner.ledger.release_room()
         };
         if found_open {
@@ -912,8 +964,7 @@ impl Reactive {
             // can ask for a new owned slot while it is retiring.
             inner.retiring.push(element);
             let mut released: SmallVec<[SignalSlot; 4]> = SmallVec::with_capacity(owned.len());
-            let mut values: SmallVec<[Option<SourceValue>; 4]> =
-                SmallVec::with_capacity(owned.len());
+            let mut values: SmallVec<[Retired; 4]> = SmallVec::with_capacity(owned.len());
             for index in owned {
                 let generation = inner
                     .generations
@@ -1112,12 +1163,42 @@ impl Reactive {
             })
     }
 
+    /// [`Self::lend`] for a read: a computed value is brought up to date first.
+    fn lend_current(&self, slot: SignalSlot) -> Result<SourceValue, SignalError> {
+        let current = {
+            let inner = self.inner.borrow();
+            self.check(&inner, slot)?;
+            if inner.computed.is_behind(slot.index()) {
+                None
+            } else {
+                inner.ledger.value(slot.index()).cloned()
+            }
+        };
+        if let Some(value) = current {
+            return Ok(value);
+        }
+        self.bring_up_to_date(slot.index())?;
+        self.lend(slot)
+    }
+
     /// The write-side refusal shared by every mutating entry point, checked
     /// before anything else (so an equal `set_if_changed` inside `build` is
     /// still refused).
     fn refuse_if_building(&self, slot: SignalSlot) -> Result<(), SignalError> {
         let inner = self.inner.borrow();
         self.check(&inner, slot)?;
+        if let Some(computed) = inner.running_compute() {
+            drop(inner);
+            tracing::warn!(
+                target: "flui.signals",
+                slot = ?slot,
+                ?computed,
+                "refused: a signal was written while a computed value was worked out (write from a callback)"
+            );
+            return Err(SignalError::WrittenDuringCompute {
+                index: computed.index(),
+            });
+        }
         if let Some(element) = Self::building_element(&inner, self.id) {
             tracing::warn!(
                 target: "flui.signals",
@@ -1128,38 +1209,6 @@ impl Reactive {
             return Err(SignalError::WrittenDuringBuild { element });
         }
         Ok(())
-    }
-
-    fn read<T: 'static, R>(
-        &self,
-        slot: SignalSlot,
-        mut f: impl FnMut(&T) -> R,
-    ) -> Result<R, SignalError> {
-        let value = self.lend(slot)?;
-        let mut first = FirstPanic::new();
-        let outcome = {
-            let Ok(lent) = value.try_borrow() else {
-                drop_lent(value, &mut first);
-                raise_held(first);
-                return Err(SignalError::Reentrant {
-                    index: slot.index(),
-                });
-            };
-            let Some(typed) = lent.downcast_ref::<T>() else {
-                drop(lent);
-                drop_lent(value, &mut first);
-                raise_held(first);
-                return Err(SignalError::TypeMismatch {
-                    index: slot.index(),
-                    expected: type_name::<T>(),
-                });
-            };
-            // The reader's panic is the first failure; the loan ends whatever
-            // it did, so the value is never left borrowed.
-            first.contain(|| f(typed))
-        };
-        drop_lent(value, &mut first);
-        Ok(settle_opaque(first, outcome, f))
     }
 
     /// The type is checked before anything is marked, so a write through a
@@ -1230,6 +1279,18 @@ impl Reactive {
     }
 }
 
+/// A mark that waits to be admitted through the owner's inbox once the graph's borrow ended.
+struct Admission {
+    to: Rc<BuildAdmission>,
+    fresh: bool,
+}
+
+impl Admission {
+    fn admit(self) {
+        self.to.admitted(self.fresh);
+    }
+}
+
 /// Ends a loan: drops the clone of a source's `Rc`, which destroys the value when its source was
 /// released while it was lent, under containment.
 fn drop_lent(value: SourceValue, first: &mut FirstPanic) {
@@ -1251,7 +1312,7 @@ impl ReadGraph for Reactive {
         slot: SignalSlot,
         read: &mut dyn FnMut(&dyn Any),
     ) -> Result<(), SignalError> {
-        let value = self.lend(slot)?;
+        let value = self.lend_current(slot)?;
         let mut first = FirstPanic::new();
         {
             let Ok(lent) = value.try_borrow() else {
@@ -1276,32 +1337,48 @@ impl Reactive {
     /// inbox when it left work pending (ADR-0549 §1). Nobody is scheduled here: the drain's
     /// fan-out wakes the readers before its next pop.
     fn mark(&self, slot: SignalSlot, site: CreationSite, fields: FieldSet) {
-        let (marked, admission, readers) = {
+        let ((pending, admission), readers) = {
             let mut inner = self.inner.borrow_mut();
             let Ok(()) = self.check(&inner, slot) else {
                 return;
             };
-            let marked = inner.ledger.mark(slot.index(), fields);
-            let admission = match marked {
-                Marked::Pending { .. } => {
-                    self.flags.marked.set(true);
-                    inner.admission.clone()
-                }
-                Marked::Unread => None,
-            };
-            (marked, admission, inner.ledger.readers(slot.index()))
+            let marked = self.mark_changed(&mut inner, slot.index(), fields);
+            (marked, inner.ledger.readers(slot.index()))
         };
-        if let (Marked::Pending { fresh }, Some(admission)) = (marked, &admission) {
-            admission.admitted(fresh);
+        if let Some(admission) = admission {
+            admission.admit();
         }
-        self.ran(site, Ran::Write { readers });
+        self.ran(site, TrailStep::Write { readers });
         tracing::debug!(
             target: "flui.signals",
             slot = ?slot,
             readers,
-            pending = matches!(marked, Marked::Pending { .. }),
+            pending,
             "signal written"
         );
+    }
+
+    /// Marks the source at `index` for its elements and for the computed values behind it.
+    /// Returns whether that left work pending, and what the caller admits once the borrow ended.
+    fn mark_changed(
+        &self,
+        inner: &mut Inner,
+        index: u32,
+        fields: FieldSet,
+    ) -> (bool, Option<Admission>) {
+        let marked = inner.ledger.mark(index, fields);
+        let listed = inner.computed.source_changed(index, fields, &inner.ledger);
+        let fresh = match (marked, listed) {
+            (MarkOutcome::Unread, Listed::Nothing) => return (false, None),
+            (MarkOutcome::Pending { fresh: marked }, Listed::Pending { fresh: listed }) => {
+                marked || listed
+            }
+            (MarkOutcome::Pending { fresh }, Listed::Nothing)
+            | (MarkOutcome::Unread, Listed::Pending { fresh }) => fresh,
+        };
+        self.flags.marked.set(true);
+        let admission = inner.admission.clone().map(|to| Admission { to, fresh });
+        (true, admission)
     }
 }
 
@@ -1452,34 +1529,27 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
     where
         T: PartialEq,
     {
-        let r = w.graph(writer::sealed::Token::new());
+        let graph = w.graph(writer::sealed::Token::new());
+        let marks = Cell::new(FieldSet::NONE);
+        let marking = &marks;
         let mut pending = Some(value);
-        // A user comparison's panic must not strand the signal loan, and the
-        // proposed value is destroyed only after it has unwound.
-        let mut first = FirstPanic::new();
-        let Some(compared) = first.contain(|| {
-            r.refuse_if_building(self.slot())?;
-            r.read(self.slot(), |current: &T| {
-                current
-                    == pending
-                        .as_ref()
-                        .expect("BUG: comparison does not consume the proposed value")
-            })
-        }) else {
-            crate::drop_contained(pending.take());
-            raise(first);
-        };
-        let equal = compared?;
-        if equal {
-            return Ok(false);
-        }
-        self.set(
-            w,
-            pending
-                .take()
-                .expect("BUG: a signal replacement is consumed only once"),
-        )
-        .map(|()| true)
+        let (changed, retired) = graph.write_marking(
+            self.slot(),
+            CreationSite::here(),
+            &marks,
+            move |current: &mut T| {
+                let Some(value) = pending.take() else {
+                    return (false, None);
+                };
+                if *current == value {
+                    return (false, Some(value));
+                }
+                marking.set(FieldSet::ALL);
+                (true, Some(std::mem::replace(current, value)))
+            },
+        )?;
+        drop(retired);
+        Ok(changed)
     }
 }
 
@@ -2000,5 +2070,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn set_if_changed_refuses_reentrant_write_inside_eq() {
+        #[derive(Clone)]
+        struct ReentrantEq {
+            value: u32,
+            graph: Reactive,
+            slot: Rc<Cell<Option<Signal<ReentrantEq>>>>,
+            nested_err: Rc<Cell<Option<u32>>>,
+        }
+
+        impl PartialEq for ReentrantEq {
+            fn eq(&self, other: &Self) -> bool {
+                if let Some(sig) = self.slot.get() {
+                    let writer = w(&self.graph);
+                    if let Err(SignalError::Reentrant { index }) = sig.set(
+                        &writer,
+                        ReentrantEq {
+                            value: 99,
+                            graph: self.graph.clone(),
+                            slot: Rc::clone(&self.slot),
+                            nested_err: Rc::clone(&self.nested_err),
+                        },
+                    ) {
+                        self.nested_err.set(Some(index));
+                    }
+                }
+                self.value == other.value
+            }
+        }
+
+        let (r, _) = graph_with_inbox();
+        let slot_cell = Rc::new(Cell::new(None));
+        let nested_err = Rc::new(Cell::new(None));
+        let sig = r.signal(ReentrantEq {
+            value: 1,
+            graph: r.clone(),
+            slot: Rc::clone(&slot_cell),
+            nested_err: Rc::clone(&nested_err),
+        });
+        slot_cell.set(Some(sig));
+
+        let writer = w(&r);
+        let changed = sig.set_if_changed(
+            &writer,
+            ReentrantEq {
+                value: 2,
+                graph: r.clone(),
+                slot: Rc::clone(&slot_cell),
+                nested_err: Rc::clone(&nested_err),
+            },
+        );
+        assert_eq!(changed, Ok(true));
+        assert_eq!(nested_err.get(), Some(sig.slot().index()));
+        assert_eq!(sig.peek(&r, |v| v.value), Ok(2));
     }
 }

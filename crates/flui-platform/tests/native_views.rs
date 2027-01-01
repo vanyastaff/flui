@@ -437,7 +437,7 @@ fn the_keyboard_goes_to_the_view_and_comes_back() {
     window.ask(NativeViewCommand::Focus(id, FocusSide::End));
     let heard = events.borrow().clone().expect("mounted");
     heard.focused();
-    heard.leaves(FocusSide::Start);
+    heard.left(FocusSide::Start);
     window.turn();
     assert_eq!(
         window.told(),
@@ -615,7 +615,7 @@ fn the_window_takes_the_keyboard_back_from_a_view() {
     window.turn();
     assert_eq!(window.told(), ["Focused"], "it may come again");
 
-    events.leaves(FocusSide::End);
+    events.left(FocusSide::End);
     window.turn();
     assert_eq!(window.told(), ["keyboard back from 1", "Leaves(End)"]);
 

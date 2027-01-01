@@ -32,7 +32,7 @@ use flui_protocol::{
     geometry::LogicalPoint, input::ActionSequence, input::DeviceClass, input::InputCount,
     input::InputKind, input::InputParams, input::InputPath, input::InputPolicy, input::InputSource,
     input::Journal, input::JournalEntry, input::JournalParams, input::KeyAction,
-    input::PointerAction, input::PointerButton, input::PointerDevice, input::Released,
+    input::PointerAction, input::PointerButton, input::PointerDevice, input::ReleasedInput,
     input::TrackpadAction, session::ClientRole, session::WindowParams, wait::Condition,
     wait::WaitEnd, wait::WaitParams,
 };
@@ -152,14 +152,14 @@ fn inject(lease: &WindowLease, sources: Vec<InputSource>) -> AgentAnswer<ActOutc
         .expect("the inbox has room")
 }
 
-fn release(lease: &WindowLease) -> AgentAnswer<Released> {
+fn release(lease: &WindowLease) -> AgentAnswer<ReleasedInput> {
     lease
         .call::<InputReleaseActions>(WindowParams::new(lease.window()))
         .expect("the inbox has room")
 }
 
 /// The contacts, gestures and keys a release let go.
-fn counts(released: &Released) -> (u32, u32, u32) {
+fn counts(released: &ReleasedInput) -> (u32, u32, u32) {
     (released.pointers, released.gestures, released.keys)
 }
 
@@ -2174,7 +2174,7 @@ fn a_queued_release_asks_for_the_frame_that_plays_it() {
     let mut rig = crate::agent_rig::Rig::showing(&flui_widgets::Text::new("Still"));
     let owes_a_frame = |rig: &crate::agent_rig::Rig| {
         let now = flui_foundation::MonotonicClock::now(&rig.clock);
-        let mut unsettled = flui_runtime::settledness::Unsettled::new(now);
+        let mut unsettled = flui_runtime::settledness::UnsettledCauses::new(now);
         rig.runtime.unsettled(&mut unsettled);
         unsettled
             .causes()

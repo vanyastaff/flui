@@ -23,7 +23,7 @@ shows!(MatrixTransition, scene);
 
 use scene::{
     DoubleTap, SceneController, SceneGestures, SceneReading, SceneRules, SceneStep, SceneStretch,
-    Taken,
+    TakenStep,
 };
 
 /// The tiles of OpenStreetMap, whose terms ask for its words on the map and a client that names
@@ -269,10 +269,10 @@ impl Sideways {
         ((right - left) / WIDE, left)
     }
 
-    fn widened(from: Matrix4, focal: f64, by: f64, pan: f64) -> Taken<Matrix4> {
+    fn widened(from: Matrix4, focal: f64, by: f64, pan: f64) -> TakenStep<Matrix4> {
         let (scale, left) = Self::parts(from);
         let to = (scale * by).clamp(1.0, WIDEST);
-        Taken {
+        TakenStep {
             place: Self::at(to, focal - (focal - pan - left) * to / scale),
             pan: Offset::ZERO,
             log_scale: (to / scale).ln(),
@@ -283,12 +283,17 @@ impl Sideways {
 impl SceneRules for Sideways {
     type Place = Matrix4;
 
-    fn after(&self, from: Matrix4, step: SceneStep, _view: Size<f64>) -> Option<Taken<Matrix4>> {
+    fn after(
+        &self,
+        from: Matrix4,
+        step: SceneStep,
+        _view: Size<f64>,
+    ) -> Option<TakenStep<Matrix4>> {
         let (scale, left) = Self::parts(from);
         Some(match step {
             SceneStep::Pan(by) => {
                 let place = Self::at(scale, left + by.dx);
-                Taken {
+                TakenStep {
                     place,
                     pan: Offset::new(Self::parts(place).1 - left, 0.0),
                     log_scale: 0.0,

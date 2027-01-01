@@ -46,7 +46,7 @@ AppRuntime (loop-scoped composition root)
   zero boilerplate.
 - **Lifecycle** — `flui_scheduler::AppLifecycleState` (resumed, inactive,
   hidden, paused, detached) is the canonical state; the
-  runner drives `UpdateScheduler::handle_app_lifecycle_state_change` directly at
+  runner drives `UpdateScheduler::handle_app_lifecycle_state_changed` directly at
   bootstrap/shutdown (ADR-0035).
 - **Frame loop** — on-demand rendering: a frame runs only when the tree is
   dirty or the scheduler has pending work; physical pacing between frames

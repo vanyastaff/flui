@@ -12,7 +12,7 @@
 use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
-use flui_foundation::inspect::{Link, Shared, SnapshotNode, SnapshotQuery, snapshot};
+use flui_foundation::inspect::{Link, SharedObject, SnapshotNode, SnapshotQuery, snapshot};
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::{FragmentShader, Image, ImageContent};
@@ -82,7 +82,7 @@ pub fn semantics(owner: &PipelineOwner) -> Option<String> {
 /// ```text
 /// frame
 ///   slot 1
-/// boundary 1 RenderView
+/// boundary 1 RenderRoot
 ///   Opacity  alpha=0.5  blend=SrcOver  offset=0,0
 ///     chunk 3
 ///       DrawCommand { transform: …, op: Rect { … }, payload: None }
@@ -451,7 +451,7 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
             );
         }
         DrawOp::NativeView { view, dst } => {
-            let view = record.number(Shared::minted("NativeView", view.get()));
+            let view = record.number(SharedObject::minted("NativeView", view.get()));
             record.line(
                 depth,
                 format_args!(

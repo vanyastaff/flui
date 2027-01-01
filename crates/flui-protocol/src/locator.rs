@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use crate::geometry::LogicalPoint;
 use crate::tree::{ElementRef, Node, TreeRevision, WindowId};
-use crate::wire::{Checked, Role};
+use crate::wire::{CheckedState, Role};
 
 /// How a locator's text criterion compares with a node's text.
 ///
@@ -215,7 +215,7 @@ pub struct StateFilter {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub checked: Option<Checked>,
+    pub checked: Option<CheckedState>,
     /// Disabled, itself or through an ancestor.
     #[cfg_attr(
         feature = "serde",
@@ -352,7 +352,7 @@ pub struct Locator {
 
 /// What a [`Locator`] asks of one element. The tree an app holds and the [`Node`] it sends both answer it, so an
 /// element is matched by one rule wherever it is read.
-pub trait Described {
+pub trait LocatorSubject {
     /// Its role.
     fn role(&self) -> Role;
     /// Its accessible name.
@@ -364,7 +364,7 @@ pub trait Described {
     /// The identifier its author gave it.
     fn identifier(&self) -> Option<&str>;
     /// Its checked state, where it has one.
-    fn checked(&self) -> Option<Checked>;
+    fn checked(&self) -> Option<CheckedState>;
     /// Whether it is disabled, itself or through an ancestor its reader knows of.
     fn disabled(&self) -> bool;
     /// Whether it holds the keyboard focus.
@@ -377,7 +377,7 @@ pub trait Described {
 
 /// A node says of itself what the app wrote of it. It names no ancestor, so one that is disabled through an
 /// ancestor alone does not say so.
-impl Described for Node {
+impl LocatorSubject for Node {
     fn role(&self) -> Role {
         self.role
     }
@@ -398,7 +398,7 @@ impl Described for Node {
         self.identifier.as_deref()
     }
 
-    fn checked(&self) -> Option<Checked> {
+    fn checked(&self) -> Option<CheckedState> {
         self.checked
     }
 
@@ -525,7 +525,7 @@ impl Locator {
     /// `window`, `root`, `within`, `has` and the `pick`, which [`Self::asks_of_one_element`] says there are none
     /// of. Those that read a word come before those that read text.
     #[must_use]
-    pub fn describes(&self, element: &impl Described) -> bool {
+    pub fn describes(&self, element: &impl LocatorSubject) -> bool {
         let StateFilter {
             checked,
             disabled,

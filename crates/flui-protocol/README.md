@@ -4,7 +4,7 @@
 
 - `semantics`: `SemanticsRole` and `SemanticsAction`, FLUI's semantics vocabulary, which
   `flui-semantics` re-exports.
-- `wire`: `Role`, `ActionName` and `Checked`, the agent-protocol names of
+- `wire`: `Role`, `ActionName` and `CheckedState`, the agent-protocol names of
   [ADR-0080](../../docs/adr/ADR-0080-agent-protocol-desktop-contract.md).
 - On them, the driver protocol of
   [ADR-0238](../../docs/adr/ADR-0238-flui-driver-protocol.md): the method table, the session,

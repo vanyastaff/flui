@@ -70,7 +70,7 @@ pub(super) struct Site {
 
 /// What the tip says and how, as of the last build of its view.
 #[derive(Clone)]
-pub(super) struct Said {
+pub(super) struct TipText {
     pub(super) message: Rc<str>,
     pub(super) look: TooltipLook,
     pub(super) direction: TextDirection,
@@ -80,7 +80,7 @@ pub(super) struct Said {
     pub(super) reading_time: Duration,
 }
 
-struct Shown {
+struct ShownTip {
     /// Where it stands, whatever the view sees above it now.
     overlay: OverlayHandle,
     entry: OverlayEntry,
@@ -102,7 +102,7 @@ pub(super) struct Tip {
     pub(super) link: LayerLink,
     pub(super) target: SubtreeAnchor,
     pub(super) site: RefCell<Option<Site>>,
-    pub(super) said: RefCell<Said>,
+    pub(super) said: RefCell<TipText>,
     reasons: Cell<Reasons>,
     /// The reasons that held when the user sent the tip away or pressed the view. Each counts again
     /// once it has ended.
@@ -115,11 +115,11 @@ pub(super) struct Tip {
     /// Whether this one has the pointer, and the focus, of the tip around it.
     taken: Cell<[bool; 2]>,
     wait: RefCell<Option<(Then, TaskToken)>>,
-    shown: RefCell<Option<Shown>>,
+    shown: RefCell<Option<ShownTip>>,
 }
 
 impl Tip {
-    pub(super) fn new(said: Said) -> Rc<Self> {
+    pub(super) fn new(said: TipText) -> Rc<Self> {
         Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
             link: LayerLink::new(),
@@ -355,7 +355,7 @@ impl Tip {
                 _ => KeyEventResult::Ignored,
             }
         }));
-        drop(self.shown.replace(Some(Shown {
+        drop(self.shown.replace(Some(ShownTip {
             overlay: overlay.clone(),
             entry: entry.clone(),
             _escape: escape.ok(),
@@ -366,7 +366,7 @@ impl Tip {
     }
 
     /// Where the view is in the overlay. `None` before both are laid out.
-    fn place(&self) -> Option<layer::Placed> {
+    fn place(&self) -> Option<layer::TipPlacement> {
         let site = self.site.borrow();
         let site = site.as_ref()?;
         let (overlay, owner) = (site.overlay.as_ref()?.render_id()?, site.pipeline.as_ref()?);
@@ -374,7 +374,7 @@ impl Tip {
         let room = owner
             .try_with_layout(|owner| owner.box_size(overlay))
             .flatten()?;
-        Some(layer::Placed { view, room })
+        Some(layer::TipPlacement { view, room })
     }
 
     /// The user is done with the tip: it goes at once and stays away until the pointer or the
@@ -415,7 +415,7 @@ impl Tip {
     }
 
     /// The view was built anew: what shows says what it says now.
-    pub(super) fn say(&self, said: Said) {
+    pub(super) fn say(&self, said: TipText) {
         let is_silent = said.message.is_empty();
         drop(self.said.replace(said));
         // The view around is in the middle of a build too.

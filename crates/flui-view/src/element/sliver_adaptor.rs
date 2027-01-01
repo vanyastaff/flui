@@ -62,11 +62,11 @@ use flui_semantics::SetSize;
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, finish_render_build, should_build_render},
-    child_manager::{ChildManager, Served, ServicePass},
+    child_manager::{ChildManager, ServicePass, ServiceResult},
     generic::ElementCore,
     lazy_children::{ChildSource, LazyChildren, ServiceScope},
     lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, ShowsItemEffect},
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,
@@ -653,7 +653,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
         pipeline: &PipelineCell,
-    ) -> Served {
+    ) -> ServiceResult {
         let at = self
             .at
             .expect("BUG: a registered child manager knows its host");
@@ -669,7 +669,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             RenderUpdateImpact::NONE
         });
         let Some(region) = region else {
-            return Served::Settled;
+            return ServiceResult::Settled;
         };
         // A host moved by a `GlobalKey` has attached its render object again since the last
         // service, and the earlier handle refuses every mark.
@@ -711,9 +711,9 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             declined | render_object.set_pinned(outcome.pinned)
         });
         if worked || !impact.is_none() {
-            Served::Worked { unbuilt }
+            ServiceResult::Worked { unbuilt }
         } else {
-            Served::Settled
+            ServiceResult::Settled
         }
     }
 

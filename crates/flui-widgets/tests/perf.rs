@@ -42,14 +42,9 @@
 //! crate that dev-depends on `flui-testing` a dependent of the widget catalog,
 //! widening every change's CI scope.
 
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's budget assertions run.
 #![deny(let_underscore_drop)]
-// The scenarios count their frames with `LaidOut::pump_report` until they move.
-#![expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester::measure with its lay_out harness"
-)]
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -61,17 +56,15 @@ use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
-use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
 use flui_testing::control_cost::control_over_text;
 use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::perf::{Cost, Held, measure};
+use flui_testing::perf::{BaselineHold, Cost, WindowMeasure, measure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
-use flui_testing::widgets::{LaidOut, lay_out, tight};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnchoredText, ColoredBox, Column, DragSlot, Expanded, GeometryObserver, MotionBuilder,
@@ -184,25 +177,28 @@ impl StatelessView for PerfApp {
     }
 }
 
-struct Mounted {
-    laid: LaidOut,
-    writer: ScrollOffsetWriter,
-}
-impl Mounted {
-    /// Pumps `frames` frames and sums their reports.
-    fn pump_many(&mut self, frames: usize) -> FrameReport {
-        let mut total = FrameReport::default();
-        for _ in 0..frames {
-            total += &self.laid.pump_report(FRAME);
-        }
-        total
-    }
+/// A tester over a window no agent reads: what a scenario counts is the application's.
+type Bench = Tester<Headless<UnobservedWindow>>;
 
-    fn render_nodes(&self) -> usize {
-        self.laid
-            .pipeline_owner()
-            .with(|owner: &PipelineOwner| owner.render_tree().len())
-    }
+/// What the steps of a window did, and what they cost.
+fn work(measured: &WindowMeasure) -> (FrameReport, Cost) {
+    let report = measured.report();
+    let report = report.expect("the tester's window has a host at both ends");
+    (report.clone(), measured.cost())
+}
+
+/// The window of `t` collects semantics from its next frame.
+fn collect_semantics(t: &mut Bench) {
+    t.platform().enable_semantics();
+    // The scenario counts the frame, not the debug build's check of what it kept.
+    t.platform()
+        .pipeline_owner()
+        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
+}
+
+struct Mounted {
+    t: Bench,
+    writer: ScrollOffsetWriter,
 }
 
 /// Mounts [`PerfApp`] at 800×600 with semantics on.
@@ -210,12 +206,9 @@ fn mount() -> Mounted {
     let label = SharedSignal::new(String::from("label"));
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let app = PerfApp { label, position };
-    let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
-    laid.enable_semantics();
-    // The scenario counts the frame, not the debug build's check of what it kept.
-    laid.pipeline_owner()
-        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
-    Mounted { laid, writer }
+    let mut t = Tester::mount_unobserved(app, TestWindow::default());
+    collect_semantics(&mut t);
+    Mounted { t, writer }
 }
 
 /// Holds `report` and the `cost` of the window it was measured in to the
@@ -223,7 +216,7 @@ fn mount() -> Mounted {
 /// scenario asserts, so a failing budget still reports its numbers; the
 /// scenario keeps the returned hold to its end, so a bless waits for its
 /// assertions.
-fn hold_report(scenario: &str, report: &FrameReport, cost: &Cost) -> Held {
+fn hold_report(scenario: &str, report: &FrameReport, cost: &Cost) -> BaselineHold {
     baseline::baselines().hold_measured(scenario, &report.counters(), cost)
 }
 
@@ -238,10 +231,9 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
 
 /// A full reassemble (every element rebuilt and every render object laid
 /// out and repainted, with semantics on) touches every phase, so every
-/// counter moves but these: the damage ones, since the repaint records what
-/// was on screen and its chunks are kept (the full one moves only on a frame
-/// with no base on screen), the depth one, which only a reparented boundary
-/// moves, the mount and creation ones, since a reassemble keeps every element
+/// counter moves but these: the full damage one, which moves only on a frame with
+/// no base on screen, the kept layers, since a hot reload records every chunk
+/// again, the mount and creation ones, since a reassemble keeps every element
 /// and render object, the measuring one, since each row of the list is a repaint
 /// boundary, which a paint serves out of view too (ADR-0490 §6), the hit-test
 /// one, since it delivers no input, and the shaping one, since every paragraph is
@@ -250,17 +242,16 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
-    app.laid.perform_reassemble();
-    app.laid.reassemble_render_tree();
-    let (report, cost) = measure(|| app.laid.pump_report(FRAME));
+    app.t.platform().hot_reload();
+    let (report, cost) = work(&app.t.measure(Tester::pump));
+    app.t.finish();
     let _baseline = hold_report("full_reassemble", &report, &cost);
 
     for (name, value) in report.counters() {
         if matches!(
             name,
-            "damage_rects"
-                | "damage_full"
-                | "scene_depth_updates"
+            "damage_full"
+                | "layers_reused"
                 | "elements_mounted"
                 | "elements_unmounted"
                 | "render_objects_created"
@@ -285,14 +276,18 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     let mut app = mount();
     // Semantics reach the tree on the frame after the mount, which the
     // scenario does not measure.
-    app.laid.pump_for(FRAME);
-    let band = app.render_nodes();
+    app.t.pump();
+    let band = app.t.frame().render_object_count();
 
     app.writer
         .set_pixels(HEIGHT, OffsetWriteCause::Programmatic);
     // Two frames: a lazy band that first appears is built after that frame's
     // paint and lands on the next (the ListView first-frame divergence).
-    let (report, cost) = measure(|| app.pump_many(2));
+    let (report, cost) = work(&app.t.measure(|t| {
+        t.pump();
+        t.pump();
+    }));
+    app.t.finish();
     let _baseline = hold_report("list_10k_scroll_one_screen", &report, &cost);
 
     assert!(
@@ -449,31 +444,26 @@ fn perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation() {
 /// Red-check: paint the rows where the scroll puts them.
 /// ```diff
 /// /crates/flui-objects/src/sliver/viewport/core.rs
-/// -            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
-/// +            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by * 0.0, in_order);
+/// -            None => ctx.in_moved_space(by, in_order),
+/// +            None => ctx.in_moved_space(by * 0.0, in_order),
 /// ```
 #[test]
 fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
     const FRAMES: usize = 4;
-    let mut app = mount();
+    let Mounted { mut t, writer } = mount();
     let mut at = 10.0 * ROW_HEIGHT;
-    let mut tick = |app: &mut Mounted| {
+    t.pump();
+    writer.set_pixels(at, OffsetWriteCause::Programmatic);
+    t.pump();
+    t.pump();
+    let mut tick = |t: &mut Bench| {
         at += 3.0;
-        app.writer.set_pixels(at, OffsetWriteCause::Programmatic);
-        app.pump_many(1)
+        writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        t.pump();
     };
-    app.laid.pump_for(FRAME);
-    app.writer
-        .set_pixels(10.0 * ROW_HEIGHT, OffsetWriteCause::Programmatic);
-    app.pump_many(2);
-    tick(&mut app);
-    let (report, cost) = measure(|| {
-        let mut total = FrameReport::default();
-        for _ in 0..FRAMES {
-            total += &tick(&mut app);
-        }
-        total
-    });
+    tick(&mut t);
+    let (report, cost) = work(&t.measure(|t| (0..FRAMES).for_each(|_| tick(t))));
+    t.finish();
     let _baseline = hold_report("list_10k_scroll_within_a_row", &report, &cost);
     // Each row stands in a repaint boundary, so what a scroll costs it is its place in the scene.
     // The scene is told of the list's content, and of the rows that come in.
@@ -493,7 +483,7 @@ fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
 /// ```diff
 /// /crates/flui-objects/src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 #[test]
@@ -519,23 +509,18 @@ fn perf_scrolling_a_list_under_a_pinned_header_paints_none_of_the_header() {
         }),
     );
     let page = Viewport::new(position, (PinnedHeaderSliver::new(header), rows));
-    let mut laid = lay_out(page, tight(WIDTH, HEIGHT));
+    let mut t = Tester::mount_unobserved(page, TestWindow::default());
     let mut at = 10.0 * ROW_HEIGHT;
-    let mut tick = |laid: &mut LaidOut| {
+    let mut tick = |t: &mut Bench| {
         at += 3.0;
         writer.set_pixels(at, OffsetWriteCause::Programmatic);
-        laid.pump_report(FRAME)
+        t.pump();
     };
     for _ in 0..3 {
-        tick(&mut laid);
+        tick(&mut t);
     }
-    let (report, cost) = measure(|| {
-        let mut total = FrameReport::default();
-        for _ in 0..FRAMES {
-            total += &tick(&mut laid);
-        }
-        total
-    });
+    let (report, cost) = work(&t.measure(|t| (0..FRAMES).for_each(|_| tick(t))));
+    t.finish();
     let _baseline = hold_report("list_scroll_under_a_pinned_header", &report, &cost);
     let painted = counter(&report, "nodes_painted");
     assert!(
@@ -624,16 +609,21 @@ fn perf_a_warm_scroll_reuses_what_the_earlier_ones_kept() {
 /// heap, from a fresh mount.
 fn scroll_round_trips() -> Vec<HeapCounts> {
     const ROUNDS: u32 = 100;
-    let mut app = mount();
-    app.laid.pump_for(FRAME);
-    (0..ROUNDS)
+    let Mounted { mut t, writer } = mount();
+    t.pump();
+    let scrolls = (0..ROUNDS)
         .flat_map(|_| [1, 0])
         .map(|screen: u32| {
-            app.writer
-                .set_pixels(HEIGHT * f64::from(screen), OffsetWriteCause::Programmatic);
-            measure(|| app.pump_many(2)).1.heap()
+            writer.set_pixels(HEIGHT * f64::from(screen), OffsetWriteCause::Programmatic);
+            let scroll = t.measure(|t| {
+                t.pump();
+                t.pump();
+            });
+            scroll.cost().heap()
         })
-        .collect()
+        .collect();
+    t.finish();
+    scrolls
 }
 
 /// The same frames ask the heap the same on every run, whatever ran before
@@ -692,23 +682,21 @@ fn perf_a_slide_transition_tick_moves_a_layer_without_rebuilding() {
     );
     let app = Align::new(flui_painting::Alignment::TOP_LEFT)
         .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
-    let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
-    laid.enable_semantics();
-    // The scenario counts the frame, not the debug build's check of what it kept.
-    laid.pipeline_owner()
-        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
+    let mut t = Tester::mount_unobserved(app, TestWindow::default());
+    collect_semantics(&mut t);
     // The first frame assembles the semantics tree; the first tick after it
     // grows the buffers a moved subtree's pass keeps. The measured tick is
     // the steady one every later frame of the slide repeats.
     for value in [0.25, 0.375] {
         controller.set_value(value).expect("no build is running");
-        laid.pump_for(FRAME);
+        t.pump();
     }
 
-    let (report, cost) = measure(|| {
+    let (report, cost) = work(&t.measure(|t| {
         controller.set_value(0.5).expect("no build is running");
-        laid.pump_report(FRAME)
-    });
+        t.pump();
+    }));
+    t.finish();
     let _baseline = hold_report("slide_transition_tick", &report, &cost);
     assert_eq!(
         cost.heap(),
@@ -847,7 +835,7 @@ const LABEL_CHANGE_ALLOCATIONS_PER_FRAME: u64 = 40;
 
 /// A label toggling between two strings the text context has kept: each
 /// change shares a kept layout instead of shaping (flui-painting's shape
-/// cache). Held to its own file, so a change that stops the label's layouts
+/// cache). BaselineHold to its own file, so a change that stops the label's layouts
 /// from being shared raises its counts even where the first window above,
 /// which pays for keeping them, stays put.
 #[test]
@@ -1118,19 +1106,19 @@ impl ViewState<FilteredRows> for FilteredRowsState {
 /// of the one frame that makes the edit.
 fn edit_frame(rows: Rows, edit: Edit) -> (FrameReport, Cost) {
     let edited = SharedSignal::new(false);
-    let mut laid = lay_out(
-        FilteredRows {
-            edited: edited.clone(),
-            rows,
-            edit,
-        },
-        tight(WIDTH, HEIGHT),
-    );
-    laid.pump_for(FRAME);
-    measure(|| {
+    let page = FilteredRows {
+        edited: edited.clone(),
+        rows,
+        edit,
+    };
+    let mut t = Tester::mount_unobserved(page, TestWindow::default());
+    t.pump();
+    let edit = t.measure(|t| {
         edited.set(true);
-        laid.pump_report(FRAME)
-    })
+        t.pump();
+    });
+    t.finish();
+    work(&edit)
 }
 
 /// Filtering 3 000 keyed rows down to their even half, the kind of edit a
@@ -1344,24 +1332,22 @@ impl StatelessView for CaretOverRows {
 /// cost of their window.
 fn caret_blinks(rows: usize) -> (FrameReport, Cost) {
     let shown = SharedSignal::new(true);
-    let mut laid = lay_out(
-        CaretOverRows {
-            shown: shown.clone(),
-            rows,
-        },
-        tight(WIDTH, HEIGHT),
-    );
+    let page = CaretOverRows {
+        shown: shown.clone(),
+        rows,
+    };
+    let mut t = Tester::mount_unobserved(page, TestWindow::default());
     for _ in 0..2 {
-        laid.pump_for(FRAME);
+        t.pump();
     }
-    measure(|| {
-        let mut total = FrameReport::default();
+    let blinks = t.measure(|t| {
         for blink in 0..SCALING_FRAMES {
             shown.set(blink % 2 == 1);
-            total += &laid.pump_report(FRAME);
+            t.pump();
         }
-        total
-    })
+    });
+    t.finish();
+    work(&blinks)
 }
 
 /// A caret blink repaints the caret's boundary alone and patches one node,
@@ -1462,17 +1448,16 @@ fn perf_an_idle_frame_leaves_the_retained_scene_alone() {
 fn perf_a_not_shown_retry_republishes_the_held_version() {
     let label = SharedSignal::new(String::from("label"));
     let (position, _writer) = ScrollPosition::with_writer(0.0);
-    let mut laid = lay_out(
-        PerfApp {
-            label: label.clone(),
-            position,
-        },
-        tight(WIDTH, HEIGHT),
-    );
-    laid.enable_semantics();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    let app = PerfApp {
+        label: label.clone(),
+        position,
+    };
+    host.attach(&app).expect("a fresh host takes a root");
+    host.enable_semantics();
     // The lazy band lands a frame after the mount's paint.
     for _ in 0..3 {
-        laid.pump_for(FRAME);
+        let _ = host.pump(FRAME);
     }
     // A shown change first: the scene owner reclaims the chunk it replaced
     // only when the version that held it retires, two frames on, and its first
@@ -1480,21 +1465,21 @@ fn perf_a_not_shown_retry_republishes_the_held_version() {
     // otherwise count.
     label.set(String::from("shown"));
     for _ in 0..3 {
-        laid.pump_for(FRAME);
+        let _ = host.pump(FRAME);
     }
     label.set(String::from("withheld"));
-    laid.leave_unshown(1, flui_testing::host::UnshownFrame::Withdrawn);
-    let withheld = laid.pump_report(FRAME);
+    host.leave_unshown(1, flui_testing::host::UnshownFrame::Withdrawn);
+    let withheld = host.pump_reported(FRAME);
     assert!(
         counter(&withheld, "nodes_painted") > 0,
         "the withheld frame paints the change: {withheld:#?}"
     );
-    let shown = laid.painted_frame_count();
+    let shown = host.sink().submits();
 
-    let (retry, cost) = measure(|| laid.pump_report(FRAME));
+    let (retry, cost) = measure(|| host.pump_reported(FRAME));
     let _baseline = hold_report("not_shown_retry", &retry, &cost);
     assert_eq!(
-        laid.painted_frame_count(),
+        host.sink().submits(),
         shown + 1,
         "the retry shows the withheld frame"
     );
@@ -1574,21 +1559,20 @@ impl StatelessView for VideoApp {
 }
 
 /// [`VideoApp`] mounted and settled, with its label and its textures' feeds.
-fn mount_videos() -> (LaidOut, SharedSignal<String>, Feeds) {
+fn mount_videos() -> (HeadlessHost, SharedSignal<String>, Feeds) {
     let label = SharedSignal::new(String::from("label"));
     let feeds = Feeds::default();
-    let mut laid = lay_out(
-        VideoApp {
-            label: label.clone(),
-            feeds: feeds.clone(),
-        },
-        tight(WIDTH, HEIGHT),
-    );
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    let app = VideoApp {
+        label: label.clone(),
+        feeds: feeds.clone(),
+    };
+    host.attach(&app).expect("a fresh host takes a root");
     for _ in 0..3 {
-        laid.pump_for(FRAME);
+        let _ = host.pump(FRAME);
     }
     assert_eq!(feeds.borrow().len(), 2, "both textures registered");
-    (laid, label, feeds)
+    (host, label, feeds)
 }
 
 /// Feeds texture `index` of `feeds` a one-pixel frame of `shade`.
@@ -1602,9 +1586,9 @@ fn feed(feeds: &Feeds, index: usize, shade: u8) {
 
 /// The texture frames the sink took with the frame it presented last, as
 /// `(texture index, shade)` in the order the textures were registered.
-fn frames_taken(laid: &LaidOut, feeds: &Feeds) -> Vec<(usize, u8)> {
+fn frames_taken(host: &HeadlessHost, feeds: &Feeds) -> Vec<(usize, u8)> {
     let feeds = feeds.borrow();
-    let mut frames: Vec<(usize, u8)> = laid
+    let mut frames: Vec<(usize, u8)> = host
         .sink()
         .textures()
         .frames
@@ -1622,8 +1606,8 @@ fn frames_taken(laid: &LaidOut, feeds: &Feeds) -> Vec<(usize, u8)> {
     frames
 }
 
-fn shown_version(laid: &LaidOut) -> flui_layer::SceneVersionId {
-    laid.sink().version().expect("a version was presented").id()
+fn shown_version(host: &HeadlessHost) -> flui_layer::SceneVersionId {
+    host.sink().version().expect("a version was presented").id()
 }
 
 /// A texture frame with nothing changed in the tree publishes the version the
@@ -1635,15 +1619,15 @@ fn shown_version(laid: &LaidOut) -> flui_layer::SceneVersionId {
 /// `a_texture_frame_reaches_the_slot_as_its_users_damage`.
 #[test]
 fn perf_a_texture_frame_republishes_the_held_version() {
-    let (mut laid, _label, feeds) = mount_videos();
+    let (mut host, _label, feeds) = mount_videos();
     // The first frame grows the sink's buffer to its working size.
     feed(&feeds, 0, 8);
-    laid.pump_for(FRAME);
-    let shown = shown_version(&laid);
-    let submits = laid.painted_frame_count();
+    let _ = host.pump(FRAME);
+    let shown = shown_version(&host);
+    let submits = host.sink().submits();
 
     feed(&feeds, 0, 9);
-    let (report, cost) = measure(|| laid.pump_report(FRAME));
+    let (report, cost) = measure(|| host.pump_reported(FRAME));
     let _baseline = hold_report("texture_frame", &report, &cost);
     assert_eq!(
         cost.heap(),
@@ -1663,16 +1647,16 @@ fn perf_a_texture_frame_republishes_the_held_version() {
         assert_eq!(counter(&report, name), 0, "{name}: {report:#?}");
     }
     assert_eq!(
-        laid.painted_frame_count(),
+        host.sink().submits(),
         submits + 1,
         "the texture frame is published"
     );
-    assert_eq!(shown_version(&laid), shown, "as the version already held");
-    assert_eq!(frames_taken(&laid, &feeds), [(0, 9)]);
+    assert_eq!(shown_version(&host), shown, "as the version already held");
+    assert_eq!(frames_taken(&host, &feeds), [(0, 9)]);
 
-    laid.pump_for(FRAME);
+    let _ = host.pump(FRAME);
     assert_eq!(
-        laid.painted_frame_count(),
+        host.sink().submits(),
         submits + 1,
         "a frame with no texture frame waiting publishes nothing"
     );
@@ -1719,25 +1703,25 @@ fn an_idle_frame_after_a_texture_frame_publishes_nothing() {
 /// which carries the newest frame of each texture and builds nothing.
 #[test]
 fn texture_frames_between_two_frames_go_out_in_one_publication() {
-    let (mut laid, _label, feeds) = mount_videos();
-    let shown = shown_version(&laid);
-    let submits = laid.painted_frame_count();
+    let (mut host, _label, feeds) = mount_videos();
+    let shown = shown_version(&host);
+    let submits = host.sink().submits();
 
     feed(&feeds, 0, 1);
     feed(&feeds, 0, 2);
     feed(&feeds, 1, 3);
-    let report = laid.pump_report(FRAME);
+    let report = host.pump_reported(FRAME);
     assert_eq!(counter(&report, "builds_run"), 0, "{report:#?}");
     assert_eq!(counter(&report, "nodes_painted"), 0, "{report:#?}");
-    assert_eq!(laid.painted_frame_count(), submits + 1, "one publication");
-    assert_eq!(shown_version(&laid), shown);
+    assert_eq!(host.sink().submits(), submits + 1, "one publication");
+    assert_eq!(shown_version(&host), shown);
     assert_eq!(
-        frames_taken(&laid, &feeds),
+        frames_taken(&host, &feeds),
         [(0, 2), (1, 3)],
         "the newest frame of each texture"
     );
-    laid.pump_for(FRAME);
-    assert_eq!(laid.painted_frame_count(), submits + 1, "and no other");
+    let _ = host.pump(FRAME);
+    assert_eq!(host.sink().submits(), submits + 1, "and no other");
 }
 
 /// A texture frame fed while the tree has a change to draw goes out with that
@@ -1745,29 +1729,29 @@ fn texture_frames_between_two_frames_go_out_in_one_publication() {
 /// publication, and no repaint of the texture.
 #[test]
 fn a_texture_frame_rides_the_frame_of_a_tree_change() {
-    let (mut laid, label, feeds) = mount_videos();
+    let (mut host, label, feeds) = mount_videos();
     label.set(String::from("first"));
-    let alone = laid.pump_report(FRAME);
+    let alone = host.pump_reported(FRAME);
     assert!(
         counter(&alone, "nodes_painted") > 0,
         "the label repaints: {alone:#?}"
     );
-    let submits = laid.painted_frame_count();
-    let before = shown_version(&laid);
+    let submits = host.sink().submits();
+    let before = shown_version(&host);
 
     label.set(String::from("other"));
     feed(&feeds, 1, 7);
-    let report = laid.pump_report(FRAME);
-    assert_eq!(laid.painted_frame_count(), submits + 1, "one publication");
-    assert_ne!(shown_version(&laid), before, "of the label's new version");
-    assert_eq!(frames_taken(&laid, &feeds), [(1, 7)]);
+    let report = host.pump_reported(FRAME);
+    assert_eq!(host.sink().submits(), submits + 1, "one publication");
+    assert_ne!(shown_version(&host), before, "of the label's new version");
+    assert_eq!(frames_taken(&host, &feeds), [(1, 7)]);
     assert_eq!(
         counter(&report, "nodes_painted"),
         counter(&alone, "nodes_painted"),
         "the texture does not repaint: {report:#?}"
     );
-    laid.pump_for(FRAME);
-    assert_eq!(laid.painted_frame_count(), submits + 1, "and no other");
+    let _ = host.pump(FRAME);
+    assert_eq!(host.sink().submits(), submits + 1, "and no other");
 }
 
 /// What a `Semantics` with one action adds to the `Text` it holds in a
@@ -2097,7 +2081,7 @@ impl StatelessView for HoverList {
 
 /// Moves the mouse to the middle of row `row`. The host plays the move on its
 /// clock, a frame at the end of each tick, and drains what those frames queued.
-fn hover_row(t: &mut Tester<Headless<Unobserved>>, row: usize) {
+fn hover_row(t: &mut Bench, row: usize) {
     let at = LogicalPoint::new(WIDTH / 2.0, (row as f64 + 0.5) * ROW_HEIGHT);
     t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
 }
@@ -2575,7 +2559,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
     let one_line = Gesture::new()
         .wheel(Wheel::at(LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0)).lines(0.0, 1.0))
         .build();
-    let notch = |t: &mut Tester<Headless<Unobserved>>| {
+    let notch = |t: &mut Tester<Headless<UnobservedWindow>>| {
         t.perform(&one_line);
         t.pump_for(Duration::from_millis(300));
     };

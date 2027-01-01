@@ -9,7 +9,7 @@ use parley::style::{
     StyleProperty,
 };
 
-use super::Unpainted;
+use super::NoBrush;
 use super::family::family;
 use crate::text_layout::fallback_chain::{Han, shaping_language};
 use crate::typography::{FontStyle, OpenTypeTag, TextLanguage, TextStyle};
@@ -35,7 +35,7 @@ impl Strut {
     const LINE_HEIGHT: u8 = 1 << 6;
 
     /// The kind of a property that sizes a run's box, or `None`.
-    pub(super) fn kind(property: &StyleProperty<'_, Unpainted>) -> Option<u8> {
+    pub(super) fn kind(property: &StyleProperty<'_, NoBrush>) -> Option<u8> {
         Some(match property {
             StyleProperty::FontFamily(_) => Self::FAMILY,
             StyleProperty::FontSize(_) => Self::SIZE,
@@ -48,11 +48,11 @@ impl Strut {
         })
     }
 
-    pub(super) fn shapes_the_box(property: &StyleProperty<'_, Unpainted>) -> bool {
+    pub(super) fn shapes_the_box(property: &StyleProperty<'_, NoBrush>) -> bool {
         Self::kind(property).is_some()
     }
 
-    pub(super) fn of(first_text: &[StyleProperty<'_, Unpainted>]) -> Self {
+    pub(super) fn of(first_text: &[StyleProperty<'_, NoBrush>]) -> Self {
         Self {
             first: first_text
                 .iter()
@@ -64,7 +64,7 @@ impl Strut {
 
     /// Whether the first text's value replaces this root property at the root, in which case
     /// the root's value goes over the text after the first.
-    pub(super) fn takes(&mut self, property: &StyleProperty<'_, Unpainted>) -> bool {
+    pub(super) fn takes(&mut self, property: &StyleProperty<'_, NoBrush>) -> bool {
         match Self::kind(property) {
             Some(kind) if self.first & kind != 0 => {
                 self.root |= kind;
@@ -76,7 +76,7 @@ impl Strut {
 
     /// Parley's defaults for the kinds the first text sets and the root does not, which the
     /// text after the first gets back. The root always holds a family, a size and a line height.
-    pub(super) fn unset_by_root(&self) -> impl Iterator<Item = StyleProperty<'static, Unpainted>> {
+    pub(super) fn unset_by_root(&self) -> impl Iterator<Item = StyleProperty<'static, NoBrush>> {
         let unset = self.first & !self.root;
         [
             (Self::WEIGHT, StyleProperty::FontWeight(FontWeight::NORMAL)),
@@ -110,7 +110,7 @@ pub(super) fn properties<'a>(
     default: Option<&TextStyle>,
     adjustment: i32,
     host_han: Option<Han>,
-    properties: &mut Vec<StyleProperty<'a, Unpainted>>,
+    properties: &mut Vec<StyleProperty<'a, NoBrush>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
     if style.font_family().is_some() || !style.font_family_fallback().is_empty() {
@@ -176,10 +176,7 @@ pub(super) fn properties<'a>(
 }
 
 /// `language` as Parley takes it: under the key of its own Han faces, where it has such.
-pub(super) fn locale<'a>(
-    language: TextLanguage,
-    host: Option<Han>,
-) -> StyleProperty<'a, Unpainted> {
+pub(super) fn locale<'a>(language: TextLanguage, host: Option<Han>) -> StyleProperty<'a, NoBrush> {
     StyleProperty::Locale(Some(shaping_language(language, host)))
 }
 

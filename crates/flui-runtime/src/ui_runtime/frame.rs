@@ -797,7 +797,7 @@ impl UiRuntime {
         presentation.tell_time_line(FrameFact::SceneBegan);
         let produced = scene.apply(target);
         let outcome = match produced {
-            crate::presentation_scene::Produced::Applied { version, released } => {
+            crate::presentation_scene::PatchOutcome::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
                 presentation.pipeline().scene_applied(scene.owner());
@@ -814,7 +814,7 @@ impl UiRuntime {
                 presentation.scene.restock(released);
                 FramePaintOutcome::Painted(publication)
             }
-            crate::presentation_scene::Produced::Refused { released, retry } => {
+            crate::presentation_scene::PatchOutcome::Refused { released, retry } => {
                 drop(scene);
                 drop(released);
                 // A second refusal in a row is not cured by a rebuild: the frame
@@ -1369,7 +1369,7 @@ impl UiRuntime {
         // this method raised it. Reason, found by a production-sequence
         // probe rather than assumed:
         // `draw_frame_entered`'s own tick already ran (this method called
-        // it above), so `presentation.vsync().has_running()` here reads
+        // it above), so `animation_asks_next_frame()` here reads
         // the SAME post-tick state the ticker's should-schedule-tick check
         // reads — but `mark_rendered()` unconditionally clears
         // `needs_redraw` to `false`, and a `wake_frame()` call made BEFORE
@@ -1391,13 +1391,18 @@ impl UiRuntime {
         // under backpressure into one wake, same as before this move) —
         // only the ordering relative to `mark_rendered()` changed.
         for presentation in self.presentations.iter() {
-            let ticks = presentation.vsync().has_running() && !presentation.motion_is_paused();
+            delivery_panic.contain(|| presentation.settle_next_tick());
+            let ticks = presentation.animation_asks_next_frame();
             // A motion track the window's frames move wants the next one as a ticker does.
             let tracks = tracks_move && presentation.id() == producer.id();
             if (ticks || tracks)
                 && self.scheduler.frames_enabled()
                 && presentation.text_preparation.borrow().segment.is_none()
+                && !presentation.closing_requested.get()
                 && !presentation.clock().is_hidden()
+                && !presentation.device_abandoned()
+                && !presentation.frames_in_flight().is_saturated()
+                && presentation.failure_retry_at().is_none()
             {
                 presentation.clock().mark_demand(DemandKind::Animation);
                 if presentation.clock().try_arm_redraw_request() {

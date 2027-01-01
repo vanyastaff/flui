@@ -4,7 +4,7 @@
   under their areas: `pointer` to `flui_platform::input::pointer`, `keyboard` to
   `flui_platform::input::keyboard`, `input_capabilities` to `flui_platform::input::capabilities`,
   `input_regions` to `flui_platform::input::regions`, `text_store` to
-  `flui_platform::text::store`, `data_transfer` to `flui_platform::transfer::data`, `drag` to
+  `flui_platform::text::store`, `data_transfer` to `flui_platform::transfer`, `drag` to
   `flui_platform::transfer::drag` and `os_options` to `flui_platform::window::os_options`. The
   names re-exported at the crate root keep their paths (`flui_platform::WindowOptions`), and the
   facade's `flui::platform` paths and `flui-sdk`'s are unchanged.

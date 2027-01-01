@@ -76,7 +76,7 @@ impl Canvas {
     /// Sets the transform matrix directly, in place of the one the canvas
     /// had. What is drawn next no longer follows the transform a lent
     /// recording started under
-    /// ([`Recorded::moves_with_start`](super::Recorded::moves_with_start)). A
+    /// ([`CanvasRecording::moves_with_start`](super::CanvasRecording::moves_with_start)). A
     /// matrix with a perspective row refuses what is recorded under it, as
     /// [`Self::transform`] states.
     pub fn set_transform<T: Into<Matrix4>>(&mut self, transform: T) {
@@ -87,7 +87,7 @@ impl Canvas {
 
     /// Returns the current transform matrix. It names where the canvas is,
     /// so what is drawn after reading it may not move with a lent recording
-    /// ([`Recorded::moves_with_start`](super::Recorded::moves_with_start)).
+    /// ([`CanvasRecording::moves_with_start`](super::CanvasRecording::moves_with_start)).
     #[inline]
     #[must_use]
     pub fn transform_matrix(&self) -> Matrix4 {

@@ -3,7 +3,7 @@
 
 use super::agent_held::Frameless;
 use super::{DrainReport, UiRuntime};
-use crate::pump::{FrameClockSource, FrameOutcome};
+use crate::pump::{FrameClockSource, PumpOutcome};
 use crate::sink::FrameSink;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 
@@ -219,7 +219,7 @@ impl UiRuntime {
         &mut self,
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
-    ) -> FrameOutcome {
+    ) -> PumpOutcome {
         self.pump_entered(clock, sink)
     }
 
@@ -227,7 +227,7 @@ impl UiRuntime {
         &self,
         clock: &mut dyn FrameClockSource,
         sink: &mut dyn FrameSink,
-    ) -> FrameOutcome {
+    ) -> PumpOutcome {
         // Records a tap admitted reentrantly wait for this owner turn.
         self.begin_recorded_input();
         self.deliver_input_records();
@@ -273,7 +273,7 @@ impl UiRuntime {
                     },
                     || ui_runtime.render_frame(sink),
                 );
-                FrameOutcome::new(presented)
+                PumpOutcome::new(presented)
             })
         });
         let admitted = frame_time.is_some();

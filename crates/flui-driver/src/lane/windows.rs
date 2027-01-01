@@ -109,7 +109,7 @@ mod lane {
     use super::guard::WindowsGuard;
     use super::held::{HeldButtons, HeldKeys, KeyInput, Keystroke};
     use super::keys::{self, KeyName, VirtualKey};
-    use super::safety::{self, Desk, Held, Landing, Refusal};
+    use super::safety::{self, Desk, Landing, LaneHolds, Refusal};
     use super::win32::{self, DeviceUnits, Hwnd, PointerDevice as SyntheticDevice};
     use super::{capture, screen, send_input, uia};
     use crate::coordinates::{DevicePoint, WindowGeometry};
@@ -117,7 +117,7 @@ mod lane {
     use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::pacing::ECHO_WITHIN;
     use crate::lane::{
-        AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
+        AccessibilityApi, ActingInput, ActivityGuard, DeliveryCount, Lane, LaneCapabilities,
         PositionFidelity, SendFailure, uninterrupted,
     };
     use crate::steps::OsEvent;
@@ -303,8 +303,8 @@ mod lane {
         }
 
         /// What the lane holds, as the safety rules read it.
-        fn held(&self) -> Held {
-            Held {
+        fn held(&self) -> LaneHolds {
+            LaneHolds {
                 buttons: self.buttons.bits(),
                 keys: self.keys.held().to_vec(),
             }
@@ -371,7 +371,7 @@ mod lane {
             &mut self,
             window: Hwnd,
             input: &KeyInput,
-            delivered: &mut Delivered,
+            delivered: &mut DeliveryCount,
         ) -> Result<()> {
             for stroke in self.keys.plan(input) {
                 self.checked(window, None)?;
@@ -392,7 +392,7 @@ mod lane {
             &mut self,
             button: PointerButton,
             pressed: bool,
-            delivered: &mut Delivered,
+            delivered: &mut DeliveryCount,
         ) -> Result<()> {
             let swapped = win32::buttons_swapped();
             let physical = match button {
@@ -425,7 +425,7 @@ mod lane {
             &mut self,
             window: Hwnd,
             event: &OsEvent,
-            delivered: &mut Delivered,
+            delivered: &mut DeliveryCount,
         ) -> Result<()> {
             match event {
                 OsEvent::PointerMove {
@@ -615,13 +615,13 @@ mod lane {
         }
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
-            self.send_counted(event, &mut Delivered::default())
+            self.send_counted(event, &mut DeliveryCount::default())
         }
 
         /// A key event or text is a keystroke or several, a button, a contact's press or release
         /// and a turn of the wheel one input each, each said once Windows took it, so text cut
         /// part way is partly sent.
-        fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+        fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
             // `send_guarded` refuses it first; a caller that sends directly hears the same.
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));

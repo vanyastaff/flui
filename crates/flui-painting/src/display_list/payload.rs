@@ -288,9 +288,9 @@ impl Payload for SpatialPlacement {}
 pub(crate) use private::StoredPayload;
 
 mod private {
-    use flui_foundation::reached::Reached;
+    use flui_foundation::reached::ReachedMark;
 
-    use super::super::recorded::{MarkedKind, Recorded};
+    use super::super::recorded::{MarkedKind, RecordedPayload};
 
     use super::{
         AreaMesh, BorderBand, ColorFilter, DrawnLines, ImageNineSlicePlacement,
@@ -301,21 +301,21 @@ mod private {
     /// One entry of a list's payload buffer.
     #[derive(Debug, Clone)]
     pub enum StoredPayload {
-        Path(Recorded<Path>),
-        RRect(Recorded<RRect>),
-        RSuperellipse(Recorded<RSuperellipse>),
-        NestedRRects(Recorded<NestedRRects>),
-        BorderBand(Recorded<BorderBand>),
-        ImageRegion(Recorded<ImageRegionPlacement>),
-        ImageNineSlice(Recorded<ImageNineSlicePlacement>),
-        Texture(Recorded<TexturePlacement>),
-        Vertices(Recorded<VertexMesh>),
-        MeshGradient(Recorded<MeshGradient>),
-        Lines(Recorded<DrawnLines>),
-        Areas(Recorded<AreaMesh>),
-        Atlas(Recorded<SpriteAtlas>),
-        ColorFilter(Recorded<ColorFilter>),
-        Spatial(Recorded<SpatialPlacement>),
+        Path(RecordedPayload<Path>),
+        RRect(RecordedPayload<RRect>),
+        RSuperellipse(RecordedPayload<RSuperellipse>),
+        NestedRRects(RecordedPayload<NestedRRects>),
+        BorderBand(RecordedPayload<BorderBand>),
+        ImageRegion(RecordedPayload<ImageRegionPlacement>),
+        ImageNineSlice(RecordedPayload<ImageNineSlicePlacement>),
+        Texture(RecordedPayload<TexturePlacement>),
+        Vertices(RecordedPayload<VertexMesh>),
+        MeshGradient(RecordedPayload<MeshGradient>),
+        Lines(RecordedPayload<DrawnLines>),
+        Areas(RecordedPayload<AreaMesh>),
+        Atlas(RecordedPayload<SpriteAtlas>),
+        ColorFilter(RecordedPayload<ColorFilter>),
+        Spatial(RecordedPayload<SpatialPlacement>),
     }
 
     impl StoredPayload {
@@ -364,15 +364,15 @@ mod private {
         ($($kind:ident => $entry:ident),* $(,)?) => {
             $(impl MarkedKind for $kind {
                 #[inline]
-                fn mark() -> &'static Reached {
-                    static RECORDED: Reached = Reached::new();
+                fn mark() -> &'static ReachedMark {
+                    static RECORDED: ReachedMark = ReachedMark::new();
                     &RECORDED
                 }
             }
 
             impl Sealed for $kind {
                 fn into_stored(self) -> StoredPayload {
-                    StoredPayload::$entry(Recorded::new(self))
+                    StoredPayload::$entry(RecordedPayload::new(self))
                 }
 
                 #[inline]

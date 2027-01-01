@@ -36,12 +36,12 @@ use super::keys::KeyStep;
 use super::order::ReadingOrder;
 use super::shown::LaidParagraph;
 use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
-use crate::support::command_modifiers;
 use crate::surface_point::surface_point_in_root;
 use crate::text::editable_text::is_apple;
 use flui_view::environment::GesturePolicy;
@@ -104,7 +104,7 @@ impl CaretMemory {
     /// What a pointer selection whose moving end is `extent` leaves: the
     /// affinity of `hit` when the end is where the pointer hit, so an end
     /// dropped at a soft wrap stays on the line it ends.
-    fn after_hit(extent: &DocumentPosition, hit: &Hit) -> Self {
+    fn after_hit(extent: &DocumentPosition, hit: &TextHit) -> Self {
         Self {
             upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
             column: None,
@@ -114,7 +114,7 @@ impl CaretMemory {
 }
 
 /// Where the pointer hit a text, and on which side of a soft wrap.
-pub(super) struct Hit {
+pub(super) struct TextHit {
     pub(super) at: DocumentPosition,
     affinity: TextAffinity,
 }
@@ -342,7 +342,7 @@ impl SelectionModel {
         &self,
         ordered: &ReadingOrder,
         pointer: Offset<f64>,
-    ) -> Option<Hit> {
+    ) -> Option<TextHit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let global = surface_point_in_root(&pipeline, &self.anchor, pointer)?;
         self.position_at(ordered, global)
@@ -352,7 +352,11 @@ impl SelectionModel {
     /// under it, the innermost where one is nested in another, else in the nearest text, nearer by
     /// line first. A text is where the paragraphs around it show it, so one a paragraph clips away
     /// is under no pointer.
-    pub(super) fn position_at(&self, ordered: &ReadingOrder, global: Offset<f64>) -> Option<Hit> {
+    pub(super) fn position_at(
+        &self,
+        ordered: &ReadingOrder,
+        global: Offset<f64>,
+    ) -> Option<TextHit> {
         let pipeline = self.pipeline.borrow().clone()?;
         let nearest = pipeline.try_with_layout(|owner| {
             ordered
@@ -384,7 +388,7 @@ impl SelectionModel {
                     Some((
                         distance,
                         rank,
-                        Hit {
+                        TextHit {
                             at: text.at(hit.offset),
                             affinity: hit.affinity,
                         },

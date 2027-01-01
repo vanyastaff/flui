@@ -27,7 +27,7 @@
 //! registry's settle is held to zero allocations here too, since only this
 //! target counts the heap.
 
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
@@ -47,8 +47,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_testing::FrameReport;
 use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
-use flui_testing::perf::{Baselines, Cost, Held, measure};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::perf::{BaselineHold, Baselines, Cost, measure};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::{ElementKind, ItemBuilder};
 use flui_view::persist::Revision;
@@ -56,7 +56,7 @@ use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, KeepAliveHandle,
-    KeepAliveLease, LifecycleContext, Provided, ProvidedValue, RenderObjectContext, RenderView,
+    KeepAliveLease, LifecycleContext, ProvidedSlot, ProvidedValue, RenderObjectContext, RenderView,
     Signal, SignalWriteExt as _, StatefulView, StatelessView, View, ViewExt as _, ViewState,
 };
 
@@ -109,7 +109,7 @@ const SCALING_FRAMES: u32 = 8;
 /// The rows of the inherited scenario that depend on the provider above them.
 const DEPENDENTS: usize = 10;
 
-type UnobservedTester = Tester<Headless<Unobserved>>;
+type UnobservedTester = Tester<Headless<UnobservedWindow>>;
 
 /// Stacks its children top to bottom.
 #[derive(Clone)]
@@ -386,7 +386,7 @@ impl ViewState<Publisher> for PublisherState {
         view.child.clone()
     }
 
-    fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         let value = self.value.get(ctx);
         values.value(Tint(value));
         // A second type no row reads, so a rebuild fills both spare slots.
@@ -447,7 +447,7 @@ fn hold_on_both_sizes(
     small_name: &str,
     large_name: &str,
     cost: impl Fn(usize) -> (FrameReport, FrameReport, Cost),
-) -> ([Held; 2], FrameReport) {
+) -> ([BaselineHold; 2], FrameReport) {
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small_window, small) = cost(small_rows);
     let (large_work, large_window, large) = cost(large_rows);
@@ -936,9 +936,12 @@ impl StatelessView for SignalLeaf {
     }
 }
 
+/// The window a cost is counted in, with nothing reading it.
+type Bench = Tester<Headless<UnobservedWindow>>;
+
 /// `readers` leaves that read one signal, with the frames the owner asked for counted.
 struct OneSignal {
-    laid: flui_testing::widgets::LaidOut,
+    t: Bench,
     sig: Signal<u32>,
     writer: flui_view::WriterSource,
     builds: Rc<std::cell::Cell<usize>>,
@@ -947,13 +950,13 @@ struct OneSignal {
 
 impl OneSignal {
     fn mount(readers: usize) -> Self {
-        let mut laid =
-            flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
-        let (graph, writer) = laid
-            .with_build_owner_mut(|owner| (owner.signal_graph().clone(), owner.writer_source()));
+        let mut t = Tester::mount_unobserved(Leaf, WindowSpec::new(100, 100));
+        let (graph, writer) = t
+            .platform()
+            .with_build_owner(|owner| (owner.signal_graph().clone(), owner.writer_source()));
         let sig = graph.signal(0u32);
         let builds = Rc::new(std::cell::Cell::new(0));
-        laid.pump_widget(Column {
+        t.replace_root(Column {
             children: (0..readers)
                 .map(|_| {
                     BoxedView::new(SignalLeaf {
@@ -965,14 +968,14 @@ impl OneSignal {
         });
         let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&frames);
-        laid.with_build_owner_mut(|owner| {
+        t.platform().with_build_owner(|owner| {
             owner.set_on_build_scheduled(move || {
                 counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             });
         });
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         Self {
-            laid,
+            t,
             sig,
             writer,
             builds,
@@ -1000,14 +1003,14 @@ fn write_cost(readers: usize) -> Cost {
     let mut mounted = OneSignal::mount(readers);
     for turn in 0..2 {
         mounted.write(turn + 1);
-        mounted.laid.pump_for(Duration::from_millis(16));
+        mounted.t.pump();
     }
     let ((), cost) = measure(|| {
         for value in 0..WRITES_PER_TURN {
             mounted.write(10 + value);
         }
     });
-    mounted.laid.pump_for(Duration::from_millis(16));
+    mounted.t.pump();
     cost
 }
 
@@ -1045,7 +1048,7 @@ fn a_thousand_writes_in_one_turn_ask_for_one_frame_and_build_once() {
     );
     let mut mounted = OneSignal::mount(1);
     mounted.write(1);
-    mounted.laid.pump_for(Duration::from_millis(16));
+    mounted.t.pump();
     let (frames, builds) = (mounted.frames(), mounted.builds.get());
     let ((), cost) = measure(|| {
         for value in 0..1_000 {
@@ -1054,7 +1057,7 @@ fn a_thousand_writes_in_one_turn_ask_for_one_frame_and_build_once() {
     });
     assert_eq!(mounted.frames() - frames, 1, "the burst asks for one frame");
     assert_eq!(cost.heap().allocations, 0, "the writes allocate");
-    mounted.laid.pump_for(Duration::from_millis(16));
+    mounted.t.pump();
     assert_eq!(
         mounted.builds.get() - builds,
         1,
@@ -1098,18 +1101,18 @@ impl ViewState<OwningRow> for OwningRowState {
 /// The bytes live after `rows` rows are mounted and the owner gave back its spare room.
 fn live_bytes_of_rows(rows: usize, reads: bool) -> u64 {
     let before = HeapCounts::now();
-    let mut laid = flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
-    laid.pump_widget(Column {
+    let mut t = Tester::mount_unobserved(Leaf, WindowSpec::new(100, 100));
+    t.replace_root(Column {
         children: (0..rows)
             .map(|_| BoxedView::new(OwningRow { reads }))
             .collect(),
     });
-    laid.pump_for(Duration::from_millis(16));
-    laid.with_build_owner_mut(|owner| {
+    t.pump();
+    t.platform().with_build_owner(|owner| {
         owner.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
     });
     let live = HeapCounts::now().since(before).live_bytes;
-    drop(laid);
+    drop(t);
     live
 }
 
@@ -1417,8 +1420,10 @@ impl View for ReadsTwenty {
 #[test]
 fn twenty_fields_of_one_model_are_one_edge_and_one_allocation() {
     assert!(CountingAllocator::is_installed());
-    let mut laid = flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
-    let graph = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    let mut t = Tester::mount_unobserved(Leaf, WindowSpec::new(100, 100));
+    let graph = t
+        .platform()
+        .with_build_owner(|owner| owner.signal_graph().clone());
     // A slot made and given back, so the model's creation finds the arena's room.
     let warm = graph.model(Twenty::default());
     graph.release(warm.slot());
@@ -1429,8 +1434,8 @@ fn twenty_fields_of_one_model_are_one_edge_and_one_allocation() {
     assert_eq!(fielded.allocations, 0, "a field is none: {fielded:?}");
     assert_eq!(field.slot(), model.slot());
 
-    laid.pump_widget(ReadsTwenty { model });
-    laid.pump_for(Duration::from_millis(16));
+    t.replace_root(ReadsTwenty { model });
+    t.pump();
     assert_eq!(
         graph.readers_of(model.slot()).len(),
         1,

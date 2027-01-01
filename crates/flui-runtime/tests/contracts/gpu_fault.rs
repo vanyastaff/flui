@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use flui_foundation::{FrameEpoch, GpuFault, PresentationAddress};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
-use flui_runtime::sink::{FrameSettlement, Settled, SubmitVerdict};
+use flui_runtime::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
 
@@ -142,7 +142,7 @@ fn a_settlement_carrying_a_gpu_fault_delivers_gpu_fault() {
             FrameSettlement::new(address, epoch, SubmitVerdict::Retry)
                 .fault(Some(GpuFault::Validation))
         ),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         &reports.borrow()[..],
@@ -165,7 +165,7 @@ fn a_refused_frame_without_a_fault_reports_no_gpu_fault() {
 /// consecutive failure streak across optimistic commits, reports
 /// `FrameFailureKind::GpuFault` (after `DeviceLost` on a lost device), arms a
 /// redraw, and rejects duplicate, unknown, zero-epoch, non-failure, or
-/// cross-runtime corrections as `Settled::Stale` (ADR-0460 §1, §2).
+/// cross-runtime corrections as `SettleOutcome::Stale` (ADR-0460 §1, §2).
 #[test]
 fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
     let (mut runtime, reports) = runtime_with_reports();
@@ -191,7 +191,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
             SubmitVerdict::Presented,
             GpuFault::Validation,
         ),
-        Settled::Stale
+        SettleOutcome::Stale
     );
     assert_eq!(
         runtime.correct_settled_frame(
@@ -200,7 +200,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
             SubmitVerdict::Retry,
             GpuFault::Validation,
         ),
-        Settled::Stale
+        SettleOutcome::Stale
     );
     assert_eq!(
         runtime.correct_settled_frame(
@@ -209,7 +209,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
             SubmitVerdict::Retry,
             GpuFault::Validation,
         ),
-        Settled::Stale
+        SettleOutcome::Stale
     );
     let other_runtime = UiRuntime::for_test();
     assert_eq!(
@@ -222,7 +222,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
             SubmitVerdict::Retry,
             GpuFault::Validation,
         ),
-        Settled::Stale
+        SettleOutcome::Stale
     );
     assert_eq!(&reports.borrow()[..], []);
 
@@ -230,13 +230,13 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
     assert_eq!(
         runtime
             .correct_settled_frame(address, epoch1, SubmitVerdict::Retry, GpuFault::OutOfMemory,),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(runtime.needs_redraw(), "a late Retry arms a redraw");
     assert_eq!(
         runtime
             .correct_settled_frame(address, epoch1, SubmitVerdict::Retry, GpuFault::OutOfMemory,),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "an already-corrected epoch is not applied twice"
     );
 
@@ -245,7 +245,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
     assert_eq!(
         runtime
             .correct_settled_frame(address, epoch2, SubmitVerdict::Failed, GpuFault::Validation,),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         runtime.correct_settled_frame(
@@ -254,7 +254,7 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
             SubmitVerdict::DeviceLost,
             GpuFault::Internal,
         ),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         &reports.borrow()[..],
@@ -314,7 +314,7 @@ fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
                 SubmitVerdict::Retry,
                 GpuFault::Validation,
             ),
-            Settled::Applied
+            SettleOutcome::Applied
         );
         pump(&mut runtime, &mut failing, 3);
         assert_eq!(failing.epochs.len(), 3, "third live failure ran");
@@ -359,7 +359,7 @@ fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
                 SubmitVerdict::Retry,
                 GpuFault::OutOfMemory,
             ),
-            Settled::Applied
+            SettleOutcome::Applied
         );
         pump(&mut runtime, &mut failing, 4);
         assert_eq!(failing.epochs.len(), 3, "third live failure ran");

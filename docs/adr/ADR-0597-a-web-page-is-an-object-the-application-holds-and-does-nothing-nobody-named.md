@@ -54,7 +54,7 @@ let help = WebPage::open(ctx, HttpUrl::try_new("https://flui.rs/help")?, WebPage
 // in `build`
 WebView::new(&help).placeholder(Spinner::new())
 
-help.shown().get(ctx);        // Told<Shown>: Shown::{Address(HttpUrl), Text}, of what is shown and not of what was asked for
+help.shown().get(ctx);        // Told<WebContent>: WebContent::{Address(HttpUrl), Text}, of what is shown and not of what was asked for
 help.title().get(ctx);        // Told<Rc<str>>
 help.can_go_back().get(ctx);  // Told<bool>, as can_go_forward
 help.loading().get(ctx);      // Loading::{Idle, Started, Finished, Failed(why), Refused(address)}
@@ -62,7 +62,7 @@ help.engine().get(ctx);       // PageEngine::{None, Making, Live, Lost(why), Ref
 help.load(url); help.show_text(html); help.go_back(); help.go_forward(); help.reload(); help.stop();
 ```
 
-Each fact is a signal of its own, so a widget that shows the title is not built again for the progress. A fact the engine never tells is `Told::Never`, one not told yet `Told::NotYet`.
+Each fact is a signal of its own, so a widget that shows the title is not built again for the progress. A fact the engine never tells is `EngineFact::Never`, one not told yet `EngineFact::NotYet`.
 
 A command is a change of state and not an entry of a queue: a page has one target, the address or the text asked for last, and an engine that has come takes
 that one. Nothing is loaded before the page is first shown. Back, forward and stop reach a live engine and are nothing otherwise. `load`,

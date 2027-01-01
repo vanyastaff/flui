@@ -157,11 +157,11 @@ struct Observation {
     /// Whether [`Self::catch_up`] waits in the post-frame lane.
     queued: Cell<bool>,
     /// What the callback was told last.
-    told: RefCell<Told>,
+    told: RefCell<ReportedAnchor>,
 }
 
 /// What the callback of an observer was told last, and what it was read from.
-struct Told {
+struct ReportedAnchor {
     /// The place, `None` before the first report.
     place: Option<TextAnchorGeometry>,
     /// The absences ([`LeaderWatch::absence_epoch`]) of the watch it was read from: a text that
@@ -190,7 +190,7 @@ impl Observation {
             anchor: RefCell::new(Self::hold(observation, &view.anchor)),
             watch: RefCell::new(None),
             queued: Cell::new(false),
-            told: RefCell::new(Told {
+            told: RefCell::new(ReportedAnchor {
                 place: None,
                 absences: 0,
                 anchor: view.anchor.clone(),
@@ -278,7 +278,7 @@ impl Observation {
             let mut told = self.told.borrow_mut();
             let anew = place.is_some() && (told.anchor != anchor || told.absences != absences);
             let unchanged = told.place == place && !anew;
-            let now = Told {
+            let now = ReportedAnchor {
                 place: place.clone(),
                 absences,
                 anchor,

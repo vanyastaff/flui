@@ -47,7 +47,7 @@ where a line may end though UAX #14 forbids it, with a hyphen (`Hyphen`) or with
 allows it (`Kept`). The text itself is not changed, so no offset is.
 
 Parley has `set_line_break_override`, a function of the two characters beside a place and not of where it is. It is
-called once for each pair of neighbours, in order, but for those a hard break is one of, so `Told` counts the pairs.
+called once for each pair of neighbours, in order, but for those a hard break is one of, so `BreakHints` counts the pairs.
 The table of line ends, the hyphen a line shows and the least width of a text read `Breaks::places`.
 
 ### §2. `WordBreak`

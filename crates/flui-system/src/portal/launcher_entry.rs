@@ -22,7 +22,9 @@ use futures_util::future::select;
 use zbus::Variant;
 
 use super::{AppName, Bus, Portal, lock};
-use crate::taskbar::{EntryState, Honoured, Progress, TaskbarBackend, TaskbarCapability};
+use crate::taskbar::{
+    EntryState, Progress, TaskbarBackend, TaskbarCapabilities, TaskbarCapability,
+};
 
 const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
 
@@ -102,8 +104,8 @@ impl TaskbarBackend for LauncherEntry {
         }
     }
 
-    fn honours(&self) -> Honoured {
-        Honoured::new(true, false, true, false)
+    fn honours(&self) -> TaskbarCapabilities {
+        TaskbarCapabilities::new(true, false, true, false)
     }
 }
 

@@ -18,17 +18,17 @@ use crate::host::MemoryClipboard;
 use flui_foundation::geometry::Point;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ClaimSlot, DataTransferId, claim_slot};
-use flui_platform::transfer::data::{
-    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
-    TransferPayload,
-};
 use flui_platform::transfer::drag::{
     OsDragEndHook, OsDragProvider, OsDragStart, PlatformDragSource,
+};
+use flui_platform::transfer::{
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
+    TransferPayload,
 };
 
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
-use crate::owner::call_point::Called;
+use crate::owner::call_point::CallOutcome;
 use crate::platform::ExitAnswer;
 use crate::{
     error::PlatformError, host_window::HostWindow, owner::DirectOwnerHooks, owner::OpenWindowError,
@@ -673,7 +673,7 @@ fn finish_quit(state: &std::cell::RefCell<HeadlessState>) {
     // the first: it resumes here, after the quit was delivered, ahead of the
     // quit's own panic.
     let mut failure = flui_foundation::panic::FirstPanic::new();
-    if let Called::Panicked(quit) = app.quit_requested() {
+    if let CallOutcome::Panicked(quit) = app.quit_requested() {
         failure.record(quit.into_payload());
     }
     app.release();

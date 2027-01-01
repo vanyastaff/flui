@@ -10,7 +10,7 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_foundation::testing::goals::Goals;
 use flui_layer::{
     BoundaryContent, Chunk, ClipRectLayer, ContentVersion, CubicBezier, CubicBezierTrack,
-    DamageRect, Effect, SceneOwner, TrackTime, TransformLayer, TransformTrack,
+    DamageRect, EffectLayer, SceneOwner, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{BlurStyle, Clip, MaskFilter, Paint};
@@ -237,10 +237,13 @@ fn ink(case: &Case, version: ContentVersion) -> Arc<Chunk> {
 fn content(case: &Case, ink: Arc<Chunk>) -> BoundaryContent {
     let mut effects = Vec::new();
     if matches!(case.turned, Turned::InTheContent | Turned::InBoth) {
-        effects.push(Effect::from(TransformLayer::at_rest(case.inner)));
+        effects.push(EffectLayer::from(TransformLayer::at_rest(case.inner)));
     }
     if case.clipped == Clipped::ByALayer {
-        effects.push(Effect::from(ClipRectLayer::new(case.clip, Clip::AntiAlias)));
+        effects.push(EffectLayer::from(ClipRectLayer::new(
+            case.clip,
+            Clip::AntiAlias,
+        )));
     }
     let depth = effects.len();
     let mut content = BoundaryContent::builder();
@@ -314,14 +317,14 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         // The boundary whose slot holds the part of the map nearest to the ink.
         let between = (case.turned == Turned::AboveTwice).then(|| writer.mint_node());
         let mut around = BoundaryContent::builder();
-        let above = Effect::from(TransformLayer::at_rest(case.outer));
+        let above = EffectLayer::from(TransformLayer::at_rest(case.outer));
         around.push_effect(above, RenderId::new(1), 0);
         around.slot(between.unwrap_or(node));
         around.pop_effect();
         writer.push(publish(root, around.finish()));
         if let Some(between) = between {
             let mut around = BoundaryContent::builder();
-            let inner = Effect::from(TransformLayer::at_rest(case.inner));
+            let inner = EffectLayer::from(TransformLayer::at_rest(case.inner));
             around.push_effect(inner, RenderId::new(4), 0);
             around.slot(node);
             around.pop_effect();
@@ -443,12 +446,12 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() 
         let node = writer.mint_node();
         let mut around = BoundaryContent::builder();
         let effects = [
-            Some(Effect::from(TransformLayer::at_rest(above))),
-            Some(Effect::from(TransformLayer::tracked(
+            Some(EffectLayer::from(TransformLayer::at_rest(above))),
+            Some(EffectLayer::from(TransformLayer::tracked(
                 Matrix4::IDENTITY,
                 track,
             ))),
-            second.map(|clip| Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias))),
+            second.map(|clip| EffectLayer::from(ClipRectLayer::new(clip, Clip::AntiAlias))),
         ];
         let depth = effects.iter().flatten().count();
         for (ordinal, effect) in (0..).zip(effects.into_iter().flatten()) {
@@ -514,8 +517,8 @@ pub(crate) fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {
     let above = Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(1.0, 0.1, 1.0);
     let clip = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
     for (ordinal, effect) in (0..).zip([
-        Effect::from(TransformLayer::at_rest(above)),
-        Effect::from(ClipRectLayer::hard_edge(clip)),
+        EffectLayer::from(TransformLayer::at_rest(above)),
+        EffectLayer::from(ClipRectLayer::hard_edge(clip)),
     ]) {
         content.push_effect(effect, RenderId::new(2), ordinal);
     }

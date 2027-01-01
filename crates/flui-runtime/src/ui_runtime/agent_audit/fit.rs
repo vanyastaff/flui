@@ -14,12 +14,12 @@ use crate::presentation::PresentationState;
 
 /// What had no room in one frame, read once for both rules.
 pub(super) struct Reading {
-    misfits: Vec<Judged>,
+    misfits: Vec<ReportedMisfit>,
     awaiting_layout: usize,
 }
 
 /// One misfit, as the report says it.
-struct Judged {
+struct ReportedMisfit {
     rule: AuditRule,
     /// The element an agent reads that names it.
     element: Option<ElementId>,
@@ -47,7 +47,7 @@ pub(super) fn read(state: &PresentationState) -> Option<Reading> {
                         overflow_detail(misfit, past, count, first),
                     ),
                 };
-                Judged {
+                ReportedMisfit {
                     rule,
                     element: misfit
                         .element

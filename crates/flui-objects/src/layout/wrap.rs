@@ -11,10 +11,10 @@
 //!
 //! The indicator is built with the number of hidden children, so its width may change that number
 //! again. The room held for it therefore only grows while nothing else changes, which ends the
-//! exchange: [`Held`] is that room with what it was taken for, and what the node remembers from frame
-//! to frame. An indicator told its count ([`RenderWrap::with_indicator_count`]) keeps a width for each
-//! count, so that one that resizes at a count moves that width alone, and one that was replaced gives
-//! up the room of the old.
+//! exchange: [`HeldRoom`] is that room with what it was taken for, and what the node remembers from
+//! frame to frame. An indicator told its count ([`RenderWrap::with_indicator_count`]) keeps a width
+//! for each count, so that one that resizes at a count moves that width alone, and one that was
+//! replaced gives up the room of the old.
 
 use std::num::NonZeroUsize;
 
@@ -24,8 +24,8 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kept, KidsOf, Laid, Limit, Line, Many, Render, RenderConfig, Room,
-    Runs,
+    BoxLayout, End, Hooks, Kept, KidsOf, Laid, LayoutContext, Limit, Line, Many, Render,
+    RenderConfig, Room, Runs,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -271,12 +271,12 @@ impl RenderWrap {
         past: &Laid<'p>,
         most: f64,
         children: usize,
-        held: Option<&Held>,
+        held: Option<&HeldRoom>,
         (seats, last): (&mut Seats<'p>, &mut Run),
-    ) -> Held {
+    ) -> HeldRoom {
         let along = |child: &Laid<'_>| self.direction.select_size(child.size());
         let own = along(&indicator);
-        let mut now = Held {
+        let mut now = HeldRoom {
             most,
             direction: self.direction,
             spacing: self.spacing,
@@ -403,11 +403,11 @@ impl Run {
 
 /// What a wrap remembers from frame to frame: the room of its indicator, while it shows one.
 #[derive(Debug, Default, PartialEq)]
-pub struct IndicatorRoom(Option<Held>);
+pub struct IndicatorRoom(Option<HeldRoom>);
 
 /// The room held for the indicator, and what it was taken for.
 #[derive(Debug, PartialEq)]
-struct Held {
+struct HeldRoom {
     /// The most a run may take.
     most: f64,
     direction: Axis,
@@ -422,7 +422,7 @@ struct Held {
     room: f64,
 }
 
-impl Held {
+impl HeldRoom {
     /// Whether the two differ in the indicator alone.
     fn is_for_the_same(&self, other: &Self) -> bool {
         self.most == other.most
@@ -497,7 +497,7 @@ impl BoxLayout for RenderWrap {
         &self,
         room: Room,
         mut children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let (main, cross) = (self.direction, self.direction.opposite());
         // The most a run may take. The content is narrowest with one child to a run and longest with

@@ -404,6 +404,9 @@ web-sys = { version = "0.3", features = [
     # Events
     "Event",
     "EventTarget",
+    # What the page hears of the start (`page_start`)
+    "CustomEvent",
+    "CustomEventInit",
     "AddEventListenerOptions",
     "PopStateEvent",
     "PointerEvent",
@@ -836,7 +839,7 @@ cfg_aliases = { workspace = true }
 # `assert_backend_conforms` (ADR-0215 §7) over the shared decoders and the
 # headless backend. Checkout-only test edge: versionless, so Cargo drops it
 # from the published manifest; flui-testing never depends on this crate.
-flui-testing = { path = "../flui-testing" }
+flui-testing = { path = "../flui-testing", features = ["conformance"] }
 # `fonts::android`'s parse, which runs on every host over recorded files.
 roxmltree.workspace = true
 # The gzip bodies of the HTTP client's tests, which decode one on every host.

@@ -30,7 +30,7 @@ use std::{any::Any, cell::Cell, fmt, future::Future, rc::Rc, rc::Weak};
 #[cfg(target_arch = "wasm32")]
 use flui_platform::capability::CompletionSource;
 use flui_platform::capability::{
-    Abandoned, Capability, Completion, ProviderContext, Resolver, WindowRef,
+    AbandonedReason, Capability, Completion, ProviderContext, Resolver, WindowRef,
 };
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
@@ -45,7 +45,7 @@ pub use request::{
     FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, MalformedRequest, OpenRequest, PickedFile,
     PickedForm, Picks, SaveLocation, SaveRequest,
 };
-use table::{Asking, DialogScope, Ending, OpenDialogs, Shown};
+use table::{Asking, DialogScope, Ending, OpenDialog, OpenDialogs};
 #[cfg(not(target_arch = "wasm32"))]
 use write::write_file;
 // The web provider lists a folder before it reads a byte, by the type a
@@ -539,7 +539,7 @@ impl fmt::Debug for FileDialogs {
 #[derive(Default)]
 struct DialogGuard {
     open: Weak<OpenDialogs>,
-    shown: Weak<Shown>,
+    shown: Weak<OpenDialog>,
 }
 
 impl Drop for DialogGuard {
@@ -558,7 +558,7 @@ impl Drop for DialogGuard {
 /// The answer settles at an owner turn, never inside the call that asked;
 /// when the window closes first it is [`DialogError::WindowClosed`], and when
 /// the UI runtime retires first the completion ends
-/// [`OwnerRetired`](Abandoned::OwnerRetired).
+/// [`OwnerRetired`](AbandonedReason::OwnerRetired).
 #[must_use = "dropping a dialog dismisses it"]
 pub struct Dialog<T: 'static> {
     completion: Completion<T>,
@@ -572,7 +572,7 @@ impl<T: 'static> Dialog<T> {
     /// `f` is an `FnMut` called at most once, as
     /// [`Completion::on_complete`] says; the dialog is dismissed if `f` is
     /// dropped unrun.
-    pub fn on_complete(self, mut f: impl FnMut(Result<T, Abandoned>) + 'static) {
+    pub fn on_complete(self, mut f: impl FnMut(Result<T, AbandonedReason>) + 'static) {
         let Self { completion, guard } = self;
         completion.on_complete(move |outcome| {
             // Held until the outcome arrives, so the dialog stays up.
@@ -583,13 +583,13 @@ impl<T: 'static> Dialog<T> {
 
     /// Takes the outcome if it has settled: `None` while the dialog is up,
     /// and after the outcome was taken.
-    pub fn poll(&mut self) -> Option<Result<T, Abandoned>> {
+    pub fn poll(&mut self) -> Option<Result<T, AbandonedReason>> {
         self.completion.poll()
     }
 
     /// The outcome as a future, for code outside the frame path; dropping
     /// the future dismisses the dialog.
-    pub fn into_future(self) -> impl Future<Output = Result<T, Abandoned>> {
+    pub fn into_future(self) -> impl Future<Output = Result<T, AbandonedReason>> {
         let Self { completion, guard } = self;
         let outcome = completion.into_future();
         async move {

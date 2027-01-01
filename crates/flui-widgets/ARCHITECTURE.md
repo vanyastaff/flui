@@ -46,7 +46,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`, `observe`
+   `container`, `signal_builder`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -334,7 +334,7 @@ different kinds of gap, not one undifferentiated "not yet":
 
 What of a `BoxDecoration` border lies inside the box is folded into the padding
 (`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its
-`Cx::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+`LayoutContext::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
 padding in its one body, for a layout and a question alike, so the child meets the inner
 edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
 container whose decoration has no border reads no ratio
@@ -1798,7 +1798,7 @@ copies nothing, and an edit copies the text and the list once when another holde
 value. An application's content lives in the value and in the steps of the history that can bring it
 back, so nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
 of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held. What the
-store told the platform (`Told`, `text/text_store.rs`) is text alone: a field that is not focused
+store told the platform (`PlatformText`, `text/text_store.rs`) is text alone: a field that is not focused
 reports nothing, and a value kept there would keep the contents of placeholders the field let go. The
 view the field hands its element (`EditableTextRenderView`) is text and offsets for the same reason:
 an element drops its last view inside its own update.
@@ -3607,12 +3607,12 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   `build` and lifecycle hook runs through `commit_model`, a
   `flui_foundation::panic::commit` that queues the release of what the model
   retired before the change runs: the nodes, rows, animations and rosters the
-  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  model lets go of are kept by `RetiredModelValues` (`retired.rs`) and released once the
   borrow ends, whether the change returned or panicked, each on its own, so a
   `Drop` that panics finds the expansion, the roster and its edit number
   already in step, and the first panic resumes after every release. A value
   the model may still hand on (the rows and levels of a walk, a copy of the
-  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  rows, the node of a new animation) is held (`HeldValue`), so a panic that unwinds
   past it keeps it for that release and drops it nowhere else. A walk clones
   no node: it tells the nodes it met apart by their hash and their rows.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
@@ -4128,7 +4128,7 @@ scopes of the page: a `PopScope` that refuses ends the Back first. A
 `RouterHandle`.
 
 **Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
-blocker's cases of `tests/router_nextgen.rs`.
+cases of `tests/navigation_blocker.rs`.
 
 ### A nested route is a run of the one stack, shown by an `Outlet`
 
@@ -4579,7 +4579,7 @@ stays is not asked about.
 `admit_opening` runs it over what the Router opens with, in `create_state`. What
 it does not admit of a link or a restored stack is cut, or replaced by the
 floor once. When it does not admit the floor the stack is empty: the outer
-navigator shows one page recorded as `Shown::Blank`, which stands for no entry,
+navigator shows one page recorded as `PageContents::Blank`, which stands for no entry,
 so every read of the stack answers nothing, no pop moves it, and the first
 admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `Option` for that state alone.
@@ -4709,10 +4709,11 @@ placeholder before retiring captures. Registry removal and outgoing retirement
 complete under one per-Hero first-failure context. A completed pop keeps its source
 frozen while mounted; unmount removes that authority even from retained handles.
 
-`a_retained_hero_handle_does_not_keep_its_presentation_alive` mounts a real Hero,
-unmounts it, mounts a replacement with the same tag and closes the presentation.
-It checks stale refusal, independent replacement identity and weak render-owner
-release. `unmount_releases_hero_configuration_despite_a_retained_handle` verifies
+`a_retained_hero_handle_answers_nothing_of_a_closed_window` mounts a real Hero,
+unmounts it, mounts a replacement with the same tag and closes the window. It
+checks the stale refusal and the replacement's own identity; that the handle
+does not keep the render owner is its type's word, a `WeakPipelineCell`.
+`unmount_releases_hero_configuration_despite_a_retained_handle` verifies
 capture destruction and reentry observe the withdrawn registration and inert
 handle. These cases use the existing ADR-0083 test-access registry seam, which
 is not exported to applications. The gesture completion case also measures the

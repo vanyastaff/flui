@@ -477,7 +477,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// alone, with a patch elsewhere it redraws both, a retirement damages the
 /// user as a frame does, and a texture no chunk draws damages nothing.
 ///
-/// Red-check: hand `RasterBase::damage_for` no texture in `RasterHost::submit` and the
+/// Red-check: hand `DamageBaseline::damage_for` no texture in `RasterHost::submit` and the
 /// empty patch reaches the backend `Unchanged`, so the new image is never
 /// drawn.
 /// ```diff
@@ -542,10 +542,10 @@ fn a_texture_frame_damages_only_its_users() {
 /// would.
 ///
 /// Red-check: union the texture damage without asking
-/// `DamageMode::thresholded` again in `RasterBase::damage_for` and the frame reaches the backend as a
-/// region over more than half the surface.
+/// `DamageMode::thresholded` again in `DamageBaseline::damage_for` and the frame reaches the
+/// backend as a region over more than half the surface.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -            users => self.mode.thresholded(own.union(users), surface.size),
 /// +            users => own.union(users),
 /// ```
@@ -589,9 +589,9 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// stays the frame's own and the host's scratch stays untouched.
 ///
 /// Red-check: drop the `Full` test before the texture union in
-/// `RasterBase::damage_for` and the scratch holds the user's footprint.
+/// `DamageBaseline::damage_for` and the scratch holds the user's footprint.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -        if let DamageRegion::Full(_) = own {
 /// -            return own;
 /// -        }
@@ -965,7 +965,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 /// /crates/flui-engine/src/executor/draw.rs
 /// -        let extra = slot.inbox.lock().left_out.hold(caught);
 /// -        drop(extra);
-/// +        return (Drawn::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
+/// +        return (DrawResult::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
 /// ```
 #[test]
 fn a_retry_beside_a_contained_panic_is_retried() {
@@ -1766,8 +1766,8 @@ fn every_settled_verdict_maps_to_its_submit_verdict() {
         (FrameStatus::Failed, SubmitVerdict::Failed, Some(earlier)),
     ];
     for (settled, submitted, kept) in rows {
-        let mut base = flui_layer::RasterBase::new(DamageMode::Off);
-        base.shown(earlier, PRODUCER_SURFACE);
+        let mut base = flui_layer::DamageBaseline::new(DamageMode::Off);
+        base.set_shown(earlier, PRODUCER_SURFACE);
         assert_eq!(
             RasterHost::verdict(&mut base, settled, version, PRODUCER_SURFACE),
             submitted,
@@ -2594,7 +2594,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
     );
     assert_eq!(
         ui_runtime.settle_frame(foreign),
-        flui_runtime::sink::Settled::Stale
+        flui_runtime::sink::SettleOutcome::Stale
     );
 }
 
@@ -2907,7 +2907,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         tainted,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
-    let settle = |placed: &mut super::Placed,
+    let settle = |placed: &mut super::PlacedExecutor,
                   epoch: u64,
                   settled: Option<flui_engine::executor::FrameStatus>,
                   tainted: bool,
@@ -4084,7 +4084,7 @@ fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
 /// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
-fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
+fn registered_fragment_programs_reach_the_backend_before_frames() {
     use crate::app::runner::terminal::RunRaising as _;
 
     use crate::{

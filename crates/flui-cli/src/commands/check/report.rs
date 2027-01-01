@@ -12,7 +12,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_driver::explore::{Exploration, Growth, RepeatedLoop};
 use flui_driver::spare::Spare;
 use flui_protocol::check::{
     CheckPart, CheckReport, CheckVerdict, CheckedView, CheckedWork, LateStep, MAX_LISTED,
@@ -387,7 +387,8 @@ fn memory(explored: &Exploration) -> Part {
     if let Some(why) = &explored.unread_heap {
         return unjudged(why);
     }
-    let count = |is: fn(&Repeated) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
+    let count =
+        |is: fn(&RepeatedLoop) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
     let keep = count(|way| way.keeps().is_some());
     // Those a kept report does not count, for it was made before they were, are at least the ones it holds.
     let untold = explored.ways_back.max(explored.repeated.len());
@@ -461,7 +462,7 @@ impl Score {
 
 /// What the steps of a check showed beside the failures.
 #[derive(Debug, Default)]
-pub(super) struct Shown {
+pub(super) struct StepReport {
     pub(super) frames: Frames,
     pub(super) slow: Vec<SlowStep>,
     pub(super) views: Vec<ViewCost>,
@@ -515,9 +516,9 @@ impl<'a> Report<'a> {
         repeat: String,
         lasted: Duration,
         exploration: &'a Exploration,
-        shown: Shown,
+        shown: StepReport,
     ) -> Self {
-        let Shown {
+        let StepReport {
             frames,
             mut slow,
             mut views,
@@ -1296,7 +1297,7 @@ pub(super) mod tests {
             None,
             21.5,
         );
-        let shown = Shown {
+        let shown = StepReport {
             frames: measured,
             slow: vec![
                 SlowStep {
@@ -1450,7 +1451,7 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
         });
         explored["defects"] = vec![defect; 20].into();
         let explored: Exploration = serde_json::from_value(explored).expect("an exploration");
-        let shown = Shown::default();
+        let shown = StepReport::default();
         let told = Report::new(
             "shop",
             "shop",
@@ -1485,7 +1486,7 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
                 String::new(),
                 lasted,
                 explored,
-                Shown::default(),
+                StepReport::default(),
             )
         };
         let explored = with_defects(1);

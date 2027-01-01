@@ -11,7 +11,7 @@ use super::shown::{ShownLine, Shows};
 use super::text_box::box_from;
 
 /// A box in the text: the byte it stands at and its size.
-struct Set {
+struct BoxInText {
     at: usize,
     width: f32,
     height: f32,
@@ -21,11 +21,11 @@ impl ParagraphLayout {
     /// Where each box of the text is seen, in text order: `None` for one an ellipsis stands for
     /// and for one on a line that is left out.
     pub(crate) fn box_rects(&self) -> Vec<Option<Rect<f64>>> {
-        let boxes: SmallVec<[Set; 8]> = self
+        let boxes: SmallVec<[BoxInText; 8]> = self
             .parley_lines()
             .into_iter()
             .flat_map(Layout::inline_boxes)
-            .map(|set| Set {
+            .map(|set| BoxInText {
                 at: set.index,
                 width: set.width,
                 height: set.height,
@@ -43,7 +43,7 @@ impl ParagraphLayout {
 }
 
 /// Puts where `line` shows each of `boxes` in its place in `rects`.
-fn place(line: &ShownLine<'_>, boxes: &[Set], rects: &mut [Option<Rect<f64>>]) {
+fn place(line: &ShownLine<'_>, boxes: &[BoxInText], rects: &mut [Option<Rect<f64>>]) {
     let KeptLine::Set(set) = &line.line else {
         return;
     };

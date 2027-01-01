@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
@@ -21,7 +22,7 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver,
 use flui_widgets::{PageRoute, RouteAnimation, RouteId};
 use flui_widgets::{SizedBox, Text};
 
-use crate::common::harness::{Harness, mount};
+use flui_testing::scenario::Tester;
 
 fn seeded_navigator() -> NavigatorHandle {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -35,7 +36,7 @@ fn page(_ctx: &dyn BuildContext, _a: &RouteAnimation, _s: &RouteAnimation) -> Bo
     SizedBox::new(30.0, 18.0).into_view().boxed()
 }
 
-/// A root that can drop its `Navigator` between frames. `Harness::swap_root` goes
+/// A root that can drop its `Navigator` between frames. `Tester::replace_root` goes
 /// through `ElementTree::update`, whose dispatch is keyed by `TypeId`, so the root
 /// type must not change — only this flag.
 #[derive(Clone)]
@@ -60,8 +61,8 @@ impl StatelessView for Root {
     }
 }
 
-fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
-    mount(Root {
+fn mount_navigator(navigator: &NavigatorHandle) -> Tester {
+    Tester::mount(Root {
         navigator: navigator.clone(),
         show: true,
     })
@@ -137,9 +138,9 @@ pub(crate) fn an_observer_may_push_from_did_push_without_deadlocking() {
     let observer = Rc::new(Reentrant::default());
     navigator.add_observer(Rc::clone(&observer) as Rc<dyn NavigatorObserver>);
 
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let _result = navigator.push(PageRoute::<i32>::new(page));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(
         navigator.route_ids().len(),
@@ -154,4 +155,5 @@ pub(crate) fn an_observer_may_push_from_did_push_without_deadlocking() {
         "one did_push per route, each reading a settled stack: the seeded route \
          (depth 1), the observer's own re-entrant push (2), then the test's (3)"
     );
+    t.finish();
 }

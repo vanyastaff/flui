@@ -116,7 +116,7 @@ pub use flui_engine::{
 pub use frame::EmbeddedFrame;
 pub use options::EmbedOptions;
 #[cfg(feature = "wgpu-31")]
-pub use painter::{Drawn, EmbeddedPainter, PaintError, PaintLink};
+pub use painter::{DrawOutcome, EmbeddedPainter, PaintError, PaintLink};
 pub use turn::{NextTurn, Turn};
 pub use ui::{EmbedError, EmbeddedUi, InputHandled};
 pub use window::TextInputTarget;

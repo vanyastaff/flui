@@ -1,4 +1,5 @@
-//! `Settled::expect_layout` and the comparison behind it, over screens built from widgets (ADR-0589).
+//! `StillFrame::expect_layout` and the comparison behind it, over screens built from widgets
+//! (ADR-0589).
 
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_painting::Alignment;

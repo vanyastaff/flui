@@ -1,47 +1,30 @@
-//! Structural paint snapshot for the render harness.
+//! What a render object paints, command by command, and the rows a lazy list asks for.
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderColoredBox;
 use flui_rendering::testing::{RenderTester, box_node};
 
-/// Structural paint snapshots: a plain fill, and the shadow, fill, border
-/// ordering of a decorated box.
+/// A plain fill paints one rectangle of its colour.
 #[test]
-fn paint_snapshots() {
-    colored_box_snapshot();
-    decorated_box_snapshot();
-}
-
-fn colored_box_snapshot() {
+fn a_colored_box_paints_its_fill_alone() {
     let run = RenderTester::mount(box_node(RenderColoredBox::red(40.0, 40.0)))
         .with_size(Size::new(40.0, 40.0))
         .run_frame();
-    insta::assert_snapshot!("colored_box", run.snapshot());
+    assert_eq!(
+        run.snapshot(),
+        "\
+Offset dx=0.00 dy=0.00
+  Picture bounds=(0.00,0.00 40.00x40.00)
+    DrawRect rect=(0.00,0.00 40.00x40.00) fill #FF0000FF
+"
+    );
     assert_eq!(run.draw_list().rects().len(), 1);
 }
 
-// ============================================================================
-// Snapshots — paint-logic-heavy objects
-//
-// Each test proves the structural snapshot catches facts that geometry/structure
-// asserts miss, such as the shadow, fill and border ordering of a decorated box.
-// ============================================================================
-
-// ---------------------------------------------------------------------------
-// 1. RenderDecoratedBox — shadow + border + fill ordering
-// ---------------------------------------------------------------------------
-
-/// Snapshot of a `RenderDecoratedBox` carrying a box-shadow, a solid border,
-/// and a background fill color.
-///
-/// The snapshot must show:
-/// - a `DrawBoxShadow` before the fill/border,
-/// - a border command (`DrawDRRect` or `DrawRRect` stroke) and/or a fill `DrawRect`,
-/// - all in a sensible order consistent with CSS-style painting (shadow-behind-fill).
-///
-/// This is the highest-value snapshot: the command sequence (shadow → fill →
-/// border) is invisible to `structure()` and `picture_bounds()`.
-fn decorated_box_snapshot() {
+/// The order of a decorated box's commands, which neither its structure nor its picture's bounds
+/// show: the shadow lies behind the fill, and the border over it.
+#[test]
+fn a_decorated_box_paints_its_shadow_then_its_fill_then_its_border() {
     use flui_foundation::geometry::Offset;
     use flui_objects::RenderDecoratedBox;
     use flui_painting::styling::{
@@ -67,11 +50,20 @@ fn decorated_box_snapshot() {
         .with_size(Size::new(80.0, 60.0))
         .run_frame();
 
-    insta::assert_snapshot!("decorated_box", run.snapshot());
+    assert_eq!(
+        run.snapshot(),
+        "\
+Offset dx=0.00 dy=0.00
+  Picture bounds=(-10.89,-8.89 105.78x85.78)
+    DrawBoxShadow side=outer rrect=(0.00,0.00 80.00x60.00 r=0.00/0.00/0.00/0.00) offset=(2.00,4.00) sigma=3.96 color=#00000080
+    DrawRect rect=(0.00,0.00 80.00x60.00) fill #FFFFFFFF
+    DrawDRRect outer=(0.00,0.00 80.00x60.00 r=0.00/0.00/0.00/0.00) inner=(2.00,2.00 76.00x56.00 r=0.00/0.00/0.00/0.00) fill #000000FF
+"
+    );
 }
 
 // ---------------------------------------------------------------------------
-// 2. RenderSliverList — the request-strategy band tracks scroll position
+// RenderSliverList: the request-strategy band tracks scroll position
 //    across head/mid/tail stops, staying bounded
 // ---------------------------------------------------------------------------
 //

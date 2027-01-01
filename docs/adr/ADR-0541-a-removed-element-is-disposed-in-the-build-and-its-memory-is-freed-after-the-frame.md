@@ -123,7 +123,7 @@ impl<T> Retired<T> {
 }
 ```
 
-`BuildOwner` holds a `Retired<ElementNode>` and `PipelineCell` a `Retired<RemovedNode>`. `ElementTree::remove`
+`BuildOwner` holds a `RetiredStack<ElementNode>` and `PipelineCell` a `RetiredStack<RemovedNode>`. `ElementTree::remove`
 and `remove_finalized` answer whether the element left, and no longer hand its node to the caller.
 
 The newest goes first, so a parent is freed before its children. A view written inline owns its children's
@@ -147,7 +147,7 @@ pub enum Freed { All, Waiting }
 
 impl UiRuntime {
     pub fn set_free_budget(&self, budget: FreeBudget);
-    pub fn free_retired(&mut self) -> Freed;
+    pub fn free_retired(&mut self) -> FreeingProgress;
     pub fn has_retired(&self) -> bool;
 }
 impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError>; }

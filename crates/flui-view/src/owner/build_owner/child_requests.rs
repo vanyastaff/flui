@@ -3,7 +3,7 @@
 
 use super::BuildOwner;
 use crate::element::Lifecycle;
-use crate::element::child_manager::{ChildManager, Served, ServicePass};
+use crate::element::child_manager::{ChildManager, ServicePass, ServiceResult};
 use crate::tree::ElementTree;
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
@@ -173,8 +173,8 @@ impl BuildOwner {
             };
             let served = failure.contain(|| self.serve_host(&manager, pass, tree, pipeline));
             let unbuilt = match served {
-                Some(Served::Settled) => false,
-                Some(Served::Worked { unbuilt }) => {
+                Some(ServiceResult::Settled) => false,
+                Some(ServiceResult::Worked { unbuilt }) => {
                     hosts[worked] = id;
                     worked += 1;
                     unbuilt
@@ -239,7 +239,7 @@ impl BuildOwner {
         pass: ServicePass,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
-    ) -> Served {
+    ) -> ServiceResult {
         struct OwedWakeGuard<'a> {
             inbox: &'a super::super::external_build_inbox::ExternalBuildInbox,
             owed: bool,

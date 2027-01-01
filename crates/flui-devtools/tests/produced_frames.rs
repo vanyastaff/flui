@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use flui_devtools::{Capture, FrameOutcome, ProducedFrame, Timeline, TimelineEventKind};
+use flui_devtools::{Capture, PresentationOutcome, ProducedFrame, Timeline, TimelineEventKind};
 use flui_sdk::foundation::{PresentationId, UiRuntimeId};
 use flui_sdk::widgets::SizedBox;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -160,7 +160,7 @@ fn a_timed_frame_carries_its_gpu_time_into_the_trace() {
         "another runtime's frame has the same number: {produced:?}"
     );
     for frame in &produced {
-        assert_eq!(frame.outcome(), FrameOutcome::Presented);
+        assert_eq!(frame.outcome(), PresentationOutcome::Presented);
         assert!(frame.segment() >= frame.build(), "{frame:?}");
         assert_eq!(frame.gpu_time(), None, "no time has arrived yet");
     }
@@ -221,7 +221,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
         styling::Color,
     };
     use flui_runtime::{
-        sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict},
+        sink::{FrameSettlement, FrameSink, SettleOutcome, SubmitVerdict},
         ui_runtime::UiRuntime,
     };
     use flui_sdk::{
@@ -381,7 +381,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
             FrameSettlement::new(outcome.address, outcome.epoch, SubmitVerdict::Presented)
                 .counters(outcome.counters),
         );
-        assert_eq!(applied, Settled::Applied);
+        assert_eq!(applied, SettleOutcome::Applied);
     });
 
     let expected = executor_outcomes[0]

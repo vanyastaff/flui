@@ -40,7 +40,7 @@ use std::panic::Location;
 use flui_foundation::generation::SlotName;
 use flui_foundation::geometry::{Matrix4, RRect, Rect};
 use flui_foundation::{ElementId, PopupId, RenderId};
-use flui_layer::{SceneBackground, TrackTime};
+use flui_layer::{Layer, LayerTree, SceneBackground, TrackTime};
 use flui_painting::paint::{Clip, ImageFilter};
 use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
@@ -56,7 +56,7 @@ pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::layers::LayerOutline;
 pub use self::recompute::Recomputation;
 use crate::FrameReport;
-use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester, is_under_test};
+use crate::scenario::{Find, Headless, ObservedWindow, Target, TestError, Tester, is_under_test};
 pub use crate::seam::{Divergence, Divergences, Seam};
 pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 
@@ -73,7 +73,7 @@ pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeErro
 /// [`semantics_assembly`](Self::semantics_assembly))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
-/// resolve the find, and so exist on [`Observed`] alone.
+/// resolve the find, and so exist on [`ObservedWindow`] alone.
 pub struct Frame<'t, S>
 where
     Headless<S>: Target,
@@ -172,6 +172,32 @@ where
                 .host()
                 .and_then(|host| host.sink().layer_tree()),
         )
+    }
+
+    /// The layer tree of the scene the window presented last, rooted at its device-pixel-ratio layer:
+    /// for what depends on where a layer stands among the others, such as the place a follower
+    /// resolves to. [`read_layers`](Self::read_layers) is the read of each layer alone. None when no
+    /// scene was presented.
+    #[must_use]
+    pub fn layer_tree(&self) -> Option<&LayerTree> {
+        self.tester.connection().host()?.sink().layer_tree()
+    }
+
+    /// What `read` takes of each layer of the scene the window presented last, depth first: for what a
+    /// layer holds that has no read of its own here. A layer is read as it was composited; where one is
+    /// on a track, its own read ([`transforms`](Self::transforms), [`opacities`](Self::opacities))
+    /// says where that stands. Empty when no scene was presented.
+    #[must_use]
+    pub fn read_layers<T>(&self, mut read: impl FnMut(&Layer) -> Option<T>) -> Vec<T> {
+        self.layer_tree().map_or_default(|tree| {
+            let mut taken = Vec::new();
+            let mut left = vec![tree.root()];
+            while let Some(id) = left.pop() {
+                taken.extend(tree.layer(id).and_then(&mut read));
+                left.extend(tree.children(id).unwrap_or_default().iter().rev());
+            }
+            taken
+        })
     }
 
     /// The matrix of every transform layer of the scene the window presented last, depth first,
@@ -414,7 +440,7 @@ where
     }
 }
 
-impl Frame<'_, Observed> {
+impl Frame<'_, ObservedWindow> {
     /// The geometry of the one render object of type `R` at or under the element `at` names.
     ///
     /// # Errors

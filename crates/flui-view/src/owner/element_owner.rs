@@ -37,7 +37,7 @@ use std::{
 use std::any::TypeId;
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{CreationSite, ElementId, RenderId, Retired, ViewKey};
+use flui_foundation::{CreationSite, ElementId, RenderId, RetiredStack, ViewKey};
 use flui_interaction::focus::FocusManager;
 
 use flui_objects::BuildDuringLayoutCell;
@@ -160,7 +160,7 @@ pub struct ElementOwner<'a> {
     pub(crate) inactive_elements: &'a mut Vec<InactiveElement>,
 
     /// Where an element goes once it has left the tree, to be freed after the frame.
-    pub(crate) retired: &'a mut Retired<ElementNode>,
+    pub(crate) retired: &'a mut RetiredStack<ElementNode>,
 
     /// Pending `did_change_dependencies` dispatch set. Populated by the
     /// drain's absorb for a reader the fan-out woke through a lookup

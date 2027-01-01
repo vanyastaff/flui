@@ -810,7 +810,7 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
 
     use flui_foundation::geometry::Point;
     use flui_platform::DragDropEvent;
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::{
         DataTransferOffer, RepresentationDescriptor, TransferActions, TransferFormat,
     };
 
@@ -1019,7 +1019,7 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
 /// released, through the drag's activity alone.
 #[test]
 pub(crate) fn a_drag_released_on_its_anchor_comes_to_rest_with_no_write() {
-    use flui_rendering::traits::Motion;
+    use flui_rendering::traits::TransformMotion;
 
     let anchors = controller(three());
     let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
@@ -1040,7 +1040,7 @@ pub(crate) fn a_drag_released_on_its_anchor_comes_to_rest_with_no_write() {
         "premise: the contact holds the drag on its anchor"
     );
     assert!(
-        crate::transform_motion::stated_motions(&mut t).contains(&Motion::Moving),
+        crate::transform_motion::stated_motions(&mut t).contains(&TransformMotion::Moving),
         "the held contact states the drag moving: {:?}",
         crate::transform_motion::stated_motions(&mut t)
     );
@@ -1054,7 +1054,7 @@ pub(crate) fn a_drag_released_on_its_anchor_comes_to_rest_with_no_write() {
     );
     let rested = crate::transform_motion::stated_motions(&mut t);
     assert!(
-        !rested.contains(&Motion::Moving),
+        !rested.contains(&TransformMotion::Moving),
         "the drag's transform comes to rest with no write: {rested:?}"
     );
     t.settle();

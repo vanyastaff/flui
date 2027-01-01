@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
 use windows::Win32::UI::Shell::TBPFLAG;
 
 use crate::win32::Owner;
-use crate::win32::launcher::{HeldFile, ShellSystem, Trashed};
+use crate::win32::launcher::{HeldFile, ShellSystem, TrashOutcome};
 use crate::win32::shortcuts::HotkeySystem;
 use crate::win32::taskbar::{TaskbarButtons, TaskbarSystem};
 
@@ -89,7 +89,7 @@ pub(crate) struct FakeShell {
     pub(crate) executed: CrossThreadMutex<Vec<String>>,
     /// The paths it was asked to reveal or trash.
     pub(crate) paths: CrossThreadMutex<Vec<PathBuf>>,
-    pub(crate) trashed: Result<Trashed, i32>,
+    pub(crate) trashed: Result<TrashOutcome, i32>,
 }
 
 impl FakeShell {
@@ -102,7 +102,7 @@ impl FakeShell {
             hold_error: None,
             executed: CrossThreadMutex::new(Vec::new()),
             paths: CrossThreadMutex::default(),
-            trashed: Ok(Trashed::Done),
+            trashed: Ok(TrashOutcome::Done),
         }
     }
 
@@ -140,7 +140,7 @@ impl ShellSystem for FakeShell {
         Ok(())
     }
 
-    fn trash(&self, path: &Path, _: Option<Owner>) -> Result<Trashed, i32> {
+    fn trash(&self, path: &Path, _: Option<Owner>) -> Result<TrashOutcome, i32> {
         self.paths.lock().push(path.to_path_buf());
         self.trashed
     }

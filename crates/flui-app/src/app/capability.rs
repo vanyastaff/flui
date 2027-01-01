@@ -444,7 +444,7 @@ impl Storage for WidgetStorage {
         &self,
         name: &flui_platform::StorageName,
         limit: u64,
-    ) -> flui_platform::StorageFuture<flui_platform::Stored> {
+    ) -> flui_platform::StorageFuture<flui_platform::StoredValue> {
         if *name == flui_engine::PIPELINE_CACHE {
             return Self::refused();
         }

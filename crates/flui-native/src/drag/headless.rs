@@ -22,12 +22,12 @@ use std::sync::Arc;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::panic::catch;
-use flui_platform::transfer::data::{
-    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferError, TransferLimits, TransferRequest,
-};
 use flui_platform::transfer::drag::{
     DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+};
+use flui_platform::transfer::{
+    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+    TransferError, TransferLimits, TransferRequest,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -43,10 +43,10 @@ use {
     crate::owner::headless::DragOver,
     crate::platform::HostPlatform,
     flui_foundation::geometry::Point,
-    flui_platform::transfer::data::{
+    flui_platform::transfer::drag::OsDragProvider,
+    flui_platform::transfer::{
         DataTransferOffer, TransferActions, TransferFormat, TransferPayload,
     },
-    flui_platform::transfer::drag::OsDragProvider,
     flui_platform::{DragDropEvent, PlatformInput, WindowId},
 };
 

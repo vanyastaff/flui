@@ -41,7 +41,7 @@ use web_time::Instant;
 
 use export::{Exports, PendingExport};
 use popups::Popups;
-use record::{Stage, Told, ToplevelRecord};
+use record::{CompositorFacts, Stage, ToplevelRecord};
 use role::{RoleMaker, Roles, ShownToplevels};
 use surface::{PresentedTo, SurfaceHandle, WaylandDisplay, WaylandRedraw, WaylandSurface};
 
@@ -52,7 +52,7 @@ use super::configure::{
     Activation, Sizing, ToplevelStates, capabilities, clamp, icon_reported, pointer_reported,
     popups_reported, protocol_extent, screen_reported,
 };
-use super::decoration::{Decoration, Drawn};
+use super::decoration::{CurrentDrawer, Decoration};
 use super::frame::{Overdue, Sight, first_live};
 use super::icon;
 use super::presented;
@@ -95,7 +95,7 @@ impl std::fmt::Debug for SurfaceRef {
 }
 
 /// What the owner thread keeps of a window and changes.
-struct Applied {
+struct AppliedState {
     title: String,
     sizing: Sizing,
     constraints: SizeConstraints,
@@ -119,10 +119,10 @@ struct Applied {
     /// The window geometry last sent, once the window drew a frame of its
     /// own: from then on it is kept current.
     geometry: Option<client_frame::Rect>,
-    told: Told,
+    told: CompositorFacts,
 }
 
-impl Applied {
+impl AppliedState {
     /// The window's frame as asked for and answered; `draws_own` where
     /// the window can draw a frame of its own.
     const fn decoration(&self, offered: bool, draws_own: bool) -> Decoration {
@@ -145,7 +145,7 @@ impl Applied {
         viewported: bool,
     ) -> Option<Frame> {
         let app_margins = decoration.app_margins(self.app_title_bar.is_some());
-        (app_margins || decoration.drawn() == Drawn::Client).then_some(Frame {
+        (app_margins || decoration.drawn() == CurrentDrawer::Client).then_some(Frame {
             content: self.sizing.content(),
             states,
             resizable: self.resizable,
@@ -286,7 +286,7 @@ pub struct WaylandWindow {
     input: Rc<dyn WaylandInput>,
     /// Drag and drop, which the window joined as it opened.
     drag: Rc<dyn WaylandDrag>,
-    applied: RefCell<Applied>,
+    applied: RefCell<AppliedState>,
     /// The host's shown windows, this one among them while it has its role.
     toplevels: ShownToplevels,
     closed: Cell<bool>,
@@ -313,7 +313,7 @@ impl std::fmt::Debug for WaylandWindow {
 
 /// The window's state as `applied` and the compositor describe it.
 struct Sample<'a> {
-    applied: &'a Applied,
+    applied: &'a AppliedState,
     displays: &'a dyn WaylandDisplays,
     portal: &'a PortalSlot,
     live: &'a LiveOutputs,
@@ -546,7 +546,7 @@ impl WaylandWindow {
         // mapped, which needs a frame.
         sizing.keep_mode(options.mode, constraints);
         let size = sizing.content();
-        let applied = Applied {
+        let applied = AppliedState {
             title: options.title.clone(),
             sizing,
             constraints,
@@ -559,7 +559,7 @@ impl WaylandWindow {
             decoration_answered: false,
             limits_header: 0.0,
             geometry: None,
-            told: Told::default(),
+            told: CompositorFacts::default(),
         };
         let surface = Arc::new(SurfaceHandle(surface));
         let window = Rc::new(Self {
@@ -708,12 +708,12 @@ impl WaylandWindow {
     }
 
     /// The frame as asked for and answered now.
-    fn decoration(&self, applied: &Applied) -> Decoration {
+    fn decoration(&self, applied: &AppliedState) -> Decoration {
         applied.decoration(self.offers_decorations, self.frame_globals.is_some())
     }
 
     /// The scale the window's buffers are drawn at now.
-    fn buffer_scale(&self, applied: &Applied) -> BufferScale {
+    fn buffer_scale(&self, applied: &AppliedState) -> BufferScale {
         Sample {
             applied,
             displays: self.displays.as_ref(),
@@ -1593,7 +1593,7 @@ impl PlatformWindow for WaylandWindow {
                     drop(roles);
                     // What the compositor said before this request
                     // answers the one before it.
-                    self.record.protocol.lock().asks_frame();
+                    self.record.protocol.lock().request_frame_mode();
                     self.applied.borrow_mut().decoration_answered = false;
                 } else if self.offers_decorations {
                     // Hidden: the compositor is asked as the window is
@@ -1845,7 +1845,7 @@ impl LoopWindow for WaylandWindow {
             // A callback past its grace is given up: the present that
             // armed it committed nothing, or the compositor does not draw
             // the window, and the next callback waits longer.
-            let begun = self.record.frame_starts(self.portal.saves_energy(), now);
+            let begun = self.record.start_frame(self.portal.saves_energy(), now);
             let request = frame_request_of(begun, frame_request_now);
             self.acknowledge_for_frame();
             if self.delivery.dispatch_frame(request) {

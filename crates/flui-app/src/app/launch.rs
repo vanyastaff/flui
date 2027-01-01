@@ -229,7 +229,11 @@ impl Application {
                 super::application::StartupWindow::Open,
             ));
         }
-        super::runner::run(self, root)
+        super::runner::run(self, root).inspect_err(|_| {
+            // The page shows itself loading until the first frame, which a start that failed never draws.
+            #[cfg(target_arch = "wasm32")]
+            flui_native::page_start::announce(flui_native::page_start::PageStart::Ended);
+        })
     }
 }
 

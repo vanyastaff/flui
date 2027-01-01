@@ -18,7 +18,7 @@ use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
 
 use flui_platform::{DisplayColor, SubpixelOrder};
 
-use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
+use super::command::{FrameStatus, GpuFrameTime, LateFrameFault, RasterOutcome, SlotVisibility};
 use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
 use crate::{FrameLatency, error::Error, frame::left_out_panic::LeftOutPanic};
@@ -160,7 +160,7 @@ pub(crate) struct InboxState {
     /// Surface releases queued and not carried out yet.
     pub(crate) pending_releases: u32,
     /// Settlements not drained yet, oldest first.
-    pub(crate) settlements: VecDeque<FrameOutcome>,
+    pub(crate) settlements: VecDeque<RasterOutcome>,
     /// Separate four-place snapshot answer record beside `settlements`
     /// (ADR-0472 §1): snapshot answers never occupy the 1- or 2-deep frame
     /// settlement ring.
@@ -324,7 +324,7 @@ impl InboxState {
         self.in_flight = self.in_flight.saturating_sub(1);
         // A u64 count of frames does not wrap in any process lifetime.
         self.written = self.written.saturating_add(1);
-        self.settlements.push_back(FrameOutcome {
+        self.settlements.push_back(RasterOutcome {
             address: frame.stamp.address,
             epoch: frame.stamp.epoch,
             status,

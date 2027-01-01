@@ -36,8 +36,8 @@ where
     /// again, and panics where the two captures part: a retained result that outlived its
     /// input, or a mark the incremental path did not make.
     ///
-    /// It ends any [`Settled`](crate::scenario::Settled) the test held, and the window holds a
-    /// frame computed whole after it, whether the comparison held or parted.
+    /// It ends any [`StillFrame`](crate::scenario::StillFrame) the test held, and the window holds
+    /// a frame computed whole after it, whether the comparison held or parted.
     ///
     /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
     /// frame's as the step's, named in the diagnosis, the recomputed one's beside it at
@@ -47,7 +47,7 @@ where
     pub fn recompute(&mut self) -> Recomputation {
         match self.recompute_step(Location::caller()) {
             Ok(recomputation) => recomputation,
-            Err(Refused::Parted {
+            Err(RecomputeRefusal::Parted {
                 mut error,
                 settled,
                 recomputed,
@@ -65,7 +65,7 @@ where
                 error.diagnosis_mut().capture = Some(written);
                 error.raise()
             }
-            Err(Refused::Other(error)) => self.raise(error),
+            Err(RecomputeRefusal::Other(error)) => self.raise(error),
         }
     }
 
@@ -82,7 +82,7 @@ where
     pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
         self.recompute_step(Location::caller())
             .map_err(|refused| match refused {
-                Refused::Parted { error, .. } | Refused::Other(error) => error,
+                RecomputeRefusal::Parted { error, .. } | RecomputeRefusal::Other(error) => error,
             })
     }
 
@@ -90,7 +90,7 @@ where
     fn recompute_step(
         &mut self,
         caller: &'static Location<'static>,
-    ) -> Result<Recomputation, Refused> {
+    ) -> Result<Recomputation, RecomputeRefusal> {
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
         let settled = self.captured(&step, CapturedImage::Kept)?;
@@ -98,7 +98,7 @@ where
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
         if !self.connection_of_step().send_reassemble() {
-            return Err(Refused::Other(self.not_recomputed(&step)));
+            return Err(RecomputeRefusal::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
         // The engine is recomputed with the tree: the image is the scene drawn whole by a renderer
@@ -119,7 +119,7 @@ where
             .divergence(&recomputed)
             .expect("BUG: a scenario's window keeps the size and scale it was built to");
         if !parted.blamed.is_empty() {
-            return Err(Refused::Parted {
+            return Err(RecomputeRefusal::Parted {
                 error: TestError::Stale {
                     divergences: Box::new(parted),
                     recomputed_capture: None,
@@ -165,10 +165,10 @@ where
         &mut self,
         step: &crate::scenario::Step,
         image: CapturedImage,
-    ) -> Result<FrameCapture, Refused> {
+    ) -> Result<FrameCapture, RecomputeRefusal> {
         let capture = self.frame().capture_of_step(step.number(), image);
         if let CapturedRenderer::Refused(reason) = &capture.taken_on().renderer {
-            return Err(Refused::Other(TestError::NotDrawn {
+            return Err(RecomputeRefusal::Other(TestError::NotDrawn {
                 reason: reason.clone(),
                 diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
             }));
@@ -241,7 +241,7 @@ impl<S> Headless<S> {
 }
 
 /// Why a recomputation answered no [`Recomputation`].
-enum Refused {
+enum RecomputeRefusal {
     /// The two captures parted: the error, and the captures it compared.
     Parted {
         error: TestError,
@@ -252,7 +252,7 @@ enum Refused {
     Other(TestError),
 }
 
-impl From<TestError> for Refused {
+impl From<TestError> for RecomputeRefusal {
     fn from(error: TestError) -> Self {
         Self::Other(error)
     }

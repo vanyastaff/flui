@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use flui_driver::explore::{
-    Act, Exploration, Explore, Found, Gesture, Mix, Progress, Step, Violation,
+    Act, Exploration, Explore, FoundDefect, Gesture, Mix, Progress, Step, Violation,
 };
 use flui_driver::protocol::audit::AuditRule;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
@@ -227,7 +227,7 @@ fn shop<'a>(defect: Defect) -> Explore<'a> {
     Explore::new(move || Driver::launch(Launch::headless(move || broken(defect))))
 }
 
-fn found(exploration: &Exploration) -> &Found {
+fn found(exploration: &Exploration) -> &FoundDefect {
     let [found] = exploration.found.as_slice() else {
         panic!("one failure: {exploration}");
     };

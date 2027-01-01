@@ -12,7 +12,7 @@ use flui_platform::testing::MemoryStorage;
 use flui_platform::{AppTitleBar, PlacementOffset, WindowFrame, WindowOptions};
 use flui_platform::{
     DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot, Storage,
-    StorageError, StorageFuture, StorageName, Stored, WindowCapabilities, WindowExtent,
+    StorageError, StorageFuture, StorageName, StoredValue, WindowCapabilities, WindowExtent,
     WindowGeometry, WindowInteraction, WindowMode, WindowPlacement, WindowPosition, WindowState,
 };
 use flui_view::persist::StorageHandle;
@@ -20,7 +20,7 @@ use flui_view::persist::StorageHandle;
 use crate::hold::hold_for;
 
 use super::{
-    FlushState, HandOver, PlacementRecall, PlacementRecorder, RECALL_BOUND, Recalled,
+    FlushState, HandOver, PlacementRecall, PlacementRecorder, RECALL_BOUND, RestoredPlacement,
     StoredPlacement, WRITE_ATTEMPTS, WRITE_INTERVAL, earliest_due, restore_into, settle,
 };
 
@@ -117,7 +117,7 @@ fn start_recall(storage: &MemoryStorage, now: Instant) -> PlacementRecall {
 struct PanickingReads;
 
 impl Storage for PanickingReads {
-    fn read(&self, _name: &StorageName, _limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, _name: &StorageName, _limit: u64) -> StorageFuture<StoredValue> {
         panic!("the application's store fails to read");
     }
 
@@ -141,7 +141,7 @@ type RecallCase<'a> = (
     &'static str,
     Option<&'a [u8]>,
     Option<StorageError>,
-    Recalled,
+    RestoredPlacement,
 );
 
 #[test]
@@ -157,36 +157,41 @@ fn a_recall_reads_what_storage_answers_and_checks_it() {
     let stored_bytes = placement.to_bytes();
     let too_large = vec![b'x'; 5000];
     let cases: [RecallCase<'_>; 6] = [
-        ("a first run has nothing", None, None, Recalled::Absent),
+        (
+            "a first run has nothing",
+            None,
+            None,
+            RestoredPlacement::Absent,
+        ),
         (
             "an earlier run's placement",
             Some(&stored_bytes),
             None,
-            Recalled::Placement(placement),
+            RestoredPlacement::Placement(placement),
         ),
         (
             "another version of the format",
             Some(b"flui-window-placement/9\nnot ours\n"),
             None,
-            Recalled::Unreadable,
+            RestoredPlacement::Unreadable,
         ),
         (
             "a value cut short",
             Some(b"flui-window-pla"),
             None,
-            Recalled::Unreadable,
+            RestoredPlacement::Unreadable,
         ),
         (
             "a value past the read limit",
             Some(&too_large),
             None,
-            Recalled::Unreadable,
+            RestoredPlacement::Unreadable,
         ),
         (
             "a refused read",
             None,
             Some(StorageError::Busy),
-            Recalled::Refused(StorageError::Busy),
+            RestoredPlacement::Refused(StorageError::Busy),
         ),
     ];
     for (case, stored, refusal, expected) in cases {
@@ -225,7 +230,10 @@ fn a_recall_waits_until_its_bound_and_then_never_takes_the_answer() {
         None,
         "the window waits inside the bound"
     );
-    assert_eq!(recall.poll(now + RECALL_BOUND), Some(&Recalled::TimedOut));
+    assert_eq!(
+        recall.poll(now + RECALL_BOUND),
+        Some(&RestoredPlacement::TimedOut)
+    );
     assert_eq!(
         storage.live_requests(),
         0,
@@ -235,7 +243,7 @@ fn a_recall_waits_until_its_bound_and_then_never_takes_the_answer() {
     drop(held);
     assert_eq!(
         recall.poll(now + RECALL_BOUND * 2),
-        Some(&Recalled::TimedOut),
+        Some(&RestoredPlacement::TimedOut),
         "an answer after the bound has nothing left to arrive at"
     );
 }
@@ -250,7 +258,7 @@ fn a_recall_answered_inside_its_bound_settles_with_the_answer() {
     drop(held);
     assert_eq!(
         recall.poll(now + Duration::from_millis(10)),
-        Some(&Recalled::Absent)
+        Some(&RestoredPlacement::Absent)
     );
 }
 
@@ -258,7 +266,7 @@ fn a_recall_answered_inside_its_bound_settles_with_the_answer() {
 fn a_storage_that_panics_costs_the_window_its_placement_only() {
     let storage = StorageHandle::new(Arc::new(PanickingReads));
     let recall = PlacementRecall::start(&storage, NAME, Instant::now(), Waker::noop().clone());
-    assert_eq!(recall.outcome(), Some(&Recalled::Panicked));
+    assert_eq!(recall.outcome(), Some(&RestoredPlacement::Panicked));
 
     let recorder = PlacementRecorder::new(storage, NAME, StoredPlacement::Nothing, Arc::new(|| {}));
     let now = Instant::now();
@@ -277,7 +285,7 @@ fn a_window_that_could_not_read_its_placement_overwrites_it_only_when_it_moves()
     let recorder = PlacementRecorder::new(
         handle(&storage),
         NAME,
-        Recalled::TimedOut.stored(),
+        RestoredPlacement::TimedOut.stored(),
         Arc::new(|| {}),
     );
     let now = Instant::now();
@@ -457,7 +465,7 @@ fn an_unread_placement_is_overwritten_only_by_the_user() {
         let recorder = PlacementRecorder::new(
             handle(&storage),
             NAME,
-            Recalled::TimedOut.stored(),
+            RestoredPlacement::TimedOut.stored(),
             Arc::new(|| {}),
         );
         recorder.observe(&scaled(at(100.0, 80.0), 1.0), &displays(), start);
@@ -660,7 +668,7 @@ impl Drop for ReenteringWrite {
 }
 
 impl Storage for ReenteringStore {
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         self.inner.read(name, limit)
     }
 

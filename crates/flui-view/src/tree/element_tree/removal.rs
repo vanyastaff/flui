@@ -323,8 +323,8 @@ impl ElementTree {
     /// produces three elements; a single-node `remove` would leak the inner
     /// two). Also the removal path a rebuild takes for any un-keyed child
     /// whose element type changed (`ElementTree::update`'s can't-reuse
-    /// branch) — e.g. `LaidOut::pump_widget`'s root-swap in the headless
-    /// harness.
+    /// branch), such as a root replaced by one of another
+    /// type.
     ///
     /// `id_reconcile::remove_child` calls it for a dense parent's dropped
     /// child. The algorithm:

@@ -257,30 +257,30 @@ into it.
 ### §2 A transform states its motion, and a live source's run cannot end unheard
 
 ```rust
-// flui-layer; flui-rendering re-exports `Motion`
+// flui-layer; flui-rendering re-exports `TransformMotion`
 /// Whether a transform is part of the frame its content snaps in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "ADR-0425 §2: the engine handles both and a third state would be a third snapping rule")]
-pub enum Motion {
+pub enum TransformMotion {
     /// The transform holds its value: content snaps to the device grid through it.
     AtRest,
     /// A run or a gesture holds the transform: content snaps as if it were the identity.
     Moving,
 }
-impl Motion { pub const fn when(moving: bool) -> Self; }
+impl TransformMotion { pub const fn when(moving: bool) -> Self; }
 
-pub struct TransformLayer { /* inline 2D affine [f64; 6] or Arc<Matrix4>, Motion, Option<Arc<TransformTrack>> */ }
+pub struct TransformLayer { /* inline 2D affine [f64; 6] or Arc<Matrix4>, TransformMotion, Option<Arc<TransformTrack>> */ }
 impl TransformLayer {
     pub fn at_rest(transform: Matrix4) -> Self;
     pub fn moving(transform: Matrix4) -> Self;
     pub fn transform(&self) -> Matrix4;
-    pub const fn motion(&self) -> Motion;
+    pub const fn motion(&self) -> TransformMotion;
     /// The inverse, with this layer's motion; `None` when the matrix is singular.
     pub fn try_inverse(&self) -> Option<TransformLayer>;
 }
 
 // flui-rendering
-pub struct PaintTransform { matrix: Matrix4, motion: Motion }
+pub struct PaintTransform { matrix: Matrix4, motion: TransformMotion }
 impl PaintTransform {
     pub const fn at_rest(matrix: Matrix4) -> Self;
     pub const fn moving(matrix: Matrix4) -> Self;
@@ -291,7 +291,7 @@ impl PaintContext<'_, A> { pub fn with_transform(&mut self, transform: PaintTran
 pub enum FragmentOp { /* … */ PushTransform(PaintTransform), /* … */ }
 ```
 
-`Motion` and `PaintTransform` are exported at `flui::rendering`, beside `PaintEffects`
+`TransformMotion` and `PaintTransform` are exported at `flui::rendering`, beside `PaintEffects`
 (`src/rendering.rs:49-52`), and at `flui_sdk::rendering` (`crates/flui-sdk/src/lib.rs:367`), so
 an application and an official package can state `Transform::motion`.
 
@@ -312,8 +312,8 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | Driver | Carrier | Statement |
 |---|---|---|
 | `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`crates/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
-| Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))` from the animations the builder listens to: the route's two, the lift's |
-| `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(Motion::when(progress.is_animating()))` |
+| Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(TransformMotion::when(…))` from the animations the builder listens to: the route's two, the lift's |
+| `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(TransformMotion::when(progress.is_animating()))` |
 | `InteractiveViewer` (`scroll/interactive_viewer.rs`, over `scroll/scene_gestures/controller.rs`) | a `RenderAnimatedMatrix` | the animation of the place: moving while a gesture or a run of any view moves the controller |
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
@@ -340,7 +340,7 @@ a layer, and every render object that shows a translation at rest without one as
 ```rust
 // flui-rendering, traits/paint_effects.rs
 impl PaintTransform {
-    pub const fn new(matrix: Matrix4, motion: Motion) -> Self;
+    pub const fn new(matrix: Matrix4, motion: TransformMotion) -> Self;
     /// Whether nothing painted through the matrix can occupy a pixel.
     pub fn is_collapsed(&self) -> bool;
     /// Whether a layer carries it: while moving, every matrix but the identity, a pure translation
@@ -352,15 +352,15 @@ impl PaintTransform {
 // flui-objects
 impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called.
-    pub fn with_motion(self, motion: Motion) -> Self;
+    pub fn with_motion(self, motion: TransformMotion) -> Self;
 }
 impl RenderContainer {
     /// The transform with the same statement in it.
     pub fn with_transform(self, transform: impl Into<Arc<PaintTransform>>) -> Self;
 }
 // flui-widgets
-impl Transform { pub fn motion(self, motion: Motion) -> Self; }
-impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
+impl Transform { pub fn motion(self, motion: TransformMotion) -> Self; }
+impl Container { pub fn transform_motion(self, motion: TransformMotion) -> Self; }
 ```
 
 The hook `transform` of a configuration asks it, for `RenderTransform` and `RenderContainer`.
@@ -465,7 +465,7 @@ pub(crate) struct Ctm { draw: glam::DMat4, grid: Grid }
 impl Ctm {
     pub(crate) const IDENTITY: Self;
     /// Post-multiplies a matrix with its motion and derives the grid by the table below.
-    pub(crate) fn concat(&mut self, matrix: &glam::DMat4, motion: Motion);
+    pub(crate) fn concat(&mut self, matrix: &glam::DMat4, motion: TransformMotion);
 }
 ```
 
@@ -586,7 +586,7 @@ impl GpuStateStack {
 }
 ```
 
-The table is exhaustive by construction. `Fitted` has no other constructor, and a constructor
+The table is exhaustive by construction. `GridRect` has no other constructor, and a constructor
 that carries a rectangle takes one of two things. The ones that bake a rectangle parallel to
 the axes take a `&Fitted`: `RectInstance::rect` and `rounded_rect_corners`
 (`record/instancing.rs:92`, `:133`) and the four-vertex route. The ones that draw between
@@ -610,7 +610,7 @@ snaps in the moving frame. Three rules hold on every row:
   fit, so a thin side is one device pixel at every phase.
 - **`Paint::anti_alias` no longer decides snapping.** It selects the aliased instance flag as
   before. A snapped edge has coverage 0 or 1 with either setting.
-- **A clip is one rectangle.** The clip link stores `Fitted::local`, so the mask the chain
+- **A clip is one rectangle.** The clip link stores `GridRect::local`, so the mask the chain
   evaluates and the scissor beside it cut at the same edge.
 
 | Pipeline | Carrier at `8803f09` | What goes through the function | Not snapped |
@@ -708,13 +708,13 @@ scroll offset is a layout input. The rule moves to the one place a viewport read
 lays out from:
 
 ```rust
-// flui-objects, sliver/viewport/core.rs, private
+// flui-layer, src/track/scroll.rs
 /// The ends of the scroll range a viewport published last.
-struct ScrollRange { min: f64, max: f64 }
+pub struct ScrollRange { min: f64, max: f64 }
 impl ScrollRange {
     /// The offset's position on the device grid of `ratio`, and never past an end the
     /// position itself is within.
-    fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
+    pub fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
 }
 ```
 
@@ -747,7 +747,8 @@ that asks whether its alignment in layout is still needed beside it
 ([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). A viewport holds its scroll
 in one layer ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)),
 and the snap stays in layout all the same: slivers are laid out from the offset, so layout is its
-one reader on the frame path, and the layer holds the offset that layout used. Snapped in the layer
+reader on the frame path, and the layer holds the offset that layout used. It asks the same rule itself
+only for a time the next frame is late for ([ADR-0639](ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md) §3). Snapped in the layer
 alone, a sliver would answer hits, semantics and pinned edges for a place up to half a device pixel
 from the one it is drawn at.
 
@@ -870,7 +871,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   `stop()` or the start of a run, and states for each why the old count was the defect. It
   rewrites `crates/flui-animation/docs/ARCHITECTURE.md:140-146` and `:199-202` (when value
   listeners are notified).
-- **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
+- **The statement change** builds the rest of §2: `TransformMotion`, `TransformLayer`,
   `PaintTransform` and their exports, the sample, `PaintTransform::needs_layer` and its callers,
   every driver's statement, the motion of the viewer's controller. The engine reads a layer's matrix and not
   yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
@@ -985,7 +986,7 @@ The statement change:
 
 The grid change:
 
-- The compiler: `Fitted` has no constructor outside `GpuStateStack`'s two functions, and the
+- The compiler: `GridRect` has no constructor outside `GpuStateStack`'s two functions, and the
   constructors of §4 take it or a `NotSnapped`; `Ctm`'s fields are private to its module, so
   `GpuStateStack` has no way to set the matrix apart from the grid; `is_translate_scale`,
   `snap_device_edges` and `snap_device_point` are gone.

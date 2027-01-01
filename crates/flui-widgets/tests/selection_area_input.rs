@@ -2,26 +2,12 @@
 //! Shift extends, keys move the moving end, select all, copy and clear, and a
 //! blur dims the highlight. Every position comes from where the texts are laid
 //! out.
-//!
-//! The tests run on the scenario tester, except five that stay on the widget
-//! harness (`HarnessScene`), each for a read or a verb the tester does not give;
-//! what is missing is listed under ADR-0400 in `docs/gaps.md`:
-//!
-//! - `keys_extend_select_everything_copy_and_clear` reads the platform clipboard;
-//! - `a_blur_dims_the_highlight_and_keeps_the_selection` takes the focus away
-//!   from the window's focused element, which no verb does;
-//! - `a_drag_ends_where_it_is_released` and `a_panicking_blur_listener_keeps_the_clicked_selection`
-//!   and `a_panicking_listener_keeps_what_the_keys_remember` need a pointer
-//!   release at a point no move reported, and a panic of the application that a
-//!   step takes, which `Tester::perform` and `Tester::press_keys` neither send nor
-//!   take (the last two need only the panic).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::geometry::Point;
 use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
@@ -33,10 +19,9 @@ use flui_platform::input::pointer::{
 };
 use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::replay::MouseScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_testing::scenario::{
-    Headless, Observed, Target, TestWindow, Tester, Unobserved, WindowSpec,
+    Headless, ObservedWindow, Target, TestWindow, Tester, UnobservedWindow, WindowSpec,
 };
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
@@ -46,8 +31,6 @@ use flui_widgets::{
 };
 
 use crate::common::paragraphs::{Shown, paragraphs};
-use crate::common::{LaidOut, lay_out, painted_selection, rgba, tight};
-use flui_foundation::inspect::Rgba;
 use flui_testing::scenario::HeldPointer;
 
 const FIRST: &str = "Hello world";
@@ -76,7 +59,7 @@ fn area(content: impl Into<BoxedView>, heard: &Heard) -> WidgetsApp {
     )
 }
 
-pub(crate) struct Scene<S = Observed>
+pub(crate) struct Scene<S = ObservedWindow>
 where
     Headless<S>: Target,
 {
@@ -103,7 +86,7 @@ impl Scene {
     }
 }
 
-impl Scene<Unobserved> {
+impl Scene<UnobservedWindow> {
     /// [`over`](Scene::over) in a window that collects no semantics.
     pub(crate) fn without_semantics(content: impl Into<BoxedView>) -> Self {
         let heard: Heard = Rc::default();
@@ -601,7 +584,7 @@ fn selectable(t: &mut Tester) -> bool {
 
 /// The render object of the paragraph that shows [`SECOND`], and what it
 /// shows.
-fn moving_text(t: &mut Tester) -> (RenderId, Shown) {
+fn moving_text(t: &mut Tester) -> (flui_foundation::RenderId, Shown) {
     let index = paragraphs(t)
         .iter()
         .position(|shown| shown.text == SECOND)
@@ -1038,190 +1021,53 @@ pub(crate) fn esc_clears_then_reaches_the_enclosing_dismiss() {
     scene.t.finish();
 }
 
-// ============================================================================
-// Tests that stay on the widget harness
-// ============================================================================
-
-struct HarnessScene {
-    laid: LaidOut,
-    heard: Heard,
+/// One report of a mouse at `at`, `millis` into its contact: for a release where no move went, and
+/// for a listener that panics, which a gesture neither plays nor takes.
+fn sample(millis: u64, at: LogicalPoint) -> PointerSample {
+    PointerSample::new(
+        EventTime::from_nanos(millis * 1_000_000),
+        PointerPosition::try_new(Point::new(at.x, at.y)).expect("finite"),
+    )
 }
 
-impl HarnessScene {
-    /// An area over `content`, in an app that binds the platform shortcuts.
-    fn over(content: impl Into<BoxedView>) -> Self {
-        let heard: Heard = Rc::default();
-        let mut laid = lay_out(Self::area(content, &heard), tight(400.0, 300.0));
-        laid.pump();
-        Self { laid, heard }
-    }
+/// The mouse [`sample`]s come from.
+fn mouse() -> PointerSource {
+    PointerSource::new(
+        PointerId::try_from(78_u64).expect("a nonzero id"),
+        PointerKind::Mouse,
+    )
+}
 
-    /// The app with an area over `content` that records into `heard`.
-    fn area(content: impl Into<BoxedView>, heard: &Heard) -> WidgetsApp {
-        let recorded = Rc::clone(heard);
-        WidgetsApp::new(SelectionArea::new(content.into()).on_selection_changed(
-            move |_ctx, change| {
-                recorded.borrow_mut().push(
-                    change
-                        .selected
-                        .as_ref()
-                        .map(|selected| selected.text.clone()),
-                );
-            },
-        ))
-    }
-
-    /// An area over [`FIRST`] above [`SECOND`].
-    fn two_texts() -> Self {
-        Self::over(Column::new((Text::new(FIRST), Text::new(SECOND))).boxed())
-    }
-
-    /// The laid-out paragraphs, in tree order.
-    fn paragraphs(&self) -> Vec<RenderId> {
-        self.laid.find_all_by_render_type("RenderParagraph")
-    }
-
-    /// The index in [`paragraphs`](Self::paragraphs) of the paragraph
-    /// showing `words`.
-    fn index_of(&self, words: &str) -> usize {
-        self.paragraphs()
-            .iter()
-            .position(|&paragraph| {
-                self.laid
-                    .render_node(paragraph)
-                    .get::<&str>("text")
-                    .is_ok_and(|text| text.contains(words))
-            })
-            .expect("a paragraph shows the words")
-    }
-
-    /// A point `fraction` of the way across paragraph `index`, at its
-    /// vertical middle.
-    fn at(&self, index: usize, fraction: f64) -> Offset<f64> {
-        let paragraph = self.paragraphs()[index];
-        let origin = self.laid.absolute_offset(paragraph);
-        let size = self.laid.size(paragraph);
-        Offset::new(
-            origin.dx + size.width * fraction,
-            origin.dy + size.height / 2.0,
-        )
-    }
-
-    /// The selected text the listener last heard of.
-    fn selected(&self) -> Option<String> {
-        self.heard.borrow().last().cloned().flatten()
-    }
-
-    /// The part of paragraph `index` that paints highlighted.
-    fn painted(&self, index: usize) -> Option<std::ops::Range<usize>> {
-        painted_selection(&self.laid, self.paragraphs()[index])
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
-        }
-    }
-
-    /// `count` clicks at `at`, close enough together to count as one
-    /// multi-click.
-    fn clicks(&mut self, at: Offset<f64>, count: usize) {
-        let mut script = MouseScript::new("clicks");
-        for _ in 0..count {
-            script = script
-                .press(at)
-                .wait(Duration::from_millis(16))
-                .release()
-                .wait(Duration::from_millis(40));
-        }
-        let script = script.build().expect("every click releases");
-        self.laid.replay(&script);
-        self.settle();
-    }
-
-    /// A primary click at `at` with Shift held.
-    fn shift_click(&mut self, at: Offset<f64>) {
-        let mouse = PointerSource::new(
-            PointerId::try_from(77_u64).expect("a nonzero id"),
-            PointerKind::Mouse,
-        );
-        let sample = PointerSample::new(
-            EventTime::from_nanos(0),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
-        );
-        let down = PointerEvent::Down(
-            PointerPress::new(mouse, PointerButton::PRIMARY, PointerButtons::NONE, sample)
-                .with_modifiers(Modifiers::SHIFT),
-        );
-        let up = PointerEvent::Up(PointerRelease::new(
-            mouse,
+/// The press of the primary button at `at`, with `modifiers` held.
+fn pressed(at: LogicalPoint, modifiers: Modifiers) -> PointerEvent {
+    PointerEvent::Down(
+        PointerPress::new(
+            mouse(),
             PointerButton::PRIMARY,
             PointerButtons::NONE,
-            sample,
-        ));
-        self.laid.dispatch_pointer_event(&down);
-        self.laid.dispatch_pointer_event(&up);
-        self.settle();
-    }
-
-    fn key(&mut self, key: Key, code: Code, modifiers: Modifiers) -> bool {
-        let event: KeyEvent = KeyEventBuilder::new(code)
-            .key(key)
-            .state(KeyState::Down(KeyPress::First))
-            .modifiers(modifiers)
-            .build();
-        let handled = self
-            .laid
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled();
-        self.settle();
-        handled
-    }
-
-    /// One step of a mouse contact by hand, `millis` into it, for a test
-    /// that changes the tree while the button is held.
-    fn contact(&mut self, step: Step, millis: u64, at: Offset<f64>) {
-        let mouse = PointerSource::new(
-            PointerId::try_from(78_u64).expect("a nonzero id"),
-            PointerKind::Mouse,
-        );
-        let sample = PointerSample::new(
-            EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
-        );
-        let held = PointerButtons::NONE.with(PointerButton::PRIMARY);
-        let event = match step {
-            Step::Press => PointerEvent::Down(PointerPress::new(
-                mouse,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample,
-            )),
-            Step::Move => PointerEvent::Move(PointerMove::new(mouse, held, sample)),
-            Step::Release => PointerEvent::Up(PointerRelease::new(
-                mouse,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample,
-            )),
-        };
-        self.laid.dispatch_pointer_event(&event);
-    }
+            sample(0, at),
+        )
+        .with_modifiers(modifiers),
+    )
 }
 
-/// A step of [`HarnessScene::contact`].
-#[derive(Clone, Copy)]
-enum Step {
-    Press,
-    Move,
-    Release,
+/// The release of the primary button at `at`, `millis` after its press.
+fn released(millis: u64, at: LogicalPoint) -> PointerEvent {
+    PointerEvent::Up(PointerRelease::new(
+        mouse(),
+        PointerButton::PRIMARY,
+        PointerButtons::NONE,
+        sample(millis, at),
+    ))
 }
 
-/// The platform's command modifier, as the app's shortcuts bind it.
-fn command_modifier() -> Modifiers {
-    // A tree outside a runtime follows the platform-neutral conventions.
-    Modifiers::CONTROL
+/// The press of `key` with Shift held.
+fn shift(key: NamedKey, code: Code) -> KeyEvent {
+    KeyEventBuilder::new(code)
+        .key(Key::Named(key))
+        .state(KeyState::Down(KeyPress::First))
+        .modifiers(Modifiers::SHIFT)
+        .build()
 }
 
 /// Shift with the arrows and End moves the moving end, crossing into the
@@ -1239,45 +1085,36 @@ fn command_modifier() -> Modifiers {
 /// ```
 #[test]
 pub(crate) fn keys_extend_select_everything_copy_and_clear() {
-    let mut scene = HarnessScene::two_texts();
-    scene.clicks(scene.at(0, 0.2), 2);
+    let mut scene = Scene::two_texts();
+    let at = scene.at(0, 0.2);
+    scene.clicks(at, 2);
     assert_eq!(scene.selected().as_deref(), Some("Hello"));
 
     let cases = [
-        (Key::Named(NamedKey::ArrowRight), Code::ArrowRight, "Hello "),
-        (Key::Named(NamedKey::End), Code::End, "Hello world"),
-        (
-            Key::Named(NamedKey::ArrowRight),
-            Code::ArrowRight,
-            "Hello world\n",
-        ),
-        (
-            Key::Named(NamedKey::ArrowLeft),
-            Code::ArrowLeft,
-            "Hello world",
-        ),
+        ("Shift+ArrowRight", "Hello "),
+        ("Shift+End", "Hello world"),
+        ("Shift+ArrowRight", "Hello world\n"),
+        ("Shift+ArrowLeft", "Hello world"),
     ];
-    for (key, code, expected) in cases {
-        assert!(
-            scene.key(key.clone(), code, Modifiers::SHIFT),
-            "{key:?} is handled"
-        );
-        assert_eq!(scene.selected().as_deref(), Some(expected), "after {key:?}");
+    for (chord, expected) in cases {
+        scene.key(chord);
+        assert_eq!(scene.selected().as_deref(), Some(expected), "after {chord}");
     }
 
-    let _ = scene.key(Key::character("a"), Code::KeyA, command_modifier());
+    scene.key(&command("a"));
     assert_eq!(
         scene.selected().as_deref(),
         Some("Hello world\nSecond line")
     );
-    let _ = scene.key(Key::character("c"), Code::KeyC, command_modifier());
+    scene.key(&command("c"));
     assert_eq!(
-        scene.laid.clipboard().text().as_deref(),
+        scene.t.platform().clipboard().text().as_deref(),
         Some("Hello world\nSecond line")
     );
-    let _ = scene.key(Key::Named(NamedKey::Escape), Code::Escape, Modifiers::NONE);
+    scene.key("Escape");
     assert_eq!(scene.heard.borrow().last(), Some(&None));
     assert_eq!(scene.painted(0), None);
+    scene.t.finish();
 }
 
 /// A blur keeps the selection and dims its highlight; selecting again
@@ -1299,23 +1136,27 @@ pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
     use flui_widgets::SelectionStyle;
 
     let style = SelectionStyle::default();
-    let mut scene = HarnessScene::two_texts();
-    scene.clicks(scene.at(0, 0.2), 2);
-    let colour = |scene: &HarnessScene| {
-        scene
-            .laid
-            .render_node(scene.paragraphs()[0])
-            .get::<Rgba>("selection_color")
+    let mut scene = Scene::two_texts();
+    let at = scene.at(0, 0.2);
+    scene.clicks(at, 2);
+    let colour = |scene: &mut Scene| {
+        let read = scene
+            .t
+            .frame()
+            .read_all::<RenderParagraph, _>(RenderParagraph::selection_color);
+        read[0].1
     };
-    assert_eq!(colour(&scene), Ok(rgba(style.active)), "focused");
+    assert_eq!(colour(&mut scene), style.active, "focused");
 
-    scene.laid.focus_manager().unfocus();
+    scene.t.platform().focus_manager().unfocus();
     scene.settle();
-    assert_eq!(colour(&scene), Ok(rgba(style.inactive)), "blurred");
+    assert_eq!(colour(&mut scene), style.inactive, "blurred");
     assert_eq!(scene.painted(0), Some(0..5), "the selection stays");
 
-    scene.clicks(scene.at(0, 0.8), 2);
-    assert_eq!(colour(&scene), Ok(rgba(style.active)), "focused again");
+    let at = scene.at(0, 0.8);
+    scene.clicks(at, 2);
+    assert_eq!(colour(&mut scene), style.active, "focused again");
+    scene.t.finish();
 }
 
 /// A drag ends where the button is released, even when the release lies
@@ -1331,21 +1172,30 @@ pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
 /// ```
 #[test]
 pub(crate) fn a_drag_ends_where_it_is_released() {
-    let mut scene = HarnessScene::two_texts();
-    let (from, middle) = (scene.at(0, 0.0) + Offset::new(-2.0, 0.0), scene.at(0, 0.5));
-    let release = scene.at(1, 1.0) + Offset::new(2.0, 0.0);
-    scene.contact(Step::Press, 0, from);
+    let mut scene = Scene::two_texts();
+    let (start, middle) = (scene.at(0, 0.0), scene.at(0, 0.5));
+    let from = shifted(start, -2.0);
+    let release = shifted(scene.at(1, 1.0), 2.0);
+    scene.t.platform().pointer(pressed(from, Modifiers::NONE));
     for step in 1..=4_u32 {
-        let at = from + (middle - from) * (f64::from(step) / 4.0);
-        scene.laid.pump_for(Duration::from_millis(16));
-        scene.contact(Step::Move, u64::from(step) * 16, at);
+        let at = shifted(from, (middle.x - from.x) * f64::from(step) / 4.0);
+        scene.t.pump_for(Duration::from_millis(16));
+        scene
+            .t
+            .platform()
+            .pointer(PointerEvent::Move(PointerMove::new(
+                mouse(),
+                PointerButtons::only(PointerButton::PRIMARY),
+                sample(u64::from(step) * 16, at),
+            )));
     }
-    scene.contact(Step::Release, 80, release);
+    scene.t.platform().pointer(released(80, release));
     scene.settle();
     assert_eq!(
         scene.selected().as_deref(),
         Some("Hello world\nSecond line")
     );
+    scene.t.finish();
 }
 
 /// A blur listener elsewhere that panics while the area takes the focus
@@ -1374,21 +1224,27 @@ pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
         .on_focus_change(move |_ctx, focused| {
             assert!(focused || !failing.get(), "the blur listener fails");
         });
-    let mut scene = HarnessScene::over(Column::new((elsewhere, Text::new(FIRST))).boxed());
+    let mut scene = Scene::over(Column::new((elsewhere, Text::new(FIRST))).boxed());
     let paragraph = scene.index_of(FIRST);
-    scene.clicks(scene.at(paragraph, 0.2), 2);
+    let at = scene.at(paragraph, 0.2);
+    scene.clicks(at, 2);
     assert_eq!(scene.selected().as_deref(), Some("Hello"));
 
     let _outcome = node.request_focus();
     scene.settle();
     armed.set(true);
-    let end = scene.at(paragraph, 1.0) + Offset::new(4.0, 0.0);
-    let caught = flui_foundation::panic::catch(|| scene.shift_click(end));
+    let end = shifted(scene.at(paragraph, 1.0), 4.0);
+    let caught = flui_foundation::panic::catch(|| {
+        scene.t.platform().pointer(pressed(end, Modifiers::SHIFT));
+        scene.t.platform().pointer(released(0, end));
+    });
+    scene.settle();
     assert!(
         caught.is_err(),
         "the blur listener's panic reaches the caller"
     );
     assert_eq!(scene.selected().as_deref(), Some(FIRST));
+    scene.t.finish_unchecked("a listener panicked on purpose");
 }
 
 /// A listener that panics while Shift+End commits at a soft wrap does not
@@ -1407,8 +1263,9 @@ pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
 /// ```
 #[test]
 pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
-    let measured = HarnessScene::over(Column::new((Text::new("aaaa"),)).boxed());
-    let width = measured.laid.size(measured.paragraphs()[0]).width + 1.0;
+    let mut measured = Scene::over(Column::new((Text::new("aaaa"),)).boxed());
+    let width = measured.paragraphs()[0].rect.width() + 1.0;
+    measured.t.finish();
     let armed = Rc::new(std::cell::Cell::new(false));
     let heard: Heard = Rc::default();
     let (recorded, failing) = (Rc::clone(&heard), Rc::clone(&armed));
@@ -1424,26 +1281,28 @@ pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
         );
         assert!(!failing.get(), "the listener fails");
     });
-    let mut laid = lay_out(WidgetsApp::new(area), tight(400.0, 300.0));
-    laid.pump();
-    let mut scene = HarnessScene { laid, heard };
-    let corner = scene.laid.absolute_offset(scene.paragraphs()[0]) + Offset::new(3.0, 3.0);
+    let t = Tester::mount_in(WidgetsApp::new(area), window());
+    let mut scene = Scene { t, heard };
+    let text = scene.paragraphs()[0].rect;
+    let corner = LogicalPoint::new(text.left() + 3.0, text.top() + 3.0);
     scene.clicks(corner, 2);
     assert_eq!(scene.selected().as_deref(), Some("aaaa"));
 
     armed.set(true);
-    let caught = flui_foundation::panic::catch(|| {
-        scene.key(Key::Named(NamedKey::End), Code::End, Modifiers::SHIFT)
-    });
+    let caught =
+        flui_foundation::panic::catch(|| scene.t.platform().key(shift(NamedKey::End, Code::End)));
     armed.set(false);
+    scene.settle();
     assert!(caught.is_err(), "the listener's panic reaches the caller");
     assert_eq!(scene.selected().as_deref(), Some("aaaa "));
-    assert!(scene.key(Key::Named(NamedKey::Home), Code::Home, Modifiers::SHIFT));
+    assert!(scene.t.platform().key(shift(NamedKey::Home, Code::Home)));
+    scene.settle();
     assert_eq!(
         scene.heard.borrow().last(),
         Some(&None),
         "back to the line's start"
     );
+    scene.t.finish_unchecked("a listener panicked on purpose");
 }
 
 #[test]
@@ -1460,6 +1319,7 @@ pub(crate) fn blank_lines_are_preserved_when_selecting_with_semantics_enabled() 
         Some("Alpha\n\nBeta"),
         "blank paragraph between selected texts stays in joined text with semantics enabled"
     );
+    scene.t.finish();
 }
 
 /// A mouse drag that begins in a field is the field's: it selects there and nothing in the

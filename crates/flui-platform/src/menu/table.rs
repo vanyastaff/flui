@@ -44,9 +44,9 @@ pub enum MenuChoice<C> {
 #[derive(Debug)]
 pub struct MenuTable<C> {
     /// Every entry of the menu drawn last, each submenu ahead of its entries.
-    shown: Vec<Known<C>>,
+    shown: Vec<DrawnEntry<C>>,
     /// The commands no longer in the menu, the last to leave at the back.
-    retired: VecDeque<Retired<C>>,
+    retired: VecDeque<RetiredCommand<C>>,
     /// The ids in the picture that is open, in order, each with whether the user
     /// can choose it there. Those stay known.
     open: Vec<(MenuEntryId, bool)>,
@@ -68,14 +68,14 @@ fn offered(open: &[(MenuEntryId, bool)], id: MenuEntryId) -> Option<bool> {
 
 /// An entry of the menu drawn last.
 #[derive(Debug)]
-struct Known<C> {
+struct DrawnEntry<C> {
     id: MenuEntryId,
     what: What<C>,
 }
 
 /// A command no longer in the menu.
 #[derive(Debug)]
-struct Retired<C> {
+struct RetiredCommand<C> {
     id: MenuEntryId,
     command: C,
     /// Whether it was enabled as it left.
@@ -158,7 +158,7 @@ impl<C: Clone + Eq> MenuTable<C> {
                 What::Command {
                     command,
                     is_enabled,
-                } => self.retired.push_back(Retired {
+                } => self.retired.push_back(RetiredCommand {
                     id: known.id,
                     command,
                     is_enabled,
@@ -272,13 +272,13 @@ impl<C: Clone + Eq> MenuTable<C> {
 
 /// One menu being drawn beside the one before it.
 struct Drawing<'a, C> {
-    before: &'a [Known<C>],
+    before: &'a [DrawnEntry<C>],
     /// Which entries of `before` are in the new menu.
     kept: Vec<bool>,
     /// Where the next entry of the new menu is looked for first: behind the last
     /// one found. A menu that changed in one place is matched in one walk.
     next: usize,
-    shown: Vec<Known<C>>,
+    shown: Vec<DrawnEntry<C>>,
     given: Option<RangeInclusive<MenuEntryId>>,
 }
 
@@ -304,7 +304,7 @@ impl<C: Clone + Eq> Drawing<'_, C> {
                 let id = self.id(|what| {
                     matches!(what, What::Command { command, .. } if *command == shown.command)
                 })?;
-                self.shown.push(Known {
+                self.shown.push(DrawnEntry {
                     id,
                     what: What::Command {
                         command: shown.command.clone(),
@@ -326,7 +326,7 @@ impl<C: Clone + Eq> Drawing<'_, C> {
                 let id = self.id(
                     |what| matches!(what, What::Separator { parent: before } if *before == parent),
                 )?;
-                self.shown.push(Known {
+                self.shown.push(DrawnEntry {
                     id,
                     what: What::Separator { parent },
                 });
@@ -343,7 +343,7 @@ impl<C: Clone + Eq> Drawing<'_, C> {
                             if *before == parent && said == label
                     )
                 })?;
-                self.shown.push(Known {
+                self.shown.push(DrawnEntry {
                     id,
                     what: What::Submenu {
                         parent,

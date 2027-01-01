@@ -62,7 +62,8 @@ use flui_protocol::session::{Isolation, Placement};
 use flui_protocol::tree::Tree;
 
 use self::adb::{
-    Adb, AdbCommand, AdbReply, AdbStream, Framing, Printed, RunFailure, command_failed, lane_error,
+    Adb, AdbCommand, AdbReply, AdbStream, CommandOutput, Framing, RunFailure, command_failed,
+    lane_error,
 };
 use self::device::{DeviceFacts, WindowHash};
 use self::guard::GeteventGuard;
@@ -72,7 +73,7 @@ use self::uiautomator::{Bounds, UiDump};
 use crate::coordinates::{DevicePoint, WindowGeometry};
 use crate::error::{Error, Result};
 use crate::lane::{
-    AccessibilityApi, ActivityGuard, Delivered, Lane, LaneCapabilities, PositionFidelity,
+    AccessibilityApi, ActivityGuard, DeliveryCount, Lane, LaneCapabilities, PositionFidelity,
 };
 use crate::pixels::Image;
 use crate::steps::OsEvent;
@@ -151,7 +152,7 @@ impl AndroidApp {
 /// token out.
 #[cfg(any(unix, windows))]
 #[derive(Clone)]
-pub struct Started {
+pub struct StartedApp {
     /// The loopback port forwarded to the app's abstract socket.
     pub endpoint: crate::Endpoint,
     /// The launch token.
@@ -159,9 +160,9 @@ pub struct Started {
 }
 
 #[cfg(any(unix, windows))]
-impl std::fmt::Debug for Started {
+impl std::fmt::Debug for StartedApp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Started")
+        f.debug_struct("StartedApp")
             .field("endpoint", &self.endpoint)
             .field("token", &"<redacted>")
             .finish()
@@ -202,7 +203,7 @@ enum CommandOutcome {
 impl CommandOutcome {
     /// Say the command in the run's record: taken, or unanswered and so may have run; one that
     /// never reached the device is not said.
-    fn say(&self, command: &Command, delivered: &mut Delivered) {
+    fn say(&self, command: &Command, delivered: &mut DeliveryCount) {
         match self {
             Self::Taken => delivered.took_command(command),
             Self::Unanswered(_) => delivered.unanswered_command(command),
@@ -321,7 +322,7 @@ impl AndroidLane {
     /// [`Error::InvalidArgument`] for an app of another package than the lane's; the device's
     /// failure to install, stop, start or forward.
     #[cfg(any(unix, windows))]
-    pub fn start(&mut self, app: &AndroidApp) -> Result<Started> {
+    pub fn start(&mut self, app: &AndroidApp) -> Result<StartedApp> {
         if app.package != self.package {
             return Err(Error::invalid_argument(format!(
                 "the lane drives {}, not {}",
@@ -334,7 +335,7 @@ impl AndroidLane {
             })?;
             let install =
                 AdbCommand::Host(["install", "-r", "-t", path].map(str::to_owned).to_vec());
-            let run = Run {
+            let run = CommandRun {
                 timeout: INSTALL,
                 ..STATUS
             };
@@ -365,7 +366,7 @@ impl AndroidLane {
             "1",
         ]))?;
         let port = self.forward(&name)?;
-        Ok(Started {
+        Ok(StartedApp {
             endpoint: crate::Endpoint::Forwarded(std::net::SocketAddr::from((
                 [127, 0, 0, 1],
                 port,
@@ -402,7 +403,7 @@ impl AndroidLane {
                 }
                 Err(RunFailure::NotStarted(error)) => return Err(error),
             };
-            let Some(failure) = reply.failure(Printed::Status) else {
+            let Some(failure) = reply.failure(CommandOutput::Status) else {
                 self.forwarded = Some(port);
                 return Ok(port);
             };
@@ -451,7 +452,7 @@ impl AndroidLane {
     /// accessibility service while it runs, so it is taken only once the device or emulator shows
     /// none running.
     fn dump(&mut self) -> Result<UiDump> {
-        let settings = Run {
+        let settings = CommandRun {
             limit: device::MAX_ACCESSIBILITY_SETTINGS,
             ..DATA
         };
@@ -459,8 +460,8 @@ impl AndroidLane {
         safety::check_dump(&printed.text()).map_err(Refusal::into_error)?;
         self.dumps = self.dumps.saturating_add(1);
         let command = AdbCommand::ExecOut(self.dump_files.dump_line(self.dumps));
-        let run = Run {
-            printed: Printed::Data,
+        let run = CommandRun {
+            printed: CommandOutput::Data,
             limit: uiautomator::MAX_DUMP,
             timeout: LONG,
         };
@@ -512,7 +513,7 @@ impl AndroidLane {
     /// must name the display holding the device's focus; one that names none is refused rather
     /// than taken for the default one.
     fn read_windows(&mut self) -> Result<device::Windows> {
-        let run = Run {
+        let run = CommandRun {
             limit: device::MAX_WINDOWS_REPLY,
             ..DATA
         };
@@ -673,7 +674,7 @@ impl AndroidLane {
             Ok(()) => match device.sync(id) {
                 Ok(()) => CommandOutcome::Taken,
                 Err(unconfirmed) => CommandOutcome::Unanswered(Error::Timeout {
-                    awaited: crate::error::Awaited::Host,
+                    awaited: crate::error::AwaitedCondition::Host,
                     effect: Some(Effect::new(EffectKind::MayHaveRun).detail(
                         "the pen's report was written to its `uinput` device, which did not \
                          confirm it",
@@ -814,7 +815,7 @@ fn probe_uinput(adb: &mut dyn Adb) -> bool {
     if !registered {
         return false;
     }
-    let list = Run {
+    let list = CommandRun {
         limit: uinput::MAX_DEVICE_LIST,
         ..DATA
     };
@@ -824,35 +825,35 @@ fn probe_uinput(adb: &mut dyn Adb) -> bool {
 
 /// How a command is run: what it prints, how much of it is read, how long it may take.
 #[derive(Debug, Clone, Copy)]
-struct Run {
-    printed: Printed,
+struct CommandRun {
+    printed: CommandOutput,
     limit: usize,
     timeout: Duration,
 }
 
 /// A command that prints a status, briefly.
-const STATUS: Run = Run {
-    printed: Printed::Status,
+const STATUS: CommandRun = CommandRun {
+    printed: CommandOutput::Status,
     limit: SMALL,
     timeout: SHORT,
 };
 
 /// A command that prints a few lines of data.
-const DATA: Run = Run {
-    printed: Printed::Data,
+const DATA: CommandRun = CommandRun {
+    printed: CommandOutput::Data,
     limit: SMALL,
     timeout: SHORT,
 };
 
 /// Run `command` as `run` says, failing on the device's failure.
-fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: Run) -> Result<AdbReply> {
+fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: CommandRun) -> Result<AdbReply> {
     let reply = adb.run(command, run.limit, run.timeout).map_err(|failed| {
         // A command that prints data reads (the windows, the settings, a dump, a capture): its
         // timeout keeps no effect, since it sends nothing that acts on the app, where
         // `adb::timed_out` says the device may have done it, which holds for a command that acts.
         match (run.printed, failed.into_error()) {
             (
-                Printed::Data,
+                CommandOutput::Data,
                 Error::Timeout {
                     awaited,
                     message,
@@ -875,7 +876,7 @@ fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: Run) -> Result<AdbReply
 }
 
 /// Run the shell line `line` as `run` says, failing on the device's failure.
-fn run_shell(adb: &mut dyn Adb, line: &str, run: Run) -> Result<AdbReply> {
+fn run_shell(adb: &mut dyn Adb, line: &str, run: CommandRun) -> Result<AdbReply> {
     checked(adb, &AdbCommand::Shell(line.to_owned()), run)
 }
 
@@ -936,14 +937,14 @@ impl Lane for AndroidLane {
     }
 
     fn send(&mut self, event: &OsEvent) -> Result<()> {
-        self.send_counted(event, &mut Delivered::default())
+        self.send_counted(event, &mut DeliveryCount::default())
     }
 
     /// One event is none, one or several commands, each an `input` line or a pen report (a key
     /// down is held for its release, text with a line break is typed around an Enter): each that
     /// reached the device is counted, one whose answer was lost included, as the lane's own record
     /// keeps it.
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+    fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
         let abilities = self.abilities();
         let commands = self
             .held
@@ -1031,8 +1032,8 @@ impl Lane for AndroidLane {
 
     fn capture_window(&mut self, placement: &Placement) -> Result<Image> {
         let screen = self.find(placement)?;
-        let capture = Run {
-            printed: Printed::Data,
+        let capture = CommandRun {
+            printed: CommandOutput::Data,
             limit: screencap::MAX_CAPTURE,
             timeout: LONG,
         };

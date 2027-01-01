@@ -35,7 +35,7 @@ pub(crate) use self::mac::record_windows;
 use super::device::{Simulator, Udid};
 use crate::error::{Error, Result};
 use crate::lane::ax;
-use crate::lane::walk::{Cut, MAX_DEPTH, MAX_NODES, ProviderError};
+use crate::lane::walk::{MAX_DEPTH, MAX_NODES, ProviderError, WalkCutoff};
 
 /// A rectangle in the Mac's global points: an element's `AXPosition` and `AXSize`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,9 +102,9 @@ pub struct ScreenElement {
     pub frame: Option<PointFrame>,
     /// Its children, in the API's order.
     pub children: Vec<ScreenElement>,
-    /// Why the read stopped short of all its children, if it did ([`Cut`]: the walk's budget or
-    /// depth, the list gone, or one of them gone while read; [`walk_screen`]).
-    pub children_unread: Option<Cut>,
+    /// Why the read stopped short of all its children, if it did ([`WalkCutoff`]: the walk's budget
+    /// or depth, the list gone, or one of them gone while read; [`walk_screen`]).
+    pub children_unread: Option<WalkCutoff>,
 }
 
 impl ScreenElement {
@@ -128,10 +128,10 @@ pub struct HostScreen {
     pub elements: Vec<ScreenElement>,
     /// Why the read stopped short of the group's own children, if it did, as
     /// [`ScreenElement::children_unread`] says of an element's.
-    pub children_unread: Option<Cut>,
+    pub children_unread: Option<WalkCutoff>,
     /// The most lasting cut the read met anywhere, if any: what a reader of the whole read acts
     /// on (a press's retry, `Tree::truncated`).
-    pub cut: Option<Cut>,
+    pub cut: Option<WalkCutoff>,
 }
 
 impl HostScreen {
@@ -373,7 +373,7 @@ pub fn read_failure(error: ProviderError, trusted: bool, deadline: Option<Durati
     }
     match error {
         ProviderError::Timeout => Error::Timeout {
-            awaited: crate::error::Awaited::Host,
+            awaited: crate::error::AwaitedCondition::Host,
             effect: None,
             message: format!(
                 "the Simulator's window did not answer a call of the read {}",
@@ -441,7 +441,7 @@ pub trait ScreenSource {
     /// # Errors
     ///
     /// [`ProviderError::Gone`] when the element went away, which leaves it out and its level read
-    /// short ([`Cut::ElementGone`]); any other failure
+    /// short ([`WalkCutoff::ElementGone`]); any other failure
     /// fails the walk.
     fn element(
         &mut self,
@@ -451,16 +451,16 @@ pub trait ScreenSource {
 
 /// An element a walk read, with its source's handle and its children.
 #[derive(Debug)]
-pub struct Walked<E> {
+pub struct WalkedElement<E> {
     /// What it read, its children left out ([`Self::detached`] puts them in).
     pub element: ScreenElement,
     /// The source's element, to press it within the same read.
     pub handle: E,
     /// Its children, read.
-    pub children: Vec<Walked<E>>,
+    pub children: Vec<WalkedElement<E>>,
 }
 
-impl<E> Walked<E> {
+impl<E> WalkedElement<E> {
     /// The element with its children, without the handles.
     #[must_use]
     pub fn detached(&self) -> ScreenElement {
@@ -478,13 +478,14 @@ impl<E> Walked<E> {
 #[derive(Debug)]
 pub struct ScreenWalk<E> {
     /// The screen's elements.
-    pub elements: Vec<Walked<E>>,
+    pub elements: Vec<WalkedElement<E>>,
     /// Why the screen's own children were left unread, if they were.
-    pub children_unread: Option<Cut>,
+    pub children_unread: Option<WalkCutoff>,
     /// The most lasting cut the walk met anywhere, if any.
-    pub cut: Option<Cut>,
-    /// Whether any of the walk's cuts was an element gone ([`Cut::is_gone`]), read from the same
-    /// records as `cut`: what a source that answers a gone element as a refusal is asked about.
+    pub cut: Option<WalkCutoff>,
+    /// Whether any of the walk's cuts was an element gone ([`WalkCutoff::is_gone`]), read from the
+    /// same records as `cut`: what a source that answers a gone element as a refusal is asked
+    /// about.
     pub met_gone: bool,
 }
 
@@ -496,7 +497,7 @@ impl<E> ScreenWalk<E> {
             frame,
             self.elements
                 .iter()
-                .map(Walked::detached)
+                .map(WalkedElement::detached)
                 .collect::<Vec<ScreenElement>>(),
         );
         screen.children_unread = self.children_unread;
@@ -510,9 +511,9 @@ impl<E> ScreenWalk<E> {
 pub struct ChildList<E> {
     /// The children listed, in the API's order.
     pub children: Vec<E>,
-    /// What left the list short of the parent's children, if anything: [`Cut::ListGone`] for the
-    /// parent gone, [`Cut::Bound`] for a child there past the bound.
-    pub cut: Option<Cut>,
+    /// What left the list short of the parent's children, if anything: [`WalkCutoff::ListGone`] for
+    /// the parent gone, [`WalkCutoff::Bound`] for a child there past the bound.
+    pub cut: Option<WalkCutoff>,
 }
 
 impl<E> ChildList<E> {
@@ -545,8 +546,8 @@ pub fn list_children<E>(
                 children.push(child);
                 continue;
             }
-            Ok(Some(_)) => Some(Cut::Bound),
-            Err(ProviderError::Gone) => Some(Cut::ListGone),
+            Ok(Some(_)) => Some(WalkCutoff::Bound),
+            Err(ProviderError::Gone) => Some(WalkCutoff::ListGone),
             Ok(None) => None,
             Err(error) => return Err(error),
         };
@@ -562,9 +563,9 @@ pub fn list_children<E>(
 /// an element that went away could have been the twin of one read; an element on the deepest
 /// level read has its children marked unread when it has a child or went away before it said.
 /// An element that went away while its own attributes were read is left out, its level marked
-/// so ([`Cut::ElementGone`]). The rule is `lane::walk`'s, the one both reads of a tree hold
-/// (`walk::read` and this walk), with its cause ([`Cut`]): each cut is one write that marks the
-/// level and the walk together,
+/// so ([`WalkCutoff::ElementGone`]). The rule is `lane::walk`'s, the one both reads of a tree hold
+/// (`walk::read` and this walk), with its cause ([`WalkCutoff`]): each cut is one write that marks
+/// the level and the walk together,
 /// and what the walk reports (`cut`, `met_gone`) is read from those writes.
 ///
 /// # Errors
@@ -592,23 +593,23 @@ pub fn walk_screen<S: ScreenSource>(
 struct ScreenWalker {
     visited: usize,
     /// The most lasting cut met.
-    cut: Option<Cut>,
+    cut: Option<WalkCutoff>,
     /// Whether any cut met was an element gone.
     met_gone: bool,
 }
 
 /// One parent's children as a walk read them, and why some were left unread, if they were.
 struct Level<E> {
-    children: Vec<Walked<E>>,
-    unread: Option<Cut>,
+    children: Vec<WalkedElement<E>>,
+    unread: Option<WalkCutoff>,
 }
 
 impl ScreenWalker {
     /// Record that the list `level` speaks for was read short by `cause`: the one write that
     /// marks the level and the walk together.
-    fn cut(&mut self, level: &mut Option<Cut>, cause: Cut) {
-        *level = Cut::with(*level, cause);
-        self.cut = Cut::with(self.cut, cause);
+    fn cut(&mut self, level: &mut Option<WalkCutoff>, cause: WalkCutoff) {
+        *level = WalkCutoff::with(*level, cause);
+        self.cut = WalkCutoff::with(self.cut, cause);
         self.met_gone |= cause.is_gone();
     }
 
@@ -635,7 +636,7 @@ impl ScreenWalker {
                 // An element that went away while it was read is left out, and its level read
                 // short: it could have been the twin of one read.
                 Err(ProviderError::Gone) => {
-                    self.cut(&mut unread, Cut::ElementGone);
+                    self.cut(&mut unread, WalkCutoff::ElementGone);
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -653,7 +654,7 @@ impl ScreenWalker {
                 element.children_unread = level.unread;
                 level.children
             };
-            children.push(Walked {
+            children.push(WalkedElement {
                 element,
                 handle,
                 children: grandchildren,

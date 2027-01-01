@@ -99,7 +99,7 @@ screen by the same code as the overlay, and only Wayland, which cannot report wh
 hands placement to the system.
 
 1. **The placement values are `flui-platform`'s, in `flui_platform::popup`:** `PopupPlacement`,
-   `PlacementSide`, `PlacementAlignment`, `NoFit` and `Placed`, with `PopupPlacement::limit` and
+   `PlacementSide`, `PlacementAlignment`, `NoFit` and `PlacedPopup`, with `PopupPlacement::limit` and
    `PopupPlacement::place` taking the anchor, the area, the reading direction and, for `place`, the side
    the popup is on. `flui-widgets` holds `AnchoredLayout`, `PlacementMemory` and `PlacementArea` over
    them and re-exports them. `PopupId` is minted by an `IdMint` in `flui-foundation`, so `flui-layer`
@@ -141,7 +141,7 @@ hands placement to the system.
    every `configure` reaches the window's handler as
    `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn, the
    generation being the newest `Show` the compositor answered (`repositioned` names its token); an answer
-   to an older generation is dropped. The page is not painted or hit before its first `Placed`, and is
+   to an older generation is dropped. The page is not painted or hit before its first `PlacedPopup`, and is
    laid out inside the rectangle last placed on an axis where that is less than was asked for, so the user
    sees, presses and hears what the surface has room for. A page that empties and comes back is shown where
    it stood until it is placed again. The

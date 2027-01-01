@@ -40,9 +40,9 @@ const LOOK: Duration = Duration::from_millis(20);
 #[derive(Debug, Default)]
 pub(super) struct Layouts {
     /// Those of answers, and those from before the reloads but the last; the oldest first.
-    kept: VecDeque<Kept>,
+    kept: VecDeque<KeptLayout>,
     /// Those from before the last reload, one for each window that could be read.
-    before_the_reload: Option<Vec<Kept>>,
+    before_the_reload: Option<Vec<KeptLayout>>,
     /// How many there were at that reload.
     at_the_reload: u64,
     /// How many were ever kept: the number of the last.
@@ -50,12 +50,12 @@ pub(super) struct Layouts {
 }
 
 #[derive(Debug)]
-struct Kept {
+struct KeptLayout {
     number: u64,
-    layout: Read,
+    layout: LayoutRead,
 }
 
-impl Kept {
+impl KeptLayout {
     /// The name an answer gives it.
     fn name(&self) -> String {
         format!("l{}", self.number)
@@ -64,7 +64,7 @@ impl Kept {
 
 /// One window at one frame.
 #[derive(Debug, PartialEq, Eq)]
-struct Read {
+struct LayoutRead {
     /// The run of the app it was read from.
     run: RunMark,
     /// Its number in that run. A run numbers its windows as they open, so the window an app starts with
@@ -136,16 +136,16 @@ impl Layouts {
         reading.layout = self.keep(now);
         if reading.from.is_none() {
             // Named once now is kept, which may have pushed the oldest out.
-            let mut names = self.of(params.window).map(Kept::name);
+            let mut names = self.of(params.window).map(KeptLayout::name);
             reading.earlier = names.find(|name| *name != reading.layout);
         }
         Ok(reading)
     }
 
     /// The layouts of `window`, the last first.
-    fn of(&self, window: WindowId) -> impl Iterator<Item = &Kept> {
+    fn of(&self, window: WindowId) -> impl Iterator<Item = &KeptLayout> {
         let before = self.before_the_reload.iter().flatten();
-        let mut all: Vec<&Kept> = (self.kept.iter().chain(before))
+        let mut all: Vec<&KeptLayout> = (self.kept.iter().chain(before))
             .filter(|kept| kept.layout.window == window)
             .collect();
         all.sort_unstable_by_key(|kept| std::cmp::Reverse(kept.number));
@@ -154,7 +154,7 @@ impl Layouts {
 
     /// The layout `params` names, or else the one from before the last reload; where that was not read, or
     /// there was none, the last answer's since.
-    fn compared_with(&self, params: &LayoutShiftsParams) -> Result<Option<&Kept>> {
+    fn compared_with(&self, params: &LayoutShiftsParams) -> Result<Option<&KeptLayout>> {
         let window = params.window;
         let Some(name) = &params.from else {
             let before =
@@ -168,7 +168,7 @@ impl Layouts {
         };
         let named = self.of(window).find(|kept| kept.name() == *name);
         named.map(Some).ok_or_else(|| {
-            let names: Vec<String> = self.of(window).map(Kept::name).collect();
+            let names: Vec<String> = self.of(window).map(KeptLayout::name).collect();
             Error::invalid_argument(if names.is_empty() {
                 format!("no layout of {window} is kept yet: leave `from` out")
             } else {
@@ -183,7 +183,7 @@ impl Layouts {
     /// Keeps the layout of an answer, and answers its name: that of the last one where nothing changed
     /// since, so a question asked again and again pushes none out. It is not that of one a question with no
     /// `from` would pass over.
-    fn keep(&mut self, layout: Read) -> String {
+    fn keep(&mut self, layout: LayoutRead) -> String {
         let last = self.of(layout.window).next();
         let last = last.filter(|last| last.number > self.at_the_reload || self.is_before(last));
         if let Some(last) = last.filter(|last| last.layout == layout) {
@@ -196,20 +196,20 @@ impl Layouts {
     }
 
     /// Whether `kept` is one from before the last reload.
-    fn is_before(&self, kept: &Kept) -> bool {
+    fn is_before(&self, kept: &KeptLayout) -> bool {
         let mut before = self.before_the_reload.iter().flatten();
         before.any(|before| before.number == kept.number)
     }
 
-    fn numbered(&mut self, layout: Read) -> Kept {
+    fn numbered(&mut self, layout: LayoutRead) -> KeptLayout {
         self.count += 1;
-        Kept {
+        KeptLayout {
             number: self.count,
             layout,
         }
     }
 
-    fn push(&mut self, kept: Kept) {
+    fn push(&mut self, kept: KeptLayout) {
         let place = self
             .kept
             .partition_point(|other| other.number < kept.number);
@@ -222,7 +222,7 @@ impl Layouts {
 
 /// The layouts of the windows of `app` that can be read while a reload waits, and until `interrupt` is
 /// raised.
-fn read_in_time(app: App, interrupt: &Interrupt) -> Vec<Read> {
+fn read_in_time(app: App, interrupt: &Interrupt) -> Vec<LayoutRead> {
     let deadline = Instant::now() + HOLDS_A_RELOAD;
     let (reader, layouts) = mpsc::channel();
     let given_up = Interrupt::new();
@@ -247,7 +247,7 @@ fn read_in_time(app: App, interrupt: &Interrupt) -> Vec<Read> {
 
 /// Reads each window of `app` for `layouts`, over a connection that ends with it, until `interrupt` is
 /// raised. One that cannot be read is left out.
-fn read_every_window(app: &App, interrupt: &Interrupt, layouts: &Sender<Read>) {
+fn read_every_window(app: &App, interrupt: &Interrupt, layouts: &Sender<LayoutRead>) {
     let role = ClientRole::Observer;
     let Ok(mut connection) =
         Driver::connect(&app.endpoint, &app.token, role, HOLDS_A_RELOAD, interrupt)
@@ -270,7 +270,7 @@ fn read_every_window(app: &App, interrupt: &Interrupt, layouts: &Sender<Read>) {
 }
 
 /// The layout of `window`, which may take `limit` to settle.
-fn read(connection: &mut Driver, window: WindowId, limit: Duration) -> Result<Read> {
+fn read(connection: &mut Driver, window: WindowId, limit: Duration) -> Result<LayoutRead> {
     let run = connection.hello().epoch.mark();
     let mut shown = connection.window(window);
     let settled = shown.settle(limit)?.end == WaitEnd::Satisfied;
@@ -281,7 +281,7 @@ fn read(connection: &mut Driver, window: WindowId, limit: Duration) -> Result<Re
              layout is not compared"
         ))
     })?;
-    Ok(Read {
+    Ok(LayoutRead {
         run,
         window,
         pin,

@@ -102,7 +102,7 @@ static HEADLESS_WINDOW_IDS: CrossThreadMutex<WindowIdMint> =
 /// Public where it is defined, as the host's table names it, and nameable only
 /// inside the crate.
 pub struct HeadlessWindows {
-    tracked: RefCell<Tracked>,
+    tracked: RefCell<HeadlessDesktop>,
     /// The windows deferred opens built, kept on the owner thread until they
     /// close, as a native host keeps the windows it opened: what the opener
     /// gets is their identity.
@@ -125,7 +125,7 @@ impl std::fmt::Debug for HeadlessWindows {
     }
 }
 
-struct Tracked {
+struct HeadlessDesktop {
     /// The open windows, in the order they opened: the last is topmost.
     windows: Vec<HeadlessHostWindow>,
     /// Whether the windows sit on one desktop and answer
@@ -165,7 +165,7 @@ impl HeadlessWindows {
     pub(crate) fn new(positions: WindowPositions<()>) -> Self {
         Self {
             deferred: RefCell::new(rustc_hash::FxHashMap::default()),
-            tracked: RefCell::new(Tracked {
+            tracked: RefCell::new(HeadlessDesktop {
                 windows: Vec::new(),
                 placement: false,
                 capabilities: without_a_menu_bar(),
@@ -2367,7 +2367,7 @@ mod owner_tests {
     use std::rc::Rc;
 
     use flui_platform::{
-        CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput,
+        CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
         SurfaceChange, WindowHandler, WindowOptions,
     };
 
@@ -2380,8 +2380,8 @@ mod owner_tests {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> FrameOutcome {
-            FrameOutcome::Declined
+        fn frame_requested(&self, _: FrameRequest) -> FrameRequestOutcome {
+            FrameRequestOutcome::Declined
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close

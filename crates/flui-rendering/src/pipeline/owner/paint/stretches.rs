@@ -28,7 +28,7 @@ use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::super::eviction::evict_records;
-use super::reach::{Cull, Reach, Walked};
+use super::reach::{Cull, Reach, WalkReport};
 use super::{AnchorFrame, PaintSite};
 
 /// A place in what a paint makes of a boundary: how much of each of its lists stands before it.
@@ -42,6 +42,15 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// Where the root render object paints into the frame, where it is no boundary: past the layer of
+    /// the frame's own.
+    pub(super) const IN_FRAME: Self = Self {
+        entries: 1,
+        effect_slots: 0,
+        followers: 0,
+        children: 0,
+    };
+
     /// The place after `entries` entries, `effect_slots` effect slots, `followers` followers and
     /// `children` child slots.
     pub(super) fn after(
@@ -123,6 +132,7 @@ struct Surroundings {
     space: Offset,
     anchor: Option<AnchorFrame>,
     cull: Cull,
+    is_scrolled: bool,
 }
 
 impl From<PaintSite> for Spot {
@@ -136,6 +146,7 @@ impl From<PaintSite> for Spot {
             anchor,
             placed_as_before: _,
             cull,
+            scrolled,
             around: _,
         } = site;
         Self {
@@ -144,12 +155,39 @@ impl From<PaintSite> for Spot {
                 space,
                 anchor,
                 cull,
+                is_scrolled: scrolled.is_some(),
             },
         }
     }
 }
 
 impl Spot {
+    /// The site to paint the child at again, in the part of a content that `around` names. `None`
+    /// where what is around it is not told by the spot: a track moves the space, or the paint anchor
+    /// is outside the content, which may have moved since.
+    pub(super) fn site(self, around: Around) -> Option<PaintSite> {
+        let Surroundings {
+            space,
+            anchor,
+            cull,
+            is_scrolled,
+        } = self.surroundings;
+        (!is_scrolled && anchor.is_none_or(|anchor| anchor.local)).then_some(PaintSite {
+            origin: self.origin,
+            space,
+            anchor,
+            placed_as_before: true,
+            cull,
+            scrolled: None,
+            around,
+        })
+    }
+
+    /// Whether a track moves the space then or `now`, each paint another one.
+    pub(super) fn is_scrolled(&self, now: &Self) -> bool {
+        self.surroundings.is_scrolled || now.surroundings.is_scrolled
+    }
+
     /// Whether a walk of the subtree that was painted here, and `reached` that far, records the
     /// same at `now`. `slots` says that it slotted a repaint boundary, whose record names the
     /// space.
@@ -212,7 +250,7 @@ pub(super) struct Stretch {
     pub(super) start: Place,
     pub(super) len: Place,
     /// What the walk learned of the child.
-    pub(super) walked: Walked,
+    pub(super) walked: WalkReport,
     /// The paint that put it where it is, by a walk of the child or a copy.
     pub(super) left_by: PaintSerial,
     /// The paint that last walked the child, which put the stretches inside it where they are.
@@ -221,7 +259,7 @@ pub(super) struct Stretch {
 
 /// A [`Stretch`] as kept.
 #[derive(Clone, Copy, Debug)]
-struct Kept {
+struct KeptStretch {
     stretch: Stretch,
     /// The origin of its spot.
     origin: Offset,
@@ -231,7 +269,7 @@ struct Kept {
 }
 
 // One for each child in a content that has siblings there or a space of its own.
-const _: () = assert!(size_of::<Kept>() == 168);
+const _: () = assert!(size_of::<KeptStretch>() == 168);
 
 /// Fewer stretches than these are not worth a search for the ones out of use.
 const FEWEST_DROPPED: usize = 64;
@@ -246,7 +284,7 @@ const FEWEST_DROPPED: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct Stretches {
     at: FxHashMap<RenderId, u32>,
-    kept: PagedSlab<Kept>,
+    kept: PagedSlab<KeptStretch>,
     /// What the spots of the stretches share, each with the number of stretches that name it.
     surroundings: PagedSlab<(Surroundings, u32)>,
     /// The surroundings of the stretch kept last, which the next one mostly has too.
@@ -279,20 +317,59 @@ impl Stretches {
             at: before.at.past(stretch.start),
             walked_in: stretch.walked_in,
         };
-        let spot = kept.surroundings.map(|at| Spot {
-            origin: kept.origin,
-            surroundings: self.surroundings[at as usize].0,
-        });
+        let spot = self.spot(kept);
         Some((before, stretch, spot))
     }
 
-    fn of(&self, child: RenderId) -> Option<&Kept> {
+    /// The stretch of `child` in the content that the paint `painted_in` left, with where it lies
+    /// there and where the child was painted: `None` while it is unsettled, or lies in no content of
+    /// that paint.
+    pub(super) fn standing(
+        &self,
+        child: RenderId,
+        painted_in: PaintSerial,
+    ) -> Option<(Before, Stretch, Spot)> {
+        let kept = self.of(child)?;
+        let spot = self.spot(kept)?;
+        let stretch = kept.stretch;
+        let (mut at, mut inner) = (stretch.start, stretch);
+        while let Some(around) = inner.within {
+            let outer = self.of(around)?.stretch;
+            if outer.walked_in != inner.left_by {
+                return None;
+            }
+            at = outer.start.past(at);
+            inner = outer;
+        }
+        let before = Before {
+            at,
+            walked_in: stretch.walked_in,
+        };
+        (inner.left_by == painted_in).then_some((before, stretch, spot))
+    }
+
+    /// Where the child of `kept` was painted, `None` while its stretch is unsettled.
+    fn spot(&self, kept: &KeptStretch) -> Option<Spot> {
+        kept.surroundings.map(|at| Spot {
+            origin: kept.origin,
+            surroundings: self.surroundings[at as usize].0,
+        })
+    }
+
+    /// Notes that the paint `by` walked `child` again where it stands, and left as much there.
+    pub(super) fn walked_again(&mut self, child: RenderId, by: PaintSerial) {
+        if let Some(&at) = self.at.get(&child) {
+            self.kept[at as usize].stretch.walked_in = by;
+        }
+    }
+
+    fn of(&self, child: RenderId) -> Option<&KeptStretch> {
         self.at.get(&child).map(|&at| &self.kept[at as usize])
     }
 
     /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before.
     pub(super) fn keep(&mut self, child: RenderId, stretch: Stretch, spot: Spot) {
-        let kept = Kept {
+        let kept = KeptStretch {
             stretch,
             origin: spot.origin,
             surroundings: Some(self.share(spot.surroundings)),

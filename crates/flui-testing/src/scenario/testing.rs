@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use flui_protocol::client::{
-    CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite, Performed,
+    ActionReport, CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite,
 };
 use flui_protocol::input::ActionSequence;
 use flui_protocol::locator::LocateParams;
@@ -52,7 +52,7 @@ impl<C: Connection> Connection for RecordingConnection<C> {
         self.inner.wait(condition, limit)
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.inner.perform(actions)
     }
 
@@ -99,7 +99,7 @@ impl<C: Connection> Connection for FramelessConnection<C> {
         self.inner.wait(condition, limit)
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.inner.perform(actions)
     }
 
@@ -141,7 +141,7 @@ impl<C: Connection> Connection for PanickingCapture<C> {
         self.inner.wait(condition, limit)
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.inner.perform(actions)
     }
 
@@ -186,7 +186,7 @@ impl Connection for WindowlessConnection {
         Err(self.error.clone())
     }
 
-    fn perform(&mut self, _actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, _actions: &ActionSequence) -> Result<ActionReport, CallError> {
         Err(self.error.clone())
     }
 

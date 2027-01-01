@@ -7,7 +7,7 @@
 use parley::{IndentOptions, Layout};
 
 use super::line_ends::ROUNDED;
-use super::shape::{ParagraphSpec, Unpainted};
+use super::shape::{NoBrush, ParagraphSpec};
 use crate::typography::TextIndent;
 
 /// Which lines of a shaping are indented, and how far, in logical pixels.
@@ -69,7 +69,7 @@ impl Indent {
     }
 
     /// Has the lines `layout` is broken into from now on stand in.
-    pub(super) fn set(self, layout: &mut Layout<Unpainted>) {
+    pub(super) fn set(self, layout: &mut Layout<NoBrush>) {
         layout.set_text_indent(self.amount, self.options);
     }
 

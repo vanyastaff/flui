@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::{Bell, WayBack};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
 };
@@ -36,7 +36,7 @@ use crate::error::PlatformError;
 use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
-use crate::owner::call_point::Called;
+use crate::owner::call_point::CallOutcome;
 use crate::owner::frame_hold::{FrameHold, deadline_wake};
 use crate::owner::linux::ready::wait_for_work;
 use crate::owner::linux::single_instance::FirstInstance;
@@ -854,7 +854,7 @@ impl WaylandLoop {
         self.app.release();
         // The exit policy's parked panic is the run's first failure: it
         // comes out ahead of the loop's (`failure`) and the quit's.
-        if let Called::Panicked(quit) = quit {
+        if let CallOutcome::Panicked(quit) = quit {
             failure.record(quit.into_payload());
         }
         self.app.resume_after_run(failure);

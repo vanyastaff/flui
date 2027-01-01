@@ -25,7 +25,7 @@
 use flui_protocol::{locator::LocateParams, locator::Match, locator::Matches, tree::ElementRef};
 
 use super::outline::Outline;
-use super::{Placement, Published, WireReadError};
+use super::{NoTreeReason, Placement, WireReadError};
 use crate::owner::SemanticsOwner;
 
 /// Why the published tree could not be searched for a locator's matches.
@@ -97,9 +97,9 @@ impl SemanticsOwner {
     }
 }
 
-fn published_error(error: Published) -> WireLocateError {
+fn published_error(error: NoTreeReason) -> WireLocateError {
     match error {
-        Published::NoTree => WireLocateError::NoTree,
-        Published::Malformed => WireLocateError::Malformed,
+        NoTreeReason::NoTree => WireLocateError::NoTree,
+        NoTreeReason::Malformed => WireLocateError::Malformed,
     }
 }

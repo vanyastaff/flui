@@ -10,7 +10,9 @@ use flui_interaction::pointer::CursorRequest;
 use flui_painting::typography::TextLanguage;
 use flui_rendering::RenderResult;
 use flui_rendering::delegates::{CustomPainter, PainterLanguage};
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{SemanticsRegion, SemanticsRegions};
 
@@ -92,7 +94,7 @@ impl Inspect for RenderCustomPaint {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        use flui_foundation::inspect::{Unit, Untyped, Value};
+        use flui_foundation::inspect::{DebugField, Unit, Value};
         out.field("has_painter", &self.painter().is_some())
             .default(&false);
         out.field(
@@ -117,14 +119,14 @@ impl Inspect for RenderCustomPaint {
             deprecated,
             reason = "a painter is a user trait object with no typed value"
         )]
-        out.value("painter", Value::Debug(Untyped::new(&self.painter())));
+        out.value("painter", Value::Debug(DebugField::new(&self.painter())));
         #[expect(
             deprecated,
             reason = "a painter is a user trait object with no typed value"
         )]
         out.value(
             "foreground_painter",
-            Value::Debug(Untyped::new(&self.foreground_painter())),
+            Value::Debug(DebugField::new(&self.foreground_painter())),
         );
     }
 }
@@ -134,7 +136,7 @@ impl BoxLayout for RenderCustomPaint {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
             let child = child.layout(room)?;

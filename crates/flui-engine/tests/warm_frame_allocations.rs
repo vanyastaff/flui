@@ -210,7 +210,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_foundation::{RenderId, SurfaceGeneration};
     use flui_layer::{
-        ClipRectLayer, Effect, OpacityLayer, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
+        ClipRectLayer, EffectLayer, OpacityLayer, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
     };
     use flui_painting::{
         Canvas, DisplayList,
@@ -301,16 +301,20 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
             let mut writer = owner.writer();
             let mut builder = writer.content_builder();
             builder.push_effect(
-                Effect::from(ClipRectLayer::new(
+                EffectLayer::from(ClipRectLayer::new(
                     Rect::from_xywh(0.0, 0.0, 400.0, 400.0),
                     Clip::HardEdge,
                 )),
                 RenderId::new(10),
                 0,
             );
-            builder.push_effect(Effect::from(OpacityLayer::new(0.95)), RenderId::new(11), 0);
             builder.push_effect(
-                Effect::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
+                EffectLayer::from(OpacityLayer::new(0.95)),
+                RenderId::new(11),
+                0,
+            );
+            builder.push_effect(
+                EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
                 RenderId::new(12),
                 0,
             );
@@ -580,7 +584,7 @@ fn a_track_tick_allocates_nothing() {
 
     use flui_engine::{
         RasterExecutor,
-        executor::{FrameOutcome, RasterCommand, SendOutcome, SlotConfig, SlotTarget},
+        executor::{RasterCommand, RasterOutcome, SendOutcome, SlotConfig, SlotTarget},
         testing::ScriptedSlots,
     };
     use flui_foundation::{
@@ -641,7 +645,7 @@ fn a_track_tick_allocates_nothing() {
         .send(RasterCommand::Frame { slot, snapshot })
         .expect("the frame is accepted");
     let _ = executor.step();
-    let mut settled: Vec<FrameOutcome> = Vec::new();
+    let mut settled: Vec<RasterOutcome> = Vec::new();
     assert_eq!(sender.drain_outcomes(slot, &mut settled), 1);
     backend.reserve_renders(TICKS + 8);
     // One tick outside the count, so anything a first tick sets up is set up.
@@ -1749,10 +1753,12 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
 
 /// A warm full-frame walk of a scene deeper than eight boundaries allocates
 /// nothing because `FramePainter` reuses `SubtreeCullScratch` and its walk
-/// stack across frames (ADR-0463 §6).
+/// stack across frames (ADR-0463 §6). Every boundary lands whole on the
+/// surface, so the cull is asked about the first and then about the clip in
+/// the last, and stands in all of them from there.
 ///
 /// Red-check: construct a one-shot `version.subtree_cull(rect)` inside
-/// `walk_scene_with_scratch`, and the 12-boundary scene spills `SmallVec<8>`
+/// `walk_scene_with_scratch`, and the 24-boundary scene spills `SmallVec<8>`
 /// onto the heap on every warm walk.
 /// ```diff
 /// src/layers/walk.rs
@@ -1773,10 +1779,17 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         RenderId, SurfaceGeneration,
         geometry::{Offset, Rect},
     };
-    use flui_layer::{BoundaryContent, Chunk, Placement, SceneOp, SceneOwner, SurfaceKey};
-    use flui_painting::{Canvas, paint::Paint, styling::Color};
+    use flui_layer::{
+        BoundaryContent, Chunk, ClipRectLayer, EffectLayer, Placement, SceneOp, SceneOwner,
+        SurfaceKey,
+    };
+    use flui_painting::{
+        Canvas,
+        paint::{Clip, Paint},
+        styling::Color,
+    };
 
-    const BOUNDARY_DEPTH: usize = 12;
+    const BOUNDARY_DEPTH: usize = 24;
 
     let Some(adapter) = adapter_or_skip() else {
         return;
@@ -1812,7 +1825,7 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         (256, 256),
     );
 
-    // Build a chain of 12 nested boundaries (past the inline depth of 8),
+    // Build a chain of 24 nested boundaries (past the inline depth of 8),
     // publishing each child before the parent slot that references it.
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -1827,12 +1840,15 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         &Paint::fill(Color::rgb(40, 120, 200)),
     );
     let mut leaf = BoundaryContent::builder();
+    let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 12.0, 12.0), Clip::HardEdge);
+    leaf.push_effect(EffectLayer::from(clip), RenderId::new(1), 1);
     leaf.chunk(Arc::new(Chunk::new(
         RenderId::new(1),
         0,
         version,
         canvas.finish(),
     )));
+    leaf.pop_effect();
     writer.push(SceneOp::Publish {
         node: *nodes.last().expect("leaf node"),
         content: Arc::new(leaf.finish()),

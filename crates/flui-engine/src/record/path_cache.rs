@@ -53,7 +53,7 @@ use crate::record::path_tiles::{
 use crate::record::tessellator::Tessellator;
 use crate::resources::generation::{Generation, GenerationMint};
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
 };
 use crate::resources::recency::{EntryId, RecencyList};
 
@@ -1280,14 +1280,19 @@ impl<S: BuildHasher> PathCache<S> {
         held.saturating_sub(self.held())
     }
 
+    /// Releases transient CPU tiling and meshing scratch while keeping live cached paths.
+    pub(crate) fn release_scratch(&mut self) {
+        self.tiler = PathTiler::default();
+        self.mesh_pages.release_scratch();
+    }
+
     /// Lets the room of an empty cache go.
     fn release(&mut self) {
         self.entries = HashTable::new();
         self.recency.release();
         self.pending_resident = Vec::new();
         self.ptr_index = rustc_hash::FxHashMap::default();
-        self.tiler = PathTiler::default();
-        self.mesh_pages.release_scratch();
+        self.release_scratch();
     }
 }
 
@@ -1310,11 +1315,11 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
-        Evicted {
+        EvictionResult {
             bytes: self.evict_before(before.count(), need),
         }
     }
@@ -2223,7 +2228,7 @@ mod tests {
     fn a_mesh_no_page_holds_leaves_nothing_placed() {
         let mut pages = super::MeshPages::default();
         let mut dropped = super::DroppedBytes::default();
-        let past = crate::record::gpu_pages::Held::Indices.largest_capacity() as usize + 1;
+        let past = crate::record::gpu_pages::ShelfContents::Indices.largest_capacity() as usize + 1;
         let refused = pages.place(&[[0.0; 2]; 3], &vec![0; past], &mut dropped);
         assert!(refused.is_none());
         assert_eq!((pages.bytes(), pages.to_make()), (0, 0));

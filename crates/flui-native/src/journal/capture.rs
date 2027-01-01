@@ -47,7 +47,7 @@ use crate::journal::store::{StoreFocus, StoreLock};
 /// One registry call, as a native recording holds it.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
-pub enum Captured<'a> {
+pub enum CapturedCall<'a> {
     /// The registry was created on a clock with these anchors.
     Started {
         /// The epoch instant.
@@ -184,7 +184,7 @@ pub enum Captured<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CaptureSource(pub u32);
 
-type Sink = Box<dyn FnMut(CaptureSource, Captured<'_>) + Send>;
+type Sink = Box<dyn FnMut(CaptureSource, CapturedCall<'_>) + Send>;
 
 /// One capture. A registry may move to another thread (the headless
 /// backend's is shared), so its calls can arrive from any thread: the lock
@@ -202,7 +202,7 @@ struct Session {
 /// The capture new registries on this thread report to, and the number its
 /// next source takes: only this thread numbers sources, so the counter needs
 /// no lock. `None` before the first capture and once every number is taken.
-struct Installed {
+struct InstalledCapture {
     session: Weak<Session>,
     next_source: Option<u32>,
 }
@@ -211,8 +211,8 @@ thread_local! {
     /// The capture new registries on this thread report to. Exists only in
     /// debug builds with `native-capture`; no behavior reads it.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static INSTALLED: RefCell<Installed> = const {
-        RefCell::new(Installed {
+    static INSTALLED: RefCell<InstalledCapture> = const {
+        RefCell::new(InstalledCapture {
             session: Weak::new(),
             next_source: None,
         })
@@ -247,7 +247,7 @@ impl Drop for CaptureGuard {
 /// Report the calls of every registry created on this thread from now on to
 /// `sink`, until the guard is dropped. A later capture replaces this one for
 /// registries created after it.
-pub fn capture(sink: impl FnMut(CaptureSource, Captured<'_>) + Send + 'static) -> CaptureGuard {
+pub fn capture(sink: impl FnMut(CaptureSource, CapturedCall<'_>) + Send + 'static) -> CaptureGuard {
     capture_wanting(sink, Arc::new(AtomicBool::new(true)))
 }
 
@@ -256,7 +256,7 @@ pub fn capture(sink: impl FnMut(CaptureSource, Captured<'_>) + Send + 'static) -
 /// text) builds and reports none while it is `false`. The sink's owner keeps
 /// `wanted` current; reading it takes no lock and runs no code of the sink's.
 pub fn capture_wanting(
-    sink: impl FnMut(CaptureSource, Captured<'_>) + Send + 'static,
+    sink: impl FnMut(CaptureSource, CapturedCall<'_>) + Send + 'static,
     wanted: Arc<AtomicBool>,
 ) -> CaptureGuard {
     let session = Arc::new(Session {
@@ -264,7 +264,7 @@ pub fn capture_wanting(
         wanted,
     });
     INSTALLED.with(|installed| {
-        *installed.borrow_mut() = Installed {
+        *installed.borrow_mut() = InstalledCapture {
             session: Arc::downgrade(&session),
             next_source: Some(0),
         };
@@ -304,7 +304,7 @@ impl Journal {
     pub(crate) fn open(clock: NativeClock) -> Self {
         let journal = Self::numbered();
         let (epoch, uptime, counter) = clock.anchors();
-        journal.record(Captured::Started {
+        journal.record(CapturedCall::Started {
             epoch,
             uptime,
             counter,
@@ -316,7 +316,7 @@ impl Journal {
     /// reports first; numbered and reporting as [`Self::open`]'s.
     pub(crate) fn open_stream(stream: Stream) -> Self {
         let journal = Self::numbered();
-        journal.record(Captured::Opened(stream));
+        journal.record(CapturedCall::Opened(stream));
         journal
     }
 
@@ -338,7 +338,7 @@ impl Journal {
     /// Report `call` to the capture, if it is still installed. The sink is
     /// moved out while it runs, so a call it causes is not reported, and a
     /// panic drops it.
-    pub(crate) fn record(&self, call: Captured<'_>) {
+    pub(crate) fn record(&self, call: CapturedCall<'_>) {
         let Some((session, source)) = &self.session else {
             return;
         };

@@ -15,7 +15,7 @@
   the rules this record restates for reads), [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md)
   (§2 the read contract this record widens by one argument; §4 the phase-typed readers this
   ledger has room for), [ADR-0086](ADR-0086-signal-writes-through-event-context.md) (who may
-  write, unchanged), [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values, not
+  write, unchanged), [ADR-0640](ADR-0640-a-value-worked-out-from-others-wakes-its-readers-only-when-it-changed.md) (derived values, not
   decided here), [ADR-0187](ADR-0187-missing-inherited-dependencies.md) (a lookup that finds no
   provider is an edge), [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md)
   (§5: any element publishes values), [ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)
@@ -56,7 +56,7 @@ with no crate is under `crates/flui-view/src/` or `crates/flui-view/`.
 | The two registries order a source's readers by different rules: a provider's stand in the order each first read it; a signal's reader that builds leaves the list and joins it again at the end | `owner/inherited_dependencies.rs:3-4`; `reactive/mod.rs:701-721`, `tests/signal_reads.rs:221-243` |
 | A lifecycle hook's read is kept by one registry and dropped by the other: an inherited value read in a hook stays a dependency until its reader is deactivated; a signal read there is subscribed at the read and forgotten by the build that follows | `element/behavior.rs:64-83`, `owner/inherited_dependencies.rs:181-191`; `context/live_build_context.rs:200-203`, `reactive/mod.rs:701-721` |
 | The two registries make a read visible to a write at different moments. A signal read is applied at the read. An inherited read is pushed onto a buffer of the drain and applied after the build, because its ledger is the build owner's and "the tree is read-only during a build" | `reactive/mod.rs:817-831`; `context/live_build_context.rs:62`, `owner/build_owner/build_pass.rs:866-872` |
-| Between a build and the place its inherited reads are applied, code the framework does not own runs with the write guard down: the tree observer, the build profile, the application's error view | `owner/build_owner/build_pass.rs:618`, `:634-638`, `owner/build_owner/first_build.rs:176-177`, `element/behavior_commons.rs:229-233` |
+| Between a build and the place its inherited reads are applied, code the framework does not own runs with the write guard down: the tree observer, the build profile, the application's error view | `owner/build_owner/build_pass.rs:618`, `:634-638`, `owner/build_owner/first_build.rs:176-177`, `element/build_recovery.rs:229-233` |
 | A signal write with no reader asks for no frame and moves no build premise | `owner/external_build_inbox.rs:296-301`, `:375-378` |
 | A provider that leaves searches each reader's list for the edge before the one it frees: a walk of the reader's edges for every edge released. A signal's reader set removes a member in O(1) | `owner/inherited_dependencies.rs:201-228`; `reactive/membership.rs:60` |
 | `depend_on_field(mask, f)` hands `f` the whole provider, so the mask and the read agree only by the author's care, in 13 accessors of `MediaQuery` alone; its doc says no field can be read without depending on it | `context/build_context.rs:808-809`, `:845-851`, `environment/media_query.rs:250-404` |
@@ -65,7 +65,7 @@ with no crate is under `crates/flui-view/src/` or `crates/flui-view/`.
 | No catalog widget takes a signal as an input yet: the six matches are three doc examples and three private fields | `git grep 'Signal<' -- crates/flui-widgets/src 'packages/*/src'` |
 
 Two more records wait on the same structure. ADR-0085 §4, which its own note marks as not
-accepted, asks for readers typed by phase (element, layout, paint). ADR-0075 (Proposed) asks for
+accepted, asks for readers typed by phase (element, layout, paint). ADR-0640 asks for
 derived nodes evaluated without glitches. Each would add a third and a fourth rule set to
 whichever registry it lands in.
 
@@ -1262,7 +1262,7 @@ that replaces the form rewrites:
   leaves: "no hash of a reader" is the ledger's and the absorb's, not that pop's.
 - Neutral, because a keyed collection inside one model is not tracked per key. A row is its own
   source.
-- Neutral, because ADR-0075's derived value is a source that is also a reader. This record gives
+- Neutral, because ADR-0640's derived value is a source that is also a reader. This record gives
   it the edge, the count it would compare and the fan-out pass, and decides nothing else about
   it.
 
@@ -1430,7 +1430,7 @@ that replaces the form rewrites:
   reader once. In option 6 the walk runs in the absorb and fills the buffer the absorb empties
   in the same call.
 - Bad, because the walk runs in the writer's frame of the stack, an event handler, for a source
-  of any size, and a derived value (ADR-0075) would be walked through at every write of any of
+  of any size, and a derived value (ADR-0640) would be walked through at every write of any of
   its sources.
 
 ### 6. The same ledger, a marking write, a fan-out in the drain, and an edge from the read on
@@ -1514,6 +1514,6 @@ that replaces the form rewrites:
   `cargo bench -p flui-widgets --bench signals_rebuilds`.
 - Revisit when the fan-out row of the Targets table cannot be met by the ledger and the marking
   write, on which §2 rests; when a model needs more than 64 fields or per-key tracking inside
-  one value, which is the case for a path-keyed table beside the mask (option 3); when ADR-0075
-  is accepted, which adds a source that reads; and when the render drivers of ADR-0085 §3 are
+  one value, which is the case for a path-keyed table beside the mask (option 3); and when the
+  render drivers of ADR-0085 §3 are
   accepted, which add the layout and paint readers of its §4 to the edge.

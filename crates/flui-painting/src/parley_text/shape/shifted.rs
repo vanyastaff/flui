@@ -3,12 +3,14 @@
 use std::ops::Range;
 
 use parley::FontContext;
-use parley::fontique::{self, Attributes, FamilyId, FontWidth, QueryFamily};
+use parley::fontique::{
+    self, Attributes, FamilyId, FontWidth, Query, QueryFamily, QueryFont, QueryStatus,
+};
 use parley::style::{LineHeight, StyleProperty, VerticalAlign};
 use skrifa::raw::TableProvider;
 use smallvec::SmallVec;
 
-use super::Unpainted;
+use super::NoBrush;
 use super::family::{families_of, generic_of};
 use super::style_properties::adjusted_weight;
 use crate::text_layout::font_resolve::Family;
@@ -23,7 +25,7 @@ struct Script {
 
 /// Where a span stands that is not on its line's baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shifted {
+pub(super) struct SpanShift {
     /// The size it is drawn at.
     size: f32,
     /// How far its baseline is above the line's.
@@ -63,7 +65,60 @@ fn attributes_of(
     Attributes::new(FontWidth::NORMAL, slant, fontique::FontWeight::new(weight))
 }
 
-impl Shifted {
+/// What `ask` is told of the faces that text styled `style` is looked for in, the nearest to `attributes`
+/// of each family.
+fn query_as<T>(
+    fonts: &mut FontContext,
+    style: Option<&TextStyle>,
+    attributes: Attributes,
+    ask: impl FnOnce(&mut Query<'_>) -> T,
+) -> T {
+    let collection = &mut fonts.collection;
+    let named: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
+    let mut families: SmallVec<[FamilyId; 4]> = SmallVec::new();
+    for family in named {
+        match family {
+            Family::Name(name) => families.extend(collection.family_id(name)),
+            generic => families.extend(collection.generic_families(generic_of(&generic))),
+        }
+    }
+    let mut query = collection.query(&mut fonts.source_cache);
+    query.set_families(families.into_iter().map(QueryFamily::Id));
+    query.set_attributes(attributes);
+    ask(&mut query)
+}
+
+/// The style whose families text styled `style` in a paragraph styled `default` is looked for in.
+fn naming_a_font<'a>(
+    style: Option<&'a TextStyle>,
+    default: Option<&'a TextStyle>,
+) -> Option<&'a TextStyle> {
+    let names_a_font = |style: &&TextStyle| {
+        style.font_family().is_some() || !style.font_family_fallback().is_empty()
+    };
+    style.filter(names_a_font).or(default)
+}
+
+/// The face that a character of text styled `style` in a paragraph styled `default`, their weights moved
+/// by `adjustment`, is looked for in first.
+pub(super) fn asked_face(
+    fonts: &mut FontContext,
+    style: Option<&TextStyle>,
+    default: Option<&TextStyle>,
+    adjustment: i32,
+) -> Option<QueryFont> {
+    let attributes = attributes_of(style, default, adjustment);
+    query_as(fonts, naming_a_font(style, default), attributes, |query| {
+        let mut first = None;
+        query.matches_with(|font| {
+            first = Some(font.clone());
+            QueryStatus::Stop
+        });
+        first
+    })
+}
+
+impl SpanShift {
     /// Where a span `size` large, styled `style` in a paragraph styled `default` stands, their
     /// weights moved by `adjustment`; `None` for one on the baseline.
     pub(super) fn of(
@@ -74,11 +129,8 @@ impl Shifted {
         adjustment: i32,
     ) -> Option<Self> {
         let shift = shift_of(style, default)?;
-        let names_a_font = |style: &&TextStyle| {
-            style.font_family().is_some() || !style.font_family_fallback().is_empty()
-        };
         let attributes = attributes_of(style, default, adjustment);
-        let face = (style.filter(names_a_font).or(default), attributes);
+        let face = (naming_a_font(style, default), attributes);
         let script = match shift {
             BaselineShift::Superscript => Script::superscript(fonts, face),
             BaselineShift::Subscript => Script::subscript(fonts, face),
@@ -99,7 +151,7 @@ impl Shifted {
 
     /// What sets the text of `range` so. Its box is of no height, so a script is inside the one its
     /// line has without it.
-    pub(super) fn properties(self) -> [StyleProperty<'static, Unpainted>; 3] {
+    pub(super) fn properties(self) -> [StyleProperty<'static, NoBrush>; 3] {
         [
             StyleProperty::FontSize(self.size),
             StyleProperty::LineHeight(LineHeight::Absolute(0.0)),
@@ -151,19 +203,9 @@ impl Script {
         /// Smaller is not legible, and larger is not a script.
         const SIZES: Range<f32> = 0.4..0.9;
         const SHIFTS: Range<f32> = 0.05..0.6;
-        let collection = &mut fonts.collection;
-        let named: SmallVec<[Family<'_>; 4]> = families_of(collection, style).collect();
-        let mut families: SmallVec<[FamilyId; 4]> = SmallVec::new();
-        for family in named {
-            match family {
-                Family::Name(name) => families.extend(collection.family_id(name)),
-                generic => families.extend(collection.generic_families(generic_of(&generic))),
-            }
-        }
-        let mut query = collection.query(&mut fonts.source_cache);
-        query.set_families(families.into_iter().map(QueryFamily::Id));
-        query.set_attributes(attributes);
-        let face = query.first_available_font()?;
+        let face = query_as(fonts, style, attributes, |query| {
+            query.first_available_font()
+        })?;
         let font = skrifa::FontRef::from_index(face.blob.as_ref(), face.index).ok()?;
         let em = f32::from(font.head().ok()?.units_per_em());
         let (size, offset) = read(&font.os2().ok()?);

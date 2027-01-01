@@ -20,7 +20,7 @@ pub(super) struct Step {
 }
 
 /// Where a step stands at an attempt of its act.
-pub(super) enum Stepped {
+pub(super) enum StepProgress {
     /// Its input is under way, or the frame that shows it has not passed: the act holds on.
     Waiting,
     /// A frame has passed since its last input.
@@ -62,12 +62,12 @@ impl Step {
 
     /// Where it stands now. At the act's last attempt a step without its answer is stopped, so
     /// that nothing goes out after the act answers.
-    pub(super) fn poll(&mut self, ctx: &mut AttemptContext<'_>) -> Stepped {
+    pub(super) fn poll(&mut self, ctx: &mut AttemptContext<'_>) -> StepProgress {
         match self.answer.try_take() {
-            Some(Ok(outcome)) => Stepped::Played(Box::new(outcome)),
-            Some(Err(failed)) => Stepped::Failed(failed),
-            None if !ctx.last => Stepped::Waiting,
-            None => Stepped::Stopped {
+            Some(Ok(outcome)) => StepProgress::Played(Box::new(outcome)),
+            Some(Err(failed)) => StepProgress::Failed(failed),
+            None if !ctx.last => StepProgress::Waiting,
+            None => StepProgress::Stopped {
                 sent: self.injection.is_some_and(|injection| {
                     ctx.runtime.stop_injection(ctx.state, injection, ctx.caught)
                 }),

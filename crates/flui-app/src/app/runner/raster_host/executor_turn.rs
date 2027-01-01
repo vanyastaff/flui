@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::shared_host::resume_unless_unwinding;
-use super::{HostSlot, Placed, RasterHost, SlotTurn};
+use super::{HostSlot, PlacedExecutor, RasterHost, SlotTurn};
 
 use flui_engine::{
     RasterExecutor,
@@ -46,7 +46,7 @@ impl RasterHost {
     /// report after [`SharedRasterHost::try_with`](super::SharedRasterHost::try_with)
     /// releases its borrow (ADR-0287).
     pub(super) fn flush_programs_for_slot(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         programs: &super::HostPrograms,
         address: PresentationAddress,
         deferred_panic: &mut FirstPanic,
@@ -102,7 +102,7 @@ impl RasterHost {
     /// Send bounded desired-vs-synced fragment-program updates onto `placed` at
     /// the current run clock instant.
     pub(super) fn sync_programs(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         programs: &super::HostPrograms,
         slot_for_turn: Option<PresentationAddress>,
         caught: &mut FirstPanic,
@@ -114,11 +114,11 @@ impl RasterHost {
     /// Send bounded desired-vs-synced fragment-program updates onto `placed`.
     /// Unregistrations always precede registrations. Commands refused because a
     /// threaded lifecycle queue is full remain unsynced and arm a paced
-    /// [`Placed::program_retry_at`] deadline without re-firing `owner_turn_owed`
+    /// [`PlacedExecutor::program_retry_at`] deadline without re-firing `owner_turn_owed`
     /// while a deadline is already armed; a stopped or dead sender clears retry
     /// scheduling without repeating warnings.
     fn sync_programs_at(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         programs: &super::HostPrograms,
         slot_for_turn: Option<PresentationAddress>,
         now: Instant,
@@ -204,7 +204,7 @@ impl RasterHost {
     /// device retry) is not asked for again. A panic of that turn is held in
     /// `caught`.
     pub(super) fn send_with_room(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         command: RasterCommand,
         caught: &mut FirstPanic,
@@ -224,13 +224,13 @@ impl RasterHost {
     /// frame. Answers whether the slot's own commands panicked. What the
     /// window does next (a new surface, another size, nothing until it
     /// changes) is read from the slot's record, not from the failure.
-    pub(super) fn turn_for(placed: &mut Placed, address: PresentationAddress) -> SlotTurn {
+    pub(super) fn turn_for(placed: &mut PlacedExecutor, address: PresentationAddress) -> SlotTurn {
         Self::turn_ticks(placed, address, Ticks::None).0
     }
 
     /// [`turn_for`](Self::turn_for) with the `ticks` the turn draws, and what the executor did.
     pub(super) fn turn_ticks(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         ticks: Ticks,
     ) -> (SlotTurn, StepOutcome) {
@@ -340,7 +340,7 @@ impl RasterHost {
                 factory: &self.factory,
                 placed,
                 now,
-                send: |placed: &mut Placed, command| {
+                send: |placed: &mut PlacedExecutor, command| {
                     Self::send_with_room(placed, address, command, &mut made_room)
                 },
             });
@@ -355,7 +355,7 @@ impl RasterHost {
         placed.device_return.take_refusal(address)
     }
 
-    /// The user acted in one of the windows ([`Placed::user_acted`]).
+    /// The user acted in one of the windows ([`PlacedExecutor::user_acted`]).
     pub(super) fn user_acted(&mut self) {
         if let Some(placed) = self.placed.as_mut() {
             placed.user_acted();
@@ -441,7 +441,7 @@ impl RasterHost {
     }
 }
 
-impl Placed {
+impl PlacedExecutor {
     /// Whether the executor gave its device up. The web's owner replaces the
     /// whole context instead (ADR-0305 §8).
     pub(super) fn is_given_up(&self) -> bool {

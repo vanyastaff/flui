@@ -47,7 +47,7 @@ pub use hsl_hsv::{HslColor, HsvColor};
 pub use logical::DecorationGeometry;
 pub use mesh_gradient::{MeshGradient, MeshGradientError, MeshHandles, MeshPoint};
 pub use opaque_color::{OpaqueColor, TranslucentColor};
-pub use physical_model::{Elevation, MaterialType, PhysicalShape};
+pub use physical_model::{Elevation, MaterialType};
 pub use resolved_border::ResolvedBorder;
 pub use shadow::{BoxShadow, Shadow, ShadowQuality};
 pub use sides::{BorderGeometry, BorderRadiusGeometry, Logical, Physical, Sides};

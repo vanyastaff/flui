@@ -141,7 +141,7 @@ struct Picture {
     window: WindowHandle,
     showing: VideoShowing,
     clock: Option<Clock>,
-    opened: RefCell<Option<Opened>>,
+    opened: RefCell<Option<OpenedView>>,
     /// The view has a picture.
     is_ready: Cell<bool>,
     /// The frame on the screen shows it.
@@ -158,7 +158,7 @@ struct Picture {
 }
 
 /// The native view of a picture.
-struct Opened {
+struct OpenedView {
     number: u64,
     view: WindowNativeView,
     /// The place whose layout gives the view its first size.
@@ -236,15 +236,15 @@ impl Picture {
             if self.leaves.borrow().is_none() {
                 // The wait holds the picture: its last place may be gone, and another come.
                 let own = Rc::clone(self);
-                let leaves = clock.after(GRACE, move || own.is_in(Sight::Away));
+                let leaves = clock.after(GRACE, move || own.set_sight(Sight::Away));
                 drop(self.leaves.replace(Some(leaves)));
             }
             return;
         }
-        self.is_in(sight);
+        self.set_sight(sight);
     }
 
-    fn is_in(&self, sight: Sight) {
+    fn set_sight(&self, sight: Sight) {
         drop(self.leaves.take());
         if self.sight.replace(sight) != sight {
             self.showing.sight(sight);
@@ -297,7 +297,7 @@ impl Picture {
         match opened {
             Ok(view) => {
                 let by = Rc::downgrade(&by);
-                self.opened.replace(Some(Opened { number, view, by }));
+                self.opened.replace(Some(OpenedView { number, view, by }));
             }
             // No player is at fault, and the places go with their window.
             Err(SubmitError::Closed) => {}
@@ -336,7 +336,7 @@ impl Picture {
         let seen = self.seen();
         let shown = |place: &Rc<Place>| {
             let has_it = seen.as_ref().is_some_and(|other| Rc::ptr_eq(other, place));
-            Shown {
+            PlaceContents {
                 asked: opened,
                 // Each draws it, so that one that comes has it from its first frame, and none is
                 // without it as another goes.
@@ -374,7 +374,7 @@ fn refusal(error: &SubmitError) -> NativeViewError {
 
 /// What a place shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Shown {
+pub(super) struct PlaceContents {
     /// The view that is to have a picture: another one is made as a frame lays the place out.
     asked: Option<NativeViewId>,
     /// The view, once it has.
@@ -394,7 +394,7 @@ pub(super) struct Place {
     /// Some of it is in the window's picture.
     is_painted: Cell<bool>,
 
-    shown: Signal<Shown>,
+    shown: Signal<PlaceContents>,
     writer: WriterSource,
 }
 
@@ -405,7 +405,7 @@ impl Place {
         video: &Rc<Pictures>,
         window: WindowHandle,
         stands: SubtreeAnchor,
-        shown: Signal<Shown>,
+        shown: Signal<PlaceContents>,
         writer: WriterSource,
     ) -> Rc<Self> {
         let picture = video.in_window(window);

@@ -75,7 +75,7 @@ Chosen option: 2, because every route remains a value of `R` in the single flat 
 ### Confirmation
 
 - Derive and compile-fail suites: `crates/flui-widgets/tests/routable_derive.rs` and `crates/flui-widgets/tests/routable_ui.rs` (`catchall_and_root_invalid`, `redirect_invalid`).
-- Widget scenario tests: `crates/flui-widgets/tests/router_nextgen.rs`, `crates/flui-material/tests/show_dialog.rs`, and `crates/flui-cupertino/tests/theme.rs`.
+- Widget scenario tests: `navigation_blocker.rs`, `route_link.rs`, `route_patterns.rs`, `router_popups.rs` and `router_scene.rs` of `crates/flui-widgets/tests`, `crates/flui-material/tests/show_dialog.rs`, and `crates/flui-cupertino/tests/theme.rs`.
 
 ## Pros and cons of the options
 

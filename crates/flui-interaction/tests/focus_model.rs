@@ -12,7 +12,7 @@
 //! node put back; any other step ends the frame first.
 //!
 //! Not here: places on the screen (Tab follows the tree), groups, units, overrides and arrows,
-//! which are `focus_invariants`' and `focus_keys`'; a node
+//! which are `focus_tree`' and `focus_keys`'; a node
 //! replaced, an `autofocus` that takes a provisional focus, the cause of a move, a listener that
 //! moves the focus, a closed manager.
 

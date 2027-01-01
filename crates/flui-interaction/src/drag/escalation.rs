@@ -8,12 +8,12 @@ use std::sync::Arc;
 use flui_foundation::DragSessionId;
 use flui_foundation::geometry::Rect;
 use flui_platform::input::pointer::PressId;
-use flui_platform::transfer::data::{
-    Mime, RepresentationDescriptor, RepresentationIndex, TransferError, TransferPayload,
-};
 use flui_platform::transfer::drag::{
     DragError, DragMoment, DragSessionKey, OsDragRequest, OsDragTerms, OsOffer, OsSessionPlan,
     plan_os_session,
+};
+use flui_platform::transfer::{
+    Mime, RepresentationDescriptor, RepresentationIndex, TransferError, TransferPayload,
 };
 
 use super::cursor::DragCursor;
@@ -24,7 +24,7 @@ use super::tracker::DropTracker;
 use crate::close::ClosePanic;
 
 /// A session that needs an OS session now, still in its window.
-pub(super) struct Decided {
+pub(super) struct EscalationRequest {
     pub(super) pending: PendingOsDrag,
     pub(super) tracker: DropTracker,
     pub(super) parts: ViewParts,
@@ -43,7 +43,7 @@ pub(super) fn decide(
     id: DragSessionId,
     moment: DragMoment,
     siblings: Siblings,
-) -> Result<Option<Decided>, DragError> {
+) -> Result<Option<EscalationRequest>, DragError> {
     let state = shared.borrow();
     let entry = state.entry(slot, id).ok_or(DragError::SessionClosed)?;
     if !matches!(entry.phase, DragPhase::Armed | DragPhase::InWindow { .. }) {
@@ -63,14 +63,14 @@ pub(super) fn decide(
     );
     drop(state);
     let (presentation, key, data, press, bounds, tracker, parts) = decided;
-    let offered = Offered::try_new(&plan, key, &data)?;
+    let offered = SessionOffer::try_new(&plan, key, &data)?;
     let session = SessionRef {
         shared: Rc::downgrade(shared),
         slot,
         id,
     };
     let request = os_request(offered, data, press, bounds, session.clone());
-    Ok(Some(Decided {
+    Ok(Some(EscalationRequest {
         pending: PendingOsDrag {
             presentation,
             request,
@@ -106,12 +106,12 @@ pub(super) fn os_plan(
 
 /// What one OS session offers of a drag's data: its terms, and for each of their
 /// representations but the identity its position among the drag's own.
-pub(super) struct Offered {
+pub(super) struct SessionOffer {
     terms: OsDragTerms,
     positions: Vec<usize>,
 }
 
-impl Offered {
+impl SessionOffer {
     /// # Errors
     ///
     /// A transport that cannot carry the representations.
@@ -166,13 +166,13 @@ fn first_of_each_type(
 }
 
 pub(super) fn os_request(
-    offered: Offered,
+    offered: SessionOffer,
     data: Rc<SessionData>,
     press: Option<PressId>,
     bounds: Option<Rect>,
     session: SessionRef,
 ) -> OsDragRequest {
-    let Offered { terms, positions } = offered;
+    let SessionOffer { terms, positions } = offered;
     // The identity is the terms' last representation, after the `offered`
     // ones.
     let serialized = positions.len();

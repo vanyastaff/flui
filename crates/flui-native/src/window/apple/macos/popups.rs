@@ -43,7 +43,7 @@ use crate::owner::window_delivery::{NativeFate, Retirement, WindowDelivery};
 use crate::window::apple::MainRetainedView;
 use crate::window::apple::geometry::frame::top_left_of_frame;
 use crate::window::apple::geometry::popup::{self, device_point, frame_of, in_points};
-use crate::window::popups::{self, Placed, PopupHost};
+use crate::window::popups::{self, PopupHost, PopupPosition};
 
 /// What a window holds of its popups.
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl MacOSWindow {
     }
 
     /// Something of the window changed, which its popups follow.
-    pub(super) fn popups_follow(&self) {
+    pub(super) fn schedule_popup_update(&self) {
         if self.popups.all.is_shown() {
             self.owe_popups();
         }
@@ -189,7 +189,11 @@ impl PopupHost for MacOSWindow {
         true
     }
 
-    fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(Rc<PopupPanel>, bool)> {
+    fn open_popup(
+        &self,
+        show: &PopupShow,
+        placed: PopupPosition,
+    ) -> Option<(Rc<PopupPanel>, bool)> {
         // Before there is a panel to forget: what hears of it may close this window, or panic.
         self.free_the_pointer();
         if !self.is_on_screen() {
@@ -213,7 +217,7 @@ impl PopupHost for MacOSWindow {
         Some((Rc::new(popup), true))
     }
 
-    fn move_popup(&self, popup: &Rc<PopupPanel>, placed: Placed) -> bool {
+    fn move_popup(&self, popup: &Rc<PopupPanel>, placed: PopupPosition) -> bool {
         let Some(frame) = self.popup_frame(placed.surface) else {
             return false;
         };

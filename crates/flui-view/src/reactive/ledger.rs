@@ -205,18 +205,18 @@ struct Half {
 
 /// What an edge held before the build of the half in progress first read it.
 #[derive(Debug, Clone, Copy)]
-struct Touched {
+struct EdgeSnapshot {
     edge: EdgeAt,
     build: FieldSet,
     seen: u32,
     looked: bool,
 }
 
-const _: () = assert!(size_of::<Touched>() <= 24);
+const _: () = assert!(size_of::<EdgeSnapshot>() <= 24);
 
 /// What a mark left pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Marked {
+pub(super) enum MarkOutcome {
     /// No read names a written field: nothing is pending.
     Unread,
     /// The source is on the dirty list. `fresh`: this mark put its slot there.
@@ -262,7 +262,7 @@ pub(super) struct Ledger {
     dirty: Vec<SourceAt>,
     /// Inline for the few sources most readers name, so that the first rebuild of a graph, which is
     /// its first half that needs it, asks nothing of the heap.
-    touched: smallvec::SmallVec<[Touched; 8]>,
+    touched: smallvec::SmallVec<[EdgeSnapshot; 8]>,
     half: Option<Half>,
     /// The walks of a reader's list that set hints, and the relinks of one, counted for the unit
     /// tests that hold a build in the order of its last to neither.
@@ -337,6 +337,15 @@ impl Ledger {
             .get(index as usize)
             .filter(|source| source.live)
             .and_then(|source| source.value.as_ref())
+    }
+
+    /// Puts `value` in place of what the source at `index` holds, which the caller drops outside
+    /// the graph borrow.
+    pub(super) fn replace_value(&mut self, index: u32, value: SourceValue) -> Option<SourceValue> {
+        self.sources
+            .get_mut(index as usize)
+            .filter(|source| source.live)
+            .and_then(|source| source.value.replace(value))
     }
 
     /// The owner of the source at `index`.
@@ -802,7 +811,7 @@ impl Ledger {
                         edge.looked.set(Lookups::BUILD, true);
                     }
                 } else {
-                    self.touched.push(Touched {
+                    self.touched.push(EdgeSnapshot {
                         edge: at,
                         build: edge.build,
                         seen: edge.seen,
@@ -846,12 +855,12 @@ impl Ledger {
     // ----------------------------------------------------------------- writes
 
     /// `fields` of the source at `index` changed.
-    pub(super) fn mark(&mut self, index: u32, fields: FieldSet) -> Marked {
+    pub(super) fn mark(&mut self, index: u32, fields: FieldSet) -> MarkOutcome {
         let Some(entry) = self.sources.get_mut(index as usize).filter(|s| s.live) else {
-            return Marked::Unread;
+            return MarkOutcome::Unread;
         };
         if !entry.read.intersects(fields) {
-            return Marked::Unread;
+            return MarkOutcome::Unread;
         }
         entry.dirty |= fields;
         entry.marks = entry.marks.saturating_add(1);
@@ -860,7 +869,7 @@ impl Ledger {
             entry.listed = true;
             self.dirty.push(SourceAt::new(index));
         }
-        Marked::Pending { fresh }
+        MarkOutcome::Pending { fresh }
     }
 
     /// Walks each marked source's edges once, in the order the sources were first marked, and
@@ -1435,7 +1444,7 @@ mod tests {
             // A write between the read and the end wakes the reader.
             assert_eq!(
                 ledger.mark(2, FieldSet::ALL),
-                Marked::Pending { fresh: true }
+                MarkOutcome::Pending { fresh: true }
             );
             assert!(
                 end(&mut ledger, reader, other),
@@ -1461,7 +1470,7 @@ mod tests {
         build(&mut ledger, after, &[0]);
         assert_eq!(
             ledger.mark(0, FieldSet::ALL),
-            Marked::Pending { fresh: true }
+            MarkOutcome::Pending { fresh: true }
         );
         // Both read the source again after the mark: `after` in a build that completes,
         // `before` not at all, so only `before` read before the mark.
@@ -1514,7 +1523,7 @@ mod tests {
             // `new` read before this mark.
             assert_eq!(
                 ledger.mark(0, FieldSet::ALL),
-                Marked::Pending { fresh: false }
+                MarkOutcome::Pending { fresh: false }
             );
         }
         assert_eq!(
@@ -1606,16 +1615,16 @@ mod tests {
         assert_eq!(ledger.readers_of(0), [a]);
         assert_eq!(
             ledger.mark(0, email),
-            Marked::Pending { fresh: true },
+            MarkOutcome::Pending { fresh: true },
             "the read set may name a field whose last reader left"
         );
         assert!(woken(&mut ledger).is_empty(), "nobody builds");
         assert_eq!(
             ledger.mark(0, email),
-            Marked::Unread,
+            MarkOutcome::Unread,
             "the fan-out made it exact"
         );
-        assert_eq!(ledger.mark(0, name), Marked::Pending { fresh: true });
+        assert_eq!(ledger.mark(0, name), MarkOutcome::Pending { fresh: true });
     }
 
     #[test]
@@ -1738,7 +1747,7 @@ mod tests {
                     }
                 }
                 Op::Mark { source } => {
-                    if let Marked::Pending { .. } = ledger.mark(source, FieldSet::ALL) {
+                    if let MarkOutcome::Pending { .. } = ledger.mark(source, FieldSet::ALL) {
                         for &edge in edges.iter().filter(|&&(_, s)| s == source) {
                             if !pending.contains(&edge) {
                                 pending.push(edge);

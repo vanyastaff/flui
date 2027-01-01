@@ -9,16 +9,18 @@ use flui_painting::paint::TextureId;
 use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
 
+pub use self::entries::{ContentEntries, ContentEntriesIter};
 use self::layers::{LayerLists, Layers, Listing};
 use super::geometry::{Reach, Scope};
 use super::holders::Feature;
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use super::marks::Marks;
 use super::siblings::{BLOCK, Blocks, Families, Siblings};
-use crate::layer::{Effect, Layer};
+use crate::layer::{EffectLayer, Layer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
+mod entries;
 mod layers;
 
 /// An entry's position in its boundary's paint-order stream.
@@ -59,7 +61,7 @@ impl TryFrom<usize> for EntryIndex {
 /// Where a recording or an effect reaches, in its own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(clippy::exhaustive_enums, reason = "a reach is finite or it is not")]
-pub enum Bounds {
+pub enum ContentExtent {
     /// Inside the rect.
     Finite(Rect<f64>),
     /// Anywhere its clip allows, or not finite.
@@ -76,7 +78,7 @@ pub struct Chunk {
     ordinal: u32,
     version: ContentVersion,
     commands: DisplayList,
-    bounds: Bounds,
+    bounds: ContentExtent,
     /// The physical pixels its commands reach past `bounds` once they are mapped to the surface
     /// ([`DisplayList::physical_reach`]).
     physical_reach: f64,
@@ -111,7 +113,7 @@ impl Chunk {
             ordinal,
             version,
             commands,
-            bounds: Bounds::Finite(Rect::ZERO),
+            bounds: ContentExtent::Finite(Rect::ZERO),
             physical_reach: 0.0,
             textures: SmallVec::new(),
             native_views: Vec::new(),
@@ -143,7 +145,7 @@ impl Chunk {
     /// kept as. The commands drop last, after the empty state is committed,
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
-        self.bounds = Bounds::Finite(Rect::ZERO);
+        self.bounds = ContentExtent::Finite(Rect::ZERO);
         self.physical_reach = 0.0;
         self.reads_destination = false;
         self.textures.clear();
@@ -162,10 +164,10 @@ impl Chunk {
         let commands = &self.commands;
         let extent = commands.damage_extent();
         self.bounds = match extent {
-            None => Bounds::Finite(Rect::ZERO),
+            None => ContentExtent::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
-                Some(rect) if rect.is_finite() => Bounds::Finite(rect),
-                _ => Bounds::Unbounded,
+                Some(rect) if rect.is_finite() => ContentExtent::Finite(rect),
+                _ => ContentExtent::Unbounded,
             },
         };
         self.physical_reach = commands.physical_reach();
@@ -221,8 +223,14 @@ impl Chunk {
     /// Every pixel replaying it can change, in the boundary's space, but those that a width of the
     /// screen takes past it ([`DisplayList::physical_reach`]).
     #[must_use]
-    pub fn bounds(&self) -> Bounds {
+    pub fn bounds(&self) -> ContentExtent {
         self.bounds
+    }
+
+    /// Whether replaying it changes no pixel, wherever it lands.
+    #[must_use]
+    pub fn draws_nothing(&self) -> bool {
+        self.scope().local == Reach::Nothing
     }
 
     /// What replaying it draws, in the boundary's space.
@@ -231,6 +239,16 @@ impl Chunk {
             kernel: self.physical_reach,
             ..Scope::drawn(Reach::of(self.bounds))
         }
+    }
+
+    /// Whether the indexes of a content say of it what they say of `other`: it reaches as far, and
+    /// draws the same textures and native views.
+    fn is_indexed_as(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && self.physical_reach == other.physical_reach
+            && self.reads_destination == other.reads_destination
+            && self.textures == other.textures
+            && self.native_views == other.native_views
     }
 
     /// The native views it draws, in paint order. One inside a picture on a mesh is not among
@@ -478,6 +496,13 @@ const KEPT_LAYER_ROOM: usize = 256 + 16 + 16;
 /// nothing; one of more layers than fit [`KEPT_LAYER_ROOM`] asks for those
 /// again.
 const KEPT_BLOCK_ROOM: usize = 1024;
+
+/// As many chunks a content may hold beside its stream whatever its size.
+const FEW_REDRAWN: usize = 16;
+
+/// One in as many entries of a larger content may be held beside its stream. Each costs a search at
+/// the read of an entry and a copy at the next update, and the chunk the stream holds in its place.
+const REDRAWN_SHARE: usize = 8;
 
 /// A content's entries. Most repaint boundaries record one paint run and
 /// nothing else, so the first entry sits inline and such a content asks the
@@ -780,6 +805,10 @@ fn drawn_by<'s>(stream: &'s Stream, layers: &'s Layers) -> impl Fn(usize) -> Sco
 #[derive(Debug)]
 pub struct BoundaryContent {
     stream: Arc<Stream>,
+    /// The chunks drawn again since the stream was built, ascending by entry, each in place of the
+    /// one the stream holds there. What the stream's indexes say of that one holds for it
+    /// ([`Chunk::is_indexed_as`]).
+    redrawn: Vec<(EntryIndex, Entry)>,
     /// One layer per effect, in paint order.
     layers: Layers,
     /// What the layers put into the indexes, `None` where they put nothing.
@@ -798,6 +827,7 @@ impl BoundaryContent {
     fn of(stream: Arc<Stream>, layers: Layers) -> Self {
         let mut content = Self {
             stream,
+            redrawn: Vec::new(),
             layers,
             lists: None,
             blocks: Blocks::default(),
@@ -826,8 +856,9 @@ impl BoundaryContent {
 
     /// The stream in paint order.
     #[must_use]
-    pub fn entries(&self) -> &[Entry] {
-        &self.stream.entries
+    #[inline]
+    pub fn entries(&self) -> ContentEntries<'_> {
+        ContentEntries::new(&self.stream.entries, &self.redrawn)
     }
 
     /// The layer of the effect at `entry`, `None` when it names no effect.
@@ -912,6 +943,12 @@ impl BoundaryContent {
             .of(parent, &self.stream.blocks, &self.blocks)
     }
 
+    /// Whether every entry is a chunk: it has no effect and holds no child boundary.
+    #[must_use]
+    pub fn is_chunks_alone(&self) -> bool {
+        self.stream.structural.is_empty()
+    }
+
     /// Each effect and slot entry, ascending.
     pub(crate) fn structural(&self) -> &[EntryIndex] {
         &self.stream.structural
@@ -922,7 +959,9 @@ impl BoundaryContent {
         self.stream.top.chunks
     }
 
-    /// Whether `other` holds this very stream, its layers aside.
+    /// Whether `other` holds this very stream: the same effects and slots at the same entries, and
+    /// at every other entry a chunk of the same render object that reaches as far. Their layers
+    /// may differ ([`Self::changed_effects`]), and so may their chunks ([`Self::changed_chunks`]).
     pub(crate) fn shares_stream(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.stream, &other.stream)
     }
@@ -1045,9 +1084,10 @@ impl BoundaryContent {
     pub(crate) fn effects_into(
         &self,
         target: &mut Self,
-        replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
+        replaced: impl IntoIterator<Item = (EntryIndex, EffectLayer)>,
     ) -> Result<(), EntryIndex> {
         target.stream = Arc::clone(&self.stream);
+        target.redrawn.clone_from(&self.redrawn);
         target.layers.copy_from(&self.layers);
         // Which positions this update wrote, so a repeated index is refused
         // instead of dropping the layer it would replace.
@@ -1082,6 +1122,71 @@ impl BoundaryContent {
             LayerLists::of(target.lists.take(), &self.stream.effects, &target.layers)
         };
         target.redraw(self, stale);
+        Ok(())
+    }
+
+    /// Writes into `target` the same stream with the chunks at the given entries replaced: how a
+    /// repaint that changed a few render objects and moved nothing republishes a boundary
+    /// ([`SceneWriter::with_chunks`](super::SceneWriter::with_chunks)). It costs the chunks drawn
+    /// again since the stream was built, and shares everything else. Where a fresh chunk reaches
+    /// elsewhere than the one before it, or is listed otherwise, or many were drawn again, it
+    /// builds a stream anew out of the entries instead. It reuses the room `target` holds.
+    ///
+    /// # Errors
+    ///
+    /// The first index that names no chunk; `target` then holds the chunks it was handed, for the caller
+    /// to drop.
+    pub(crate) fn chunks_into(
+        &self,
+        target: &mut Self,
+        replaced: impl IntoIterator<Item = (EntryIndex, Arc<Chunk>)>,
+    ) -> Result<(), EntryIndex> {
+        let mut redrawn = std::mem::take(&mut target.redrawn);
+        redrawn.clone_from(&self.redrawn);
+        let mut indexed_alike = true;
+        for (index, chunk) in replaced {
+            let Some(Entry::Chunk {
+                chunk: before,
+                parent,
+            }) = self.entries().get(index.get())
+            else {
+                // A chunk it was handed may hold a caller's value: it drops where `target` does.
+                target.redrawn = redrawn;
+                return Err(index);
+            };
+            indexed_alike = indexed_alike && chunk.is_indexed_as(before);
+            let entry = Entry::Chunk {
+                chunk,
+                parent: *parent,
+            };
+            match redrawn.binary_search_by_key(&index, |(at, _)| *at) {
+                Ok(at) => redrawn[at].1 = entry,
+                Err(at) => redrawn.insert(at, (index, entry)),
+            }
+        }
+        let entries = self.stream.entries.len();
+        target.layers.copy_from(&self.layers);
+        if indexed_alike && redrawn.len() <= FEW_REDRAWN.max(entries / REDRAWN_SHARE) {
+            target.stream = Arc::clone(&self.stream);
+            target.redrawn = redrawn;
+            target.lists.clone_from(&self.lists);
+            target.blocks.copy_from(&self.blocks);
+            return Ok(());
+        }
+        let drawn = ContentEntries::new(&self.stream.entries, &redrawn);
+        match Arc::get_mut(&mut target.stream) {
+            Some(stream) => {
+                let mut fresh = std::mem::take(&mut stream.entries);
+                fresh.clear();
+                fresh.extend(drawn.iter().cloned());
+                stream.clear();
+                stream.reindex(fresh);
+            }
+            None => target.stream = Arc::new(Stream::of(drawn.iter().cloned().collect())),
+        }
+        redrawn.clear();
+        target.redrawn = redrawn;
+        target.read_layers();
         Ok(())
     }
 
@@ -1133,6 +1238,41 @@ impl BoundaryContent {
             "BUG: the effects of two streams do not pair by position"
         );
         self.layers.changed(&other.layers)
+    }
+
+    /// The entries at which `other`, a content of the same stream, holds another chunk, ascending.
+    pub(crate) fn changed_chunks<'c>(
+        &'c self,
+        other: &'c Self,
+    ) -> impl Iterator<Item = EntryIndex> + 'c {
+        debug_assert!(
+            self.shares_stream(other),
+            "BUG: the chunks of two streams do not pair by position"
+        );
+        let (mut ours, mut theirs) = (
+            self.redrawn.iter().map(|(at, _)| *at).peekable(),
+            other.redrawn.iter().map(|(at, _)| *at).peekable(),
+        );
+        std::iter::from_fn(move || {
+            loop {
+                let at = match (ours.peek(), theirs.peek()) {
+                    (Some(one), Some(two)) => *one.min(two),
+                    (Some(at), None) | (None, Some(at)) => *at,
+                    (None, None) => return None,
+                };
+                ours.next_if_eq(&at);
+                theirs.next_if_eq(&at);
+                let is_same = match (&self.entries()[at.get()], &other.entries()[at.get()]) {
+                    (Entry::Chunk { chunk: one, .. }, Entry::Chunk { chunk: two, .. }) => {
+                        Arc::ptr_eq(one, two)
+                    }
+                    _ => false,
+                };
+                if !is_same {
+                    return Some(at);
+                }
+            }
+        })
     }
 
     /// What stands directly under the effect at `position`, or under the
@@ -1189,6 +1329,7 @@ impl BoundaryContent {
     pub(crate) fn blank(&self) -> Self {
         Self {
             stream: Arc::clone(&self.stream),
+            redrawn: Vec::new(),
             layers: self.layers.blank(),
             lists: None,
             blocks: Blocks::default(),
@@ -1206,10 +1347,11 @@ impl BoundaryContent {
         cap: usize,
         kept_room: usize,
     ) {
-        let Some(stream) = Arc::get_mut(&mut self.stream) else {
-            return;
-        };
-        for entry in stream.entries.drain(..) {
+        let redrawn = self.redrawn.drain(..).map(|(_, entry)| entry);
+        // Another content may hold the stream still, and this one has drawn some of its chunks again.
+        let stream = (Arc::get_mut(&mut self.stream).into_iter())
+            .flat_map(|stream| stream.entries.drain(..));
+        for entry in redrawn.chain(stream) {
             let Entry::Chunk { mut chunk, .. } = entry else {
                 continue;
             };
@@ -1235,6 +1377,10 @@ impl BoundaryContent {
     /// layers and stream it held drop here, an annotation's value among them,
     /// so a caller runs this with no borrow held.
     pub(crate) fn scrub(&mut self, empty: &Self) {
+        self.redrawn.clear();
+        if self.redrawn.capacity() > KEPT_BLOCK_ROOM {
+            self.redrawn = Vec::new();
+        }
         match Arc::get_mut(&mut self.stream) {
             Some(stream) if stream.room() <= KEPT_STREAM_ROOM => stream.clear(),
             _ => self.stream = Arc::clone(&empty.stream),
@@ -1263,10 +1409,13 @@ impl BoundaryContent {
         Arc::strong_count(&self.stream) == 1
     }
 
-    /// Whether this emptied content holds room a builder or a
+    /// Whether this emptied content holds room a builder, a repaint in place or a
     /// composited-layer update would otherwise allocate.
     pub(crate) fn holds_room(&self) -> bool {
-        self.layer_room() > 0 || self.holds_stream()
+        self.layer_room() > 0
+            || self.blocks.room() > 0
+            || self.redrawn.capacity() > 0
+            || self.holds_stream()
     }
 
     /// Whether `other` puts the same entries into the indexes.
@@ -1302,6 +1451,12 @@ impl Default for BoundaryContent {
     fn default() -> Self {
         ContentBuilder::default().finish()
     }
+}
+
+/// An entry payload dropped by [`ContentBuilder::truncate_handing`].
+pub(crate) enum Truncated {
+    Chunk(Arc<Chunk>),
+    Effect(Effect),
 }
 
 /// A place in a content being built, taken by [`ContentBuilder::mark`] and spent by
@@ -1347,7 +1502,7 @@ impl ContentBuilder {
     /// Pushes `effect` under the open effect and opens it.
     pub fn push_effect(
         &mut self,
-        effect: impl Into<Effect>,
+        effect: impl Into<EffectLayer>,
         owner: RenderId,
         ordinal: u32,
     ) -> EntryIndex {
@@ -1442,7 +1597,7 @@ impl ContentBuilder {
     pub fn splice(&mut self, from: &BoundaryContent, range: std::ops::Range<usize>) {
         let base = self.entries.len();
         let under = self.open.last().copied();
-        let entries = &from.stream.entries[range.clone()];
+        let entries = from.entries().range(range.clone());
         debug_assert!(
             range.end == from.stream.entries.len()
                 || (from.stream.entries[range.end].parent())
@@ -1451,8 +1606,8 @@ impl ContentBuilder {
         );
         let outside = |parent: Option<EntryIndex>| parent.is_none_or(|at| at.get() < range.start);
         debug_assert!(
-            entries.first().is_none_or(|first| {
-                (entries.iter().map(Entry::parent).filter(|&at| outside(at)))
+            entries.clone().next().is_none_or(|first| {
+                (entries.clone().map(Entry::parent).filter(|&at| outside(at)))
                     .all(|parent| parent == first.parent())
             }),
             "BUG: a splice takes the children of one parent"
@@ -1494,6 +1649,70 @@ impl ContentBuilder {
         }
     }
 
+    /// Whether what the builder holds stands where `before` holds the run of entries from `at`
+    /// on with other chunks: the same render objects' chunks, effects and slots in the same scopes, each
+    /// effect with an equal layer. Adds to `replaced` each chunk that is not the one `before` holds
+    /// there, for [`SceneWriter::with_chunks`](super::SceneWriter::with_chunks).
+    ///
+    /// An annotated region is equal to none: its value cannot be compared.
+    pub fn redraws_run(
+        &self,
+        before: &BoundaryContent,
+        at: usize,
+        replaced: &mut Vec<(EntryIndex, Arc<Chunk>)>,
+    ) -> bool {
+        let Some(end) = at
+            .checked_add(self.entries.len())
+            .filter(|&end| end <= before.entries().len())
+        else {
+            return false;
+        };
+        // The scope around the run is not in the builder.
+        let under =
+            |parent: Option<EntryIndex>| parent.and_then(|parent| parent.get().checked_sub(at));
+        let first_effect =
+            (before.stream.effects).partition_point(|effect| effect.entry.get() < at);
+        let mut effect = 0;
+        for (position, (fresh, kept)) in
+            (at..end).zip(self.entries.iter().zip(before.entries().range(at..end)))
+        {
+            if fresh.parent().map(EntryIndex::get) != under(kept.parent()) {
+                return false;
+            }
+            match (fresh, kept) {
+                (Entry::Chunk { chunk, .. }, Entry::Chunk { chunk: held, .. }) => {
+                    if (chunk.owner, chunk.ordinal) != (held.owner, held.ordinal) {
+                        return false;
+                    }
+                    if !Arc::ptr_eq(chunk, held) {
+                        replaced.push((EntryIndex::at(position), Arc::clone(chunk)));
+                    }
+                }
+                (
+                    Entry::Effect { owner, ordinal, .. },
+                    Entry::Effect {
+                        owner: held_owner,
+                        ordinal: held_ordinal,
+                        ..
+                    },
+                ) => {
+                    let layer = self.layers.layer(effect);
+                    let held = before.layers.layer(first_effect + effect);
+                    effect += 1;
+                    if (owner, ordinal) != (held_owner, held_ordinal)
+                        || matches!(layer, Layer::AnnotatedRegion(_))
+                        || !layer.same_effect(held)
+                    {
+                        return false;
+                    }
+                }
+                (Entry::Slot { node, .. }, Entry::Slot { node: held, .. }) if node == held => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// The entries added so far.
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
@@ -1530,11 +1749,11 @@ impl ContentBuilder {
         self.truncate_handing(mark, drop);
     }
 
-    /// [`Self::truncate`], handing `dropped` each chunk it drops.
+    /// [`Self::truncate`], handing `dropped` each chunk and effect it drops.
     pub(crate) fn truncate_handing(
         &mut self,
         mark: ContentMark,
-        mut dropped: impl FnMut(Arc<Chunk>),
+        mut dropped: impl FnMut(Truncated),
     ) {
         assert!(
             self.open.len() == mark.open
@@ -1558,10 +1777,12 @@ impl ContentBuilder {
         );
         for entry in self.entries.drain(mark.entries..) {
             if let Entry::Chunk { chunk, .. } = entry {
-                dropped(chunk);
+                dropped(Truncated::Chunk(chunk));
             }
         }
-        self.layers.truncate(mark.layers);
+        self.layers.truncate_handing(mark.layers, |effect| {
+            dropped(Truncated::Effect(effect));
+        });
     }
 
     /// The content, with every open effect closed.

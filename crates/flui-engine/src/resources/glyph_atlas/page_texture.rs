@@ -10,10 +10,10 @@ pub(super) struct PageTexture {
     format: wgpu::TextureFormat,
     label: &'static str,
     /// `None` while the page has no cells.
-    made: Option<Made>,
+    made: Option<AllocatedPage>,
 }
 
-struct Made {
+struct AllocatedPage {
     grid: Grid,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -104,7 +104,7 @@ impl PageTexture {
             tile.sent = Some(tile.block);
             used = used.with(tile.block.cells());
         }
-        self.made = Some(Made {
+        self.made = Some(AllocatedPage {
             grid,
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             texture,

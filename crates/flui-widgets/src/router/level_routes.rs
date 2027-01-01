@@ -6,12 +6,12 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::level::RouteValue;
-use super::parked::{Parked, in_one_run};
+use super::parked::{ParkedEntries, in_one_run};
 use super::restore::{ParkedRun, RunStart, RunStarts, SavedLevel};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::RunKey;
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// The routes of a level, bottom to top, with what is parked in their runs, as
 /// a handle of any level reads it: see [`Restore`](super::Restore). Read whole before user code
@@ -47,8 +47,12 @@ impl LevelRoutes {
 
     /// `entries`, with what of `parked` is parked in their runs below the first
     /// `above`, each with what is parked inside it. Runs no user code.
-    fn of<R: Routable>(parked: &[Parked<R>], entries: &[RouterEntry<R>], above: usize) -> Self {
-        let place = |run: &Parked<R>| {
+    fn of<R: Routable>(
+        parked: &[ParkedEntries<R>],
+        entries: &[RouterEntry<R>],
+        above: usize,
+    ) -> Self {
+        let place = |run: &ParkedEntries<R>| {
             let in_run =
                 |entry: &RouterEntry<R>| entry.runs.iter().position(|held| *held == run.branched);
             let places = entries.iter().map(in_run).enumerate();

@@ -30,10 +30,12 @@ use super::skin::{self, Toggle, line};
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
 use crate::ledger::Extent;
-use crate::look::Chosen;
-use crate::saving::Saved;
+use crate::look::ChosenItem;
+use crate::saving::SaveStatus;
 use crate::tracks::Track;
-use crate::work::{AXIS, Mark, ROW, Sheet, Shown, Take, row_of, tick_us, told_tick, told_time};
+use crate::work::{
+    AXIS, Mark, ROW, Sheet, Take, VisiblePart, row_of, tick_us, told_tick, told_time,
+};
 
 /// How much longer or shorter a pixel stands for after one notch of a wheel or one press of a
 /// key.
@@ -71,7 +73,7 @@ pub(super) struct WorkPane {
 
 pub(super) struct WorkPaneState {
     /// What a person chose to see; `None` follows the end of the time line.
-    shown: Signal<Kept<Shown>>,
+    shown: Signal<Kept<VisiblePart>>,
     pointed: Signal<Option<Mark>>,
     chosen: Signal<Kept<Mark>>,
     spent: Spent,
@@ -82,7 +84,7 @@ pub(super) struct WorkPaneState {
     /// What stands under the chart.
     table: Signal<Table>,
     /// What a person left its rows at.
-    kept: ledger_pane::Kept,
+    kept: ledger_pane::TableViewState,
     /// The segments on the chart, as they were told last.
     extent: LastExtent,
 }
@@ -99,7 +101,7 @@ impl StatefulView for WorkPane {
             width: Rc::new(Cell::new(1000.0)),
             focus: FocusNode::with_debug_label("Time line"),
             table: ctx.signal(Table::Frame),
-            kept: ledger_pane::Kept::new(ctx),
+            kept: ledger_pane::TableViewState::new(ctx),
             extent: Rc::default(),
         }
     }
@@ -169,9 +171,9 @@ struct Place {
 
 impl Place {
     /// Where the person is in `sheet` with `chosen` chosen, their choice numbered `choice`.
-    fn of(sheet: &Sheet, chosen: Option<&Chosen>, choice: u64) -> Self {
+    fn of(sheet: &Sheet, chosen: Option<&ChosenItem>, choice: u64) -> Self {
         let frame = match chosen {
-            Some(Chosen::Frame(chosen)) if chosen.stage == sheet.take.stage => {
+            Some(ChosenItem::Frame(chosen)) if chosen.stage == sheet.take.stage => {
                 sheet.whole_of_frame(chosen.frame.number)
             }
             _ => None,
@@ -180,7 +182,7 @@ impl Place {
             take: sheet.take,
             choice,
         };
-        let has_frame = matches!(chosen, Some(Chosen::Frame(_)));
+        let has_frame = matches!(chosen, Some(ChosenItem::Frame(_)));
         Self {
             since,
             has_frame,
@@ -202,25 +204,25 @@ impl Place {
 
     /// What a chart `width` wide shows of `sheet`: what the person moved to, or else the frame
     /// chosen in the strip, or else the last one that did something, or all of a file.
-    fn shown(self, sheet: &Sheet, kept: Kept<Shown>, width: f64) -> Option<Shown> {
+    fn shown(self, sheet: &Sheet, kept: Kept<VisiblePart>, width: f64) -> Option<VisiblePart> {
         self.holds(kept)
             .or_else(|| sheet.segment_shown(self.frame?, width))
             .or_else(|| sheet.followed(width).filter(|_| !sheet.is_saved()))
-            .or_else(|| Some(Shown::whole_of(sheet.span_us()?, width)))
+            .or_else(|| Some(VisiblePart::whole_of(sheet.span_us()?, width)))
     }
 }
 
 /// What of a sheet a person moved to, points at and chose, as this build of the pane reads it.
 #[derive(Clone, Copy)]
-struct Seen {
+struct SheetState {
     place: Place,
-    shown: Kept<Shown>,
+    shown: Kept<VisiblePart>,
     pointed: Option<Mark>,
     /// The bar that was clicked, or else the whole of the frame that is chosen in the strip.
     chosen: Option<Mark>,
 }
 
-impl Seen {
+impl SheetState {
     /// Whether the chart goes on with the app.
     fn follows(self) -> bool {
         !self.place.has_frame && self.place.holds(self.shown).is_none()
@@ -240,7 +242,7 @@ enum Move {
 #[derive(Clone)]
 pub(super) struct Hands {
     desk: Desk,
-    shown: Signal<Kept<Shown>>,
+    shown: Signal<Kept<VisiblePart>>,
     pointed: Signal<Option<Mark>>,
     chosen: Signal<Kept<Mark>>,
     /// How wide the chart was laid out last.
@@ -254,7 +256,7 @@ impl Hands {
         &self,
         ctx: &EventContext<'_>,
         width: f64,
-    ) -> Result<Option<(Sheet, Place, Shown)>, SignalError> {
+    ) -> Result<Option<(Sheet, Place, VisiblePart)>, SignalError> {
         let Some(sheet) = self.desk.sheet.peek(ctx, Clone::clone)? else {
             return Ok(None);
         };
@@ -277,14 +279,16 @@ impl Hands {
         let Some((sheet, place, shown)) = self.drawn(ctx, width)? else {
             return Ok(());
         };
-        let held = |shown: Shown| match sheet.span_us() {
+        let held = |shown: VisiblePart| match sheet.span_us() {
             Some(span) => shown.held_to(span, width),
             None => shown,
         };
         let next = match to {
             Move::Zoom(times) => Some(held(shown.zoomed(x, times))),
             Move::By(dx, dy) => Some(held(shown.moved(dx, dy, sheet.depth()))),
-            Move::Whole => sheet.span_us().map(|span| Shown::whole_of(span, width)),
+            Move::Whole => sheet
+                .span_us()
+                .map(|span| VisiblePart::whole_of(span, width)),
             Move::Follow => None,
         };
         if to == Move::Follow && place.has_frame {
@@ -375,9 +379,9 @@ impl WorkPaneState {
     }
 
     /// Reads what of `sheet` the person moved to, points at and chose.
-    fn seen(&self, sheet: &Sheet, desk: &Desk, ctx: &dyn BuildContext) -> Seen {
+    fn seen(&self, sheet: &Sheet, desk: &Desk, ctx: &dyn BuildContext) -> SheetState {
         let place = Place::read(sheet, desk, ctx);
-        Seen {
+        SheetState {
             place,
             shown: self.shown.get(ctx),
             pointed: self.pointed.get(ctx),
@@ -390,13 +394,13 @@ impl WorkPaneState {
         &self,
         desk: &Desk,
         sheet: Option<&Sheet>,
-        seen: Option<Seen>,
+        seen: Option<SheetState>,
         ctx: &dyn BuildContext,
     ) -> Padding {
         let theme = Theme::of(ctx);
         let colors = &theme.color_scheme;
         let records = desk.records.get(ctx);
-        let follows = seen.is_none_or(Seen::follows);
+        let follows = seen.is_none_or(SheetState::follows);
         let (state, color) = match (desk.no_sheet.get(ctx), sheet) {
             (Some(why), _) => (why.to_string(), colors.error),
             (None, Some(sheet)) => {
@@ -465,17 +469,17 @@ impl WorkPaneState {
         parts.push(Expanded::new(line(state, color)).boxed());
         if let Some(sheet) = sheet.filter(|_| !is_saved) {
             let saved = desk.saving.saved.get(ctx);
-            let is_underway = saved == Saved::Underway;
+            let is_underway = saved == SaveStatus::Underway;
             let told = match saved {
-                Saved::Done(take, Err(why)) if take == sheet.take => Some((why, colors.error)),
+                SaveStatus::Done(take, Err(why)) if take == sheet.take => Some((why, colors.error)),
                 // That one is on the screen no more, and in no file either.
-                Saved::Done(_, Err(why)) => {
+                SaveStatus::Done(_, Err(why)) => {
                     Some((format!("The recording before: {why}").into(), colors.error))
                 }
-                Saved::Done(take, Ok(place)) if take == sheet.take => {
+                SaveStatus::Done(take, Ok(place)) if take == sheet.take => {
                     Some((place, colors.on_surface_variant))
                 }
-                Saved::Done(..) | Saved::Nothing | Saved::Underway => None,
+                SaveStatus::Done(..) | SaveStatus::Nothing | SaveStatus::Underway => None,
             };
             if let Some((told, color)) = told {
                 parts.push(Flexible::new(line(told.to_string(), color)).boxed());
@@ -493,7 +497,7 @@ impl WorkPaneState {
     }
 
     /// The chart, and what a pointer and the keys do to it.
-    fn chart(&self, desk: &Desk, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
+    fn chart(&self, desk: &Desk, sheet: &Sheet, seen: SheetState) -> LayoutBuilder {
         let focus = Rc::clone(&self.focus);
         let hands = self.hands(desk);
         let period_us = sheet.period_us();
@@ -546,7 +550,7 @@ impl WorkPaneState {
         &self,
         desk: &Desk,
         sheet: &Sheet,
-        seen: Seen,
+        seen: SheetState,
         ctx: &dyn BuildContext,
     ) -> impl IntoView + use<> {
         let colors = Theme::of(ctx).color_scheme;
@@ -591,7 +595,7 @@ impl WorkPaneState {
         &self,
         desk: &Desk,
         sheet: &Sheet,
-        seen: Seen,
+        seen: SheetState,
         table: Table,
         ctx: &dyn BuildContext,
     ) -> ColoredBox {
@@ -638,7 +642,7 @@ impl WorkPaneState {
     }
 
     /// The `table` of what is on the chart.
-    fn ledger(&self, desk: &Desk, sheet: &Sheet, seen: Seen, table: Table) -> LayoutBuilder {
+    fn ledger(&self, desk: &Desk, sheet: &Sheet, seen: SheetState, table: Table) -> LayoutBuilder {
         let (sheet, hands) = (sheet.clone(), self.hands(desk));
         let (kept, last) = (self.kept.clone(), Rc::clone(&self.extent));
         // As wide as the chart over it and the names of its rows, and laid out with it.
@@ -660,7 +664,7 @@ impl WorkPaneState {
     }
 
     /// What the chosen bar is, or the one under the pointer, and what the time of its frame went to.
-    fn details(&self, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
+    fn details(&self, sheet: &Sheet, seen: SheetState) -> LayoutBuilder {
         let (sheet, spent) = (sheet.clone(), Rc::clone(&self.spent));
         // As wide as the chart over them and the names of its rows, and laid out with it.
         LayoutBuilder::new(move |ctx, room| {
@@ -671,10 +675,10 @@ impl WorkPaneState {
 }
 
 /// The segments that were on the chart last: a pointer that moves over it has them told again.
-type LastExtent = Rc<RefCell<Option<(Sheet, Shown, f64, Extent)>>>;
+type LastExtent = Rc<RefCell<Option<(Sheet, VisiblePart, f64, Extent)>>>;
 
 /// The segments of `sheet` on a chart `width` wide that shows `shown`.
-fn extent_on(sheet: &Sheet, shown: Shown, width: f64, last: &LastExtent) -> Extent {
+fn extent_on(sheet: &Sheet, shown: VisiblePart, width: f64, last: &LastExtent) -> Extent {
     let mut last = last.borrow_mut();
     match &*last {
         Some((of, was, wide, extent))
@@ -710,7 +714,7 @@ fn spent_on(segment: &Arc<Segment>, last: &Spent) -> Rc<Breakdown> {
 /// The details under a chart `width` wide.
 fn details_of(
     sheet: &Sheet,
-    seen: Seen,
+    seen: SheetState,
     width: f64,
     last: &Spent,
     ctx: &dyn BuildContext,
@@ -987,7 +991,7 @@ pub(super) struct Bars {
     /// How long the display shows a frame, where the app knows it.
     period_us: Option<f64>,
     pub(super) sheet: Sheet,
-    pub(super) shown: Shown,
+    pub(super) shown: VisiblePart,
     pointed: Option<Mark>,
     chosen: Option<Mark>,
     pub(super) inks: Inks,
@@ -1212,7 +1216,7 @@ mod tests {
 
     use super::*;
     use crate::tree::Stage;
-    use crate::work::Marked;
+    use crate::work::MarkTarget;
 
     /// The recording learns the number of a frame a little after the strip has it, and lets the
     /// oldest frames go: neither is the person choosing again.
@@ -1222,7 +1226,7 @@ mod tests {
         let take = Take::next(Stage { run: None, window });
         let mark = Mark {
             take,
-            what: Marked::Bar { segment: 1, bar: 0 },
+            what: MarkTarget::Bar { segment: 1, bar: 0 },
         };
         let place = |choice, frame| Place {
             since: Since { take, choice },

@@ -236,7 +236,7 @@ fn goes_to_keyboard(event: &KeyEvent, modifier: bool, field: KeyboardField) -> b
 
 /// What a timer of the held key's repeat found as it fired.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Fired {
+pub(crate) enum RepeatTick {
     /// The key repeats: deliver this, and arm the next.
     Repeat(KeyEvent),
     /// It fired before its time: arm it again.
@@ -308,20 +308,20 @@ impl HeldKey {
     }
 
     /// The timer set for `at` fired at `now`, which stamps the repeat `time`.
-    pub(crate) fn fired(&mut self, at: Instant, now: Instant, time: EventTime) -> Fired {
+    pub(crate) fn fired(&mut self, at: Instant, now: Instant, time: EventTime) -> RepeatTick {
         if self.armed != Some(at) {
-            return Fired::Stale;
+            return RepeatTick::Stale;
         }
         self.armed = None;
         if self.repeat.due() != Some(at) {
-            return Fired::Stale;
+            return RepeatTick::Stale;
         }
         let Some(event) = self.repeat.take_due(now).and(self.event.as_ref()) else {
-            return Fired::Early;
+            return RepeatTick::Early;
         };
         let mut event = event.clone();
         event.time = time;
-        Fired::Repeat(event)
+        RepeatTick::Repeat(event)
     }
 }
 
@@ -674,12 +674,12 @@ mod tests {
         held.heard(79, &right(DOWN), start);
         assert_eq!(held.arm(), Some(ms(400)));
         assert_eq!(held.arm(), None, "one timer for one moment");
-        assert_eq!(held.fired(ms(400), ms(399), time(2)), Fired::Early);
+        assert_eq!(held.fired(ms(400), ms(399), time(2)), RepeatTick::Early);
         assert_eq!(held.arm(), Some(ms(400)), "armed again");
 
         let shift = event(DOWN, Key::Named(NamedKey::Shift), Modifiers::SHIFT);
         held.heard(225, &shift, ms(100));
-        let Fired::Repeat(repeat) = held.fired(ms(400), ms(400), time(3)) else {
+        let RepeatTick::Repeat(repeat) = held.fired(ms(400), ms(400), time(3)) else {
             panic!("the key is still held");
         };
         assert_eq!(repeat.state, KeyState::Down(KeyPress::AutoRepeat));
@@ -690,12 +690,12 @@ mod tests {
 
         held.heard(79, &right(KeyState::Up), ms(450));
         assert_eq!(held.arm(), None);
-        assert_eq!(held.fired(ms(500), ms(500), time(4)), Fired::Stale);
+        assert_eq!(held.fired(ms(500), ms(500), time(4)), RepeatTick::Stale);
 
         held.heard(79, &right(DOWN), ms(600));
         assert_eq!(held.arm(), Some(ms(1000)));
         held.stop();
-        assert_eq!(held.fired(ms(1000), ms(1000), time(5)), Fired::Stale);
+        assert_eq!(held.fired(ms(1000), ms(1000), time(5)), RepeatTick::Stale);
 
         held.heard(0, &right(DOWN), ms(1100));
         assert_eq!(held.arm(), None, "no usage names the key");

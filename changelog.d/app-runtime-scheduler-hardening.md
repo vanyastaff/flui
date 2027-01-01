@@ -8,6 +8,6 @@
 
 ### Changed
 
-- Rename `MainWindowRequest` to `WindowRequest`; `open_window` returns this receipt so callers can observe completed installation or deferred failure.
+- Rename `MainWindowRequest` to `MainWindowReceipt`; `open_window` returns this receipt so callers can observe completed installation or deferred failure.
 - Remove redundant scheduler aliases; use `phase` and `is_frame_scheduled`.
 - Remove unimplemented fullscreen and debug-paint configuration fields and builders. A configured storage directory now produces a typed unsupported-configuration error until the file-backed host integration is implemented.

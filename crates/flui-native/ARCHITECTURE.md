@@ -740,7 +740,7 @@ trait depends on `flui-platform` instead.
 
   Every adapter publishes through `BridgeShared::publish`, which decides what
   the adapter is handed. The composition root lends each update, and the
-  adapter copies it inside its own factory (`Handed::take`), which AccessKit
+  adapter copies it inside its own factory (`OfferedUpdate::take`), which AccessKit
   runs only while an assistive technology is attached. `Holding`, one record
   under one lock, says what the adapter holds: a fragment is handed on only to
   an adapter that holds the tree it changes, since AccessKit panics on one that
@@ -1188,7 +1188,7 @@ trait depends on `flui-platform` instead.
   order on the owner thread; the quit is heard once per run. A question (session
   end, quit, exit policy, wake deadline) is asked at once, re-entrantly if need be,
   and a report it raises is delivered right after its answer; the answer is
-  kept beside the panic of a report delivered after it (`Asked`), and that
+  kept beside the panic of a report delivered after it (`QuestionOutcome`), and that
   panic takes the path the same report's takes delivered alone, whether or
   not an answer came: an OS caller keeps the answer and logs the panic (a
   blocked session end stays blocked), a caller with a Rust frame gets the
@@ -1210,7 +1210,7 @@ trait depends on `flui-platform` instead.
   reevaluation's `drive`) or into its quit; a loop that never returns to a
   Rust frame (UIKit, the web page, the Android Activity) never asks the exit
   policy, so nothing parks there (ADR-0258 §3: iOS logs what reaches
-  `applicationWillTerminate:`, which `Asked::or_contain` does at once). A
+  `applicationWillTerminate:`, which `QuestionOutcome::or_contain` does at once). A
   panicking method is contained, the tail behind
   it still delivered, the first panic returned. The loop releases the handler
   when its run ends; a release made while a delivery runs (the web page and the
@@ -3295,10 +3295,10 @@ the instant alone names an answer; observing no deadline permits later
 admission of the same absolute instant. The count of the frames the handlers
 produced at delivery is the delivery generation: the same instant re-arms
 after every frame
-produced since its delivery (`FrameOutcome::Produced` or `Failed`, or a `frame_requested`
+produced since its delivery (`FrameRequestOutcome::Produced` or `Failed`, or a `frame_requested`
 that panicked), and never when none was. A frame request no handler runs a
 frame for (no window, a window that has let go of its handler, or a handler
-that answers `FrameOutcome::Declined`, visible or hidden) is not counted, so
+that answers `FrameRequestOutcome::Declined`, visible or hidden) is not counted, so
 a delivery that reaches no frame cannot spin.
 Questions run outside every borrow. A handler whose answer unwinds out of the
 loop is dropped contained, so a hostile capture whose destructor panics cannot
@@ -3365,7 +3365,7 @@ just inside it still waits its own call to Win32, so the worst case is
   report is discarded too, and the thread goes on to the next request.
   Nothing else in its loop runs code it does not own (the window's messages
   cross `os_entry`), so the loop has no failure to restart from; were it to
-  end all the same, a request's answer is owed until settled (`Owed`), so the
+  end all the same, a request's answer is owed until settled (`PendingReply`), so the
   request at its turn and those queued answer `ClipboardError::Gone` as they
   drop, its channel closes and every later request answers `Gone`, as every
   request does when the thread could not start. A full queue answers
@@ -3986,14 +3986,14 @@ though they fitted their time.
   (`WindowContext::starts_frame`), serving the messages other threads send, and leaves the paint pending
   when it gets none.
 - **A step of a live resize** (`window::windows::live_resize`, ADR-0523) draws the size `WM_SIZING`
-  proposes before the window takes it, and `WindowContext::draws_ahead` has it presented between two
+  proposes before the window takes it, and `WindowContext::draw_ahead` has it presented between two
   refreshes with time for the window's size to follow (`resize_step::until_shown_with_size`). `WM_SIZE` ends
   the step once the display shows that frame (`WindowContext::ends_step`). `resize_step::NextSize` is what the
   window knows of its next size: while one is coming, whoever reads the window reads that one
   (`proc::sample_state`), and a size that did not come ends the drawing ahead for the drag.
 - A resize in place keeps DXGI's object and the room taken of it. `CompareObjectHandles` tells that
   from another chain, whose count starts over, as each chain on a window's layers is. A chain set to hold
-  fewer presents takes nothing back from the object, so `CountedRoom::holds_fewer` takes it.
+  fewer presents takes nothing back from the object, so `CountedRoom::reduce_held` takes it.
 - A window that shows nothing (`WindowState::is_seen`) presents nothing, so its frames wait for nothing.
 
 **Rejected:** waiting in the window's procedure always, which is the wait this removes; and leaving
@@ -4754,7 +4754,7 @@ The view observes `UIKeyboardWillChangeFrameNotification`,
 coordinates, or that it left its dock and where it then came to rest. Each
 metrics sample converts that frame into the view as it lies then and publishes
 the keyboard's placement (ADR-0373). What a notification makes of the note
-standing is `Heard::kept`'s rule and which placement a frame names is
+standing is `KeyboardNotification::kept`'s rule and which placement a frame names is
 `window::keyboard::placement`'s, both pure and tested on every host
 (`the_notifications_heard_name_where_the_keyboard_rests`,
 `a_frame_names_where_the_keyboard_rests`). The finished frame change is
@@ -6325,7 +6325,7 @@ a line opens no file, each row is admitted with the bytes its header grows by
 to declare the row's devices, a row the file cannot hold on its own becomes a
 `gap`, and the first line past a full bound becomes a `cut` that ends the file.
 A replay of a cut recording replays every row before the cut and returns
-`Replayed::Cut` with its line and reason, never plain success. `StoreLock::replay_on` replays a lock under a
+`ReplayExtent::Cut` with its line and reason, never plain success. `StoreLock::replay_on` replays a lock under a
 synchronous lock of the recorded kind, restoring the found document first, and
 compares every answer: a read that answers otherwise is a
 `ReplayError::Diverged` naming the row. The reader treats a recording as
@@ -7008,7 +7008,7 @@ mirror decides against it (`Mirror::decide`), the view's editor takes the snapsh
 the mirror (`Mirror::take`); a call that fails asks the field for one resynchronisation. A
 selection-only snapshot that missed a report is not taken (`Install::Keep`) and the owner still
 replays the edit; a text snapshot that missed one wins and restarts the input method, and the
-owner drops the edit (`Ledger::replay`, `Replayed::Stale`); a selection change that moved or
+owner drops the edit (`Ledger::replay`, `EditReplay::Stale`); a selection change that moved or
 ended the composition is published as a text change; otherwise the input method restarts only
 when a snapshot ends its composition or changes the composed text, and is told the rest
 (`updateSelection`, and `updateExtractedText` for a monitoring input method). The focused field's

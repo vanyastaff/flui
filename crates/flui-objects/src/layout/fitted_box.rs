@@ -6,7 +6,8 @@ use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, One, Presented, Render, RenderConfig, Room, Shown,
+    BoxLayout, Hooks, Kept, KidsOf, LaidOutNode, LayoutContext, One, Presented, Render,
+    RenderConfig, Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -92,7 +93,7 @@ impl Default for RenderFittedBox {
 
 /// The part of the child that the fit shows, moved and scaled to where it shows it: one matrix
 /// for a child that is cropped and for one that is not.
-fn fitted(shown: &Shown<'_, RenderFittedBox>) -> Option<Presented> {
+fn fitted(shown: &LaidOutNode<'_, RenderFittedBox>) -> Option<Presented> {
     let RenderFittedBox { fit, alignment, .. } = *shown.node;
     let size = shown.size;
     let child = shown.child_rect()?.size();
@@ -117,7 +118,7 @@ fn fitted(shown: &Shown<'_, RenderFittedBox>) -> Option<Presented> {
 
 /// Whether the fit leaves a part of the child out by more than a rounding error, or may: a
 /// covering fit of a child with the ratio of the box shows a part a rounding error short of all.
-fn crops(shown: &Shown<'_, RenderFittedBox>) -> bool {
+fn crops(shown: &LaidOutNode<'_, RenderFittedBox>) -> bool {
     !shown.is_sound()
         || shown.child_rect().is_some_and(|child| {
             let child = child.size();
@@ -153,7 +154,7 @@ impl BoxLayout for RenderFittedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

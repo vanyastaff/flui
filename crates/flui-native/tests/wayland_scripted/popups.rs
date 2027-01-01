@@ -378,8 +378,8 @@ pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
 /// ```
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
-/// +let Some(popup) = self.popups.shown.borrow().first().map(Shown::id) else {
+/// -let Some(popup) = self.popups.shown.borrow().last().map(ShownPopup::id) else {
+/// +let Some(popup) = self.popups.shown.borrow().first().map(ShownPopup::id) else {
 /// ```
 pub(crate) fn a_window_closes_its_popups_before_itself() {
     let two = |session: &Session, count: u32, numbers: [u32; 2]| {
@@ -1034,8 +1034,8 @@ pub(crate) fn a_popup_that_went_has_no_place() {
 /// Red-check: stop at the first popup the window is asked for.
 /// ```diff linux
 /// src/window/linux/wayland/toplevel/popups.rs
-/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
-/// +let Some(popup) = self.popups.shown.borrow().last().map(Shown::id).filter(|id| !self.popups.asked.borrow().as_slice().iter().any(|show| show.id == *id)) else {
+/// -let Some(popup) = self.popups.shown.borrow().last().map(ShownPopup::id) else {
+/// +let Some(popup) = self.popups.shown.borrow().last().map(ShownPopup::id).filter(|id| !self.popups.asked.borrow().as_slice().iter().any(|show| show.id == *id)) else {
 /// ```
 pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
     let session = open(Offer::default());

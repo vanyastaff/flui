@@ -28,7 +28,7 @@ pub(crate) struct LostUnderCommand {
 
 /// What a key event of the browser means for the window.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Followed {
+pub(crate) enum KeyEffect {
     /// It is delivered, after these releases.
     After(Vec<KeyEvent>),
     /// The window was told of this release when Command went up.
@@ -41,7 +41,7 @@ impl LostUnderCommand {
     const MAX_HELD: usize = 16;
 
     /// Note `event`, before it is delivered.
-    pub(crate) fn follow(&mut self, event: &KeyEvent) -> Followed {
+    pub(crate) fn follow(&mut self, event: &KeyEvent) -> KeyEffect {
         match event.state {
             KeyState::Down(KeyPress::First) if !is_modifier(&event.key) => {
                 take(&mut self.held, event);
@@ -63,17 +63,17 @@ impl LostUnderCommand {
                     held.time = event.time;
                     held
                 });
-                return Followed::After(owed.collect());
+                return KeyEffect::After(owed.collect());
             }
             KeyState::Up => {
                 take(&mut self.held, event);
                 if take(&mut self.let_go, event) {
-                    return Followed::Told;
+                    return KeyEffect::Told;
                 }
             }
             KeyState::Down(_) => {}
         }
-        Followed::After(Vec::new())
+        KeyEffect::After(Vec::new())
     }
 
     /// The page's keyboard went elsewhere, and the releases with it.
@@ -100,7 +100,7 @@ mod tests {
         Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
     };
 
-    use super::{Followed, LostUnderCommand};
+    use super::{KeyEffect, LostUnderCommand};
 
     const DOWN: KeyState = KeyState::Down(KeyPress::First);
     const REPEAT: KeyState = KeyState::Down(KeyPress::AutoRepeat);
@@ -161,14 +161,14 @@ mod tests {
         ] {
             let mut keys = LostUnderCommand::default();
             for event in &before {
-                assert_eq!(keys.follow(event), Followed::After(vec![]), "{case}");
+                assert_eq!(keys.follow(event), KeyEffect::After(vec![]), "{case}");
             }
             assert_eq!(
                 keys.follow(&command(KeyState::Up, true)),
-                Followed::After(vec![]),
+                KeyEffect::After(vec![]),
                 "{case}: the other Command is held"
             );
-            let Followed::After(ended) = keys.follow(&command(KeyState::Up, false)) else {
+            let KeyEffect::After(ended) = keys.follow(&command(KeyState::Up, false)) else {
                 panic!("{case}: Command's own release is delivered");
             };
             let expected: Vec<Key> = let_go.into_iter().map(Key::character).collect();
@@ -181,7 +181,7 @@ mod tests {
             }
             assert_eq!(
                 keys.follow(&command(KeyState::Up, false)),
-                Followed::After(vec![]),
+                KeyEffect::After(vec![]),
                 "{case}"
             );
         }
@@ -191,11 +191,11 @@ mod tests {
     fn a_key_held_past_command_is_let_go_once() {
         let mut keys = LostUnderCommand::default();
         let k = |state| key(state, "k", Code::KeyK);
-        let nothing_owed = || Followed::After(vec![]);
+        let nothing_owed = || KeyEffect::After(vec![]);
         keys.follow(&k(DOWN));
         keys.follow(&command(KeyState::Up, false));
         assert_eq!(keys.follow(&k(REPEAT)), nothing_owed());
-        assert_eq!(keys.follow(&k(KeyState::Up)), Followed::Told);
+        assert_eq!(keys.follow(&k(KeyState::Up)), KeyEffect::Told);
         assert_eq!(keys.follow(&k(DOWN)), nothing_owed());
         assert_eq!(keys.follow(&k(KeyState::Up)), nothing_owed(), "a new press");
         // Its release never came, and the next press stands for itself.
@@ -215,7 +215,7 @@ mod tests {
         keys.clear();
         assert_eq!(
             keys.follow(&command(KeyState::Up, false)),
-            Followed::After(vec![])
+            KeyEffect::After(vec![])
         );
     }
 }

@@ -243,7 +243,7 @@ impl MacOSWindow {
         if held.is_out_of_order.replace(false)
             && let Some(holder) = held.holder.get()
         {
-            holder.put_in_order();
+            holder.reorder_cuts();
         }
     }
 }

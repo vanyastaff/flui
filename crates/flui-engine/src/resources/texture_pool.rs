@@ -14,7 +14,7 @@ use std::sync::Arc;
 use flui_foundation::{MemoryHolderKind, sync::CrossThreadMutex};
 
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// The draws an idle pooled texture may sit unused before the memory pass
@@ -456,11 +456,11 @@ impl MemoryHolder for TexturePool {
             .filter(|returned| *returned < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Transient {
-            return Evicted::default();
+            return EvictionResult::default();
         }
-        Evicted {
+        EvictionResult {
             bytes: self.evict(before, need),
         }
     }

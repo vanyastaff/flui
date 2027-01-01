@@ -259,7 +259,7 @@ it, `CloseGuardSource` takes its `OwnerNotify` and calls it outside its state, a
 
 ### Confirmation
 
-- §2, §3 (`crates/flui-view/tests/lifecycle_tests.rs`): `a_hold_and_a_decision_refuse_by_reason`,
+- §2, §3 (`crates/flui-view/tests/element_lifecycle.rs`): `a_hold_and_a_decision_refuse_by_reason`,
   `a_repeated_request_records_one_close`, `releasing_the_last_hold_queues_one_close`,
   `a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open`,
   `discarding_a_recorded_close_makes_it_due`, `a_cancelled_logoff_withdraws_only_the_session_entry`,

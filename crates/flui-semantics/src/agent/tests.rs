@@ -531,7 +531,7 @@ fn advertised_actions_follow_the_uia_patterns() {
 
     let check = f.only(e(3));
     assert_eq!(check.actions, [N::Toggle], "a toggle is not invocable");
-    assert_eq!(check.checked, Some(Checked::False));
+    assert_eq!(check.checked, Some(CheckedState::False));
 
     let radio = f.only(e(4));
     assert_eq!(

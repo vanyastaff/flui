@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::inspect::Inspect as _;
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
@@ -27,7 +28,6 @@ use flui_testing::scenario::gesture::{
     Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
 };
 use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find, matcher};
-use flui_testing::widgets::{lay_out, tight};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, EventContext};
 use flui_widgets::{
@@ -225,6 +225,42 @@ fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
         layers.kinds().any(|kind| kind == "Picture"),
         "the scene's outline:\n{layers}"
     );
+    t.finish();
+}
+
+/// A layer without a read of its own is read through a closure, each layer once and in the order of
+/// the outline.
+#[test]
+fn a_frame_hands_each_layer_to_a_closure_depth_first() {
+    use flui_layer::Layer;
+
+    let mut t =
+        Tester::mount(Center::new().child(Opacity::new(0.5).child(
+            Transform::scale(2.0, 3.0).child(RepaintBoundary::new().child(Text::new("a"))),
+        )));
+    let frame = t.frame();
+    let kinds = frame.read_layers(|layer| Some(layer.kind()));
+    assert_eq!(kinds, frame.layers().kinds().collect::<Vec<_>>());
+    let scales = frame.read_layers(|layer| match layer {
+        Layer::Transform(layer) => Some(layer.transform().m[0]),
+        _ => None,
+    });
+    assert_eq!(scales, [2.0]);
+    // The tree itself says which layer stands under which.
+    let tree = frame.layer_tree().expect("a scene was presented");
+    let within = |id, kind: &str| {
+        tree.children(id)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find(|child| {
+                tree.layer(*child)
+                    .is_some_and(|layer| layer.kind_name() == kind)
+            })
+            .unwrap_or_else(|| panic!("a {kind} layer stands here"))
+    };
+    let faded = within(tree.root(), "Opacity");
+    let _scaled = within(faded, "Transform");
     t.finish();
 }
 
@@ -491,38 +527,60 @@ impl ViewState<Shown> for ShownState {
     }
 }
 
-/// What one changed frame of `Shown` costs on the widget harness: the frame's report, counted
-/// inside a perf window as the perf scenarios count it. It is built on `lay_out`, the form
-/// "Current forms" retires, on purpose: the perf scenarios that hold baselines still run there,
-/// and this is the count their move to `Tester::measure` must keep.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the count Tester::measure is held to, until the perf scenarios leave lay_out"
-)]
-fn harness_report() -> FrameReport {
+/// A frame's report counts that frame alone: the one of a change says what it built and painted,
+/// and the idle one after it says nothing.
+#[test]
+fn a_frames_report_counts_that_frame_alone() {
     let number = SharedSignal::new(0);
-    let mut laid = lay_out(
-        Shown {
-            number: number.clone(),
-        },
-        tight(800.0, 600.0),
-    );
-    let _idle = laid.pump_report(flui_testing::scenario::FRAME);
+    let shown = Shown {
+        number: number.clone(),
+    };
+    let mut t = Tester::mount_unobserved(shown, TestWindow::default());
+    t.pump();
+
     number.set(1);
-    let (report, _cost) = measure(|| laid.pump_report(flui_testing::scenario::FRAME));
+    t.pump();
+    let changed = t.frame().report().clone();
+    assert!(changed.build.elements_built >= 1, "{changed:#?}");
+    assert_eq!(changed.pipeline.frames_produced, 1, "{changed:#?}");
+    assert!(changed.pipeline.nodes_painted >= 1, "{changed:#?}");
+    assert_eq!(changed.scene.damage_rects, 1, "{changed:#?}");
+
+    t.pump();
+    let idle = t.frame().report().clone();
+    assert_eq!(idle.build.elements_built, 0, "{idle:#?}");
+    assert_eq!(idle.build.builds_run, 0, "{idle:#?}");
+    assert_eq!(idle.pipeline.frames_produced, 0, "{idle:#?}");
+    assert_eq!(idle.scene.damage_rects, 0, "{idle:#?}");
+    t.finish();
+}
+
+/// What one changed frame of `Shown` costs on a bare [`HeadlessHost`]: the frame's report, counted
+/// inside a perf window.
+fn host_report() -> FrameReport {
+    let number = SharedSignal::new(0);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
+    let shown = Shown {
+        number: number.clone(),
+    };
+    host.attach(&shown).expect("a fresh window takes a root");
+    for _ in 0..2 {
+        let _outcome = host.pump(FRAME);
+    }
+    number.set(1);
+    let (report, _cost) = measure(|| host.pump_reported(FRAME));
     report
 }
 
-/// A tester with no agent counts what the widget harness's `pump_report` counts of a frame: the same
-/// change of the same tree costs the same frame counters in each, the perf files' keys (ADR-0396),
-/// so a scenario with no agent keeps its baseline's frame counters when it moves to
-/// `Tester::measure`.
+/// A tester with no agent counts what the host under it counts of a frame: the same change of the
+/// same tree costs the same frame counters in each, the perf files' keys (ADR-0396), so a scenario
+/// may be driven by either.
 ///
 /// Fails if the frame's report is not kept for the pump the window measured, or if the tester's
-/// pump does other work than the harness's frame.
+/// pump does other work than the host's frame.
 #[test]
-fn measure_unobserved_matches_pump_report() {
-    let expected = harness_report();
+fn a_tester_counts_a_frame_as_the_host_under_it_does() {
+    let expected = host_report();
     assert!(
         expected.build.builds_run > 0 && expected.pipeline.nodes_laid_out > 0,
         "the change rebuilds and lays out: {expected:?}"
@@ -668,7 +726,7 @@ impl ViewState<HoverRow> for HoverRowState {
 
 /// Moves the mouse to the middle of hover row `row`, below the [`Shown`] number at the top.
 fn hover_row(
-    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::Unobserved>>,
+    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::UnobservedWindow>>,
     row: usize,
 ) {
     let at = LogicalPoint::new(10.0, 100.0 + (row as f64 + 0.5) * HOVER_ROW_HEIGHT);
@@ -833,7 +891,7 @@ fn sliding_panel() -> (BoxedView, AnimationController) {
 /// `Tester::measure` counts what the application asks of the heap and none of what the tester
 /// asks (ADR-0396 §1, ADR-0400 §4): a retained scene pumped with nothing due, for more steps than
 /// the journal keeps, and an animation tick that moves a layer and rebuilds nothing each ask
-/// nothing of it, as `slide_transition_tick` asks nothing on the widget harness.
+/// nothing of it.
 ///
 /// Fails if a step's journal line is written when the step begins, if the journal's storage
 /// grows or is replaced inside the window, or if the report of a frame that built nothing is

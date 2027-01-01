@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [column_of_texts_scroll]
-allocated_bytes = 342548
-allocations = 272
+allocated_bytes = 342996
+allocations = 278
 instructions = 6898630
 reallocations = 116

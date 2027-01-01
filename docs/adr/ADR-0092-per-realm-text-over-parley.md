@@ -897,7 +897,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   with the oracle (`crates/flui-painting/tests/parley_oracle.rs`): since §10 step 6a,
   `rasterizer_matches_the_recorded_reference` compares every distinct key of its Latin, Cyrillic,
   Greek and icon samples at 13, 18 and 32 px and four bins with what cosmic-text's scaler drew,
-  recorded (`crates/flui-painting/tests/support/raster_recorded.rs`, 1,188 bitmaps).
+  recorded (`crates/flui-painting/tests/common/raster_recorded.rs`, 1,188 bitmaps).
 - The gate 1 prototype and its oracle glyph tests, with the glifo/skrifa choice recorded.
 - `FontCollection` and `TextContext` exist, with `crates/flui-painting/tests/text_context.rs`:
   `two_ui_runtimes_shape_in_parallel` (two contexts over one collection shape on two threads whose

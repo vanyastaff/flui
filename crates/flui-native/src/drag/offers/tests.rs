@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flui_platform::transfer::data::{
-    Mime, RepresentationDescriptor, TransferFormat, TransferPayload,
-};
+use flui_platform::transfer::{Mime, RepresentationDescriptor, TransferFormat, TransferPayload};
 
 use super::{OfferTable, PathStyle, TransferUri, format_of, payload_of_bytes};
 

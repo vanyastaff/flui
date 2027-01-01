@@ -47,7 +47,7 @@ pub(super) fn is_telemetry_gate(metadata: &Metadata<'_>) -> bool {
 /// How a produced frame's presentation went, as its telemetry's `present_outcome` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum FrameOutcome {
+pub enum PresentationOutcome {
     /// The sink showed the frame.
     Presented,
     /// The frame failed on its way to the screen.
@@ -56,7 +56,7 @@ pub enum FrameOutcome {
     Unknown,
 }
 
-impl FrameOutcome {
+impl PresentationOutcome {
     /// The outcome as the telemetry spells it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -88,7 +88,7 @@ pub struct ProducedFrame {
     pub(super) runtime: UiRuntimeId,
     pub(super) presentation: PresentationId,
     pub(super) number: NonZeroU64,
-    pub(super) outcome: FrameOutcome,
+    pub(super) outcome: PresentationOutcome,
     pub(super) received: Duration,
     pub(super) thread: ThreadId,
     pub(super) segment: Duration,
@@ -132,7 +132,7 @@ impl ProducedFrame {
 
     /// How its presentation went.
     #[must_use]
-    pub const fn outcome(&self) -> FrameOutcome {
+    pub const fn outcome(&self) -> PresentationOutcome {
         self.outcome
     }
 
@@ -232,7 +232,7 @@ pub(super) struct TelemetryFields {
     runtime: Option<u64>,
     presentation: Option<u64>,
     frame_id: Option<u64>,
-    outcome: Option<FrameOutcome>,
+    outcome: Option<PresentationOutcome>,
     segment_us: Option<u64>,
     build_us: Option<u64>,
     layout_us: Option<u64>,
@@ -565,7 +565,7 @@ impl Visit for TelemetryFields {
                     _ => None,
                 };
             }
-            "present_outcome" => self.outcome = Some(FrameOutcome::parse(value)),
+            "present_outcome" => self.outcome = Some(PresentationOutcome::parse(value)),
             "first_left_out_kind" => {
                 if let Some(kind) = LayerFault::from_name(value) {
                     self.has_raster = true;

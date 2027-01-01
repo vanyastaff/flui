@@ -595,7 +595,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use flui_platform::capability::{Abandoned, WindowRef};
+    use flui_platform::capability::{AbandonedReason, WindowRef};
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Shell::{
@@ -804,7 +804,7 @@ mod tests {
         let opened = land(dialogs.open(OpenRequest::files()));
         owner.turn_until(|| opened.borrow().is_some());
         assert_eq!(*opened.borrow(), no_window, "a dialog is modal to a window");
-        let saved: Rc<RefCell<Option<Result<SaveResult, Abandoned>>>> = Rc::default();
+        let saved: Rc<RefCell<Option<Result<SaveResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&saved);
         dialogs
             .save(SaveRequest::new())
@@ -992,7 +992,7 @@ mod tests {
         }
     }
 
-    type Landed = Rc<RefCell<Option<Result<OpenResult, Abandoned>>>>;
+    type Landed = Rc<RefCell<Option<Result<OpenResult, AbandonedReason>>>>;
 
     fn land(dialog: Dialog<OpenResult>) -> Landed {
         let landed: Landed = Rc::default();

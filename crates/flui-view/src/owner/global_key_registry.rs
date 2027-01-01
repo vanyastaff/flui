@@ -78,7 +78,7 @@ struct Entry {
 }
 
 /// What [`GlobalKeyRegistry::release`] did to a registration.
-pub(super) enum Released {
+pub(super) enum ReleaseOutcome {
     /// Another element holds the key, or the released one never did: the
     /// registration stands.
     Kept,
@@ -176,28 +176,28 @@ impl GlobalKeyRegistry {
     /// element it was taken from, if that one is still in the tree.
     ///
     /// The withdrawn key is handed out: its destructor is user code.
-    pub(super) fn release(&mut self, key: &dyn ViewKey, element: ElementId) -> Released {
+    pub(super) fn release(&mut self, key: &dyn ViewKey, element: ElementId) -> ReleaseOutcome {
         let hash = key.key_hash();
         let Some(bucket) = self.buckets.get_mut(&hash) else {
-            return Released::Absent;
+            return ReleaseOutcome::Absent;
         };
         let Some(position) = bucket.iter().position(|entry| entry.key.key_eq(key)) else {
-            return Released::Absent;
+            return ReleaseOutcome::Absent;
         };
         let entry = &mut bucket[position];
         if entry.element != element {
             entry.displaced.retain(|&id| id != element);
-            return Released::Kept;
+            return ReleaseOutcome::Kept;
         }
         if let Some(holder) = entry.displaced.pop() {
             entry.element = holder;
-            return Released::Kept;
+            return ReleaseOutcome::Kept;
         }
         let removed = bucket.swap_remove(position);
         if bucket.is_empty() {
             self.buckets.remove(&hash);
         }
-        Released::Withdrawn(removed.key, removed.claim)
+        ReleaseOutcome::Withdrawn(removed.key, removed.claim)
     }
 
     /// Remove `key`'s registration, returning the element it held.

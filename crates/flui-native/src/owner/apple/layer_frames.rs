@@ -33,7 +33,7 @@ use web_time::Instant;
 use super::server_depth::{ServerDepth, ShownPresent};
 use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::{FrameHold, RoomWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_lead::{ChainState, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_times::FrameTimes;
 use crate::owner::frame_timing::{
@@ -119,7 +119,7 @@ struct LayerRoom {
 
 impl LayerPresents {
     /// A present is made at `now`. Answers its number.
-    fn makes(&mut self, now: Instant) -> u64 {
+    fn on_present_started(&mut self, now: Instant) -> u64 {
         self.made += 1;
         let last = self.unshown.last();
         // The GPU begins with it once it is done with the one before.
@@ -245,7 +245,7 @@ impl LayerPresents {
 
 /// What the present of one drawable writes for the drawable's presented handler.
 #[derive(Debug, Clone, Copy)]
-struct Presented {
+struct PresentRecord {
     /// The present's number in the layer.
     number: u64,
     /// The frame it shows, `None` for one that shows no frame of the window.
@@ -255,7 +255,7 @@ struct Presented {
 /// Where the present of one drawable says what it shows: empty for a drawable that nothing
 /// is presented in.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DrawableSlot(Arc<OnceLock<Presented>>);
+pub(crate) struct DrawableSlot(Arc<OnceLock<PresentRecord>>);
 
 /// The frames of one window: shared by the window, which asks for them, its layer, whose
 /// drawables they are drawn in, the handlers Metal calls as it shows them, on a thread of
@@ -329,29 +329,29 @@ impl LayerFrames {
     /// for a present that shows no frame of the window): its slot takes the frame, and the
     /// window's reports learn which presentation the window presents.
     pub(crate) fn presenting(&self, frame: Option<FrameStamp>) {
-        self.presents_at(frame, Instant::now());
+        self.on_present_at(frame, Instant::now());
     }
 
-    fn presents_at(&self, frame: Option<FrameStamp>, now: Instant) {
+    fn on_present_at(&self, frame: Option<FrameStamp>, now: Instant) {
         if let Some(reports) = self.reports.get() {
             reports.presenting(frame);
         }
         if let Some(frame) = frame {
-            self.times.lock().presents(frame, now);
+            self.times.lock().on_present(frame, now);
         }
         // A present in no drawable of the layer's own is told of by nobody.
         let Some(slot) = self.armed.lock().take() else {
             return;
         };
-        let number = self.presents.lock().makes(now);
-        let _ = slot.0.set(Presented { number, frame });
+        let number = self.presents.lock().on_present_started(now);
+        let _ = slot.0.set(PresentRecord { number, frame });
     }
 
     /// Metal is done with the drawable of `slot`, as its handler hears at `now`: it went on
     /// the screen `at_secs` of the media clock, or was skipped, which is 0. The frame is
     /// reported, and a window that holds one back looks again.
     pub(crate) fn shown(&self, slot: &DrawableSlot, at_secs: f64, now: MediaNow) {
-        let Some(&Presented { number, frame }) = slot.0.get() else {
+        let Some(&PresentRecord { number, frame }) = slot.0.get() else {
             return;
         };
         let stamped = now.with_stamp(at_secs);
@@ -442,7 +442,7 @@ impl FrameRoom {
             let depth = presents.depth.refreshes();
             (presents.room(now, period), presents.refreshed, depth)
         };
-        let asked = Asked {
+        let asked = StartQuery {
             chain: if waits { chain } else { ChainState::Unawaited },
             refreshed,
             left: refreshed,
@@ -469,7 +469,7 @@ impl FrameRoom {
 
     /// A frame of `frames`' window starts at `now`: the one it asked for, or one that AppKit
     /// wants drawn, which waits for nothing. Answers the request it is delivered with.
-    pub(crate) fn starts(
+    pub(crate) fn start_frame(
         &self,
         frames: &LayerFrames,
         LayerStart { waits, saves }: LayerStart,
@@ -479,7 +479,7 @@ impl FrameRoom {
         self.let_go.set(false);
         let mut wait = self.wait.borrow_mut();
         if held {
-            let unasked = Asked {
+            let unasked = StartQuery {
                 chain: ChainState::Unawaited,
                 refreshed: None,
                 left: None,
@@ -491,8 +491,8 @@ impl FrameRoom {
         }
         let _wanted = frames.asked.take();
         let pace = (frames.refresh()).map(|refresh| FramePace::of(refresh.get(), saves));
-        let begun = wait.starts(pace, now);
-        frames.times.lock().starts(begun.start);
+        let begun = wait.start_frame(pace, now);
+        frames.times.lock().on_frame_started(begun.start);
         frame_request_of(begun, frame_request_now)
     }
 }
@@ -693,7 +693,7 @@ mod tests {
     /// ```diff
     /// src/owner/apple/layer_frames.rs
     ///  let slot = DrawableSlot::default();
-    /// +        let _ = self.presents.lock().makes(Instant::now());
+    /// +        let _ = self.presents.lock().on_present_started(Instant::now());
     /// ```
     #[test]
     fn what_is_presented_takes_room() {
@@ -762,7 +762,7 @@ mod tests {
             waits: true,
             saves: false,
         };
-        let _request = room.starts(&frames, start, now);
+        let _request = room.start_frame(&frames, start, now);
         assert_eq!(room.hold(&frames, true, now), None, "it was taken");
         frames.asked.ask();
         assert_eq!(room.hold(&frames, true, now), full);
@@ -781,7 +781,7 @@ mod tests {
             frames.presenting(Some(stamp(1)));
             frames.shown(&slot, 1.0, reading(1.0, 1));
             frames.asked.ask();
-            let request = FrameRoom::default().starts(&frames, start, Instant::now());
+            let request = FrameRoom::default().start_frame(&frames, start, Instant::now());
             request.interval.map(RefreshPeriod::get)
         };
         let start = LayerStart {
@@ -834,7 +834,7 @@ mod tests {
         for (gpu, taken) in [(3, 10), (8, 20)] {
             presents.gpu = [ms(gpu)].into();
             presents.unshown.clear();
-            presents.makes(start + ms(4));
+            presents.on_present_started(start + ms(4));
             for (now, presents_left, room, from) in [
                 (5, taken / 10 + 1, false, Some(taken)),
                 (taken - 1, 2, false, Some(taken)),
@@ -888,21 +888,21 @@ mod tests {
             frames.configured(Some(FrameLatency::Low));
             let room = FrameRoom::default();
             frames.asked.ask();
-            let _first = room.starts(&frames, runs, start);
+            let _first = room.start_frame(&frames, runs, start);
             let slot = frames.arm();
-            frames.presents_at(Some(stamp(1)), start + ms(1));
+            frames.on_present_at(Some(stamp(1)), start + ms(1));
             let shown = MediaNow {
                 instant: start + ms(20),
                 ..reading(1.0, 1)
             };
             frames.shown(&slot, 1.0, shown);
             let _slot = frames.arm();
-            frames.presents_at(Some(stamp(2)), start + ms(21));
+            frames.on_present_at(Some(stamp(2)), start + ms(21));
 
             frames.asked.ask();
             let before = start + Duration::from_micros(39_900);
             assert_eq!(room.hold(&frames, true, before), Some(FrameHold::Free));
-            let request = room.starts(&frames, runs, before + pass);
+            let request = room.start_frame(&frames, runs, before + pass);
             assert_eq!(request.target_present.is_some(), is_for_one, "{pass:?}");
         }
     }
@@ -1046,7 +1046,7 @@ mod tests {
                 builds = None;
                 let slot = frames.arm();
                 epoch += 1;
-                frames.presents_at(Some(stamp(epoch)), at(now));
+                frames.on_present_at(Some(stamp(epoch)), at(now));
                 let [_, drawn] = work(epoch);
                 gpu_free = gpu_free.max(now) + drawn;
                 sent.push_back((gpu_free, began, slot));
@@ -1067,7 +1067,7 @@ mod tests {
                         waits: true,
                         saves: false,
                     };
-                    let _request = room.starts(&frames, start, at(now));
+                    let _request = room.start_frame(&frames, start, at(now));
                     let [built, _] = work(epoch + 1);
                     builds = Some((now, built));
                 }
@@ -1238,7 +1238,7 @@ mod tests {
             frames.presents.lock().refreshed = Some(from);
             let shown = [(18, 40), (28, 50), (48, 70)];
             let made = shown.map(|(made, at)| {
-                let number = frames.presents.lock().makes(from + ms(made));
+                let number = frames.presents.lock().on_present_started(from + ms(made));
                 (number, from + ms(at))
             });
             frames.set_refresh(refresh);
@@ -1287,7 +1287,7 @@ mod tests {
             if made == 59 {
                 presents.drawn_in(ms(9));
             }
-            let number = presents.makes(start + ms(made));
+            let number = presents.on_present_started(start + ms(made));
             presents.shown(number, Some(start + ms(shown)), Some(PERIOD));
         }
         assert_eq!(presents.depth.refreshes(), 2);
@@ -1314,7 +1314,7 @@ mod tests {
         // By turns one that takes 9 ms, so it is done after a refresh that shows nothing new,
         // and one of 1 ms behind it: each is taken at the next refresh and seen at the one after.
         for (made, took, shown) in [(8, 9, 30), (18, 1, 40), (38, 9, 60), (48, 1, 70)] {
-            let number = presents.makes(start + ms(made));
+            let number = presents.on_present_started(start + ms(made));
             presents.shown(number, Some(start + ms(shown)), Some(PERIOD));
             presents.drawn_in(ms(took));
         }

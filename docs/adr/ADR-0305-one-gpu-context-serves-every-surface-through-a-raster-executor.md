@@ -380,7 +380,7 @@ pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, De
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
-impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled; }
+impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> SettleOutcome; }
 ```
 
 - Inline (§10), `FrameSink::submit` runs the executor's turn and answers the frame's own verdict,
@@ -717,7 +717,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   surface and retry), and its sink's in-flight limit is the slot's (§5): the placement's depth,
   or one where the compositor paces the surface. A settlement
   carries whether a call on its slot panicked since the previous settlement and the owner has
-  not taken it (`FrameOutcome::panicked`), which is how an owner that drains later
+  not taken it (`RasterOutcome::panicked`), which is how an owner that drains later
   than the turn tells the frame a slot's panic came with; a slot holds a panic in place of a
   refusal held before it, since the owner reports the one and only logs the other; a frame the
   owner held unsettled when it took a panic, one that replaced it, and one drawn after a panicked

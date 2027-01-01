@@ -173,7 +173,7 @@ impl flui_platform::SurfaceTarget for WaylandSurface {
         // this frame, with the buffer drawn at its size.
         self.record.configure_commit.lock().committed();
         let tells = self.presentation.is_some();
-        let commit = (self.record.commits.lock()).presents(frame, tells, Instant::now());
+        let commit = (self.record.commits.lock()).on_present(frame, tells, Instant::now());
         if let Some(presented) = &self.presentation {
             presented.reports.presenting(frame);
             if let Some(number) = commit.feedback {

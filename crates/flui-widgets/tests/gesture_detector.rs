@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{in_window, mounted_views};
 use flui_foundation::geometry::Size;
+use flui_interaction::ids::PointerId;
 use flui_painting::styling::Color;
 use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
@@ -1156,9 +1157,8 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
                 GestureSettings::default()
             };
             let mut t = in_window(ConfiguredGesture { settings, detector }, 100, 100);
-            let contacts = flui_testing::widgets::PointerContacts::new();
             let position = Offset::new(40.0, 40.0);
-            let first = contacts.begin();
+            let first = PointerId::try_from(1).expect("nonzero pointer id");
             t.platform().pointer(
                 make_down_event_for_id(first, position, PointerKind::Touch).expect("finite Down"),
             );
@@ -1169,7 +1169,7 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
             }
             t.pump_for(Duration::from_millis(200));
             if family == "double tap" {
-                let second = contacts.begin();
+                let second = PointerId::try_from(2).expect("nonzero pointer id");
                 t.platform().pointer(
                     make_down_event_for_id(second, position, PointerKind::Touch)
                         .expect("finite Down"),
@@ -1236,8 +1236,7 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
         detector.child(ColoredBox::new(Color::rgb(10, 20, 30)))
     });
     let mut t = in_window(probe.view(), 100, 100);
-    let contacts = flui_testing::widgets::PointerContacts::new();
-    let pointer = contacts.begin();
+    let pointer = PointerId::try_from(1).expect("nonzero pointer id");
     t.platform().pointer(
         make_down_event_for_id(pointer, Offset::new(50.0, 10.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
@@ -1274,7 +1273,7 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
         before,
         "the released contact cannot resume when callbacks return"
     );
-    let fresh = contacts.begin();
+    let fresh = PointerId::try_from(2).expect("nonzero pointer id");
     t.platform().pointer(
         make_down_event_for_id(fresh, Offset::new(50.0, 10.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),

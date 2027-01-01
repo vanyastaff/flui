@@ -22,8 +22,8 @@ use std::{
 
 use super::{
     Offset, Vec2,
+    coordinate::{CoordinateSpace, FloatUnit, NumericUnit},
     error::GeometryError,
-    traits::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// Absolute position in 2D space.
@@ -991,7 +991,7 @@ pub const fn point(x: f64, y: f64) -> Point<f64> {
 // Along trait - Axis-based access (generic)
 // ============================================================================
 
-impl<T> super::traits::Along for Point<T>
+impl<T> super::coordinate::Along for Point<T>
 where
     T: CoordinateSpace + Clone + fmt::Debug + Default + PartialEq,
 {
@@ -1022,9 +1022,9 @@ where
 // Half trait - Compute half value (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Half for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Half for Point<T>
 where
-    T: super::traits::Half,
+    T: super::coordinate::Half,
 {
     #[inline]
     fn half(self) -> Self {
@@ -1041,9 +1041,9 @@ where
 // IsZero trait - Zero check (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Point<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Point<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -1055,9 +1055,9 @@ where
 // Double trait - Compute double value (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Double for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Double for Point<T>
 where
-    T: super::traits::Double,
+    T: super::coordinate::Double,
 {
     #[inline]
     fn double(self) -> Self {
@@ -1100,9 +1100,9 @@ where
 // ApproxEq trait - Approximate equality (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Point<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Point<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
@@ -1114,9 +1114,9 @@ where
 // Sign trait - Sign operations (generic)
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Sign for Point<T>
+impl<T: CoordinateSpace> super::coordinate::Sign for Point<T>
 where
-    T: super::traits::Sign + Clone + std::fmt::Debug + Default + PartialEq,
+    T: super::coordinate::Sign + Clone + std::fmt::Debug + Default + PartialEq,
 {
     #[inline]
     fn is_positive(&self) -> bool {
@@ -1131,8 +1131,8 @@ where
     #[inline]
     fn signum(self) -> Self {
         Self {
-            x: super::traits::Sign::signum(self.x),
-            y: super::traits::Sign::signum(self.y),
+            x: super::coordinate::Sign::signum(self.x),
+            y: super::coordinate::Sign::signum(self.y),
         }
     }
 }

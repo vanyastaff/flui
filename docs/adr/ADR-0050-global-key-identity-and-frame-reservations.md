@@ -89,7 +89,7 @@ The two pre-existing eager panics are untouched, because neither is reachable fr
 ## Consequences
 
 - ADR-0043 §2's "Split authority" paragraph reads "key hash to `ElementId`" / "key hash to which owner"; both are now "key to …", with the hash demoted to a bucket index. The split itself is unchanged, and gains a third, per-frame member that is neither of the other two: the ledgers are not an authority on where a key *is*, only on who *asked for it* this frame and who *lost it* this frame.
-- `BuildOwner` grew by 32 bytes — the diagnostic drain (24) and one pointer to the ledgers (8) — and the size tripwire in `build_owner_tests.rs` moved from 512 to 576. The ledgers' own containers sit behind that pointer deliberately: they are frame scratch, empty in any tree that uses no `GlobalKey`s, and unboxing them would put the owner at 672.
+- `BuildOwner` grew by 32 bytes: the diagnostic drain (24) and one pointer to the ledgers (8). The size tripwire in `build_owner.rs` moved from 512 to 576. The ledgers' own containers sit behind that pointer deliberately: they are frame scratch, empty in any tree that uses no `GlobalKey`s, and unboxing them would put the owner at 672.
 - `ElementNode::child_ids()` became public. Observing a parent's own view of its children is the only way to see the dangling edge the repair clears — `parent()` answers the child's side, and the two disagreeing *is* the defect. The write side stays crate-internal to the reconciler.
 - A host that wants Flutter's hard failure can drain the diagnostics and escalate. Nothing in the framework does so today.
 

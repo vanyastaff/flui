@@ -672,7 +672,7 @@ fn every_method_verb_is_its_methods_member() {
     use std::rc::Rc;
 
     use flui_protocol::audit::AuditRule;
-    use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+    use flui_protocol::client::{ActionReport, CallError, ClockReading, Connection, EndChecks};
     use flui_protocol::error::{ErrorCode, ErrorObject};
     use flui_protocol::input::{ActionSequence, Direction};
     use flui_protocol::inspect::InspectLevel;
@@ -720,7 +720,7 @@ fn every_method_verb_is_its_methods_member() {
             )))
         }
 
-        fn perform(&mut self, _actions: &ActionSequence) -> Result<Performed, CallError> {
+        fn perform(&mut self, _actions: &ActionSequence) -> Result<ActionReport, CallError> {
             self.methods.borrow_mut().push("input.inject");
             Err(CallError::Failed(ErrorObject::new(
                 ErrorCode::NotSupported,

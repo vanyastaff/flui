@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, MAX_IDLE_RUNS, Malformed, Stages,
-    hlsl::{self, Group, Hlsl, Parsed, ParsedStage},
+    Bytecode, Compiler, ENTRY_HEADER_BYTES, Key, MAX_IDLE_RUNS, MalformedPayload, Stages,
+    hlsl::{self, Group, Hlsl, ParsedShader, ParsedStage},
 };
 use crate::device::{pipeline_descriptor::Stage, shader::Shader};
 
@@ -314,7 +314,7 @@ fn a_payload_written_beside_other_threads_lacks_nothing() {
 /// Red-check: take the length of an entry on trust and the slice panics.
 /// ```diff
 /// src/device/bytecode.rs
-/// -            let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+/// -            let (bytes, after) = after.split_at_checked(len).ok_or(MalformedPayload)?;
 /// +            let (bytes, after) = after.split_at(len);
 /// ```
 #[test]
@@ -323,7 +323,7 @@ fn a_payload_cut_short_is_refused() {
     for len in 1..payload.len() {
         assert_eq!(
             Bytecode::from_payload(compiler(), &payload[..len]).err(),
-            Some(Malformed),
+            Some(MalformedPayload),
             "{len} bytes"
         );
     }
@@ -333,7 +333,7 @@ fn a_payload_cut_short_is_refused() {
     let empty = &[&payload[..Key::BYTES], &[0; 5]].concat();
     assert_eq!(
         Bytecode::from_payload(compiler(), empty).err(),
-        Some(Malformed)
+        Some(MalformedPayload)
     );
 }
 
@@ -409,7 +409,7 @@ fn each_binding_is_read_from_the_register_wgpu_gives_it() {
         }"
         .into(),
     );
-    let parsed = Parsed::read(&shader.wgsl()).expect("naga reads it");
+    let parsed = ParsedShader::read(&shader.wgsl()).expect("naga reads it");
     let fragment = ParsedStage {
         parsed: &parsed,
         stage: Stage::new(&shader, "fs"),

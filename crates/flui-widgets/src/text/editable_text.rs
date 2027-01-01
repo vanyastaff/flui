@@ -39,6 +39,7 @@ use flui_platform::text::store::{Correction, OwnerCalls, TextInputOptions};
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
     CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
@@ -46,7 +47,6 @@ use crate::interaction::actions::{
     layered_chain, shared_action,
 };
 use crate::scroll::ScrollReveal;
-use crate::support::command_modifiers;
 use crate::text::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
 use crate::text::placeholder_press::PlaceholderPress;
@@ -76,7 +76,7 @@ mod pointer;
 mod press;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
-use apple_keys::{AppleTextKeys, Killed};
+use apple_keys::{AppleTextKeys, KilledText};
 use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
 use edit_commands::{HistoryAction, SelectAllTextAction};
@@ -777,7 +777,7 @@ pub struct EditableTextState {
     /// Made once, with the pipeline.
     key_rules: OnceCell<Rc<KeyRules>>,
     /// What Ctrl+K took out, kept though the chords' action is recorded anew.
-    killed: Rc<RefCell<Killed>>,
+    killed: Rc<RefCell<KilledText>>,
     /// The node this field's node hangs under — the nearest enclosing focus
     /// parent at mount, or the root scope's backing node. Detached from in
     /// `dispose`.

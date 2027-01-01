@@ -217,16 +217,16 @@ enum HostOp {
 }
 
 /// Counts one of the owner's own calls for as long as it runs, unwinding included.
-struct Counted<'a>(&'a Cell<u32>);
+struct CallCounter<'a>(&'a Cell<u32>);
 
-impl<'a> Counted<'a> {
+impl<'a> CallCounter<'a> {
     fn enter(depth: &'a Cell<u32>) -> Self {
         depth.set(depth.get() + 1);
         Self(depth)
     }
 }
 
-impl Drop for Counted<'_> {
+impl Drop for CallCounter<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
     }
@@ -1141,7 +1141,7 @@ impl TextInputOwner {
     /// What the store owes from before runs first, each failure of it contained: application code that failed inside
     /// the request would take it down with it.
     fn end_composition(&self, store: &Rc<dyn TextStore>, calls: &mut OwnerCalls) {
-        let _serving = Counted::enter(&self.serving);
+        let _serving = CallCounter::enter(&self.serving);
         self.run_ahead(&**store, calls);
         calls.run_parking(&self.gate, || commit_in_place(&**store));
         self.owe_what_waits(store, calls);
@@ -1156,7 +1156,7 @@ impl TextInputOwner {
         store: Rc<dyn TextStore>,
         calls: &mut OwnerCalls,
     ) -> Option<Rc<dyn TextStore>> {
-        let _serving = Counted::enter(&self.serving);
+        let _serving = CallCounter::enter(&self.serving);
         self.run_ahead(&*store, calls);
         let is_open = self.ensure_open().is_ok();
         if is_open && self.is_transaction_open() {
@@ -1261,7 +1261,7 @@ impl TextInputOwner {
             // The store's own code closed this owner meanwhile, and the close opened the gate before the commit
             // was recorded: it runs now, inside `self.serving` so `ensure_serving` admits the store's locks.
             drop(state);
-            let _serving = Counted::enter(&self.serving);
+            let _serving = CallCounter::enter(&self.serving);
             self.run_ahead(&**store, calls);
         } else {
             push_unique(&mut state.completing, Rc::clone(store));
@@ -1304,7 +1304,7 @@ impl TextInputOwner {
                 (op, host)
             };
             {
-                let _call = Counted::enter(&self.host_depth);
+                let _call = CallCounter::enter(&self.host_depth);
                 if turn == HostTurn::Own {
                     calls.take_parked(&self.gate);
                 }
@@ -1742,7 +1742,7 @@ impl TextInputOwner {
         failure: &mut ClosePanic,
         ask: impl FnOnce() -> Option<Rc<dyn TextStore>>,
     ) {
-        let _serving = Counted::enter(&self.serving);
+        let _serving = CallCounter::enter(&self.serving);
         run_through_failures(&**store, |run| {
             close_host_call(&self.gate, failure, run).is_some()
         });
@@ -1769,7 +1769,7 @@ impl TextInputOwner {
         mut focused: bool,
         failure: &mut ClosePanic,
     ) {
-        let _call = Counted::enter(&self.host_depth);
+        let _call = CallCounter::enter(&self.host_depth);
         // What was put off was asked for before what still waits.
         for owed in put_off {
             let Some(store) = owed.store.upgrade() else {

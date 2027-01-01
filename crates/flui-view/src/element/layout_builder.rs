@@ -59,9 +59,9 @@ use flui_rendering::{constraints::BoxConstraints, protocol::BoxProtocol};
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, make_build_ctx},
-    behavior_commons::{build_or_recover, should_build_with_trace, single_child_views},
+    build_recovery::{build_or_recover, should_build_with_trace, single_child_views},
     generic::ElementCore,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,
@@ -451,8 +451,7 @@ mod tests {
             );
 
             // Reconcile + mount the whole subtree, so a `StatelessView` root
-            // has produced its render-object descendants. Same shape as
-            // `flui-widgets`' `tests/common::lay_out`.
+            // has produced its render-object descendants.
             owner.schedule_build_for(root, 0, crate::RebuildReason::InitialMount);
             owner.build_scope(&mut tree);
 

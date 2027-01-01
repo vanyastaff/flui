@@ -8,25 +8,22 @@
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 mod catalog_disclosure;
 mod catalog_slider;
 mod collapsing_header;
 mod common;
+mod computed_and_selected;
 mod context_menu_area;
 mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
-mod gesture_input_regressions;
 mod gesture_settings;
 mod inline_content;
 mod interactive_viewer;
 mod keep_screen_on;
 mod keyboard_focus;
 mod keyboard_modifiers;
+mod mid_gesture_changes;
 mod motion_tracks;
 mod nested_scroll;
 mod no_alternative;
@@ -54,10 +51,6 @@ mod anchored_placement;
 mod animated_icon;
 #[path = "animated_lens.rs"]
 mod animated_lens;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "animated_list.rs"]
 mod animated_list;
 #[path = "animated_rest.rs"]
@@ -124,10 +117,6 @@ mod editable_text_clipboard;
 mod editable_text_composing;
 #[path = "editable_text_directions.rs"]
 mod editable_text_directions;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "editable_text_handles.rs"]
 mod editable_text_handles;
 #[path = "editable_text_history.rs"]
@@ -136,10 +125,6 @@ mod editable_text_history;
 mod editable_text_lines;
 #[path = "editable_text_page.rs"]
 mod editable_text_page;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
 #[path = "editable_text_spelling.rs"]
@@ -198,10 +183,6 @@ mod hit_slop;
 mod hot_reload_state;
 #[cfg(feature = "images")]
 mod image_display_size;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
@@ -255,12 +236,10 @@ mod motion;
 #[path = "moving_decoration.rs"]
 mod moving_decoration;
 mod native_view;
+#[path = "navigation_blocker.rs"]
+mod navigation_blocker;
 #[path = "navigator.rs"]
 mod navigator;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "navigator_public.rs"]
 mod navigator_public;
 #[path = "nested_router.rs"]
@@ -306,14 +285,20 @@ mod popup_surfaces;
 mod raw_button;
 #[path = "routable_derive.rs"]
 mod routable_derive;
+#[path = "route_link.rs"]
+mod route_link;
+#[path = "route_patterns.rs"]
+mod route_patterns;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
 #[path = "router_model.rs"]
 mod router_model;
-#[path = "router_nextgen.rs"]
-mod router_nextgen;
+#[path = "router_popups.rs"]
+mod router_popups;
 mod router_refusals;
+#[path = "router_scene.rs"]
+mod router_scene;
 mod run_back;
 mod run_depth;
 mod run_popups;
@@ -325,54 +310,32 @@ mod scene_gestures;
 mod screen_reader_reach;
 #[path = "scroll.rs"]
 mod scroll;
+#[path = "scroll_ahead.rs"]
+mod scroll_ahead;
 #[path = "scroll_listener.rs"]
 mod scroll_listener;
 #[path = "scrollbar.rs"]
 mod scrollbar;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area.rs"]
 mod selection_area;
 #[path = "selection_area_controller.rs"]
 mod selection_area_controller;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_handles.rs"]
 mod selection_area_handles;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
 #[path = "selection_area_keys.rs"]
 mod selection_area_keys;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_menu.rs"]
 mod selection_area_menu;
 #[path = "selection_area_nested.rs"]
 mod selection_area_nested;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_menu.rs"]
 mod selection_menu;
 #[path = "selection_model.rs"]
 mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "semantics.rs"]
 mod semantics;
 #[path = "shortcuts.rs"]
@@ -421,10 +384,6 @@ mod tab_order;
 mod table;
 #[path = "tap_region.rs"]
 mod tap_region;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "text.rs"]
 mod text;
 mod text_anchor;

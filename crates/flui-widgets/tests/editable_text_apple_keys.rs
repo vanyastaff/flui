@@ -188,7 +188,7 @@ fn after(
 /// -                self.line_keys.delete_to_line_end(controller);
 /// ```
 #[test]
-pub(crate) fn the_editing_chords_of_an_apple_field() {
+pub(crate) fn an_apple_field_answers_the_editing_chords_of_its_platform() {
     let many = FieldLines::many(..);
     for (text, selected, keys, expected, caret) in [
         ("ab cd", (4, 4), &["Meta+Backspace"][..], "d", 0),
@@ -367,7 +367,7 @@ pub(crate) fn a_read_only_field_takes_no_editing_chord() {
 /// Ctrl+T moves a placeholder past a character with its id, and leaves two placeholders side by
 /// side as they are, the caret between them: they read the same, so a swap would show nothing.
 #[test]
-pub(crate) fn control_t_beside_a_placeholder() {
+pub(crate) fn control_t_carries_a_placeholder_past_a_character_with_its_id() {
     struct Chip;
     impl PlaceholderContent for Chip {
         fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {

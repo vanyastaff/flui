@@ -14,8 +14,8 @@ use flui_foundation::{IdMint, RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
 
-use self::patch::{Built, Patch, Scratch};
-pub use self::reclaim::{Applied, Reclaimed, ReleasedContents};
+use self::patch::{BuiltPatch, Patch, Scratch};
+pub use self::reclaim::{AppliedPatch, ReleasedContents, SpareStorage};
 use self::reclaim::{KEPT_CHUNK_ROOM, LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
 use self::slots::{SlotState, Slots};
 use super::content::{BoundaryContent, Chunk, ContentBuilder, ContentMark, EntryIndex};
@@ -27,7 +27,7 @@ use super::popups::{Changes, Popups};
 use super::table::{Spares, Table, TableCost};
 use super::version::{Address, EntryAddress, NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
-use crate::layer::Effect;
+use crate::layer::EffectLayer;
 
 /// A node's offset in its parent's slot space; finite by construction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -455,7 +455,7 @@ impl SceneOwner {
 
     /// Takes back what [`ReleasedContents::reclaim`] kept, up to the owner's
     /// caps; the rest is freed. Nothing it takes holds a value of the scene.
-    pub fn restock(&mut self, mut reclaimed: Reclaimed) {
+    pub fn restock(&mut self, mut reclaimed: SpareStorage) {
         self.scratch.spares.absorb(&mut reclaimed.versions);
         let mut contents = reclaimed.contents;
         let room = SPARE_CONTENTS
@@ -729,7 +729,7 @@ impl SceneOwner {
     /// the version is unchanged, and the ids and content versions minted for
     /// the patch stay spent. What the refused operations published goes with
     /// what the owner releases next.
-    pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError> {
+    pub fn apply(&mut self, surface: SurfaceKey) -> Result<AppliedPatch, SceneError> {
         #[cfg(feature = "testing")]
         let planted = self.planted.take();
         #[cfg(not(feature = "testing"))]
@@ -773,7 +773,7 @@ impl SceneOwner {
                 return Err(error);
             }
         };
-        let Built {
+        let BuiltPatch {
             mut next,
             cost,
             depth_updates,
@@ -859,7 +859,7 @@ impl SceneOwner {
         self.ops = ops;
         let mut released = self.released(folded);
         released.versions.extend(evicted);
-        Ok(Applied { id, released })
+        Ok(AppliedPatch { id, released })
     }
 }
 
@@ -984,14 +984,56 @@ impl SceneWriter<'_> {
     pub fn with_effects(
         &mut self,
         content: &BoundaryContent,
-        replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
+        replaced: impl IntoIterator<Item = (EntryIndex, EffectLayer)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
+        let mut fresh = self.spare_over(content);
+        let target =
+            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
+        match content.effects_into(target, replaced) {
+            Ok(()) => Ok(fresh),
+            // The layers it was handed are user values: they drop with the
+            // painter's other discarded contents.
+            Err(index) => {
+                self.owner.discarded.push(fresh);
+                Err(index)
+            }
+        }
+    }
+
+    /// `content` with the chunks at the given entries replaced: how a repaint that changed a few
+    /// render objects and moved nothing republishes a boundary. A fresh chunk is of the render
+    /// object and the ordinal of the one it replaces. It costs the chunks replaced, and every other
+    /// entry, layer and index is shared; one that reaches elsewhere costs the entries of the
+    /// boundary.
+    ///
+    /// # Errors
+    ///
+    /// The first index that names no chunk of `content`.
+    pub fn with_chunks(
+        &mut self,
+        content: &BoundaryContent,
+        replaced: impl IntoIterator<Item = (EntryIndex, Arc<Chunk>)>,
+    ) -> Result<Arc<BoundaryContent>, EntryIndex> {
+        let mut fresh = self.spare_over(content);
+        let target =
+            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
+        match content.chunks_into(target, replaced) {
+            Ok(()) => Ok(fresh),
+            Err(index) => {
+                self.owner.discarded.push(fresh);
+                Err(index)
+            }
+        }
+    }
+
+    /// An emptied content to write an update of `content` into.
+    ///
+    /// A spare that kept only layer room, so the copy reuses its vectors and no stream a repaint's
+    /// builder would write into is let go: of the newest few, the tightest that fits, so a small
+    /// boundary leaves a large one the room it needs next; else the newest, whose vectors grow. Only
+    /// when none is held, one that kept a stream.
+    fn spare_over(&mut self, content: &BoundaryContent) -> Arc<BoundaryContent> {
         let owner = &mut *self.owner;
-        // A spare that kept only layer room, so the copy reuses its vectors and
-        // no stream a repaint's builder would write into is let go: of the
-        // newest few, the tightest that fits, so a small boundary leaves a large
-        // one the room it needs next; else the newest, whose vectors grow. Only
-        // when none is held, one that kept a stream.
         let held = owner.spare_layers.len();
         let fitting = (held.saturating_sub(LAYER_SPARES_READ)..held)
             .rev()
@@ -1002,18 +1044,7 @@ impl SceneWriter<'_> {
             Some(at) => Some(owner.spare_layers.swap_remove(at)),
             None => owner.spare_streams.pop(),
         };
-        let mut fresh = spare.unwrap_or_else(|| Arc::new(content.blank()));
-        let target =
-            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
-        match content.effects_into(target, replaced) {
-            Ok(()) => Ok(fresh),
-            // The layers it was handed are user values: they drop with the
-            // painter's other discarded contents.
-            Err(index) => {
-                owner.discarded.push(fresh);
-                Err(index)
-            }
-        }
+        spare.unwrap_or_else(|| Arc::new(content.blank()))
     }
 
     /// A builder for a boundary's new content, started over a content the
@@ -1068,19 +1099,32 @@ impl SceneWriter<'_> {
             discarded,
             ..
         } = &mut *self.owner;
-        builder.truncate_handing(mark, |mut chunk| {
-            let Some(held) = Arc::get_mut(&mut chunk) else {
-                return;
-            };
-            if held.commands().holds_callers_value() {
-                let mut content = BoundaryContent::builder();
-                content.chunk(chunk);
-                discarded.push(content.finish_shared());
-            } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
-                held.empty();
-                spare.push(chunk);
+        let mut deferred: Option<ContentBuilder> = None;
+        builder.truncate_handing(mark, |item| match item {
+            super::content::Truncated::Chunk(mut chunk) => {
+                let Some(held) = Arc::get_mut(&mut chunk) else {
+                    return;
+                };
+                if held.commands().holds_callers_value() {
+                    deferred
+                        .get_or_insert_with(BoundaryContent::builder)
+                        .chunk(chunk);
+                } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
+                    held.empty();
+                    spare.push(chunk);
+                }
+            }
+            super::content::Truncated::Effect(effect) => {
+                if effect.as_layer().holds_callers_value() {
+                    let content = deferred.get_or_insert_with(BoundaryContent::builder);
+                    content.push_effect(effect, RenderId::new(1), 0);
+                    content.pop_effect();
+                }
             }
         });
+        if let Some(content) = deferred {
+            discarded.push(content.finish_shared());
+        }
     }
 
     /// Hands the owner a content the painter recorded and gives up: one of a

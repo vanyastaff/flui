@@ -8,15 +8,16 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size};
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer,
     ClipRectLayer, ClipSuperellipseLayer, Closures, ColorFilterLayer, ContentToken, ContentVersion,
-    DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, FollowerLayer, FullReason,
-    GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LeaderClip,
-    LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, Placement,
-    RasterBase, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
-    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    DamageBaseline, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, EntryIndex,
+    FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink,
+    LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer,
+    PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
+    ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over,
+    resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -120,7 +121,7 @@ fn recolored_lines_damage(mesh: &flui_painting::LineMesh, expected: DamageRect) 
         canvas.draw_line_mesh(mesh, flui_painting::LineWidth::Physical(6.0), color);
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(TransformLayer::at_rest(
+            EffectLayer::from(TransformLayer::at_rest(
                 Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(4.0, 0.25, 1.0),
             )),
             RenderId::new(1),
@@ -218,7 +219,11 @@ fn an_effect_chain_change_damages_every_slot_under_it() {
     let beside = chunk(9, beside, Rect::from_xywh(600.0, 500.0, 20.0, 20.0));
     let top = |alpha: f64| {
         let mut top = BoundaryContent::builder();
-        top.push_effect(Effect::from(OpacityLayer::new(alpha)), RenderId::new(1), 0);
+        top.push_effect(
+            EffectLayer::from(OpacityLayer::new(alpha)),
+            RenderId::new(1),
+            0,
+        );
         top.slot(b);
         top.slot(c);
         top.pop_effect();
@@ -265,14 +270,18 @@ fn a_follower_resolves_after_its_leaders_boundary_moves_parents() {
     );
     let mut leading = BoundaryContent::builder();
     leading.push_effect(
-        Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+        EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
         RenderId::new(1),
         0,
     );
     writer.push(publish(leader, leading.finish()));
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
-    following.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(2), 0);
+    following.push_effect(
+        EffectLayer::from(FollowerLayer::new(link)),
+        RenderId::new(2),
+        0,
+    );
     following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
     writer.push(publish(follower, following.finish()));
     let holding = |child: Option<SceneNodeId>| {
@@ -330,7 +339,7 @@ fn an_unattached_leader_never_shadows_the_attached_one() {
     let leading = || {
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+            EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
             RenderId::new(1),
             0,
         );
@@ -339,7 +348,11 @@ fn an_unattached_leader_never_shadows_the_attached_one() {
     writer.push(publish(leader, leading()));
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
-    following.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(2), 0);
+    following.push_effect(
+        EffectLayer::from(FollowerLayer::new(link)),
+        RenderId::new(2),
+        0,
+    );
     following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
     writer.push(publish(follower, following.finish()));
     let mut holding = BoundaryContent::builder();
@@ -376,19 +389,19 @@ fn an_unattached_leader_never_shadows_the_attached_one() {
 fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
     let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 50.0);
     for clip in [
-        Effect::from(ClipRectLayer::new(rect, Clip::None)),
-        Effect::from(ClipRRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(rect, Clip::None)),
+        EffectLayer::from(ClipRRectLayer::new(
             RRect::from_rect_circular(rect, 4.0),
             Clip::None,
         )),
-        Effect::from(ClipPathLayer::new(Path::rectangle(rect), Clip::None)),
-        Effect::from(ClipSuperellipseLayer::new(
+        EffectLayer::from(ClipPathLayer::new(Path::rectangle(rect), Clip::None)),
+        EffectLayer::from(ClipSuperellipseLayer::new(
             RSuperellipse::from_rect_circular(rect, 4.0),
             Clip::None,
         )),
     ] {
         let mut owner = SceneOwner::new();
-        let mut draw = |clip: Effect| {
+        let mut draw = |clip: EffectLayer| {
             let mut writer = owner.writer();
             let version = writer.next_content_version().expect("a version");
             let root = writer.current().root();
@@ -423,7 +436,7 @@ fn damage_under_one_backdrop_group_member_takes_every_member() {
     ] {
         let group = BackdropGroupKey::new();
         let filter = |x: f64, grouped: bool| {
-            Effect::from(
+            EffectLayer::from(
                 BackdropFilterLayer::new(
                     ImageFilter::blur(FilterLength::new(2.0)),
                     BlendMode::SrcOver,
@@ -488,7 +501,7 @@ fn a_magnifier_damages_its_sampling_fringe() {
     let version = writer.next_content_version().expect("a version");
     let mut content = BoundaryContent::builder();
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(
+        EffectLayer::from(ImageFilterLayer::new(
             ImageFilter::try_magnify(Point::new(0.0, 0.0), 10.0).expect("a finite magnifier"),
         )),
         RenderId::new(1),
@@ -544,7 +557,7 @@ fn a_magnifier_reads_a_partly_covered_source_pixel_whole() {
             let version = writer.next_content_version().expect("a version");
             let mut content = BoundaryContent::builder();
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(filter.clone())),
+                EffectLayer::from(ImageFilterLayer::new(filter.clone())),
                 RenderId::new(1),
                 0,
             );
@@ -595,7 +608,7 @@ fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
     let root = writer.current().root();
     let (p, anchor) = (writer.mint_node(), writer.mint_node());
     let links: Vec<LayerLink> = (0..17).map(|_| LayerLink::new()).collect();
-    let leader = |link: LayerLink| Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0)));
+    let leader = |link: LayerLink| EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0)));
     let mut first = BoundaryContent::builder();
     first.push_effect(leader(links[0]), RenderId::new(1), 0);
     writer.push(publish(anchor, first.finish()));
@@ -607,7 +620,7 @@ fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
     top.slot(p);
     for (ordinal, pair) in (0_u32..).step_by(2).zip(links.windows(2)) {
         top.push_effect(
-            Effect::from(FollowerLayer::new(pair[0])),
+            EffectLayer::from(FollowerLayer::new(pair[0])),
             RenderId::new(2),
             ordinal,
         );
@@ -616,7 +629,7 @@ fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
         top.pop_effect();
     }
     top.push_effect(
-        Effect::from(FollowerLayer::new(links[16])),
+        EffectLayer::from(FollowerLayer::new(links[16])),
         RenderId::new(2),
         100,
     );
@@ -653,7 +666,7 @@ fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() {
     let (p, leader, follower) = (writer.mint_node(), writer.mint_node(), writer.mint_node());
     let mut leading = BoundaryContent::builder();
     leading.push_effect(
-        Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+        EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
         RenderId::new(1),
         0,
     );
@@ -661,7 +674,7 @@ fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() {
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
     following.push_effect(
-        Effect::from(FollowerLayer::new(link).with_leader_clip(LeaderClip::Hide)),
+        EffectLayer::from(FollowerLayer::new(link).with_leader_clip(LeaderClip::Hide)),
         RenderId::new(2),
         0,
     );
@@ -670,7 +683,7 @@ fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() {
     let clipped = |clip: Rect<f64>| {
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
             RenderId::new(3),
             0,
         );
@@ -719,9 +732,9 @@ fn an_effect_replaced_beside_followers_moves_none() {
         let mut writer = owner.writer();
         let root = writer.current().root();
         let version = writer.next_content_version().expect("a version");
-        let turned = |by: f64| Effect::from(TransformLayer::moving(Matrix4::rotation_z(by)));
+        let turned = |by: f64| EffectLayer::from(TransformLayer::moving(Matrix4::rotation_z(by)));
         let clipped = |left: f64| {
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(left, 0.0, 50.0, 50.0),
                 Clip::HardEdge,
             ))
@@ -808,7 +821,8 @@ fn an_effect_replaced_over_a_nested_leader_moves_its_follower() {
     content.push_effect(FollowerLayer::new(link), RenderId::new(2), 0);
     content.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
     writer.push(publish(following, content.finish()));
-    let moved = |x: f64| Effect::from(TransformLayer::moving(Matrix4::translation(x, 0.0, 0.0)));
+    let moved =
+        |x: f64| EffectLayer::from(TransformLayer::moving(Matrix4::translation(x, 0.0, 0.0)));
     let mut content = BoundaryContent::builder();
     let over = content.push_effect(moved(0.0), RenderId::new(3), 0);
     content.slot(led);
@@ -888,7 +902,7 @@ fn a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds() {
     let (led, relay, following) = (writer.mint_node(), writer.mint_node(), writer.mint_node());
     let mut content = BoundaryContent::builder();
     let away = Rect::from_xywh(200.0, 200.0, 50.0, 50.0);
-    let clip = Effect::from(ClipRectLayer::new(away, Clip::HardEdge));
+    let clip = EffectLayer::from(ClipRectLayer::new(away, Clip::HardEdge));
     content.push_effect(clip, RenderId::new(1), 0);
     let leader = LeaderLayer::new(outer, Size::new(10.0, 10.0));
     content.push_effect(leader, RenderId::new(2), 0);
@@ -953,7 +967,7 @@ fn a_hidden_follower_moves_the_bound_that_holds_it() {
     let (led, following) = (writer.mint_node(), writer.mint_node());
     let mut content = BoundaryContent::builder();
     let away = Rect::from_xywh(700.0, 500.0, 50.0, 50.0);
-    let clip = Effect::from(ClipRectLayer::new(away, Clip::HardEdge));
+    let clip = EffectLayer::from(ClipRectLayer::new(away, Clip::HardEdge));
     content.push_effect(clip, RenderId::new(1), 0);
     let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
     content.push_effect(leader, RenderId::new(2), 0);
@@ -1002,32 +1016,36 @@ fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
     );
     let mut leading = BoundaryContent::builder();
     leading.push_effect(
-        Effect::from(LeaderLayer::new(outer, Size::new(10.0, 10.0))),
+        EffectLayer::from(LeaderLayer::new(outer, Size::new(10.0, 10.0))),
         RenderId::new(1),
         0,
     );
     writer.push(publish(leader, leading.finish()));
     let mut relay = BoundaryContent::builder();
     relay.push_effect(
-        Effect::from(FollowerLayer::new(outer).with_leader_clip(LeaderClip::Hide)),
+        EffectLayer::from(FollowerLayer::new(outer).with_leader_clip(LeaderClip::Hide)),
         RenderId::new(2),
         0,
     );
     relay.push_effect(
-        Effect::from(LeaderLayer::new(inner, Size::new(10.0, 10.0))),
+        EffectLayer::from(LeaderLayer::new(inner, Size::new(10.0, 10.0))),
         RenderId::new(2),
         1,
     );
     writer.push(publish(hiding, relay.finish()));
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
-    following.push_effect(Effect::from(FollowerLayer::new(inner)), RenderId::new(3), 0);
+    following.push_effect(
+        EffectLayer::from(FollowerLayer::new(inner)),
+        RenderId::new(3),
+        0,
+    );
     following.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
     writer.push(publish(escaping, following.finish()));
     let clipped = |clip: Rect<f64>| {
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
             RenderId::new(4),
             0,
         );
@@ -1074,7 +1092,7 @@ fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
         let version = writer.next_content_version().expect("a version");
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::dilate(
                 FilterLength::new(radius),
             ))),
             RenderId::new(1),
@@ -1084,7 +1102,7 @@ fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
         writer.push(publish(filtered, content.finish()));
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::at_rest(
+            EffectLayer::from(TransformLayer::at_rest(
                 Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
             )),
             RenderId::new(2),
@@ -1132,7 +1150,7 @@ fn a_deep_effect_chain_applies_without_recursion() {
             let mut content = BoundaryContent::builder();
             for ordinal in 0..DEPTH {
                 content.push_effect(
-                    Effect::from(OffsetLayer::new(Offset::new(0.001, 0.0))),
+                    EffectLayer::from(OffsetLayer::new(Offset::new(0.001, 0.0))),
                     RenderId::new(1),
                     ordinal,
                 );
@@ -1174,7 +1192,7 @@ fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
     let version = writer.next_content_version().expect("a version");
     let mut content = BoundaryContent::builder();
     content.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(80.0, 80.0, 90.0, 90.0),
             Clip::HardEdge,
         )),
@@ -1182,12 +1200,12 @@ fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
         0,
     );
     content.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::dilate(
             FilterLength::new(2_000.0),
         ))),
         RenderId::new(1),
@@ -1228,7 +1246,7 @@ fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
     writer.push(publish(child, BoundaryContent::builder().finish()));
     let mut clipped = BoundaryContent::builder();
     clipped.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(80.0, 80.0, 90.0, 90.0),
             Clip::HardEdge,
         )),
@@ -1236,7 +1254,7 @@ fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
         0,
     );
     clipped.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
@@ -1253,7 +1271,7 @@ fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
     let version = writer.next_content_version().expect("a version");
     let mut filtered = BoundaryContent::builder();
     filtered.push_effect(
-        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::dilate(
             FilterLength::new(2_000.0),
         ))),
         RenderId::new(2),
@@ -1296,7 +1314,7 @@ fn filter_inputs_are_read_once_the_damage_reaches_them() {
         let mut content = BoundaryContent::builder();
         for ordinal in 0..FILTERS {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                     1.0,
                 )))),
                 RenderId::new(1),
@@ -1373,7 +1391,7 @@ fn sibling_followers_pair_in_one_pass_over_their_links() {
         for ordinal in 0..FOLLOWERS + extra {
             let link = links[usize::try_from(ordinal).expect("a small index") % links.len()];
             content.push_effect(
-                Effect::from(FollowerLayer::new(link)),
+                EffectLayer::from(FollowerLayer::new(link)),
                 RenderId::new(1),
                 ordinal,
             );
@@ -1425,14 +1443,14 @@ fn a_follower_whose_leader_leaves_damages_both_places() {
         let version = writer.next_content_version().expect("a version");
         let mut leading = BoundaryContent::builder();
         leading.push_effect(
-            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+            EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
             RenderId::new(1),
             0,
         );
         writer.push(publish(leader, leading.finish()));
         let mut following = BoundaryContent::builder();
         following.push_effect(
-            Effect::from(FollowerLayer::new(link).with_show_when_unlinked(shown)),
+            EffectLayer::from(FollowerLayer::new(link).with_show_when_unlinked(shown)),
             RenderId::new(2),
             0,
         );
@@ -1479,9 +1497,9 @@ fn a_patch_off_every_chain_resolves_no_follower() {
     let mut following = BoundaryContent::builder();
     for (ordinal, &link) in (0..PAIRS).zip(&links) {
         let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
-        led.push_effect(Effect::from(leader), RenderId::new(1), ordinal);
+        led.push_effect(EffectLayer::from(leader), RenderId::new(1), ordinal);
         led.pop_effect();
-        let follower = Effect::from(FollowerLayer::new(link));
+        let follower = EffectLayer::from(FollowerLayer::new(link));
         following.push_effect(follower, RenderId::new(2), ordinal);
         following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
         following.pop_effect();
@@ -1489,7 +1507,7 @@ fn a_patch_off_every_chain_resolves_no_follower() {
     let turned = |by: f64| {
         let mut content = BoundaryContent::builder();
         let turn = TransformLayer::moving(Matrix4::rotation_z(by));
-        content.push_effect(Effect::from(turn), RenderId::new(3), 0);
+        content.push_effect(EffectLayer::from(turn), RenderId::new(3), 0);
         content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
         content.pop_effect();
         content.finish()
@@ -1575,7 +1593,7 @@ fn nested_filter_kernels_add_along_the_chain() {
         let mut content = BoundaryContent::builder();
         for (ordinal, filter) in (0_u32..).zip(filters) {
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(filter)),
+                EffectLayer::from(ImageFilterLayer::new(filter)),
                 RenderId::new(1),
                 ordinal,
             );
@@ -1588,7 +1606,7 @@ fn nested_filter_kernels_add_along_the_chain() {
         writer.push(publish(filtered, content.finish()));
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
+            EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
             RenderId::new(2),
             0,
         );
@@ -1637,7 +1655,7 @@ fn nested_followers_resolve_once(clip: LeaderClip) {
         let link = LayerLink::new();
         let ordinal = u32::try_from(2 * level).expect("a small level");
         top.push_effect(
-            Effect::from(LeaderLayer::with_offset(
+            EffectLayer::from(LeaderLayer::with_offset(
                 link,
                 Size::new(10.0, 10.0),
                 Offset::new(1.0, 1.0),
@@ -1647,7 +1665,7 @@ fn nested_followers_resolve_once(clip: LeaderClip) {
         );
         top.pop_effect();
         top.push_effect(
-            Effect::from(FollowerLayer::new(link).with_leader_clip(clip)),
+            EffectLayer::from(FollowerLayer::new(link).with_leader_clip(clip)),
             RenderId::new(1),
             ordinal + 1,
         );
@@ -1721,7 +1739,7 @@ fn damage_under_a_backdrop_takes_what_it_reads() {
     let mut top = BoundaryContent::builder();
     top.slot(a);
     top.push_effect(
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(200.0, 200.0, 100.0, 100.0),
@@ -1799,7 +1817,7 @@ fn a_texture_frame_damages_the_footprint_of_its_users() {
     top.slot(a);
     top.slot(b);
     top.push_effect(
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(290.0, 290.0, 60.0, 60.0),
@@ -1852,8 +1870,8 @@ fn a_texture_frame_damages_the_footprint_of_its_users() {
     );
 }
 
-/// [`RasterBase::damage_for`] answers a frame's whole damage: what its patch damaged, the users of
-/// the textures with a new image, and the threshold over both. Every host asks it alone
+/// [`DamageBaseline::damage_for`] answers a frame's whole damage: what its patch damaged, the users
+/// of the textures with a new image, and the threshold over both. Every host asks it alone
 /// (ADR-0304 §9).
 #[test]
 fn a_frame_s_damage_is_composed_in_one_place() {
@@ -1895,7 +1913,7 @@ fn a_frame_s_damage_is_composed_in_one_place() {
     owner.apply(SURFACE).expect("a texture's user and a box");
 
     // The user is a quarter of the surface, the box it repaints beside it a twelfth.
-    let mut raster = RasterBase::new(DamageMode::On { full_above: 0.3 });
+    let mut raster = DamageBaseline::new(DamageMode::On { full_above: 0.3 });
     let mut scratch = flui_layer::RedrawScratch::default();
     let first = owner.publication();
     assert_eq!(
@@ -1909,7 +1927,7 @@ fn a_frame_s_damage_is_composed_in_one_place() {
         "and reads no texture's users"
     );
     let shown = first.scene.id();
-    raster.shown(shown, SURFACE);
+    raster.set_shown(shown, SURFACE);
     drop(owner.completed(Some(shown)));
 
     owner.apply(SURFACE).expect("an empty patch");
@@ -2064,7 +2082,7 @@ pub(crate) enum Item {
     },
     Effect {
         owner: u32,
-        layer: Effect,
+        layer: EffectLayer,
         /// A clip around it alone, for a filter whose output only a clip bounds.
         clip: Option<Rect<f64>>,
         items: Vec<Item>,
@@ -2079,9 +2097,9 @@ pub(crate) struct Model {
     owners: u32,
     leader: Option<(usize, LayerLink)>,
     /// What makes its effects.
-    effect: fn(&mut Rng) -> Effect,
+    effect: fn(&mut Rng) -> EffectLayer,
     /// What makes its foreground filters, each under a clip of its own; `None` for a model of none.
-    filter: Option<fn(&mut Rng) -> Effect>,
+    filter: Option<fn(&mut Rng) -> EffectLayer>,
     /// How many boundaries it has at most.
     most: usize,
     /// The nodes retired since: no slot names one and no patch touches it.
@@ -2091,6 +2109,9 @@ pub(crate) struct Model {
     /// Whether a patch may move a boundary to another parent, leave it
     /// unattached, add one and retire one, and slots share an effect.
     reshapes: bool,
+    /// How many contents [`mutate`] published with a few chunks replaced, each where the one before
+    /// it lay, and how many with one that lies elsewhere.
+    replaced: [u64; 2],
 }
 
 impl Model {
@@ -2107,7 +2128,7 @@ impl Model {
 
     /// A model of up to `most` boundaries, some of them slotted under the
     /// effects `effect` makes.
-    pub(crate) fn of(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+    pub(crate) fn of(effect: fn(&mut Rng) -> EffectLayer, most: usize) -> Self {
         Self {
             ids: Vec::new(),
             gone: Vec::new(),
@@ -2119,12 +2140,13 @@ impl Model {
             filter: None,
             nested_slots: true,
             reshapes: false,
+            replaced: [0, 0],
         }
     }
 
     /// [`Self::of`], whose tree the patches change too, and whose
     /// boundaries stand several to an effect.
-    pub(crate) fn reshaped(effect: fn(&mut Rng) -> Effect, most: usize) -> Self {
+    pub(crate) fn reshaped(effect: fn(&mut Rng) -> EffectLayer, most: usize) -> Self {
         Self {
             reshapes: true,
             ..Self::of(effect, most)
@@ -2144,6 +2166,7 @@ impl Model {
             nested_slots: self.nested_slots,
             gone: self.gone.clone(),
             reshapes: self.reshapes,
+            replaced: self.replaced,
         }
     }
 
@@ -2233,7 +2256,7 @@ impl Model {
                         let owner = RenderId::new(*owner as usize);
                         if let Some(clip) = clip {
                             let clip = ClipRectLayer::hard_edge(*clip);
-                            builder.push_effect(Effect::from(clip), owner, 1);
+                            builder.push_effect(EffectLayer::from(clip), owner, 1);
                         }
                         builder.push_effect(layer.clone(), owner, 0);
                         build(model, builder, items);
@@ -2256,9 +2279,9 @@ impl Model {
 
 /// An effect the oracle bounds the way the patch does: an opacity, an
 /// affine transform, a clip or a backdrop blur.
-pub(crate) fn effect(rng: &mut Rng) -> Effect {
+pub(crate) fn effect(rng: &mut Rng) -> EffectLayer {
     match rng.below(4) {
-        0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
+        0 => EffectLayer::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
             // Out of the plane, a chain of layers is not the product of its
             // matrices: each drops the depth its own gives (ADR-0437). Half to
@@ -2278,14 +2301,14 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
             let matrix =
                 Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0) * shape;
             // A moving translation carries a pixel (ADR-0425 §3).
-            Effect::from(if rng.below(2) == 0 {
+            EffectLayer::from(if rng.below(2) == 0 {
                 TransformLayer::at_rest(matrix)
             } else {
                 TransformLayer::moving(matrix)
             })
         }
-        2 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
-        _ => Effect::from(BackdropFilterLayer::new(
+        2 => EffectLayer::from(ClipRectLayer::hard_edge(rng.rect())),
+        _ => EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new([1.0, 3.0][rng.below(2)])),
             BlendMode::SrcOver,
             rng.rect(),
@@ -2297,13 +2320,13 @@ pub(crate) fn effect(rng: &mut Rng) -> Effect {
 /// smears or tiles its content or a group that erases, or a filter that keeps to its content's pixels. Not one that
 /// spreads its content by a kernel: the diff places what is under one anywhere in its clips, which
 /// bounds no patch.
-fn foreground_filter(rng: &mut Rng) -> Effect {
+fn foreground_filter(rng: &mut Rng) -> EffectLayer {
     match rng.below(4) {
-        3 => Effect::from(OpacityLayer::group(
+        3 => EffectLayer::from(OpacityLayer::group(
             GroupComposite::new([0.0, 1.0][rng.below(2)], BlendMode::DstIn),
             Offset::ZERO,
         )),
-        0 => Effect::from(ColorFilterLayer::new(ColorFilter::Mode {
+        0 => EffectLayer::from(ColorFilterLayer::new(ColorFilter::Mode {
             color: Color::BLUE,
             blend_mode: [BlendMode::Src, BlendMode::SrcIn][rng.below(2)],
         })),
@@ -2311,14 +2334,14 @@ fn foreground_filter(rng: &mut Rng) -> Effect {
             // It makes a transparent pixel a fifth opaque.
             let mut values = *ColorMatrix::identity().values();
             values[19] = 0.2;
-            Effect::from(ImageFilterLayer::new(ImageFilter::Matrix(
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::Matrix(
                 ColorMatrix::new(values),
             )))
         }
         _ => {
             let sigma = FilterLength::new([1.0, 3.0][rng.below(2)]);
             let edges = [TileMode::Clamp, TileMode::Repeat, TileMode::Mirror][rng.below(3)];
-            Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
                 sigma, sigma, edges,
             )))
         }
@@ -2389,7 +2412,7 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
             Item::Effect {
                 owner,
                 clip: None,
-                layer: Effect::from(LeaderLayer::with_offset(
+                layer: EffectLayer::from(LeaderLayer::with_offset(
                     link,
                     Size::new(10.0, 10.0),
                     Offset::new(rng.coord(100), rng.coord(100)),
@@ -2401,7 +2424,7 @@ pub(crate) fn initial(rng: &mut Rng, owner: &mut SceneOwner, model: &mut Model) 
         let owner = model.owner();
         model.items[0].push(Item::Effect {
             owner,
-            layer: Effect::from(FollowerLayer::new(link)),
+            layer: EffectLayer::from(FollowerLayer::new(link)),
             clip: None,
             items,
         });
@@ -2510,6 +2533,23 @@ fn reshape(
     }
 }
 
+/// The chunks of `after` that are newer than the ones `before`, of the same entries, holds.
+fn redrawn(before: &BoundaryContent, after: &BoundaryContent) -> Vec<(EntryIndex, Arc<Chunk>)> {
+    assert_eq!(before.entries().len(), after.entries().len());
+    (before.entries().iter().zip(after.entries()))
+        .enumerate()
+        .filter_map(|(at, entries)| match entries {
+            (Entry::Chunk { chunk: old, .. }, Entry::Chunk { chunk, .. })
+                if old.version() != chunk.version() =>
+            {
+                let at = EntryIndex::try_from(at).expect("a small content");
+                Some((at, Arc::clone(chunk)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// One random patch of one to three marks, moves, effect changes, added or
 /// dropped chunks, swaps and leader moves, and of a model that reshapes its
 /// tree, moved, added and retired boundaries; returns its operation count.
@@ -2522,13 +2562,17 @@ pub(crate) fn mutate(
     let mut writer = owner.writer();
     let mut ops = Vec::new();
     let mut republish = Vec::new();
+    // Whether the chunks of a boundary are all that changed in it.
+    let mut only_chunks: FxHashMap<usize, bool> = FxHashMap::default();
     let count = model.ids.len();
     for _ in 0..=rng.below(3) {
         let node = rng.below(count);
         if model.gone[node] {
             continue;
         }
-        match rng.below(if model.reshapes { 10 } else { 6 }) {
+        let asked = republish.len();
+        let kind = rng.below(if model.reshapes { 10 } else { 6 });
+        match kind {
             0 => {
                 let paths = chunk_paths(&model.items[node]);
                 if paths.is_empty() {
@@ -2626,7 +2670,7 @@ pub(crate) fn mutate(
                 let Item::Effect { layer, .. } = &mut model.items[leader][at] else {
                     unreachable!("the position holds the leader");
                 };
-                *layer = Effect::from(LeaderLayer::with_offset(
+                *layer = EffectLayer::from(LeaderLayer::with_offset(
                     link,
                     Size::new(10.0, 10.0),
                     Offset::new(rng.coord(300), rng.coord(300)),
@@ -2634,12 +2678,34 @@ pub(crate) fn mutate(
                 republish.push(leader);
             }
         }
+        for &changed in &republish[asked..] {
+            *only_chunks.entry(changed).or_insert(true) &= kind == 0;
+        }
     }
     republish.retain(|&node| !model.gone[node]);
     republish.sort_unstable();
     republish.dedup();
     for node in republish {
-        ops.push(publish(model.ids[node], model.content(node)));
+        let content = Arc::new(model.content(node));
+        // A repaint of a few render objects publishes their chunks in the content before.
+        let before = writer.current().node(model.ids[node]);
+        let content = match before {
+            Some(before) if only_chunks[&node] && rng.chance(70) => {
+                let before = Arc::clone(before.content());
+                let drawn = redrawn(&before, &content);
+                let moved = drawn.iter().any(|(at, chunk)| {
+                    !matches!(&before.entries()[at.get()], Entry::Chunk { chunk: held, .. }
+                        if held.bounds() == chunk.bounds())
+                });
+                model.replaced[usize::from(moved)] += 1;
+                writer.with_chunks(&before, drawn).expect("its own chunks")
+            }
+            _ => content,
+        };
+        ops.push(SceneOp::Publish {
+            node: model.ids[node],
+            content,
+        });
     }
     let total = ops.len();
     for op in ops {
@@ -2863,6 +2929,8 @@ pub(crate) fn patch_damage_covers_diff_damage() {
 pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     let goals = Goals::new();
     let damaged = goals.must("a patch damaged a region, so a chunk was landed");
+    let in_place = goals.must_times(100, "chunks were replaced where they lay");
+    let elsewhere = goals.must_times(100, "a chunk was replaced by one elsewhere");
     for case in 0..2_000_u64 {
         let seed = 0x6A09_E667_F3BC_C909 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let run = |unshared: bool| {
@@ -2878,6 +2946,8 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
                 mutate(&mut rng, &mut owner, &mut model, false);
                 seen.push(owner.patch_damage());
             }
+            in_place.reach_if(model.replaced[0] > 0);
+            elsewhere.reach_if(model.replaced[1] > 0);
             seen
         };
         let (shared, alone) = (run(false), run(true));
@@ -2977,7 +3047,7 @@ fn damage_under_a_fractional_clip_edge_takes_the_shared_pixel() {
     writer.push(publish(node, content));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(89.6, 0.0, 128.0, 40.0),
             Clip::AntiAlias,
         )),
@@ -3038,13 +3108,13 @@ fn content_clip_repaint(
         let mut content = BoundaryContent::builder();
         if let Some(transform) = transform {
             content.push_effect(
-                Effect::from(TransformLayer::at_rest(transform)),
+                EffectLayer::from(TransformLayer::at_rest(transform)),
                 RenderId::new(3),
                 0,
             );
         }
         content.push_effect(
-            Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
             RenderId::new(1),
             0,
         );
@@ -3235,9 +3305,9 @@ fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows() {
         let version = writer.next_content_version().expect("a version");
         let mut content = BoundaryContent::builder();
         let effects = [
-            Effect::from(TransformLayer::at_rest(map)),
-            Effect::from(OpacityLayer::new(0.5)),
-            Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
+            EffectLayer::from(TransformLayer::at_rest(map)),
+            EffectLayer::from(OpacityLayer::new(0.5)),
+            EffectLayer::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
         ];
         let mut opacity = None;
         for (ordinal, effect) in (0..).zip(effects) {
@@ -3260,7 +3330,10 @@ fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows() {
         let opacity = opacity.expect("the layer over the clip");
         let mut writer = owner.writer();
         let faded = writer
-            .with_effects(&content, [(opacity, Effect::from(OpacityLayer::new(0.9)))])
+            .with_effects(
+                &content,
+                [(opacity, EffectLayer::from(OpacityLayer::new(0.9)))],
+            )
             .expect("an update of the opacity");
         writer.push(SceneOp::Publish {
             node: root,
@@ -3288,7 +3361,7 @@ fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     let (leader, follower) = (writer.mint_node(), writer.mint_node());
     let mut leading = BoundaryContent::builder();
     leading.push_effect(
-        Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+        EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
         RenderId::new(1),
         0,
     );
@@ -3296,9 +3369,13 @@ fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     writer.push(publish(leader, leading.finish()));
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
-    following.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(2), 0);
     following.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(FollowerLayer::new(link)),
+        RenderId::new(2),
+        0,
+    );
+    following.push_effect(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(89.6 * local, 0.0, 128.0 * local, 40.0 * local),
             Clip::AntiAlias,
         )),
@@ -3315,7 +3392,7 @@ fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     writer.push(publish(follower, following.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -3370,12 +3447,12 @@ fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shares() {
     writer.push(publish(child, content));
     let mut held = BoundaryContent::builder();
     held.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
         RenderId::new(3),
         0,
     );
     held.push_effect(
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(179.2, 0.0, 256.0, 80.0),
             Clip::AntiAlias,
         )),
@@ -3435,7 +3512,7 @@ fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() {
         for how in [ClipMove::Republish, ClipMove::Repaint, ClipMove::Update] {
             let local = 1.0 / ancestors.iter().product::<f64>();
             let clip = |left: f64| {
-                Effect::from(ClipRectLayer::new(
+                EffectLayer::from(ClipRectLayer::new(
                     Rect::from_ltrb(left * local, 0.0, 128.0 * local, 40.0 * local),
                     Clip::AntiAlias,
                 ))
@@ -3468,7 +3545,7 @@ fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() {
             let mut top = BoundaryContent::builder();
             for (index, &scale) in ancestors.iter().enumerate() {
                 top.push_effect(
-                    Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
+                    EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
                     RenderId::new(3 + index),
                     0,
                 );
@@ -3531,7 +3608,7 @@ fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
     let viewport = |chunks: &[Arc<Chunk>]| {
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_ltrb(0.0, 0.0, 100.0, 100.0),
                 Clip::AntiAlias,
             )),
@@ -3539,7 +3616,7 @@ fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
             0,
         );
         content.push_effect(
-            Effect::from(OffsetLayer::new(Offset::new(0.0, -scroll))),
+            EffectLayer::from(OffsetLayer::new(Offset::new(0.0, -scroll))),
             RenderId::new(2),
             0,
         );
@@ -3604,7 +3681,7 @@ fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
         };
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 device(89.6, 0.0, 128.0, 40.0),
                 Clip::AntiAlias,
             )),
@@ -3616,7 +3693,7 @@ fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
         writer.push(publish(holder, content.finish()));
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
+            EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
             RenderId::new(3),
             0,
         );
@@ -3660,9 +3737,9 @@ fn a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box() {
         canvas.draw_rect(Rect::from_ltrb(100.0, 1000.0, 200.0, 2000.0), &paint);
         Arc::new(Chunk::new(RenderId::new(2), 0, version, canvas.finish()))
     };
-    let squeezed = || Effect::from(TransformLayer::at_rest(Matrix4::scaling(1.0, 0.1, 1.0)));
+    let squeezed = || EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(1.0, 0.1, 1.0)));
     let clip = || {
-        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+        EffectLayer::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
             0.0, 0.0, 800.0, 9000.0,
         )))
     };
@@ -3679,7 +3756,7 @@ fn a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box() {
         let mut writer = owner.writer();
         let root = writer.current().root();
         let holder = writer.mint_node();
-        let under = |effects: &[Effect], fill: &dyn Fn(&mut flui_layer::ContentBuilder)| {
+        let under = |effects: &[EffectLayer], fill: &dyn Fn(&mut flui_layer::ContentBuilder)| {
             let mut content = BoundaryContent::builder();
             for (at, effect) in effects.iter().enumerate() {
                 content.push_effect(effect.clone(), RenderId::new(3 + at), 0);
@@ -3762,7 +3839,7 @@ pub(crate) fn shown(damage: DamageRegion) -> Vec<DamageRect> {
 /// `chunk` shared by every content this builds.
 fn under_transform(layer: TransformLayer, chunk: &Arc<Chunk>) -> BoundaryContent {
     let mut content = BoundaryContent::builder();
-    content.push_effect(Effect::from(layer), RenderId::new(1), 0);
+    content.push_effect(EffectLayer::from(layer), RenderId::new(1), 0);
     content.chunk(Arc::clone(chunk));
     content.pop_effect();
     content.finish()
@@ -3835,7 +3912,7 @@ fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
         let version = writer.next_content_version().expect("a version");
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(TransformLayer::moving(Matrix4::translation(
+            EffectLayer::from(TransformLayer::moving(Matrix4::translation(
                 10.25, 30.5, 0.0,
             ))),
             RenderId::new(1),
@@ -3845,7 +3922,7 @@ fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
         // A clip inside the moving scope that starts where the child's box
         // does: it is carried with the box, so it keeps the carried pixel.
         content.push_effect(
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(100.0, 0.0, 200.0, 10.0),
                 Clip::HardEdge,
             )),
@@ -3856,7 +3933,7 @@ fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
         content.pop_effect();
         // A shader mask inside it changes its own bounds, carried too.
         content.push_effect(
-            Effect::from(ShaderMaskLayer::new(
+            EffectLayer::from(ShaderMaskLayer::new(
                 flui_painting::paint::Shader::solid(Color::WHITE),
                 BlendMode::SrcOver,
                 mask,
@@ -3978,7 +4055,7 @@ fn a_popups_subtree_reaches_nothing_of_its_window() {
         if arrives {
             let mut top = BoundaryContent::builder();
             top.push_effect(
-                Effect::from(flui_layer::PopupLayer::new(popup, page)),
+                EffectLayer::from(flui_layer::PopupLayer::new(popup, page)),
                 RenderId::new(1),
                 0,
             );
@@ -4013,7 +4090,7 @@ fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
     writer.push(publish(child, leaf.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(flui_layer::MeshSurfaceLayer::new(
+        EffectLayer::from(flui_layer::MeshSurfaceLayer::new(
             flui_painting::scene3d::MeshSurfaceId::mint(),
             bounds,
             viewport,
@@ -4154,25 +4231,24 @@ fn a_range_that_ends_elsewhere_damages_the_follower_at_its_end() {
     let mut writer = owner.writer();
     let root = writer.current().root();
     let (leader, follower) = (writer.mint_node(), writer.mint_node());
-    let ending = |x: f64| {
-        let at = |x| TextBox::new(Rect::from_xywh(x, 0.0, 0.0, 10.0), TextDirection::Ltr);
-        let mut content = BoundaryContent::builder();
-        content.push_effect(
-            Effect::from(
-                LeaderLayer::new(link, Size::new(200.0, 10.0)).with_parts(Arc::new(
-                    LeaderParts::new(at(0.0), at(x), Box::new([at(0.0), at(x)])),
+    let ending =
+        |x: f64| {
+            let at = |x| TextBox::new(Rect::from_xywh(x, 0.0, 0.0, 10.0), TextDirection::Ltr);
+            let mut content = BoundaryContent::builder();
+            content.push_effect(
+                EffectLayer::from(LeaderLayer::new(link, Size::new(200.0, 10.0)).with_parts(
+                    Arc::new(LeaderParts::new(at(0.0), at(x), Box::new([at(0.0), at(x)]))),
                 )),
-            ),
-            RenderId::new(1),
-            0,
-        );
-        content.finish()
-    };
+                RenderId::new(1),
+                0,
+            );
+            content.finish()
+        };
     writer.push(publish(leader, ending(50.0)));
     let version = writer.next_content_version().expect("a version");
     let mut following = BoundaryContent::builder();
     following.push_effect(
-        Effect::from(FollowerLayer::new(link).with_leader_part(LeaderPart::End)),
+        EffectLayer::from(FollowerLayer::new(link).with_leader_part(LeaderPart::End)),
         RenderId::new(2),
         0,
     );

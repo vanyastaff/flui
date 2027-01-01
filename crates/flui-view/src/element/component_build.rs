@@ -9,9 +9,9 @@
 
 use super::{
     behavior::{armed_state_hook, make_build_ctx, publish_provided, start_state},
-    behavior_commons::{build_or_recover_begun, finish_child_views, should_build_with_trace},
+    build_recovery::{build_or_recover_begun, finish_child_views, should_build_with_trace},
     generic::Building,
-    provided::{Provided, Publication},
+    provided::{ProvidedSlot, Publication},
 };
 use crate::{
     context::{BuildContext, LifecycleContext},
@@ -27,7 +27,7 @@ use crate::{
 /// to [`build_or_recover_begun`].
 pub(super) trait BuildHooks {
     /// Writes the values the element publishes to its subtree.
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>);
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>);
 
     /// The child view. The opaque `impl IntoView` an author returns may borrow
     /// the view and `ctx`, so it is erased before it leaves this call.

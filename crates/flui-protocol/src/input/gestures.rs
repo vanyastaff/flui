@@ -94,10 +94,10 @@ impl Defaults {
     };
 
     /// The longest a long press naming no duration holds, in milliseconds, which the reply bound
-    /// of its parameters counts ([`Addressed::holds_for`]): a window whose long-press timeout
+    /// of its parameters counts ([`TargetsWindow::holds_for`]): a window whose long-press timeout
     /// asks for more refuses the call with the reason, so it can name its duration.
     ///
-    /// [`Addressed::holds_for`]: crate::method::Addressed::holds_for
+    /// [`TargetsWindow::holds_for`]: crate::method::TargetsWindow::holds_for
     pub const LONGEST_LONG_PRESS_MS: u64 = 4_000;
 }
 

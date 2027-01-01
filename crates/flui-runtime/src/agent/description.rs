@@ -9,7 +9,7 @@ use flui_protocol::session::AppDescription;
 ///
 /// Every value passes [`bounded`] on its way in, so each host's answers have the same bounds and
 /// name the FLUI they were built with, whatever the host filled in.
-pub(super) struct Described {
+pub(super) struct ApplicationDescription {
     /// Locked only to clone or to swap a value: what a swap displaces is dropped after it.
     current: CrossThreadMutex<Description>,
 }
@@ -20,7 +20,7 @@ struct Description {
     config: Option<AppConfigReading>,
 }
 
-impl Described {
+impl ApplicationDescription {
     pub(super) fn new(app: AppDescription, config: Option<AppConfigReading>) -> Self {
         Self {
             current: CrossThreadMutex::new(bounded(app, config)),

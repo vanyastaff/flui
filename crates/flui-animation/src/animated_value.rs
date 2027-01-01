@@ -39,6 +39,8 @@ mod sealed {
 /// commit. Staging invokes curves outside controller borrows; publication and
 /// settlement only move Copy arrays.
 pub(crate) trait ValueMotion: sealed::GeneratedMotion + Simulation {
+    /// Whether this motion's rest plan depends on the presentation's device pixel ratio.
+    fn tracks_device_pixel_ratio(&self) -> bool;
     /// Stage the sample at `time`, run seconds, on a registry at `ratio`.
     fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool;
     fn commit_sample(&self, elapsed: Duration);
@@ -146,6 +148,10 @@ impl<V: AnimationVector> Simulation for ComponentRun<V> {
 impl<V: AnimationVector> sealed::GeneratedMotion for ComponentRun<V> {}
 
 impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
+    fn tracks_device_pixel_ratio(&self) -> bool {
+        self.rest.is_some()
+    }
+
     fn stage_sample(&self, time: f64, ratio: DevicePixelRatio, current: &dyn Fn() -> bool) -> bool {
         self.follow_ratio(time, ratio);
         let segments = self.segments.borrow();
@@ -158,15 +164,12 @@ impl<V: AnimationVector> ValueMotion for ComponentRun<V> {
             .zip(next.velocity.as_mut())
             .zip(segments.iter())
         {
-            *position = segment.x(time);
-            if !current() {
+            let Some((x, dx, done)) = segment.sample(time, current) else {
                 return false;
-            }
-            *velocity = segment.dx(time);
-            if !current() {
-                return false;
-            }
-            next.done &= segment.is_done(time);
+            };
+            *position = x;
+            *velocity = dx;
+            next.done &= done;
         }
         self.staged.set(next);
         true
@@ -205,7 +208,7 @@ enum Change<V> {
     Continue(Turn<V>),
 }
 
-struct Prepared<T: MotionValue> {
+struct PreparedRetarget<T: MotionValue> {
     seam: crate::controller::ValueSeam,
     goal: T::Vector,
     run: Option<PreparedRun<T>>,
@@ -560,7 +563,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         motion: &Terminal<MotionSpec>,
         change: Change<T::Vector>,
         origin: Option<&Rc<T>>,
-    ) -> Result<Prepared<T>, AnimationError> {
+    ) -> Result<PreparedRetarget<T>, AnimationError> {
         let controller = self.driven.controller().clone();
         let seam = controller.value_seam()?;
         let goal = target.to_vector();
@@ -569,7 +572,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         let (turn, segment_motion) = match change {
             Change::Animate => {
                 let Some(turn) = self.underway().turn(goal, motion) else {
-                    return Ok(Prepared {
+                    return Ok(PreparedRetarget {
                         seam,
                         goal,
                         run: None,
@@ -697,7 +700,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         }));
         let source = Rc::clone(run.get()) as Rc<dyn ValueMotion>;
         drop(run);
-        Ok(Prepared {
+        Ok(PreparedRetarget {
             seam,
             goal,
             run: Some(PreparedRun {
@@ -712,7 +715,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
 
     fn install(
         &mut self,
-        prepared: Prepared<T>,
+        prepared: PreparedRetarget<T>,
         target: &mut Terminal<Rc<T>>,
         motion: &mut Terminal<MotionSpec>,
         recovery: &mut RecoveryScope<'_>,

@@ -226,7 +226,7 @@ mod held {
                 .await?;
                 let status = response.status();
                 let headers = response.headers().clone();
-                let body = Held {
+                let body = SlotHoldingBody {
                     body: Some(response.into_body()),
                     release: Some(release),
                 };
@@ -245,7 +245,7 @@ mod held {
     }
 
     /// A body that holds its exchange's IO slot until it ends.
-    struct Held {
+    struct SlotHoldingBody {
         /// `None` once the lane shut down under it: dropping it abandoned the
         /// exchange.
         body: Option<ResponseBody>,
@@ -253,7 +253,7 @@ mod held {
         release: Option<oneshot::Sender<()>>,
     }
 
-    impl BodySource for Held {
+    impl BodySource for SlotHoldingBody {
         fn poll_chunk(
             mut self: Pin<&mut Self>,
             ctx: &mut Context<'_>,

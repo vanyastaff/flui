@@ -110,7 +110,7 @@ struct Core {
 #[derive(Default)]
 struct CoreState {
     /// Scheduled changes by instant, then by the order they were scheduled.
-    timeline: BTreeMap<TimelineKey, Timed>,
+    timeline: BTreeMap<TimelineKey, TimedChange>,
     /// Failures recorded on the owner thread as they happened.
     events: Vec<ScenarioFailure>,
     /// What dropped scripts still owed, each under its step's or request's
@@ -118,13 +118,13 @@ struct CoreState {
     debts: Vec<(NonZeroU64, ScenarioFailure)>,
     audited: Vec<Weak<dyn Audit>>,
     /// What the last `verify` returned.
-    acknowledged: Acknowledged,
+    acknowledged: AcknowledgedReads,
 }
 
 /// What [`Scenario::verify`] returned: how far each append-only list had
 /// been read, and the ids of the debts and scheduled changes it listed.
 #[derive(Default)]
-struct Acknowledged {
+struct AcknowledgedReads {
     events: usize,
     reports: usize,
     dropped_reports: u64,
@@ -137,7 +137,7 @@ struct Acknowledged {
 type TimelineKey = (Duration, NonZeroU64);
 
 /// A change scheduled on the timeline.
-struct Timed {
+struct TimedChange {
     what: Cow<'static, str>,
     apply: Box<dyn FnOnce()>,
 }
@@ -300,7 +300,7 @@ impl Scenario {
                 at,
             });
         }
-        state.acknowledged = Acknowledged {
+        state.acknowledged = AcknowledgedReads {
             events: state.events.len(),
             reports: reports.len(),
             dropped_reports,
@@ -336,7 +336,7 @@ impl Scenario {
                     _ => None,
                 }
             };
-            let Some((_, Timed { what, apply })) = due else {
+            let Some((_, TimedChange { what, apply })) = due else {
                 break;
             };
             applied += 1;
@@ -360,7 +360,7 @@ impl Scenario {
             .state
             .borrow_mut()
             .timeline
-            .insert(key, Timed { what, apply });
+            .insert(key, TimedChange { what, apply });
         key
     }
 
@@ -588,7 +588,7 @@ impl fmt::Debug for FailureReport {
 pub enum ScenarioFailure {
     /// A request that nothing in the scenario answers. A script's caller sees
     /// its completion end
-    /// [`ProviderDropped`](super::Abandoned::ProviderDropped).
+    /// [`ProviderDropped`](super::AbandonedReason::ProviderDropped).
     Unexpected {
         /// The script's name.
         script: &'static str,

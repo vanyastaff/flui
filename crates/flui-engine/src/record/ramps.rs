@@ -186,12 +186,12 @@ enum Points {
 }
 
 #[derive(Debug)]
-struct Known {
+struct KnownRamp {
     ramp: ColorRamp,
     points: Points,
 }
 
-impl Known {
+impl KnownRamp {
     /// What it weighs against [`Generation::MOST_BYTES`].
     fn bytes(&self) -> usize {
         let points = match &self.points {
@@ -205,14 +205,14 @@ impl Known {
 /// Ramps by the hash of what they are.
 #[derive(Debug, Default)]
 struct Generation {
-    ramps: FxHashMap<u64, Known>,
+    ramps: FxHashMap<u64, KnownRamp>,
     bytes: usize,
 }
 
 impl Generation {
     const MOST_BYTES: usize = 128 << 10;
 
-    fn insert(&mut self, hash: u64, known: Known) {
+    fn insert(&mut self, hash: u64, known: KnownRamp) {
         self.bytes += known.bytes();
         if let Some(replaced) = self.ramps.insert(hash, known) {
             self.bytes -= replaced.bytes();
@@ -274,11 +274,11 @@ impl Ramps {
         }
         let known = self.young.ramps.get(&hash);
         match known.filter(|known| known.ramp == *ramp) {
-            Some(Known {
+            Some(KnownRamp {
                 points: Points::Even { points, steps },
                 ..
             }) => return (*steps <= most).then(|| (Arc::clone(points), *steps)),
-            Some(Known {
+            Some(KnownRamp {
                 points: Points::Past(tried),
                 ..
             }) if *tried >= most => return None,
@@ -297,11 +297,11 @@ impl Ramps {
             Points::Past(_) => None,
         };
         let ramp = ramp.clone();
-        self.keep(hash, Known { ramp, points });
+        self.keep(hash, KnownRamp { ramp, points });
         found
     }
 
-    fn keep(&mut self, hash: u64, known: Known) {
+    fn keep(&mut self, hash: u64, known: KnownRamp) {
         if self.young.bytes >= Generation::MOST_BYTES {
             std::mem::swap(&mut self.young, &mut self.old);
             // Its table stays, so a full cache allocates none.
@@ -836,7 +836,7 @@ mod tests {
             let _ = pack(&mut ramps, &ramp(0), 1.0, 1e9);
             assert!(known(&ramps, &ramp(green)) && known(&ramps, &ramp(0)));
             for generation in [&ramps.young, &ramps.old] {
-                let weigh = |known: &Known| known.bytes();
+                let weigh = |known: &KnownRamp| known.bytes();
                 assert_eq!(
                     generation.ramps.values().map(weigh).sum::<usize>(),
                     generation.bytes

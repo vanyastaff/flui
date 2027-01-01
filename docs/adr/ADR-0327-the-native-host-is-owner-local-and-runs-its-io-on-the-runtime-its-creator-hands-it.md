@@ -102,8 +102,8 @@ Values another thread reaches keep `Send + Sync`, each with its ADR-0323 §2 kin
 
 | Value | Who reaches it | Kind |
 |---|---|---|
-| `OwnerSignal`: the `WindowRequest` queue, `quit`, the exit-policy request, window alarms | worker threads and UI runtimes through `PlatformProxy`, the driver agent's thread, IO tasks that wake the owner | handle |
-| `PlatformProxy`, `ProxyTransport`, `PendingWindow`, `OpenedWindow`, the `WindowRequest` factory (`FnOnce + Send`) | off-thread `open_window`, worker threads, `OpenWake`, `PendingRequestState` and the keep-alive exit notifier (`flui-app`) | handle |
+| `OwnerSignal`: the `MainWindowReceipt` queue, `quit`, the exit-policy request, window alarms | worker threads and UI runtimes through `PlatformProxy`, the driver agent's thread, IO tasks that wake the owner | handle |
+| `PlatformProxy`, `ProxyTransport`, `PendingWindow`, `OpenedWindow`, the `MainWindowReceipt` factory (`FnOnce + Send`) | off-thread `open_window`, worker threads, `OpenWake`, `PendingRequestState` and the keep-alive exit notifier (`flui-app`) | handle |
 | `Doorbell`, `WindowWake` | IO-pool threads, zbus's own thread, the clipboard and drag threads | waker |
 
 `OwnerSignal` holds no `Arc<dyn Platform>`: it hands requests to the loop, and the loop opens

@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::geometry::{Point, Size};
 
 use super::held::Core;
-use super::rules::{GoingBy, GoingTo, MayGo, NavigationId, PageTarget, WebPageRules};
+use super::rules::{GoingBy, GoingTo, NavigationDecision, NavigationId, PageTarget, WebPageRules};
 use super::state::{PageFacts, PageMessage};
 use crate::Unsupported;
 use crate::native_view::{FocusSide, NativeViewMessage, NativeViewMounting};
@@ -93,7 +93,7 @@ pub enum PageStep {
 /// Owner-thread, cheap to clone. A question is answered in place, by the rules of the page and
 /// with no code of the application. What is reported reaches the application at a turn of the
 /// owner, never inside the engine's call. One whose page is gone, or has another engine by now,
-/// answers [`MayGo::Stay`] and hears nothing.
+/// answers [`NavigationDecision::Stay`] and hears nothing.
 #[derive(Clone, Debug)]
 pub struct EngineEnd {
     core: Weak<Core>,
@@ -139,8 +139,8 @@ impl EngineEnd {
     /// asked before a byte is loaded, by an engine that knows by then what it asks: another one
     /// stops what may not go as soon as it does. What goes on inside a document asks nothing.
     #[must_use]
-    pub fn may_go(&self, to: GoingTo<'_>, by: GoingBy) -> MayGo {
-        (self.with(|core, serial| core.may_go(serial, to, by))).unwrap_or(MayGo::Stay)
+    pub fn may_go(&self, to: GoingTo<'_>, by: GoingBy) -> NavigationDecision {
+        (self.with(|core, serial| core.may_go(serial, to, by))).unwrap_or(NavigationDecision::Stay)
     }
 
     /// The engine began on a navigation.

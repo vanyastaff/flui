@@ -30,7 +30,7 @@ use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Placement;
 use flui_driver::protocol::tree::{ElementId, Node, Place, Preorder, Rect, Tree, WindowId};
-use flui_driver::protocol::wire::{ActionName, Checked, Role};
+use flui_driver::protocol::wire::{ActionName, CheckedState, Role};
 
 use flui_driver::testing::ScriptedAdb;
 
@@ -105,7 +105,7 @@ fn controls() -> Tree {
         ),
         "subscribe",
     );
-    subscribe.checked = Some(Checked::False);
+    subscribe.checked = Some(CheckedState::False);
     let mut comment = identified(
         app_node(6, Role::TextInput, "TextInput", None, (0, 290, 400, 60)),
         "comment",
@@ -448,7 +448,7 @@ fn a_dump_is_matched_to_the_apps_tree_and_projects_to_what_it_published() {
     let subscribe = find(&os, "subscribe").expect("the switch is matched");
     assert_eq!(
         (subscribe.role, subscribe.checked),
-        (Role::Switch, Some(Checked::False))
+        (Role::Switch, Some(CheckedState::False))
     );
     assert_eq!(
         find(&os, "comment").and_then(|node| node.node().value.as_deref()),

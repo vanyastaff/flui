@@ -1,9 +1,11 @@
 //! `AnimationController` - The primary animation driver.
 
 mod admission;
+mod ahead;
 mod commands;
 mod completion;
 mod delivery;
+mod demand;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod listeners;
@@ -12,6 +14,8 @@ mod policy;
 mod run;
 mod sample;
 
+pub use ahead::MotionSample;
+pub use demand::TickDemand;
 pub(crate) use motion::{ValuePublication, ValueSeam};
 use policy::MotionRunState;
 pub(crate) use policy::SettleReason;
@@ -109,6 +113,14 @@ struct RetiredSources {
 impl RetiredSources {
     fn new() -> Self {
         Self::default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.simulation.is_none()
+            && self.curve.is_none()
+            && self.refused_status.is_empty()
+            && self.status_callbacks.is_empty()
+            && self.value_callbacks.is_empty()
     }
 }
 
@@ -296,7 +308,7 @@ struct AnimationControllerInner {
     ownership_unheard: bool,
     #[cfg(feature = "diagnostics")]
     diagnostics: diagnostics::ControllerDiagnostics,
-    frame_routes: Vec<crate::VsyncRegistration>,
+    frame_routes: SmallVec<[crate::VsyncRegistration; 1]>,
 
     /// Current run direction.
     direction: AnimationDirection,
@@ -330,6 +342,9 @@ struct AnimationControllerInner {
 
     /// Invalidates outer samples when the same run is ticked reentrantly.
     sample_epoch: u64,
+
+    /// Who tells when a run wants its next tick, where that is not each frame.
+    demand: Option<Rc<dyn TickDemand>>,
 
     /// Is disposed?
     disposed: bool,
@@ -455,11 +470,27 @@ impl AnimationController {
         Some(registry.frame())
     }
 
+    /// The times of the presentation this controller's registry ticks for
+    /// ([`Vsync::screen_time`](crate::Vsync::screen_time)), while its runs move with the clock those are
+    /// on ([`Vsync::runs_in_real_time`](crate::Vsync::runs_in_real_time)).
+    #[must_use]
+    pub fn screen_time(&self) -> Option<Rc<dyn crate::ScreenTime>> {
+        let registry = self
+            .inner
+            .borrow()
+            .frame_routes
+            .iter()
+            .find_map(crate::VsyncRegistration::registry)?;
+        if registry.runs_in_real_time() {
+            registry.screen_time()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {
         let mut inner = self.inner.borrow_mut();
-        inner
-            .frame_routes
-            .retain(crate::VsyncRegistration::owner_is_alive);
+        inner.frame_routes.retain(|route| route.owner_is_alive());
         inner.frame_routes.push(route);
     }
 
@@ -524,7 +555,7 @@ impl AnimationController {
             upper_bound,
             status_channel: Notifier::new(),
             pending_delivery: VecDeque::new(),
-            frame_routes: Vec::new(),
+            frame_routes: SmallVec::new(),
             delivering: false,
             heard_animating: false,
             ownership_unheard: false,
@@ -545,6 +576,7 @@ impl AnimationController {
             run_generation: 0,
             run_start: RunStart::Fresh,
             sample_epoch: 0,
+            demand: None,
             disposed: false,
             last_committed_status: AnimationStatus::ReverseSettled,
             run: None,
@@ -1025,6 +1057,26 @@ impl AnimationController {
                 .map(Opaque::new),
         );
         let status = inner.status;
+        if !inner.delivering
+            && delivery.is_none()
+            && retired.is_empty()
+            && inner.pending_delivery.is_empty()
+            && !inner.settle_pending
+            && status == inner.last_committed_status
+        {
+            #[cfg(feature = "diagnostics")]
+            {
+                if let Some(transition) = diagnostics::Transition::capture(&mut inner, None) {
+                    inner
+                        .pending_delivery
+                        .push_back(ControllerDelivery::Diagnostic(transition));
+                    inner.delivering = true;
+                    drop(inner);
+                    return Some(ValuePublication::unchanged(self.clone(), true));
+                }
+            }
+            return None;
+        }
         let drain = Self::enqueue_delivery(status, delivery, retired, inner);
         Some(ValuePublication::unchanged(self.clone(), drain))
     }

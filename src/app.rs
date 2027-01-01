@@ -60,7 +60,7 @@ pub use flui_app::{
     not(target_arch = "wasm32")
 ))]
 pub use flui_app::{
-    AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest,
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, MainWindowReceipt,
 };
 
 // The input tap a development build installs through `AppConfig::input_tap`, and the rows it

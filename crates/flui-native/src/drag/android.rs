@@ -49,11 +49,11 @@
 mod clip {
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
+    use flui_platform::transfer::{
         DropConclusion, Mime, RepresentationDescriptor, TransferActions, TransferError,
         TransferFormat, TransferLimits, TransferPayload,
     };
-    use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
 
     use crate::drag::offers::{PathStyle, TransferUri};
 
@@ -397,7 +397,7 @@ mod drops {
 
     use flui_foundation::{DataTransferId, geometry::Point};
     use flui_platform::DragDropEvent;
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::{
         DataTransferOffer, DropConclusion, DropFeedback, RepresentationDescriptor,
         RepresentationIndex, TransferActions, TransferError, TransferLimits, TransferRequest,
     };
@@ -428,7 +428,7 @@ mod drops {
 
     /// How a request for one representation of a taken drop goes on.
     #[derive(Debug)]
-    pub(super) enum Requested {
+    pub(super) enum RequestProgress {
         /// Read from the held clip on the requesting thread, which is in this
         /// process: its text, HTML or URI list, under the view's `key`.
         Clip {
@@ -466,7 +466,7 @@ mod drops {
 
     /// What a conclusion leaves the host to do.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) struct Concluded {
+    pub(super) struct ConclusionStep {
         /// The view lets go of the drop's clip and URI permissions.
         pub(super) releases: bool,
         /// The source of FLUI's own drag hears that it ended.
@@ -645,31 +645,30 @@ mod drops {
             limits: TransferLimits,
             now: Instant,
             after: &mut After<UriRead>,
-        ) -> Requested {
+        ) -> RequestProgress {
             let (source, descriptor) = match self.source(id, index) {
                 Ok(found) => found,
-                Err(error) => return Requested::Request(TransferRequest::ready(Err(error))),
+                Err(error) => return RequestProgress::Request(TransferRequest::ready(Err(error))),
             };
             match source {
-                ClipSource::Identity => Requested::Request(TransferRequest::ready(delivered(
-                    source,
-                    &descriptor,
-                    ViewRead::Stopped { read: 0 },
-                    limits,
-                ))),
+                ClipSource::Identity => RequestProgress::Request(TransferRequest::ready(
+                    delivered(source, &descriptor, ViewRead::Stopped { read: 0 }, limits),
+                )),
                 ClipSource::UriBytes => {
                     let read = UriRead {
                         key: java_key(id),
                         descriptor,
                         limits,
                     };
-                    Requested::Request(self.reads.ask(id, read, now, after))
+                    RequestProgress::Request(self.reads.ask(id, read, now, after))
                 }
-                ClipSource::Text | ClipSource::Html | ClipSource::UriList => Requested::Clip {
-                    key: java_key(id),
-                    source,
-                    descriptor,
-                },
+                ClipSource::Text | ClipSource::Html | ClipSource::UriList => {
+                    RequestProgress::Clip {
+                        key: java_key(id),
+                        source,
+                        descriptor,
+                    }
+                }
             }
         }
 
@@ -713,7 +712,7 @@ mod drops {
             id: DataTransferId,
             conclusion: DropConclusion,
             after: &mut After<UriRead>,
-        ) -> Concluded {
+        ) -> ConclusionStep {
             let releases = self.dropped.contains_key(&id);
             self.hover.take_if(|(hover_id, _)| *hover_id == id);
             self.close(id);
@@ -726,7 +725,7 @@ mod drops {
                 drop.conclusion = Some(conclusion);
                 drop.ended
             });
-            Concluded { releases, ends_own }
+            ConclusionStep { releases, ends_own }
         }
 
         /// FLUI's own drag started with `allowed`, or ended (`None`).
@@ -777,12 +776,12 @@ use flui_foundation::{DataTransferId, panic::catch};
 #[cfg(target_os = "android")]
 use flui_platform::{
     Unsupported, UnsupportedReason,
-    transfer::data::{
-        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
-        TransferError, TransferLimits, TransferPayload, TransferRequest,
-    },
     transfer::drag::{
         DragError, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    },
+    transfer::{
+        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
+        TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
 };
 #[cfg(target_os = "android")]
@@ -793,7 +792,7 @@ use jni::{
 
 #[cfg(target_os = "android")]
 use crate::owner::android::java_clip::{
-    Counted, bytes_of, counted, nullable, string_array, strings_of,
+    CountedRead, bytes_of, counted, nullable, string_array, strings_of,
 };
 #[cfg(target_os = "android")]
 use crate::{
@@ -806,7 +805,7 @@ use crate::{
 #[cfg(target_os = "android")]
 use clip::{ClipSource, TypeNames, ViewRead, clip_parts, delivered, read_type_names, source_end};
 #[cfg(target_os = "android")]
-use drops::{ACTION_DRAG_ENDED, Drops, Requested, UriRead, java_key};
+use drops::{ACTION_DRAG_ENDED, Drops, RequestProgress, UriRead, java_key};
 
 /// The size of the drag shadow, in logical pixels.
 #[cfg(target_os = "android")]
@@ -966,8 +965,8 @@ impl DragTransport for AndroidTransfer {
                 .request(id, representation, limits, Instant::now(), &mut after);
         reads::run(self, after);
         match requested {
-            Requested::Request(request) => request,
-            Requested::Clip {
+            RequestProgress::Request(request) => request,
+            RequestProgress::Clip {
                 key,
                 source,
                 descriptor,
@@ -1153,8 +1152,8 @@ fn view_read<T>(
         })
     });
     match answered {
-        Ok(Counted::Whole(value)) => whole(value),
-        Ok(Counted::Stopped(read)) => ViewRead::Stopped {
+        Ok(CountedRead::Whole(value)) => whole(value),
+        Ok(CountedRead::Stopped(read)) => ViewRead::Stopped {
             read: read.unwrap_or(0),
         },
         Err(_) => ViewRead::Stopped { read: 0 },
@@ -1283,9 +1282,7 @@ impl PlatformDragSource for AndroidDragSource {
         *self.running.borrow_mut() = Some(Running { allowed, on_end });
         self.view.transfer().set_own(Some(allowed));
         let session = match key.representation().format {
-            flui_platform::transfer::data::TransferFormat::Custom { mime } => {
-                mime.as_str().to_owned()
-            }
+            flui_platform::transfer::TransferFormat::Custom { mime } => mime.as_str().to_owned(),
             _ => String::new(),
         };
         #[expect(

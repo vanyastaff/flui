@@ -50,9 +50,9 @@ struct Placing<'a> {
     /// The entry's SDF clip in the segment's clip table.
     clip_id: u32,
     offsets: Offsets,
-    /// The glyphs the pixels the chunk can change leave, as [`Kept`] counts them;
+    /// The glyphs the pixels the chunk can change leave, as [`KeptGlyphCounts`] counts them;
     /// `None` where it leaves all.
-    kept: Option<Kept<'a>>,
+    kept: Option<KeptGlyphCounts<'a>>,
 }
 
 impl Placing<'_> {
@@ -198,7 +198,7 @@ impl DrawSegment {
             recording.stands_under(ambient.chain),
             "a chunk is recorded again under a clip its strokes do not stand under"
         );
-        if self.budget.error().is_some() {
+        if self.budget.has_failed() {
             return;
         }
         let Some(offsets) = self.offsets_for(recording) else {
@@ -605,12 +605,12 @@ impl DrawSegment {
 /// it keeps, so `kept[i + 1] > kept[i]` keeps glyph `i` and a range `a..b` of the recording's is
 /// `kept[a]..kept[b]` of the ones spliced.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Kept<'a> {
+pub(super) struct KeptGlyphCounts<'a> {
     glyphs: &'a [usize],
     placed_glyphs: &'a [usize],
 }
 
-impl Kept<'_> {
+impl KeptGlyphCounts<'_> {
     /// What of its range `run` keeps; `None` for a run of no glyphs, which keeps all.
     pub(super) fn of(self, run: &DrawRun) -> Option<std::ops::Range<usize>> {
         let (kept, range) = match run {
@@ -635,7 +635,7 @@ fn kept_under<'a>(
     shift: Option<PixelShift>,
     shown: ScissorRect,
     scratch: &'a mut Vec<usize>,
-) -> Option<Kept<'a>> {
+) -> Option<KeptGlyphCounts<'a>> {
     let shown = shown?;
     let holds_all = recording
         .glyph_extent
@@ -652,7 +652,7 @@ fn kept_under<'a>(
     let glyphs = scratch.len();
     count_kept(&recording.placed_glyphs, shift, shown, scratch);
     let (glyphs, placed_glyphs) = scratch.split_at(glyphs);
-    Some(Kept {
+    Some(KeptGlyphCounts {
         glyphs,
         placed_glyphs,
     })
@@ -665,7 +665,8 @@ fn any_outside<T: GlyphQuad>(glyphs: &[T], shift: Option<PixelShift>, shown: Roo
         .any(|&glyph| outside_scissor(&moved(glyph, shift), Some(shown)))
 }
 
-/// Appends to `kept` the counts [`Kept`] holds of `glyphs`, each moved by `shift`, under `shown`.
+/// Appends to `kept` the counts [`KeptGlyphCounts`] holds of `glyphs`, each moved by `shift`, under
+/// `shown`.
 fn count_kept<T: GlyphQuad>(
     glyphs: &[T],
     shift: Option<PixelShift>,
@@ -705,6 +706,7 @@ fn holds(scissor: RootRect, extent: GridExtent) -> bool {
 
 /// Appends `items`, each through `place`; a copy of them where they are the
 /// `same` here as in the recording.
+#[inline]
 fn extend_placed<T: Copy>(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<T>,
@@ -719,7 +721,8 @@ fn extend_placed<T: Copy>(
     }
 }
 
-/// [`extend_placed`] with the items that `kept`, counted as [`Kept`] counts them, keeps.
+/// [`extend_placed`] with the items that `kept`, counted as [`KeptGlyphCounts`] counts them, keeps.
+#[inline]
 fn extend_kept<T: Copy>(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<T>,
@@ -738,6 +741,7 @@ fn extend_kept<T: Copy>(
 }
 
 /// Appends the vertex indices `items`, whose vertices begin at `first`.
+#[inline]
 fn extend_offset(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<u32>,

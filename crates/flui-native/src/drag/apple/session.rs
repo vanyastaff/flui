@@ -5,11 +5,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use flui_foundation::panic::{FirstPanic, catch};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragProvider, OsDragTerms};
+use flui_platform::transfer::{
     DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferFormat,
     TransferLimits, TransferPayload,
 };
-use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragProvider, OsDragTerms};
 
 use crate::clipboard::apple::item_type_of;
 use crate::clipboard::apple::markup::marked;

@@ -51,6 +51,9 @@ pub use observable::{FieldOf, Fields, Observable};
 mod model;
 pub use model::{Field, Model, ModelSender, ReadSignal};
 
+mod selected_key;
+pub use selected_key::SelectedKey;
+
 // ============================================================================
 // Slot and errors
 // ============================================================================
@@ -151,8 +154,21 @@ pub enum SignalError {
         /// The element whose build was running.
         element: ElementId,
     },
+    /// A write was attempted while the closure of a computed value ran: the value is worked out
+    /// from what it reads and changes nothing (ADR-0640).
+    WrittenDuringCompute {
+        /// Arena index of the computed value.
+        index: u32,
+    },
+    /// A slot was created while the closure of a computed value ran: one slot per run is a
+    /// leak.
+    CreatedDuringCompute {
+        /// Arena index of the computed value.
+        index: u32,
+    },
     /// The slot is being read or written by an enclosing closure on this
     /// same slot (`a.with(.., |_| a.set(..))`); its value is out on loan.
+    /// Or a computed value reads itself.
     Reentrant {
         /// Arena index of the slot.
         index: u32,
@@ -183,9 +199,17 @@ impl fmt::Display for SignalError {
             Self::CreatedDuringBuild { element } => {
                 write!(f, "signal created during the build of {element:?}")
             }
+            Self::WrittenDuringCompute { index } => write!(
+                f,
+                "signal written while the computed value in slot {index} was worked out"
+            ),
+            Self::CreatedDuringCompute { index } => write!(
+                f,
+                "signal created while the computed value in slot {index} was worked out"
+            ),
             Self::Reentrant { index } => write!(
                 f,
-                "signal slot {index} accessed re-entrantly from its own read/write closure"
+                "signal slot {index} accessed re-entrantly from its own closure"
             ),
         }
     }
@@ -390,6 +414,13 @@ fn read_typed<T: 'static, R>(
                 Some(Ok(None)) | None => None,
             };
             if let Some(caught) = held {
+                // The graph itself panicked: a computed value did while it was worked out. The
+                // reader depends on it all the same, so that the next value reaches it.
+                if graph_result.is_none()
+                    && let Some(sink) = sink
+                {
+                    drop(catch(|| sink.subscribe(slot, lens.fields.get())));
+                }
                 caught.raise();
             }
             return Err(match graph_result {

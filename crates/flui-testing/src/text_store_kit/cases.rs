@@ -208,7 +208,7 @@ fn right(bounds: Bounds<f64>) -> f64 {
 
 /// What an observer heard, and whether the store was lockable each time.
 #[derive(Default)]
-struct Heard {
+struct StoreObservation {
     changes: RefCell<Vec<TextChange>>,
     selections: Cell<usize>,
     /// Each notification requests a sync read lock: TSF sinks do, and a
@@ -217,7 +217,7 @@ struct Heard {
     store: RefCell<Option<Weak<dyn TextStore>>>,
 }
 
-struct Observer(Rc<Heard>);
+struct Observer(Rc<StoreObservation>);
 
 impl Observer {
     fn probe(&self) {
@@ -253,8 +253,8 @@ impl TextStoreObserver for Observer {
     }
 }
 
-fn observe(store: &Rc<dyn TextStore>) -> Rc<Heard> {
-    let heard = Rc::new(Heard::default());
+fn observe(store: &Rc<dyn TextStore>) -> Rc<StoreObservation> {
+    let heard = Rc::new(StoreObservation::default());
     *heard.store.borrow_mut() = Some(Rc::downgrade(store));
     store.set_observer(Some(Rc::new(Observer(Rc::clone(&heard)))));
     heard

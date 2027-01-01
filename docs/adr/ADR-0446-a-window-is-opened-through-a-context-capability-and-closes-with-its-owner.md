@@ -35,9 +35,9 @@ window, who owns it, and how does it learn the window failed to open?
 
 | Fact on `main` | Where |
 |:--|:--|
-| `open_window(config, policy, root) -> Result<WindowRequest, AppWindowError>` mounts `root` in a new UI runtime with its own renderer; `open_secondary_window(config, policy)` opens a window with no content and no renderer | `crates/flui-app/src/app/runner/secondary_window.rs` |
+| `open_window(config, policy, root) -> Result<MainWindowReceipt, AppWindowError>` mounts `root` in a new UI runtime with its own renderer; `open_secondary_window(config, policy)` opens a window with no content and no renderer | `crates/flui-app/src/app/runner/secondary_window.rs` |
 | Both find the loop through `host::APP_RUNTIME`; a call off the loop is `AppWindowError::NoOwnerLoop` | the same file |
-| `open_window` returns before the window exists: native creation can wait for the window's recalled placement, installation waits for the next owner turn, and a renderer, mount or panic failure reaches the caller only through the `WindowRequest` future | `open_window_with_content_impl`, `push_completion`, `WindowRequest` in `application_control.rs` |
+| `open_window` returns before the window exists: native creation can wait for the window's recalled placement, installation waits for the next owner turn, and a renderer, mount or panic failure reaches the caller only through the `MainWindowReceipt` future | `open_window_with_content_impl`, `push_completion`, `MainWindowReceipt` in `application_control.rs` |
 | `WindowPolicy::Shared` refuses content (`AppWindowError::UnsupportedPolicy`): a UI runtime draws one presentation | `secondary_window.rs`, the content admission |
 | A window's content holds the window open with its close guard; a close the platform lets it refuse becomes a `PendingClose` | `crates/flui-view/src/close_guard.rs` |
 | An element reaches its own window through `LifecycleContext::window()`, closes it with `WindowHandle::request_close`, and reaches another window by address with the free functions `window_handle` and `request_presentation_close` | `crates/flui-view/src/window_handle.rs`, `crates/flui-app/src/app/runner/mod.rs` |
@@ -128,7 +128,7 @@ Chosen option: 2, because it is the only one that holds every driver.
   paths that serve `Shared` alone go with it. A thread per runtime, if it comes, is a field of
   `NewWindow`, not a policy enum. The change that removes them rewrites every record that still
   teaches `WindowPolicy`: ADR-0043 §4, ADR-0048 (the secondary window's detail and handler),
-  ADR-0185's `WindowRequest` paragraph, ADR-0266 §2, ADR-0305's `Shared` consequence,
+  ADR-0185's `MainWindowReceipt` paragraph, ADR-0266 §2, ADR-0305's `Shared` consequence,
   `crates/flui-app/README.md` and `docs/plans/specs/release/requirements.md`.
 - **Outside this record.** The first window and a resident application's main windows stay the
   runner's. `window_handle(address)` and `request_presentation_close(address)` stay while

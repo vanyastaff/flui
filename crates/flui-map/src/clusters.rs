@@ -318,13 +318,13 @@ pub(crate) struct ClusterPinsState {
     /// Another number once others are to be built.
     round: Signal<u64>,
     writer: WriterSource,
-    built: Rc<Built>,
+    built: Rc<WidgetBuildKey>,
     /// What it is told of, and by which map.
     follows: Option<(SceneController<Place>, Subscription)>,
 }
 
 /// What the widgets there are were built for.
-struct Built {
+struct WidgetBuildKey {
     look: Cell<Look>,
     /// The level, and what they cover.
     covers: Cell<Option<(u8, Area)>>,
@@ -337,7 +337,7 @@ impl StatefulView for ClusterPins {
         ClusterPinsState {
             round: ctx.signal(0),
             writer: ctx.writer_source(),
-            built: Rc::new(Built {
+            built: Rc::new(WidgetBuildKey {
                 look: Cell::new(self.look),
                 covers: Cell::new(None),
             }),

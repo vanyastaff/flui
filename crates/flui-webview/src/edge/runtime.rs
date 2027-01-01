@@ -52,14 +52,14 @@ impl Runtime {
         };
         match there {
             Some(environment) => asked(Ok(environment)),
-            None => self.waits(asked),
+            None => self.enqueue_waiter(asked),
         }
         if is_first {
             self.ask(folder);
         }
     }
 
-    fn waits(&self, asked: Asked) {
+    fn enqueue_waiter(&self, asked: Asked) {
         if let Environment::Asked(waiting) = &mut *self.environment.borrow_mut() {
             waiting.push(asked);
         }
@@ -71,7 +71,9 @@ impl Runtime {
             CreateCoreWebView2EnvironmentCompletedHandler,
             |asked, environment| {
                 if let Some(this) = this.upgrade() {
-                    this.answers(asked.and_then(|()| environment.ok_or_else(Error::empty)?.cast()));
+                    this.answer_waiters(
+                        asked.and_then(|()| environment.ok_or_else(Error::empty)?.cast()),
+                    );
                 }
                 Ok(())
             }
@@ -83,12 +85,12 @@ impl Runtime {
             }
         });
         if let Err(error) = asked {
-            self.answers(Err(error));
+            self.answer_waiters(Err(error));
         }
     }
 
     /// Whoever waits is told.
-    fn answers(&self, made: Result<ICoreWebView2Environment10>) {
+    fn answer_waiters(&self, made: Result<ICoreWebView2Environment10>) {
         let now = match &made {
             Ok(environment) => Environment::There(environment.clone()),
             Err(_) => Environment::None,
@@ -102,7 +104,7 @@ impl Runtime {
     }
 
     /// Edge's own process ended, and its environment with it: the next page asks for another.
-    pub(super) fn has_ended(&self) {
+    pub(super) fn on_process_ended(&self) {
         let ended = {
             let mut environment = self.environment.borrow_mut();
             let is_there = matches!(*environment, Environment::There(_));

@@ -12,7 +12,7 @@ use std::time::Duration;
 use flui_foundation::panic::{FirstPanic, commit, payload_text};
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
 use flui_platform::{
-    CopiedAside, StorageError, StorageFuture, Stored, StoredVersion, Unsupported,
+    CopiedAside, StorageError, StorageFuture, StoredValue, StoredVersion, Unsupported,
     UnsupportedReason, WriteMode,
 };
 use flui_scheduler::Instant;
@@ -107,13 +107,13 @@ struct DocumentState<D> {
     /// (one bump a nanosecond takes 584 years to overflow).
     generation: u64,
     /// The value the last applied load produced, and every value set since.
-    loaded: Option<Loaded<D>>,
+    loaded: Option<LoadedValue<D>>,
     /// The registry's last confirmed write when the last applied load
     /// issued its read: a later one means another document of this name
     /// wrote.
     committed_at_load: Option<(Revision, StoredVersion)>,
     /// The latest bytes handed to the registry.
-    published: Option<Published>,
+    published: Option<UnwrittenBytes>,
     /// The first failure since the last write that succeeded; later ones
     /// are logged.
     failure: Option<PersistError>,
@@ -141,7 +141,7 @@ struct DocumentState<D> {
 }
 
 /// A loaded value and the stored file it came from.
-struct Loaded<D> {
+struct LoadedValue<D> {
     value: Rc<D>,
     /// The version of the stored bytes, which a data write is based on.
     base: StoredVersion,
@@ -151,7 +151,7 @@ struct Loaded<D> {
 }
 
 /// Bytes handed to the registry, kept for a retry.
-struct Published {
+struct UnwrittenBytes {
     bytes: Arc<[u8]>,
     mode: WriteMode,
     revision: Revision,
@@ -437,7 +437,7 @@ impl<D: Document> Persisted<D> {
             let replaced = std::mem::replace(&mut loaded.value, Rc::new(value));
             state.failure = None;
             document.clear_busy(state);
-            state.published = Some(Published {
+            state.published = Some(UnwrittenBytes {
                 bytes: Arc::clone(&bytes),
                 mode,
                 revision,
@@ -613,7 +613,7 @@ struct LoadStart {
     /// one means the bytes read may no longer be stored.
     baseline: Option<(Revision, StoredVersion)>,
     /// The storage read.
-    read: StorageFuture<Stored>,
+    read: StorageFuture<StoredValue>,
 }
 
 impl<D: Document> OpenDocument<D> {
@@ -647,7 +647,7 @@ impl<D: Document> OpenDocument<D> {
         self: &Rc<Self>,
         generation: u64,
         baseline: Option<(Revision, StoredVersion)>,
-        outcome: Result<Loaded<D>, PersistError>,
+        outcome: Result<LoadedValue<D>, PersistError>,
         read: Option<StoredVersion>,
     ) -> Result<Rc<D>, PersistError> {
         commit(&self.state, |state, out| {
@@ -811,13 +811,13 @@ impl<D: Document> OpenDocument<D> {
             state.unreadable = None;
             state.failure = None;
             self.clear_busy(state);
-            state.published = Some(Published {
+            state.published = Some(UnwrittenBytes {
                 bytes: Arc::clone(&bytes),
                 mode,
                 revision,
             });
             state.status = SaveStatus::Saving;
-            let replaced = state.loaded.replace(Loaded {
+            let replaced = state.loaded.replace(LoadedValue {
                 value: Rc::new(value),
                 base,
                 revision,
@@ -1341,9 +1341,9 @@ fn contained_initial<D: Document>() -> Result<D, PersistError> {
 /// The document a storage read holds: [`Document::initial`] when nothing is
 /// stored, otherwise the body under a header naming this document in a
 /// format this build reads, decoded with any codec panic contained.
-fn decode_stored<D: Document>(stored: Stored) -> Result<Loaded<D>, PersistError> {
+fn decode_stored<D: Document>(stored: StoredValue) -> Result<LoadedValue<D>, PersistError> {
     let Some(bytes) = stored.bytes else {
-        return Ok(Loaded {
+        return Ok(LoadedValue {
             value: Rc::new(contained_initial::<D>()?),
             base: stored.version,
             revision: Revision::NONE,
@@ -1359,7 +1359,7 @@ fn decode_stored<D: Document>(stored: Stored) -> Result<Loaded<D>, PersistError>
     let body = &bytes[header.body_start..];
     let value = contained_step(CodecStep::Decode, || D::decode(header.version, body))?
         .map_err(PersistError::Decode)?;
-    Ok(Loaded {
+    Ok(LoadedValue {
         value: Rc::new(value),
         base: stored.version,
         revision: header.revision,

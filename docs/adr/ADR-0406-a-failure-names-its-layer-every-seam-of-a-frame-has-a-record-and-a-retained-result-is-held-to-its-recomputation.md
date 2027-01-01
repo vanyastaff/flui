@@ -7,7 +7,7 @@
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
-  to which §5 adds; its `Settled`, its end checks
+  to which §5 adds; its `StillFrame`, its end checks
   and their order stand as they are);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
   retained scene, whose content §3 compares; its §11 holds damage by containment and is a
@@ -319,8 +319,8 @@ frame's. Where one does not, §2's rule names the layer:
 | `Scene` | a scene node the patch left stale |
 | `Pixels` | what the engine kept (§5): a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
 
-`recompute` is a verb of the tester, not of `Settled`: it presents frames, so it ends any
-`Settled` the test held. It changes the tree it checks: after it the window holds a frame
+`recompute` is a verb of the tester, not of `StillFrame`: it presents frames, so it ends any
+`StillFrame` the test held. It changes the tree it checks: after it the window holds a frame
 computed whole, whether the comparison held or parted, and a test that goes on calls `settle`
 again and reads no incremental path until its next change. A window that presents no frame for
 the reassemble (it is hidden) is refused with `TestError::NotRecomputed`, not passed. The verb
@@ -369,14 +369,14 @@ the image a partial frame draws its damage over (ADR-0304 §9). A headless windo
 sink that draws nothing unless the test mounts it with a renderer.
 
 ADR-0400 §6 gives the kit one seam to the engine, `Rasterize`: a layer tree in and pixels out, by
-a renderer that keeps nothing between two calls. It stands, and `Settled::golden` compares its
+a renderer that keeps nothing between two calls. It stands, and `StillFrame::golden` compares its
 image as before. Beside it stands `Present`, the renderer of a window:
 
 ```rust
 // flui_layer::testing, re-exported by flui_testing::frame
 pub struct RasterImage { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
-/// The scene, the damage `RasterBase` composed for it and the external
+/// The scene, the damage `DamageBaseline` composed for it and the external
 /// textures with a new image.
 pub struct WindowFrame<'a> {
     pub version: &'a SceneVersion,
@@ -442,8 +442,8 @@ impl TestWindow {
   for the record. A recomputation takes none: both of its captures would record one scene from
   nothing.
 - **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
-  image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
-  `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
+  image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::DamageBaseline`.
+  `DamageBaseline::damage_for` answers what the publication damaged, the users of the frame's texture
   updates and the threshold over both, so every host and the kit's sink compose a frame's damage
   with one function. What a host does when the device does not show a frame (a stale surface, a
   lost device, a dead executor) stays its own, and

@@ -231,7 +231,7 @@ impl flui_view::ViewState<MediaQueryRoot> for MediaQueryRootState {
         &self,
         _view: &MediaQueryRoot,
         _ctx: &dyn BuildContext,
-        values: &mut flui_view::Provided<'_>,
+        values: &mut flui_view::ProvidedSlot<'_>,
     ) {
         if let Some(frame) = self.source.floating_keyboard.get() {
             values.value(FloatingKeyboard::new(frame));

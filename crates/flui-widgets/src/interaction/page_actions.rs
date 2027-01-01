@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 
 use flui_interaction::focus::FocusNode;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Provided, ProvidedValue};
+use flui_view::{BoxedView, ProvidedSlot, ProvidedValue};
 
 use super::actions::{ActionChain, EnclosingActions};
 use super::focus::enclosing_focus_parent;
@@ -164,7 +164,7 @@ impl StatelessView for PageMarkScope {
         self.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(MarksOfBar(Rc::downgrade(&self.marks)));
     }
 }

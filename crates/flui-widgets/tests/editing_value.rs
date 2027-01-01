@@ -4,9 +4,6 @@
 //!
 //! The tests write a value as text: a digit is the chip of that number, `*` a U+FFFC that is a
 //! character.
-//!
-//! The mounted ones stay on the widget harness: they hold the field's text store, which its
-//! recording input-method host keeps and the scenario tester does not give.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -24,13 +21,15 @@ use flui_platform::text::store::{
 };
 use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
+use flui_testing::scenario::Tester;
+use flui_testing::text_store_host::RecordingTextStoreHost;
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
     EditableText, EditingText, FieldLines, PlaceholderContent, PlaceholderHandle, PlaceholderId,
     SizedBox, TextEditingController,
 };
 
-use crate::common::harness::{Harness, mount_with_ime_on};
+use crate::common::{named_field, served_on};
 
 const MARK: char = '\u{FFFC}';
 
@@ -173,18 +172,15 @@ fn caret(at: usize) -> Selection {
 }
 
 /// Where the caret of the field is painted.
-fn painted_caret(field: &Field) -> TextPosition {
-    let owner = field.harness.pipeline_owner();
-    owner.with(|owner| {
-        let mut nodes = owner
-            .render_tree()
-            .iter()
-            .filter_map(|(_, node)| node.as_box());
-        nodes
-            .find_map(|node| node.render_object().downcast_ref::<RenderEditable>())
-            .expect("one field is mounted")
-            .caret_position()
-    })
+fn painted_caret(field: &mut Field) -> TextPosition {
+    let carets = field
+        .t
+        .frame()
+        .read_all::<RenderEditable, _>(RenderEditable::caret_position);
+    let [(_, caret)] = carets.as_slice() else {
+        panic!("one field is mounted: {carets:?}");
+    };
+    *caret
 }
 
 fn composing(range: Range<usize>) -> Composition {
@@ -200,7 +196,8 @@ fn raised(run: impl FnOnce()) -> bool {
 
 /// A focused field, on Linux, whose clipboard, primary selection and input method the test reads.
 struct Field {
-    harness: Harness,
+    t: Tester,
+    services: Rc<RecordingTextStoreHost>,
     controller: TextEditingController,
     /// What `on_changed` heard.
     changed: Rc<RefCell<Vec<String>>>,
@@ -231,16 +228,19 @@ impl Field {
         let node = FocusNode::with_debug_label("field with chips");
         let changed = Rc::new(RefCell::new(Vec::new()));
         let heard = Rc::clone(&changed);
-        let mut harness = mount_with_ime_on(
-            configure(EditableText::new(controller.clone(), Rc::clone(&node)))
-                .on_changed(move |_ctx, text| heard.borrow_mut().push(text.to_owned())),
+        let mut t = served_on(
+            named_field(
+                configure(EditableText::new(controller.clone(), Rc::clone(&node)))
+                    .on_changed(move |_ctx, text| heard.borrow_mut().push(text.to_owned())),
+            ),
             TargetPlatform::Linux,
         );
         let _ = node.request_focus();
-        harness.enable_semantics();
-        harness.tick();
+        t.pump();
+        let services = t.platform().text_services();
         let field = Self {
-            harness,
+            t,
+            services,
             controller,
             changed,
             platform: Rc::default(),
@@ -255,8 +255,8 @@ impl Field {
     }
 
     fn store(&self) -> Rc<dyn TextStore> {
-        self.harness
-            .active_text_store()
+        self.services
+            .focused_store()
             .expect("the focused field is the active client")
     }
 
@@ -280,34 +280,31 @@ impl Field {
     /// A command chord, and what it brings by the next turn of the owner.
     fn chord(&mut self, character: &str) -> bool {
         let handled = self.press(character);
-        self.harness.tick();
+        self.t.pump();
         handled
     }
 
-    fn press(&self, character: &str) -> bool {
+    fn press(&mut self, character: &str) -> bool {
         let event = KeyEventBuilder::new(Code::KeyC)
             .key(Key::character(character))
             .state(KeyState::Down(KeyPress::First))
             .modifiers(Modifiers::CONTROL)
             .build();
-        self.harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled()
+        self.t.platform().key(event)
     }
 
     /// Assistive technology sets the field's value.
     fn set_by_assistive_technology(&mut self, text: &str) {
-        let tree = self.harness.a11y_tree().expect("published semantics");
+        let tree = self.t.platform().accessibility_tree();
         let node = tree.find(Role::TextInput).expect("the field").id();
-        let done = self.harness.invoke_semantics_action(ActionRequest {
+        let done = self.t.platform().accessibility_action(ActionRequest {
             action: Action::SetValue,
             target_tree: TreeId::ROOT,
             target_node: node,
             data: Some(ActionData::Value(text.into())),
         });
         assert_eq!(done.expect("it is published"), ActionOutcome::Performed);
-        self.harness.tick();
+        self.t.pump();
     }
 
     /// An input method, or the journal's replay, writes the whole document.
@@ -319,7 +316,7 @@ impl Field {
                 .replace(whole.expect("ordered"), &text)
                 .expect("in range");
         });
-        self.harness.tick();
+        self.t.pump();
     }
 }
 
@@ -353,7 +350,7 @@ fn assert_whole_writes(rows: &[(&str, &str, &str)]) {
                 ids(&field).iter().all(|chip| had.contains(chip)),
                 "{row}: under the id it had"
             );
-            field.harness.tick();
+            field.t.pump();
             assert_eq!(field.platform_text(), marked(text), "{row}");
         }
     }
@@ -453,28 +450,28 @@ fn a_content_is_dropped_when_nothing_can_show_its_chip() {
 /// read-only, and where it was handed another controller.
 #[test]
 fn a_mounted_field_keeps_no_content_its_value_let_go() {
-    type Lose = fn(&mut Harness, &TextEditingController, &Rc<FocusNode>);
+    type Lose = fn(&mut Tester, &TextEditingController, &Rc<FocusNode>);
     let set_text: Lose = |_, controller, _| controller.set_text("plain");
-    let blurred: Lose = |harness, controller, node| {
+    let blurred: Lose = |t, controller, node| {
         let _ = node.request_focus();
-        harness.tick();
+        t.pump();
         controller.insert_str("x");
-        harness.tick();
+        t.pump();
         node.unfocus();
-        harness.tick();
+        t.pump();
         controller.set_text("plain");
     };
-    let another: Lose = |harness, controller, node| {
+    let another: Lose = |t, controller, node| {
         let _ = node.request_focus();
-        harness.tick();
+        t.pump();
         controller.insert_str("x");
-        harness.tick();
+        t.pump();
         node.unfocus();
-        harness.tick();
-        harness.swap_root(EditableText::new(
+        t.pump();
+        t.replace_root(named_field(EditableText::new(
             TextEditingController::new(),
             Rc::clone(node),
-        ));
+        )));
     };
     for (name, read_only, lose) in [
         ("never focused", false, set_text),
@@ -487,13 +484,14 @@ fn a_mounted_field_keeps_no_content_its_value_let_go() {
         let controller = TextEditingController::with_value(value_of("a01", chips));
         let node = FocusNode::with_debug_label("field with counted chips");
         let field = EditableText::new(controller.clone(), Rc::clone(&node)).read_only(read_only);
-        let mut harness = mount_with_ime_on(field, TargetPlatform::Linux);
-        harness.tick();
+        let mut t = served_on(named_field(field), TargetPlatform::Linux);
+        t.pump();
         assert_eq!(alive_of(&alive), 2, "{name}");
-        lose(&mut harness, &controller, &node);
+        lose(&mut t, &controller, &node);
         drop(controller);
-        harness.tick();
+        t.pump();
         assert_eq!(alive_of(&alive), 0, "{name}");
+        t.finish();
     }
 }
 
@@ -573,7 +571,7 @@ fn a_placeholders_content_runs_with_the_controller_released() {
     assert_eq!(written(&field.controller), "ab");
     assert_eq!(*field.changed.borrow(), ["ab"], "the owner still heard it");
     assert!(
-        raised(|| field.harness.tick()),
+        raised(|| field.t.pump()),
         "a store keeps an owner's failure for the owner's turn"
     );
     field.edit(|session| {
@@ -624,7 +622,7 @@ fn a_content_a_lock_was_last_to_hold_goes_when_the_lock_is_released() {
         }
         assert_eq!(taken.get(), Some(true), "{lock:?}");
         assert_eq!(written(&field.controller), "plain", "{lock:?}");
-        assert!(raised(|| field.harness.tick()), "{lock:?}: kept for later");
+        assert!(raised(|| field.t.pump()), "{lock:?}: kept for later");
         *store.borrow_mut() = None;
         field.edit(|session| {
             session.insert_at_selection("!").expect("in range");
@@ -665,7 +663,7 @@ fn a_content_let_go_as_the_platform_hears_goes_at_once() {
         gone: Rc::clone(&gone),
     })));
     own.insert_str("b");
-    field.harness.tick();
+    field.t.pump();
     assert_eq!(gone.get(), Some(true));
     assert_eq!(written(&own), "");
 }
@@ -677,7 +675,7 @@ fn a_content_let_go_as_the_platform_hears_goes_at_once() {
 #[test]
 fn pasting_an_object_replacement_character_adds_no_placeholder() {
     let paste: fn(&mut Field, String) = |field, text| {
-        field.harness.clipboard().set_text(text);
+        field.t.platform().clipboard().set_text(text);
         assert!(field.chord("v"));
     };
     let set_text: fn(&mut Field, String) = |field, text| {
@@ -697,7 +695,7 @@ fn pasting_an_object_replacement_character_adds_no_placeholder() {
         for (before, after) in [("a", "ax*y"), ("0a", "0ax*y"), ("a0", "a0x*y")] {
             let mut field = Field::new(before);
             write(&mut field, marked("x*y"));
-            field.harness.tick();
+            field.t.pump();
             assert_eq!(written(&field.controller), after, "{name} into {before:?}");
             assert_eq!(field.platform_text(), marked(after), "{name}");
         }
@@ -778,11 +776,11 @@ fn a_write_that_changes_its_count_of_object_characters_removes_its_chips() {
     assert_eq!(written(&field.controller), "0x2");
     assert!(field.controller.undo());
     select(&field.controller, 1..4);
-    field.harness.clipboard().set_text(marked("**"));
+    field.t.platform().clipboard().set_text(marked("**"));
     assert!(field.chord("v"));
     assert_eq!(written(&field.controller), "0**2");
     assert!(field.controller.undo());
-    field.harness.tick();
+    field.t.pump();
     field.edit(|session| {
         session.replace(units(1..4), "").expect("in range");
     });
@@ -798,7 +796,7 @@ fn an_id_only_change_reaches_on_changed_and_not_the_platform() {
         .controller
         .insert_placeholder(Chip::new(1))
         .expect("an id is left");
-    field.harness.tick();
+    field.t.pump();
     assert_eq!(written(&field.controller), "a1b");
     assert!(
         field.changed.borrow().is_empty(),
@@ -813,7 +811,7 @@ fn an_id_only_change_reaches_on_changed_and_not_the_platform() {
     // What is reported next is told from the value the platform holds.
     field.controller.set_caret_byte_offset(byte("a0b", 3));
     field.controller.insert_str("x");
-    field.harness.tick();
+    field.t.pump();
     let [change] = field.platform.borrow()[..] else {
         panic!("one change: {:?}", field.platform.borrow());
     };
@@ -1278,7 +1276,7 @@ fn a_lock_that_writes_nothing_leaves_the_chips() {
                 session.replace(units(range), text).expect("in range");
             }
         });
-        field.harness.tick();
+        field.t.pump();
         assert_eq!(field.controller.value(), before, "{writes:?}");
         assert!(field.changed.borrow().is_empty(), "{writes:?}");
         assert!(!field.controller.can_undo(), "{writes:?}");
@@ -1372,8 +1370,8 @@ fn copying_across_a_chip_leaves_it_out() {
     select(&field.controller, 0..6);
     assert_eq!(field.controller.selected_text(), marked("ab*c"));
     assert!(field.chord("c"));
-    assert_eq!(field.harness.clipboard().text(), Some(marked("ab*c")));
-    let primary = field.harness.primary_selection();
+    assert_eq!(field.t.platform().clipboard().text(), Some(marked("ab*c")));
+    let primary = field.t.platform().primary_selection();
     assert!(primary.is_claimed());
     assert_eq!(primary.text(), Some(marked("ab*c")));
     assert_eq!(written(&field.controller), "a0b*1c");
@@ -1384,37 +1382,40 @@ fn a_cut_removes_the_chips_of_its_selection() {
     let mut field = Field::new("a0b1c");
     select(&field.controller, 1..4);
     assert!(field.chord("x"));
-    assert_eq!(field.harness.clipboard().text().as_deref(), Some("b"));
+    assert_eq!(field.t.platform().clipboard().text().as_deref(), Some("b"));
     assert_eq!(written(&field.controller), "ac");
 
     // Chips alone have no text for the clipboard to take, so nothing is awaited or written, and
     // a copy of them is no copy.
-    let field = Field::new("a01c");
-    field.harness.clipboard().set_text("other");
+    let mut field = Field::new("a01c");
+    field.t.platform().clipboard().set_text("other");
     select(&field.controller, 1..3);
     assert!(!field.press("c"), "nothing to copy");
     assert!(field.press("x"), "the cut is performed");
     assert_eq!(written(&field.controller), "ac", "at once");
     assert_eq!(*field.changed.borrow(), ["ac"]);
-    assert_eq!(field.harness.clipboard().text().as_deref(), Some("other"));
+    assert_eq!(
+        field.t.platform().clipboard().text().as_deref(),
+        Some("other")
+    );
 
     // Another chip in the place of the one that was cut, before the clipboard answers.
     let mut field = Field::new("a0c");
-    let hold = field.harness.clipboard().hold_writes();
+    let hold = field.t.platform().clipboard().hold_writes();
     select(&field.controller, 0..3);
     assert!(field.press("x"));
     assert_eq!(hold.held(), 1);
     field.controller.set_value(value("a1c"));
     select(&field.controller, 0..3);
     drop(hold);
-    field.harness.tick();
+    field.t.pump();
     assert_eq!(written(&field.controller), "a1c", "it cut another value");
 }
 
 #[test]
 fn a_selection_of_chips_alone_claims_no_primary_selection() {
-    let field = Field::new("a01c");
-    let primary = field.harness.primary_selection();
+    let mut field = Field::new("a01c");
+    let primary = field.t.platform().primary_selection();
     primary.select("other");
     select(&field.controller, 1..3);
     assert!(!primary.is_claimed());
@@ -1449,22 +1450,22 @@ fn a_chip_in_a_mounted_field_counts_as_one_character() {
     ];
     for (role, configure, shown) in fields {
         let mut field = Field::configured(controller("a0b"), configure);
-        let tree = field.harness.a11y_tree().expect("published semantics");
+        let tree = field.t.platform().accessibility_tree();
         let node = tree.find(role).expect("the field");
         assert_eq!(node.value(), Some(shown.as_str()), "{role:?}");
 
         field.controller.set_caret_byte_offset(1);
         field.controller.move_caret_right();
         assert_eq!(field.controller.caret_byte_offset(), byte("a0b", 2));
-        field.harness.tick();
+        field.t.pump();
         field.edit(|session| {
             session.insert_at_selection("x").expect("in range");
         });
-        field.harness.tick();
+        field.t.pump();
         assert_eq!(written(&field.controller), "a0xb", "{role:?}");
         field.controller.backspace();
         field.controller.backspace();
-        field.harness.tick();
+        field.t.pump();
         assert_eq!(written(&field.controller), "ab", "{role:?}");
     }
 }
@@ -1507,7 +1508,7 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
                     session.replace(*range, text).expect("in range");
                 }
             });
-            field.harness.tick();
+            field.t.pump();
             let row = format!("{before:?} in {lines:?}");
             assert_eq!(written(&field.controller), after, "{row}");
             assert!(ids(&field).iter().all(|id| had.contains(id)), "{row}");
@@ -1644,13 +1645,13 @@ fn a_session_leaves_the_caret_beside_what_it_wrote() {
     for (what, locks, offset, affinity) in rows {
         let mut field = Field::new("abcde");
         field.controller.set_caret_byte_offset(2);
-        field.harness.tick();
+        field.t.pump();
         for lock in locks {
             field.edit(*lock);
-            field.harness.tick();
+            field.t.pump();
         }
         assert_eq!(
-            painted_caret(&field),
+            painted_caret(&mut field),
             TextPosition::new(offset, affinity),
             "{what}"
         );
@@ -1680,9 +1681,9 @@ fn a_placeholder_leaves_the_caret_beside_it() {
         .controller
         .insert_placeholder(Chip::new(1))
         .expect("an id is left");
-    field.harness.tick();
+    field.t.pump();
     let after = TextPosition::upstream(1 + MARK.len_utf8());
-    assert_eq!(painted_caret(&field), after);
+    assert_eq!(painted_caret(&mut field), after);
 
     let mut field = Field::new("1abc");
     let end = marked("1ab").len();
@@ -1696,8 +1697,8 @@ fn a_placeholder_leaves_the_caret_beside_it() {
         .next();
     let chip = chip.expect("the value holds the chip");
     assert!(field.controller.remove_placeholder(chip));
-    field.harness.tick();
-    assert_eq!(painted_caret(&field), TextPosition::upstream(3));
+    field.t.pump();
+    assert_eq!(painted_caret(&mut field), TextPosition::upstream(3));
 }
 
 /// The platform finds the caret where the field paints it, not at the other end of a run that
@@ -1714,7 +1715,7 @@ fn a_platform_finds_the_caret_where_it_is_painted() {
     let mut field = Field::new("\u{5D0}\u{5D1}");
     field.controller.set_caret_byte_offset(0);
     field.controller.insert_str("abc");
-    field.harness.tick();
+    field.t.pump();
     let left = |at: usize| {
         let store = field.store();
         let rect = store.read_now(move |session| session.rect_for_range(units(at..at)));

@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::agent::drive_session;
 use crate::build::platform::BuildUnit;
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 
@@ -21,7 +21,7 @@ mod show;
 
 /// The trace a drive session keeps, as `flui drive session start` was asked for it.
 #[derive(Debug, Clone, clap::Args)]
-pub(super) struct Kept {
+pub(super) struct TraceRequest {
     /// Keep a trace of the session in this new directory, such as `login.flui-trace`:
     /// `flui drive trace show` tells what each step did, and `flui drive trace codegen` writes a test
     /// from it
@@ -38,7 +38,7 @@ pub(super) struct Kept {
     keep_captures: bool,
 }
 
-impl Kept {
+impl TraceRequest {
     pub(super) fn options(&self) -> Option<TraceOptions> {
         let dir = self.dir.as_ref()?;
         Some(

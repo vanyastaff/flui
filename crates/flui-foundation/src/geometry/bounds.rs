@@ -53,7 +53,7 @@ use std::{
 
 use super::{
     Corner, Edges, Point, Rect, Size,
-    traits::{CoordinateSpace, NumericUnit},
+    coordinate::{CoordinateSpace, NumericUnit},
 };
 
 /// Axis-aligned bounding rectangle defined by origin and size.
@@ -611,9 +611,9 @@ impl Bounds<f64> {
 // Trait Implementations
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Bounds<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Bounds<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -621,9 +621,9 @@ where
     }
 }
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Bounds<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Bounds<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
@@ -643,7 +643,7 @@ impl<T: CoordinateSpace> Bounds<T> {
     #[must_use]
     pub fn is_empty(&self) -> bool
     where
-        T: super::traits::IsZero + PartialOrd,
+        T: super::coordinate::IsZero + PartialOrd,
     {
         self.size.width.is_zero()
             || self.size.height.is_zero()

@@ -191,7 +191,7 @@ impl TaggedSealedCount {
 // flui_foundation::id
 pub trait Marker: 'static + Debug {}                 // as today, for every id
 pub trait GenDomain: Marker { type Key: KeyForm; }   // the marker of a generational domain
-pub trait KeyForm: form::Closed { const SLOT_BITS: u32; }    // `form` is private
+pub trait KeyForm: form::Sealed { const SLOT_BITS: u32; }    // `form` is private
 pub enum PlainKey {}                                 // 32 slot bits, a `Generation` above them
 pub enum SealedKey {}                                // 26 slot bits, a count and a seal above
 pub struct GenId<T: GenDomain>(/* NonZeroU64 */);
@@ -404,7 +404,7 @@ impl PipelineOwner {
   the epoch, and stays 16 bytes, which its `const` assertion holds (`:41`). A later table cannot
   store less by mistake, since a sealed key
   offers no count but as a name.
-- **What the owner keeps of an argument is a `Held`.** `Held` has no constructor but
+- **What the owner keeps of an argument is a `ResolvedId`.** `ResolvedId` has no constructor but
   `RenderTree::held`, which resolves, and one read, `id`. The three entries that keep an id
   past the call are typed by it, so none of them stores an id the tree does not hold:
   - `with_teardown`: a foreign or stale member is dropped at `begin_teardown` and evicts
@@ -415,20 +415,20 @@ impl PipelineOwner {
     holds what was asked, `None` included, as `set_render_children` answers whether it wrote
     (`owner/tree_edit.rs:40`). Without the resolve a foreign id would differ from the root
     where today it is equal, and the owner's real root would stop being laid out, painted and
-    hit as the root. `root_id` answers `Option<RenderId>` as today, through `Held::id`.
+    hit as the root. `root_id` answers `Option<RenderId>` as today, through `ResolvedId::id`.
   - `with_batched_removals(parent, f)`: a parent the tree does not hold opens no batch and `f`
     runs unbatched, as it does when a batch is open for another parent.
 
-  A `Held` says the id resolved when it was taken, not that it still does: the root slot is
+  A `ResolvedId` says the id resolved when it was taken, not that it still does: the root slot is
   cleared when its node is removed (`owner/tree_edit.rs:371-373`), and a batch and a teardown
   end with their call. **A question put to kept state resolves first, then asks.** A member of the
   open teardown is marked in its slot, which is cleared when its node leaves, so
   `teardown_takes(id)` (`NodeSlab::in_teardown_with_parent`) resolves the id and its parent and
   reads the two marks, and an id or a parent that no longer resolves is not taken: a parent that
   has left the tree removes nothing with it. An argument compared with the batch's parent or the root slot
-  is resolved to a `Held` first (`begin_removal_batch`, `set_root_id`), and an id a walk or
-  the tree's own links produced is compared through `Held::id`, as the six passes compare the
-  root. No second way to make a `Held` exists for a query.
+  is resolved to a `ResolvedId` first (`begin_removal_batch`, `set_root_id`), and an id a walk or
+  the tree's own links produced is compared through `ResolvedId::id`, as the six passes compare the
+  root. No second way to make a `ResolvedId` exists for a query.
 
   The dirty lists and the paint queue are written by the scheduler's commits, which take the
   tree and resolve first (`pipeline/scheduler.rs:275-281`, `:390-397`), and
@@ -436,7 +436,7 @@ impl PipelineOwner {
   (`owner/layout.rs:631`) and asked by the full key (`pipeline/owner.rs:493-501`). The test of
   the Targets table holds a row for each of the 50. A method added later has no row until its
   author writes one, so the rule is one a reader holds (Migration): owner state that keeps an
-  argument is a `Held`, and the method gets its row.
+  argument is a `ResolvedId`, and the method gets its row.
 - **A fixture id that names an occupant is a test's mistake, and a testing build says so.**
   Under `cfg(any(test, feature = "testing"))` a resolve that misses on a seal-0 id whose slot
   is occupied at the id's count panics and names the fix: the test meant the node and holds an
@@ -815,7 +815,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 - Bad, because a table holds at most 4 095 render owners at once, and a bench that keeps more
   alive is refused at its first run, by a panic and not by CI, which runs no bench.
 - Bad, because a later by-id entry that keeps its id is closed only if its state is typed
-  `Held`: the compiler holds the three of today, and a fourth is held by a rule a reader
+  `ResolvedId`: the compiler holds the three of today, and a fourth is held by a rule a reader
   holds (Migration), since its row of the test exists only once its author writes it.
 - Bad, because `set_root_id` answers a `bool` its callers did not have to read before, and an
   id the tree does not hold no longer vacates the root.
@@ -846,7 +846,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `from_u64`, `generation` or `new_gen` on a `RenderId`, and no integer from an `ArenaSeal` or
   a `SealedCount`), `a_key_form_is_not_implemented_outside_its_crate.rs`. `tests/compile_fail`
   of `flui-rendering`: `default_render_tree.rs`, beside `default_pipeline.rs`. The `const`
-  assertions of §7 and of the Targets table. `Held` has one constructor, and the root slot,
+  assertions of §7 and of the Targets table. `ResolvedId` has one constructor, and the root slot,
   the batch's parent and the teardown's members are typed by it. Outside a testing build a
   sealed ledger has one constructor, `lease`, and no function takes a table. The sealed
   ledger has no `mint_recycled`: a slot steps in `commit` alone.
@@ -897,7 +897,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   equals an id the second owner minted.
   `a_first_occupant_on_a_returned_seal_is_named_with_its_count`, on a table of its own set up
   the same way.
-  The teardown's queries through `Held` are held by the five tests it has
+  The teardown's queries through `ResolvedId` are held by the five tests it has
   (`crates/flui-rendering/tests/subtree_removal.rs:429-544`), which stay as they are.
   `a_detached_batch_and_a_layout_premise_of_another_owner_are_refused`.
   `a_render_object_is_named_outside_its_owner_by_slot_and_count`.
@@ -936,7 +936,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   every generational marker but `Render`, the three outside the crate included
   (`crates/flui-engine/src/device/slot.rs:14`, `crates/flui-layer/src/scene/id.rs:114`,
   `crates/flui-semantics/src/regions.rs:66`). `flui-rendering`: the slab's ledger, the
-  constructors, `render_id_named`, `Held` and the three fields typed by it, `set_root_id`'s
+  constructors, `render_id_named`, `ResolvedId` and the three fields typed by it, `set_root_id`'s
   answer, the inbox entry, the testing build's panic. `flui-layer`: the pairing key.
   `flui-runtime`: the refusals of §3 and `RenderOwners`.
 - Each `as_u64`, `from_u64`, `generation` and `new_gen` of a `RenderId` stops compiling and is
@@ -1022,7 +1022,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   (`crates/flui-semantics/src/accesskit_translation.rs:1521-1524`) stops compiling and is
   decided as the paragraph on `new_gen` above says.
 - New in the same change: in `docs/agents/render.md` a rule a reader holds, that owner state
-  which keeps an id from an argument is a `Held` and its method gets a row in
+  which keeps an id from an argument is a `ResolvedId` and its method gets a row in
   `a_render_id_of_another_owner_resolves_nowhere`; in `docs/agents/tests.md` a rule a reader
   holds, that a bench whose input holds an owner names a batch below 4 095, and the same in
   "Benchmarks" of `docs/testing.md`; a `docs/gaps.md` entry for the element tree; a
@@ -1104,7 +1104,7 @@ Six more forms of this option were weighed and left out.
   published number forbidden by a lint or by a list of seams. `NodeId(id.bits())` would
   compile, and nothing needs the number: every key use orders, compares or hashes, which the
   id does (§1).
-- `Held` on every queue and list of the owner, so that no state of it holds a bare id. The
+- `ResolvedId` on every queue and list of the owner, so that no state of it holds a bare id. The
   dirty lists and the paint queue are filled by commits that resolve first, and their unit
   tests fill them with fixture ids and no tree; the three places an argument is kept are
   typed, and the rest is a row each of the test.

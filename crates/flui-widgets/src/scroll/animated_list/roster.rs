@@ -17,7 +17,7 @@ use flui_objects::PlacementSlot;
 use flui_view::{BoxedView, RebuildHandle};
 
 use crate::motion::Transition;
-use crate::support::retirement::Terminal;
+use crate::retirement::Terminal;
 
 /// Builds the view of one item.
 pub(super) type ItemBuilder<T> = Rc<dyn Fn(&T) -> BoxedView>;
@@ -139,7 +139,7 @@ where
 /// What the lazy item builder reads of an entry. One build hands the sliver
 /// closures holding these, so they outlive the entry's place in the roster
 /// until the sliver's next update.
-pub(super) struct Shown<T> {
+pub(super) struct BuilderEntry<T> {
     item: RefCell<Terminal<Rc<T>>>,
     builder: RefCell<Terminal<ItemBuilder<T>>>,
     /// The entry's presence, eased by the transition's curve: `0` absent,
@@ -152,7 +152,7 @@ pub(super) struct Shown<T> {
     pub(super) entrance: Option<(usize, usize)>,
 }
 
-impl<T> Shown<T> {
+impl<T> BuilderEntry<T> {
     /// The item's view. The item and builder are cloned out before the
     /// builder runs, so it may reach this entry again.
     pub(super) fn view(&self) -> BoxedView {
@@ -175,7 +175,7 @@ impl<T> Shown<T> {
 /// was dropped.
 pub(super) struct Entry<T, K> {
     pub(super) key: K,
-    pub(super) shown: Rc<Shown<T>>,
+    pub(super) shown: Rc<BuilderEntry<T>>,
     /// Drives `shown.progress`.
     driver: DrivenController,
     status: Option<Subscription>,
@@ -207,7 +207,7 @@ impl<T, K> Entry<T, K> {
             Rc::new(CurvedAnimation::new(linear, transition.run_curve()));
         let entry = Self {
             key,
-            shown: Rc::new(Shown {
+            shown: Rc::new(BuilderEntry {
                 item: RefCell::new(Terminal::new(item)),
                 builder: RefCell::new(Terminal::new(builder)),
                 progress,

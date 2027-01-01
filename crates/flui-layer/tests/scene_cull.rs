@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect,
-    DamageRegion, Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
+    DamageRegion, EffectLayer, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
     LayerLink, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, TransformLayer,
 };
 use flui_painting::Canvas;
@@ -212,14 +212,14 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
 }
 
 /// An effect of a [`long_content`].
-fn long_effect(rng: &mut Rng) -> Effect {
+fn long_effect(rng: &mut Rng) -> EffectLayer {
     match rng.below(3) {
-        0 => Effect::from(TransformLayer::at_rest(
+        0 => EffectLayer::from(TransformLayer::at_rest(
             Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
                 * Matrix4::rotation_z(rng.coord(100) / 100.0),
         )),
-        1 => Effect::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
-        _ => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        1 => EffectLayer::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
+        _ => EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             1.0 + rng.coord(8),
         )))),
     }
@@ -370,6 +370,153 @@ pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
     }
 }
 
+/// Checks that each chunk and child boundary of `held` outside an effect, however deep, can land where
+/// `cull` asks, asked about alone, unless it draws nothing. Marks `deeper` at a boundary inside.
+fn assert_all_lands<'v>(
+    version: &'v SceneVersion,
+    cull: &impl Fn() -> SubtreeCull<'v>,
+    held: SceneNodeId,
+    deeper: &Goal,
+    name: &str,
+) {
+    let entries = version.node(held).expect("a node").content().entries();
+    for (position, entry) in entries.iter().enumerate() {
+        if entry.parent().is_some() {
+            continue;
+        }
+        let at = address(held, position);
+        let nothing = match entry {
+            Entry::Chunk { chunk, .. } => chunk.draws_nothing(),
+            Entry::Slot { node, .. } => version.node(*node).expect("a child").draws_nothing(),
+            Entry::Effect { .. } => continue,
+        };
+        if nothing {
+            continue;
+        }
+        assert_eq!(cull().missed(at), 0, "{name}: {at:?}");
+        if let Entry::Slot { node, .. } = entry {
+            deeper.reach();
+            assert_all_lands(version, cull, *node, deeper, name);
+        }
+    }
+}
+
+/// Where a cull says that all of a child boundary lands in what it asks about, each part of it does,
+/// so a walk that asks about none of them enters what one that asks enters. A clip that cuts the
+/// boundary, and an edge of it outside, have the cull say no.
+pub(crate) fn a_boundary_a_cull_holds_lands_whole() {
+    let goals = Goals::new();
+    let deeper = goals.must("a boundary inside a held one was asked about");
+    let of_region = goals.must("a region held a boundary in one of its rects");
+    let cut = goals.must("a boundary that meets the rect was not held");
+    for case in 0..4_000_u64 {
+        let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut rng = Rng(seed);
+        let owner = random_scene(&mut rng);
+        let version = owner.current();
+        let near = Rect::from_xywh(0.0, 0.0, 200.0 + rng.coord(600), 200.0 + rng.coord(400));
+        let mut region = Region::new(
+            DamageRect::try_enclosing(near, SURFACE.size)
+                .expect("finite")
+                .expect("on the surface"),
+        );
+        if rng.below(2) == 0 {
+            let far = Rect::from_xywh(near.right() + 20.0, near.bottom() + 20.0, 9.0, 9.0);
+            if let Ok(Some(far)) = DamageRect::try_enclosing(far, SURFACE.size) {
+                region.insert(far);
+            }
+        }
+        let name = format!("case {case} (seed {seed:#x})");
+        let mut cull = version.region_cull(&region);
+        let root = version.root();
+        walk(version, &mut cull, root, &mut |cull, at, entry, missed| {
+            let Entry::Slot { node: child, .. } = entry else {
+                return;
+            };
+            if missed > 0 {
+                return;
+            }
+            if cull.holds(*child) {
+                of_region.reach_if(region.rects().len() > 1);
+                let alone = || version.region_cull(&region);
+                assert_all_lands(version, &alone, *child, &deeper, &format!("{name}, {at:?}"));
+            } else {
+                cut.reach();
+            }
+        });
+    }
+}
+
+/// The rows of a list under the clip of its viewport, each a boundary: the list is not held, since the
+/// clip cuts it, a row the clip leaves whole is, and the row it cuts is not.
+pub(crate) fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let (root, list) = (writer.current().root(), writer.mint_node());
+    let rows = [(); 4].map(|()| writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    for (index, &row) in (0_u32..).zip(&rows) {
+        let mut own = BoundaryContent::builder();
+        own.chunk(chunk(
+            10 + index,
+            version,
+            Rect::from_xywh(0.0, 0.0, 50.0, 20.0),
+        ));
+        writer.push(publish(row, own.finish()));
+        writer.push(place(row, 0.0, f64::from(index) * 20.0));
+        content.slot(row);
+    }
+    writer.push(publish(list, content.finish()));
+    writer.push(place(list, 0.0, 0.0));
+    let mut content = BoundaryContent::builder();
+    let viewport = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 50.0, 50.0), Clip::HardEdge);
+    content.push_effect(EffectLayer::from(viewport), RenderId::new(1), 0);
+    content.slot(list);
+    content.pop_effect();
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("a list applies");
+    let version = owner.current();
+
+    let mut cull = version.subtree_cull(Rect::from_xywh(0.0, 0.0, 400.0, 400.0));
+    let mut answers = Vec::new();
+    walk(version, &mut cull, root, &mut |cull, _, entry, missed| {
+        if let Entry::Slot { node, .. } = entry {
+            answers.push((missed, cull.holds(*node)));
+        }
+    });
+    assert_eq!(
+        answers,
+        [(0, false), (0, true), (0, true), (0, false), (1, false)],
+        "the list, two whole rows, the row the clip cuts and the one below it"
+    );
+}
+
+/// A walk that stood under a clip and goes on to a child beside it, without asking about its slot,
+/// reads the child outside the clip.
+pub(crate) fn a_child_beside_a_clip_is_not_cut_by_it() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let (root, child) = (writer.current().root(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut own = BoundaryContent::builder();
+    own.chunk(chunk(2, version, Rect::from_xywh(40.0, 40.0, 10.0, 10.0)));
+    writer.push(publish(child, own.finish()));
+    writer.push(place(child, 0.0, 0.0));
+    let mut content = BoundaryContent::builder();
+    let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), Clip::HardEdge);
+    content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
+    content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    content.pop_effect();
+    content.slot(child);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("a clip and a child apply");
+
+    let mut cull = (owner.current()).subtree_cull(Rect::from_xywh(0.0, 0.0, 400.0, 400.0));
+    assert_eq!(cull.missed(address(root, 1)), 0, "the chunk in the clip");
+    assert_eq!(cull.missed(address(child, 0)), 0, "the chunk beside it");
+}
+
 /// A chunk lands through its node's placement; an address that names no chunk
 /// meets no rect, one that names no entry of the version is not stepped over,
 /// and an entry of a node nothing slots is stepped over alone.
@@ -433,20 +580,20 @@ pub(crate) fn an_address_is_read_where_its_node_stands() {
 /// is entered, and what it holds is asked about.
 pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     let translate =
-        |x: f64| Effect::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)));
+        |x: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)));
     let clip = |right: f64| {
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(0.0, 0.0, right, 50.0),
             Clip::HardEdge,
         ))
     };
     let blur = || {
-        Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             4.0,
         ))))
     };
     let smear = || {
-        Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
             FilterLength::new(4.0),
             FilterLength::new(4.0),
             TileMode::Clamp,
@@ -454,22 +601,23 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     };
     let magnify = |by: f64| {
         let magnifier = ImageFilter::try_magnify(Point::ZERO, by).expect("a finite magnifier");
-        Effect::from(ImageFilterLayer::new(magnifier))
+        EffectLayer::from(ImageFilterLayer::new(magnifier))
     };
     let dilate = |radius: f64| {
         let radius = FilterLength::try_new(radius).expect("a finite radius");
-        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(radius)))
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::dilate(radius)))
     };
-    let scale = |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+    let scale =
+        |x: f64, y: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let backdrop = || {
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
         ))
     };
     let link = LayerLink::new();
-    let follower = || Effect::from(FollowerLayer::new(link));
+    let follower = || EffectLayer::from(FollowerLayer::new(link));
     /// What stands under the innermost effect of a row.
     #[derive(Clone, Copy)]
     enum Held {
@@ -485,7 +633,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     // the rect asked about, one pixel wide, the entries stepped over from the
     // outermost effect, of the effects, the square or slot, and a square after
     // them far off to the right)
-    let rows: [(&str, Vec<Effect>, Held, f64, usize); 21] = [
+    let rows: [(&str, Vec<EffectLayer>, Held, f64, usize); 21] = [
         (
             "moved onto the rect",
             vec![translate(100.0)],
@@ -682,10 +830,10 @@ pub(crate) fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
     let mut content = BoundaryContent::builder();
-    let turn = Effect::from(TransformLayer::at_rest(turned));
+    let turn = EffectLayer::from(TransformLayer::at_rest(turned));
     content.push_effect(turn, RenderId::new(1), 0);
     let clip = ClipRectLayer::new(Rect::from_ltrb(0.0, 0.0, 10.0, 1.0), Clip::AntiAlias);
-    content.push_effect(Effect::from(clip), RenderId::new(1), 1);
+    content.push_effect(EffectLayer::from(clip), RenderId::new(1), 1);
     content.chunk(chunk(2, version, Rect::from_ltrb(0.0, -10.0, 1.0, 1.0)));
     content.pop_effect();
     content.pop_effect();
@@ -711,7 +859,7 @@ pub(crate) fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
 /// backdrop under them all read it there.
 pub(crate) fn nested_turns_land_what_they_hold_on_the_plane() {
     use std::f64::consts::{FRAC_PI_3, FRAC_PI_4};
-    let turned = |by: f64| Effect::from(TransformLayer::at_rest(Matrix4::rotation_y(by)));
+    let turned = |by: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::rotation_y(by)));
     let covers = |owner: &SceneOwner, right: f64, bottom: f64| match owner.patch_damage() {
         DamageRegion::Region(region) => region.rects().iter().any(|rect| {
             (rect.left(), rect.top()) == (0, 0)
@@ -740,7 +888,7 @@ pub(crate) fn nested_turns_land_what_they_hold_on_the_plane() {
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
             );
-            content.push_effect(Effect::from(backdrop), RenderId::new(1), 2);
+            content.push_effect(EffectLayer::from(backdrop), RenderId::new(1), 2);
             for _ in 0..3 {
                 content.pop_effect();
             }
@@ -801,8 +949,8 @@ const GRID: usize = 64;
 /// How far each effect of a [`grid`] moves what it holds, both ways.
 const MOVED: f64 = 10.0;
 
-fn moved(by: f64) -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::translation(by, by, 0.0)))
+fn moved(by: f64) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(by, by, 0.0)))
 }
 
 /// `GRID` rows of `GRID` squares, 2 by 2 and 4 apart.
@@ -896,7 +1044,7 @@ pub(crate) fn rebuilt(like: &BoundaryContent) -> BoundaryContent {
             Entry::Effect { owner, ordinal, .. } => {
                 let index = EntryIndex::try_from(position).expect("a small content");
                 let layer = like.effect_layer(index).expect("an effect's layer");
-                let effect = Effect::try_from(layer.clone()).expect("an effect");
+                let effect = EffectLayer::try_from(layer.clone()).expect("an effect");
                 open.push(content.push_effect(effect, *owner, *ordinal));
             }
             Entry::Chunk { chunk, .. } => {
@@ -961,9 +1109,9 @@ fn rows(rng: &mut Rng) -> SceneOwner {
 
 /// An effect of [`rows`]: a move by a few of them, now and then a far one, or
 /// a clip to a band.
-fn row_effect(rng: &mut Rng) -> Effect {
+fn row_effect(rng: &mut Rng) -> EffectLayer {
     match rng.below(8) {
-        0 => Effect::from(ClipRectLayer::new(
+        0 => EffectLayer::from(ClipRectLayer::new(
             Rect::from_xywh(0.0, rng.coord(700), 100.0, 40.0),
             Clip::HardEdge,
         )),
@@ -988,7 +1136,7 @@ pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
         for _ in 0..3 {
             let content = Arc::clone(owner.current().node(root).expect("the root").content());
             let effects: Vec<EntryIndex> = content.effect_layers().map(|(at, _)| at).collect();
-            let mut replaced: Vec<(EntryIndex, Effect)> = Vec::new();
+            let mut replaced: Vec<(EntryIndex, EffectLayer)> = Vec::new();
             for effect in effects {
                 if rng.below(24) == 0 {
                     replaced.push((effect, row_effect(&mut rng)));

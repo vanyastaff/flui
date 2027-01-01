@@ -69,7 +69,7 @@ use super::announced_set::AnnouncedSet;
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::{Placed, Placement, PlacementTrack};
+use super::placement::{PlacedChild, Placement, PlacementTrack};
 use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
@@ -89,7 +89,7 @@ use crate::shown::{PartsBuilder, SliverParts};
 /// return.
 ///
 /// The value sits above every count that can render at all. Measured on the
-/// widget harness with a 4-column shrink-wrapped grid: 10 001 items settle in
+/// headless host with a 4-column shrink-wrapped grid: 10 001 items settle in
 /// ~0.3 s, 40 000 in ~1.5 s, 160 000 in ~10 s — a grid an order of magnitude
 /// past that is already unusable for reasons this constant has no part in,
 /// while `usize::MAX` is thirteen orders of magnitude beyond it.
@@ -240,7 +240,7 @@ pub struct RenderSliverGrid {
     /// Animates the tiles of an animated grid into their new cells.
     placement: PlacementTrack,
     /// The tiles the last pass positioned. Kept to reuse the allocation.
-    placed: Vec<Placed>,
+    placed: Vec<PlacedChild>,
     /// The pinned residents outside the window (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -634,7 +634,7 @@ impl RenderSliverGrid {
             if let Some(slot) = self.slots.get(logical_index) {
                 let tile_scroll_offset = tile_layout.scroll_offset_of_child(logical_index);
                 let tile_cross_offset = tile_layout.cross_axis_offset_of_child(logical_index);
-                self.placed.push(Placed {
+                self.placed.push(PlacedChild {
                     slot,
                     logical: logical_index,
                     main: tile_scroll_offset,

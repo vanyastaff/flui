@@ -344,8 +344,8 @@ fn a_layer_that_took_no_configuration_is_never_shown() {
 /// within it configures nothing: the window's frames are of its own size, in the
 /// chain's corner.
 ///
-/// Red-check: give every chain the window's size in `Configured::chain_on_resize`
-/// and the first size within a chain makes another; leave `Configured::extent` at the
+/// Red-check: give every chain the window's size in `SurfaceSettings::chain_on_resize`
+/// and the first size within a chain makes another; leave `SurfaceSettings::extent` at the
 /// size before and the frame is drawn at that one.
 /// ```diff
 /// src/surface/configuration.rs
@@ -388,7 +388,7 @@ fn a_size_within_the_swap_chain_configures_nothing() {
 /// size and no more, before the drag ends.
 ///
 /// Red-check: ask only whether the held chain holds the size in
-/// `Configured::chain_on_resize`, and the last size adds no layer.
+/// `SurfaceSettings::chain_on_resize`, and the last size adds no layer.
 /// ```diff
 /// src/surface/configuration.rs
 /// -        let serves = size.0 <= held.0 && size.1 <= held.1 && texels(held) <= 2 * texels(room);
@@ -513,7 +513,7 @@ fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
 /// A frame smaller than its swap chain is drawn beside it and blitted into the
 /// corner, on a surface that takes a full frame straight as well.
 ///
-/// Red-check: leave the two sizes out of `Configured::needs_intermediate` and the
+/// Red-check: leave the two sizes out of `SurfaceSettings::needs_intermediate` and the
 /// second frame is drawn over the whole chain.
 /// ```diff
 /// src/surface/configuration.rs

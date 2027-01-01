@@ -121,7 +121,7 @@ pub struct LongestStep {
 /// One of the [`bars`](Segment::bars) of a segment, as [`Segment::in_order`] lists it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub struct Placed {
+pub struct PlacedBar {
     /// Its place among the bars.
     pub bar: usize,
     /// How long it took without the bars it held.
@@ -216,7 +216,7 @@ impl Segment {
 
     /// The [`bars`](Self::bars) in the order they began, each before the ones it held.
     #[must_use]
-    pub fn in_order(&self) -> Vec<Placed> {
+    pub fn in_order(&self) -> Vec<PlacedBar> {
         let places = places(&self.bars);
         // They stand in the order they ended, which for those one bar held is the order they began:
         // from the last one back each is put before the ones already found beside it.
@@ -233,7 +233,7 @@ impl Segment {
         let mut told = Vec::with_capacity(places.len());
         let mut left: Vec<usize> = first.into_iter().collect();
         while let Some(at) = left.pop() {
-            told.push(Placed {
+            told.push(PlacedBar {
                 bar: at,
                 own_us: places[at].own_us,
             });

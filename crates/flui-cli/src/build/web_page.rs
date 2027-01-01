@@ -22,6 +22,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::build::app_icon::IconSide;
 use crate::build::web_bundle::BundleDir;
 
 /// The path a web build is served from: absolute, starting and ending with
@@ -350,6 +351,8 @@ pub(crate) struct WebPage {
     pub(crate) theme_color: Option<ThemeColor>,
     /// `[web] base_href`.
     pub(crate) base_href: BaseHref,
+    /// `[app] icon`, relative to the `flui.toml`.
+    pub(crate) icon: Option<std::path::PathBuf>,
     /// `[web] page`: the project's page template, relative to the project.
     pub(crate) template: Option<std::path::PathBuf>,
     /// The directory of the `flui.toml` this was read from, which `template`,
@@ -367,9 +370,13 @@ pub(crate) enum Placeholder {
     Base,
     /// `{{flui_manifest}}`: the manifest link.
     Manifest,
+    /// `{{flui_icons}}`: the links of the tab's icon and of the one iOS puts on
+    /// the home screen, empty without `[app] icon`.
+    Icons,
     /// `{{flui_stylesheet}}`: the stylesheet link.
     Stylesheet,
-    /// `{{flui_module}}`: the script that starts the application. A template
+    /// `{{flui_module}}`: the script that starts the application, with what it
+    /// loads announced to the browser. A template
     /// without it is refused; the build checks that it is there, not that it
     /// is where a script runs (inside a comment, the application never
     /// starts).
@@ -383,9 +390,10 @@ pub(crate) enum Placeholder {
 }
 
 impl Placeholder {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Base,
         Self::Manifest,
+        Self::Icons,
         Self::Stylesheet,
         Self::Module,
         Self::Title,
@@ -398,6 +406,7 @@ impl Placeholder {
         match self {
             Self::Base => "{{flui_base}}",
             Self::Manifest => "{{flui_manifest}}",
+            Self::Icons => "{{flui_icons}}",
             Self::Stylesheet => "{{flui_stylesheet}}",
             Self::Module => "{{flui_module}}",
             Self::Title => "{{flui_title}}",
@@ -411,13 +420,23 @@ impl Placeholder {
         match self {
             Self::Base => format!(r#"<base href="{}">"#, page.base_href),
             Self::Manifest => format!(r#"<link rel="manifest" href="{MANIFEST}">"#),
+            Self::Icons if page.icon.is_some() => icon_links(),
+            Self::Icons => String::new(),
             Self::Stylesheet => format!(
                 r#"<link rel="stylesheet" href="{}">"#,
                 bundle.file(STYLESHEET)
             ),
+            // The module and its code are asked for as the page is read, not
+            // one after the other once each has arrived: the code is fetched as
+            // `wasm-bindgen`'s module fetches it, so the browser takes the copy
+            // on its way.
             Self::Module => format!(
-                r#"<script type="module" src="{}"></script>"#,
-                bundle.file(BOOTSTRAP)
+                "<link rel=\"modulepreload\" href=\"{module}\">\n    \
+                 <link rel=\"preload\" href=\"{code}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n    \
+                 <script type=\"module\" src=\"{bootstrap}\"></script>",
+                module = bundle.file(&format!("{OUT_NAME}.js")),
+                code = bundle.file(&format!("{OUT_NAME}_bg.wasm")),
+                bootstrap = bundle.file(BOOTSTRAP),
             ),
             Self::Title => escape(title),
             Self::Description => escape(page.description.as_deref().unwrap_or_default()),
@@ -500,6 +519,11 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
     } else {
         ""
     };
+    let icons = if page.icon.is_some() {
+        "\n    {{flui_icons}}"
+    } else {
+        ""
+    };
     let language = page
         .language
         .as_ref()
@@ -517,7 +541,7 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
     <meta name="apple-mobile-web-app-title" content="{{{{flui_title}}}}">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">{description}{theme}
     <title>{{{{flui_title}}}}</title>
-    {{{{flui_manifest}}}}
+    {{{{flui_manifest}}}}{icons}
     {{{{flui_stylesheet}}}}
 </head>
 <body>
@@ -530,24 +554,66 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
         .expect("BUG: the generated page holds the module's placeholder")
 }
 
-/// The module the page loads: it imports the application's module beside it
-/// in the bundle and starts it.
-#[must_use]
-pub(crate) fn bootstrap() -> String {
-    format!("import init from './{OUT_NAME}.js';\ninit();\n")
+/// The module the page loads, which starts the application: `flui.js`, whose
+/// header says what it tells the page.
+pub(crate) const BOOTSTRAP_SCRIPT: &str = include_str!("../../templates/web/flui.js");
+
+/// The page's stylesheet, `flui.css`.
+pub(crate) const STYLES: &str = include_str!("../../templates/web/flui.css");
+
+/// Where the page's base holds the icons made from `[app] icon`, beside those
+/// the project keeps in `platforms/web/icons`, which win over them.
+pub(crate) const ICONS_DIR: &str = "icons";
+
+/// The side of the icon in a tab, and of the one on the home screen of an
+/// iPhone ([Apple](https://developer.apple.com/design/human-interface-guidelines/app-icons)),
+/// which reads no manifest's.
+const TAB_ICON: IconSide = IconSide::new(48);
+const APPLE_ICON: IconSide = IconSide::new(180);
+/// The sides a browser asks of a page it offers to install
+/// ([criteria](https://web.dev/articles/install-criteria)).
+const INSTALLED_ICONS: [IconSide; 2] = [IconSide::new(192), IconSide::new(512)];
+
+/// The icons a web build makes of `[app] icon`.
+pub(crate) fn icon_sides() -> impl Iterator<Item = IconSide> {
+    [TAB_ICON, APPLE_ICON].into_iter().chain(INSTALLED_ICONS)
 }
 
-/// The page's stylesheet: no margin and no scrolling, so the host's root
-/// covers the viewport, and no pull-to-refresh or bounce past the content.
-#[must_use]
-pub(crate) fn stylesheet() -> String {
-    "html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }\n"
-        .to_owned()
+/// The file of the icon of `side`, relative to the page's base.
+pub(crate) fn icon_file(side: IconSide) -> String {
+    format!("{ICONS_DIR}/app-{}.png", side.pixels())
+}
+
+fn icon_links() -> String {
+    format!(
+        "<link rel=\"icon\" type=\"image/png\" sizes=\"{0}x{0}\" href=\"{1}\">\n    \
+         <link rel=\"apple-touch-icon\" href=\"{2}\">",
+        TAB_ICON.pixels(),
+        icon_file(TAB_ICON),
+        icon_file(APPLE_ICON),
+    )
+}
+
+/// The manifest's `icons`. The picture fills its square and has no
+/// transparent corner, so a system may cut its own shape out of the same file
+/// it shows whole (`maskable`).
+pub(crate) fn manifest_icons() -> serde_json::Value {
+    let icons = INSTALLED_ICONS.into_iter().flat_map(|side| {
+        ["any", "maskable"].map(|purpose| {
+            serde_json::json!({
+                "src": icon_file(side),
+                "sizes": format!("{0}x{0}", side.pixels()),
+                "type": "image/png",
+                "purpose": purpose,
+            })
+        })
+    });
+    icons.collect()
 }
 
 /// The web app manifest of the application named `name`, with `page`'s
 /// description and theme colour: what a build writes when the project keeps
-/// none and what `flui platform add web` scaffolds.
+/// none.
 #[must_use]
 pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
     let mut manifest = serde_json::json!({
@@ -564,10 +630,43 @@ pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
     if let Some(language) = &page.language {
         manifest["lang"] = serde_json::Value::from(language.as_str());
     }
+    if page.icon.is_some() {
+        manifest["icons"] = manifest_icons();
+    }
     if let Some(orientation) = page.orientation {
         manifest["orientation"] = serde_json::Value::from(orientation.web());
     }
-    let mut text = serde_json::to_string_pretty(&manifest).expect("BUG: a JSON value serializes");
+    pretty(&manifest)
+}
+
+/// Why the icons could not go into the manifest a project keeps.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InvalidManifest {
+    #[error("it is not JSON: {0}")]
+    NotJson(#[from] serde_json::Error),
+    #[error("it is not a JSON object, which a web app manifest is")]
+    NotAnObject,
+}
+
+/// The manifest a project `kept`, with the icons of `[app] icon` where it
+/// names none of its own; as it was where it does.
+///
+/// # Errors
+/// [`InvalidManifest`] for a text no browser takes as a manifest.
+pub(crate) fn manifest_with_icons(kept: &str) -> Result<String, InvalidManifest> {
+    let serde_json::Value::Object(mut manifest) = serde_json::from_str(kept)? else {
+        return Err(InvalidManifest::NotAnObject);
+    };
+    if manifest.contains_key("icons") {
+        return Ok(kept.to_owned());
+    }
+    manifest.insert("icons".to_owned(), manifest_icons());
+    Ok(pretty(&manifest.into()))
+}
+
+/// `manifest` as the file a browser reads.
+fn pretty(manifest: &serde_json::Value) -> String {
+    let mut text = serde_json::to_string_pretty(manifest).expect("BUG: a JSON value serializes");
     text.push('\n');
     text
 }
@@ -668,25 +767,30 @@ mod tests {
             !html.contains("<script>") && !html.contains("<script type=\"module\">"),
             "no inline script"
         );
-        assert!(bootstrap().contains("import init from './app.js';"));
-        assert!(stylesheet().contains("overscroll-behavior: none"));
+        assert!(BOOTSTRAP_SCRIPT.contains("import('./app.js')"));
+        assert!(STYLES.contains("overscroll-behavior: none"));
     }
 
     #[test]
     fn a_template_gets_each_placeholder_and_needs_the_module() {
-        let template = "<head>{{flui_base}}{{flui_manifest}}{{flui_stylesheet}}\
+        let template = "<head>{{flui_base}}{{flui_manifest}}{{flui_icons}}{{flui_stylesheet}}\
                         <title>{{flui_title}}</title>{{flui_other}}</head>\
                         <body data-d=\"{{flui_description}}\" data-t=\"{{flui_theme_color}}\">\
                         {{flui_module}}</body>";
         let mut described = page("/x/");
         described.description = Some("A <b>".to_owned());
         described.theme_color = Some(ThemeColor::try_new("teal").expect("a colour"));
+        described.icon = Some("icon.png".into());
         let html = render_template(template, "T&T", &described, &bundle()).expect("a template");
         assert_eq!(
             html,
             "<head><base href=\"/x/\"><link rel=\"manifest\" href=\"manifest.json\">\
+             <link rel=\"icon\" type=\"image/png\" sizes=\"48x48\" href=\"icons/app-48.png\">\n    \
+             <link rel=\"apple-touch-icon\" href=\"icons/app-180.png\">\
              <link rel=\"stylesheet\" href=\"pkg/0123456789abcdef/flui.css\"><title>T&amp;T</title>{{flui_other}}</head>\
              <body data-d=\"A &lt;b&gt;\" data-t=\"teal\">\
+             <link rel=\"modulepreload\" href=\"pkg/0123456789abcdef/app.js\">\n    \
+             <link rel=\"preload\" href=\"pkg/0123456789abcdef/app_bg.wasm\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n    \
              <script type=\"module\" src=\"pkg/0123456789abcdef/flui.js\"></script></body>"
         );
         assert_eq!(
@@ -808,6 +912,70 @@ mod tests {
         assert_eq!(manifest.get("orientation"), None, "it turns freely");
     }
 
+    /// What the page and the manifest name of `[app] icon` is what a build
+    /// makes of it; without one they name no icon, so no request finds nothing.
+    #[test]
+    fn every_icon_the_page_names_is_made() {
+        let mut pictured = page("/");
+        pictured.icon = Some("icon.png".into());
+        let html = render("Demo", &pictured, &bundle());
+        let text = manifest("Demo", &pictured);
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let listed: Vec<_> = parsed["icons"]
+            .as_array()
+            .expect("icons")
+            .iter()
+            .map(|icon| {
+                ["src", "sizes", "purpose"].map(|key| icon[key].as_str().expect(key).to_owned())
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ["icons/app-192.png", "192x192", "any"],
+                ["icons/app-192.png", "192x192", "maskable"],
+                ["icons/app-512.png", "512x512", "any"],
+                ["icons/app-512.png", "512x512", "maskable"],
+            ]
+        );
+        let made: Vec<String> = icon_sides().map(icon_file).collect();
+        for file in &made {
+            assert!(
+                html.contains(file.as_str()) || text.contains(file.as_str()),
+                "{file}"
+            );
+        }
+        assert_eq!(
+            made.len(),
+            4,
+            "a tab, an iPhone, and the two of an installed page"
+        );
+
+        for bare in [
+            render("Demo", &page("/"), &bundle()),
+            manifest("Demo", &page("/")),
+        ] {
+            assert!(!bare.contains("icon"), "{bare}");
+        }
+    }
+
+    /// A manifest the project keeps gets the icons it lacks and nothing else;
+    /// one that names its own stays as written, and what is no manifest is
+    /// refused.
+    #[test]
+    fn a_kept_manifest_gets_only_the_icons_it_lacks() {
+        let given = manifest_with_icons("{ \"name\": \"Mine\" }").expect("an object");
+        let given: serde_json::Value = serde_json::from_str(&given).expect("JSON");
+        assert_eq!(
+            given,
+            serde_json::json!({ "name": "Mine", "icons": manifest_icons() })
+        );
+        let own = "{\"icons\": []}";
+        assert_eq!(manifest_with_icons(own).expect("an object"), own);
+        for refused in ["", "{", "[]"] {
+            assert!(manifest_with_icons(refused).is_err(), "{refused:?}");
+        }
+    }
     #[test]
     fn the_manifest_names_the_way_up_an_installed_page_keeps() {
         use crate::orientation::AppOrientation;

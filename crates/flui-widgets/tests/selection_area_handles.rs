@@ -3,30 +3,6 @@
 //! selection hides them. The handles live in the app's overlay and follow
 //! their ends through layer links, so every touch below lands where the
 //! handle is painted.
-//!
-//! The tests run on the scenario tester, except nine that stay on the widget
-//! harness (`HarnessScene`), each for a read or a verb the tester does not give;
-//! what is missing is listed under ADR-0400 in `docs/gaps.md`:
-//!
-//! - the five that fail a frame request or the primary selection's release, or
-//!   take a panic of the application through a touch
-//!   (`a_panicking_listener_still_shows_the_handles`,
-//!   `a_failing_wake_while_the_handles_follow_still_commits`,
-//!   `a_failing_primary_release_still_takes_the_handles_away`,
-//!   `a_failing_wake_as_the_handles_appear_still_shows_them`,
-//!   `failing_wakes_as_the_focus_leaves_are_reported_not_raised`) install a hook on
-//!   the build owner or the primary selection, which a `TestWindow` does not give,
-//!   and take the panic a step raises;
-//! - the three that release a touch at a point no move reported
-//!   (`a_handle_released_past_its_last_move_ends_there`,
-//!   `an_end_inside_a_new_cluster_sits_where_the_highlight_ends`,
-//!   `a_long_press_extends_by_words_as_the_touch_moves`: a release carries no position
-//!   of its own, so a move before it is an event the harness's release does not send)
-//!   and the second also reads where the leaders stand (`Frame::layers` names the
-//!   kinds only), the third the paragraph's inspected `leaders`
-//!   field;
-//! - `shown_handles_follow_a_relayout_without_a_build` reads whether the scheduler has
-//!   a frame requested after a steady layout, which `Settled` does not read.
 
 use flui_view::LifecycleContext;
 use std::cell::{Cell, RefCell};
@@ -34,11 +10,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Offset, Point};
-use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
+use flui_foundation::geometry::Point;
 use flui_interaction::focus::FocusNode;
-use flui_interaction::testing::input::KeyEventBuilder;
-use flui_objects::RenderFollowerLayer;
+use flui_layer::Layer;
+use flui_objects::{RenderFollowerLayer, RenderStack};
 use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
 use flui_platform::TargetPlatform;
@@ -50,7 +25,6 @@ use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_semantics::{DocumentPosition, DocumentSelection};
-use flui_testing::replay::PointerScript;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, BuildContext, GlobalKey, ViewExt};
@@ -61,7 +35,6 @@ use flui_widgets::{
 };
 
 use crate::common::paragraphs::{Shown, paragraphs};
-use crate::common::{LaidOut, lay_out_on, tight};
 use crate::selection_area_input::Moving;
 use flui_testing::scenario::HeldPointer;
 
@@ -227,6 +200,36 @@ impl Scene {
         self.t
             .perform(&Gesture::new().keys(Keys::new().up("Shift")).build());
         self.settle();
+    }
+
+    /// One report of touch contact `finger`, `millis` into it, handed to the window as written: for
+    /// a release that lands where no move reported, which a gesture does not play.
+    fn touch(&mut self, finger: u64, step: Touch, millis: u64, at: LogicalPoint) {
+        let finger = PointerSource::new(
+            PointerId::try_from(finger).expect("a nonzero id"),
+            PointerKind::Touch,
+        );
+        let sample = PointerSample::new(
+            EventTime::from_nanos(millis * 1_000_000),
+            PointerPosition::try_new(Point::new(at.x, at.y)).expect("finite"),
+        );
+        let held = PointerButtons::NONE.with(PointerButton::PRIMARY);
+        let event = match step {
+            Touch::Down => PointerEvent::Down(PointerPress::new(
+                finger,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                sample,
+            )),
+            Touch::Move => PointerEvent::Move(PointerMove::new(finger, held, sample)),
+            Touch::Up => PointerEvent::Up(PointerRelease::new(
+                finger,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                sample,
+            )),
+        };
+        self.t.platform().pointer(event);
     }
 }
 
@@ -1350,154 +1353,6 @@ fn menuless(child: impl flui_view::IntoView) -> SelectionArea {
     SelectionArea::new(child).no_menu()
 }
 
-// ============================================================================
-// Tests that stay on the widget harness
-// ============================================================================
-
-struct HarnessScene {
-    laid: LaidOut,
-    heard: Heard,
-}
-
-impl HarnessScene {
-    /// An area over [`WORDS`] in an app with an overlay, its handles
-    /// built by `handles`.
-    fn over(handles: Option<Marked>) -> Self {
-        let heard: Heard = Rc::default();
-        let area = Self::area(&heard, handles);
-        Self::laid_out(WidgetsApp::new(area), heard)
-    }
-
-    fn laid_out(app: WidgetsApp, heard: Heard) -> Self {
-        let mut laid = lay_out_on(
-            app,
-            tight(400.0, 300.0),
-            flui_platform::TargetPlatform::Linux,
-        );
-        laid.pump();
-        Self { laid, heard }
-    }
-
-    fn area(heard: &Heard, handles: Option<Marked>) -> SelectionArea {
-        let recorded = Rc::clone(heard);
-        let area =
-            menuless(Column::new((Text::new(WORDS),))).on_selection_changed(move |_ctx, change| {
-                recorded.borrow_mut().push(
-                    change
-                        .selected
-                        .as_ref()
-                        .map(|selected| selected.text.clone()),
-                );
-            });
-        match handles {
-            Some(handles) => area.handles(handles),
-            None => area,
-        }
-    }
-
-    /// The text's paragraph.
-    fn paragraph(&self) -> flui_foundation::RenderId {
-        self.laid.find_all_by_render_type("RenderParagraph")[0]
-    }
-
-    /// The point `width` along the text's line, at the line's middle.
-    fn along(&self, width: f64) -> Offset<f64> {
-        let paragraph = self.paragraph();
-        let height = self.laid.size(paragraph).height;
-        self.laid.absolute_offset(paragraph) + Offset::new(width, height / 2.0)
-    }
-
-    /// The middle of the handle under the end `width` along the line: its
-    /// top centre is at the bottom of the line.
-    fn handle_at(&self, width: f64) -> Offset<f64> {
-        let paragraph = self.paragraph();
-        let height = self.laid.size(paragraph).height;
-        self.laid.absolute_offset(paragraph) + Offset::new(width, height + HANDLE / 2.0)
-    }
-
-    /// The handles in the overlay.
-    fn handles(&self) -> usize {
-        self.laid
-            .find_all_by_render_type("RenderFollowerLayer")
-            .len()
-    }
-
-    fn selected(&self) -> Option<String> {
-        self.heard.borrow().last().cloned().flatten()
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
-        }
-    }
-
-    fn long_press(&mut self, at: Offset<f64>) {
-        self.laid
-            .replay(&PointerScript::long_press(at, Duration::from_millis(800)));
-        self.settle();
-    }
-
-    fn touch_drag(&mut self, from: Offset<f64>, to: Offset<f64>) {
-        self.laid.replay(&PointerScript::drag(
-            from,
-            to,
-            12,
-            Duration::from_millis(16),
-        ));
-        self.settle();
-    }
-
-    fn escape(&mut self) {
-        let event: KeyEvent = KeyEventBuilder::new(Code::Escape)
-            .key(Key::Named(NamedKey::Escape))
-            .state(KeyState::Down(KeyPress::First))
-            .modifiers(Modifiers::NONE)
-            .build();
-        let _handled = self.laid.focus_manager().dispatch_key_event(&event);
-        self.settle();
-    }
-
-    /// One step of touch contact `finger` by hand, `millis` into it, for a test
-    /// whose release lands where no move reported.
-    fn touch(&mut self, finger: u64, step: Touch, millis: u64, at: Offset<f64>) {
-        let finger = PointerSource::new(
-            PointerId::try_from(finger).expect("a nonzero id"),
-            PointerKind::Touch,
-        );
-        let sample = PointerSample::new(
-            EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
-        );
-        let held = PointerButtons::NONE.with(PointerButton::PRIMARY);
-        let event = match step {
-            Touch::Down => PointerEvent::Down(PointerPress::new(
-                finger,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample,
-            )),
-            Touch::Move => PointerEvent::Move(PointerMove::new(finger, held, sample)),
-            Touch::Up => PointerEvent::Up(PointerRelease::new(
-                finger,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample,
-            )),
-        };
-        self.laid.dispatch_pointer_event(&event);
-    }
-}
-
-/// Whether `paragraph` reports a link for both selection handles, read from its typed
-/// `leaders` field.
-fn publishes_both_handles(laid: &LaidOut, paragraph: flui_foundation::RenderId) -> bool {
-    let node = laid.render_node(paragraph);
-    node.field("leaders").is_some_and(|field| {
-        matches!(&field.value, flui_foundation::inspect::OwnedValue::Seq(links) if links.len() == 2)
-    })
-}
-
 /// A listener that panics while a long press selects still leaves the word
 /// selected with its handles shown.
 ///
@@ -1525,7 +1380,7 @@ pub(crate) fn a_panicking_listener_still_shows_the_handles() {
             assert!(recorded.borrow().is_empty(), "the listener fails");
         })
         .handles(Marked::default());
-    let mut scene = HarnessScene::laid_out(WidgetsApp::new(area), heard);
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
     let at = scene.along(width_of("alpha be"));
     // Wherever the gesture layer contains the panic, the area has done its
     // own work first.
@@ -1533,34 +1388,27 @@ pub(crate) fn a_panicking_listener_still_shows_the_handles() {
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta"));
     assert_eq!(scene.handles(), 2);
+    scene.t.finish();
 }
 
 /// An area in an app whose frame request fails while `armed` is set. An
 /// element keeps the hook of its mount, so the hook is installed before
 /// the app mounts.
-fn with_failing_wake() -> (HarnessScene, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn with_failing_wake() -> (Scene, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let armed = Arc::new(AtomicBool::new(false));
-    let mut laid = lay_out_on(
-        SizedBox::new(1.0, 1.0),
-        tight(400.0, 300.0),
-        flui_platform::TargetPlatform::Linux,
-    );
+    let mut t = Tester::mount_in(SizedBox::new(1.0, 1.0), window());
     let arm = Arc::clone(&armed);
-    laid.with_build_owner_mut(|owner| {
+    t.platform().with_build_owner(|owner| {
         owner.set_on_build_scheduled(move || {
             assert!(!arm.load(Ordering::SeqCst), "the frame request failed");
         });
     });
     let heard: Heard = Rc::default();
-    laid.pump_widget(WidgetsApp::new(HarnessScene::area(
-        &heard,
-        Some(Marked::default()),
-    )));
-    laid.pump();
-    (HarnessScene { laid, heard }, armed)
+    t.replace_root(WidgetsApp::new(area(&heard, Some(Marked::default()))));
+    (Scene { t, heard }, armed)
 }
 
 /// A frame request that fails while the handles follow a change still
@@ -1581,10 +1429,8 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
 
     let end = width_of("alpha beta");
     let past = width_of(WORDS) + 10.0;
-    let (from, to) = (
-        scene.handle_at(end),
-        scene.handle_at(end) + Offset::new(past - end, 0.0),
-    );
+    let from = scene.handle_at(end);
+    let to = shifted(from, past - end, 0.0);
     armed.store(true, Ordering::SeqCst);
     let _contained = flui_foundation::panic::catch(|| scene.touch_drag(from, to));
     armed.store(false, Ordering::SeqCst);
@@ -1593,12 +1439,16 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
     assert!(dragged.starts_with("beta g"), "the drag: {dragged:?}");
 
     armed.store(true, Ordering::SeqCst);
-    let _contained = flui_foundation::panic::catch(|| {
-        scene.laid.replay(&PointerScript::tap(beta));
-    });
+    // The contact is played by hand: a whole tap ends at the first frame that fails.
+    for (step, millis) in [(Touch::Down, 5000), (Touch::Up, 5016)] {
+        let _contained = flui_foundation::panic::catch(|| scene.touch(9, step, millis, beta));
+    }
     armed.store(false, Ordering::SeqCst);
     scene.settle();
     assert_eq!((scene.selected(), scene.handles()), (None, 0), "the tap");
+    scene
+        .t
+        .finish_unchecked("a frame request failed on purpose");
 }
 
 /// An area unmounted while it shows its handles takes them out of the
@@ -1613,29 +1463,31 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
 /// ```
 #[test]
 pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
-    let mut scene = HarnessScene::over(Some(Marked::default()));
+    let mut scene = Scene::over(Some(Marked::default()));
     // The overlay's stacks with nothing selected: a handles entry left behind adds one, though an
     // entry whose area is gone holds no handle.
-    let stacks = |scene: &HarnessScene| scene.laid.find_all_by_render_type("RenderStack").len();
-    let mut bare = HarnessScene::over(None);
-    bare.laid.pump_widget(WidgetsApp::new(Text::new(WORDS)));
+    let stacks = |scene: &mut Scene| scene.t.frame().render_all::<Mounted<RenderStack>>().len();
+    let mut bare = Scene::over(None);
+    bare.t.replace_root(WidgetsApp::new(Text::new(WORDS)));
     bare.settle();
-    scene.long_press(scene.along(width_of("alpha be")));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.handles(), 2);
-    let primary = scene.laid.primary_selection();
+    let primary = scene.t.platform().primary_selection();
     assert!(primary.is_claimed());
 
     primary.fail_releases();
     let _failed = flui_foundation::panic::catch(|| {
-        scene.laid.pump_widget(WidgetsApp::new(Text::new(WORDS)));
+        scene.t.replace_root(WidgetsApp::new(Text::new(WORDS)));
     });
     scene.settle();
     assert_eq!(scene.handles(), 0);
     assert_eq!(
-        stacks(&scene),
-        stacks(&bare),
+        stacks(&mut scene),
+        stacks(&mut bare),
         "no entry stays in the overlay"
     );
+    scene.t.finish();
 }
 
 /// A step of a touch contact made by hand.
@@ -1657,18 +1509,20 @@ enum Touch {
 /// ```
 #[test]
 pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
-    let mut scene = HarnessScene::over(Some(Marked::default()));
-    scene.long_press(scene.along(width_of("alpha be")));
+    let mut scene = Scene::over(Some(Marked::default()));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
 
     let from = scene.handle_at(width_of("alpha beta"));
     let released = scene.handle_at(width_of(WORDS) + 10.0);
     scene.touch(1, Touch::Down, 0, from);
-    scene.touch(1, Touch::Move, 16, from + Offset::new(20.0, 0.0));
-    scene.touch(1, Touch::Move, 32, from + Offset::new(24.0, 0.0));
+    scene.touch(1, Touch::Move, 16, shifted(from, 20.0, 0.0));
+    scene.touch(1, Touch::Move, 32, shifted(from, 24.0, 0.0));
     scene.touch(1, Touch::Up, 48, released);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    scene.t.finish();
 }
 
 /// An end kept from an older text sits on the current text's grapheme
@@ -1705,23 +1559,19 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
             })
             .handles(Marked::default())
     };
-    let mut scene =
-        HarnessScene::laid_out(WidgetsApp::new(area("ab cd", &heard)), Rc::clone(&heard));
-    scene.long_press(scene.along(width_of("a")));
+    let mut scene = Scene::mounted(WidgetsApp::new(area("ab cd", &heard)), Rc::clone(&heard));
+    let at = scene.along(width_of("a"));
+    scene.long_press(at);
     assert_eq!(scene.selected().as_deref(), Some("ab"));
 
     // The same bytes now end inside "e\u{301}", which the highlight drops.
-    scene.laid.pump_widget(WidgetsApp::new(area(NEW, &heard)));
+    scene.t.replace_root(WidgetsApp::new(area(NEW, &heard)));
     scene.settle();
     let (floor, cluster) = (width_of("a"), width_of("ae\u{301}"));
-    let tree = scene.laid.layer_tree().expect("the texts are painted");
-    let leaders: Vec<f64> = tree
-        .iter()
-        .filter_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::Leader(leader) => Some(leader.offset().dx),
-            _ => None,
-        })
-        .collect();
+    let leaders = scene.t.frame().read_layers(|layer| match layer {
+        Layer::Leader(leader) => Some(leader.offset().dx),
+        _ => None,
+    });
     // The selection starts the line, so its first leader stands where the text does.
     let text = leaders.iter().copied().fold(f64::INFINITY, f64::min);
     let leaders: Vec<f64> = leaders.iter().map(|x| x - text).collect();
@@ -1737,10 +1587,12 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
     let between = f64::midpoint(width_of("ae\u{301} c"), width_of(NEW)) - 1.0;
     let from = scene.handle_at(floor);
     scene.touch(1, Touch::Down, 0, from);
-    scene.touch(1, Touch::Move, 16, from + Offset::new(20.0, 0.0));
-    scene.touch(1, Touch::Up, 32, scene.handle_at(between));
+    scene.touch(1, Touch::Move, 16, shifted(from, 20.0, 0.0));
+    let at = scene.handle_at(between);
+    scene.touch(1, Touch::Up, 32, at);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("ae\u{301} c"));
+    scene.t.finish();
 }
 
 /// A frame request that fails as a long press shows the handles leaves
@@ -1756,7 +1608,8 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
     let (mut scene, armed) = with_failing_wake();
     armed.store(true, Ordering::SeqCst);
     let _contained = flui_foundation::panic::catch(|| {
-        scene.long_press(scene.along(width_of("alpha be")));
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
     });
     armed.store(false, Ordering::SeqCst);
     scene.settle();
@@ -1765,6 +1618,9 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
 
     scene.escape();
     assert_eq!((scene.selected(), scene.handles()), (None, 0));
+    scene
+        .t
+        .finish_unchecked("a frame request failed on purpose");
 }
 
 /// Every frame request failing as the focus leaves the area (the focus
@@ -1788,13 +1644,9 @@ pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicUsize::new(0)),
     );
-    let mut laid = lay_out_on(
-        SizedBox::new(1.0, 1.0),
-        tight(400.0, 300.0),
-        flui_platform::TargetPlatform::Linux,
-    );
+    let mut t = Tester::mount_in(SizedBox::new(1.0, 1.0), window());
     let (arm, count) = (Arc::clone(&armed), Arc::clone(&failures));
-    laid.with_build_owner_mut(|owner| {
+    t.platform().with_build_owner(|owner| {
         owner.set_on_build_scheduled(move || {
             if arm.load(Ordering::SeqCst) {
                 let request = count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1804,13 +1656,13 @@ pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     });
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
-    laid.pump_widget(WidgetsApp::new(Column::new((
-        HarnessScene::area(&heard, Some(Marked::default())),
+    t.replace_root(WidgetsApp::new(Column::new((
+        area(&heard, Some(Marked::default())),
         Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
     ))));
-    laid.pump();
-    let mut scene = HarnessScene { laid, heard };
-    scene.long_press(scene.along(width_of("alpha be")));
+    let mut scene = Scene { t, heard };
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.handles(), 2);
 
     armed.store(true, Ordering::SeqCst);
@@ -1823,6 +1675,7 @@ pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     scene.settle();
     assert_eq!(scene.handles(), 0);
     assert!(elsewhere.has_primary_focus());
+    scene.t.finish();
 }
 
 /// A box `width` wide that rebuilds alone, so its row lays the rest out
@@ -1886,12 +1739,9 @@ pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
         },
         Expanded::new(menuless(Column::new((text,))).handles(marked.clone())),
     )));
-    let mut scene = HarnessScene::laid_out(app, Rc::default());
-    let paragraph = scene.paragraph();
-    let line = scene.laid.size(paragraph).height;
-    scene.long_press(
-        scene.laid.absolute_offset(paragraph) + Offset::new(width_of("alpha be"), line / 2.0),
-    );
+    let mut scene = Scene::mounted(app, Rc::default());
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
     assert_eq!(scene.handles(), 2);
     let before = marked.0.borrow().last().expect("built").line_height;
     assert!(
@@ -1916,10 +1766,12 @@ pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
         built,
         "a steady layout rebuilds nothing"
     );
-    assert!(
-        !scene.laid.scheduler().is_frame_scheduled(),
+    assert_eq!(
+        scene.t.freeze_at(Duration::ZERO).running(),
+        [],
         "a steady layout schedules no frame"
     );
+    scene.t.finish();
 }
 
 /// The touch that long-pressed a word goes on to extend the selection by
@@ -1956,15 +1808,17 @@ pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
             );
             noted.borrow_mut().push(change.cause);
         });
-    let mut scene = HarnessScene::laid_out(WidgetsApp::new(area), heard);
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
 
-    scene.touch(1, Touch::Down, 0, scene.along(width_of("alpha be")));
-    scene.laid.pump_for(Duration::from_millis(800));
+    let at = scene.along(width_of("alpha be"));
+    scene.touch(1, Touch::Down, 0, at);
+    scene.t.pump_for(Duration::from_millis(800));
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta"));
     assert_eq!(scene.handles(), 2);
 
-    scene.touch(1, Touch::Move, 900, scene.along(width_of("alpha beta ga")));
+    let at = scene.along(width_of("alpha beta ga"));
+    scene.touch(1, Touch::Move, 900, at);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
     assert_eq!(
@@ -1972,16 +1826,16 @@ pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
         Some(&SelectionChangeCause::User(SelectionInput::Touch))
     );
 
-    scene.touch(1, Touch::Move, 950, scene.along(width_of("al")));
+    let at = scene.along(width_of("al"));
+    scene.touch(1, Touch::Move, 950, at);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("alpha beta"));
 
-    scene.touch(1, Touch::Up, 1000, scene.along(width_of("alpha beta ga")));
+    let at = scene.along(width_of("alpha beta ga"));
+    scene.touch(1, Touch::Up, 1000, at);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
     assert_eq!(scene.handles(), 2);
-    assert!(
-        publishes_both_handles(&scene.laid, scene.paragraph()),
-        "the paragraph reports its handles"
-    );
+    assert_eq!(scene.leaders(), 2, "the paragraph reports its handles");
+    scene.t.finish();
 }

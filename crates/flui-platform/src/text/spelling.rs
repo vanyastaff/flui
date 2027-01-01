@@ -8,9 +8,9 @@
 //! builds.
 //!
 //! What counts as a mistake is decided here, once, for every checker: an answer
-//! goes through [`Misspelled`] and [`Suggested`], which leave out a word the user ignores,
-//! a word with a digit, a word of an address, two words in one, and a place that is none of
-//! the text.
+//! goes through [`MisspelledReply`] and [`SuggestedReply`], which leave out a word the user
+//! ignores, a word with a digit, a word of an address, two words in one, and a place that is none
+//! of the text.
 
 use flui_foundation::ShortSort as _;
 use std::cell::RefCell;
@@ -51,10 +51,10 @@ impl Capability for SpellingCapability {
 /// a user of two languages sees no marks over the second.
 pub trait SpellChecker: 'static {
     /// Find the misspelled words of `text`.
-    fn check(&self, text: String, answer: Misspelled);
+    fn check(&self, text: String, answer: MisspelledReply);
 
     /// Find what else the misspelled `word` may have been.
-    fn suggest(&self, word: String, answer: Suggested);
+    fn suggest(&self, word: String, answer: SuggestedReply);
 
     /// Add `word` to the words the user taught the system. A system without such a list
     /// says so by [`learns`](Self::learns).
@@ -103,7 +103,7 @@ impl Spelling {
     pub fn check(&self, text: impl Into<String>) -> Completion<Vec<Range<usize>>> {
         let text = text.into();
         let (found, resolver) = self.shared.completions.pending();
-        let answer = Misspelled {
+        let answer = MisspelledReply {
             text: text.as_str().into(),
             ignored: Arc::clone(&self.shared.ignored.borrow()),
             resolver,
@@ -117,7 +117,7 @@ impl Spelling {
     pub fn suggest(&self, word: impl Into<String>) -> Completion<Vec<String>> {
         let word = word.into();
         let (found, resolver) = self.shared.completions.pending();
-        let answer = Suggested {
+        let answer = SuggestedReply {
             word: word.as_str().into(),
             resolver,
         };
@@ -168,13 +168,13 @@ impl fmt::Debug for Spelling {
 
 /// Where a [`SpellChecker`] answers which words of a text are misspelled.
 #[must_use = "a dropped answer marks nothing"]
-pub struct Misspelled {
+pub struct MisspelledReply {
     text: Box<str>,
     ignored: Arc<Ignored>,
     resolver: Resolver<Vec<Range<usize>>>,
 }
 
-impl Misspelled {
+impl MisspelledReply {
     /// Answer with `words`, the bytes of each.
     pub fn found(self, words: impl IntoIterator<Item = Range<usize>>) {
         let mut found: Vec<Range<usize>> = words
@@ -229,10 +229,10 @@ impl Misspelled {
     }
 }
 
-impl fmt::Debug for Misspelled {
+impl fmt::Debug for MisspelledReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Not the text, which is the user's.
-        f.debug_struct("Misspelled").finish_non_exhaustive()
+        f.debug_struct("MisspelledReply").finish_non_exhaustive()
     }
 }
 
@@ -278,12 +278,12 @@ fn is_address(stretch: &str) -> bool {
 
 /// Where a [`SpellChecker`] answers what else a word may have been.
 #[must_use = "a dropped answer suggests nothing"]
-pub struct Suggested {
+pub struct SuggestedReply {
     word: Box<str>,
     resolver: Resolver<Vec<String>>,
 }
 
-impl Suggested {
+impl SuggestedReply {
     /// Answer with `words`, the likeliest first.
     pub fn found(self, words: impl IntoIterator<Item = String>) {
         let mut found: Vec<String> = Vec::new();
@@ -300,8 +300,8 @@ impl Suggested {
     }
 }
 
-impl fmt::Debug for Suggested {
+impl fmt::Debug for SuggestedReply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Suggested").finish_non_exhaustive()
+        f.debug_struct("SuggestedReply").finish_non_exhaustive()
     }
 }

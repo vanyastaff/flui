@@ -10,9 +10,10 @@ use flui_foundation::inspect::{
 use flui_foundation::{RenderId, TextDirection};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
-    ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, LeaderPart,
-    LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
+    ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer,
+    EffectLayer, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer,
+    LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, SceneOp, SceneOwner,
+    SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -355,7 +356,7 @@ fn scene(layers: impl IntoIterator<Item = Layer>, nesting: Nesting) -> SnapshotN
     let mut content = BoundaryContent::builder();
     let owner_id = RenderId::new(1);
     for (ordinal, layer) in (0..).zip(layers) {
-        match Effect::try_from(layer) {
+        match EffectLayer::try_from(layer) {
             Err(picture) => {
                 let version = writer
                     .next_content_version()
