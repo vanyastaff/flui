@@ -222,6 +222,8 @@ pub enum ProcessFallback {
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Reloaded"))]
 pub enum ReloadReply {
     /// The build succeeded and the tool applied it at `tier`.
     #[non_exhaustive]

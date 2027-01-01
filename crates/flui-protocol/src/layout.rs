@@ -149,6 +149,8 @@ impl LayoutPart {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Placed"))]
 pub struct RelativePlacement {
     /// What stands there: the object that draws it, or the lowest one over all of it.
     pub content: LayoutPart,

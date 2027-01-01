@@ -340,7 +340,7 @@ owed for a close or a quit, a window observation not yet delivered, a timed fram
 scenario step, a frame a covered window owes its surface). The host that runs the runtime's turns
 owns the list. After each turn, once its own steps after the pump are done (the owed frames
 asked, the observations delivered), it gathers the runtime's half and its own into one
-`Unsettled`, and that value is what its loop wakes for, what a settle reads, what the teardown
+`UnsettledCauses`, and that value is what its loop wakes for, what a settle reads, what the teardown
 checks and what the agent's settled waits are answered from:
 
 ```rust
@@ -351,7 +351,7 @@ pub struct UnsettledCause {
     pub owner: Option<ElementRef>,    // the element that owns it, where the runtime records one
     pub site: Option<SourceLocation>, // where it was created
     pub cleared_by: ClearedBy,
-    pub due_in_ms: Option<u64>,       // for the report; the wake reads `Unsettled::wake`
+    pub due_in_ms: Option<u64>,       // for the report; the wake reads `UnsettledCauses::wake`
 }
 pub enum ClearedBy {
     NextFrame,  // the next turn serves it
@@ -363,8 +363,8 @@ pub enum SettleScope { Complete, RuntimeOnly } // a field of `WaitOutcome` and o
 pub enum WaitEnd { Satisfied, Unsatisfied, Idle } // how a wait ended: `WaitOutcome::end`
 
 // flui_runtime
-pub struct Unsettled { /* causes, and the exact `Instant` of the earliest wake */ }
-impl Unsettled {
+pub struct UnsettledCauses { /* causes, and the exact `Instant` of the earliest wake */ }
+impl UnsettledCauses {
     /// The one wake rule every host calls: now for a `NextFrame` cause or a frame the agent asks
     /// for, the earliest deadline of a `Deadline` cause, a parked wait or a held act; never for
     /// `Test` or `Outside`.
@@ -373,11 +373,11 @@ impl Unsettled {
 impl UiRuntime {
     /// The runtime's half, read at the instant `into` was gathered at. A frame a surface owes is
     /// the host's half, never listed here.
-    pub fn unsettled(&self, into: &mut Unsettled);
+    pub fn unsettled(&self, into: &mut UnsettledCauses);
     /// The host, after its turn: answers the parked `Settled` and idle waits from both halves.
     pub fn answer_settled(&mut self, now: Instant, host: HostHalf<'_>);
 }
-pub enum HostHalf<'a> { Complete(&'a Unsettled), Absent }
+pub enum HostHalf<'a> { Complete(&'a UnsettledCauses), Absent }
 ```
 
 The runtime's half derives each cause's `cleared_by` from its own state, so the combinations
@@ -385,12 +385,12 @@ the host reads today are the runtime's: a cause of a window whose dropped frame'
 is a `Deadline` cause at that retry (another window's retry holds nothing of it), and a redraw
 while the runtime's frames are off (no window seen), or of a window no frame serves (one not
 seen, one whose sink is full, one whose device was given up), is not listed. Every host (the headless host, `AppRun`'s runner, each native runner) wakes at
-`Unsettled::wake` and keeps no rule of its own; `HeadlessHost::pump_until_settled` and
+`UnsettledCauses::wake` and keeps no rule of its own; `HeadlessHost::pump_until_settled` and
 `time_to_next_frame` read it, and the runtime's `unsettled_causes` is deleted. A wake is an exact
 `Instant` owned by whoever armed it; `due_in_ms` is its rounded copy for the report.
 
 A wait holds out on the connection's clock. On a virtual clock the connection runs the host's loop,
-moving the clock to `Unsettled::wake`, an application's timers included (a cause the next turn
+moving the clock to `UnsettledCauses::wake`, an application's timers included (a cause the next turn
 serves is served at once, and one that the turn re-armed a frame period later or at the next
 deadline if that is sooner, as a display paces its frames), until the runtime answers,
 `limit` of virtual time has passed (the time a device would spend), or 10 000 turns have passed
@@ -520,12 +520,12 @@ measured state.
 | Behaviour | `Tester::expect(&find, matcher)` | `expect(finder, matcher)`, `matchers.dart:46`; the matcher is wire data with one evaluator, and it holds once the condition is first true (§2) |
 | Geometry | `Tester::rect` on every connection, `Frame::geometry::<R>` in process | `getRect`, `rectMoreOrLessEquals`; the protocol's `LogicalRect` gains `approx_eq` for the tolerance |
 | A place (off centre, a gap) and whose doing it is | `Tester::expect_centred`, `Tester::expect_even_gaps`, `Tester::explain`, `Tester::explain_against` on every connection ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | none: `getCenter` and a subtraction |
-| A whole layout | `Settled::expect_layout`, the boxes of the semantics tree against a file ([ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)) | none: a golden picture |
+| A whole layout | `StillFrame::expect_layout`, the boxes of the semantics tree against a file ([ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)) | none: a golden picture |
 | Paint | `Frame::draw_commands -> DrawList`; `FrameRun::paint()` at the render-object depth | `paints`, `mock_canvas.dart:54`; no pattern language: Rust over an owned list |
 | A render object's field | `Frame::read::<R, T>` | `renderObject<T>`, `controller.dart:987`; by `TypeId`, never a name, never on the wire |
-| Pixels | `Settled::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
+| Pixels | `StillFrame::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
 | Semantics | `Tester::read`, `Tester::semantics` | `matchesSemantics`, `matchers.dart:666` |
-| Accessibility rules | `Settled::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics` (how much of a target scrolling can show, in `flui-rendering`), contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
+| Accessibility rules | `StillFrame::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics` (how much of a target scrolling can show, in `flui-rendering`), contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
 | Time and animation | the virtual clock; `pump`, `pump_for`, `settle`, `freeze_at` | `pump`, `pumpAndSettle`, `widget_tester.dart:651`; a cause is named (#114063) and there are no zones |
 | Background work | `UnsettledReason::Background`; `work().hold()` and `run()`; a seed orders ready completions | `runAsync`; gpui's seeded scheduler |
 | Platform capabilities | `double::<D>()`: the double of the crate that owns the seam | `TestDefaultBinaryMessenger`; typed |
@@ -568,7 +568,7 @@ re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature impl
 (ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
 joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
 tiers stand): the kit's `Goldens` holds the store and the renderer it is handed, and the
-facade's `goldens!()` hands it the engine's. `Settled::screenshot` draws the same frame through
+facade's `goldens!()` hands it the engine's. `StillFrame::screenshot` draws the same frame through
 the same seam and compares nothing: a picture for a page or a document, never a check.
 `AppRun` runs on a stand-in
 renderer and a `Driver` presents on a real one, so neither has `golden`: a device's pixels are

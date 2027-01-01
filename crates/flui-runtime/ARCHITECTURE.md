@@ -1576,7 +1576,7 @@ that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/age
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list
-(`flui_runtime::settledness::Unsettled`): after each turn and its own steps it gathers the
+(`flui_runtime::settledness::UnsettledCauses`): after each turn and its own steps it gathers the
 runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `UnsettledCauses::wake`, a settle
 ends when the list names no cause, and, while an agent's wait is parked
 (`UiRuntime::awaits_settled_answer`), it hands the list to `UiRuntime::answer_settled`

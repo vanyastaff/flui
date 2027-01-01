@@ -846,7 +846,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::WheelStep;",
         "pub use flui_platform::WindowMode;",
         "pub use flui_platform::WindowState;",
-        "pub use flui_platform::capability::Abandoned;",
+        "pub use flui_platform::capability::AbandonedReason;",
         "pub use flui_platform::capability::Activity;",
         "pub use flui_platform::capability::ActivityResult;",
         "pub use flui_platform::capability::Capability;",

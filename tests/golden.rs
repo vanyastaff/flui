@@ -1,4 +1,4 @@
-//! `Settled::golden` and `Settled::screenshot` draw the frame a tester holds with the engine's
+//! `StillFrame::golden` and `StillFrame::screenshot` draw the frame a tester holds with the engine's
 //! headless renderer, in device pixels, and hold it exactly against its reference on the
 //! adapter `tests/goldens/goldens.toml` names (ADR-0400 §6). A host without a usable GPU skips
 //! both, and fails them where the run requires goldens (`FLUI_REQUIRE_GOLDENS`, as CI's

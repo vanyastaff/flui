@@ -17,8 +17,7 @@ repository.workspace = true
 # Single-binary integration-test consolidation. The binary keeps the name
 # `render_object_harness` — docs and muscle memory reference
 # `cargo test -p flui-objects --test render_object_harness` — and
-# `harness_snapshot.rs` is mounted into it via `#[path] mod` (its insta
-# snapshots were renamed for the new module path). Ambient-state note: no
+# `harness_snapshot.rs` is mounted into it via `#[path] mod`. Ambient-state note: no
 # root test writes process-global state, so no isolated targets.
 autotests = false
 
@@ -49,7 +48,6 @@ flui-rendering = { workspace = true, features = ["strategy"] }
 flui-objects = { path = ".", features = ["testing"] }
 # An icon drawn from a listed family stands where one of that family does: `harness/icon.rs`.
 flui-painting = { workspace = true, features = ["material-icons"] }
-insta = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 static_assertions = { workspace = true }

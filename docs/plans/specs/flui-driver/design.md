@@ -816,7 +816,7 @@ them. Its README reports the lint's results and, as a measured contrast, the sam
 screenshot-only vision check. That turns the claim that vision misses these defects into a number.
 
 **A layout kept and compared** is ADR-0589: the boxes of the semantics tree in a file a test names
-(`Settled::expect_layout`), and what moved said as the places that changed, those that changed alike as
+(`StillFrame::expect_layout`), and what moved said as the places that changed, those that changed alike as
 one. Colours stay with `audit.screen` and the golden picture. No picture with distances drawn on it is made.
 
 **Claim discipline.** `audit.screen` (core in MCP as `audit_screen`) runs the rules of layout and

@@ -369,7 +369,7 @@ the image a partial frame draws its damage over (ADR-0304 §9). A headless windo
 sink that draws nothing unless the test mounts it with a renderer.
 
 ADR-0400 §6 gives the kit one seam to the engine, `Rasterize`: a layer tree in and pixels out, by
-a renderer that keeps nothing between two calls. It stands, and `Settled::golden` compares its
+a renderer that keeps nothing between two calls. It stands, and `StillFrame::golden` compares its
 image as before. Beside it stands `Present`, the renderer of a window:
 
 ```rust

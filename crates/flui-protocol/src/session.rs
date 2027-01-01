@@ -506,6 +506,8 @@ pub struct CloseParams {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
+// The name in the published schema, which a client may have read already.
+#[cfg_attr(feature = "schemars", schemars(rename = "Closed"))]
 pub struct CloseReply {
     /// The app's exit code, when the session ended it and the OS reported one.
     #[cfg_attr(

@@ -2,7 +2,7 @@
 //! verify fails it, and where the images of a failure go (ADR-0400 §6).
 //!
 //! Every holder of goldens (the engine's own `golden` target, the test kit's
-//! `Settled::golden`) reads the run's environment here, so a variable means
+//! `StillFrame::golden`) reads the run's environment here, so a variable means
 //! the same in each:
 //!
 //! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
