@@ -3210,16 +3210,6 @@ impl InteractionDispatchHandle {
                 );
                 return FirstPanic::new();
             }
-            if let Some(annotation) = entry.mouse_annotation.as_ref()
-                && let Err(error) = self.validate_lane(annotation.target.lane_id)
-            {
-                tracing::error!(
-                    ?error,
-                    "mouse region target from a foreign lane during interleaved hover dispatch; \
-                     event not delivered"
-                );
-                return FirstPanic::new();
-            }
         }
 
         // Mirrors `MouseTracker::dispatch_hover`'s own gate: only a
@@ -3237,7 +3227,7 @@ impl InteractionDispatchHandle {
         // the lane.
         struct StagedHoverInterleavedEntry {
             pointer: Option<(Rc<HandlerCell>, LocalEventTransform, OwnerLatch)>,
-            mouse_target: Option<MouseRegionTarget>,
+            mouse_target: Option<(crate::ids::RegionId, MouseRegionTarget)>,
         }
         let staged: Vec<StagedHoverInterleavedEntry> = {
             let targets = lane.targets.borrow();
@@ -3255,7 +3245,7 @@ impl InteractionDispatchHandle {
                     let mouse_target = hover_qualifies
                         .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
-                        .map(|annotation| annotation.target.clone());
+                        .map(|annotation| (annotation.region_id, annotation.target.clone()));
                     (pointer.is_some() || mouse_target.is_some()).then_some(
                         StagedHoverInterleavedEntry {
                             pointer,
@@ -3265,6 +3255,8 @@ impl InteractionDispatchHandle {
                 })
                 .collect()
         };
+        let mut seen_regions: smallvec::SmallVec<[crate::ids::RegionId; 8]> =
+            smallvec::SmallVec::new();
         let resolved: Vec<ResolvedHoverInterleavedEntry> = staged
             .into_iter()
             .filter_map(|staged| {
@@ -3272,9 +3264,15 @@ impl InteractionDispatchHandle {
                     pointer,
                     mouse_target,
                 } = staged;
-                let hover_cell =
-                    mouse_target.and_then(|target| match self.resolve_mouse_region(target) {
-                        Ok((cell, latch)) => Some((cell, latch)),
+                let hover_cell = mouse_target.and_then(|(region_id, target)| {
+                    if seen_regions.contains(&region_id) {
+                        return None;
+                    }
+                    match self.resolve_mouse_region(target) {
+                        Ok((cell, latch)) => {
+                            seen_regions.push(region_id);
+                            Some((cell, latch))
+                        }
                         Err(error) => {
                             tracing::debug!(
                                 ?error,
@@ -3282,7 +3280,8 @@ impl InteractionDispatchHandle {
                             );
                             None
                         }
-                    });
+                    }
+                });
                 (pointer.is_some() || hover_cell.is_some()).then_some(
                     ResolvedHoverInterleavedEntry {
                         pointer,

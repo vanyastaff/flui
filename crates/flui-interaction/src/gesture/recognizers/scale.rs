@@ -1062,6 +1062,9 @@ impl ScaleGestureRecognizer {
         let now = self.membership.arena().sample_now();
         match local.phase {
             PanZoomPhase::Start => {
+                if !anchor.is_finite() || !global_anchor.is_finite() {
+                    return PanZoomDisposition::Ignored;
+                }
                 let Some(id) = ContactId::next(&self.next_contact) else {
                     return PanZoomDisposition::Ignored;
                 };
@@ -1547,7 +1550,7 @@ impl ScaleGestureRecognizer {
         stamp: Option<u64>,
         history: impl Iterator<Item = (Option<u64>, Offset<f64>)>,
     ) -> Option<bool> {
-        if !position.is_finite() {
+        if !position.is_finite() || !global_position.is_finite() {
             return None;
         }
         let id = {
@@ -1868,7 +1871,6 @@ impl GestureRecognizer for ScaleGestureRecognizer {
             let now = state.timeline.instant(event_time(down.local), clock);
             let focal = state.focal_point;
             state.track_focal(now, focal);
-            let start = state.try_start();
             let sequence = state.sequence;
             drop(state);
             self.sync_motion_role();
@@ -1881,13 +1883,21 @@ impl GestureRecognizer for ScaleGestureRecognizer {
                     "scale arena claim",
                 );
             }
-            let live = {
-                let state = self.gesture_state.borrow();
-                state.phase == ScalePhase::Started
-                    && state.sequence == sequence
+            // Commit `ScalePhase::Started` only after the arena claim resolves
+            // so a competitor rejecting this contact during `entry.resolve`
+            // never sees `ScalePhase::Started` and fires `on_cancel` before
+            // `on_start`.
+            let start = {
+                let mut state = self.gesture_state.borrow_mut();
+                if state.sequence == sequence
                     && state.contacts.iter().any(|contact| contact.id == id)
+                {
+                    state.try_start()
+                } else {
+                    None
+                }
             };
-            if let Some(details) = start.filter(|_| live) {
+            if let Some(details) = start {
                 keep_first(
                     &mut first,
                     caught(|| self.deliver(Outcome::Start(details))),

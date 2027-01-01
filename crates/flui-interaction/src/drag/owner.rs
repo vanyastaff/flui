@@ -2287,12 +2287,22 @@ fn move_session(
     global: Offset<f64>,
     time: Option<EventTime>,
 ) -> Result<MoveOutcome, DragError> {
+    move_session_tracked(shared, slot, id, global, time).map(|(outcome, _)| outcome)
+}
+
+fn move_session_tracked(
+    shared: &Shared,
+    slot: usize,
+    id: DragSessionId,
+    global: Offset<f64>,
+    time: Option<EventTime>,
+) -> Result<(MoveOutcome, bool), DragError> {
     let running = running(shared, slot, id)?;
     if running.stage_system {
-        return Ok(MoveOutcome::OsOwned);
+        return Ok((MoveOutcome::OsOwned, true));
     }
     if running.stage_escalating {
-        return Ok(MoveOutcome::Escalating);
+        return Ok((MoveOutcome::Escalating, true));
     }
     {
         let mut state = shared.borrow_mut();
@@ -2314,14 +2324,14 @@ fn move_session(
     let mut run_update = true;
     match over {
         // The targets stay as the last answered move left them.
-        Over::Unanswered => return Ok(MoveOutcome::Tracking(running.accepted)),
+        Over::Unanswered => return Ok((MoveOutcome::Tracking(running.accepted), false)),
         Over::Beyond(siblings) => {
             if let Some(entry) = shared.borrow_mut().entry_mut(slot, id) {
                 entry.over = entry.source;
             }
             match escalate(shared, slot, id, DragMoment::LeavesWindow, siblings) {
                 Ok(true) => {
-                    return Ok(MoveOutcome::Escalating);
+                    return Ok((MoveOutcome::Escalating, true));
                 }
                 Ok(false) => {}
                 Err(error) => {
@@ -2352,7 +2362,7 @@ fn move_session(
                                 parts.retire(&mut failure);
                                 failure.retire(running.observer);
                                 failure.finish();
-                                return Ok(MoveOutcome::Tracking(running.accepted));
+                                return Ok((MoveOutcome::Tracking(running.accepted), false));
                             }
                         }
                     }
@@ -2366,7 +2376,7 @@ fn move_session(
                         parts.retire(&mut failure);
                         failure.retire(running.observer);
                         failure.finish();
-                        return Ok(MoveOutcome::Tracking(running.accepted));
+                        return Ok((MoveOutcome::Tracking(running.accepted), false));
                     }
                 }
             }
@@ -2459,7 +2469,7 @@ fn move_session(
     }
     parts.retire(&mut failure);
     failure.finish();
-    Ok(outcome.unwrap_or(MoveOutcome::Tracking(accepted)))
+    Ok((outcome.unwrap_or(MoveOutcome::Tracking(accepted)), true))
 }
 
 fn tell_refusal(shared: &Shared, slot: usize, id: DragSessionId, error: DragError) {
@@ -2490,24 +2500,25 @@ fn release_session(
     // failed or went without the data ends cancelled, so a source that moves
     // keeps its item.
     let mut failure = ClosePanic::new();
-    let last_move_held = match failure.invoke(|| move_session(shared, slot, id, global, time)) {
-        Some(Err(error)) => {
-            failure.finish();
-            return Err(error);
-        }
-        Some(Ok(MoveOutcome::OsOwned)) => {
-            failure.finish();
-            return Ok(None);
-        }
-        Some(Ok(MoveOutcome::Escalating)) => {
-            // Released before the host entered the OS session: nothing to drop.
-            failure.invoke(|| cancel_session(shared, slot, id));
-            failure.finish();
-            return Ok(Some(DragOutcome::Cancelled));
-        }
-        Some(Ok(MoveOutcome::Tracking(_) | MoveOutcome::Refused(_))) => true,
-        None => false,
-    };
+    let last_move_held =
+        match failure.invoke(|| move_session_tracked(shared, slot, id, global, time)) {
+            Some(Err(error)) => {
+                failure.finish();
+                return Err(error);
+            }
+            Some(Ok((MoveOutcome::OsOwned, _))) => {
+                failure.finish();
+                return Ok(None);
+            }
+            Some(Ok((MoveOutcome::Escalating, _))) => {
+                // Released before the host entered the OS session: nothing to drop.
+                failure.invoke(|| cancel_session(shared, slot, id));
+                failure.finish();
+                return Ok(Some(DragOutcome::Cancelled));
+            }
+            Some(Ok((MoveOutcome::Tracking(_) | MoveOutcome::Refused(_), answered))) => answered,
+            None => false,
+        };
     let running = match running(shared, slot, id) {
         Ok(running) => running,
         Err(error) => {

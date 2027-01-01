@@ -1051,6 +1051,9 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
                 );
             }
             PointerEvent::Up(data) => {
+                if data.button() != flui_platform::input::pointer::PointerButton::PRIMARY {
+                    return;
+                }
                 let pos = data.sample.position.get();
                 self.handle_up(
                     Offset::new(pos.x, pos.y),

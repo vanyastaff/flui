@@ -2518,20 +2518,27 @@ impl GestureBinding {
         // to whatever lies under it. Accepted consumption stays with its
         // exact owner across rebuilds.
         let mut answer = None;
+        let hit_outcome = caught(|| answer = Some(hit_test.answer(position)));
+        let hit_failed = hit_outcome.is_held();
         keep_first(
             &mut first_panic,
-            caught(|| answer = Some(hit_test.answer(position))),
+            hit_outcome,
             "native fresh observation geometry",
         );
         let fresh = answer.map_or_else(HitTestResult::new, |hit| {
             hit.into_path_retiring(&mut first_panic)
         });
-        keep_first(
-            &mut first_panic,
-            self.dispatch_ephemeral(event, &fresh),
-            "native observers after admission retirement",
-        );
+        if !hit_failed {
+            keep_first(
+                &mut first_panic,
+                self.dispatch_ephemeral(event, &fresh),
+                "native observers after admission retirement",
+            );
+        }
         let path = match &admission {
+            PanZoomAdmission::Active(sequence) if hit_failed => {
+                sequence.path().unwrap_or_else(HitTestResult::new)
+            }
             PanZoomAdmission::Active(sequence) => sequence.path_or_hit_test(|| fresh.clone()),
             PanZoomAdmission::Terminal(Some(sequence)) => {
                 sequence.path().unwrap_or_else(|| fresh.clone())

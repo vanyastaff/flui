@@ -295,7 +295,14 @@ impl DoubleTapGestureRecognizer {
                 .as_ref()
                 .is_some_and(|entry| entry.pointer() == pointer)
         });
-        if tracks && matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+        let ends_bounce = match event {
+            PointerEvent::Up(data) => {
+                data.button() == flui_platform::input::pointer::PointerButton::PRIMARY
+            }
+            PointerEvent::Cancel(_) => true,
+            _ => false,
+        };
+        if tracks && ends_bounce {
             self.end_bounce();
         }
         tracks
@@ -580,42 +587,48 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                     self.retire_attempt(details, false);
                 }
             }
-            PointerEvent::Up(_) => match state {
-                DoubleTapState::FirstDown { down_time, device } => {
-                    let first_up = self.contact.now();
-                    if !self.contact.is_current(contact.id) {
-                        return;
-                    }
-                    let elapsed = down_time.map_or(Duration::ZERO, |down| {
-                        first_up.saturating_duration_since(down)
-                    });
-                    let remaining = contact
-                        .settings
-                        .double_tap_timeout_for(contact.kind)
-                        .checked_sub(elapsed)
-                        .unwrap_or(Duration::ZERO);
-                    let deadline = self
-                        .contact
-                        .arm_deadline_at_unpublished(contact.id, first_up.checked_add(remaining));
-                    let entry = self.contact.entry();
-                    if let Some(entry) = &entry {
-                        entry.hold();
-                    }
-                    *self.first_entry.borrow_mut() = entry;
-                    if self.contact.is_current(contact.id) {
-                        *self.gesture.borrow_mut() = DoubleTapState::Waiting {
-                            details,
-                            first_up,
-                            deadline,
-                            settings: Box::new(contact.settings),
-                            device,
-                        };
-                        self.contact.publish_deadline(contact.id);
-                    }
+            PointerEvent::Up(data) => {
+                if data.button() != flui_platform::input::pointer::PointerButton::PRIMARY {
+                    return;
                 }
-                DoubleTapState::SecondDown => self.complete(details),
-                _ => {}
-            },
+                match state {
+                    DoubleTapState::FirstDown { down_time, device } => {
+                        let first_up = self.contact.now();
+                        if !self.contact.is_current(contact.id) {
+                            return;
+                        }
+                        let elapsed = down_time.map_or(Duration::ZERO, |down| {
+                            first_up.saturating_duration_since(down)
+                        });
+                        let remaining = contact
+                            .settings
+                            .double_tap_timeout_for(contact.kind)
+                            .checked_sub(elapsed)
+                            .unwrap_or(Duration::ZERO);
+                        let deadline = self.contact.arm_deadline_at_unpublished(
+                            contact.id,
+                            first_up.checked_add(remaining),
+                        );
+                        let entry = self.contact.entry();
+                        if let Some(entry) = &entry {
+                            entry.hold();
+                        }
+                        *self.first_entry.borrow_mut() = entry;
+                        if self.contact.is_current(contact.id) {
+                            *self.gesture.borrow_mut() = DoubleTapState::Waiting {
+                                details,
+                                first_up,
+                                deadline,
+                                settings: Box::new(contact.settings),
+                                device,
+                            };
+                            self.contact.publish_deadline(contact.id);
+                        }
+                    }
+                    DoubleTapState::SecondDown => self.complete(details),
+                    _ => {}
+                }
+            }
             PointerEvent::Cancel(_) => self.retire_attempt(self.details(), true),
             _ => {}
         }

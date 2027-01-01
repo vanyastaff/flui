@@ -505,3 +505,411 @@ fn uncomposed_arena_refuses_duplicate_member_admission() {
     );
     assert_eq!(m3.verdicts()[0].1, GestureDisposition::Accepted);
 }
+
+#[test]
+fn double_tap_and_tap_and_drag_ignore_secondary_button_up_during_chorded_click() {
+    let arena = GestureArena::new();
+    let double_taps = Rc::new(Cell::new(0_u32));
+    let double_taps_cb = Rc::clone(&double_taps);
+    let double_tap = DoubleTapGestureRecognizer::builder(arena.clone())
+        .on_double_tap(move |_| double_taps_cb.set(double_taps_cb.get() + 1))
+        .build();
+
+    let d1 = mouse_down(1, Offset::new(20.0, 20.0), 10);
+    double_tap.add_pointer(PointerDispatch::at_root(&d1));
+    arena.close(pointer(1));
+    // Secondary button release must not advance FirstDown to Waiting.
+    let sec_up = timed(
+        make_up_event_for_id_with_button(
+            pointer(1),
+            Offset::new(20.0, 20.0),
+            PointerKind::Mouse,
+            PointerButton::SECONDARY,
+        )
+        .expect("secondary up"),
+        20,
+    );
+    double_tap.handle_event(PointerDispatch::at_root(&sec_up));
+    // Primary up finishes first tap; second press + secondary up must not complete double tap.
+    let u1 = mouse_up(1, Offset::new(20.0, 20.0), 30);
+    double_tap.handle_event(PointerDispatch::at_root(&u1));
+    let d2 = mouse_down(2, Offset::new(20.0, 20.0), 60);
+    double_tap.add_pointer(PointerDispatch::at_root(&d2));
+    arena.close(pointer(2));
+    let sec_up2 = timed(
+        make_up_event_for_id_with_button(
+            pointer(2),
+            Offset::new(20.0, 20.0),
+            PointerKind::Mouse,
+            PointerButton::SECONDARY,
+        )
+        .expect("secondary up 2"),
+        70,
+    );
+    double_tap.handle_event(PointerDispatch::at_root(&sec_up2));
+    assert_eq!(
+        double_taps.get(),
+        0,
+        "secondary button Up must not complete DoubleTapGestureRecognizer"
+    );
+
+    let arena2 = GestureArena::new();
+    let tap_ups = Rc::new(Cell::new(0_u32));
+    let tap_ups_cb = Rc::clone(&tap_ups);
+    let tap_and_drag = TapAndDragGestureRecognizer::builder(arena2.clone())
+        .on_tap_up(move |_| tap_ups_cb.set(tap_ups_cb.get() + 1))
+        .build();
+    let d3 = mouse_down(3, Offset::new(20.0, 20.0), 10);
+    tap_and_drag.add_pointer(PointerDispatch::at_root(&d3));
+    arena2.close(pointer(3));
+    let sec_up3 = timed(
+        make_up_event_for_id_with_button(
+            pointer(3),
+            Offset::new(20.0, 20.0),
+            PointerKind::Mouse,
+            PointerButton::SECONDARY,
+        )
+        .expect("secondary up 3"),
+        20,
+    );
+    tap_and_drag.handle_event(PointerDispatch::at_root(&sec_up3));
+    assert_eq!(
+        tap_ups.get(),
+        0,
+        "secondary button Up must not complete TapAndDragGestureRecognizer"
+    );
+}
+
+#[test]
+fn multi_tap_reused_pointer_id_after_lift_bows_out_instead_of_completing() {
+    use flui_interaction::gesture::{MultiTapCount, MultiTapGestureRecognizer};
+
+    let arena = GestureArena::new();
+    let completed = Rc::new(Cell::new(0_u32));
+    let completed_cb = Rc::clone(&completed);
+    let multi = MultiTapGestureRecognizer::builder(arena.clone(), MultiTapCount::TWO)
+        .on_multi_tap(move |_| completed_cb.set(completed_cb.get() + 1))
+        .build();
+
+    let d1 = touch_down(1, Offset::new(10.0, 10.0), 10);
+    let d2 = touch_down(2, Offset::new(40.0, 10.0), 20);
+    multi.add_pointer(PointerDispatch::at_root(&d1));
+    arena.close(pointer(1));
+    multi.add_pointer(PointerDispatch::at_root(&d2));
+    arena.close(pointer(2));
+
+    // Lift pointer 1, then reuse pointer 1 for a third press while pointer 2 is still down.
+    let u1 = touch_up(1, Offset::new(10.0, 10.0), 30);
+    multi.handle_event(PointerDispatch::at_root(&u1));
+    let d1_reused = touch_down(1, Offset::new(10.0, 10.0), 40);
+    multi.add_pointer(PointerDispatch::at_root(&d1_reused));
+    arena.close(pointer(1));
+    let u2 = touch_up(2, Offset::new(40.0, 10.0), 50);
+    multi.handle_event(PointerDispatch::at_root(&u2));
+
+    assert_eq!(
+        completed.get(),
+        0,
+        "reused PointerId pressing down again after lift must bow out, not fire a 2-finger tap"
+    );
+}
+
+#[test]
+fn long_press_reentrant_cancel_during_pending_up_aborts_remaining_callbacks() {
+    use flui_interaction::gesture::{
+        CancelOutcome, GestureComposition, LongPressGestureRecognizer,
+    };
+
+    let clock = ManualClock::new();
+    let arena = GestureArena::with_clock(Rc::new(clock.clone()));
+    let (preferred_arena, fallback_arena) = arena
+        .compose(GestureComposition::RequireFailure)
+        .expect("valid composition")
+        .into_branches();
+    let lp_slot: Rc<RefCell<Option<Rc<LongPressGestureRecognizer>>>> = Rc::new(RefCell::new(None));
+    let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+
+    let slot_cb = Rc::clone(&lp_slot);
+    let ev_lp = Rc::clone(&events);
+    let ev_start = Rc::clone(&events);
+    let ev_up = Rc::clone(&events);
+    let ev_end = Rc::clone(&events);
+    let ev_cancel = Rc::clone(&events);
+
+    let long_press = LongPressGestureRecognizer::builder(fallback_arena)
+        .on_long_press(move || {
+            ev_lp.borrow_mut().push("lp");
+            if let Some(lp) = slot_cb.borrow().as_ref() {
+                assert_eq!(lp.cancel(), CancelOutcome::Cancelled);
+            }
+        })
+        .on_long_press_start(move |_| ev_start.borrow_mut().push("start"))
+        .on_long_press_up(move |_| ev_up.borrow_mut().push("up"))
+        .on_long_press_end(move |_| ev_end.borrow_mut().push("end"))
+        .on_long_press_cancel(move |_| ev_cancel.borrow_mut().push("cancel"))
+        .build();
+    *lp_slot.borrow_mut() = Some(Rc::clone(&long_press));
+
+    let blocker = RecordingMember::new();
+    let d1 = touch_down(1, Offset::new(10.0, 10.0), 10);
+    let blocker_entry = preferred_arena.add(pointer(1), &blocker);
+    long_press.add_pointer(PointerDispatch::at_root(&d1));
+    arena.close(pointer(1));
+
+    clock.advance(Duration::from_secs(1));
+    arena.poll_deadlines();
+    let u1 = touch_up(1, Offset::new(10.0, 10.0), 1010);
+    long_press.handle_event(PointerDispatch::at_root(&u1));
+
+    // Rejecting blocker delivers PendingLongPressUp; on_long_press calls cancel().
+    blocker_entry.resolve(GestureDisposition::Rejected);
+    arena.drain_deferred_resolutions();
+
+    assert_eq!(
+        *events.borrow(),
+        vec!["lp", "cancel"],
+        "reentrant cancel() during PendingLongPressUp must fire on_long_press_cancel and stop remaining callbacks"
+    );
+}
+
+#[test]
+fn swipe_cancel_clears_tracking_state() {
+    use flui_foundation::geometry::Axis;
+    use flui_interaction::gesture::{CancelOutcome, SwipeGestureRecognizer, SwipeStart};
+
+    let arena = GestureArena::new();
+    let swipe =
+        SwipeGestureRecognizer::builder(arena.clone(), SwipeStart::Anywhere(Axis::Horizontal))
+            .build();
+    let d1 = touch_down(1, Offset::new(10.0, 10.0), 10);
+    swipe.add_pointer(PointerDispatch::at_root(&d1));
+    arena.close(pointer(1));
+    assert_eq!(swipe.cancel(), CancelOutcome::Cancelled);
+    assert_eq!(
+        swipe.cancel(),
+        CancelOutcome::Idle,
+        "second cancel after clearing Tracking must report Idle"
+    );
+}
+
+#[test]
+fn focus_manager_global_handler_consuming_key_up_clears_key_ledger() {
+    use flui_interaction::focus::{FocusManager, FocusNode, KeyEventResult};
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+
+    let manager = FocusManager::new();
+    let node = FocusNode::new();
+    let _attachment = manager.root_scope().attach_node(&node).expect("attach");
+    let cancel_count = Rc::new(Cell::new(0_u32));
+    let cancel_cb = Rc::clone(&cancel_count);
+    let _cancel_reg = node.register_on_key_cancel(Rc::new(move |_: &KeyEvent| {
+        cancel_cb.set(cancel_cb.get() + 1);
+    }));
+    let _ = node.request_focus();
+
+    let consume_up = Rc::new(Cell::new(true));
+    let consume_up_cb = Rc::clone(&consume_up);
+    manager.add_global_key_handler(Rc::new(move |event: &KeyEvent| {
+        if event.state == KeyState::Up && consume_up_cb.get() {
+            KeyEventResult::Handled
+        } else {
+            KeyEventResult::Ignored
+        }
+    }));
+
+    let down = KeyEvent::new(
+        KeyState::Down(KeyPress::First),
+        Key::Named(NamedKey::Enter),
+        Code::Enter,
+        EventTime::from_nanos(1_000_000),
+    );
+    let up = KeyEvent::new(
+        KeyState::Up,
+        Key::Named(NamedKey::Enter),
+        Code::Enter,
+        EventTime::from_nanos(2_000_000),
+    );
+    assert_eq!(manager.dispatch_key_event(&down), KeyEventResult::Ignored);
+    assert_eq!(manager.dispatch_key_event(&up), KeyEventResult::Handled);
+
+    // Unfocusing later must not emit a bogus cancel for the already-released key.
+    node.unfocus();
+    assert_eq!(
+        cancel_count.get(),
+        0,
+        "key whose KeyState::Up was consumed by a global handler must not leak in KeyLedger"
+    );
+}
+
+#[test]
+fn pan_zoom_hit_test_panic_on_start_does_not_cache_empty_path() {
+    use flui_interaction::pointer::EventPropagation;
+    use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let seen_updates = Rc::new(Cell::new(0_u32));
+    let seen_cb = Rc::clone(&seen_updates);
+    let target = lane.enter(|| {
+        lane.dispatch_handle()
+            .register_pan_zoom(move |dispatch| {
+                if matches!(dispatch.local.phase, PanZoomPhase::Update(_)) {
+                    seen_cb.set(seen_cb.get() + 1);
+                    EventPropagation::Stop
+                } else {
+                    EventPropagation::Continue
+                }
+            })
+            .expect("register pan_zoom")
+    });
+    let mut path = HitTestResult::new();
+    path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(target));
+
+    let source = PointerSource::new(pointer(7), PointerKind::Trackpad);
+    let pos = PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite");
+    let start = PointerEvent::PanZoom(PanZoomEvent::new(
+        source,
+        EventTime::from_nanos(1_000_000),
+        pos,
+        PanZoomPhase::Start,
+    ));
+    let update = PointerEvent::PanZoom(PanZoomEvent::new(
+        source,
+        EventTime::from_nanos(2_000_000),
+        pos,
+        PanZoomPhase::Update(PanZoomTransform::IDENTITY),
+    ));
+
+    let panicked = flui_foundation::panic::catch(|| {
+        lane.enter(|| {
+            binding.handle_pointer_event(&start, |_| -> HitTestResult {
+                panic!("simulated hit-test panic on pan-zoom Start");
+            });
+        });
+    });
+    assert!(panicked.is_err());
+
+    lane.enter(|| {
+        binding.handle_pointer_event(&update, |_| path.clone());
+    });
+    assert_eq!(
+        seen_updates.get(),
+        1,
+        "pan-zoom Start hit-test panic must not cache an empty path that drops subsequent Updates"
+    );
+}
+
+#[test]
+fn scale_add_pointer_resolves_arena_claim_before_committing_started() {
+    let arena = GestureArena::new();
+    let starts = Rc::new(Cell::new(0_u32));
+    let cancels = Rc::new(Cell::new(0_u32));
+    let starts_cb = Rc::clone(&starts);
+    let cancels_cb = Rc::clone(&cancels);
+    let scale = ScaleGestureRecognizer::builder(arena.clone())
+        .on_start(move |_| starts_cb.set(starts_cb.get() + 1))
+        .on_cancel(move || cancels_cb.set(cancels_cb.get() + 1))
+        .build();
+
+    // Finger 1 wins the arena alone (state.won == true, phase == Possible).
+    let d1 = touch_down(1, Offset::new(10.0, 10.0), 10);
+    scale.add_pointer(PointerDispatch::at_root(&d1));
+    arena.close(pointer(1));
+    arena.drain_deferred_resolutions();
+    assert_eq!(
+        starts.get(),
+        0,
+        "1 finger must stay Possible for 2-contact scale"
+    );
+
+    // A competitor on Finger 2 rejects scale synchronously when Finger 2's arena resolves.
+    struct RejectingCompetitor {
+        scale: Rc<ScaleGestureRecognizer>,
+    }
+    impl GestureArenaMember for RejectingCompetitor {
+        fn accept_gesture(&self, _contest: GestureContest) {}
+        fn reject_gesture(&self, _contest: GestureContest) {
+            let _ = self.scale.cancel();
+        }
+    }
+    let competitor = Rc::new(RejectingCompetitor {
+        scale: Rc::clone(&scale),
+    });
+    let _comp_entry = arena.add(pointer(2), &competitor);
+    let d2 = touch_down(2, Offset::new(40.0, 10.0), 20);
+    scale.add_pointer(PointerDispatch::at_root(&d2));
+    arena.close(pointer(2));
+    arena.drain_deferred_resolutions();
+
+    assert!(
+        cancels.get() <= starts.get(),
+        "on_cancel must never fire without a preceding on_start (starts={}, cancels={})",
+        starts.get(),
+        cancels.get()
+    );
+}
+
+#[test]
+fn hover_interleaved_skips_foreign_lane_and_deduplicates_region_id() {
+    use flui_interaction::ids::RegionId;
+    use flui_interaction::pointer::{MouseRegionCallbacks, MouseTrackerAnnotation};
+
+    let lane_a = InteractionLane::try_new().expect("lane_a");
+    let lane_b = InteractionLane::try_new().expect("lane_b");
+    let binding = GestureBinding::new();
+
+    let hover_count = Rc::new(Cell::new(0_u32));
+    let hover_cb = Rc::clone(&hover_count);
+    let foreign_target = lane_b.enter(|| {
+        lane_b
+            .dispatch_handle()
+            .register_mouse_region(MouseRegionCallbacks::default())
+            .expect("foreign mouse region")
+    });
+    let local_target = lane_a.enter(|| {
+        lane_a
+            .dispatch_handle()
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| hover_cb.set(hover_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("local mouse region")
+    });
+
+    let region = RegionId::new(42);
+    let mut path = HitTestResult::new();
+    // Foreign-lane entry shares RegionId(42) and appears first; it must be skipped
+    // without blocking the valid local-lane entry or triggering premature dedup.
+    path.add(
+        HitTestEntry::new(RenderId::new(1))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, foreign_target)),
+    );
+    path.add(
+        HitTestEntry::new(RenderId::new(2))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, local_target.clone())),
+    );
+    // Duplicate local entry with the same RegionId(42) must be deduplicated.
+    path.add(
+        HitTestEntry::new(RenderId::new(3))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, local_target)),
+    );
+
+    let move_ev = PointerEvent::Move(PointerMove::new(
+        PointerSource::new(pointer(9), PointerKind::Mouse),
+        PointerButtons::NONE,
+        PointerSample::new(
+            EventTime::from_nanos(10_000_000),
+            PointerPosition::try_new(Point::new(10.0, 10.0)).expect("finite"),
+        ),
+    ));
+    lane_a.enter(|| {
+        binding.handle_pointer_event(&move_ev, |_| path.clone());
+        binding.flush_pending_moves();
+    });
+
+    assert_eq!(
+        hover_count.get(),
+        1,
+        "foreign-lane mouse region must be skipped and duplicate RegionId must fire on_hover exactly once"
+    );
+}
