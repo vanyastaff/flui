@@ -305,7 +305,7 @@ _Design reference: [`docs/plans/2026-06-14-render-harness-paint-phase-design.md`
 Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 - **A.1** — Phase-granular run handles (compile-checked, not runtime-gated).
-- **A.2** — Structural layer-tree + display-list snapshot, compared with a text in the test.
+- **A.2**: structural layer-tree + display-list snapshot, compared with a text in the test.
 - **A.3** — Fallible run entry points, and reading an overflow answer from the object.
 
 ### A.1 — Phase-granular run handles
