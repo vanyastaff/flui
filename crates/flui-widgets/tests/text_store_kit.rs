@@ -7,17 +7,18 @@ use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
 use flui_platform::text::store::TextStore;
+use flui_testing::scenario::Tester;
 use flui_testing::text_store_kit::{self, FixtureCapabilities, KIT_VERSION, TextStoreFixture};
 use flui_widgets::{EditableText, FieldLines, TextEditingController};
 
-use crate::common::harness::{Harness, mount_with_ime};
+use crate::common::{named_field, served};
 
 type OwnerHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// A focused, mounted `EditableText` whose `on_changed` calls are counted
 /// and run the kit's owner hook.
 struct EditableTextFixture {
-    harness: Harness,
+    t: Tester,
     controller: TextEditingController,
     changes: Rc<Cell<usize>>,
     hook: OwnerHook,
@@ -31,7 +32,7 @@ impl EditableTextFixture {
         let changes = Rc::new(Cell::new(0));
         let hook: OwnerHook = Rc::new(RefCell::new(None));
         let (counted, hooked) = (Rc::clone(&changes), Rc::clone(&hook));
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus_node))
                 .obscure_text(obscured)
                 .lines(lines)
@@ -42,11 +43,11 @@ impl EditableTextFixture {
                         hook();
                     }
                 }),
-        );
+        ));
         let _ = focus_node.request_focus();
-        harness.tick();
+        t.pump();
         Self {
-            harness,
+            t,
             controller,
             changes,
             hook,
@@ -57,8 +58,10 @@ impl EditableTextFixture {
 
 impl TextStoreFixture for EditableTextFixture {
     fn store(&mut self) -> Rc<dyn TextStore> {
-        self.harness
-            .active_text_store()
+        self.t
+            .platform()
+            .text_services()
+            .focused_store()
             .expect("the focused field is the active IME client")
     }
 
@@ -68,12 +71,12 @@ impl TextStoreFixture for EditableTextFixture {
         // ends even when `text` is what the field already holds.
         self.controller.set_text("");
         self.controller.set_text(text);
-        self.harness.tick();
+        self.t.pump();
     }
 
     fn app_replace_all(&mut self, text: &str) {
         self.controller.set_text(text);
-        self.harness.tick();
+        self.t.pump();
     }
 
     fn application_editor(&self) -> Rc<dyn Fn(&str)> {
@@ -82,7 +85,7 @@ impl TextStoreFixture for EditableTextFixture {
     }
 
     fn pump(&mut self) {
-        self.harness.tick();
+        self.t.pump();
     }
 
     fn owner_notifications(&self) -> usize {

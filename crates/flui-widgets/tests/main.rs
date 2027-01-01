@@ -8,10 +8,6 @@
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 mod catalog_disclosure;
 mod catalog_slider;
 mod collapsing_header;
@@ -357,10 +353,6 @@ mod selection_menu;
 mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "semantics.rs"]
 mod semantics;
 #[path = "shortcuts.rs"]
@@ -409,10 +401,6 @@ mod tab_order;
 mod table;
 #[path = "tap_region.rs"]
 mod tap_region;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "text.rs"]
 mod text;
 mod text_anchor;

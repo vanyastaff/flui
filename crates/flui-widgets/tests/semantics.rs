@@ -2,7 +2,6 @@
 //! `lay_out` stay the tests that read each update as the window hands it to the platform, the alpha of
 //! an opacity layer, and a build owner or a pipeline set up by hand: the tester has no word for these.
 
-use crate::common::{lay_out, loose};
 use flui_foundation::geometry::Size;
 use flui_objects::{
     RenderOpacity, RenderParagraph, RenderSemanticsAnnotations, RenderSliverSemanticsAnnotations,
@@ -36,41 +35,10 @@ fn exactly(width: f64, height: f64) -> Constrain {
     Constrain::tight(Size::new(width, height))
 }
 
-struct CollectionChanges;
-impl accesskit_consumer::TreeChangeHandler for CollectionChanges {
-    fn node_added(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
-    fn node_updated(
-        &mut self,
-        _: &accesskit_consumer::NodeRef<'_>,
-        _: &accesskit_consumer::NodeRef<'_>,
-    ) {
-    }
-    fn focus_moved(
-        &mut self,
-        _: Option<&accesskit_consumer::NodeRef<'_>>,
-        _: Option<&accesskit_consumer::NodeRef<'_>>,
-    ) {
-    }
-    fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
-}
-
-fn collection_consumer(
-    laid: &mut crate::common::LaidOut,
-) -> Rc<std::cell::RefCell<accesskit_consumer::Tree>> {
-    use std::cell::RefCell;
-    let consumer = Rc::new(RefCell::new(accesskit_consumer::Tree::new(
-        laid.a11y_tree().expect("semantics enabled").raw().clone(),
-        true,
-    )));
-    let delivered = Rc::clone(&consumer);
-    laid.pipeline_owner().with_mut(|owner| {
-        owner.set_semantics_update_callback(Rc::new(move |packet| {
-            delivered
-                .borrow_mut()
-                .update_and_process_changes(packet.clone(), &mut CollectionChanges);
-        }));
-    });
-    consumer
+/// The tree a screen reader's library keeps of what the window published, every packet of it folded in.
+fn consumer(t: &mut Tester) -> accesskit_consumer::Tree {
+    let published = t.platform().accessibility_tree();
+    accesskit_consumer::Tree::new(published.raw().clone(), true)
 }
 
 #[test]
@@ -94,10 +62,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         ))
         .repaint_boundaries(false)
     };
-    let mut laid = lay_out(content(100, 0.0), crate::common::tight(100.0, 100.0));
-    laid.enable_semantics();
-    laid.tick();
-    let consumer = collection_consumer(&mut laid);
+    let mut t = mounted(content(100, 0.0), exactly(100.0, 100.0));
     for (count, offset, index) in [
         (100, 0.0, 0),
         (100, 600.0, 30),
@@ -105,8 +70,8 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         (0, 0.0, 0),
         (20, 100.0, 5),
     ] {
-        laid.pump_widget(content(count, offset));
-        let published = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, exactly(100.0, 100.0), content(count, offset));
+        let published = t.platform().accessibility_tree();
         if count == 0 {
             assert!(!published.nodes().any(|node| {
                 node.label()
@@ -117,7 +82,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         let member = published
             .find_by_label(&format!("member {index}"))
             .expect("real lazy row is published");
-        let consumer = consumer.borrow();
+        let consumer = consumer(&mut t);
         let member = consumer
             .state()
             .node_by_tree_local_id(member.id(), TreeId::ROOT)
@@ -188,10 +153,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
             ),),
         )
     };
-    let mut laid = lay_out(content(true, false), crate::common::tight(100.0, 300.0));
-    laid.enable_semantics();
-    laid.tick();
-    let consumer = collection_consumer(&mut laid);
+    let mut t = mounted(content(true, false), exactly(100.0, 300.0));
     for (known_inner, explicit) in [
         (true, false),
         (false, false),
@@ -199,9 +161,13 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
         (true, true),
         (true, false),
     ] {
-        laid.pump_widget(content(known_inner, explicit));
-        let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.borrow();
+        replace(
+            &mut t,
+            exactly(100.0, 300.0),
+            content(known_inner, explicit),
+        );
+        let published = t.platform().accessibility_tree();
+        let tree = consumer(&mut t);
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -241,7 +207,9 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
         SemanticsCollectionKind::List,
         Some(10),
     ));
-    laid.pump_widget(
+    replace(
+        &mut t,
+        exactly(100.0, 300.0),
         Semantics::from_configuration(authored).child(
             Semantics::new()
                 .container(true)
@@ -250,12 +218,12 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
                 .child(IndexedSemantics::new(7).child(SizedBox::new(100.0, 20.0))),
         ),
     );
-    let published = laid.a11y_tree().expect("semantics enabled");
+    let published = t.platform().accessibility_tree();
     let id = published
         .find_by_label("authored member")
         .expect("authored member published")
         .id();
-    let tree = consumer.borrow();
+    let tree = consumer(&mut t);
     let node = tree
         .state()
         .node_by_tree_local_id(id, TreeId::ROOT)
@@ -323,14 +291,11 @@ pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_
             (first, second),
         )
     };
-    let mut laid = lay_out(content(false), crate::common::tight(100.0, 100.0));
-    laid.enable_semantics();
-    laid.tick();
-    let consumer = collection_consumer(&mut laid);
+    let mut t = mounted(content(false), exactly(100.0, 100.0));
     for composed in [false, true, false] {
-        laid.pump_widget(content(composed));
-        let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.borrow();
+        replace(&mut t, exactly(100.0, 100.0), content(composed));
+        let published = t.platform().accessibility_tree();
+        let tree = consumer(&mut t);
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -520,35 +485,26 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
             ),),
         )
     };
-    let mut laid = lay_out(view(first.clone()), crate::common::tight(100.0, 100.0));
-    laid.enable_semantics();
-    laid.tick();
-    let nodes = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    assert_eq!(nodes.len(), 1);
-    let fade = nodes[0];
-    let alpha = |laid: &crate::common::LaidOut| {
-        laid.layer_tree().and_then(|tree| {
-            tree.iter().find_map(|(_, node)| {
-                if let flui_layer::Layer::Opacity(opacity) = node.layer() {
-                    Some(opacity.alpha())
-                } else {
-                    None
-                }
-            })
-        })
+    let mut t = mounted(view(first.clone()), exactly(100.0, 100.0));
+    let fade = |t: &mut Tester| {
+        t.frame()
+            .only::<Mounted<flui_objects::RenderAnimatedOpacity>>()
+            .expect("one fade is mounted")
     };
+    let mounted_as = fade(&mut t).render;
+    let alpha = |t: &mut Tester| t.frame().opacities().first().copied();
     for value in [0.0, 0.5, 1.0, 0.0] {
         first.set_value(value).expect("no build is running");
-        laid.tick();
+        t.pump();
         assert_eq!(
-            laid.sliver_geometry(fade).scroll_extent,
+            fade(&mut t).sliver.expect("it is laid out").scroll_extent,
             50.0,
             "fading must preserve scroll geometry"
         );
-        assert_eq!(alpha(&laid), (value > 0.0 && value < 1.0).then_some(value));
+        assert_eq!(alpha(&mut t), (value > 0.0 && value < 1.0).then_some(value));
         assert_eq!(
-            laid.a11y_tree()
-                .expect("semantics enabled")
+            t.platform()
+                .accessibility_tree()
                 .find_by_label("fading sliver")
                 .is_ok(),
             value > 0.0
@@ -557,17 +513,17 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
     let second = Rc::new(AnimationController::builder(Duration::from_millis(100)).build());
     second.set_value(0.25).expect("no build is running");
     let second_witness = Rc::downgrade(&second);
-    laid.pump_widget(view(second.clone()));
+    replace(&mut t, exactly(100.0, 100.0), view(second.clone()));
     assert_eq!(
-        laid.find_all_by_render_type("RenderAnimatedOpacity"),
-        [fade],
+        fade(&mut t).render,
+        mounted_as,
         "replacement preserves the render object"
     );
-    assert_eq!(alpha(&laid), Some(0.25));
+    assert_eq!(alpha(&mut t), Some(0.25));
     first.set_value(0.75).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(
-        alpha(&laid),
+        alpha(&mut t),
         Some(0.25),
         "retired animation cannot update this presentation"
     );
@@ -578,9 +534,10 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
         "replaced source ownership is released"
     );
     second.set_value(0.75).expect("no build is running");
-    laid.tick();
-    assert_eq!(alpha(&laid), Some(0.75));
-    drop(laid);
+    t.pump();
+    assert_eq!(alpha(&mut t), Some(0.75));
+    t.replace_root(SizedBox::shrink());
+    t.finish();
     drop(second);
     assert!(
         second_witness.upgrade().is_none(),
@@ -974,16 +931,14 @@ pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
             .size(Size::new(100.0, 20.0))
             .painter(Field(text))
     };
-    let mut laid = lay_out(view("ab\ncd"), loose(200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let runs = |laid: &crate::common::LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = mounted(view("ab\ncd"), up_to(200.0));
+    let runs = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let field = tree.find_by_label("Name").expect("the field is published");
         let selection = field.raw().text_selection().copied();
         (field.child_ids().to_vec(), selection)
     };
-    let (first, selection) = runs(&laid);
+    let (first, selection) = runs(&mut t);
     assert_eq!(first.len(), 2, "one run per line");
     assert_eq!(
         selection.map(|selection| selection.focus.node),
@@ -991,21 +946,22 @@ pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
         "the caret names its run"
     );
 
-    laid.pump_widget(view("ab\ncd"));
-    assert_eq!(runs(&laid).0, first, "the same text keeps its runs");
+    replace(&mut t, up_to(200.0), view("ab\ncd"));
+    assert_eq!(runs(&mut t).0, first, "the same text keeps its runs");
 
-    laid.pump_widget(view("ab\nce"));
-    assert_eq!(runs(&laid).0, first, "an edited line keeps its run");
+    replace(&mut t, up_to(200.0), view("ab\nce"));
+    assert_eq!(runs(&mut t).0, first, "an edited line keeps its run");
 
-    laid.pump_widget(view("0\nab\nce"));
-    let added = runs(&laid).0;
+    replace(&mut t, up_to(200.0), view("0\nab\nce"));
+    let added = runs(&mut t).0;
     assert_eq!(added[1..], first, "the lines an edit moved keep their runs");
     assert!(!first.contains(&added[0]), "a line added is a new run");
 
-    laid.pipeline_owner()
+    t.platform()
+        .pipeline_owner()
         .with_mut(flui_rendering::pipeline::PipelineOwner::exhaust_semantics_identities);
-    laid.pump_widget(view("0\nab\nce\nf"));
-    let (withheld, selection) = runs(&laid);
+    replace(&mut t, up_to(200.0), view("0\nab\nce\nf"));
+    let (withheld, selection) = runs(&mut t);
     assert!(
         withheld.is_empty(),
         "no identity for the line added: no runs"
@@ -1462,7 +1418,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, TreeId};
-use flui_testing::widgets::LaidOut;
 use flui_view::{SignalWriteExt as _, View};
 
 use crate::common::{ProbeSignals, SignalProbe};
@@ -1472,14 +1427,12 @@ use crate::common::{ProbeSignals, SignalProbe};
 #[test]
 pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_update() {
     use flui_interaction::focus::FocusNode;
-    use flui_testing::a11y::A11yTree;
     use flui_testing::a11y::Role;
     use flui_view::ViewExt as _;
     use flui_widgets::{
         Column, Form, InsertPosition, Overlay, OverlayEntry, OverlayHandle, RawTextFormField, Text,
         TextEditingController,
     };
-    use std::cell::RefCell;
 
     let controller = TextEditingController::with_text("retained draft");
     let focus = FocusNode::new();
@@ -1525,38 +1478,8 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
     upper.set_opaque(true);
     let overlay = OverlayHandle::new();
     overlay.insert(&lower, &InsertPosition::Top);
-    let mut laid = lay_out(Overlay::new(overlay.clone()), loose(300.0));
-    laid.enable_semantics();
-    laid.tick();
-    let delivered = Rc::new(RefCell::new(
-        laid.a11y_tree().expect("semantics enabled").raw().clone(),
-    ));
-    let sink = Rc::clone(&delivered);
-    laid.pipeline_owner().with_mut(|owner| {
-        owner.set_semantics_update_callback(Rc::new(move |update| {
-            let ids: rustc_hash::FxHashSet<_> = update.nodes.iter().map(|(id, _)| *id).collect();
-            assert_eq!(
-                ids.len(),
-                update.nodes.len(),
-                "published packet repeats an identity"
-            );
-            let mut current = sink.borrow_mut();
-            if let Some(tree) = &update.tree {
-                current.tree = Some(tree.clone());
-            }
-            for (id, node) in &update.nodes {
-                if let Some((_, previous)) = current.nodes.iter_mut().find(|(key, _)| key == id) {
-                    previous.clone_from(node);
-                } else {
-                    current.nodes.push((*id, node.clone()));
-                }
-            }
-            current.focus = update.focus;
-            current.tree_id = update.tree_id;
-        }));
-    });
-    let published = || A11yTree::new(delivered.borrow().clone());
-    let before = published();
+    let mut t = mounted(Overlay::new(overlay.clone()), up_to(300.0));
+    let before = t.platform().accessibility_tree();
     let field = before
         .find(Role::TextInput)
         .expect("premise: lower Edit published");
@@ -1570,50 +1493,48 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
         .find_by_label("Back")
         .expect("premise: lower Back published")
         .id();
-    laid.invoke_semantics_action(request(Action::Click, lower_back, None))
+    t.platform()
+        .accessibility_action(request(Action::Click, lower_back, None))
         .expect("lower action initially works");
     assert_eq!(calls.get(), 1);
     let bounds = before.window_bounds(&field).expect("lower editor laid out");
-    laid.dispatch_pointer_down(bounds.x0 + 2.0, f64::midpoint(bounds.y0, bounds.y1));
-    laid.dispatch_pointer_up(bounds.x0 + 2.0, f64::midpoint(bounds.y0, bounds.y1));
-    laid.tick();
+    t.perform(&flui_testing::scenario::gesture::tap_at(
+        flui_protocol::geometry::LogicalPoint::new(
+            bounds.x0 + 2.0,
+            f64::midpoint(bounds.y0, bounds.y1),
+        ),
+    ));
+    t.pump();
     assert!(
         focus.has_primary_focus(),
         "premise: retained editor really focused"
     );
 
     overlay.insert(&upper, &InsertPosition::Top);
-    laid.tick();
-    let covered = |laid: &LaidOut| {
-        for (source, tree) in [
-            ("assembled", laid.a11y_tree().expect("semantics enabled")),
-            ("delivered", published()),
-        ] {
-            assert!(
-                tree.find_by_label("Active page").is_ok(),
-                "{source}: active page published"
-            );
-            let back = tree
-                .find_by_label("Back")
-                .expect("one active Back, no covered duplicate");
-            assert_ne!(
-                back.id(),
-                lower_back,
-                "{source}: Back belongs to active page"
-            );
-            assert!(
-                tree.find_all(Role::Form).is_empty(),
-                "{source}: covered Form disconnected"
-            );
-            assert!(
-                tree.find_all(Role::TextInput).is_empty(),
-                "{source}: covered Edit disconnected"
-            );
-        }
+    t.pump();
+    let covered = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
+        assert!(
+            tree.find_by_label("Active page").is_ok(),
+            "active page published"
+        );
+        let back = tree
+            .find_by_label("Back")
+            .expect("one active Back, no covered duplicate");
+        assert_ne!(back.id(), lower_back, "Back belongs to active page");
+        assert!(
+            tree.find_all(Role::Form).is_empty(),
+            "covered Form disconnected"
+        );
+        assert!(
+            tree.find_all(Role::TextInput).is_empty(),
+            "covered Edit disconnected"
+        );
     };
-    covered(&laid);
+    covered(&mut t);
     assert!(
-        laid.invoke_semantics_action(request(Action::Click, lower_back, None))
+        t.platform()
+            .accessibility_action(request(Action::Click, lower_back, None))
             .is_err(),
         "covered lower action refused even though its element is retained"
     );
@@ -1622,30 +1543,30 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
     // authorize republishing the covered Form's cached semantic anchor.
     controller.set_text("late retained draft");
     for _ in 0..3 {
-        laid.tick();
+        t.pump();
     }
-    covered(&laid);
+    covered(&mut t);
     assert_eq!(calls.get(), 1, "refused action had no callback effect");
     upper.remove();
-    laid.tick();
-    for tree in [laid.a11y_tree().expect("semantics enabled"), published()] {
-        assert!(
-            tree.find_all_by_label("Active page").is_empty(),
-            "removed upper page disconnected"
-        );
-        assert_eq!(
-            tree.find(Role::TextInput).expect("restored Edit").value(),
-            Some("late retained draft")
-        );
-        assert_eq!(tree.find_all(Role::Form).len(), 1);
-        assert_eq!(
-            tree.find_by_label("Back")
-                .expect("restored lower Back")
-                .id(),
-            lower_back
-        );
-    }
-    laid.invoke_semantics_action(request(Action::Click, lower_back, None))
+    t.pump();
+    let tree = t.platform().accessibility_tree();
+    assert!(
+        tree.find_all_by_label("Active page").is_empty(),
+        "removed upper page disconnected"
+    );
+    assert_eq!(
+        tree.find(Role::TextInput).expect("restored Edit").value(),
+        Some("late retained draft")
+    );
+    assert_eq!(tree.find_all(Role::Form).len(), 1);
+    assert_eq!(
+        tree.find_by_label("Back")
+            .expect("restored lower Back")
+            .id(),
+        lower_back
+    );
+    t.platform()
+        .accessibility_action(request(Action::Click, lower_back, None))
         .expect("restored lower action works");
     assert_eq!(calls.get(), 2);
 }
@@ -2673,7 +2594,6 @@ fn assert_rect_near(
 pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     use flui_view::ViewExt as _;
     use flui_widgets::{Column, ScrollController, ScrollView, SingleChildScrollView};
-    use std::cell::RefCell;
 
     let controller = ScrollController::new();
     let content = Column::new((
@@ -2687,69 +2607,44 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
             .boxed(),
         SizedBox::new(200.0, 600.0).boxed(),
     ));
-    let mut laid = lay_out(
+    let mut t = mounted(
         SingleChildScrollView::new()
             .controller(controller.clone())
             .child(content.boxed()),
-        crate::common::tight(200.0, 200.0),
+        exactly(200.0, 200.0),
     );
 
-    let delivered: Rc<RefCell<Option<flui_testing::a11y::A11yTree>>> = Rc::new(RefCell::new(None));
-    let sink = Rc::clone(&delivered);
-    laid.pipeline_owner().with_mut(|owner| {
-        owner.set_device_pixel_ratio(
-            flui_foundation::geometry::DevicePixelRatio::try_new(1.5).expect("a ratio in range"),
-        );
-        owner.set_semantics_update_callback(Rc::new(move |update| {
-            let mut mirror = sink.borrow_mut();
-            let Some(current) = mirror.as_ref() else {
-                *mirror = Some(flui_testing::a11y::A11yTree::new(update.clone()));
-                return;
-            };
-            let mut merged = current.raw().clone();
-            for (id, node) in &update.nodes {
-                if let Some((_, previous)) = merged.nodes.iter_mut().find(|(key, _)| key == id) {
-                    previous.clone_from(node);
-                } else {
-                    merged.nodes.push((*id, node.clone()));
-                }
-            }
-            *mirror = Some(flui_testing::a11y::A11yTree::new(merged));
-        }));
-    });
-    laid.enable_semantics();
-    laid.tick();
-    controller.jump_to(10.0).expect("no build is running");
-    laid.tick();
-
-    let published = || {
-        delivered
-            .borrow()
-            .clone()
-            .expect("the adapter was published to")
+    let ratio = |ratio: f64| {
+        flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a ratio in range")
     };
+    t.platform().set_scale_factor(ratio(1.5));
+    t.pump();
+    controller.jump_to(10.0).expect("no build is running");
+    t.pump();
+
     // The column offset (30) less the scroll offset (10) reaches the rect, over the button's 40
-    // logical pixels of height; its width is the window's, which has 200 pixels at every ratio.
-    let scaled = |ratio: f64| (0.0, 20.0 * ratio, 200.0, 60.0 * ratio);
+    // logical pixels of height; its width is the 200 it is given.
+    let scaled = |ratio: f64| (0.0, 20.0 * ratio, 200.0 * ratio, 60.0 * ratio);
     assert_rect_near(
-        effective_bounds(&published(), "Physical"),
+        effective_bounds(&t.platform().accessibility_tree(), "Physical"),
         scaled(1.5),
         "at a ratio of 1.5",
     );
 
     // Moving the window to a 200% monitor: the adapter must hear the new
     // scale.
-    laid.pipeline_owner().with_mut(|owner| {
-        owner.set_device_pixel_ratio(
-            flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
-        );
-    });
-    laid.tick();
+    t.platform().set_scale_factor(ratio(2.0));
+    t.pump();
     assert_rect_near(
-        effective_bounds(&published(), "Physical"),
+        effective_bounds(&t.platform().accessibility_tree(), "Physical"),
         scaled(2.0),
         "after the ratio changed to 2.0",
     );
+    t.expect_finding(
+        AuditRule::NoKeyboard,
+        "the test reads where a control is, not how it is used",
+    );
+    t.finish();
 }
 
 /// Custom actions from two `Semantics` sharing one node are both offered, the
@@ -3154,10 +3049,10 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    let mut laid = lay_out(host().child(SizedBox::new(40.0, 20.0)), loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
-    PIPELINE.with(|cell| *cell.borrow_mut() = Some(laid.pipeline_owner()));
+    let mut t = mounted(host().child(SizedBox::new(40.0, 20.0)), up_to(200.0));
+    t.pump();
+    let pipeline = t.platform().pipeline_owner();
+    PIPELINE.with(|cell| *cell.borrow_mut() = Some(pipeline.clone()));
     let subscriber = std::sync::Arc::new(Reentrant {
         panicked: AtomicBool::new(false),
         reads: AtomicUsize::new(0),
@@ -3172,7 +3067,7 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
             .child(SizedBox::new(40.0, 20.0))
     };
     let outcome = tracing::subscriber::with_default(std::sync::Arc::clone(&subscriber), || {
-        flui_foundation::panic::catch(|| laid.pump_widget(selected_button()))
+        flui_foundation::panic::catch(|| replace(&mut t, up_to(200.0), selected_button()))
     });
     assert!(outcome.is_err(), "the harness fails the frame");
     assert_eq!(
@@ -3181,7 +3076,7 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
         "it read the pipeline"
     );
     assert!(
-        laid.pipeline_owner().try_with_layout(|_| ()).is_some(),
+        pipeline.try_with_layout(|_| ()).is_some(),
         "the subscriber's panic did not fail the frame"
     );
 
@@ -3189,9 +3084,9 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
     // which outlived the disposed owner, and the one the new owner finds. The
     // harness fails every frame that left an attribute out, which this test
     // does on purpose; what it pins is the subscriber's reads.
-    laid.enable_semantics();
+    pipeline.with_mut(|owner| owner.set_semantics_enabled(true));
     let _harness = tracing::subscriber::with_default(std::sync::Arc::clone(&subscriber), || {
-        flui_foundation::panic::catch(|| laid.pump())
+        flui_foundation::panic::catch(|| t.pump())
     });
     assert_eq!(
         subscriber.reads.load(Ordering::SeqCst),
@@ -3199,6 +3094,7 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
         "the diagnostic the panic left survives the disposed owner and is reported next"
     );
     PIPELINE.with(|cell| *cell.borrow_mut() = None);
+    t.finish_unchecked("the frames leave an attribute out on purpose");
 }
 
 // ===========================================================================

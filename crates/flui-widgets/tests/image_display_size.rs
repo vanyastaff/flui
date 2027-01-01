@@ -1710,7 +1710,7 @@ impl ImageProvider for TreeFreeAtLoad {
 
 /// Where the post-frame queue refuses the check a layout registers, the whole source loads at
 /// the next build and not inside the layout that asked: a provider's code does not run in
-/// `perform_layout`. The harness's build owner is given a queue that refuses every
+/// `perform_layout`. The window's build owner is given a queue that refuses every
 /// registration, as a retired UI runtime's does, before the image mounts. A new source, whose
 /// check the queue refuses too, loads at the build that brings it.
 ///
@@ -1730,24 +1730,24 @@ impl ImageProvider for TreeFreeAtLoad {
 /// ```
 #[test]
 fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
-    let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
-    harness.with_build_owner_mut(|owner| {
+    let mut t = Tester::mount(Constrain::tight(Size::new(50.0, 50.0)));
+    t.platform().with_build_owner(|owner| {
         owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
     });
     let source = TreeFreeAtLoad {
         inner: SizedSource::new("refused", SOURCE),
-        pipeline: harness.pipeline_owner(),
+        pipeline: t.platform().pipeline_owner(),
         free: Rc::default(),
     };
     let asked = Rc::clone(&source.inner.asked);
-    harness.swap_root(boxed(50.0, Image::new(source.clone())));
+    t.replace_root(boxed(50.0, Image::new(source.clone())));
     assert_eq!(
         asked.loads(),
         [],
         "the layout's refused check loads nothing in the layout"
     );
 
-    harness.swap_root(boxed(50.0, Image::new(source.clone())));
+    t.replace_root(boxed(50.0, Image::new(source.clone())));
     assert_eq!(
         asked.loads(),
         [SOURCE],
@@ -1757,17 +1757,18 @@ fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
 
     let another = TreeFreeAtLoad {
         inner: SizedSource::new("refused again", SOURCE),
-        pipeline: harness.pipeline_owner(),
+        pipeline: t.platform().pipeline_owner(),
         free: Rc::clone(&source.free),
     };
     let asked_again = Rc::clone(&another.inner.asked);
-    harness.swap_root(boxed(50.0, Image::new(another)));
+    t.replace_root(boxed(50.0, Image::new(another)));
     assert_eq!(
         asked_again.loads(),
         [SOURCE],
         "a new source, whose check the queue refuses too, loads at the build that brings it"
     );
     assert_eq!(*source.free.borrow(), [true, true], "outside the layout");
+    t.finish();
 }
 
 /// A provider with no cache key, resolved inline on every build, never loads, even where the
@@ -1783,8 +1784,8 @@ fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
 /// ```
 #[test]
 fn a_provider_without_a_key_never_loads() {
-    let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
-    harness.with_build_owner_mut(|owner| {
+    let mut t = Tester::mount(Constrain::tight(Size::new(50.0, 50.0)));
+    t.platform().with_build_owner(|owner| {
         owner.set_post_frame_handle(PostFrameHandle::new(&UpdateScheduler::new()));
     });
     let source = Keyless(SizedSource::new("keyless", SOURCE));
@@ -1795,9 +1796,10 @@ fn a_provider_without_a_key_never_loads() {
         BoxFit::Fill,
         BoxFit::Contain,
     ] {
-        harness.swap_root(boxed(50.0, Image::new(source.clone()).fit(fit)));
+        t.replace_root(boxed(50.0, Image::new(source.clone()).fit(fit)));
     }
     assert_eq!(asked.loads(), []);
+    t.finish();
 }
 
 /// A [`SizedSource`] with no cache key: it resolves inline, and counts any load asked of it.

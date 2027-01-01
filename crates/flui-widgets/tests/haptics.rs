@@ -12,6 +12,7 @@ use flui_platform::haptics::{
     HapticOutcome, HapticPattern, HapticRequest, HapticTicket, HapticTiming,
 };
 use flui_platform::{HapticFeedback, SystemPreferences, TargetPlatform};
+use flui_protocol::geometry::LogicalPoint;
 use flui_view::HapticsMode;
 use flui_view::element::ElementKind;
 use flui_view::{
@@ -19,7 +20,7 @@ use flui_view::{
 };
 use flui_widgets::{Column, GestureDetector, PressFeedback, PressFeedbackMode, SizedBox};
 
-use crate::common::harness::{mount, mount_on};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 
 type Slot = Rc<RefCell<Option<HapticsHandle>>>;
 
@@ -118,19 +119,22 @@ fn suppressed(outcomes: [HapticOutcome; 4]) -> bool {
 #[test]
 fn the_user_preference_suppresses_both_tiers() {
     let (view, slot) = probe();
-    let harness = mount(view);
+    let mut t = Tester::mount(view);
     let handle = handle(&slot);
     assert!(plays(round(&handle)), "unobserved: haptics play");
-    harness.set_system_preferences(SystemPreferences::default().with_haptics(false));
-    let before = harness.window().haptic_actuator().calls().len();
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_haptics(false));
+    let before = t.platform().haptics().calls().len();
     assert!(suppressed(round(&handle)));
     assert_eq!(
-        harness.window().haptic_actuator().calls().len(),
+        t.platform().haptics().calls().len(),
         before,
         "a suppressed request never reaches the backend"
     );
-    harness.set_system_preferences(SystemPreferences::default().with_haptics(true));
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_haptics(true));
     assert!(plays(round(&handle)));
+    t.finish();
 }
 
 #[test]
@@ -138,7 +142,7 @@ fn a_switched_off_subtree_suppresses_both_tiers() {
     let (outside, outside_slot) = probe();
     let (inside, inside_slot) = probe();
     let (nested, nested_slot) = probe();
-    let harness = mount(Column::new(vec![
+    let t = Tester::mount(Column::new(vec![
         outside.into_view().boxed(),
         HapticsMode::new(Column::new(vec![
             inside.into_view().boxed(),
@@ -158,19 +162,20 @@ fn a_switched_off_subtree_suppresses_both_tiers() {
         handle(&inside_slot).capabilities(None) == handle(&outside_slot).capabilities(None),
         "the switch suppresses requests; the actuator is the same"
     );
-    drop(harness);
+    t.finish();
 }
 
 #[test]
 fn turning_the_switch_back_on_reaches_the_mounted_element() {
     let (view, slot) = probe();
-    let mut harness = mount(HapticsMode::new(view.clone()).enabled(false));
+    let mut t = Tester::mount(HapticsMode::new(view.clone()).enabled(false));
     assert!(suppressed(round(&handle(&slot))));
-    harness.swap_root(HapticsMode::new(view).enabled(true));
+    t.replace_root(HapticsMode::new(view).enabled(true));
     assert!(
         plays(round(&handle(&slot))),
         "did_change_dependencies re-acquired an enabled handle"
     );
+    t.finish();
 }
 
 type Delivered = Rc<RefCell<Vec<(HapticTicket, HapticOutcome)>>>;
@@ -197,14 +202,14 @@ fn frame_request(handle: &HapticsHandle) -> HapticTicket {
 #[test]
 fn a_presented_frame_plays_the_queued_request() {
     let (view, slot) = probe();
-    let mut harness = mount(view);
+    let mut t = Tester::mount(view);
     let handle = handle(&slot);
     let (delivered, _registration) = observed(&handle);
     let ticket = frame_request(&handle);
-    assert_eq!(harness.window().haptic_actuator().calls(), []);
+    assert_eq!(t.platform().haptics().calls(), []);
     // A visible change goes with the request; the frame that paints it
     // presents the request.
-    harness.swap_root(Column::new(vec![
+    t.replace_root(Column::new(vec![
         Probe {
             slot: Rc::clone(&slot),
         }
@@ -212,37 +217,39 @@ fn a_presented_frame_plays_the_queued_request() {
         .boxed(),
     ]));
     assert_eq!(
-        harness.window().haptic_actuator().feedback(),
+        t.platform().haptics().feedback(),
         [HapticFeedback::DragLift],
         "the request played with the presented frame"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Submitted)]);
+    t.finish();
 }
 
 #[test]
 fn a_frame_never_presented_suppresses_the_request() {
     let (view, slot) = probe();
-    let mut harness = mount(view);
+    let mut t = Tester::mount(view);
     let handle = handle(&slot);
     let (delivered, _registration) = observed(&handle);
     let ticket = frame_request(&handle);
     // Nothing changed, so nothing paints; the deadline wake resolves it.
-    harness.pump_for(Duration::from_millis(100));
-    harness.tick();
+    t.pump_for(Duration::from_millis(100));
+    t.pump();
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Suppressed)]);
-    assert_eq!(harness.window().haptic_actuator().calls(), []);
+    assert_eq!(t.platform().haptics().calls(), []);
+    t.finish();
 }
 
 #[test]
 fn hiding_the_window_drains_the_queue() {
     let (view, slot) = probe();
-    let mut harness = mount(view);
+    let mut t = Tester::mount(view);
     let handle = handle(&slot);
     let (delivered, _registration) = observed(&handle);
     let ticket = frame_request(&handle);
-    harness.set_window_visible(false);
-    harness.tick();
+    t.platform().set_window_visible(false);
+    t.pump();
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Suppressed)]);
     assert_eq!(
         handle.perform(
@@ -252,45 +259,51 @@ fn hiding_the_window_drains_the_queue() {
         HapticOutcome::Suppressed,
         "nothing plays while the window is hidden"
     );
-    harness.set_window_visible(true);
-    assert_eq!(harness.window().haptic_actuator().calls(), []);
+    t.platform().set_window_visible(true);
+    assert_eq!(t.platform().haptics().calls(), []);
+    t.finish();
 }
 
 #[test]
 fn a_request_in_dispatch_carries_its_sequence() {
     let slot = Slot::default();
     let tapped = Rc::clone(&slot);
-    let harness = mount(Column::new(vec![
-        Probe {
-            slot: Rc::clone(&slot),
-        }
-        .into_view()
-        .boxed(),
-        GestureDetector::new()
-            .behavior(HitTestBehavior::Opaque)
-            .on_tap(move |_| {
-                let _ = handle(&tapped).perform(
-                    HapticFeedback::SelectionClick,
-                    HapticRequest::new(HapticTiming::Immediate),
-                );
-            })
-            .child(SizedBox::square(40.0))
+    let mut t = crate::common::loosely(
+        Column::new(vec![
+            Probe {
+                slot: Rc::clone(&slot),
+            }
             .into_view()
             .boxed(),
-    ]));
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |_| {
+                    let _ = handle(&tapped).perform(
+                        HapticFeedback::SelectionClick,
+                        HapticRequest::new(HapticTiming::Immediate),
+                    );
+                })
+                .child(SizedBox::square(40.0))
+                .into_view()
+                .boxed(),
+        ]),
+        400.0,
+    );
     let _ = handle(&slot).perform(
         HapticFeedback::LightImpact,
         HapticRequest::new(HapticTiming::Immediate),
     );
-    harness.dispatch_pointer_down(20.0, 30.0);
-    harness.dispatch_pointer_up(20.0, 30.0);
-    let calls = harness.window().haptic_actuator().calls();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(20.0, 30.0));
+    finger.release(&mut t);
+    let calls = t.platform().haptics().calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[0].request.sequence, None, "outside dispatch");
     assert!(
         calls[1].request.sequence.is_some(),
         "the tap's handler ran inside its contact's sequence"
     );
+    t.finish();
 }
 
 type FeedbackSlot = Rc<RefCell<PressFeedback>>;
@@ -352,7 +365,10 @@ fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
             )
             .enabled(haptics)
         };
-        let mut harness = mount_on(under(true, true), platform);
+        let mut t = Tester::mount_in(
+            under(true, true),
+            TestWindow::new(WindowSpec::default().platform(platform)),
+        );
         let mut played = Vec::new();
         for (haptics, feedback) in [
             (true, true),
@@ -361,7 +377,7 @@ fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
             (true, false),
             (true, true),
         ] {
-            harness.swap_root(under(haptics, feedback));
+            t.replace_root(under(haptics, feedback));
             let answer = slot.borrow().clone();
             answer.tap();
             answer.long_press();
@@ -369,10 +385,11 @@ fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
                 played.extend(expected.iter().copied());
             }
             assert_eq!(
-                harness.window().haptic_actuator().feedback(),
+                t.platform().haptics().feedback(),
                 played,
                 "{platform:?}, haptics {haptics}, press feedback {feedback}"
             );
         }
+        t.finish();
     }
 }
