@@ -39,7 +39,8 @@ struct Joins {
 /// Each row finds the node by the label alone: one node, of the control's role, its name read
 /// from the label first, with the identifier, whose tap reaches the control's handler. A disabled
 /// toggle joins too, as in Flutter, and the label's node reads as that disabled toggle.
-pub fn a_label_around_a_control_names_the_controls_own_node() {
+#[test]
+fn a_label_around_a_control_names_the_controls_own_node() {
     let rows = [
         Joins {
             control: "Switch",
@@ -183,7 +184,8 @@ pub fn a_label_around_a_control_names_the_controls_own_node() {
 
 /// A control named by its identifier keeps it when it joins the label's node, which has none of
 /// its own; under a node named otherwise it forms its own node and keeps its id (ADR-0407 §3).
-pub fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
+#[test]
+fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
     let toggle = || {
         Switch::new(false)
             .identifier(IDENTIFIER)
@@ -223,7 +225,8 @@ pub fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
 /// A disabled toggle inside a tappable row does not join the row's node: folded, the node would
 /// read as disabled and refuse the row's own tap (ADR-0407 §3). The row keeps its tap, and the
 /// toggle is a disabled node of its own.
-pub fn a_disabled_toggle_does_not_join_a_row_that_taps() {
+#[test]
+fn a_disabled_toggle_does_not_join_a_row_that_taps() {
     let taps = Rc::new(Cell::new(0_u32));
     let counter = Rc::clone(&taps);
     let row = InkWell::new()

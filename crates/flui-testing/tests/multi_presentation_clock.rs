@@ -17,7 +17,8 @@ fn presentation(vsync: &Vsync) -> LaidOut {
 /// A on a scripted 144 Hz cadence and B on 60 Hz, advanced in one
 /// interleaved script ⇒ each animation's value matches its own cadence, and
 /// pumping one presentation leaves the other where it was.
-pub(crate) fn two_presentations_at_independent_scripted_cadences_tick_and_advance_independently() {
+#[test]
+fn two_presentations_at_independent_scripted_cadences_tick_and_advance_independently() {
     let a_vsync = Vsync::new();
     let b_vsync = Vsync::new();
     let mut a = presentation(&a_vsync); // 144 Hz -> ~6.94ms/frame

@@ -13,6 +13,7 @@ use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testi
 
 use crate::common::BoxedRenderObject;
 
+#[test]
 pub(crate) fn paint_root_carries_the_dpr_scale_and_ops_stay_logical() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     owner.set_device_pixel_ratio(
@@ -70,6 +71,7 @@ pub(crate) fn paint_root_carries_the_dpr_scale_and_ops_stay_logical() {
 /// store at its current value (ADR-0415 §3): the cell, the new owner, its
 /// semantics and a holder of the store keep one ratio, before and after a
 /// later write.
+#[test]
 pub(crate) fn a_replaced_owner_keeps_the_cells_ratio() {
     use flui_foundation::geometry::DevicePixelRatio;
     use flui_rendering::pipeline::PipelineCell;
@@ -113,6 +115,7 @@ pub(crate) fn a_replaced_owner_keeps_the_cells_ratio() {
 /// A semantics owner installed with `set_semantics_owner` publishes at the
 /// pipeline's ratio, like one the pipeline creates when semantics turn on: a
 /// ratio-3 pipeline gives an owner made at ratio 1 its 3.
+#[test]
 pub(crate) fn an_installed_semantics_owner_takes_the_pipelines_ratio() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     owner.set_device_pixel_ratio(

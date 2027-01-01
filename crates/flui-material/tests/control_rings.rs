@@ -98,7 +98,8 @@ fn assert_widths(ring: (RRect, RRect), ratio: f64, device: f64, case: &str) {
 
 /// A ring of one logical pixel is one device pixel at 1.25 and at 1.5 on every side, and a
 /// switch's of two logical pixels is two at 1.25.
-pub fn a_controls_ring_is_whole_device_pixels_wide() {
+#[test]
+fn a_controls_ring_is_whole_device_pixels_wide() {
     for ratio in [1.25, 1.5] {
         for (case, control, theme) in sided(BorderSide::new(RING, 1.0, BorderStyle::Solid)) {
             assert_widths(ring(control, theme, ratio), ratio, 1.0, case);
@@ -112,7 +113,8 @@ pub fn a_controls_ring_is_whole_device_pixels_wide() {
 
 /// A side aligned outside stands around the shape an inside one stands in, and one aligned to
 /// the edge has half of its width on each side of it.
-pub fn a_controls_ring_stands_where_its_side_is_aligned() {
+#[test]
+fn a_controls_ring_stands_where_its_side_is_aligned() {
     let side = BorderSide::new(RING, 2.0, BorderStyle::Solid);
     let inside: Vec<_> = sided(side)
         .into_iter()
@@ -142,7 +144,8 @@ pub fn a_controls_ring_stands_where_its_side_is_aligned() {
 /// src/button_style_button.rs
 /// -                .side(PaintValue::live(Rc::clone(&self.source), SURFACE_SIDE))
 /// ```
-pub fn an_outlined_button_draws_its_line_and_its_focus_ring_along_its_shape() {
+#[test]
+fn an_outlined_button_draws_its_line_and_its_focus_ring_along_its_shape() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let rings = |t: &mut Tester| {

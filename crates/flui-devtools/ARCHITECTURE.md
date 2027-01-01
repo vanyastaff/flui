@@ -122,10 +122,10 @@ its last handle drops (`dropping_the_last_profiler_removes_its_sink`).
   base id, not by its position. A trim of the oldest events advances the base so surviving
   guards still resolve, a guard of a trimmed event closes nothing, and `clear` moves the base to
   the next issued id so a guard from before the clear can neither change a new event nor block
-  a new guard (`a_bounded_timeline_keeps_the_newest_events_and_a_trimmed_guard_closes_nothing`,
-  `a_guard_before_clear_cannot_update_a_new_event`,
-  `a_guard_after_clear_updates_its_own_event`,
-  `developer_history_respects_capacity_and_clear`).
+  a new guard (`a_bounded_timeline_keeps_the_newest_events_and_a_trimmed_guard_closes_nothing`;
+  `a_guard_before_clear_cannot_update_a_new_event` and
+  `a_guard_after_clear_updates_its_own_event` in
+  `tests/frame_profile_end_to_end.rs`).
 - **Conversion runs before the lock.** Event names take `Into<String>`, which is consumer code
   and may read or clear the same timeline. All three admission paths convert before locking
   (`guard_name_conversion_can_reenter_the_timeline`,

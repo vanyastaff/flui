@@ -153,7 +153,8 @@ fn snack_bar_centre(t: &mut Tester) -> LogicalPoint {
     LogicalPoint::new(bar.center().x, bar.center().y)
 }
 
-pub fn snack_bar_keeps_its_display_duration_under_reduced_motion() {
+#[test]
+fn snack_bar_keeps_its_display_duration_under_reduced_motion() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     t.platform().set_motion(MotionOverride::Reduce);
     t.pump();
@@ -175,7 +176,8 @@ pub fn snack_bar_keeps_its_display_duration_under_reduced_motion() {
     t.finish();
 }
 
-pub fn snack_bar_display_timer_pauses_while_hovered() {
+#[test]
+fn snack_bar_display_timer_pauses_while_hovered() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let closed = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&closed);
@@ -208,7 +210,8 @@ pub fn snack_bar_display_timer_pauses_while_hovered() {
     t.finish();
 }
 
-pub fn unmounting_a_hovered_snack_bar_releases_its_timer_pause() {
+#[test]
+fn unmounting_a_hovered_snack_bar_releases_its_timer_pause() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let closed = Rc::new(Cell::new(None));
     let recorded = Rc::clone(&closed);
@@ -237,7 +240,8 @@ pub fn unmounting_a_hovered_snack_bar_releases_its_timer_pause() {
 /// at its frames, so the second press comes after the frame that rebuilt the closing bar's
 /// action disabled; it is sent with its actionability checks skipped, so it reaches the action
 /// that must not fire again.
-pub fn action_press_closes_the_snack_bar_and_is_single_fire() {
+#[test]
+fn action_press_closes_the_snack_bar_and_is_single_fire() {
     let action_presses = Arc::new(AtomicUsize::new(0));
     let action_presses_for_cb = Arc::clone(&action_presses);
 
@@ -286,7 +290,8 @@ pub fn action_press_closes_the_snack_bar_and_is_single_fire() {
 
 /// A completion that runs in another presentation cannot write this one's signal: the signal
 /// lives in the first window's graph, and the snack bar closes in the second's.
-pub fn a_snack_bar_completion_cannot_write_another_presentations_signal() {
+#[test]
+fn a_snack_bar_completion_cannot_write_another_presentations_signal() {
     let signal_slot = Rc::new(RefCell::new(None));
     let captured = Rc::clone(&signal_slot);
     let probe =
@@ -321,7 +326,8 @@ pub fn a_snack_bar_completion_cannot_write_another_presentations_signal() {
 /// the window at its frames, so the second contact comes after the frame that published the
 /// failed action disabled; it is sent with its actionability checks skipped, so it reaches the
 /// action that must not retry.
-pub fn action_callback_panic_disables_the_button_and_fresh_action_progresses() {
+#[test]
+fn action_callback_panic_disables_the_button_and_fresh_action_progresses() {
     let calls = Rc::new(Cell::new(0));
     let callback_calls = Rc::clone(&calls);
     let themed = |child: BoxedView| Theme::new(ThemeData::light(), child);
@@ -384,7 +390,8 @@ pub fn action_callback_panic_disables_the_button_and_fresh_action_progresses() {
     );
 }
 
-pub fn a_completion_panic_still_advances_the_accepted_snack_bar_queue() {
+#[test]
+fn a_completion_panic_still_advances_the_accepted_snack_bar_queue() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let first_calls = Rc::new(Cell::new(0));
     let recorded = Rc::clone(&first_calls);
@@ -438,7 +445,8 @@ pub fn a_completion_panic_still_advances_the_accepted_snack_bar_queue() {
 /// A shown snack bar is a status message: one `Status` node a screen reader
 /// announces politely when it appears, carrying the bar's text.
 ///
-pub fn a_shown_snack_bar_is_announced_as_a_polite_status() {
+#[test]
+fn a_shown_snack_bar_is_announced_as_a_polite_status() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let _controller = handle.show_snack_bar(SnackBar::new(Text::new("Saved")));
     pump_ms(&mut t, 300);
@@ -467,7 +475,8 @@ pub fn a_shown_snack_bar_is_announced_as_a_polite_status() {
 /// virtual clock and closes the bar with `Timeout`. The window's frames over
 /// three seconds of rest are read from the frame report of that move of the
 /// clock: a frame asked for is a frame produced.
-pub fn a_resting_snack_bar_schedules_no_frame_until_its_timeout() {
+#[test]
+fn a_resting_snack_bar_schedules_no_frame_until_its_timeout() {
     let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let closed = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&closed);
@@ -500,7 +509,8 @@ pub fn a_resting_snack_bar_schedules_no_frame_until_its_timeout() {
 /// A scaffold nested in another scaffold's body shows a shown snack bar
 /// once, in the outer scaffold: only the root of a messenger's nested
 /// scaffolds presents its snack bars.
-pub fn a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one() {
+#[test]
+fn a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one() {
     const INNER_HEIGHT: f64 = 300.0;
     let (mut t, handle) =
         mount_with_scaffolds(vec![Scaffold::new().body(
@@ -521,7 +531,8 @@ pub fn a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one() {
 
 /// The bar's insets follow the reading direction: the message begins 24 from the reading start
 /// and the action ends 12 from the reading end, so under RTL no text touches the window's edge.
-pub fn the_insets_follow_the_reading_direction() {
+#[test]
+fn the_insets_follow_the_reading_direction() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::Directionality;
 
@@ -556,4 +567,59 @@ pub fn the_insets_follow_the_reading_direction() {
         );
         t.finish();
     }
+}
+
+#[test]
+fn snack_bar_action_stays_enabled_on_queued_replacement_and_scopes_hide_to_own_entry() {
+    let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
+    let first_taps = Rc::new(Cell::new(0_u32));
+    let second_taps = Rc::new(Cell::new(0_u32));
+    let first_taps_cb = Rc::clone(&first_taps);
+    let second_taps_cb = Rc::clone(&second_taps);
+    let handle_in_action = handle.clone();
+
+    let _first = handle.show_snack_bar(
+        SnackBar::new(Text::new("First"))
+            .duration(Duration::from_secs(10))
+            .action(SnackBarAction::new("Retry", move |_ctx| {
+                first_taps_cb.set(first_taps_cb.get() + 1);
+                // Replace the current snack bar from inside on_pressed; the
+                // post-callback hide must be scoped to `first` and must NOT
+                // immediately dismiss the newly promoted `second` snack bar.
+                handle_in_action.remove_current_snack_bar();
+            })),
+    );
+    let _second = handle.show_snack_bar(
+        SnackBar::new(Text::new("Second"))
+            .duration(Duration::from_secs(10))
+            .action(SnackBarAction::new("Retry", move |_ctx| {
+                second_taps_cb.set(second_taps_cb.get() + 1);
+            })),
+    );
+    t.pump_for(ENTRY + FRAME * 2);
+
+    // Tap the first snack bar's action button.
+    let btn1 = t.rect(&find::button("Retry"));
+    t.perform(&tap_at(LogicalPoint::new(
+        btn1.x + btn1.width / 2.0,
+        btn1.y + btn1.height / 2.0,
+    )));
+    // Allow entrance of queued second; if hide was not scoped to `first`'s entry_id,
+    // `second` would already be dismissed.
+    pump_ms(&mut t, 400);
+    assert_eq!(first_taps.get(), 1);
+
+    // The promoted second snack bar must still be visible and its action button enabled.
+    let btn2 = t.rect(&find::button("Retry"));
+    t.perform(&tap_at(LogicalPoint::new(
+        btn2.x + btn2.width / 2.0,
+        btn2.y + btn2.height / 2.0,
+    )));
+    pump_ms(&mut t, 400);
+    assert_eq!(
+        second_taps.get(),
+        1,
+        "queued second SnackBarAction must remain visible and enabled after first replaced itself"
+    );
+    t.finish();
 }

@@ -99,7 +99,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     let a = runtime.presentation_id();
     let b = runtime.install_second_presentation_for_test();
     runtime
-        .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::square(10.0))
+        .attach_root_widget_to(b, &flui_widgets::SizedBox::square(10.0))
         .expect("second root");
     let a_window = runtime.leased_window(a).expect("A agent");
     let b_window = runtime.leased_window(b).expect("B agent");

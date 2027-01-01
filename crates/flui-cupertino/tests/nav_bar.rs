@@ -29,7 +29,8 @@ fn bar_window(height: u32) -> TestWindow {
 /// the constructor's stored fields — proven by a delta against a bar with
 /// none of the three set (whose own outer `SizedBox` already contributes one
 /// `RenderConstrainedBox`, so an absolute count would be misleading).
-pub fn leading_middle_and_trailing_all_mount() {
+#[test]
+fn leading_middle_and_trailing_all_mount() {
     let mut empty = Tester::mount_unobserved(CupertinoNavigationBar::new(), bar_window(44));
     let empty_constrained_box_count = empty
         .frame()
@@ -58,7 +59,8 @@ pub fn leading_middle_and_trailing_all_mount() {
 
 /// The middle is the page title, so a screen reader's heading navigation
 /// reaches it as a level-one heading named by its text.
-pub fn the_middle_announces_as_a_level_one_heading() {
+#[test]
+fn the_middle_announces_as_a_level_one_heading() {
     let mut t = Tester::mount_in(
         CupertinoNavigationBar::new().middle(Text::new("Settings")),
         bar_window(44),
@@ -73,7 +75,8 @@ pub fn the_middle_announces_as_a_level_one_heading() {
 /// logical pixels tall, along the bar's bottom edge, in the separator's colour of the theme at every
 /// ratio. Flutter spells it as width `0.0`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:111`).
-pub fn the_default_border_is_one_device_pixel() {
+#[test]
+fn the_default_border_is_one_device_pixel() {
     use flui_sdk::painting::DrawOp;
 
     let separator = CupertinoColors::SEPARATOR;
@@ -145,7 +148,8 @@ struct ToolbarCase {
 /// `leading` is on the right. The laid-out boxes never overlap. Flutter:
 /// `NavigationToolbar` with `middleSpacing: 6.0`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:1845`).
-pub fn the_middle_is_centred_until_it_would_reach_a_side() {
+#[test]
+fn the_middle_is_centred_until_it_would_reach_a_side() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::Directionality;
 
@@ -266,7 +270,8 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
 /// filter stays mounted, switched off, and pushes no backdrop-filter layer.
 /// No bar adds a clip. Flutter:
 /// `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:252`.
-pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
+#[test]
+fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
     use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
     use flui_painting::paint::ImageFilter;
     use flui_sdk::view::BoxedView;
@@ -383,7 +388,8 @@ impl flui_sdk::view::prelude::ViewState<CountedLeading> for CountedLeadingState 
 /// A bar whose background crosses full opacity, either way, keeps its
 /// slots' elements: the leading slot's state is created once, and the filter
 /// is switched rather than mounted or removed.
-pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
+#[test]
+fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
     let created = std::rc::Rc::new(std::cell::Cell::new(0));
     let bar = |background: Color| {
         CupertinoNavigationBar::new()
@@ -405,7 +411,8 @@ pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
 }
 
 /// The clock over the bar is seen on the bar's own background, and through a clear one on the page's.
-pub fn the_bar_names_the_icons_seen_on_its_background() {
+#[test]
+fn the_bar_names_the_icons_seen_on_its_background() {
     use flui_objects::RenderAnnotatedRegion;
     use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
 

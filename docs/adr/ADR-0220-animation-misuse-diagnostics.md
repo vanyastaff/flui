@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/diagnostics.rs` directly.
 - **Related:** [ADR-0198](ADR-0198-typed-animation-admission-errors.md), [ADR-0202](ADR-0202-animation-observation-through-tracing.md)
 
 ## Context
@@ -90,7 +91,7 @@ already says which widget owns it.
 
 ## Verification
 
-`refusal_diagnostic_contract` has one row per error kind a public command can
-produce and asserts exactly one event with its level, `operation` and `kind`.
-With reporting disabled, every row fails. `identity_exhausted` requires 2^64
-runs and has no row.
+The refusal diagnostic tests in `crates/flui-animation/tests/contracts/diagnostics.rs` cover each error kind a public command can
+produce and assert one event with its level, `operation` and `kind`.
+With reporting disabled, every test fails. `identity_exhausted` requires 2^64
+runs and has no test.

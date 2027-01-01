@@ -173,7 +173,7 @@ fn host(panic_in: PanicIn, panic_on_drop: bool) -> (DevAgentHost, Arc<Record>) {
 fn ui_runtime() -> (UiRuntime, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             ui_runtime.presentation_id(),
             &flui_widgets::Text::new("root"),
         )
@@ -193,7 +193,8 @@ fn collects_semantics(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) -> bool {
     ui_runtime.request_redraw();
     frame(ui_runtime, sink);
     ui_runtime
-        .pipeline_for_test()
+        .probe()
+        .pipeline()
         .with(|pipeline| pipeline.semantics_owner().is_some())
 }
 

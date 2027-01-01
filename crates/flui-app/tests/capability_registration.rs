@@ -67,7 +67,8 @@ fn application() -> Application {
     Application::new()
 }
 
-pub(crate) fn conflicting_registrations_fail_run_before_the_platform_starts() {
+#[test]
+fn conflicting_registrations_fail_run_before_the_platform_starts() {
     let two_plugins = application()
         .plugin(ClipboardPlugin)
         .plugin(ClipboardPlugin)
@@ -132,7 +133,8 @@ impl Plugin for FailingPlugin {
 ///
 /// If reverted: let the start's panic unwind out of `HeadlessRun::start` and
 /// the run has no exit to report.
-pub(crate) fn a_plugin_panic_before_the_loop_is_the_runs_panic() {
+#[test]
+fn a_plugin_panic_before_the_loop_is_the_runs_panic() {
     use flui_app::testing::{EXIT_CODE_PANIC, HeadlessRun, RunExit};
 
     for (panics, message) in [
@@ -162,7 +164,8 @@ impl StatelessView for Unbuilt {
     }
 }
 
-pub(crate) fn a_conflicting_launch_fails_run_app_before_the_platform_starts() {
+#[test]
+fn a_conflicting_launch_fails_run_app_before_the_platform_starts() {
     let launched = Application::new()
         .plugin(ClipboardPlugin)
         .plugin(ClipboardPlugin)

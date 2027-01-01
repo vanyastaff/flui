@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-31)
 - **Date:** 2026-10-31
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-assets/tests/image_load.rs` directly.
 - **Superseded-by:** [ADR-0280](ADR-0280-http-is-a-capability-of-the-host.md) §5 (the reactor
   check), and §1 only for the shape of what a load is given.
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
@@ -94,7 +95,7 @@ longer decides how long it lives.
 
 ### Confirmation
 
-- `image_loads_run_on_their_lanes_and_survive_the_requests_that_leave` (`flui-assets`): lanes,
+- `crates/flui-assets/tests/image_load.rs`: lanes,
   no lanes, saturated lanes, a request leaving, the running request leaving, lanes shutting down
   with a request from other lanes waiting, and a load cancelled before its read never reaching the
   decoder.

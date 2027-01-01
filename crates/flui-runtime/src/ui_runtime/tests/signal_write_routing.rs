@@ -43,13 +43,15 @@ impl StatelessView for Reader {
 
 fn graph_of(ui_runtime: &UiRuntime, id: PresentationId) -> Reactive {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
 }
 
 fn writer_of(ui_runtime: &UiRuntime, id: PresentationId) -> flui_view::WriterSource {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(flui_view::__runtime::BuildOwner::writer_source)
 }
 
@@ -63,7 +65,7 @@ pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() 
     let sig_b = graph_b.signal(1u32);
     let (builds_a, builds_b) = (builds(), builds());
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             a,
             &Reader {
                 sig: sig_a,
@@ -72,7 +74,7 @@ pub(crate) fn a_write_to_a_secondary_presentations_signal_rebuilds_its_reader() 
         )
         .expect("primary root attaches");
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             b,
             &Reader {
                 sig: sig_b,
@@ -486,7 +488,7 @@ pub(crate) fn a_signal_of_one_window_is_not_writable_while_another_window_builds
     let sig_a = graph_a.signal(1u32);
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     ui_runtime
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             b,
             &CrossWindowWriter {
                 target: sig_a,
@@ -572,7 +574,7 @@ pub(crate) fn a_field_written_from_a_worker_marks_that_field_alone() {
         },
     ));
     ui_runtime
-        .attach_root_widget_to_for_test(id, &readers)
+        .attach_root_widget_to(id, &readers)
         .expect("the root attaches");
     let mut backend = ScriptedSink::always_presents();
     ui_runtime.render_frame(&mut backend);

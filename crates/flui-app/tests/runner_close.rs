@@ -415,7 +415,8 @@ fn close(started: &Started, route: CloseRoute) {
 /// R4: the last window's close, the user's or the program's, ends the loop,
 /// and the run returns `Ok` within the exit's budget after every teardown
 /// step.
-pub(crate) fn last_window_close_returns_ok_on_both_routes() {
+#[test]
+fn last_window_close_returns_ok_on_both_routes() {
     for route in [CloseRoute::User, CloseRoute::Program] {
         let observed = Observed::default();
         let started = start(&observed);
@@ -431,7 +432,8 @@ pub(crate) fn last_window_close_returns_ok_on_both_routes() {
 /// R1: the runner's close of the last window releases what its UI runtime
 /// holds, before the exit's own teardown runs: the state is disposed and
 /// dropped, its load is dropped and the window's renderer is released.
-pub(crate) fn last_window_close_releases_the_runtime_through_the_runner() {
+#[test]
+fn last_window_close_releases_the_runtime_through_the_runner() {
     let observed = Observed::default();
     let started = start(&observed);
     close(&started, CloseRoute::User);
@@ -448,7 +450,8 @@ pub(crate) fn last_window_close_releases_the_runtime_through_the_runner() {
 
 /// R2: a load still pending when its window closes is dropped once, and
 /// its completion never comes.
-pub(crate) fn closing_with_a_pending_load_retires_the_future_once() {
+#[test]
+fn closing_with_a_pending_load_retires_the_future_once() {
     let observed = Observed::default();
     let started = start(&observed);
     close(&started, CloseRoute::User);
@@ -465,7 +468,8 @@ pub(crate) fn closing_with_a_pending_load_retires_the_future_once() {
 
 /// R16: a load that completes after its window closed asks for no frame:
 /// nothing renders and the run still ends as an ordinary close does.
-pub(crate) fn a_late_completion_after_close_requests_no_frame() {
+#[test]
+fn a_late_completion_after_close_requests_no_frame() {
     let observed = Observed::default();
     let started = start(&observed);
     let frames = started.renderer.frames_presented();
@@ -482,7 +486,8 @@ pub(crate) fn a_late_completion_after_close_requests_no_frame() {
 }
 
 /// R18: a second close of a window already closing tears it down once.
-pub(crate) fn a_second_close_request_tears_down_once() {
+#[test]
+fn a_second_close_request_tears_down_once() {
     let observed = Observed::default();
     let started = start(&observed);
     let address = main_window_address(&started);
@@ -507,7 +512,8 @@ pub(crate) fn a_second_close_request_tears_down_once() {
 
 /// R15: a close the application asks for while its window builds a frame
 /// runs once, after the frame, and ends the loop on the turn it ran in.
-pub(crate) fn close_requested_inside_a_frame_runs_once_on_the_next_turn() {
+#[test]
+fn close_requested_inside_a_frame_runs_once_on_the_next_turn() {
     let observed = Observed::default();
     let started = start(&observed);
     let address = main_window_address(&started);
@@ -533,7 +539,8 @@ pub(crate) fn close_requested_inside_a_frame_runs_once_on_the_next_turn() {
 /// R10: a dropped frame is retried at its retry deadline, not at once and
 /// not never: the runner asks its loop to wake at that instant, after now,
 /// and a turn before it retries nothing.
-pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
+#[test]
+fn the_runner_sleeps_until_the_failure_retry_deadline() {
     let observed = Observed::default();
     let started = start(&observed);
     assert_eq!(
@@ -575,7 +582,8 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
 /// R20: a device lost on the frame the window closes on does not hold up
 /// the exit, even when its rebuild keeps failing: the close the frame asked
 /// for runs after it, and the loop ends.
-pub(crate) fn device_loss_on_the_closing_frame_still_exits_ok() {
+#[test]
+fn device_loss_on_the_closing_frame_still_exits_ok() {
     let observed = Observed::default();
     let started = start(&observed);
     let address = main_window_address(&started);
@@ -638,7 +646,8 @@ fn assert_nothing_disposed(observed: &Observed, started: &Started, case: &str) {
 /// R23: a close the application refuses, by its handler or by a hold,
 /// disposes nothing and is recorded for the user's reason; carrying the
 /// record out closes the window and ends the loop.
-pub(crate) fn a_vetoed_close_disposes_nothing() {
+#[test]
+fn a_vetoed_close_disposes_nothing() {
     for veto in [Veto::Handler, Veto::Hold] {
         let observed = Observed::default();
         let handler = matches!(veto, Veto::Handler).then(|| keep_open_for(CloseReason::User));
@@ -670,7 +679,8 @@ pub(crate) fn a_vetoed_close_disposes_nothing() {
 /// A thread that runs no loop asks to close a window the loop thread runs:
 /// it is answered `NoHostedRuntime`, and the window stays open until the
 /// loop thread closes it.
-pub(crate) fn a_close_from_a_thread_without_a_loop_is_refused() {
+#[test]
+fn a_close_from_a_thread_without_a_loop_is_refused() {
     let observed = Observed::default();
     let started = start(&observed);
     let address = main_window_address(&started);
@@ -695,7 +705,8 @@ pub(crate) fn a_close_from_a_thread_without_a_loop_is_refused() {
 /// the close-request router while the router is asking it: the window closes
 /// once, the tree is disposed once and the loop ends. The handler finds its
 /// window's address in an `Rc<Cell<_>>` the test fills after the start.
-pub(crate) fn a_handler_that_closes_its_own_window_closes_it_once() {
+#[test]
+fn a_handler_that_closes_its_own_window_closes_it_once() {
     let observed = Observed::default();
     let own_window: Rc<Cell<Option<PresentationAddress>>> = Rc::default();
     let closed_inside: Rc<RefCell<Vec<bool>>> = Rc::default();
@@ -747,7 +758,8 @@ impl flui_foundation::memory::ReclaimMemory for CountingReceiver {
 
 /// The application's memory receiver is reclaimed once per memory-pressure
 /// notice, at the notice's level, and its state is its own.
-pub(crate) fn an_owner_thread_memory_receiver_is_reclaimed_per_notice() {
+#[test]
+fn an_owner_thread_memory_receiver_is_reclaimed_per_notice() {
     use flui_foundation::memory::MemoryPressureLevel;
 
     let observed = Observed::default();
@@ -799,7 +811,8 @@ fn ask_quit(started: &Started, from: QuitFrom) {
 }
 
 /// A quit nothing refuses ends the loop, whoever asked for it.
-pub(crate) fn a_quit_nothing_refuses_ends_the_loop() {
+#[test]
+fn a_quit_nothing_refuses_ends_the_loop() {
     for from in [QuitFrom::Application, QuitFrom::Platform] {
         let observed = Observed::default();
         let started = start(&observed);
@@ -825,7 +838,8 @@ pub(crate) fn a_quit_nothing_refuses_ends_the_loop() {
 /// ```
 /// The handler counts in a `Cell` it shares by `Rc`: a handler stays on the owner thread, so it
 /// takes owner-thread state.
-pub(crate) fn a_refused_quit_waits_for_the_record_then_exits() {
+#[test]
+fn a_refused_quit_waits_for_the_record_then_exits() {
     let cases = [Veto::Handler, Veto::Hold]
         .into_iter()
         .flat_map(|veto| [QuitFrom::Application, QuitFrom::Platform].map(|from| (veto, from)));
@@ -875,7 +889,8 @@ pub(crate) fn a_refused_quit_waits_for_the_record_then_exits() {
 /// resolved with `stay_open`, or by a handler that panicked and so recorded
 /// nothing. The application keeps running and accepts work, whoever asked
 /// for the quit.
-pub(crate) fn a_quit_the_window_stays_open_for_is_cancelled() {
+#[test]
+fn a_quit_the_window_stays_open_for_is_cancelled() {
     let cases = [false, true]
         .into_iter()
         .flat_map(|panics| [QuitFrom::Application, QuitFrom::Platform].map(|from| (panics, from)));
@@ -933,7 +948,8 @@ fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
 /// not at once: the turn that lost it tries one rebuild, reports the failed
 /// rebuild with the dropped frame, and asks its loop to wake later instead of
 /// running frames until the device comes back.
-pub(crate) fn a_lost_device_waits_out_its_rebuild_backoff() {
+#[test]
+fn a_lost_device_waits_out_its_rebuild_backoff() {
     let observed = Observed::default();
     let started = start(&observed);
     started.renderer.lose_device();
@@ -1034,7 +1050,8 @@ fn wait_for_the_new_device(started: &Started, presented: u64) {
 /// reported once, and tried no more in place; the application's
 /// `AppHandle::retry_render_device` replaces it at once with a device probed in
 /// fresh instances (ADR-0305 §8), and the window renders again.
-pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
+#[test]
+fn a_given_up_device_renders_again_when_the_application_asks() {
     let observed = Observed::default();
     let started = start(&observed);
     let attempts = give_the_device_up(&started, &observed);
@@ -1071,7 +1088,8 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
 
 /// A given-up device comes back with nobody asking (ADR-0602): the loop is asked to wake four
 /// seconds after the give-up, and that wake brings the picture back.
-pub(crate) fn a_given_up_device_comes_back_by_itself() {
+#[test]
+fn a_given_up_device_comes_back_by_itself() {
     let observed = Observed::default();
     let started = start(&observed);
     give_the_device_up(&started, &observed);
@@ -1095,7 +1113,8 @@ pub(crate) fn a_given_up_device_comes_back_by_itself() {
 /// The application's handle reports the device its windows draw on, from
 /// any thread: none while the device is lost, the adapter the rebuild
 /// answered on once it is back, and none once the application shut down.
-pub(crate) fn the_handle_reports_the_device_the_windows_draw_on() {
+#[test]
+fn the_handle_reports_the_device_the_windows_draw_on() {
     let observed = Observed::default();
     let started = start(&observed);
     let handle = started.handle.clone();
@@ -1149,7 +1168,8 @@ pub(crate) fn the_handle_reports_the_device_the_windows_draw_on() {
 /// Every window of a run draws on the run's one device (ADR-0305): a lost
 /// device fails the frames of both windows, one rebuild brings it back for
 /// both, and both draw again.
-pub(crate) fn two_windows_draw_on_one_device() {
+#[test]
+fn two_windows_draw_on_one_device() {
     let main = Observed::default();
     let secondary = Observed::default();
     let ready = Rc::new(RefCell::new(None));
@@ -1256,7 +1276,8 @@ pub(crate) fn two_windows_draw_on_one_device() {
 
 /// A panic in the renderer reaches the application's frame-failure handler
 /// as the frame's failure, and the window draws again after it.
-pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
+#[test]
+fn a_panicking_frame_is_reported_and_the_window_draws_again() {
     let observed = Observed::default();
     let started = start(&observed);
     let presented = started.renderer.frames_presented();
@@ -1308,7 +1329,8 @@ pub(crate) fn a_panicking_frame_is_reported_and_the_window_draws_again() {
 /// Fails if the turn at the deadline leaves the window asking for no further
 /// frame, or arms the deadline again. That the landed face reaches the text
 /// is not read here: the tree holds none.
-pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() {
+#[test]
+fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() {
     const FACES: [&[u8]; 2] = [
         include_bytes!("../../flui-painting/assets/fonts/probe-sans-400.ttf"),
         include_bytes!("../../flui-painting/assets/fonts/probe-mono-600.ttf"),
@@ -1370,7 +1392,8 @@ pub(crate) fn fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw() 
 
 /// A window whose surface the run's GPU cannot draw to fails to open with
 /// a renderer error, instead of opening blank.
-pub(crate) fn a_window_the_gpu_refuses_does_not_open() {
+#[test]
+fn a_window_the_gpu_refuses_does_not_open() {
     let observed = Observed::default();
     let started = start(&observed);
     started.renderer.refuse_next_window();
@@ -1402,7 +1425,8 @@ pub(crate) fn a_window_the_gpu_refuses_does_not_open() {
 /// A window resized past what the device can draw shows nothing at that
 /// size without retrying it every frame, and draws again at a size the
 /// device takes.
-pub(crate) fn a_window_past_the_device_limit_waits_for_a_size_it_takes() {
+#[test]
+fn a_window_past_the_device_limit_waits_for_a_size_it_takes() {
     let observed = Observed::default();
     let started = start(&observed);
     let presented = started.renderer.frames_presented();
@@ -1431,7 +1455,8 @@ pub(crate) fn a_window_past_the_device_limit_waits_for_a_size_it_takes() {
 /// A rebuilt device whose limit is under the window's size keeps the
 /// window's surface and draws nothing at that size, with no retry armed,
 /// until the window takes a size that fits.
-pub(crate) fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes() {
+#[test]
+fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes() {
     let observed = Observed::default();
     let started = start(&observed);
     started.window.simulate_resize(1000.0, 800.0);
@@ -1475,7 +1500,8 @@ pub(crate) fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes()
 /// since the new device may take it, without waiting for a resize: whether
 /// the window saw the device lost (a rebuild failed first) or the loss and
 /// the rebuild fell in one turn.
-pub(crate) fn a_rebuilt_device_tries_the_refused_size_again() {
+#[test]
+fn a_rebuilt_device_tries_the_refused_size_again() {
     for failing_rebuilds in [1, 0] {
         let observed = Observed::default();
         let started = start(&observed);
@@ -1516,7 +1542,8 @@ pub(crate) fn a_rebuilt_device_tries_the_refused_size_again() {
 /// window still reaches its new size: the frame that met the panic is
 /// retried, and the retry applies the size. An earlier frame's panic of
 /// another kind does not take that retry away.
-pub(crate) fn a_panicking_resize_is_reported_and_the_window_reaches_its_size() {
+#[test]
+fn a_panicking_resize_is_reported_and_the_window_reaches_its_size() {
     let observed = Observed::default();
     let started = start(&observed);
     // A render that panicked: its frame fails, unretried.
@@ -1550,7 +1577,8 @@ pub(crate) fn a_panicking_resize_is_reported_and_the_window_reaches_its_size() {
 
 /// A resize the renderer panics on every time is retried once, not on every
 /// frame after it.
-pub(crate) fn a_resize_that_keeps_panicking_is_not_retried_forever() {
+#[test]
+fn a_resize_that_keeps_panicking_is_not_retried_forever() {
     const PANICS: u32 = 8;
     let observed = Observed::default();
     let started = start(&observed);
@@ -1594,7 +1622,8 @@ pub(crate) fn a_resize_that_keeps_panicking_is_not_retried_forever() {
 /// whose new surface the GPU refuses, arms no retry: the frame's retry would
 /// meet the refused surface the same way, every display period. Its next
 /// change asks for a surface again, and a size the device takes draws.
-pub(crate) fn a_window_whose_new_surface_is_refused_waits_for_its_next_change() {
+#[test]
+fn a_window_whose_new_surface_is_refused_waits_for_its_next_change() {
     let observed = Observed::default();
     let started = start(&observed);
     let presented = started.renderer.frames_presented();
@@ -1628,7 +1657,8 @@ pub(crate) fn a_window_whose_new_surface_is_refused_waits_for_its_next_change() 
 /// A window whose new surface is configured at its old size, past a rebuilt
 /// device's lower limit, while the platform resizes it to a size that fits,
 /// draws at that size: the refusal of the old size is not its new size's.
-pub(crate) fn a_new_surface_refused_at_the_old_size_draws_at_the_new_one() {
+#[test]
+fn a_new_surface_refused_at_the_old_size_draws_at_the_new_one() {
     let observed = Observed::default();
     let started = start(&observed);
     started.window.simulate_resize(1000.0, 800.0);
@@ -1750,7 +1780,8 @@ impl ViewState<LifetimeRoot> for LifetimeRootState {
 /// The runner's close of a UI runtime's last window tells the window's
 /// providers that it closed as the close begins, before its tree is
 /// disposed, as every other close does: a dialog modal to it ends there.
-pub(crate) fn a_last_window_close_tells_its_providers_before_the_tree_goes() {
+#[test]
+fn a_last_window_close_tells_its_providers_before_the_tree_goes() {
     let seen = LifetimeSeen::default();
     let application = Application::new()
         .config(AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed))
@@ -1778,154 +1809,6 @@ pub(crate) fn a_last_window_close_tells_its_providers_before_the_tree_goes() {
         "the providers were told as the close began, before the tree was disposed"
     );
     let _report = run.join().expect("the run returns Ok");
-}
-
-#[test]
-fn runner_close() {
-    crate::run_table(
-        "runner_close",
-        &[
-            (
-                "last_window_close_returns_ok_on_both_routes",
-                last_window_close_returns_ok_on_both_routes,
-            ),
-            (
-                "last_window_close_releases_the_runtime_through_the_runner",
-                last_window_close_releases_the_runtime_through_the_runner,
-            ),
-            (
-                "a_last_window_close_tells_its_providers_before_the_tree_goes",
-                a_last_window_close_tells_its_providers_before_the_tree_goes,
-            ),
-            (
-                "closing_with_a_pending_load_retires_the_future_once",
-                closing_with_a_pending_load_retires_the_future_once,
-            ),
-            (
-                "a_late_completion_after_close_requests_no_frame",
-                a_late_completion_after_close_requests_no_frame,
-            ),
-            (
-                "a_second_close_request_tears_down_once",
-                a_second_close_request_tears_down_once,
-            ),
-            (
-                "close_requested_inside_a_frame_runs_once_on_the_next_turn",
-                close_requested_inside_a_frame_runs_once_on_the_next_turn,
-            ),
-            (
-                "the_runner_sleeps_until_the_failure_retry_deadline",
-                the_runner_sleeps_until_the_failure_retry_deadline,
-            ),
-            (
-                "device_loss_on_the_closing_frame_still_exits_ok",
-                device_loss_on_the_closing_frame_still_exits_ok,
-            ),
-            (
-                "a_vetoed_close_disposes_nothing",
-                a_vetoed_close_disposes_nothing,
-            ),
-            (
-                "a_handler_that_closes_its_own_window_closes_it_once",
-                a_handler_that_closes_its_own_window_closes_it_once,
-            ),
-            (
-                "a_close_from_a_thread_without_a_loop_is_refused",
-                a_close_from_a_thread_without_a_loop_is_refused,
-            ),
-            (
-                "an_owner_thread_memory_receiver_is_reclaimed_per_notice",
-                an_owner_thread_memory_receiver_is_reclaimed_per_notice,
-            ),
-            (
-                "a_quit_nothing_refuses_ends_the_loop",
-                a_quit_nothing_refuses_ends_the_loop,
-            ),
-            (
-                "a_refused_quit_waits_for_the_record_then_exits",
-                a_refused_quit_waits_for_the_record_then_exits,
-            ),
-            (
-                "a_quit_the_window_stays_open_for_is_cancelled",
-                a_quit_the_window_stays_open_for_is_cancelled,
-            ),
-            (
-                "a_lost_device_waits_out_its_rebuild_backoff",
-                a_lost_device_waits_out_its_rebuild_backoff,
-            ),
-            (
-                "the_handle_reports_the_device_the_windows_draw_on",
-                the_handle_reports_the_device_the_windows_draw_on,
-            ),
-            (
-                "two_windows_draw_on_one_device",
-                two_windows_draw_on_one_device,
-            ),
-            (
-                "a_panicking_frame_is_reported_and_the_window_draws_again",
-                a_panicking_frame_is_reported_and_the_window_draws_again,
-            ),
-            (
-                "fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw",
-                fonts_landing_in_a_panicked_frame_leave_the_next_change_to_draw,
-            ),
-            (
-                "a_window_the_gpu_refuses_does_not_open",
-                a_window_the_gpu_refuses_does_not_open,
-            ),
-            (
-                "a_window_past_the_device_limit_waits_for_a_size_it_takes",
-                a_window_past_the_device_limit_waits_for_a_size_it_takes,
-            ),
-            (
-                "a_rebuilt_device_tries_the_refused_size_again",
-                a_rebuilt_device_tries_the_refused_size_again,
-            ),
-            (
-                "a_panicking_resize_is_reported_and_the_window_reaches_its_size",
-                a_panicking_resize_is_reported_and_the_window_reaches_its_size,
-            ),
-            (
-                "a_resize_that_keeps_panicking_is_not_retried_forever",
-                a_resize_that_keeps_panicking_is_not_retried_forever,
-            ),
-            (
-                "a_window_whose_new_surface_is_refused_waits_for_its_next_change",
-                a_window_whose_new_surface_is_refused_waits_for_its_next_change,
-            ),
-            (
-                "a_new_surface_refused_at_the_old_size_draws_at_the_new_one",
-                a_new_surface_refused_at_the_old_size_draws_at_the_new_one,
-            ),
-            (
-                "a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes",
-                a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes,
-            ),
-        ],
-    );
-}
-
-// It waits a real rebuild backoff (11 s), so it stands alone to run beside the table.
-#[test]
-fn a_given_up_device_renders_again_when_the_application_asks_alone() {
-    crate::run_table(
-        "a_given_up_device_renders_again_when_the_application_asks",
-        &[(
-            "a_given_up_device_renders_again_when_the_application_asks",
-            a_given_up_device_renders_again_when_the_application_asks,
-        )],
-    );
-}
-
-#[test]
-fn a_given_up_device_comes_back_by_itself_alone() {
-    crate::run_table(
-        "a_given_up_device_comes_back_by_itself",
-        &[(
-            "a_given_up_device_comes_back_by_itself",
-            a_given_up_device_comes_back_by_itself,
-        )],
-    );
 }
 
 /// Starts applications in `flui-app`'s runner on the headless platform.

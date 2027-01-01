@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-17)
 - **Date:** 2026-11-17
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/config_options.rs` directly.
 - **Supersedes:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) decision 2's global position
   and decision 6's display option only; [ADR-0236](ADR-0236-display-snapshot-and-refresh-period.md)
   decision 1's bounds only
@@ -177,7 +178,7 @@ reads the rectangle as all content.
   `display_bounds_are_logical_pixels_of_the_display`,
   `a_panel_along_the_top_moves_the_offset_not_the_position`,
   `from_state_remembers_nothing_a_placing_host_could_not_place`.
-- `flui-app`'s `config_to_options_keeps_every_field` (`the_position_is_kept`).
+- `flui-app`'s `tests/config_options.rs` (`the_position_is_kept`).
 - `flui-native`'s `a_position_converts_through_its_own_display`,
   `a_window_spanning_two_displays_has_one_pixel_and_two_names`,
   `a_rectangle_is_on_the_display_holding_most_of_it` (the shared conversion),

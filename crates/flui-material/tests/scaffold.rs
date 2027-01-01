@@ -32,7 +32,8 @@ fn labelled_box(label: &str, width: f64, height: f64) -> SizedBox {
     SizedBox::new(width, height).child(Text::new(label))
 }
 
-pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
+#[test]
+fn body_is_positioned_below_the_app_bar_with_no_padding() {
     let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
@@ -69,7 +70,8 @@ pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
 
 /// The button stands above the keyboard: from the bottom of what the keyboard leaves
 /// (800 - 300 = 500), its height and the margin up, never from the bottom of the window.
-pub fn floating_action_button_floats_above_the_keyboard() {
+#[test]
+fn floating_action_button_floats_above_the_keyboard() {
     use flui_platform::{KeyboardPlacement, SoftKeyboard};
 
     let keyboard = SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
@@ -122,7 +124,8 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
 /// of `MaterialApp`'s loud fallback, a nested `Material` (a `Card`) gives its
 /// text the same style, and a component that styles its own text (a
 /// `ListTile` title) still wins over the surface's style.
-pub fn plain_body_text_takes_the_theme_body_style_and_components_keep_theirs() {
+#[test]
+fn plain_body_text_takes_the_theme_body_style_and_components_keep_theirs() {
     let body_color = Color::rgb(12, 34, 56);
     let mut theme = ThemeData::light();
     let roles = &mut theme.text_theme;
@@ -165,7 +168,8 @@ pub fn plain_body_text_takes_the_theme_body_style_and_components_keep_theirs() {
 /// The floating action button sits at the reading end, clear of that side's
 /// safe-area inset: the right side left-to-right, the left side right-to-left.
 /// A direction change on the mounted scaffold moves it there without a remount.
-pub fn the_floating_action_button_sits_at_the_reading_end_clear_of_that_sides_inset() {
+#[test]
+fn the_floating_action_button_sits_at_the_reading_end_clear_of_that_sides_inset() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::Directionality;
 

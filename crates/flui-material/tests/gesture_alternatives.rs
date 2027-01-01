@@ -121,7 +121,8 @@ fn companion_warnings(with_bar: bool) -> usize {
 /// start selects the previous tab, as "Previous tab" does; each command is
 /// reached by assistive technology, by its key and by the adjacent tab of the
 /// bar with each pointer, to the same tab and page.
-pub(crate) fn tab_bar_view_with_its_tab_bar() {
+#[test]
+fn tab_bar_view_with_its_tab_bar() {
     assert_gesture_alternatives(&check(true));
     let controller = TabController::new(3, 1);
     for command in controller.step_alternatives().commands() {
@@ -159,7 +160,8 @@ pub(crate) fn tab_bar_view_with_its_tab_bar() {
 /// Matrix row: a `TabBarView` with no `TabBar` on its controller claims a
 /// single-pointer path that is not there. The check rejects it, naming the
 /// commands, and mounting it warns on `flui.a11y`.
-pub(crate) fn tab_bar_view_without_a_tab_bar() {
+#[test]
+fn tab_bar_view_without_a_tab_bar() {
     let payload = flui_sdk::foundation::panic::catch(|| {
         assert_gesture_alternatives(&check(false));
     })
@@ -234,7 +236,8 @@ fn invoke_custom_action(t: &mut Tester, label: &str) {
 /// select: the bar publishes no node for them and the intent is disabled, so
 /// assistive technology is not offered them, while the command
 /// that does step still moves both.
-pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
+#[test]
+fn the_end_tabs_have_no_step_beyond_them() {
     for (index, blocked, open) in [
         (0, "Previous tab", "Next tab"),
         (2, "Next tab", "Previous tab"),
@@ -276,7 +279,8 @@ pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
 
 /// The bar registers while it is mounted: unmounting it unregisters it, and
 /// mounting another registers that one.
-pub(crate) fn unmounting_the_tab_bar_unregisters_it() {
+#[test]
+fn unmounting_the_tab_bar_unregisters_it() {
     let controller = TabController::new(3, 1);
     let (spec, command) = step(&controller, "Next tab");
     // The pager stays first, so only the bar after it comes and goes.
@@ -311,7 +315,8 @@ pub(crate) fn unmounting_the_tab_bar_unregisters_it() {
 /// Replacing the controller under a mounted pager and bar moves both to the
 /// new one: its steps work, the old one's are no longer fulfilled, and the old
 /// controller keeps the tab it had.
-pub(crate) fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() {
+#[test]
+fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() {
     let old = TabController::new(3, 0);
     let new = TabController::new(3, 2);
     let mut t = mount(tabs(&old, true));

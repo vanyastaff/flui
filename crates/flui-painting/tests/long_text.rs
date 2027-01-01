@@ -469,6 +469,7 @@ fn check(result: Result<(), String>) -> Result<(), proptest::test_runner::TestCa
 
 /// Any text answers in blocks what it answers as one paragraph: its size, lines,
 /// carets, selection boxes, words, hits, runs and glyphs.
+#[test]
 pub(crate) fn a_long_text_answers_as_one_paragraph_does() {
     let fonts = FontCollection::new();
     let cut = std::cell::Cell::new(0);
@@ -506,6 +507,7 @@ fn edited(text: &str, from: usize, gone: usize, with: &str) -> String {
 /// After any run of edits, some of them between two layouts, at one width and then
 /// another, a text answers what it answers laid out afresh; and it is in fewer than
 /// twice the blocks a fresh one is in.
+#[test]
 pub(crate) fn an_edited_text_is_the_text_laid_out_afresh() {
     let fonts = FontCollection::new();
     let edit = (
@@ -566,6 +568,7 @@ fn numbered(count: usize) -> String {
 
 /// An edit shapes the blocks it touches, whatever the length of the text, and
 /// breaks no other's lines; a second layout does neither.
+#[test]
 pub(crate) fn an_edit_shapes_only_the_blocks_it_touches() {
     const LINE: usize = 16;
     let lines = |lines: usize| lines * LINE;
@@ -640,6 +643,7 @@ pub(crate) fn an_edit_shapes_only_the_blocks_it_touches() {
 
 /// Enter after Enter in the middle of a text, and letters after them, shape a
 /// block or two each and leave no trail of small blocks.
+#[test]
 pub(crate) fn typing_on_and_on_stays_in_a_block_or_two() {
     let setting = Setting::plain(300.0);
     let mut context = TextContext::new(&FontCollection::new());
@@ -667,6 +671,7 @@ pub(crate) fn typing_on_and_on_stays_in_a_block_or_two() {
 /// The edits a block's bounds are most easily wrong after, each laid out before
 /// the next: a text that empties and fills again, a block that becomes the last
 /// or stops being it, and a break split by a cut.
+#[test]
 pub(crate) fn an_edit_at_an_end_or_a_cut_is_laid_out_afresh() {
     let long = long_paragraph();
     let lines = numbered(16);
@@ -760,6 +765,7 @@ fn painted_lines(list: &DisplayList) -> usize {
 
 /// What an edit leaves on both sides of it goes into one block where one holds
 /// it, also when the edit took out all that lay between and put nothing in.
+#[test]
 pub(crate) fn blocks_that_fit_in_one_become_one() {
     let setting = Setting::plain(300.0);
     let mut context = TextContext::new(&FontCollection::new());
@@ -786,6 +792,7 @@ pub(crate) fn blocks_that_fit_in_one_become_one() {
 }
 
 /// The block that edits touch is laid out into its own buffers, whose text it no longer is.
+#[test]
 pub(crate) fn a_block_that_changes_is_laid_out_into_its_own_buffers() {
     assert!(CountingAllocator::is_installed());
     let setting = Setting::plain(300.0);
@@ -819,6 +826,7 @@ pub(crate) fn a_block_that_changes_is_laid_out_into_its_own_buffers() {
 /// Lines centred in a box as wide as the widest of them are placed again when an
 /// edit changes how wide that is: every block stands where one paragraph has it, and
 /// Parley finds the lines of the block the edit touched alone.
+#[test]
 pub(crate) fn a_new_widest_line_breaks_the_touched_block_alone() {
     let widest = "the widest line of all, and by far";
     let mut lines = vec!["short"; 160];
@@ -862,6 +870,7 @@ fn with_empty(texts: &[&str]) -> Vec<String> {
 
 /// What shapes a text lays every block out again and answers as one paragraph
 /// does; what only paints it shapes nothing.
+#[test]
 pub(crate) fn a_setting_that_shapes_lays_every_block_out() {
     let text = numbered(60);
     let fonts = FontCollection::new();
@@ -973,6 +982,7 @@ pub(crate) fn a_setting_that_shapes_lays_every_block_out() {
 
 /// A layout that is refused leaves no layout to read, and the next lays the text
 /// out whole. A dry measurement that is refused leaves the one there is.
+#[test]
 pub(crate) fn a_refused_layout_leaves_none_to_read() {
     let text = numbered(60);
     let setting = Setting::plain(300.0);
@@ -1024,6 +1034,7 @@ pub(crate) fn a_refused_layout_leaves_none_to_read() {
 /// A layout that is kept hands the attempt it is asked in, for a layout or a dry
 /// measurement, the sizes it was made with: they hold for all of the attempt, also
 /// once the painter is gone.
+#[test]
 pub(crate) fn a_layout_that_is_kept_hands_its_sizes_to_the_attempt() {
     let size = |value| TextSize::try_new(value).expect("a size");
     let request = TextSizeRequest {
@@ -1098,6 +1109,7 @@ pub(crate) fn a_layout_that_is_kept_hands_its_sizes_to_the_attempt() {
 /// blocks as inside one, and a caret after the last break of the text is on the
 /// line that break opens. A vertical tab or a form feed at the end of the text
 /// opens none.
+#[test]
 pub(crate) fn an_edge_belongs_to_the_line_below_it() {
     let mut setting = Setting::plain(300.0);
     setting.style = setting.style.with_height(1.25);
@@ -1125,6 +1137,7 @@ pub(crate) fn an_edge_belongs_to_the_line_below_it() {
 
 /// What a layout would measure is answered without one, before the first layout,
 /// after an edit and beside a layout at another width, and changes none.
+#[test]
 pub(crate) fn a_dry_measurement_is_what_a_layout_gives() {
     let fonts = FontCollection::new();
     let mut context = TextContext::new(&fonts);
@@ -1208,6 +1221,7 @@ pub(crate) fn a_dry_measurement_is_what_a_layout_gives() {
 
 /// A dry measurement at the width of the layout shapes the blocks an edit left
 /// without one, none where every block has it, and all at another width.
+#[test]
 pub(crate) fn a_dry_measurement_shapes_what_no_layout_holds() {
     let setting = Setting::plain(300.0);
     let mut context = TextContext::new(&FontCollection::new());
@@ -1258,6 +1272,7 @@ fn layers(list: &DisplayList) -> Vec<String> {
 
 /// A block laid out in one colour is painted in the next: what it keeps of its
 /// layout names no colour.
+#[test]
 pub(crate) fn a_colour_set_after_a_layout_is_the_one_painted() {
     let text = numbered(40);
     let mut setting = Setting::plain(300.0);
@@ -1292,6 +1307,7 @@ pub(crate) fn a_colour_set_after_a_layout_is_the_one_painted() {
 /// text before the next, so nothing of one block covers another's: backgrounds,
 /// the shadows in list order, the lines under the glyphs, the glyphs, the lines
 /// over them. A range decorated across a cut is drawn in both blocks.
+#[test]
 pub(crate) fn blocks_are_painted_as_one_paragraph() {
     let text = numbered(40);
     let shadow = |red, dy| Shadow::new(Color::rgb(red, 0, 0), Offset::new(0.0, dy), 2.0);
@@ -1395,6 +1411,7 @@ pub(crate) fn blocks_are_painted_as_one_paragraph() {
 /// A viewport records the blocks it shows, whatever the text's length, with every
 /// glyph the whole text has there; scrolling and recolouring draw them again as
 /// they are.
+#[test]
 pub(crate) fn a_viewport_paints_the_blocks_it_shows() {
     let setting = Setting::plain(300.0);
     let mut context = TextContext::new(&FontCollection::new());
@@ -1451,6 +1468,7 @@ pub(crate) fn a_viewport_paints_the_blocks_it_shows() {
 /// A canvas that only measures answers of a view what a drawing of it does, how far it reaches
 /// and how many draws it holds in which box, and collects no glyph: the drawing after it builds
 /// what the drawing of a text nothing measured builds.
+#[test]
 pub(crate) fn a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph() {
     assert!(CountingAllocator::is_installed());
     let plain = Setting::plain(300.0);
@@ -1519,6 +1537,7 @@ pub(crate) fn a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph() 
 /// for, rounded, at scales that make no distance between two blocks whole pixels,
 /// wherever the text is scrolled to; and up to 65 536 pixels down they are on the
 /// rows of one paragraph.
+#[test]
 pub(crate) fn lines_far_down_keep_their_distances_at_any_scale() {
     let mut setting = Setting::plain(300.0);
     let fall = Offset::new(0.0, 1.0);
@@ -1603,6 +1622,7 @@ pub(crate) fn lines_far_down_keep_their_distances_at_any_scale() {
 
 /// Millions of pixels down, where an `f32` holds an eighth of one, a line is still
 /// painted where it is laid out, on a screen's height of the text and on all of it.
+#[test]
 pub(crate) fn a_line_is_painted_where_it_lies_however_far_down() {
     let mut setting = Setting::plain(300.0);
     setting.style = setting.style.with_font_size(400.0);
@@ -1651,6 +1671,7 @@ pub(crate) fn a_line_is_painted_where_it_lies_however_far_down() {
 /// A block out of view is painted where its ink reaches into it: a shadow, a
 /// thick line of the text's own or of a range, an accent. One out of the reach of
 /// ink is not.
+#[test]
 pub(crate) fn ink_that_reaches_into_view_is_painted() {
     let text = numbered(64);
     let plain = Setting::plain(300.0);

@@ -78,7 +78,7 @@ separate buffers; RAII returns storage on refusal and unwinding. The pool moves
 through pipeline phase transitions with the owner. The process-isolated public
 test `committed_transform_queries_reuse_ancestry_storage` counts zero allocation
 requests for warmed valid and invalid ancestry queries at depths 1, 12 and 100,
-including a phase transition. The `hit_test_matrix` retains coordinate behavior.
+including a phase transition. `tests/hit_test_pipeline.rs` retains coordinate behavior.
 
 ### Sibling barriers travel through transparent wrappers
 
@@ -265,7 +265,7 @@ catch. Canonical dirty admission has no user callout; an unproved walk is
 failed wake leaves the accepted mark live. Stale-request diagnostics have no
 such commit proof and remain `Unknown`. The standalone drain finishes its own
 first-failure boundary after attempting the accepted tail.
-The public `lifecycle_matrix` rows
+In `tests/attach_detach_lifecycle.rs`,
 `local_marks_survive_a_failed_wake_and_coalesce` and
 `local_marks_wait_for_a_hook_and_end_with_the_attachment` pin wake recovery,
 coalescing, removal and owner release.
@@ -304,8 +304,9 @@ recovery. Restoring the offset-only assembler makes all three rows fail.
 checkout. A runtime segment failure withdraws it before diagnostics and deferred
 document grants; a completed replacement publishes it again. Geometry readers
 use `try_with_layout`, so releasing a checkout cannot expose partially changed
-render nodes. Document editing remains independent. The runtime's public
-`parked_text_preparation_does_not_publish_partial_ime_geometry` exercises a real
+render nodes. Document editing remains independent. `flui-runtime`'s
+`parked_partial_text_geometry_is_unavailable_to_the_real_ime_store`
+(`tests/contracts/text_frame.rs`) exercises a real
 focused editable, later sibling failure, deferred edit and replacement layout
 ([ADR-0183](../../docs/adr/ADR-0183-explicit-numeric-text-sizing.md)).
 
@@ -351,7 +352,9 @@ Typed and erased child layout, intrinsic, dry-layout and baseline queries
 propagate `RenderResult`; an ordinary text failure supplies no stand-in geometry
 and does not poison the node. The failing dirty root and unprocessed batch remain
 queued until changed input resumes them. Independent successful relayouts are not
-rolled back. `rejected_text_layout_is_fallible_through_queries_and_frames` pins
+rolled back. `tests/text_context.rs` (`zero_text_scale_recovers`,
+`rejected_viewport_text_preserves_metrics`,
+`independent_viewport_resize_survives_text_failure`, and their siblings) pins
 queries, repeated errors, viewport metrics, page resize mapping and recovery in
 the same mounted tree. [ADR-0181](../../docs/adr/ADR-0181-fallible-text-and-layout-measurement.md)
 records the cross-crate contract.
@@ -362,8 +365,8 @@ content-derived extents and shrink-wrapped dimensions are published only after
 the proposal succeeds. `ScrollPosition` refuses a proposal if accepted input
 changed during measurement. That ordinary refusal retains runnable layout work,
 whereas unchanged rejected text waits for new input. The correction, reentrant
-input and independent pending-boundary rows in
-`rejected_text_layout_is_fallible_through_queries_and_frames` pin publication
+input and independent pending-boundary tests in
+`tests/text_context.rs` pin publication
 and recovery through mounted viewports.
 
 The `trybuild_ui` test in `tests/compile_fail.rs` pins pipeline constructor
@@ -462,8 +465,8 @@ node-transform and follower scopes restore the shared result's entry depth on
 return or unwind, across both pending and globalized transform parts. Previously
 a caught child panic left its transform active on the healthy sibling's entry.
 
-The existing public `hit_test_matrix` includes named `caught_*_scope_restores_hit_coordinates`
-rows for offset, matrix, nested context scopes, explicit child offsets and driver
+`tests/hit_test_pipeline.rs` includes named `caught_*_scope_restores_hit_coordinates`
+tests for offset, matrix, nested context scopes, explicit child offsets and driver
 node scopes, including zero-offset override descent with no enclosing result
 scope. Each catches an ordinary failure, checks the healthy sibling's
 emitted global-to-local coordinates, and repeats the hit walk.
@@ -472,8 +475,7 @@ emitted global-to-local coordinates, and repeats the hit walk.
 
 `BoxConstraints::max_diagonal` uses standard `hypot`: squaring large finite
 lengths can overflow, and squaring tiny lengths can underflow, while their
-diagonal remains representable. Public consumer test
-`maximum_diagonal_retains_representable_extreme_lengths` uses independently
+diagonal remains representable. `tests/numerical_geometry.rs` uses independently
 known scaled 3-4-5 triangles and preserves zero and unbounded results.
 
 ### Canvas clips belong to one fragment run
@@ -572,7 +574,7 @@ a forgotten reach below the parent has each block ask its children once more.
 
 A render object that wants its hidden children skipped clips in its fragment
 (`PaintContext::with_clip_rect`), as the viewports do.
-**Asserted by:** the `paint_reach` and `hidden_blocks` cases of `paint_matrix`, and
+**Asserted by:** `tests/paint_reach.rs` and `tests/hidden_blocks.rs`, and
 `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation` in `flui-widgets`.
 
 ### Set positions belong to members and totals belong to collection containers
@@ -1464,7 +1466,7 @@ size, the one place the search assumes nothing is hit, instead of a wrong child 
 
 **Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
 `a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
-`a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
+`a_hit_test_counts_the_nodes_it_enters` (`tests/hit_test_pipeline.rs`); the flex rows of
 `crates/flui-objects/tests/harness/flex_hit.rs`, which compare the search with the scan in 864
 configurations, and pin the flag cleared by a layout that places a child that does not declare and
 the debug assertion against children searched out of sequence.
@@ -1517,7 +1519,8 @@ a presentation that cannot read its tree refreshes with none.
 probed. A render object whose hit test reads state kept outside the tree marks layout or paint
 when that state changes (`RenderBox::hit_test`).
 `the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each count;
-`a_refresh_holds_while_its_revision_does` pins the skip.
+`a_refresh_under_its_last_revision_probes_nobody` and its siblings in
+`flui-interaction`'s `tests/mouse_tracking.rs` pin the skip.
 
 **Alternatives:** probing every device after every frame, the form this replaces, which made an
 idle frame walk the tree once per resting pointer; and a count kept by each render object,
@@ -1648,11 +1651,11 @@ changes.
 - semantics leaves the phase, as each of its returns does;
 - the frame is not counted (`frames_produced` grows only after semantics returns), and nothing marks the owner as inside a frame, so the next `run_frame` redoes what the failed one owed.
 
-The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch commits its paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announces them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `a_frame_that_unwinds_leaves_the_pipeline_its_owner`, `a_layout_pass_announces_its_paint_on_every_exit`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success` (each row fails with its part of the containment reverted) and `a_pass_ended_early_leaves_the_next_frame_whole` (`tests/frame_unwind.rs`) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `frame_failure_containment_matrix`).
+The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch commits its paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announces them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `tests/frame_unwind.rs` (`paint_span_opens`, `paint_report`, `layout_report`, `an_error_in_the_layout_pass`, `an_error_at_a_dirty_root`, `a_panic_at_a_dirty_root`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success`, and `a_pass_ended_early_leaves_the_next_frame_whole`, each failing with its part of the containment reverted) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `frame_failure_containment_matrix`).
 
 **Alternatives:** moving the owner out of its slot for the frame and writing it back under `catch_unwind`, a by-value typestate per phase, copies a 4 KB owner about a dozen times a frame and needs a placeholder in the slot while it is out; a `Drop` on the pass that marks the frame aborted and restores the queues would make correctness depend on a destructor that `mem::forget` skips, so the phases settle their state themselves and no frame-in-progress flag exists to leave set.
 
-Hit testing runs outside the frame pipeline and isolates per node instead: `PipelineOwner::hit_test` visits every node inside one `catch_unwind` (`contain_node` in [`src/pipeline/owner/hit_test.rs`](src/pipeline/owner/hit_test.rs)) covering all of its user hooks — `hit_test_transform`, the expanded area, `hit_test` itself (path clippers, flow delegates), the entry's targets. A node that panics is a miss: what its subtree added is dropped, it blocks nothing below, and its siblings and ancestors still decide. The first payload is held until the path is complete, then resumed from `hit_test`, so `result` already holds every other hit; later payloads are retained. `RenderingBinding::hit_test` (`flui-runtime`) catches that resume and returns it in `ViewHitTest::Answered`, and the runtime delivers the event to the path before reporting it. A tree whose layout is withdrawn or checked out answers `ViewHitTest::TreeBusy` rather than an empty path. Pinned by `a_panicking_hit_test_is_a_miss_and_the_first_panic_resumes_after_the_path` (`hit_test_matrix`) and `a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic` (`flui-runtime`'s `owner_input_contract`). A pointer Down that finds the tree busy is still admitted with an empty route; refusing it belongs to the gesture binding's contact admission.
+Hit testing runs outside the frame pipeline and isolates per node instead: `PipelineOwner::hit_test` visits every node inside one `catch_unwind` (`contain_node` in [`src/pipeline/owner/hit_test.rs`](src/pipeline/owner/hit_test.rs)) covering all of its user hooks: `hit_test_transform`, the expanded area, `hit_test` itself (path clippers, flow delegates), the entry's targets. A node that panics is a miss: what its subtree added is dropped, it blocks nothing below, and its siblings and ancestors still decide. The first payload is held until the path is complete, then resumed from `hit_test`, so `result` already holds every other hit; later payloads are retained. `RenderingBinding::hit_test` (`flui-runtime`) catches that resume and returns it in `ViewHitTest::Answered`, and the runtime delivers the event to the path before reporting it. A tree whose layout is withdrawn or checked out answers `ViewHitTest::TreeBusy` rather than an empty path. Pinned by `a_panicking_hit_test_is_a_miss_and_the_first_panic_resumes_after_the_path` (`tests/hit_test_pipeline.rs`) and `a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic` (`flui-runtime`'s `tests/contracts/owner_input.rs`). A pointer Down that finds the tree busy is still admitted with an empty route; refusing it belongs to the gesture binding's contact admission.
 
 ### Phase ORDERING lives in the type system; one runtime COMPLETENESS gate remains
 
@@ -2156,8 +2159,7 @@ unwind, so a panicking layout releases the loan before the
 walk's `catch_unwind` turns it into `Poisoned`. Locked by
 `a_layout_that_panics_while_holding_the_text_context_releases_it`,
 `intrinsic_and_dry_queries_measure_through_the_pipelines_context`
-(`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
-(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`, and `default_render_tree.rs` on `RenderTree`.
+(`tests/text_context.rs`), `tests/frame_unwind.rs` (`paint_span_opens` and its unwind siblings, which check the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`, and `default_render_tree.rs` on `RenderTree`.
 
 ### A change of ratio re-lays out what read the ratio in layout, found by its reads
 
@@ -2206,7 +2208,10 @@ The accepted generation owns the complete measured-node invalidation tail.
 Diagnostics and visual-update callbacks cannot erase later nodes or independent
 layout/paint marks after an earlier failure. Recovery preserves the first cause
 and a subsequent ordinary frame consumes the already accepted work without a
-new font registration. `font_change_contract` includes diagnostic-only,
+new font registration. `tests/text_context.rs`
+(`font_change_diagnostic_failure_preserves_every_measured_paragraph`,
+`font_change_wake_failure_preserves_every_measured_paragraph`,
+`competing_font_change_failures_preserve_the_diagnostic_and_measured_tail`) includes diagnostic-only,
 wake-only and competing failures and observes both actual paragraphs after
 recovery.
 
@@ -2238,8 +2243,8 @@ next change takes the set, so a node that stopped measuring text is laid out onc
 needs, at worst. A removed node's id is skipped (render ids are generational, so a reused slot
 never matches it), and each drain drops the removed ids once the set holds more than twice the
 live tree: an app that never registers a font keeps a set bounded by its live nodes, not by every
-text node it ever built. Locked by `font_change_contract` (`tests/text_context.rs`), whose
-`the_record_stays_bounded_without_a_font_change` row rebuilds a paragraph 500 times.
+text node it ever built. Locked by `tests/text_context.rs`, where
+`the_record_stays_bounded_without_a_font_change` rebuilds a paragraph 500 times.
 
 ### Withdrawn native sizing restores layout eligibility without publishing geometry
 
@@ -2251,7 +2256,9 @@ uncommitted replacement readiness and presentation completion remain with the
 runtime's sampling operation
 ([ADR-0199](../../docs/adr/ADR-0199-presentation-sampling-recovery.md)).
 
-`registered_text_preparation_preserves_the_actual_presentation_attempt` exercises
+`flui-runtime`'s `tests/contracts/text_frame.rs`
+(`unknown_deadline_withdraws_the_old_receipt_and_recovers_fresh_geometry`,
+`an_animated_size_resumes_its_original_tick_after_host_service_yields`, and their siblings) exercises
 the real runtime owner, obsolete receipt refusal, fresh geometry and delayed
 completion. Its unknown-deadline and diagnostic-invalidation rows distinguish
 withdrawal from successful completion. Authored invalid-text parking retains
@@ -2299,7 +2306,8 @@ A finite scroll or cache extent may exceed the range of `usize` rows. Grid
 layout saturates row-to-item multiplication before the render object clips to
 its finite item count. A huge cache therefore covers existing items, while a
 huge leading offset lies beyond them; neither wraps into an unrelated row.
-`sliver_grid_golden_geometry` runs both public layout cases and an ordinary band
+In `tests/sliver_grid.rs`, `huge_finite_cache_lays_out_all_existing_items`,
+`huge_finite_scroll_has_no_visible_items` and `primary_geometry` run both public layout cases and an ordinary band
 control, checking published extents and the cached items' committed geometry.
 
 ### Layout enters a node through `layout_dirty_root` or `layout_leaf_only`
@@ -2381,7 +2389,7 @@ topmost first at its layout offset — a parent that keeps the default neither
 swallows its children's hits nor claims its empty space
 (`default_parent_hit_test_reaches_its_children`).
 
-The public `hit_test_matrix` rows in `tests/hit_test_pipeline.rs` include
+`tests/hit_test_pipeline.rs` includes
 `nested_tiny_transforms_emit_the_correct_local_hit_point` (real nested
 `RenderTransform` objects), and the `singular_*_transform_refuses_before_hit_and_preserves_sibling`
 and `nonfinite_*_transform_refuses_before_hit_and_preserves_sibling` rows for

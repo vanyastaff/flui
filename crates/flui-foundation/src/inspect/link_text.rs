@@ -4,7 +4,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 use core::str::FromStr;
 
 use crate::generation::{Count, Generation, SlotName};
-use crate::id::{ElementId, SemanticsId};
+use crate::id::SemanticsId;
 
 use super::tree::{Link, SceneLayer};
 
@@ -51,16 +51,18 @@ impl FromStr for Link {
             return layer_of(body).map(Self::Layer).ok_or_else(error);
         }
         let (slot, generation) = slot_and_generation(body).ok_or_else(error)?;
-        let generation32 = || generation32(generation).ok_or_else(error);
         Ok(match prefix {
-            'v' => Self::Element(ElementId::new_gen(
-                u32::try_from(slot).map_err(|_| error())?,
-                generation32()?,
-            )),
+            'v' => Self::Element(
+                SlotName::new(
+                    u32::try_from(slot).map_err(|_| error())?,
+                    sealed_count(generation).ok_or_else(error)?,
+                )
+                .ok_or_else(error)?,
+            ),
             'r' => Self::Render(
                 SlotName::new(
                     u32::try_from(slot).map_err(|_| error())?,
-                    render_count(generation).ok_or_else(error)?,
+                    sealed_count(generation).ok_or_else(error)?,
                 )
                 .ok_or_else(error)?,
             ),
@@ -73,9 +75,9 @@ impl FromStr for Link {
     }
 }
 
-/// The count a render link's suffix names, the first when there is none: a count past a
-/// sealed key's width names no render object.
-fn render_count(count: Option<NonZeroU64>) -> Option<Count> {
+/// The count a sealed link's suffix names, the first when there is none: a count past a
+/// sealed key's width names no node.
+fn sealed_count(count: Option<NonZeroU64>) -> Option<Count> {
     let count = u32::try_from(count.map_or(1, NonZeroU64::get)).ok()?;
     Count::try_from(NonZeroU32::new(count)?).ok()
 }

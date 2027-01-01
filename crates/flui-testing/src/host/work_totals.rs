@@ -53,14 +53,15 @@ impl HeadlessHost {
     /// The totals of the host's window, while it has one and no frame holds its scene.
     pub(crate) fn work_totals(&self) -> Option<WorkTotals> {
         let runtime = self.try_ui_runtime()?;
-        let scene = runtime.presentation_scene_totals_for_test(runtime.presentation_id())?;
+        let scene = runtime.probe().scene_totals(runtime.presentation_id())?;
         let widgets = runtime.widgets();
         let (pipeline, probes) = widgets
             .pipeline_owner()
             .expect("BUG: a ui_runtime's presentation installs its pipeline")
             .with(|owner| (owner.counters(), owner.probes()));
         let paragraphs_shaped = runtime
-            .text_context_for_test()
+            .probe()
+            .text_context()
             .with(|text| flui_painting::testing::text_context_shapings(text));
         Some(WorkTotals {
             build: widgets.with_build_owner(flui_view::__runtime::BuildOwner::build_totals),

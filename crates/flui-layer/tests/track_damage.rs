@@ -258,7 +258,8 @@ fn holds(whole: Bounds, part: Bounds) -> bool {
 /// -        layer_links(layer, None, None, Moment::Any, &mut links);
 /// +        layer_links(layer, None, None, Moment::At(crate::track::TrackTime::REST), &mut links);
 /// ```
-pub(crate) fn a_tick_damages_what_its_tracks_changed() {
+#[test]
+fn a_tick_damages_what_its_tracks_changed() {
     let goals = Goals::new();
     let partial = goals.must_times(500, "a tick repaints a part");
     let exact = goals.must_times(1_500, "a tick damages what the patch does");
@@ -368,7 +369,8 @@ fn region(rects: &[DamageRect]) -> DamageRegion {
 /// A layer that jumped between two ticks damages the place it left and the place it took, not
 /// the way between them, which no picture showed. One that rested before both, or whose track
 /// has not begun, damages nothing.
-pub(crate) fn a_tick_leaves_out_the_way_between() {
+#[test]
+fn a_tick_leaves_out_the_way_between() {
     let owner = scene(|content, version| {
         content.push_effect(from_the_left(), RenderId::new(1), 0);
         content.chunk(chunk(2, version, CARD));
@@ -399,7 +401,8 @@ pub(crate) fn a_tick_leaves_out_the_way_between() {
 /// A fade damages what it fades, a moving blur all the strongest of its motion spreads over,
 /// glass its pane and what the strongest blur reads around it,
 /// and a clip above a slide cuts what the slide damages.
-pub(crate) fn a_fade_and_a_clipped_slide_damage_what_they_show() {
+#[test]
+fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     let fading = scene(|content, version| {
         content.push_effect(
             Effect::from(OpacityLayer::tracked(linear(0.0, 1.0), Offset::ZERO)),
@@ -517,7 +520,8 @@ fn cut(card: Rect, from: [f64; 4], to: [f64; 4], radii: &Corners<MotionTrack>) -
 /// -            (from - to).abs() + widest(corners[0]).max(widest(corners[1]))
 /// +            (from - to).abs()
 /// ```
-pub(crate) fn sides_damage_strips_along_their_way() {
+#[test]
+fn sides_damage_strips_along_their_way() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
     let show = |from: [f64; 4], to: [f64; 4], radius: f64| {
@@ -598,7 +602,8 @@ pub(crate) fn sides_damage_strips_along_their_way() {
 /// -        taken == 0.0 || taken + 1.0 / scale <= side
 /// +        taken == 0.0 || taken <= side
 /// ```
-pub(crate) fn corners_that_differ_damage_their_own_places() {
+#[test]
+fn corners_that_differ_damage_their_own_places() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(100.0, 100.0, 600.0, 400.0);
     let first_half = |to: [f64; 4], radii: [(f64, f64); 4]| {
@@ -670,7 +675,8 @@ pub(crate) fn corners_that_differ_damage_their_own_places() {
 /// -        match reach(part) {
 /// +        match Reach::Rect(part) {
 /// ```
-pub(crate) fn corners_damage_their_boxes_alone() {
+#[test]
+fn corners_damage_their_boxes_alone() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(200.0, 100.0, 200.0, 120.0);
     let show = |above: Option<Effect>, radius: MotionTrack, behavior| {
@@ -805,7 +811,8 @@ pub(crate) fn corners_damage_their_boxes_alone() {
 /// A tick takes the whole of a backdrop filter that reads where its tracks moved something,
 /// and one of a filter that itself moves takes it where it was and where it is, not all along
 /// its way.
-pub(crate) fn a_tick_closes_over_the_backdrops_it_meets() {
+#[test]
+fn a_tick_closes_over_the_backdrops_it_meets() {
     let glass = |left: f64| {
         Effect::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(1.0)),
@@ -850,7 +857,8 @@ pub(crate) fn a_tick_closes_over_the_backdrops_it_meets() {
 /// A follower stands where its leader stops for the whole of the leader's slide, as the
 /// renderer draws it, so a tick damages the leader's branch and not the follower. A follower
 /// that itself slides moves by its own track from that place.
-pub(crate) fn a_follower_stands_where_its_leader_stops() {
+#[test]
+fn a_follower_stands_where_its_leader_stops() {
     let link = LayerLink::new();
     let owner = scene(|content, version| {
         content.push_effect(from_the_left(), RenderId::new(1), 0);
@@ -887,7 +895,8 @@ pub(crate) fn a_follower_stands_where_its_leader_stops() {
 
 /// A slide under a perspective is told in the flat picture the camera shows: a tick damages
 /// where the card was and is shown, and leaves the rest of the window.
-pub(crate) fn a_slide_under_a_perspective_damages_where_it_is_shown() {
+#[test]
+fn a_slide_under_a_perspective_damages_where_it_is_shown() {
     let mut perspective = Matrix4::IDENTITY;
     perspective.m[3] = 0.001;
     let owner = scene(|content, version| {
@@ -951,7 +960,8 @@ pub(crate) fn a_slide_under_a_perspective_damages_where_it_is_shown() {
 /// -                let there = scaled_about(largest, about) * self.base();
 /// +                let there = self.base();
 /// ```
-pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
+#[test]
+fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
     let about = Point::new(420.0, 320.0);
     let cut = Rect::from_ltrb(390.0, 285.0, 430.0, 325.0);
     let tilted = Matrix4::translation(300.0, 200.0, 0.0) * Matrix4::rotation_z(0.5);
@@ -1032,7 +1042,8 @@ pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
 
 /// A card that grows about its own middle takes, over the whole motion, the box it has at its
 /// largest: what is beside it is not repainted with it.
-pub(crate) fn a_scale_about_the_middle_is_bounded_by_its_largest_box() {
+#[test]
+fn a_scale_about_the_middle_is_bounded_by_its_largest_box() {
     let middle = Point::new(420.0, 320.0);
     let mut owner = scene(|content, version| {
         let track = TransformTrack::scale(linear(0.0, 2.0), middle);
@@ -1060,7 +1071,8 @@ pub(crate) fn a_scale_about_the_middle_is_bounded_by_its_largest_box() {
 
 /// The extent of a track holds every value it takes, and a spring's is no wider than those:
 /// thrown away from its rest and toward it, past it or short of it.
-pub(crate) fn a_tracks_extent_holds_its_motion() {
+#[test]
+fn a_tracks_extent_holds_its_motion() {
     let mut rng = Rng(0x5DEE_CE66_D1CE_4E5B);
     for case in 0..600 {
         let (from, to) = (rng.coord(400) - 200.0, rng.coord(400) - 200.0);

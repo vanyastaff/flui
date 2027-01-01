@@ -134,6 +134,7 @@ fn middle_span(child: TextStyle) -> TextSpan {
 /// An underline lies under its span alone, below the baseline, as thick as
 /// its font says: several pixels at this size, not a flat one-pixel bar,
 /// recorded before the glyphs.
+#[test]
 pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     let fonts = FontCollection::new();
     let painter = painter_of(
@@ -170,6 +171,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
 
 /// Overlines are drawn under the glyphs and line-throughs over them; an
 /// overline sits at the ascent, a line-through between it and the baseline.
+#[test]
 pub(crate) fn a_line_through_is_drawn_over_the_glyphs() {
     let fonts = FontCollection::new();
     let painter = painter_of(
@@ -208,6 +210,7 @@ pub(crate) fn a_line_through_is_drawn_over_the_glyphs() {
 /// Each style draws its shape along the same stretch at the font's
 /// thickness: a bar, two bars a thickness apart, a filled path of dots or
 /// dashes, a stroked wave.
+#[test]
 pub(crate) fn each_style_draws_its_shape() {
     let fonts = FontCollection::new();
     let paint = |style: TextDecorationStyle| {
@@ -286,6 +289,7 @@ pub(crate) fn each_style_draws_its_shape() {
 
 /// A line's trailing spaces and its hard break are not decorated: each
 /// line's underline ends at its last visible glyph.
+#[test]
 pub(crate) fn trailing_whitespace_and_breaks_are_not_decorated() {
     let fonts = FontCollection::new();
     let text = "ab  \ncd ";
@@ -311,6 +315,7 @@ pub(crate) fn trailing_whitespace_and_breaks_are_not_decorated() {
 
 /// Adding, changing or clearing a decoration keeps the measured layout: the
 /// painter repaints without laying out, and the new paint shows.
+#[test]
 pub(crate) fn a_decoration_only_change_repaints_without_relayout() {
     let fonts = FontCollection::new();
     let steps = [
@@ -342,6 +347,7 @@ pub(crate) fn a_decoration_only_change_repaints_without_relayout() {
 
 /// A decoration is drawn in its glyphs' colour unless it names its own; a
 /// transparent one draws nothing.
+#[test]
 pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
     let fonts = FontCollection::new();
     let rows = [
@@ -393,6 +399,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
 /// A colour-only change repaints a decoration that takes its glyphs' colour
 /// in their new one, whether a span's own colour changed or the root's that
 /// every span inherits, and back to the colour the text was shaped with.
+#[test]
 pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
     let fonts = FontCollection::new();
     let underlined = |color: Color| decorated(TextDecoration::UNDERLINE).with_color(color);
@@ -424,6 +431,7 @@ pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
 
 /// A child span styled [`TextDecoration::NONE`] draws no line under its own
 /// text, though its parent's decoration runs on either side.
+#[test]
 pub(crate) fn a_child_clears_an_inherited_decoration() {
     let fonts = FontCollection::new();
     let text = TextSpan::styled("", decorated(TextDecoration::UNDERLINE))
@@ -445,6 +453,7 @@ pub(crate) fn a_child_clears_an_inherited_decoration() {
 
 /// Adjacent spans that draw one decoration in one colour draw one line;
 /// a colour change splits it.
+#[test]
 pub(crate) fn adjacent_spans_with_one_decoration_draw_one_line() {
     let fonts = FontCollection::new();
     for (second, wanted) in [(Color::BLACK, 1), (Color::RED, 2)] {
@@ -479,6 +488,7 @@ pub(crate) fn adjacent_spans_with_one_decoration_draw_one_line() {
 
 /// A decoration drawn over a byte range is the decoration a span over those
 /// bytes draws, and an empty range or no line draws nothing.
+#[test]
 pub(crate) fn a_range_decoration_is_the_spans_decoration() {
     let fonts = FontCollection::new();
     let spanned = painter_of(&fonts, middle_span(decorated(TextDecoration::UNDERLINE)));
@@ -525,6 +535,7 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
 
 /// A thickness scales the font's: twice as thick from the same top for an
 /// underline, about the same centre for a line-through.
+#[test]
 pub(crate) fn a_thickness_scales_the_fonts() {
     let fonts = FontCollection::new();
     let line = |lines: TextDecorationLines, scale: f64| {
@@ -558,6 +569,7 @@ pub(crate) fn a_thickness_scales_the_fonts() {
 }
 
 /// A thickness is finite, positive and at most sixteen times the font's.
+#[test]
 pub(crate) fn a_decoration_thickness_is_bounded() {
     for (scale, accepted) in [
         (1.0, true),
@@ -583,6 +595,7 @@ pub(crate) fn a_decoration_thickness_is_bounded() {
 
 /// Decorations of the same lines and shape blend their colour and
 /// thickness; others switch at the midpoint.
+#[test]
 pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
     let thickness = |scale: f64| DecorationThickness::try_new(scale).expect("valid scale");
     let from = TextStyle::new().with_decoration(
@@ -613,6 +626,7 @@ pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
 /// A pattern is placed step by step from its stretch's start, so text
 /// painted far from the origin, where a step is smaller than the spacing
 /// of the coordinates, still records a bounded path and returns.
+#[test]
 pub(crate) fn a_pattern_far_from_the_origin_is_drawn_in_bounded_steps() {
     let fonts = FontCollection::new();
     // At 2^52 consecutive coordinates are a pixel apart, more than a step of
@@ -645,6 +659,7 @@ pub(crate) fn a_pattern_far_from_the_origin_is_drawn_in_bounded_steps() {
 
 /// An underline runs straight under a phrase and the script in it, as under a link with a footnote
 /// mark (ADR-0580).
+#[test]
 pub(crate) fn an_underline_runs_straight_under_a_script() {
     let fonts = FontCollection::new();
     let underline = |mark: Option<BaselineShift>| {

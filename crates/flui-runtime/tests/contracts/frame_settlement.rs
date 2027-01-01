@@ -1,32 +1,12 @@
 //! Each frame a UI runtime hands its sink carries the next epoch of the
 //! runtime, the stamp a frame's settlement is matched by (ADR-0305 §4).
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::FrameEpoch;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
-
-/// A sink that keeps each frame's epoch and answers with the next verdict of
-/// its script, then `Presented`.
-struct Stamps {
-    epochs: Vec<FrameEpoch>,
-    script: Vec<SubmitVerdict>,
-}
-
-impl FrameSink for Stamps {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        if self.script.is_empty() {
-            SubmitVerdict::Presented
-        } else {
-            self.script.remove(0)
-        }
-    }
-}
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 
 #[test]
 fn each_submitted_frame_takes_the_next_epoch_of_its_runtime() {
@@ -35,10 +15,8 @@ fn each_submitted_frame_takes_the_next_epoch_of_its_runtime() {
         .attach_root_widget(&flui_widgets::Text::new("stamped"))
         .expect("mount text");
     // Two frames the sink does not show, each retried, then one it presents.
-    let mut sink = Stamps {
-        epochs: Vec::new(),
-        script: vec![SubmitVerdict::Retry, SubmitVerdict::SurfaceStale],
-    };
+    let mut sink = ScriptedSink::answering([SubmitVerdict::Retry, SubmitVerdict::SurfaceStale])
+        .with_size(400, 400);
     let mut now = web_time::Instant::now();
     for _ in 0..3 {
         now += std::time::Duration::from_millis(16);
@@ -52,22 +30,6 @@ fn each_submitted_frame_takes_the_next_epoch_of_its_runtime() {
     );
 }
 
-/// A sink that queues every frame and keeps each frame's epoch, as a threaded raster side does.
-struct Queues {
-    epochs: Vec<FrameEpoch>,
-}
-
-impl FrameSink for Queues {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        SubmitVerdict::Queued
-    }
-}
-
 #[test]
 fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
     use flui_foundation::PresentationAddress;
@@ -77,7 +39,9 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("queued"))
         .expect("mount text");
-    let mut sink = Queues { epochs: Vec::new() };
+    let mut sink = ScriptedSink::always(SubmitVerdict::Queued)
+        .holding(NonZeroUsize::MIN)
+        .with_size(400, 400);
     let mut now = web_time::Instant::now();
     now += std::time::Duration::from_millis(16);
     let outcome = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut sink);
@@ -162,27 +126,6 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
     assert!(!runtime.needs_redraw(), "a presented frame owes no retry");
 }
 
-/// A sink that queues every frame, as a threaded raster side does, and holds at most two of a
-/// presentation's frames unsettled: one rendering, one waiting.
-struct Holds {
-    epochs: Vec<FrameEpoch>,
-}
-
-impl FrameSink for Holds {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn in_flight_limit(&mut self) -> std::num::NonZeroUsize {
-        std::num::NonZeroUsize::new(2).expect("BUG: two is not zero")
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        SubmitVerdict::Queued
-    }
-}
-
 #[test]
 fn a_sink_holding_its_depth_gets_no_frame_until_one_settles() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -198,9 +141,12 @@ fn a_sink_holding_its_depth_gets_no_frame_until_one_settles() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("paced"))
         .expect("mount text");
-    let mut sink = Holds { epochs: Vec::new() };
+    let two = NonZeroUsize::new(2).expect("BUG: two is not zero");
+    let mut sink = ScriptedSink::always(SubmitVerdict::Queued)
+        .holding(two)
+        .with_size(400, 400);
     let mut now = web_time::Instant::now();
-    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Holds| {
+    let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut ScriptedSink| {
         now += std::time::Duration::from_millis(16);
         let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink);
     };
@@ -262,7 +208,9 @@ fn a_frame_queued_before_its_presentation_closed_settles_stale() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("closing"))
         .expect("mount text");
-    let mut sink = Queues { epochs: Vec::new() };
+    let mut sink = ScriptedSink::always(SubmitVerdict::Queued)
+        .holding(NonZeroUsize::MIN)
+        .with_size(400, 400);
     let now = web_time::Instant::now() + std::time::Duration::from_millis(16);
     let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut sink);
     let [epoch] = sink.epochs[..] else {

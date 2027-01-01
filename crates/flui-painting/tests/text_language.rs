@@ -40,6 +40,7 @@ fn glyphs(context: &mut TextContext, paragraph: &ParagraphSpec<'_>) -> Vec<u16> 
 
 /// One letter in a font with `locl`, its language named by nobody, by the span, by the root style
 /// and by the paragraph. The nearer one holds.
+#[test]
 pub(crate) fn a_language_picks_its_glyph_forms() {
     let mut context = context();
     let roboto = TextStyle::new().with_font_family("Roboto");
@@ -76,6 +77,7 @@ pub(crate) fn a_language_picks_its_glyph_forms() {
 }
 
 /// A kept text answers in its own language alone.
+#[test]
 pub(crate) fn a_language_is_part_of_what_a_text_is_found_by() {
     let mut context = context();
     let spans = [(SharedText::from(CEDILLA), None)];
@@ -94,6 +96,7 @@ pub(crate) fn a_language_is_part_of_what_a_text_is_found_by() {
 }
 
 /// Lines end where they did: Japanese and Chinese loosen no rule FLUI's lines are broken by.
+#[test]
 pub(crate) fn a_language_moves_no_line_end() {
     // A small kana, a prolonged sound and an iteration mark, which looser rules let start a line.
     let text = "ウィッシュレット々ーゝあァ〜・・ 〜〜々々ーーァァ".repeat(3);
@@ -119,6 +122,7 @@ pub(crate) fn a_language_moves_no_line_end() {
 }
 
 /// A tag reads back as the language, the script and the region it names, however it is written.
+#[test]
 pub(crate) fn a_tag_is_parsed_or_refused() {
     for (tag, kept) in [
         ("ja", "ja"),
@@ -154,6 +158,7 @@ pub(crate) fn a_tag_is_parsed_or_refused() {
 }
 
 /// A painter draws the forms of the language it is set, and owes a layout for another alone.
+#[test]
 pub(crate) fn a_painter_is_set_a_language() {
     let mut context = context();
     let roboto = TextStyle::new().with_font_family("Roboto");
@@ -212,6 +217,7 @@ pub(crate) fn a_painter_is_set_a_language() {
 /// -        self.fonts.matches(fonts) && self.sizing.matches(sizing) && self.language == language
 /// +        self.fonts.matches(fonts) && self.sizing.matches(sizing)
 /// ```
+#[test]
 pub(crate) fn a_measurement_gives_a_text_its_language() {
     let mut context = context();
     let sizing = TextSizing::fixed();
@@ -330,6 +336,7 @@ fn glyphs_of_blocks(blocks: &LongTextPainter) -> Vec<u16> {
 
 /// A style keeps its language as its tag, and one written before styles had any reads as none.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_style_is_written_with_its_language() {
     let style = TextStyle::new().with_language(language("zh-Hant-HK"));
     let mut wire = serde_json::to_value(&style).expect("a style serializes");

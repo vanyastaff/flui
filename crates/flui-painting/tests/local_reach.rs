@@ -36,6 +36,7 @@ fn program(reach: f64) -> ImageFilter {
 /// Every sigma a renderer draws reaches at most [`ImageFilter::BLUR_REACH_PER_SIGMA`] of itself and
 /// a pixel, one it draws narrower than stated included, and the bound is not loose: some sigma
 /// reaches past nine tenths of it.
+#[test]
 pub(crate) fn the_linear_bound_covers_the_renderer_reach_at_every_sigma() {
     let mut tightest = 0.0_f64;
     // Sigmas a ten-thousandth apart in ratio, from one the renderer draws sharp to past the largest
@@ -61,6 +62,7 @@ pub(crate) fn the_linear_bound_covers_the_renderer_reach_at_every_sigma() {
 
 /// Each stage adds to the reach what it draws past its own input, a kernel after a magnifier by the
 /// magnified lengths, and a magnifier scales what the stages before it reached.
+#[test]
 pub(crate) fn a_composition_folds_the_reach_of_its_stages() {
     let grey = ImageFilter::Matrix(ColorMatrix::grayscale());
     let lighter = ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.5)));
@@ -157,6 +159,7 @@ pub(crate) fn a_composition_folds_the_reach_of_its_stages() {
 
 /// A transform that is not a uniform scale, a blur that fills all it is asked for and magnifiers
 /// past what an `f64` holds have no reach a length says, alone and among other stages.
+#[test]
 pub(crate) fn a_filter_no_length_bounds_has_no_reach() {
     let huge = || magnify(1e150);
     let mut unbounded: Vec<(String, ImageFilter)> = vec![
@@ -237,6 +240,7 @@ proptest! {
     }
 }
 
+#[test]
 pub(crate) fn the_margin_covers_the_drawn_kernel_under_any_turn() {
     the_margin_holds();
 }

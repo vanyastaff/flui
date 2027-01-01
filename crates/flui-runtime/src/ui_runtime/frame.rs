@@ -62,14 +62,6 @@ impl UiRuntime {
         }
     }
 
-    /// The draw step alone (the crate-private `render_frame`), for a test outside this
-    /// crate that pins the submit classification against a scripted backend.
-    /// Test-only — production drives frames through [`Self::pump`].
-    #[cfg(any(test, feature = "testing"))]
-    pub fn render_frame_for_test<S: crate::sink::FrameSink + ?Sized>(&self, sink: &mut S) -> bool {
-        self.render_frame(sink)
-    }
-
     /// The complete build+layout+paint pipeline for one frame.
     ///
     /// Sample every presentation at the pump's selected time before any build.
@@ -960,7 +952,7 @@ impl UiRuntime {
     ///
     /// Crate-private: a host reaches it only through [`Self::pump`], so no
     /// code outside this crate can draw a frame that skips begin or end frame
-    /// (tests outside it use `render_frame_for_test`, under `testing`).
+    /// (a test uses `RuntimeProbe::render_frame`, under `testing`).
     ///
     /// The host chooses the sink it hands the pump: `flui-app` passes its
     /// raster host on the desktop, Android and iOS runners and a direct sink

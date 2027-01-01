@@ -869,26 +869,32 @@ fn exercise_hero_geometry_sample(sample: Rect, accepted: Option<Rect>) {
     );
 }
 
+#[test]
 fn nan_hero_origin() {
     exercise_hero_geometry_sample(Rect::from_ltrb(f64::NAN, 10.0, 30.0, 40.0), None);
 }
 
+#[test]
 fn nan_hero_extent() {
     exercise_hero_geometry_sample(Rect::from_ltrb(10.0, 20.0, f64::NAN, 40.0), None);
 }
 
+#[test]
 fn infinite_hero_coordinate() {
     exercise_hero_geometry_sample(Rect::from_ltrb(10.0, f64::NEG_INFINITY, 30.0, 40.0), None);
 }
 
+#[test]
 fn overflowing_hero_extent() {
     exercise_hero_geometry_sample(Rect::from_ltrb(-f64::MAX, 20.0, f64::MAX, 40.0), None);
 }
 
+#[test]
 fn overflowing_hero_height() {
     exercise_hero_geometry_sample(Rect::from_ltrb(10.0, -f64::MAX, 30.0, f64::MAX), None);
 }
 
+#[test]
 fn inverted_finite_hero_extent() {
     exercise_hero_geometry_sample(
         Rect::from_ltrb(20.0, 10.0, 5.0, 1.0),
@@ -896,29 +902,11 @@ fn inverted_finite_hero_extent() {
     );
 }
 
+#[test]
 fn underflowing_inverted_hero_extent() {
     exercise_hero_geometry_sample(
         Rect::from_ltrb(f64::MAX, f64::MAX, -f64::MAX, -f64::MAX),
         Some(Rect::from_ltwh(f64::MAX, f64::MAX, 0.0, 0.0)),
-    );
-}
-
-#[test]
-pub(crate) fn hero_geometry_samples_preserve_the_last_finite_shuttle() {
-    crate::common::cases::run_cases(
-        "hero geometry samples",
-        &[
-            ("nan_origin", nan_hero_origin),
-            ("nan_extent", nan_hero_extent),
-            ("infinite_coordinate", infinite_hero_coordinate),
-            ("overflowing_extent", overflowing_hero_extent),
-            ("overflowing_height", overflowing_hero_height),
-            ("inverted_finite_extent", inverted_finite_hero_extent),
-            (
-                "underflowing_inverted_extent",
-                underflowing_inverted_hero_extent,
-            ),
-        ],
     );
 }
 
@@ -1080,38 +1068,34 @@ fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
     }
 }
 
+#[test]
 fn reentrant_geometry_factory() {
     exercise_hero_geometry_authority("factory", false);
 }
+
+#[test]
 fn reentrant_geometry_transform() {
     exercise_hero_geometry_authority("transform", false);
 }
+
+#[test]
 fn reentrant_geometry_retirement() {
     exercise_hero_geometry_authority("drop", false);
 }
+
+#[test]
 fn cancelled_geometry_factory() {
     exercise_hero_geometry_authority("factory", true);
 }
+
+#[test]
 fn cancelled_geometry_transform() {
     exercise_hero_geometry_authority("transform", true);
 }
-fn cancelled_geometry_retirement() {
-    exercise_hero_geometry_authority("drop", true);
-}
 
 #[test]
-pub(crate) fn hero_geometry_reentry_preserves_the_newer_authority() {
-    crate::common::cases::run_cases(
-        "hero geometry authority",
-        &[
-            ("reentrant_factory", reentrant_geometry_factory),
-            ("reentrant_transform", reentrant_geometry_transform),
-            ("reentrant_retirement", reentrant_geometry_retirement),
-            ("cancelled_factory", cancelled_geometry_factory),
-            ("cancelled_transform", cancelled_geometry_transform),
-            ("cancelled_retirement", cancelled_geometry_retirement),
-        ],
-    );
+fn cancelled_geometry_retirement() {
+    exercise_hero_geometry_authority("drop", true);
 }
 
 #[derive(Clone, Debug)]
@@ -1412,44 +1396,37 @@ fn missing_destination_fade_paths(sample: Option<f64>) {
     }
 }
 
+#[test]
 fn missing_destination_linear() {
     missing_destination_fade_paths(None);
 }
+
+#[test]
 fn missing_destination_overshoot() {
     missing_destination_fade_paths(Some(1.25));
 }
+
+#[test]
 fn missing_destination_undershoot() {
     missing_destination_fade_paths(Some(-0.25));
 }
+
+#[test]
 fn missing_destination_nan() {
     missing_destination_fade_paths(Some(f64::NAN));
 }
+
+#[test]
 fn missing_destination_infinity() {
     missing_destination_fade_paths(Some(f64::INFINITY));
 }
+
+#[test]
 fn missing_destination_negative_infinity() {
     missing_destination_fade_paths(Some(f64::NEG_INFINITY));
 }
 
+#[test]
 fn missing_destination_redirects_to_a_visible_hero() {
     missing_destination_fade_case(None, MissingDestinationPath::Push, true);
-}
-
-#[test]
-pub(crate) fn disappearing_hero_destination_keeps_a_finite_fade() {
-    crate::common::cases::run_cases(
-        "missing destination fade",
-        &[
-            ("linear", missing_destination_linear),
-            (
-                "visible_redirection",
-                missing_destination_redirects_to_a_visible_hero,
-            ),
-            ("overshoot", missing_destination_overshoot),
-            ("undershoot", missing_destination_undershoot),
-            ("nan", missing_destination_nan),
-            ("infinity", missing_destination_infinity),
-            ("negative_infinity", missing_destination_negative_infinity),
-        ],
-    );
 }

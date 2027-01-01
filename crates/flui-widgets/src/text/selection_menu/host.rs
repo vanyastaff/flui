@@ -145,7 +145,8 @@ impl MenuHost {
                 "{owner} shows no selection menu: no DefaultSelectionControls gives one"
             );
         }
-        let same_look = match (self.look.borrow().as_ref(), look.as_ref()) {
+        let old_look = self.look.borrow().clone();
+        let same_look = match (old_look.as_ref(), look.as_ref()) {
             (Some(old), Some(new)) => same_menu(old, new),
             (None, None) => true,
             _ => false,
@@ -403,7 +404,7 @@ impl MenuHost {
 }
 
 fn same_menu(a: &Rc<dyn SelectionMenu>, b: &Rc<dyn SelectionMenu>) -> bool {
-    std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b))
+    std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)) || a.same_look(b.as_ref())
 }
 
 /// `semantics` with assistive technology's `ShowContextMenu` opening the

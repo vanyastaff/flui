@@ -26,8 +26,8 @@ and `#[motion]` on the type or elsewhere in the item is refused where it stands.
 The derive reads the written type: `f64`, `core::primitive::f64` and
 `std::primitive::f64` need the attribute, while an alias of `f64` is a path it
 cannot resolve, and a type written as a macro (`my_f64!()`) is tokens it does not expand: each
-takes `f64`'s distance unmarked. The nested spring case in
-`motion_value_derive_contract` observes nested geometry retaining its own
+takes `f64`'s distance unmarked. `nested_springs_keep_each_fields_rest_units` in
+`flui-animation`'s `tests/derive_motion_value.rs` observes nested geometry retaining its own
 completion timing rather than adopting the scalar field's distance.
 
 Empty structs are refused because they have no motion components. A field that
@@ -38,7 +38,7 @@ lifetime. Unused const parameters with concrete fields remain supported. A manua
 implementation can choose a concrete vector representation when a generic author
 needs one.
 
-`motion_value_derive_contract` in `flui-animation` tests named, tuple and
+`tests/derive_motion_value.rs` in `flui-animation` tests named, tuple and
 nested fields, color behavior and actual registered retargeting.
 `trybuild_ui::ui_tests` in `flui-sdk` tests SDK expansion, aliases, concrete const
 generics, empty structs, missing field traits and generic-dependent widths.
@@ -209,8 +209,8 @@ takes that token's context, and where the field comes from a `macro_rules!`
 the derive does not, it no longer names the generated signature's `&self`
 (E0424). Such code interpolates `hygiene::receiver`, a `self` of the call
 site's context (`a_derive_reads_fields_a_macro_rules_caller_wrote` in
-`flui-view`, the `a type from a macro` row of `flui-animation`'s
-`motion_value_derive_contract`).
+`flui-view`, `a_type_from_a_macro_round_trips_and_lerps` in `flui-animation`'s
+`tests/derive_motion_value.rs`).
 
 ### A view's key is a field
 

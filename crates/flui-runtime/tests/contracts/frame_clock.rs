@@ -7,13 +7,16 @@ use flui_runtime::frame_failure::{
     FrameFailureReport, PanicText, SamplingFailureOrigin, SamplingStage,
 };
 use flui_runtime::pump::{FrameClockSource, SampledClock};
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
+
+use crate::painted_text::{painting_sink, paragraphs};
 
 struct AdvancingHostClock {
     selected: web_time::Instant,
@@ -28,8 +31,6 @@ impl FrameClockSource for AdvancingHostClock {
         self.selected
     }
 }
-
-struct Sink;
 
 #[derive(Debug, PartialEq)]
 struct RecordedSampling {
@@ -144,87 +145,28 @@ enum Delivery {
 }
 
 #[test]
-fn presentation_delivery_failure_keeps_healthy_sampling_build_and_completion() {
-    crate::table_test::run_table(
-        "presentation sampling delivery",
-        &[
-            ("healthy sampling", healthy_sampling_builds_and_completes),
-            (
-                "value delivery failure",
-                value_delivery_failure_keeps_healthy_frame_work,
-            ),
-            (
-                "deadline delivery failure",
-                deadline_delivery_failure_keeps_healthy_frame_work,
-            ),
-            (
-                "final status delivery failure",
-                final_status_delivery_failure_preserves_completion,
-            ),
-            (
-                "run completion delivery failure",
-                run_completion_delivery_failure_preserves_completion,
-            ),
-            (
-                "late font diagnostic delivery failure",
-                late_font_diagnostic_failure_preserves_fresh_sibling_frame,
-            ),
-            (
-                "late report admits new authored input",
-                a_late_report_rebuilds_fresh_text_before_geometry_publication,
-            ),
-        ],
-    );
-}
-
 fn healthy_sampling_builds_and_completes() {
     delivery_case(Delivery::Healthy);
 }
 
+#[test]
 fn value_delivery_failure_keeps_healthy_frame_work() {
     delivery_case(Delivery::Animation);
 }
 
+#[test]
 fn deadline_delivery_failure_keeps_healthy_frame_work() {
     delivery_case(Delivery::Deadline);
 }
 
+#[test]
 fn final_status_delivery_failure_preserves_completion() {
     delivery_case(Delivery::FinalStatus);
 }
 
+#[test]
 fn run_completion_delivery_failure_preserves_completion() {
     delivery_case(Delivery::Completion);
-}
-
-#[derive(Default)]
-struct FontWidthSink(Vec<f64>);
-
-impl FrameSink for FontWidthSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        let tree = scene.scene.flatten();
-        self.0 = tree
-            .iter()
-            .filter_map(|(_, node)| match node.layer() {
-                flui_layer::Layer::Picture(picture) => Some(picture),
-                _ => None,
-            })
-            .flat_map(|picture| picture.picture().iter())
-            .filter_map(|command| match &command.op {
-                flui_painting::DrawOp::Paragraph { paragraph, .. } => Some(paragraph.size().width),
-                _ => None,
-            })
-            .collect();
-        SubmitVerdict::Presented
-    }
 }
 
 struct LateFontDiagnostic {
@@ -306,10 +248,12 @@ impl tracing::Subscriber for LateFontDiagnostic {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+#[test]
 fn late_font_diagnostic_failure_preserves_fresh_sibling_frame() {
     late_font_diagnostic_case(false);
 }
 
+#[test]
 fn a_late_report_rebuilds_fresh_text_before_geometry_publication() {
     late_font_diagnostic_case(true);
 }
@@ -367,11 +311,12 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             ]),
         )
         .expect("fresh sibling with real text");
-    let mut sink = FontWidthSink::default();
+    let mut sink = painting_sink();
     assert!(runtime.pump(&mut clock, &mut sink).presented());
-    assert_eq!(sink.0.len(), 1);
+    let painted = paragraphs(&sink);
+    assert_eq!(painted.len(), 1);
     assert!(
-        (sink.0[0] - 80.0).abs() > 1.0,
+        (painted[0].size().width - 80.0).abs() > 1.0,
         "the unregistered probe family paints a distinguishable fallback"
     );
     let primary = primary_mounted.take().expect("primary animation mounted");
@@ -446,12 +391,13 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     assert!(attempt.expect("font diagnostic is contained").presented());
     assert_eq!(primary_builds.borrow().len(), primary_before);
     assert_eq!(primary_completed.get(), 0);
-    assert_eq!(sink.0.len(), 1);
+    let painted = paragraphs(&sink);
+    assert_eq!(painted.len(), 1);
     let expected_width = if change_on_report { 91.0 } else { 80.0 };
     assert!(
-        (sink.0[0] - expected_width).abs() < 0.01,
+        (painted[0].size().width - expected_width).abs() < 0.01,
         "same-pump paint must reflect the latest accepted authored size: {:?}",
-        sink.0
+        painted[0].size()
     );
     let address = |presentation_id| flui_foundation::PresentationAddress {
         ui_runtime_id: runtime.id(),
@@ -520,26 +466,11 @@ impl flui_interaction::gesture::GestureArenaMember for BackgroundDeadline {
 }
 
 #[test]
-fn background_deadlines_progress_without_visual_frames_or_unknown_replay() {
-    crate::table_test::run_table(
-        "background presentation sampling",
-        &[
-            (
-                "healthy timers while frames are disabled",
-                healthy_background_deadlines_do_not_build_or_complete,
-            ),
-            (
-                "unknown timer preserves healthy progress without replay",
-                unknown_background_deadline_keeps_healthy_progress_once,
-            ),
-        ],
-    );
-}
-
 fn healthy_background_deadlines_do_not_build_or_complete() {
     background_deadline_case(false);
 }
 
+#[test]
 fn unknown_background_deadline_keeps_healthy_progress_once() {
     background_deadline_case(true);
 }
@@ -587,12 +518,12 @@ fn background_deadline_case(unknown: bool) {
             },
         )
         .expect("sibling background root");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary = primary_mounted.take().expect("primary animation mounted");
     let sibling = sibling_mounted.take().expect("sibling animation mounted");
     let _primary_run = primary.controller.forward().expect("primary animation");
     let _sibling_run = sibling.controller.forward().expect("sibling animation");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary_before = primary_builds.borrow().len();
     let sibling_before = sibling_builds.borrow().len();
     let primary_sample = primary.controller.value();
@@ -703,9 +634,9 @@ fn background_deadline_case(unknown: bool) {
     assert_eq!(reports.borrow_mut().as_slice(), expected);
 
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     clock.advance(Duration::from_millis(250));
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     assert!(primary_builds.borrow().len() > primary_before);
     assert!(sibling_builds.borrow().len() > sibling_before);
     assert_eq!(primary_completed.get(), 1);
@@ -749,7 +680,7 @@ fn delivery_case(delivery: Delivery) {
             built_samples: Rc::clone(&primary_builds),
         });
     runtime.attach_root_widget(&root).expect("primary root");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let sibling = runtime
         .assemble_presentation(crate::owner_publication::window())
         .expect("the presentation is assembled");
@@ -765,12 +696,12 @@ fn delivery_case(delivery: Delivery) {
             },
         )
         .expect("sibling root");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary = primary_mounted.take().expect("primary animation mounted");
     let sibling = sibling_mounted.take().expect("sibling animation mounted");
     let primary_run = primary.controller.forward().expect("primary run");
     let _sibling_run = sibling.controller.forward().expect("sibling run");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary_before = primary_builds.borrow().len();
     let sibling_before = sibling_builds.borrow().len();
     let fail_once = Rc::clone(&armed);
@@ -831,7 +762,9 @@ fn delivery_case(delivery: Delivery) {
         Delivery::Healthy | Delivery::Animation => (Duration::from_millis(250), 0.25, 0.5),
     };
     clock.advance(elapsed);
-    let attempt = flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut Sink));
+    let attempt = flui_foundation::panic::catch(|| {
+        runtime.pump(&mut clock, &mut ScriptedSink::always_presents())
+    });
     assert!(
         (sibling.controller.value() - sample).abs() < 1e-9,
         "healthy sibling samples the admitted tick: expected {sample}, got {}",
@@ -914,7 +847,7 @@ fn delivery_case(delivery: Delivery) {
         }
     }
     clock.advance(Duration::from_millis(250));
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     assert!((primary.controller.value() - recovered).abs() < 1e-9);
     assert!((sibling.controller.value() - recovered).abs() < 1e-9);
     assert_eq!(primary_completed.get(), 1, "completion is not replayed");
@@ -977,50 +910,26 @@ impl flui_animation::Simulation for FailingSimulation {
 }
 
 #[test]
-fn presentation_computation_failure_rejects_its_frame_and_preserves_healthy_work() {
-    crate::table_test::run_table(
-        "presentation sampling computation",
-        &[
-            (
-                "curve computation",
-                curve_computation_preserves_healthy_work,
-            ),
-            (
-                "simulation position computation",
-                simulation_position_computation_preserves_healthy_work,
-            ),
-            (
-                "simulation completion computation",
-                simulation_completion_computation_preserves_healthy_work,
-            ),
-            (
-                "delivery then computation",
-                delivery_then_computation_rejects_the_frame,
-            ),
-            (
-                "computation then delivery",
-                computation_then_delivery_rejects_the_frame,
-            ),
-        ],
-    );
-}
-
 fn curve_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::Curve);
 }
 
+#[test]
 fn simulation_position_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::SimulationPosition);
 }
 
+#[test]
 fn simulation_completion_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::SimulationCompletion);
 }
 
+#[test]
 fn delivery_then_computation_rejects_the_frame() {
     source_failure_case(SourceFailure::DeliveryThenComputation);
 }
 
+#[test]
 fn computation_then_delivery_rejects_the_frame() {
     source_failure_case(SourceFailure::ComputationThenDelivery);
 }
@@ -1077,7 +986,7 @@ fn source_failure_case(failure: SourceFailure) {
             built_samples: Rc::clone(&primary_builds),
         })
         .expect("primary root");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let sibling = runtime
         .assemble_presentation(crate::owner_publication::window())
         .expect("the presentation is assembled");
@@ -1093,7 +1002,7 @@ fn source_failure_case(failure: SourceFailure) {
             },
         )
         .expect("sibling root");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary = primary_mounted.take().expect("primary animations mounted");
     let sibling = sibling_mounted.take().expect("sibling animations mounted");
     let (source, healthy) = if failure == SourceFailure::DeliveryThenComputation {
@@ -1104,7 +1013,7 @@ fn source_failure_case(failure: SourceFailure) {
     let source_run = run_source(source, failure);
     let _healthy_run = healthy.forward().expect("healthy peer run");
     let _sibling_run = sibling.controller.forward().expect("sibling run");
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     let primary_before = primary_builds.borrow().len();
     let sibling_before = sibling_builds.borrow().len();
     let mixed = matches!(
@@ -1135,7 +1044,9 @@ fn source_failure_case(failure: SourceFailure) {
             .expect("completion admitted to the presentation");
     }
     clock.advance(Duration::from_millis(250));
-    let attempt = flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut Sink));
+    let attempt = flui_foundation::panic::catch(|| {
+        runtime.pump(&mut clock, &mut ScriptedSink::always_presents())
+    });
     assert_eq!(
         source.value(),
         0.0,
@@ -1203,7 +1114,7 @@ fn source_failure_case(failure: SourceFailure) {
         );
     }
     clock.advance(Duration::from_millis(250));
-    let _ = runtime.pump(&mut clock, &mut Sink);
+    let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
     assert_eq!(
         source.value(),
         0.5,
@@ -1220,9 +1131,9 @@ fn source_failure_case(failure: SourceFailure) {
     assert_eq!(reports.borrow_mut().len(), 1);
     if failure == SourceFailure::Curve {
         let _next_run = run_source(source, SourceFailure::Curve);
-        let _ = runtime.pump(&mut clock, &mut Sink);
+        let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
         clock.advance(Duration::from_millis(250));
-        let _ = runtime.pump(&mut clock, &mut Sink);
+        let _ = runtime.pump(&mut clock, &mut ScriptedSink::always_presents());
         let reports = reports.borrow_mut();
         assert_eq!(reports.len(), 2, "a new rejected attempt has a new report");
         assert_eq!(
@@ -1232,20 +1143,6 @@ fn source_failure_case(failure: SourceFailure) {
     }
     listener.detach();
     later_listener.detach();
-}
-
-impl FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
 }
 
 #[test]
@@ -1273,7 +1170,10 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
     let child_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&child));
     let parent_run = parent_owner.controller().forward().expect("parent run");
     let child_run = child_owner.controller().forward().expect("child run");
-    let _ = runtime.pump(&mut SampledClock(host.now()), &mut Sink);
+    let _ = runtime.pump(
+        &mut SampledClock(host.now()),
+        &mut ScriptedSink::always_presents(),
+    );
 
     // Represent host time spent in an earlier animation callback without a
     // wall-clock sleep. No new pump is admitted by this callback.
@@ -1292,7 +1192,7 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
         host: host.clone(),
         reads: 0,
     };
-    let _ = runtime.pump(&mut frame, &mut Sink);
+    let _ = runtime.pump(&mut frame, &mut ScriptedSink::always_presents());
     assert_eq!(frame.reads, 1, "the pump selects its timestamp once");
     assert!(!armed.get(), "the child callback ran in this pump");
     assert_eq!(host.now().duration_since(selected), Duration::from_secs(5));
@@ -1309,7 +1209,7 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
 
     let _ = runtime.pump(
         &mut SampledClock(selected + Duration::from_millis(250)),
-        &mut Sink,
+        &mut ScriptedSink::always_presents(),
     );
     assert!((parent_owner.controller().value() - 0.5).abs() < 1e-9);
     assert!((child_owner.controller().value() - 0.5).abs() < 1e-9);
@@ -1348,7 +1248,10 @@ fn animation_after_vsync(
 ) -> f64 {
     let request = flui_platform::FrameRequest::new(crate::event_at(host, vsync));
     runtime.note_frame_request(runtime.presentation_id(), request);
-    let _ = runtime.pump(&mut SampledClock(sampled), &mut Sink);
+    let _ = runtime.pump(
+        &mut SampledClock(sampled),
+        &mut ScriptedSink::always_presents(),
+    );
     controller.value()
 }
 
@@ -1361,7 +1264,10 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
     let controller = owner.controller();
     let _run = controller.forward().expect("run");
     let start = host.now();
-    let _ = runtime.pump(&mut SampledClock(start), &mut Sink);
+    let _ = runtime.pump(
+        &mut SampledClock(start),
+        &mut ScriptedSink::always_presents(),
+    );
 
     // The wake ran 50 ms after its vsync: the animation samples the vsync.
     let at = |millis: u64| start + Duration::from_millis(millis);
@@ -1386,52 +1292,38 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
     );
 
     // A pump with no delivered frame samples the host's reading, as before.
-    let _ = runtime.pump(&mut SampledClock(at(500)), &mut Sink);
+    let _ = runtime.pump(
+        &mut SampledClock(at(500)),
+        &mut ScriptedSink::always_presents(),
+    );
     assert!((controller.value() - 0.5).abs() < 1e-9);
 }
 
+/// What each frame of a raster side that keeps the image it showed draws anew.
+type Drawn = Rc<RefCell<Vec<flui_layer::DamageRegion>>>;
+
 /// A raster side that keeps the image it showed: each frame is drawn with the damage
-/// `RasterBase` gives its publication on one surface, as the raster host draws it, and answered
-/// with the next scripted verdict, `Presented` once the script is spent.
-#[derive(Default)]
-struct RetainedScreen {
-    base: flui_layer::RasterBase,
-    verdicts: std::collections::VecDeque<SubmitVerdict>,
-    drawn: Vec<flui_layer::DamageRegion>,
-    scenes: Vec<flui_layer::SceneVersionId>,
-}
-
-impl RetainedScreen {
-    const SURFACE: flui_layer::SurfaceKey =
-        flui_layer::SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
-}
-
-impl FrameSink for RetainedScreen {
-    fn surface_size(&mut self) -> (u32, u32) {
-        Self::SURFACE.size
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        publication: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.drawn.push(self.base.damage_for(
-            &publication,
-            Self::SURFACE,
+/// `RasterBase` gives its publication on one surface, as the raster host draws it, and every
+/// frame but the one at the index `not_shown` is shown.
+fn retained_screen(not_shown: Option<u32>) -> (ScriptedSink, Drawn) {
+    let surface = flui_layer::SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
+    let drawn = Drawn::default();
+    let record = Rc::clone(&drawn);
+    let mut base = flui_layer::RasterBase::default();
+    let screen = ScriptedSink::new(move |frame, publication| {
+        record.borrow_mut().push(base.damage_for(
+            publication,
+            surface,
             [],
             &mut flui_layer::RedrawScratch::default(),
         ));
-        self.scenes.push(publication.scene.id());
-        let verdict = self
-            .verdicts
-            .pop_front()
-            .unwrap_or(SubmitVerdict::Presented);
-        if matches!(verdict, SubmitVerdict::Presented | SubmitVerdict::NoPresent) {
-            self.base.shown(publication.scene.id(), Self::SURFACE);
+        if not_shown == Some(frame) {
+            return SubmitVerdict::NotShown;
         }
-        verdict
-    }
+        base.shown(publication.scene.id(), surface);
+        SubmitVerdict::Presented
+    });
+    (screen, drawn)
 }
 
 /// A frame the platform asks for after it discarded what the window showed (an X11 `Expose`)
@@ -1450,9 +1342,9 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
             flui_painting::styling::Color::rgb(40, 80, 120),
         )),
     );
-    let mut screen = RetainedScreen::default();
+    let (mut screen, drawn) = retained_screen(Some(2));
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
-    assert_eq!(screen.drawn.len(), 1, "the first frame draws the tree");
+    assert_eq!(drawn.borrow().len(), 1, "the first frame draws the tree");
 
     let id = runtime.presentation_id();
     let request =
@@ -1463,7 +1355,7 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
         "a plain request of a settled tree asks for no redraw"
     );
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
-    assert_eq!(screen.drawn.len(), 1, "a settled tree draws nothing");
+    assert_eq!(drawn.borrow().len(), 1, "a settled tree draws nothing");
 
     let lost = DamageRegion::Full(FullReason::Resync(ResyncReason::RasterReset));
     runtime.note_frame_request(id, request(&host).content_lost());
@@ -1473,23 +1365,22 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
     );
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     assert_eq!(
-        screen.drawn[1..],
+        drawn.borrow()[1..],
         [lost],
         "the frame draws the whole window though nothing changed"
     );
 
-    screen.verdicts.push_back(SubmitVerdict::NotShown);
     runtime.note_frame_request(id, request(&host).content_lost());
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     for _ in 0..4 {
-        if screen.drawn.len() == 4 {
+        if drawn.borrow().len() == 4 {
             break;
         }
         host.advance(Duration::from_millis(17));
         let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     }
     assert_eq!(
-        screen.drawn[2..],
+        drawn.borrow()[2..],
         [lost, lost],
         "the retry of a frame that was not shown draws the whole window too"
     );
@@ -1497,7 +1388,7 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
     runtime.note_frame_request(id, request(&host));
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     assert_eq!(
-        screen.drawn.len(),
+        drawn.borrow().len(),
         4,
         "the frame shown ended the debt: a plain request draws nothing"
     );
@@ -1546,7 +1437,7 @@ fn a_redraw_of_the_held_scene_publishes_the_same_version_over_the_whole_window()
             flui_painting::styling::Color::rgb(40, 80, 120),
         ))
         .expect("mounted root");
-    let mut screen = RetainedScreen::default();
+    let (mut screen, drawn) = retained_screen(None);
     let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     assert!(!runtime.needs_redraw(), "precondition: the tree is settled");
 
@@ -1561,7 +1452,7 @@ fn a_redraw_of_the_held_scene_publishes_the_same_version_over_the_whole_window()
         let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
     }
     assert_eq!(
-        screen.drawn[1..],
+        drawn.borrow()[1..],
         [DamageRegion::Full(FullReason::Resync(
             ResyncReason::RasterReset
         ))],

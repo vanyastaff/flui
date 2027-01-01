@@ -940,7 +940,7 @@ test that rules it out; R12 lists the tests.
    `flui_testing::a11y::invoke_semantics_action` stops resolving and invoking by hand: it
    hands the decoded request to the door of its caller's presentation, through a
    testing-gated accessor of `flui-runtime`
-   (`UiRuntime::dispatch_semantics_action_for_test` *(proposed)*), so `Harness` and `LaidOut`
+   (`RuntimeProbe::dispatch_semantics_action`), so `Harness` and `LaidOut`
    pass the door production passes. The one new case on them is the kit's own parity test.
    The four test files of `flui-widgets` that resolve and invoke by hand move to
    `Tester::semantics_action` in the change that builds the door.

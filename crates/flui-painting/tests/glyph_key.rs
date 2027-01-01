@@ -42,6 +42,7 @@ fn svg_over_colr(fill: &str) -> Vec<u8> {
 /// refuses, so a glyph that small draws nothing, as it inked nothing at its
 /// exact size. `-0.0` is `0.0` bit for bit; a size that is not finite is
 /// kept.
+#[test]
 pub(crate) fn a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing() {
     // (asked, held)
     let rows: [(f32, f32); 12] = [
@@ -104,6 +105,7 @@ pub(crate) fn a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_dra
 /// only, with or without an `SVG ` glyph of fixed colours, a glyph of a
 /// `COLR` face that has no colour paint, an `SVG ` glyph drawn as its
 /// outline, a face the registry does not hold.
+#[test]
 pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it() {
     let faces = [
         (1, colrv1_foreground_font()),
@@ -198,6 +200,7 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
 /// colour: a `COLR` glyph, an `SVG ` glyph the subset reads and a colour
 /// bitmap glyph, not an outline glyph of a `COLR` face, an `SVG ` glyph the
 /// subset refuses, nor a glyph of a face the registry does not hold.
+#[test]
 pub(crate) fn the_face_names_its_color_glyphs() {
     let faces = [
         (1, colrv1_gradient_font()),
@@ -247,6 +250,7 @@ pub(crate) fn the_face_names_its_color_glyphs() {
 /// under its synthetic skew, at each subpixel offset. Where the `COLR`
 /// paint is wider than the compositor draws it answers `Oversized`, and
 /// the raster is the glyph's outline, not a colour image.
+#[test]
 pub(crate) fn a_color_image_lies_where_its_raster_lies() {
     // Three strikes, each its own size and origin offset: a box from the
     // wrong strike lies elsewhere.

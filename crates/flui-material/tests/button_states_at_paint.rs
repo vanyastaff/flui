@@ -155,7 +155,8 @@ pub fn well_painter_builds() -> (usize, usize) {
 /// -        built.differs(build)
 /// +        true || built.differs(build)
 /// ```
-pub fn hovering_and_pressing_a_button_repaints_without_building() {
+#[test]
+fn hovering_and_pressing_a_button_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     assert!(attach >= 1, "a well's first hover attaches its painter");
 
@@ -230,7 +231,8 @@ pub fn hovering_and_pressing_a_button_repaints_without_building() {
 /// +        let _ = ctx;
 /// +        let mut icons = view.icons.clone();
 /// ```
-pub fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
+#[test]
+fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
     let style = || ButtonStyle {
         foreground_color: Some(WidgetStateProperty::resolve_with(
             |states: &WidgetStates| Some(by_state(states)),
@@ -286,7 +288,8 @@ pub fn a_foreground_that_varies_by_state_repaints_the_label_and_the_icon() {
 /// Of a label's text and its icons, what names no colour follows the
 /// foreground, an icon of paths too, and a span that names one keeps it,
 /// though it be the very foreground of the button at rest.
-pub fn what_names_its_colour_in_a_label_keeps_it() {
+#[test]
+fn what_names_its_colour_in_a_label_keeps_it() {
     let foreground =
         WidgetStateProperty::resolve_with(|states: &WidgetStates| Some(by_state(states)));
     let style = ButtonStyle {
@@ -335,7 +338,8 @@ pub fn what_names_its_colour_in_a_label_keeps_it() {
 /// A state that moves a field the build reads, the padding here, rebuilds
 /// the button, and the new padding is laid out; the colour-only states
 /// around it build nothing.
-pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
+#[test]
+fn a_state_that_changes_the_padding_rebuilds_the_button() {
     let narrow = EdgeInsets::all(4.0);
     let wide = EdgeInsets::all(12.0);
     let mut t = mount(ButtonStyle {
@@ -408,7 +412,8 @@ pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
 ///              }
 /// -            rebuild();
 /// ```
-pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
+#[test]
+fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
     const REFUSAL: &str = "the background resolver refuses Hovered";
     let refusals = Rc::new(Cell::new(2_u32));
     let style = ButtonStyle {
@@ -464,7 +469,8 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
 /// -            self.commit(resolved.painted, &mut failure);
 /// +            let _ = self.replace_record(resolved.painted);
 /// ```
-pub fn a_style_or_theme_change_with_no_state_change_repaints() {
+#[test]
+fn a_style_or_theme_change_with_no_state_change_repaints() {
     let styled = |background: Color| ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(background))),
         elevation: Some(WidgetStateProperty::all(Some(2.0))),
@@ -536,7 +542,8 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
 /// +                states.while_disposing(|| self.dispose_hosts(&mut failure));
 /// +            }
 /// ```
-pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
+#[test]
+fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
     struct Removal {
         name: &'static str,
         /// Brings the button to the state it is removed in.

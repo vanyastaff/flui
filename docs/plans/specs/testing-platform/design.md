@@ -146,8 +146,8 @@ BASELINES.hold("label_change_kept", &cost);
 
 Киты слоёв (правило «один кит на слой» остаётся): `flui_rendering::testing` держит `RenderTester`
 и стратегии ограничений и размеров; `flui_view::testing` получает `Recorder<V>` вместо `ProbeRoot`,
-`StateCreations` и копий `Probe`; `flui_runtime::testing` получает один `TestSink` вместо
-`ScriptedSink` и `HeadlessSink`; двойники буфера обмена и первичного выделения уходят в
+`StateCreations` и копий `Probe`; в `flui_runtime::testing` один `ScriptedSink`, и он заменяет
+`HeadlessSink`; двойники буфера обмена и первичного выделения уходят в
 `flui_interaction::testing`; `flui_app::testing` даёт `AppRun`. Тесты приветствия, кадрирования и
 испорченных строк агента говорят строками с `flui_runtime::agent::Session` в тестах
 `flui-runtime`, который владеет этим разговором.

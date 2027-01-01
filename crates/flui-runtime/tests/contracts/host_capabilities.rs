@@ -52,6 +52,7 @@ fn scope(seen: &Rc<Seen>) -> (HostCapabilities, Arc<AtomicUsize>) {
 
 /// The host acquires with no window, and a capability nothing provides is
 /// refused as not registered, naming it.
+#[test]
 fn a_host_scope_acquires_with_no_window() {
     let seen = Rc::default();
     let (scope, _) = scope(&seen);
@@ -75,6 +76,7 @@ fn a_host_scope_acquires_with_no_window() {
 /// A provider's post wakes the owner and runs at `run_posted`, not inline;
 /// a job that panics leaves the jobs after it to run, and the first panic is
 /// returned.
+#[test]
 fn a_host_scope_contains_a_panicking_job() {
     let seen = Rc::default();
     let (scope, wakes) = scope(&seen);
@@ -109,6 +111,7 @@ fn a_host_scope_contains_a_panicking_job() {
 
 /// Once retired, a post is refused, so a provider learns its owner is gone,
 /// and a completion still pending ends as abandoned by its owner.
+#[test]
 fn a_host_scope_refuses_posts_after_retirement() {
     let seen = Rc::default();
     let (scope, _) = scope(&seen);
@@ -144,26 +147,5 @@ fn a_host_scope_refuses_posts_after_retirement() {
     assert!(
         scope.run_posted().held().is_none(),
         "a refused job is not queued"
-    );
-}
-
-#[test]
-fn host_capabilities_contract() {
-    crate::table_test::run_table(
-        "host_capabilities_contract",
-        &[
-            (
-                "a_host_scope_acquires_with_no_window",
-                a_host_scope_acquires_with_no_window,
-            ),
-            (
-                "a_host_scope_contains_a_panicking_job",
-                a_host_scope_contains_a_panicking_job,
-            ),
-            (
-                "a_host_scope_refuses_posts_after_retirement",
-                a_host_scope_refuses_posts_after_retirement,
-            ),
-        ],
     );
 }

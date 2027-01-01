@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-10-13)
   ([tasks](../plans/specs/flui-interaction/completeness/tasks.md); design §4, §18)
 - **Date:** 2026-10-13
+- **Revised:** 2027-01-01: Decision and Consequences and verification name `crates/flui-interaction/tests/gesture_lifecycle.rs` directly.
 - **Supersedes:** [ADR-0167](ADR-0167-arena-owned-recognizer-composition.md)
 - **Superseded-by:** [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) for §2 rule 4 only
 - **Related:** [ADR-0112](ADR-0112-gesture-terminal-reasons.md),
@@ -77,8 +78,8 @@ Each cell is a row of `assert_ownership_table` (`flui-testing`); other documents
    `Listener` beside a lone recognizer would lose its contact at Down — `EditableText` runs its
    selection drag in a raw `Listener` beside a lone double-tap recognizer, and that drag would
    stop on the first frame. A `Sequenced` hold whose win carries successors claims nothing
-   either; the contact is claimed for the successor's target at the hand-off. Row
-   `unclaimed_wins_cancel_no_listener` (`gesture_lifecycle_matrix`) pins both cases, and
+   either; the contact is claimed for the successor's target at the hand-off.
+   `unclaimed_wins_cancel_no_listener` (`crates/flui-interaction/tests/gesture_lifecycle.rs`) pins both cases, and
    `claimed_contact_cancels_every_other_listener_once` the claimed one.
 6. **No re-decision.** `PointerEvent::Revise` refines samples for the current owner, never
    reopening an axis, slop or winner. Hover freezes while a scroll sequence is latched: a
@@ -135,7 +136,7 @@ axis; `TransformLock` locks rotation or scale in a gesture that begins as a pan.
 
 ## Consequences and verification
 
-- `gesture_lifecycle_matrix` (`flui-interaction`) keeps every ADR-0167 row and adds nested
+- `crates/flui-interaction/tests/gesture_lifecycle.rs` keeps every ADR-0167 scenario and adds nested
   composition, `Sequenced` hand-off, the delay-ceiling refusal, cancel on hand-off, hold on Down,
   `Revise` leaving decisions and hover frozen under a latch. `assert_ownership_table` runs one
   row per cell plus the 44°, 45° and 46° rows with first-sample noise, for touch and mouse

@@ -101,6 +101,7 @@ fn within_half_a_percent(actual: f64, expected: f64) -> bool {
 /// 0.5%, whether its `cICP` chunk names it or its ICC profile's `cicp` tag does; a
 /// BT.2020 red keeps the negative green and blue it has in sRGB's primaries, and
 /// the `cICP` chunk wins over an sRGB profile beside it. A reduced decode stays HDR.
+#[test]
 pub(crate) fn a_pq_image_decodes_relative_to_203_nits() {
     let ramp: Vec<f64> = (0..=20).map(|step| f64::from(step) * 50.0).collect();
     let mut pixels: Vec<[u16; 3]> = ramp
@@ -262,6 +263,7 @@ fn times(matrix: [[f64; 3]; 3], rgb: [f64; 3]) -> [f64; 3] {
 /// BT.2100 defines it on BT.2020 RGB, so a BT.709 or Display P3 colour is lit as
 /// the same colour expressed in BT.2020: weighting the source's own channels by
 /// BT.2020's coefficients lights this colour about 2% to 3% apart.
+#[test]
 pub(crate) fn pq_and_hlg_convert_from_each_primaries() {
     let pq_colour = [400.0, 60.0, 15.0].map(|nits| sample(pq_encode(nits)));
     let hlg_colour = [sample(0.8), sample(0.35), sample(0.25)];
@@ -331,6 +333,7 @@ fn hlg_scene(code: f64) -> f64 {
 /// its scene light, through its BT.2020 luminance, then reads as nits over 203
 /// within 0.5%: the reference white, 75% of the signal, lands at `1.0`, and a
 /// coloured pixel is lit by its luminance, not channel by channel.
+#[test]
 pub(crate) fn an_hlg_image_applies_its_ootf() {
     let signals = [0.1, 0.3, 0.5, 0.6, 0.75, 0.9, 1.0];
     let mut pixels: Vec<[u16; 3]> = signals.iter().map(|&signal| [sample(signal); 3]).collect();
@@ -374,6 +377,7 @@ pub(crate) fn an_hlg_image_applies_its_ootf() {
 /// sRGB's curve keeps a red no sRGB image holds. One a decode does not convert (a
 /// narrow range) is refused once and leaves the profile beside it, or sRGB, to
 /// decide. An HDR image is bounded at its stored depth before its float copy exists.
+#[test]
 pub(crate) fn a_cicp_tagged_png_converts_at_decode() {
     let full = u16::MAX;
     let pixels = [[full, 0, 0], [full / 2, full / 2, full / 2]];

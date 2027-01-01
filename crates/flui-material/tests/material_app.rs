@@ -72,7 +72,8 @@ fn captured_theme(cell: &Rc<RefCell<Option<ThemeData>>>) -> ThemeData {
 // Live brightness republish — the ui_runtime-source pattern
 // ============================================================================
 
-pub fn two_presentations_resolve_different_themes_simultaneously() {
+#[test]
+fn two_presentations_resolve_different_themes_simultaneously() {
     // The issue's per-presentation criterion: appearance is scoped to one
     // window's tree (ADR-0027, ADR-0042 §1). Two presentations — two
     // headless bindings in one process, the same isolation boundary two
@@ -124,7 +125,8 @@ impl StatelessView for SharedThemeCapture {
 /// dark slot is picked by `ThemeMode::Dark`, since the scenario tester's
 /// window reports no platform brightness; which brightness picks it is
 /// `contrast_selects_authored_themes_in_a_retained_app`'s claim.
-pub fn the_selected_theme_reaches_descendants_without_a_copy() {
+#[test]
+fn the_selected_theme_reaches_descendants_without_a_copy() {
     let light = Rc::new(light_sentinel());
     let dark = Rc::new(dark_sentinel());
     for (mode, expected) in [(ThemeMode::Light, &light), (ThemeMode::Dark, &dark)] {
@@ -148,7 +150,8 @@ pub fn the_selected_theme_reaches_descendants_without_a_copy() {
     }
 }
 
-pub fn theme_mode_switch_on_a_live_app_updates_descendants() {
+#[test]
+fn theme_mode_switch_on_a_live_app_updates_descendants() {
     // The issue's acceptance criterion: MaterialApp switches between light
     // and dark when `theme_mode` changes on a rebuild.
     let (probe, captured) = theme_capture();
@@ -171,7 +174,8 @@ pub fn theme_mode_switch_on_a_live_app_updates_descendants() {
     t.finish();
 }
 
-pub fn contrast_selects_authored_themes_in_a_retained_app() {
+#[test]
+fn contrast_selects_authored_themes_in_a_retained_app() {
     let high_light = {
         let mut theme = light_sentinel();
         theme.color_scheme.primary = Color::rgb(70, 80, 90);
@@ -254,7 +258,8 @@ pub fn contrast_selects_authored_themes_in_a_retained_app() {
 /// the two: the primary is neither the light nor the dark sentinel, and
 /// the brightness has switched at the midpoint. The run, started by the
 /// root's replacement, is anchored on the frame after it.
-pub fn theme_mode_switch_animates_through_a_blended_theme() {
+#[test]
+fn theme_mode_switch_animates_through_a_blended_theme() {
     let (probe, captured) = theme_capture();
     let configured = |mode: ThemeMode, probe: ThemeCapture| {
         MaterialApp::new(probe)
@@ -289,7 +294,8 @@ pub fn theme_mode_switch_animates_through_a_blended_theme() {
 /// A `MaterialApp` is moved by value through each builder call and into its
 /// element: its four theme slots hold an `Rc` each, so a move copies a few
 /// hundred bytes, not four themes of several kilobytes.
-pub fn a_material_app_holds_its_themes_by_reference() {
+#[test]
+fn a_material_app_holds_its_themes_by_reference() {
     let size = std::mem::size_of::<MaterialApp>();
     assert!(
         size <= 512,
@@ -308,7 +314,8 @@ pub fn a_material_app_holds_its_themes_by_reference() {
 /// -            let background = OpaqueColor::try_new(resolved.color_scheme.surface).ok();
 /// +            let background: Option<OpaqueColor> = None;
 /// ```
-pub fn the_window_clears_to_the_theme_surface() {
+#[test]
+fn the_window_clears_to_the_theme_surface() {
     use flui_layer::SceneBackground;
     use flui_sdk::painting::styling::OpaqueColor;
 

@@ -74,7 +74,8 @@ pub fn tick_alphas(t: &mut Tester) -> Vec<u8> {
 /// the retained indicator to another frame registry leaves the cycle as it is: under `key`, it moves
 /// from the first ticker mode to the second and back, the one it left muted each time. A cycle that
 /// stood while the indicator moved, or that began anew, breaks the formula after the move.
-pub fn ticks_step_once_per_eighth_of_a_second() {
+#[test]
+fn ticks_step_once_per_eighth_of_a_second() {
     let key: GlobalKey<KeyedSubtreeState> = GlobalKey::new();
     let tree = |at_first: bool| {
         two_registries(
@@ -134,7 +135,8 @@ pub fn ticks_step_once_per_eighth_of_a_second() {
     t.finish_unchecked("the indicator spins for as long as it is mounted");
 }
 
-pub fn announced_as_a_loading_spinner() {
+#[test]
+fn announced_as_a_loading_spinner() {
     let mut t = Tester::mount_in(
         Constrain::loose(Size::new(100.0, 100.0)).child(CupertinoActivityIndicator::new()),
         TestWindow::default(),
@@ -151,7 +153,8 @@ pub fn announced_as_a_loading_spinner() {
 /// An unmounted indicator leaves no running controller in any frame registry, the one it moved
 /// to included: both ticker modes stay mounted and enabled, so a controller either kept would
 /// keep the window busy.
-pub fn unmount_releases_the_controller() {
+#[test]
+fn unmount_releases_the_controller() {
     let key: GlobalKey<KeyedSubtreeState> = GlobalKey::new();
     let indicator = || KeyedSubtree::new(key.clone(), CupertinoActivityIndicator::new());
     let mut t = Tester::mount_in(two_registries(true, indicator()), TestWindow::default());
@@ -183,14 +186,20 @@ fn assert_announces_loading(t: &mut Tester, case: &str) {
 /// Reduced motion, chosen before the indicator mounts or while it spins, stops its ticks at
 /// rest with all eight shown and its loading announced, and leaves no ticker asking for frames;
 /// full motion resumes the cycle, and the unmounted indicator leaves none running.
-pub fn reduced_motion_keeps_visible_loading_without_continuation() {
+mod reduced_motion_keeps_visible_loading_without_continuation {
+    use super::*;
     use flui_sdk::animation::MotionOverride;
+
+    #[test]
     fn live() {
         policy_case(false);
     }
+
+    #[test]
     fn initial() {
         policy_case(true);
     }
+
     fn policy_case(initially_reduced: bool) {
         let case = if initially_reduced { "initial" } else { "live" };
         let mut t = Tester::mount_in(SizedBox::shrink(), TestWindow::default());
@@ -240,7 +249,6 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         );
         t.finish();
     }
-    crate::common::run_cases(&[("live preference", live), ("initial preference", initial)]);
 }
 
 /// An indicator whose ticker mode is disabled, or that has no frame registry at all, still
@@ -249,8 +257,11 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
 ///
 /// The registry-less place is a subtree an application gives none with `VsyncScope::detached`,
 /// and the indicator moves out of it under a `GlobalKey`, keeping its state.
-pub fn inactive_loading_stays_visible_and_resumes() {
+mod inactive_loading_stays_visible_and_resumes {
+    use super::*;
     use flui_sdk::view::environment::VsyncScope;
+
+    #[test]
     fn disabled() {
         let mut t = Tester::mount_in(
             TickerMode::new(CupertinoActivityIndicator::new()).enabled(false),
@@ -262,6 +273,8 @@ pub fn inactive_loading_stays_visible_and_resumes() {
         t.replace_root(TickerMode::new(CupertinoActivityIndicator::new()));
         resumes(t, "disabled");
     }
+
+    #[test]
     fn detached() {
         let key: GlobalKey<KeyedSubtreeState> = GlobalKey::new();
         let indicator = || {
@@ -290,6 +303,7 @@ pub fn inactive_loading_stays_visible_and_resumes() {
         )));
         resumes(t, "detached");
     }
+
     /// The indicator the last step moved or enabled runs, and unmounted leaves nothing running.
     fn resumes(mut t: Tester, case: &str) {
         t.pump();
@@ -303,7 +317,6 @@ pub fn inactive_loading_stays_visible_and_resumes() {
         );
         t.finish();
     }
-    crate::common::run_cases(&[("disabled", disabled), ("detached", detached)]);
 }
 
 /// Mounts `indicator` under loose constraints of 100 points, with its agent.
@@ -329,7 +342,8 @@ fn laid_out_size(t: &mut Tester) -> (f64, f64) {
 /// `radius` sizes the indicator as a square of twice it, and an invalid
 /// radius keeps the default 10; `color` tints every tick with the colour it
 /// resolves to, keeping each tick's own alpha.
-pub fn radius_and_color_size_and_tint_the_ticks() {
+#[test]
+fn radius_and_color_size_and_tint_the_ticks() {
     use flui_cupertino::CupertinoColors;
     let mut t = mount_one(
         CupertinoActivityIndicator::new()
@@ -373,7 +387,8 @@ pub fn radius_and_color_size_and_tint_the_ticks() {
 /// `animating(false)` paints the ticks at rest and requests no frames; a
 /// rebuild that turns it on starts the cycle, and one that turns it off again
 /// stops it with no continuation frame.
-pub fn animating_starts_and_stops_a_mounted_indicator() {
+#[test]
+fn animating_starts_and_stops_a_mounted_indicator() {
     let indicator = |animating: bool| {
         Constrain::loose(Size::new(100.0, 100.0))
             .child(CupertinoActivityIndicator::new().animating(animating))
@@ -418,7 +433,8 @@ pub fn animating_starts_and_stops_a_mounted_indicator() {
 /// at `1.0` the eight ticks rest. It never animates, ignores `animating`,
 /// and publishes its progress as a percentage. A progress outside `0..=1` is
 /// clamped and NaN reveals nothing.
-pub fn partially_revealed_shows_still_ticks_for_its_progress() {
+#[test]
+fn partially_revealed_shows_still_ticks_for_its_progress() {
     let rows: [(f64, Vec<u8>, &str); 7] = [
         (0.5, vec![147; 4], "50%"),
         (0.1, vec![147; 1], "10%"),
@@ -471,7 +487,8 @@ pub fn partially_revealed_shows_still_ticks_for_its_progress() {
 
 /// The indicator's label is the scope's: "Wird geladen" under a German `Localizations` that
 /// binds a pack of `WidgetsMessages`.
-pub fn an_indicator_is_labelled_in_the_scopes_language() {
+#[test]
+fn an_indicator_is_labelled_in_the_scopes_language() {
     use flui_sdk::platform::Locale;
     use flui_sdk::widgets::{Localizations, Pack, WidgetsMessages, pack};
 

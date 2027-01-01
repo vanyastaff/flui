@@ -90,6 +90,7 @@ fn contested_down(
     arena.drain_deferred_resolutions();
 }
 
+#[test]
 fn multi_tap_retains_whole_attempt_policy() {
     let arena = GestureArena::new();
     let old = GestureSettings::default();
@@ -139,6 +140,7 @@ fn multi_tap_retains_whole_attempt_policy() {
     }
 }
 
+#[test]
 fn scale_retains_first_contact_profile_until_last_release() {
     let arena = GestureArena::new();
     let old = GestureSettings::default();
@@ -224,6 +226,7 @@ fn scale_retains_first_contact_profile_until_last_release() {
     scale.cancel();
 }
 
+#[test]
 fn double_tap_candidate_retains_policy() {
     let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
@@ -309,6 +312,7 @@ fn double_tap_candidate_retains_policy() {
     );
 }
 
+#[test]
 fn tap_and_drag_retains_consecutive_candidate_profile() {
     let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
@@ -346,6 +350,7 @@ fn tap_and_drag_retains_consecutive_candidate_profile() {
     );
 }
 
+#[test]
 fn independent_multidrags_snapshot_each_admission() {
     use flui_interaction::gesture::{MultiDragAxis, MultiDragGestureRecognizer};
     let arena = GestureArena::new();
@@ -417,6 +422,7 @@ fn independent_multidrags_snapshot_each_admission() {
     drag.cancel();
 }
 
+#[test]
 fn consecutive_candidates_do_not_cross_pointer_kinds() {
     let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
@@ -476,6 +482,7 @@ fn consecutive_candidates_do_not_cross_pointer_kinds() {
     assert_eq!(&*counts.borrow(), &[1, 1, 1, 2]);
 }
 
+#[test]
 fn consecutive_candidates_compare_device_identity() {
     use flui_platform::input::pointer::DeviceId;
     for (first, second, expected) in [
@@ -552,6 +559,7 @@ fn consecutive_candidates_compare_device_identity() {
     }
 }
 
+#[test]
 fn native_mouse_interval_starts_at_first_down() {
     for (kind, native, expected) in [
         (PointerKind::Mouse, true, 0),
@@ -591,6 +599,7 @@ fn native_mouse_interval_starts_at_first_down() {
     }
 }
 
+#[test]
 fn native_double_click_full_area_is_halved_per_axis() {
     for (x, y, expected) in [(3.0, 4.0, 1), (3.01, 0.0, 0), (0.0, 4.01, 0)] {
         let clock = Rc::new(ManualClock::new());
@@ -636,6 +645,7 @@ fn native_double_click_full_area_is_halved_per_axis() {
     }
 }
 
+#[test]
 fn native_touch_projection_preserves_authored_tier_ratios() {
     use flui_platform::Distance;
     let baseline = GestureSettings::default()
@@ -755,6 +765,7 @@ fn native_touch_projection_preserves_authored_tier_ratios() {
     );
 }
 
+#[test]
 fn long_press_retains_deadline_and_next_contact_observes_replacement() {
     let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::binding_driven(clock.clone());
@@ -811,6 +822,7 @@ fn long_press_retains_deadline_and_next_contact_observes_replacement() {
     press.cancel();
 }
 
+#[test]
 fn terminal_fling_retains_profile_and_preserves_measured_velocity() {
     use flui_interaction::gesture::VelocityEstimator;
     for estimator in [
@@ -872,6 +884,7 @@ fn terminal_fling_retains_profile_and_preserves_measured_velocity() {
     }
 }
 
+#[test]
 fn mouse_rectangle_is_compared_per_axis() {
     for (width, height, positions) in [
         (3.0, 4.0, [(3.0, 4.0), (3.01, 0.0), (0.0, 4.01), (2.5, 3.5)]),
@@ -932,6 +945,7 @@ fn mouse_rectangle_is_compared_per_axis() {
     }
 }
 
+#[test]
 fn drag_continuation_retains_group_profile_on_handoff() {
     use flui_interaction::gesture::DragPointerStrategy;
     let arena = GestureArena::binding_driven(Rc::new(ManualClock::new()));
@@ -987,6 +1001,7 @@ fn drag_continuation_retains_group_profile_on_handoff() {
     );
 }
 
+#[test]
 fn terminal_fling_handles_diagonal_slow_zero_and_extreme_measurements() {
     use flui_interaction::gesture::VelocityEstimator;
     for estimator in [
@@ -1079,6 +1094,7 @@ fn terminal_fling_handles_diagonal_slow_zero_and_extreme_measurements() {
     }
 }
 
+#[test]
 fn force_press_rejects_measured_excursion_before_pressure_returns_to_origin() {
     let arena = GestureArena::new();
     let starts = Rc::new(Cell::new(0));
@@ -1114,6 +1130,7 @@ fn force_press_rejects_measured_excursion_before_pressure_returns_to_origin() {
     }
 }
 
+#[test]
 fn nonrepresentable_component_estimate_is_refused() {
     use flui_interaction::gesture::VelocityEstimator;
     let mut failures = Vec::new();
@@ -1237,6 +1254,7 @@ fn nonrepresentable_component_estimate_is_refused() {
     );
 }
 
+#[test]
 fn force_press_snapshots_live_drift_policy_at_down() {
     let arena = GestureArena::new();
     let old = GestureSettings::default();
@@ -1279,6 +1297,7 @@ fn force_press_snapshots_live_drift_policy_at_down() {
     }
 }
 
+#[test]
 fn native_touch_span_preserves_baseline_ratio() {
     use flui_platform::Distance;
     let baseline = GestureSettings::default()
@@ -1333,6 +1352,7 @@ fn native_touch_span_preserves_baseline_ratio() {
     scale.cancel();
 }
 
+#[test]
 fn native_scale_retains_estimator_until_end_and_readmits_next_begin() {
     use flui_interaction::{
         gesture::{PanZoomDisposition, VelocityEstimator},
@@ -1401,6 +1421,7 @@ fn native_scale_retains_estimator_until_end_and_readmits_next_begin() {
 
 /// The fling range the host reports is a touch's: a touch reads its slowest and fastest, in that
 /// order; a mouse and a pen keep the authored range.
+#[test]
 fn a_reported_fling_range_is_a_touch_contacts_alone() {
     let authored = GestureSettings::default()
         .try_with_fling_velocity(80.0, 7_000.0)
@@ -1430,102 +1451,4 @@ fn a_reported_fling_range_is_a_touch_contacts_alone() {
             "{kind:?}"
         );
     }
-}
-
-#[test]
-fn admitted_gesture_settings_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "native scale estimator admission",
-            native_scale_retains_estimator_until_end_and_readmits_next_begin,
-        ),
-        (
-            "force press live drift admission",
-            force_press_snapshots_live_drift_policy_at_down,
-        ),
-        (
-            "native touch span ratio",
-            native_touch_span_preserves_baseline_ratio,
-        ),
-        (
-            "nonrepresentable measurement refusal",
-            nonrepresentable_component_estimate_is_refused,
-        ),
-        (
-            "native full double click area",
-            native_double_click_full_area_is_halved_per_axis,
-        ),
-        (
-            "terminal fling numerical cases",
-            terminal_fling_handles_diagonal_slow_zero_and_extreme_measurements,
-        ),
-        (
-            "drag continuation group profile",
-            drag_continuation_retains_group_profile_on_handoff,
-        ),
-        (
-            "native touch tier ratios",
-            native_touch_projection_preserves_authored_tier_ratios,
-        ),
-        (
-            "independent multi drag admissions",
-            independent_multidrags_snapshot_each_admission,
-        ),
-        (
-            "native mouse timing origin",
-            native_mouse_interval_starts_at_first_down,
-        ),
-        (
-            "multi tap whole attempt",
-            multi_tap_retains_whole_attempt_policy,
-        ),
-        (
-            "scale first contact session",
-            scale_retains_first_contact_profile_until_last_release,
-        ),
-        ("double tap candidate", double_tap_candidate_retains_policy),
-        (
-            "reported fling range is a touch's",
-            a_reported_fling_range_is_a_touch_contacts_alone,
-        ),
-        (
-            "tap and drag candidate",
-            tap_and_drag_retains_consecutive_candidate_profile,
-        ),
-        (
-            "long press retains deadline",
-            long_press_retains_deadline_and_next_contact_observes_replacement,
-        ),
-        (
-            "terminal fling retains profile",
-            terminal_fling_retains_profile_and_preserves_measured_velocity,
-        ),
-        (
-            "mouse rectangle uses each axis",
-            mouse_rectangle_is_compared_per_axis,
-        ),
-        (
-            "force press measured excursion",
-            force_press_rejects_measured_excursion_before_pressure_returns_to_origin,
-        ),
-        (
-            "candidate kind compatibility",
-            consecutive_candidates_do_not_cross_pointer_kinds,
-        ),
-        (
-            "candidate device compatibility",
-            consecutive_candidates_compare_device_identity,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            eprintln!("admitted settings contract {name} failed");
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "admitted settings cases failed: {failures:?}"
-    );
 }

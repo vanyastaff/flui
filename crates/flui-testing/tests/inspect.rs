@@ -369,9 +369,9 @@ fn an_id_from_before_a_removal_is_gone() {
     assert!(
         after.iter().any(|node| matches!(
             node.id.link(),
-            Link::Element(id) if id.index() == old.index() && id != old
+            Link::Element(id) if id.slot() == old.slot() && id != old
         )),
-        "the replacement reuses the counter's slot, so only the generation tells them apart"
+        "the replacement reuses the counter's slot, so only the count tells them apart"
     );
 
     assert_eq!(

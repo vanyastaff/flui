@@ -51,7 +51,8 @@ fn expected_bars(t: f64) -> [(f64, f64); 2] {
 }
 
 /// The bars run through Material 3's cycle on the window's clock.
-pub fn indeterminate_bars_follow_the_published_timing() {
+#[test]
+fn indeterminate_bars_follow_the_published_timing() {
     let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     let mut now = 0;
     // A delay's plateau, a run's end, both bars at once, the second bar
@@ -67,7 +68,8 @@ pub fn indeterminate_bars_follow_the_published_timing() {
 /// A mounted indicator moves to the frame registry its scope names, and leaves the one it had. A
 /// new registry may count from another instant: its first tick keeps the phase that is painted,
 /// and the next ones move on from there.
-pub fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
+#[test]
+fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
     let (first, second) = (VsyncDriver::new(), VsyncDriver::new());
     let tick = |driver: &VsyncDriver, seconds: f64| {
         driver.tick_all(&MotionClock::new().frame(Duration::from_secs_f64(seconds)));
@@ -172,7 +174,8 @@ fn announced(t: &mut Tester, label: &str) -> Option<String> {
 /// The indicator runs for as long as it is mounted, so the end does not wait for it to settle.
 const RUNS: &str = "an indeterminate indicator runs for as long as it is mounted";
 
-pub fn switching_to_a_value_stops_the_bars() {
+#[test]
+fn switching_to_a_value_stops_the_bars() {
     let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     t.pump_for(ms(1749));
     assert!(
@@ -200,7 +203,8 @@ pub fn switching_to_a_value_stops_the_bars() {
 
 /// An indicator mounted with a value runs nothing; turned indeterminate, it
 /// starts its bars from the start of a cycle on the next frame and runs them.
-pub fn a_value_turned_indeterminate_starts_the_bars() {
+#[test]
+fn a_value_turned_indeterminate_starts_the_bars() {
     let mut t = mount_bar(
         TextDirection::Ltr,
         LinearProgressIndicator::new().value(Some(0.25)),
@@ -222,7 +226,8 @@ pub fn a_value_turned_indeterminate_starts_the_bars() {
     t.finish_unchecked(RUNS);
 }
 
-pub fn values_outside_the_range_are_clamped() {
+#[test]
+fn values_outside_the_range_are_clamped() {
     for (value, right) in [(Some(-1.0), 0.0), (Some(f64::NAN), 0.0), (Some(3.0), WIDTH)] {
         let mut t = mount_bar(
             TextDirection::Ltr,
@@ -239,7 +244,8 @@ pub fn values_outside_the_range_are_clamped() {
     }
 }
 
-pub fn right_to_left_progress_starts_at_the_right() {
+#[test]
+fn right_to_left_progress_starts_at_the_right() {
     let mut t = mount_bar(
         TextDirection::Rtl,
         LinearProgressIndicator::new().value(Some(0.25)),
@@ -268,7 +274,8 @@ pub fn right_to_left_progress_starts_at_the_right() {
 
 /// The raster side moves the bars with no frame of the tree, and the tree goes on from where they
 /// stood, at the same places, once durations are scaled.
-pub fn the_bars_move_without_the_tree_and_with_it_alike() {
+#[test]
+fn the_bars_move_without_the_tree_and_with_it_alike() {
     let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     for _ in 0..2 {
         t.pump_for(ms(550));
@@ -298,7 +305,8 @@ pub fn the_bars_move_without_the_tree_and_with_it_alike() {
 
 /// In a box higher than the indicator the bars are as thick as their track and lie on it, whoever
 /// draws them.
-pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
+#[test]
+fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
     let scheme = ThemeData::light().color_scheme;
     let colors = [scheme.primary, scheme.secondary_container];
     let sides = |t: &mut Tester, state: &str| {
@@ -342,7 +350,8 @@ pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
 }
 
 /// With both bars on the track, the track stops a gap short of each of them on either side.
-pub fn the_track_is_cut_around_both_indeterminate_bars() {
+#[test]
+fn the_track_is_cut_around_both_indeterminate_bars() {
     const GAP: f64 = 4.0;
     let track = ThemeData::light().color_scheme.secondary_container;
     let [(first_tail, _), (second_tail, second_head)] = expected_bars(1100.0);
@@ -380,7 +389,8 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
     }
 }
 
-pub fn negative_zero_announces_zero_percent() {
+#[test]
+fn negative_zero_announces_zero_percent() {
     let mut t = mount_bar(
         TextDirection::Ltr,
         LinearProgressIndicator::new().value(Some(-0.0)),
@@ -389,7 +399,8 @@ pub fn negative_zero_announces_zero_percent() {
     t.finish();
 }
 
-pub fn announced_as_progress() {
+#[test]
+fn announced_as_progress() {
     let mut t = mount_bar(
         TextDirection::Ltr,
         LinearProgressIndicator::new()
@@ -406,7 +417,8 @@ pub fn announced_as_progress() {
 
 /// The default label is the scope's: "Wird geladen" under a German `Localizations` that binds
 /// a pack of `WidgetsMessages`; the percentage, which the pack leaves out, is the source's.
-pub fn an_indicator_is_labelled_in_the_scopes_language() {
+#[test]
+fn an_indicator_is_labelled_in_the_scopes_language() {
     let mut t = Tester::mount_in(
         crate::common::in_german(view(
             TextDirection::Ltr,
@@ -420,19 +432,29 @@ pub fn an_indicator_is_labelled_in_the_scopes_language() {
 
 /// Each case sets the motion policy before the indicator mounts or while it runs, then reads
 /// the parked bars, the window's tickers and the announcement.
-pub fn reduced_motion_keeps_visible_loading_without_continuation() {
+mod reduced_motion_keeps_visible_loading_without_continuation {
+    use super::*;
+
+    #[test]
     fn live_ltr() {
         policy_case(TextDirection::Ltr, false);
     }
+
+    #[test]
     fn live_rtl() {
         policy_case(TextDirection::Rtl, false);
     }
+
+    #[test]
     fn initial_ltr() {
         policy_case(TextDirection::Ltr, true);
     }
+
+    #[test]
     fn initial_rtl() {
         policy_case(TextDirection::Rtl, true);
     }
+
     fn policy_case(direction: TextDirection, initially_reduced: bool) {
         let mut t = Tester::mount_in(SizedBox::shrink(), window());
         t.platform().set_motion(if initially_reduced {
@@ -480,18 +502,15 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         );
         t.finish();
     }
-    crate::common::run_cases(&[
-        ("live LTR", live_ltr),
-        ("live RTL", live_rtl),
-        ("initial LTR", initial_ltr),
-        ("initial RTL", initial_rtl),
-    ]);
 }
 
 /// The disabled ticker mode runs on the scenario tester. The detached scope stays on the widget
 /// harness: its subject is an indicator under a detached `VsyncScope`, and the scenario tester's
 /// window installs its own frame clock, which a test does not wrap.
-pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
+mod initially_inactive_loading_stays_visible_without_a_percentage {
+    use super::*;
+
+    #[test]
     fn disabled_mode() {
         let tree = |enabled: bool| {
             TickerMode::new(Theme::new(
@@ -528,6 +547,8 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
         );
         t.finish();
     }
+
+    #[test]
     fn detached_scope() {
         let indicator = || {
             TickerMode::new(Theme::new(
@@ -565,10 +586,6 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
         assert!(driver.vsync().is_empty());
         t.finish();
     }
-    crate::common::run_cases(&[
-        ("disabled mode", disabled_mode),
-        ("detached scope", detached_scope),
-    ]);
 }
 
 /// A disabled ancestor ticker mode holds the indicator still whatever its own mode says, the
@@ -576,7 +593,8 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
 /// live pause replaces the moving painter at once. The window's frame registry is the one the
 /// indicator ticks with throughout: a registry swapped under the pause is not something a test
 /// of the window can make.
-pub fn nested_pause_and_policy_changes_retain_visible_loading() {
+#[test]
+fn nested_pause_and_policy_changes_retain_visible_loading() {
     let tree = |enabled: bool| {
         TickerMode::new(TickerMode::new(Theme::new(
             ThemeData::light(),
@@ -625,13 +643,19 @@ pub fn nested_pause_and_policy_changes_retain_visible_loading() {
     t.finish();
 }
 
-pub fn reduced_motion_determinate_switches_keep_their_meaning() {
+mod reduced_motion_determinate_switches_keep_their_meaning {
+    use super::*;
+
+    #[test]
     fn ltr() {
         switch_case(TextDirection::Ltr);
     }
+
+    #[test]
     fn rtl() {
         switch_case(TextDirection::Rtl);
     }
+
     fn switch_case(direction: TextDirection) {
         let mut t = mount_bar(direction, LinearProgressIndicator::new());
         t.platform().set_motion(MotionOverride::Reduce);
@@ -657,5 +681,4 @@ pub fn reduced_motion_determinate_switches_keep_their_meaning() {
         assert_eq!(announced(&mut t, "Loading"), None);
         t.finish();
     }
-    crate::common::run_cases(&[("LTR", ltr), ("RTL", rtl)]);
 }

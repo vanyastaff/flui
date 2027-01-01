@@ -176,6 +176,7 @@ fn mount_failing_with(
 /// invalidation source keeps re-dirtying its parent. Without the poison
 /// mechanism the leaf is re-attempted on every re-marked frame — this
 /// assertion fails without the fix.
+#[test]
 pub(crate) fn permanent_structural_failure_is_poisoned_after_bounded_retries() {
     let (mut run, root, _leaf, attempts) = mount_failing(FailMode::Structural);
     assert_eq!(
@@ -211,6 +212,7 @@ pub(crate) fn permanent_structural_failure_is_poisoned_after_bounded_retries() {
 /// re-invalidating the failing node itself (a real property change, via
 /// the harness `update` → `mark_needs_layout` flow) lifts the poison, and
 /// the next layout succeeds and clears the failure record.
+#[test]
 pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
     let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
@@ -262,6 +264,7 @@ pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
 /// flag of every node past the invalidation walk that lifts poison. It lifts the poison itself:
 /// a node left poisoned would be skipped by the pass the reassemble asks for and keep its
 /// stand-in under the code that now lays out.
+#[test]
 pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
     let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
@@ -294,6 +297,7 @@ pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
 
 /// A child that enters under a poisoned node changes what that node lays out, so the insertion
 /// lifts the poison and the next frame tries the node again.
+#[test]
 pub(crate) fn a_child_inserted_under_a_poisoned_node_lifts_its_poison() {
     let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
     run.owner_mut().mark_needs_layout(root);
@@ -321,6 +325,7 @@ pub(crate) fn a_child_inserted_under_a_poisoned_node_lifts_its_poison() {
 /// node whichever of it panics: the host's wake, which the first mark of the root delivers
 /// before the leaf is reached, or the leaf's own hook. The poisoned leaf is tried by the next
 /// frame in both cases, and the panic is the one the reassemble raises.
+#[test]
 pub(crate) fn a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics() {
     for (case, wake_panics, hook_panics, raised) in [
         ("wake", true, false, "the host's wake failed"),
@@ -370,6 +375,7 @@ pub(crate) fn a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics() {
 /// A retriable-class error that fails once and then succeeds must never
 /// engage the poison: the node is retried on the next invalidation and
 /// recovers. (Guard test — passes with and without the fix.)
+#[test]
 pub(crate) fn single_transient_failure_does_not_poison() {
     let (mut run, root, leaf, attempts) = mount_failing(FailMode::Retriable);
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
@@ -410,6 +416,7 @@ pub(crate) fn single_transient_failure_does_not_poison() {
 /// Fails without the fix: the pass dropped the rest of its batch with the
 /// error, so the healthy root kept `NEEDS_LAYOUT` with nothing queued, no retry
 /// laid it out, and a retriable root was never attempted again either.
+#[test]
 pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
     for (mode, failed_frames) in [(FailMode::Structural, 1), (FailMode::Retriable, 3)] {
         let bad_attempts = Arc::new(AtomicUsize::new(0));
@@ -610,6 +617,7 @@ fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
 ///   test goes RED on the call count: nothing ever poisons the leaf, so
 ///   marking the parent in pass 3 re-attempts it — `calls` reads 2 for a
 ///   completely different reason (a second real attempt, not a skip).
+#[test]
 pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() {
     let s1 = Size::new(30.0, 40.0);
     let s2 = Size::new(50.0, 60.0);
@@ -722,6 +730,7 @@ fn retaining_leaf() -> (RetainingLeaf, LeafHandles) {
 /// the leaf each lay out under tight constraints, so each is a relayout boundary.
 ///
 /// Fails if a recovery below a relayout boundary leaves the nodes above it degraded.
+#[test]
 pub(crate) fn a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_above_it() {
     let (leaf_object, handles) = retaining_leaf();
     let mut run = RenderTester::mount(
@@ -800,6 +809,7 @@ pub(crate) fn a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_a
 /// [`RetainingLeaf`] "mended" (a relayout boundary), and [`RetainingLeaf`] "broken".
 ///
 /// Fails if the parent of the mended leaf is not laid out again, or if the broken leaf is retried.
+#[test]
 pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
     let (mended_object, mended) = retaining_leaf();
     let (broken_object, broken) = retaining_leaf();
@@ -867,6 +877,7 @@ pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
 ///
 /// Fails if a walk that recovers nothing, a degraded walk or a failed walk below a degraded
 /// parent marks that parent.
+#[test]
 pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
     let (broken_object, broken) = retaining_leaf();
     let (sibling_object, sibling) = retaining_leaf();
@@ -961,6 +972,7 @@ pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
 /// [`RetainingLeaf`].
 ///
 /// Fails if the leaf layout path leaves the flag a degraded pass set.
+#[test]
 pub(crate) fn a_degraded_node_that_loses_its_children_is_healthy_again() {
     let (leaf_object, handles) = retaining_leaf();
     let mut run = RenderTester::mount(
@@ -1067,6 +1079,7 @@ fn has_semantics_label(run: &FrameRun, expected: &str) -> bool {
 /// Marking a settled parent `mark_needs_layout` between frames keeps it hit-testable until the
 /// next layout runs (ADR-0424 §3), and once the failing child poisons or recovers, paint,
 /// hit-testing, and semantics all reach the parent again.
+#[test]
 pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles() {
     let retriable_attempts = Arc::new(AtomicUsize::new(0));
     let structural_attempts = Arc::new(AtomicUsize::new(0));
@@ -1290,6 +1303,7 @@ impl RenderBox for AsksForWidth {
 /// What a parent answers over a poisoned child is not kept. The child stands behind a relayout
 /// boundary of its own and kept no answer that would lead its repair up to the parent, so a kept
 /// answer would outlive the stand-in it was made of.
+#[test]
 pub(crate) fn an_answer_over_a_stand_in_is_asked_again_once_the_child_is_repaired() {
     let mut run = RenderTester::mount(
         box_node(AsksForWidth).child(
@@ -1402,6 +1416,7 @@ impl tracing::Subscriber for ErrorLog {
 /// Constraints no size satisfies are the parent's defect: the child is not laid out under them,
 /// the report names the parent, and the rest of the parent's children lay out. The child is laid
 /// out as soon as the parent asks it properly.
+#[test]
 pub(crate) fn constraints_no_size_satisfies_are_refused_in_the_parents_name() {
     let unordered = BoxConstraints::new(50.0, 10.0, 0.0, 100.0);
     let negative = BoxConstraints::new(-1.0, 10.0, 0.0, 100.0);
@@ -1555,6 +1570,7 @@ impl RenderBox for FailsAfterItsChild {
 /// older one describes nothing.
 ///
 /// Fails if a node whose last layout did not commit is served from its cache.
+#[test]
 pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
     for mode in [FailMode::Retriable, FailMode::Structural] {
         let width = Arc::new(AtomicUsize::new(30));

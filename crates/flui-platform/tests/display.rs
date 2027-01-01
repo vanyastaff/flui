@@ -9,6 +9,7 @@ use flui_platform::{
     UnsupportedReason, WindowDisplay,
 };
 
+#[test]
 fn same_connector_after_replug_keeps_the_id() {
     let registry = DisplayRegistry::new();
     let connector = DisplayKey::WaylandOutput("DP-1".into());
@@ -22,6 +23,7 @@ fn same_connector_after_replug_keeps_the_id() {
     assert_ne!(first, other);
 }
 
+#[test]
 fn two_identical_monitors_get_distinct_ids() {
     let registry = DisplayRegistry::new();
     let left = registry.mint(&DisplayKey::Injected(70)).expect("id");
@@ -32,6 +34,7 @@ fn two_identical_monitors_get_distinct_ids() {
     );
 }
 
+#[test]
 fn swapped_cables_swap_identities() {
     let registry = DisplayRegistry::new();
     let a = DisplayKey::Injected(1);
@@ -45,6 +48,7 @@ fn swapped_cables_swap_identities() {
     assert_ne!(id_a, id_b);
 }
 
+#[test]
 fn unkeyed_output_mints_a_fresh_id_each_time() {
     let registry = DisplayRegistry::new();
     let first = registry.mint(&DisplayKey::Unkeyed).expect("id");
@@ -52,6 +56,7 @@ fn unkeyed_output_mints_a_fresh_id_each_time() {
     assert_ne!(first, second, "an output with no native key was aliased");
 }
 
+#[test]
 fn known_key_still_resolves_after_exhaustion() {
     // The id space is 64 bits, so exhaustion itself is exercised in the crate
     // (`exhausted_counter_refuses_without_wrapping`). From outside, what is
@@ -71,6 +76,7 @@ fn known_key_still_resolves_after_exhaustion() {
     }
 }
 
+#[test]
 fn snapshot_derives_the_window_display_from_its_id() {
     let registry = DisplayRegistry::new();
     let id = registry.mint(&DisplayKey::Injected(1)).expect("id");
@@ -112,6 +118,7 @@ fn snapshot_derives_the_window_display_from_its_id() {
     );
 }
 
+#[test]
 fn an_id_from_another_registry_does_not_resolve() {
     let ours = DisplayRegistry::new();
     let theirs = DisplayRegistry::new();
@@ -142,43 +149,6 @@ fn an_id_from_another_registry_does_not_resolve() {
         snapshot.window_display(Some(their_id)),
         None,
         "a window on another registry's display is on an unknown display"
-    );
-}
-
-#[test]
-fn display_identity_contract() {
-    crate::run_table(
-        "display_identity_contract",
-        &[
-            (
-                "same_connector_after_replug_keeps_the_id",
-                same_connector_after_replug_keeps_the_id as fn(),
-            ),
-            (
-                "two_identical_monitors_get_distinct_ids",
-                two_identical_monitors_get_distinct_ids as fn(),
-            ),
-            (
-                "swapped_cables_swap_identities",
-                swapped_cables_swap_identities as fn(),
-            ),
-            (
-                "unkeyed_output_mints_a_fresh_id_each_time",
-                unkeyed_output_mints_a_fresh_id_each_time as fn(),
-            ),
-            (
-                "known_key_still_resolves_after_exhaustion",
-                known_key_still_resolves_after_exhaustion as fn(),
-            ),
-            (
-                "snapshot_derives_the_window_display_from_its_id",
-                snapshot_derives_the_window_display_from_its_id as fn(),
-            ),
-            (
-                "an_id_from_another_registry_does_not_resolve",
-                an_id_from_another_registry_does_not_resolve as fn(),
-            ),
-        ],
     );
 }
 
@@ -339,12 +309,14 @@ fn blank_display() -> DisplayDescription {
         .expect("a display")
 }
 
+#[test]
 fn zero_rate_is_unknown() {
     assert_eq!(mhz(0), None);
     assert_eq!(ratio(0, 1), None);
     assert_eq!(RefreshPeriod::from_hz(0.0).ok(), None);
 }
 
+#[test]
 fn rational_refresh_converts_exactly() {
     assert_eq!(ratio(120, 1), Some(Duration::from_nanos(8_333_333)));
     assert_eq!(
@@ -354,10 +326,12 @@ fn rational_refresh_converts_exactly() {
     );
 }
 
+#[test]
 fn zero_denominator_is_unknown() {
     assert_eq!(ratio(60, 0), None);
 }
 
+#[test]
 fn period_below_one_ms_is_unknown() {
     assert_eq!(
         period_of(blank_display().with_refresh_period(Duration::from_micros(999))),
@@ -371,6 +345,7 @@ fn period_below_one_ms_is_unknown() {
     );
 }
 
+#[test]
 fn period_above_one_second_is_unknown() {
     assert_eq!(
         period_of(blank_display().with_refresh_period(Duration::from_millis(1001))),
@@ -389,6 +364,7 @@ fn period_above_one_second_is_unknown() {
     );
 }
 
+#[test]
 fn ntsc_59_94_is_kept_exact() {
     let ntsc = ratio(60_000, 1001).expect("period");
     assert_eq!(ntsc, Duration::from_nanos(16_683_333));
@@ -399,12 +375,14 @@ fn ntsc_59_94_is_kept_exact() {
     );
 }
 
+#[test]
 fn wl_output_refresh_zero_or_negative_is_unknown() {
     assert_eq!(mhz(-1), None);
     assert_eq!(mhz(i64::MIN), None);
     assert_eq!(mhz(60_000), Some(Duration::from_nanos(16_666_667)));
 }
 
+#[test]
 fn non_finite_rate_is_unknown() {
     for hz in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -60.0] {
         assert_eq!(RefreshPeriod::from_hz(hz).ok(), None, "{hz}");
@@ -413,6 +391,7 @@ fn non_finite_rate_is_unknown() {
 
 /// A measured interval is a period as it stands, and one that describes no
 /// cadence (not finite, not positive, outside 1 ms to 1 s) is unknown.
+#[test]
 fn measured_interval_is_the_period() {
     for (seconds, nanos) in [
         (1.0 / 60.0, Some(16_666_666)),
@@ -438,51 +417,13 @@ fn measured_interval_is_the_period() {
     }
 }
 
-#[test]
-fn refresh_value_classification_table() {
-    crate::run_table(
-        "refresh_value_classification_table",
-        &[
-            ("zero_rate_is_unknown", zero_rate_is_unknown as fn()),
-            (
-                "rational_refresh_converts_exactly",
-                rational_refresh_converts_exactly as fn(),
-            ),
-            (
-                "zero_denominator_is_unknown",
-                zero_denominator_is_unknown as fn(),
-            ),
-            (
-                "period_below_one_ms_is_unknown",
-                period_below_one_ms_is_unknown as fn(),
-            ),
-            (
-                "period_above_one_second_is_unknown",
-                period_above_one_second_is_unknown as fn(),
-            ),
-            ("ntsc_59_94_is_kept_exact", ntsc_59_94_is_kept_exact as fn()),
-            (
-                "wl_output_refresh_zero_or_negative_is_unknown",
-                wl_output_refresh_zero_or_negative_is_unknown as fn(),
-            ),
-            (
-                "non_finite_rate_is_unknown",
-                non_finite_rate_is_unknown as fn(),
-            ),
-            (
-                "measured_interval_is_the_period",
-                measured_interval_is_the_period as fn(),
-            ),
-        ],
-    );
-}
-
 fn panel(id: DisplayId) -> DisplayDescription {
     let bounds = Bounds::new(Point::new(0, 0), Size::new(1920, 1080));
     DisplayDescription::from_device(id, "Panel", bounds, bounds, DevicePixelRatio::ONE)
         .expect("a display with an area")
 }
 
+#[test]
 fn headroom_refuses_what_is_not_a_finite_multiple_of_white() {
     for refused in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.99, -2.0] {
         assert_eq!(
@@ -495,6 +436,7 @@ fn headroom_refuses_what_is_not_a_finite_multiple_of_white() {
     assert_eq!(Headroom::try_new(4.5).map(Headroom::get), Ok(4.5));
 }
 
+#[test]
 fn headroom_from_luminance_is_the_peak_over_white() {
     assert_eq!(
         Headroom::from_luminance(1000.0, 250.0).map(Headroom::get),
@@ -522,6 +464,7 @@ fn headroom_from_luminance_is_the_peak_over_white() {
     }
 }
 
+#[test]
 fn display_colour_queries_answer_unsupported_with_the_reason() {
     let registry = DisplayRegistry::new();
     let unread = panel(registry.mint(&DisplayKey::Injected(1)).expect("id"));
@@ -567,6 +510,7 @@ fn display_colour_queries_answer_unsupported_with_the_reason() {
     );
 }
 
+#[test]
 fn a_profile_change_is_a_new_revision() {
     let registry = DisplayRegistry::new();
     let id = registry.mint(&DisplayKey::Injected(1)).expect("id");
@@ -674,30 +618,5 @@ fn text_takes_the_stripes_of_a_display_whose_pixels_are_the_window_s() {
         WindowDisplay::new(id, None).text_stripes(DevicePixelRatio::ONE, named(Some(Rgb))),
         None,
         "nothing was told of the display's pixels"
-    );
-}
-
-#[test]
-fn display_colour_table() {
-    crate::run_table(
-        "display_colour_table",
-        &[
-            (
-                "headroom_refuses_what_is_not_a_finite_multiple_of_white",
-                headroom_refuses_what_is_not_a_finite_multiple_of_white as fn(),
-            ),
-            (
-                "headroom_from_luminance_is_the_peak_over_white",
-                headroom_from_luminance_is_the_peak_over_white as fn(),
-            ),
-            (
-                "display_colour_queries_answer_unsupported_with_the_reason",
-                display_colour_queries_answer_unsupported_with_the_reason as fn(),
-            ),
-            (
-                "a_profile_change_is_a_new_revision",
-                a_profile_change_is_a_new_revision as fn(),
-            ),
-        ],
     );
 }

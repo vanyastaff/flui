@@ -37,7 +37,8 @@ fn schedule_self_rescheduling_tick(handle: PostFrameHandle, fire_count: Rc<Cell<
 /// listener uses), fires exactly once per subsequent frame — never zero (the
 /// design would silently never track the caret) and never more than one (a
 /// double-fire would send stale geometry every other frame).
-pub(crate) fn self_rescheduling_local_post_frame_callback_fires_exactly_once_per_pumped_frame() {
+#[test]
+fn self_rescheduling_local_post_frame_callback_fires_exactly_once_per_pumped_frame() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     host.attach(&SizedBox::new(10.0, 10.0))
         .expect("a fresh host has no root yet");
@@ -74,7 +75,8 @@ pub(crate) fn self_rescheduling_local_post_frame_callback_fires_exactly_once_per
 /// Fails when registering a presentation's post-frame callback asks for a
 /// frame, which turns the loop into a frame on every vsync for as long as the
 /// field has the focus.
-pub(crate) fn a_focused_text_field_settles_after_typing() {
+#[test]
+fn a_focused_text_field_settles_after_typing() {
     let mut t = Tester::mount(focused_field());
     t.type_text(&find::id("field"), "notes");
     t.expect(&find::id("field"), value("notes"));
@@ -87,7 +89,8 @@ pub(crate) fn a_focused_text_field_settles_after_typing() {
 /// no frame to run, vsync after vsync.
 ///
 /// Fails when the cursor-area loop's re-registration asks for the next frame.
-pub(crate) fn a_focused_text_field_runs_no_frame_while_idle() {
+#[test]
+fn a_focused_text_field_runs_no_frame_while_idle() {
     let mut t = Tester::mount(focused_field());
     t.type_text(&find::id("field"), "notes");
     let _settled = t

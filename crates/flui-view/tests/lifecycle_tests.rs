@@ -118,7 +118,8 @@ impl View for LifecycleTrackingView {
 // StatefulElement Lifecycle Callbacks
 // ============================================================================
 
-pub(crate) fn test_stateful_element_multiple_deactivate_activate_cycles() {
+#[test]
+fn test_stateful_element_multiple_deactivate_activate_cycles() {
     let activated = Arc::new(AtomicUsize::new(0));
     let deactivated = Arc::new(AtomicUsize::new(0));
     let view = LifecycleTrackingView {
@@ -242,7 +243,8 @@ fn due_signals(signals: &Signals) -> usize {
 /// A close refused by holds becomes due once, when the last hold goes: the
 /// owner is signalled once and its settle carries it out once, without the
 /// handler being asked again.
-pub(crate) fn releasing_the_last_hold_queues_one_close() {
+#[test]
+fn releasing_the_last_hold_queues_one_close() {
     let (source, signals) = desktop_close_guard(true);
     let guard = source.guard();
     let saving = guard.hold();
@@ -270,7 +272,8 @@ pub(crate) fn releasing_the_last_hold_queues_one_close() {
 
 /// A repeated request for the same reason records nothing more: resolving
 /// the one record leaves none.
-pub(crate) fn a_repeated_request_records_one_close() {
+#[test]
+fn a_repeated_request_records_one_close() {
     let (source, _signals) = desktop_close_guard(true);
     let guard = source.guard();
     let _saving = guard.hold();
@@ -292,7 +295,8 @@ pub(crate) fn a_repeated_request_records_one_close() {
 /// What each kind of hold refuses, reason by reason: a hold lets the session
 /// end through, a decision refuses every reason the platform lets the
 /// application refuse.
-pub(crate) fn a_hold_and_a_decision_refuse_by_reason() {
+#[test]
+fn a_hold_and_a_decision_refuse_by_reason() {
     fn refusals(take: fn(&CloseGuard) -> CloseHold) -> Vec<(CloseReason, bool)> {
         EVERY_REASON
             .iter()
@@ -329,7 +333,8 @@ pub(crate) fn a_hold_and_a_decision_refuse_by_reason() {
 /// A close recorded under a decision is carried out once the decision hold
 /// is released, as a retry that succeeded releases it; resolved with
 /// `stay_open` it is not, and the resolved record is stale afterwards.
-pub(crate) fn a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open() {
+#[test]
+fn a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open() {
     let (retried, _signals) = desktop_close_guard(true);
     let decision = retried.guard().require_decision();
     let _ = retried.refuses(CloseReason::User);
@@ -362,7 +367,8 @@ pub(crate) fn a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open() {
 
 /// A cancelled log-off withdraws its own recorded close and nothing else:
 /// the user's close, recorded earlier, still waits for a decision.
-pub(crate) fn a_cancelled_logoff_withdraws_only_the_session_entry() {
+#[test]
+fn a_cancelled_logoff_withdraws_only_the_session_entry() {
     let (source, signals) = desktop_close_guard(true);
     let guard = source.guard();
     let _unsaved = guard.require_decision();
@@ -385,7 +391,8 @@ pub(crate) fn a_cancelled_logoff_withdraws_only_the_session_entry() {
 
 /// A due close whose signal could not reach the owner is not lost: the
 /// owner's next settle still finds it.
-pub(crate) fn an_undelivered_signal_keeps_the_due_close() {
+#[test]
+fn an_undelivered_signal_keeps_the_due_close() {
     let (source, signals) = desktop_close_guard(false);
     let saving = source.guard().hold();
     let _ = source.refuses(CloseReason::User);
@@ -408,7 +415,8 @@ fn wake_on_the_owner_turn(wakers: Vec<Waker>) {
 
 /// A future taken before a close is recorded wakes neither in `refuses` nor
 /// in `settle`, and once when the owner wakes what `settle` returned.
-pub(crate) fn a_change_recorded_under_a_hold_wakes_on_the_owner_turn() {
+#[test]
+fn a_change_recorded_under_a_hold_wakes_on_the_owner_turn() {
     let (source, signals) = desktop_close_guard(true);
     let guard = source.guard();
     let _saving = guard.hold();
@@ -441,7 +449,8 @@ pub(crate) fn a_change_recorded_under_a_hold_wakes_on_the_owner_turn() {
 /// A future taken after a close was recorded, across the release of the
 /// last hold: the release wakes nothing, settle returns the due close with
 /// the waker, and the waker wakes once the owner wakes it.
-pub(crate) fn a_change_taken_across_the_release_wakes_on_the_owner_turn() {
+#[test]
+fn a_change_taken_across_the_release_wakes_on_the_owner_turn() {
     let (source, _signals) = desktop_close_guard(true);
     let guard = source.guard();
     let saving = guard.hold();
@@ -472,7 +481,8 @@ pub(crate) fn a_change_taken_across_the_release_wakes_on_the_owner_turn() {
 /// Discarding a recorded close of the window, the user's or its owner's,
 /// makes it due: the owner is signalled, its settle returns the reason, and
 /// the record is gone.
-pub(crate) fn discarding_a_recorded_close_makes_it_due() {
+#[test]
+fn discarding_a_recorded_close_makes_it_due() {
     for reason in [CloseReason::User, CloseReason::Owner] {
         let (source, signals) = desktop_close_guard(true);
         let guard = source.guard();
@@ -499,7 +509,8 @@ pub(crate) fn discarding_a_recorded_close_makes_it_due() {
 /// A resolution through an older record of a reason never touches a newer
 /// record of the same reason: the user's second close, recorded after the
 /// first was kept open, stays recorded.
-pub(crate) fn an_older_resolution_leaves_a_newer_record() {
+#[test]
+fn an_older_resolution_leaves_a_newer_record() {
     let (source, _signals) = desktop_close_guard(true);
     let guard = source.guard();
     let _unsaved = guard.require_decision();
@@ -523,7 +534,8 @@ pub(crate) fn an_older_resolution_leaves_a_newer_record() {
 /// carried out alongside a recorded quit, the window's own close (the
 /// user's or its owner's) is the one due, and a quit resolved by staying
 /// open is reported as declined.
-pub(crate) fn a_window_close_outranks_a_recorded_quit() {
+#[test]
+fn a_window_close_outranks_a_recorded_quit() {
     for window_close in [CloseReason::User, CloseReason::Owner] {
         let (source, _signals) = desktop_close_guard(true);
         let guard = source.guard();
@@ -567,7 +579,8 @@ pub(crate) fn a_window_close_outranks_a_recorded_quit() {
 /// Fails against a guard that records the owner's close as the program's:
 /// the quit finds its question answered by the owner's record, and staying
 /// open for the owner declines the quit.
-pub(crate) fn an_owners_close_is_a_record_apart_from_a_quit() {
+#[test]
+fn an_owners_close_is_a_record_apart_from_a_quit() {
     let (source, _signals) = desktop_close_guard(true);
     let guard = source.guard();
     let _saving = guard.hold();

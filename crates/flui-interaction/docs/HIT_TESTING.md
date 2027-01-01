@@ -93,8 +93,11 @@ Trackpad delivery uses cumulative `PanZoomEvent` transforms. Local cumulative
 pan uses `U(current_focal + pan) - U(current_focal)` independently for each
 Update: routing does not infer a global starting focal. Scale and rotation
 remain unchanged, and the source event retains its original cumulative pan.
-The `transformed_entry_receives_local_samples_and_deltas` table distinguishes
-moving focal points and checks finite, horizon and behind-plane refusal.
+In `tests/mouse_tracking.rs`, `move_samples_are_localized`,
+`perspective_vectors_follow_the_current_focal_and_preserve_counts`,
+`scroll_delta_is_localized_as_a_vector` and
+`scroll_target_delta_is_localized_as_a_vector` distinguish
+moving focal points and check finite, horizon and behind-plane refusal.
 
 ## Mouse enter, exit and cursor
 
@@ -212,7 +215,7 @@ its children along the main axis and has no such scope.
 ## Tests
 
 ```bash
-cargo nextest run -p flui-interaction hit_test_transform_admission
+cargo nextest run -p flui-interaction hit_test_transform
 cargo nextest run -p flui-interaction interaction_lane
 cargo nextest run -p flui-interaction resolved_route_move_invocation_allocates_no_heap_after_setup
 ```

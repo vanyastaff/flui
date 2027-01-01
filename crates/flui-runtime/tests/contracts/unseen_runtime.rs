@@ -12,27 +12,9 @@ use flui_foundation::ManualClock;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::PlatformWindow;
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_scheduler::TaskToken;
 use flui_testing::host::HeadlessWindow;
-
-/// A sink that shows every frame.
-struct Shown;
-
-impl FrameSink for Shown {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (40, 40)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
 
 /// A runtime at rest, whose host counts what it is asked for and gives nothing
 /// by itself.
@@ -71,7 +53,10 @@ impl Hosted {
             .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
             .expect("the root mounts");
         for _ in 0..4 {
-            let _ = runtime.pump(&mut clock.clone(), &mut Shown);
+            let _ = runtime.pump(
+                &mut clock.clone(),
+                &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
+            );
         }
         assert!(!runtime.needs_redraw(), "a still root rests");
         Self {
@@ -97,7 +82,10 @@ impl Hosted {
     }
 
     pub(crate) fn frame(&mut self) {
-        let _ = self.runtime.pump(&mut self.clock.clone(), &mut Shown);
+        let _ = self.runtime.pump(
+            &mut self.clock.clone(),
+            &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
+        );
     }
 
     /// A task that waits, and what another thread has to say to it.

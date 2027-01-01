@@ -27,7 +27,8 @@ fn background(host: &mut HeadlessHost) -> Background {
         .expect("the headless host runs background work")
 }
 
-pub(crate) fn a_compute_job_answers_at_the_pump_that_runs_it() {
+#[test]
+fn a_compute_job_answers_at_the_pump_that_runs_it() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let mut task = background.compute(|| 6 * 7);
@@ -39,7 +40,8 @@ pub(crate) fn a_compute_job_answers_at_the_pump_that_runs_it() {
     assert_eq!(host.pending_background(), 0);
 }
 
-pub(crate) fn on_complete_keeps_the_work_and_runs_once_with_its_answer() {
+#[test]
+fn on_complete_keeps_the_work_and_runs_once_with_its_answer() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let answers = Rc::new(RefCell::new(Vec::new()));
@@ -52,7 +54,8 @@ pub(crate) fn on_complete_keeps_the_work_and_runs_once_with_its_answer() {
     assert_eq!(*answers.borrow(), vec![Ok("decoded")]);
 }
 
-pub(crate) fn held_work_keeps_its_widget_loading_until_released() {
+#[test]
+fn held_work_keeps_its_widget_loading_until_released() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     host.hold_background();
@@ -72,7 +75,8 @@ pub(crate) fn held_work_keeps_its_widget_loading_until_released() {
     assert_eq!(task.poll(), Some(Ok(1)));
 }
 
-pub(crate) fn run_background_runs_held_work_and_its_answer_settles_at_the_pump() {
+#[test]
+fn run_background_runs_held_work_and_its_answer_settles_at_the_pump() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     host.hold_background();
@@ -83,7 +87,8 @@ pub(crate) fn run_background_runs_held_work_and_its_answer_settles_at_the_pump()
     assert_eq!(task.poll(), Some(Ok(2)));
 }
 
-pub(crate) fn a_dropped_task_skips_its_job() {
+#[test]
+fn a_dropped_task_skips_its_job() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let ran = Arc::new(AtomicBool::new(false));
@@ -94,7 +99,8 @@ pub(crate) fn a_dropped_task_skips_its_job() {
     assert_eq!(host.pending_background(), 0);
 }
 
-pub(crate) fn a_dropped_task_drops_its_parked_future_at_the_next_pump() {
+#[test]
+fn a_dropped_task_drops_its_parked_future_at_the_next_pump() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let task = background.io(std::future::pending::<()>());
@@ -110,7 +116,8 @@ pub(crate) fn a_dropped_task_drops_its_parked_future_at_the_next_pump() {
     assert_eq!(host.pending_background(), 0, "the cancel woke and ended it");
 }
 
-pub(crate) fn a_cancelled_task_answers_cancelled() {
+#[test]
+fn a_cancelled_task_answers_cancelled() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let mut task = background.compute(|| 3);
@@ -119,7 +126,8 @@ pub(crate) fn a_cancelled_task_answers_cancelled() {
     assert_eq!(task.poll(), Some(Err(BackgroundError::Cancelled)));
 }
 
-pub(crate) fn a_panicking_job_answers_panicked_on_the_owner_thread() {
+#[test]
+fn a_panicking_job_answers_panicked_on_the_owner_thread() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let mut task = background.compute(|| -> u8 { panic!("decode failed") });
@@ -149,7 +157,8 @@ impl Executor for Saturated {
     }
 }
 
-pub(crate) fn a_refused_spawn_answers_refused_at_the_next_pump() {
+#[test]
+fn a_refused_spawn_answers_refused_at_the_next_pump() {
     let mut registrar = CapabilityRegistrar::new();
     registrar.provide::<BackgroundCapability>(|ctx: &ProviderContext<'_>| {
         Ok(Background::new(
@@ -213,7 +222,8 @@ fn host_over(executor: &Handed) -> HeadlessHost {
     HeadlessHost::with_capabilities(window(), registry)
 }
 
-pub(crate) fn a_task_cancelled_while_its_job_runs_answers_cancelled() {
+#[test]
+fn a_task_cancelled_while_its_job_runs_answers_cancelled() {
     let executor = Handed::default();
     let mut host = host_over(&executor);
     let background = background(&mut host);
@@ -260,7 +270,8 @@ impl Drop for CancelsOnDrop {
     }
 }
 
-pub(crate) fn a_replaced_waker_that_cancels_as_it_drops_does_not_deadlock() {
+#[test]
+fn a_replaced_waker_that_cancels_as_it_drops_does_not_deadlock() {
     use std::task::{Context, Poll, Waker};
 
     let executor = Handed::default();
@@ -340,7 +351,8 @@ impl std::future::Future for PanicsWhilePolled {
     }
 }
 
-pub(crate) fn a_future_whose_poll_panicked_is_kept_not_dropped() {
+#[test]
+fn a_future_whose_poll_panicked_is_kept_not_dropped() {
     use std::task::{Context, Poll, Waker};
 
     let executor = Handed::default();
@@ -369,7 +381,8 @@ pub(crate) fn a_future_whose_poll_panicked_is_kept_not_dropped() {
     assert_eq!(task.poll(), Some(Err(BackgroundError::Panicked)));
 }
 
-pub(crate) fn work_handed_to_on_complete_is_cancelled_when_its_runtime_ends() {
+#[test]
+fn work_handed_to_on_complete_is_cancelled_when_its_runtime_ends() {
     use std::task::{Context, Poll, Waker};
 
     let executor = Handed::default();
@@ -432,7 +445,8 @@ impl tracing::Subscriber for PanicsOnEvent {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-pub(crate) fn a_panicking_log_of_a_panicked_job_still_answers_panicked() {
+#[test]
+fn a_panicking_log_of_a_panicked_job_still_answers_panicked() {
     let mut host = HeadlessHost::new(window());
     let background = background(&mut host);
     let mut task = background.compute(|| -> u8 { panic!("decode failed") });

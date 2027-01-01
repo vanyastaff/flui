@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Date:** 2026-10-11
+- **Revised:** 2027-01-01: Verification contracts names the runtime, animation, interaction, foundation and rendering test modules directly.
 - **Supersedes:** [ADR-0048](ADR-0048-frame-transaction-boundary.md), in part:
   its exclusion of animation and gesture-deadline sampling before the segment;
   [ADR-0044](ADR-0044-driver-loop-hybrid.md), in part: its exclusion of due
@@ -268,30 +269,37 @@ IME, mobile lifecycle or compositor execution.
 
 ## Verification contracts
 
-- `presentation_delivery_failure_keeps_healthy_sampling_build_and_completion`
-  and `presentation_computation_failure_rejects_its_frame_and_preserves_healthy_work`
-  distinguish committed delivery, rejected proposals, mixed precedence and
+- `crates/flui-runtime/tests/contracts/frame_clock.rs`
+  (`value_delivery_failure_keeps_healthy_frame_work`,
+  `curve_computation_preserves_healthy_work`,
+  `delivery_then_computation_rejects_the_frame`,
+  `computation_then_delivery_rejects_the_frame`)
+  distinguishes committed delivery, rejected proposals, mixed precedence and
   healthy sibling build/completion through the public runtime pump.
 - `one_pump_shares_its_selected_time_across_parent_and_child` distinguishes the
   selected timestamp from later host readings.
-- `registered_text_preparation_preserves_the_actual_presentation_attempt`
+- `crates/flui-runtime/tests/contracts/text_frame.rs`
   covers frozen ticks, rejected old receipts, fresh geometry and report-driven
   premise invalidation through actual sizing work and completion, including
   `a_late_preparation_report_replaces_its_own_ready_text_before_geometry_publication`.
-- `cancelled_text_attempt_releases_numeric_answers` distinguishes normal
+- `crates/flui-runtime/tests/contracts/numeric_text_answers.rs`
+  (`sampling_rejection_releases_abandoned_answers`,
+  `ordinary_withdrawal_releases_abandoned_answers`) distinguishes normal
   cancellation and sampling rejection by admitting a changed answer after
   geometry and runtime ownership are gone; withdrawn numeric cohort pins must
   not keep those answers permanently retained.
-- `owner_sampling_contract` covers inert observations, restored-lease report
+- `crates/flui-runtime/tests/contracts/owner_sampling.rs` covers inert observations, restored-lease report
   delivery, competing diagnostics, publisher updates, completion refresh and
   `deadline_query_reentry_does_not_rediscover_its_active_source`.
-- `sampling_preserves_failure_origin_and_publication_integrity`,
-  `owner_deadline_recovery_matrix` and
-  `recovery_preserves_provenance_and_owned_failure` pin the producer,
+- `crates/flui-animation/tests/contracts/sampling.rs`,
+  `crates/flui-interaction/tests/deadline_recovery.rs` and
+  `crates/flui-foundation/tests/panic_recovery.rs` pin the producer,
   scheduling-authority and custody contracts below the runtime.
-- Nested public abandon, resolve and held-release rows in
-  `owner_deadline_recovery_matrix` distinguish incoming custody, unknown final
+- Nested public abandon, resolve and held-release tests in
+  `crates/flui-interaction/tests/deadline_recovery.rs` distinguish incoming custody, unknown final
   retirement and a nested receipt preceding a later callback panic. Open-poll
   rows distinguish a returning extension from one that also panics later.
-- `font_change_contract` observes accepted invalidation of both real paragraphs
+- `crates/flui-rendering/tests/text_context.rs`
+  (`a_font_change_marks_only_the_nodes_that_measured_text`,
+  `font_change_diagnostic_failure_preserves_every_measured_paragraph`) observes accepted invalidation of both real paragraphs
   after diagnostic, wake and competing failures.

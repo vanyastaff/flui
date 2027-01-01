@@ -89,7 +89,8 @@ fn turns(run: &HeadlessRunHandle) {
 
 /// Two loops started from clones of one configuration each build, attach, detach and destroy a
 /// hook of their own; a window opened beside the main one is reloaded by the loop's.
-pub(crate) fn each_loop_builds_a_hook_of_its_own_for_every_window() {
+#[test]
+fn each_loop_builds_a_hook_of_its_own_for_every_window() {
     let (hook, lives) = (ScriptedReload::new(), Rc::new(Lives::default()));
     let config = installing(&hook, &lives);
     assert_eq!(lives.get(), (0, 0), "installing the factory builds nothing");
@@ -124,7 +125,8 @@ pub(crate) fn each_loop_builds_a_hook_of_its_own_for_every_window() {
 }
 
 /// A factory that panics leaves its loop without reload, and the next loop calls it again.
-pub(crate) fn a_factory_that_panics_leaves_its_loop_without_reload() {
+#[test]
+fn a_factory_that_panics_leaves_its_loop_without_reload() {
     let (hook, calls) = (ScriptedReload::new(), Rc::new(Cell::new(0)));
     let config = AppConfig::new()
         .exit_policy(ExitPolicy::ExplicitQuit)
@@ -151,7 +153,8 @@ pub(crate) fn a_factory_that_panics_leaves_its_loop_without_reload() {
 
 /// A development restart keeps the hook the loop started with: the later application's factory is
 /// never called.
-pub(crate) fn a_restart_never_calls_the_later_applications_factory() {
+#[test]
+fn a_restart_never_calls_the_later_applications_factory() {
     let (hook, lives) = (ScriptedReload::new(), Rc::new(Lives::default()));
     let later = Rc::new(Lives::default());
     hook.entry({

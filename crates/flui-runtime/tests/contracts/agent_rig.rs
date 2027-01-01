@@ -13,29 +13,9 @@ use flui_protocol::input::{Journal, JournalParams};
 use flui_protocol::method;
 use flui_protocol::session::ClientRole;
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::View;
 use flui_view::dev_agent::{AgentWindow, WindowLease};
-
-/// Presents every frame on a surface of its size.
-struct Discard {
-    size: (u32, u32),
-}
-
-impl FrameSink for Discard {
-    fn surface_size(&mut self) -> (u32, u32) {
-        self.size
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
 
 /// A view shown by a runtime of its own, its agent window and its driver lease. While
 /// `failing` is set, its wake panics with `wake <n>`, `n` counting the wakes that panicked.
@@ -47,7 +27,7 @@ pub(crate) struct Rig {
     wakes: Arc<AtomicU32>,
     pub(crate) window: AgentWindow,
     pub(crate) lease: WindowLease,
-    sink: Discard,
+    sink: flui_runtime::testing::ScriptedSink,
     /// The platform window, kept alive: the presentation holds it weakly.
     _platform_window: Rc<dyn flui_platform::PlatformWindow>,
 }
@@ -110,7 +90,7 @@ impl Rig {
             wakes,
             window,
             lease,
-            sink: Discard { size },
+            sink: flui_runtime::testing::ScriptedSink::always_presents().with_size(size.0, size.1),
             _platform_window: platform_window,
         };
         for _ in 0..4 {

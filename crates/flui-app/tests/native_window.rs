@@ -80,7 +80,8 @@ fn has_no_os_view(window: &dyn HostWindow) -> bool {
 /// The built-in provider hands a windowed widget its window: the handle
 /// reaches the headless window the root is presented in, which has no
 /// operating system's view.
-pub(crate) fn a_widget_acquires_its_window_in_create_state() {
+#[test]
+fn a_widget_acquires_its_window_in_create_state() {
     let (run, handle) = acquired_by(Application::new());
     let handle = handle.expect("a windowed widget acquires its window");
     assert_eq!(

@@ -356,8 +356,9 @@ mod tests {
                 // The user root is built on the first draw, so mount uses a
                 // registry entry of its own, installed after attach released
                 // its binding lock.
+                let root_id = widgets.root_element().expect("root element mounted");
                 widgets.with_build_owner_mut(|owner| {
-                    owner.register_global_key(&key_at_mount, flui_foundation::ElementId::new(73));
+                    owner.register_global_key(&key_at_mount, root_id);
                 });
                 mount_observed_in_probe.set(matches!(
                     key_at_mount.current_element(),

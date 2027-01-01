@@ -146,14 +146,16 @@ fn settle_into<T: 'static>(completion: Completion<T>) -> Settled<T> {
     settled
 }
 
-pub(crate) fn a_runtime_with_no_provider_answers_not_registered() {
+#[test]
+fn a_runtime_with_no_provider_answers_not_registered() {
     let mut host = HeadlessHost::with_capabilities(window(), CapabilityRegistry::empty());
     let refusal = acquire(&mut host).expect_err("nothing provides the clipboard");
     assert_eq!(refusal.reason, UnsupportedReason::NotRegistered);
     assert_eq!(refusal.capability(), Some(ClipboardCapability::NAME));
 }
 
-pub(crate) fn a_provider_refusal_reaches_the_widget_unchanged() {
+#[test]
+fn a_provider_refusal_reaches_the_widget_unchanged() {
     let mut host = HeadlessHost::new(window());
     let refusal = Unsupported::of::<ClipboardCapability>(UnsupportedReason::NotOnThisPlatform);
     host.clipboard().refuse(refusal);
@@ -163,7 +165,8 @@ pub(crate) fn a_provider_refusal_reaches_the_widget_unchanged() {
     );
 }
 
-pub(crate) fn copy_and_paste_round_trip_through_the_headless_clipboard() {
+#[test]
+fn copy_and_paste_round_trip_through_the_headless_clipboard() {
     let mut host = HeadlessHost::new(window());
     let clipboard = acquire(&mut host).expect("the headless host provides a clipboard");
     let written = settle_into(clipboard.write_text("copied"));
@@ -179,7 +182,8 @@ pub(crate) fn copy_and_paste_round_trip_through_the_headless_clipboard() {
 
 /// A write the host refuses answers its refusal to the writer, at an owner
 /// turn, and leaves the clipboard as it was (ADR-0337).
-pub(crate) fn a_refused_write_answers_its_refusal() {
+#[test]
+fn a_refused_write_answers_its_refusal() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("before");
@@ -198,7 +202,8 @@ pub(crate) fn a_refused_write_answers_its_refusal() {
 /// A write is a request the clipboard's write script answers: a step
 /// refuses the write it takes, and the standing answer takes the next onto
 /// the clipboard (ADR-0337).
-pub(crate) fn a_scripted_write_step_refuses_that_write_alone() {
+#[test]
+fn a_scripted_write_step_refuses_that_write_alone() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("before");
@@ -221,7 +226,8 @@ pub(crate) fn a_scripted_write_step_refuses_that_write_alone() {
 /// Whatever answers a write `Ok` lands its text, in one place: a step, a
 /// delayed step and a released hold, as the standing answer does; and an
 /// `ApplicationOnly` answer keeps the text for this clipboard's reads.
-pub(crate) fn every_ok_answer_to_a_scripted_write_lands_its_text() {
+#[test]
+fn every_ok_answer_to_a_scripted_write_lands_its_text() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("before");
@@ -273,7 +279,8 @@ pub(crate) fn every_ok_answer_to_a_scripted_write_lands_its_text() {
 /// read asked after a held write waits for it and answers what it wrote; a
 /// read asked before it answers what was there; and writes land in the
 /// order they were asked, whichever answer comes first.
-pub(crate) fn the_scripted_clipboard_keeps_one_order_across_reads_and_writes() {
+#[test]
+fn the_scripted_clipboard_keeps_one_order_across_reads_and_writes() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("before");
@@ -323,7 +330,8 @@ pub(crate) fn the_scripted_clipboard_keeps_one_order_across_reads_and_writes() {
 /// A test's own observer on the write script hears beside the clipboard's,
 /// which keeps landing writes and letting reads through; and writes stay
 /// held while either of two holds lives.
-pub(crate) fn a_tests_observer_and_two_holds_leave_the_clipboard_serving() {
+#[test]
+fn a_tests_observer_and_two_holds_leave_the_clipboard_serving() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     let heard = Rc::new(Cell::new(0_usize));
@@ -351,7 +359,8 @@ pub(crate) fn a_tests_observer_and_two_holds_leave_the_clipboard_serving() {
 /// write held and holds a later one, and the writes land, in order, only
 /// once both are gone. A test's hold of the read script keeps reads held
 /// past `answer_held_reads` the same way.
-pub(crate) fn a_tests_script_hold_and_the_clipboards_hold_share_one_count() {
+#[test]
+fn a_tests_script_hold_and_the_clipboards_hold_share_one_count() {
     for clipboard_hold_goes_first in [true, false] {
         let case = if clipboard_hold_goes_first {
             "the clipboard's hold dropped first"
@@ -408,7 +417,8 @@ pub(crate) fn a_tests_script_hold_and_the_clipboards_hold_share_one_count() {
 /// asks for the selection's text only as it is answered, so it answers the
 /// claim current then; and a read a step holds is left to the test and not
 /// counted.
-pub(crate) fn the_primary_selections_held_reads_share_the_scripts_count() {
+#[test]
+fn the_primary_selections_held_reads_share_the_scripts_count() {
     let mut host = HeadlessHost::new(linux_window());
     let scripted = host.primary_selection();
     let selection = acquire_capability::<PrimarySelectionCapability>(&mut host)
@@ -468,7 +478,8 @@ pub(crate) fn the_primary_selections_held_reads_share_the_scripts_count() {
 /// double is torn down before its read script, whatever standing answer
 /// the test left: the run reports it unanswered instead of the teardown
 /// answering it.
-pub(crate) fn a_double_torn_down_with_its_reads_held_answers_none_of_them() {
+#[test]
+fn a_double_torn_down_with_its_reads_held_answers_none_of_them() {
     let mut host = HeadlessHost::new(window());
     let scenario = host.scenario().clone();
     let scripted = host.clipboard();
@@ -508,7 +519,8 @@ pub(crate) fn a_double_torn_down_with_its_reads_held_answers_none_of_them() {
 /// A concealed write reaches the host marked, pastes like any other, and an
 /// ordinary write after it is unmarked again; the handle answers what the
 /// host does with one (ADR-0152 §6).
-pub(crate) fn a_concealed_write_reaches_the_host_marked() {
+#[test]
+fn a_concealed_write_reaches_the_host_marked() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     let clipboard = acquire(&mut host).expect("provided");
@@ -584,7 +596,8 @@ fn registry_of(register: impl FnOnce(&mut CapabilityRegistrar)) -> CapabilityReg
         .expect("one provider")
 }
 
-pub(crate) fn an_answer_from_another_thread_settles_at_an_owner_turn() {
+#[test]
+fn an_answer_from_another_thread_settles_at_an_owner_turn() {
     let mut host = HeadlessHost::with_capabilities(
         window(),
         registry_of(|registrar| registrar.provide::<ClipboardCapability>(OtherThread)),
@@ -619,7 +632,8 @@ impl Drop for DropFlag {
 ///
 /// The last-window row fails against a host that only stops its last
 /// presentation: the runtime lives on, and the late answer runs the closure.
-pub(crate) fn a_read_pending_when_its_runtime_drops_ends_as_owner_retired() {
+#[test]
+fn a_read_pending_when_its_runtime_drops_ends_as_owner_retired() {
     for last_window_closes in [false, true] {
         let mut host = HeadlessHost::new(window());
         let scripted = host.clipboard();
@@ -665,7 +679,8 @@ pub(crate) fn a_read_pending_when_its_runtime_drops_ends_as_owner_retired() {
     }
 }
 
-pub(crate) fn a_read_whose_answer_is_dropped_ends_as_provider_dropped() {
+#[test]
+fn a_read_whose_answer_is_dropped_ends_as_provider_dropped() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.hold_reads();
@@ -685,7 +700,8 @@ fn settled_text(settled: &Settled) -> Arc<str> {
     }
 }
 
-pub(crate) fn reads_asked_while_one_is_in_flight_share_its_answer() {
+#[test]
+fn reads_asked_while_one_is_in_flight_share_its_answer() {
     // Two widgets' handles in two windows of one runtime: one read.
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
@@ -722,7 +738,8 @@ pub(crate) fn reads_asked_while_one_is_in_flight_share_its_answer() {
     assert_eq!(*later.borrow(), Some(Ok(Ok(Some(answered("shared"))))));
 }
 
-pub(crate) fn each_runtime_asks_for_its_own_read() {
+#[test]
+fn each_runtime_asks_for_its_own_read() {
     let scripted = ScriptedClipboard::new();
     scripted.set_text("per runtime");
     scripted.hold_reads();
@@ -756,7 +773,8 @@ pub(crate) fn each_runtime_asks_for_its_own_read() {
     );
 }
 
-pub(crate) fn a_read_after_a_write_never_joins_the_read_before_it() {
+#[test]
+fn a_read_after_a_write_never_joins_the_read_before_it() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("before");
@@ -772,7 +790,8 @@ pub(crate) fn a_read_after_a_write_never_joins_the_read_before_it() {
     assert_eq!(*after.borrow(), Some(Ok(Ok(Some(answered("after"))))));
 }
 
-pub(crate) fn scripted_reads_answer_in_order_before_the_clipboards_text() {
+#[test]
+fn scripted_reads_answer_in_order_before_the_clipboards_text() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("copied");
@@ -804,7 +823,8 @@ pub(crate) fn scripted_reads_answer_in_order_before_the_clipboards_text() {
     host.scenario().verify().expect("every step was used");
 }
 
-pub(crate) fn a_failed_read_reaches_every_reader_that_joined_it() {
+#[test]
+fn a_failed_read_reaches_every_reader_that_joined_it() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.fail_reads_with(ClipboardError::Timeout);
@@ -834,7 +854,8 @@ pub(crate) fn a_failed_read_reaches_every_reader_that_joined_it() {
     );
 }
 
-pub(crate) fn an_abandoned_read_abandons_its_joiners_and_the_next_read_asks_again() {
+#[test]
+fn an_abandoned_read_abandons_its_joiners_and_the_next_read_asks_again() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     scripted.set_text("after");
@@ -857,7 +878,8 @@ pub(crate) fn an_abandoned_read_abandons_its_joiners_and_the_next_read_asks_agai
     assert_eq!(*next.borrow(), Some(Ok(Ok(Some(answered("after"))))));
 }
 
-pub(crate) fn a_dropped_handle_ends_its_subscription() {
+#[test]
+fn a_dropped_handle_ends_its_subscription() {
     let mut host = HeadlessHost::new(window());
     let scripted = host.clipboard();
     let clipboard = acquire(&mut host).expect("provided");
@@ -910,7 +932,8 @@ impl Plugin for UnkeyedPlugin {
     }
 }
 
-pub(crate) fn conflicting_registrations_fail_when_the_registry_is_built() {
+#[test]
+fn conflicting_registrations_fail_when_the_registry_is_built() {
     let built_in = || registry_registrar(|registrar| ScriptedClipboard::new().register(registrar));
     let two_plugins = CapabilityRegistry::builder()
         .built_ins(built_in())
@@ -958,7 +981,8 @@ fn registry_registrar(register: impl FnOnce(&mut CapabilityRegistrar)) -> Capabi
     registrar
 }
 
-pub(crate) fn an_override_answers_in_place_of_the_built_in() {
+#[test]
+fn an_override_answers_in_place_of_the_built_in() {
     let built_in = ScriptedClipboard::new();
     let chosen = ScriptedClipboard::new();
     let registry = CapabilityRegistry::builder()
@@ -986,7 +1010,8 @@ impl Drop for PanicOnDrop {
     }
 }
 
-pub(crate) fn a_capture_panicking_at_teardown_reaches_the_runtime_owner() {
+#[test]
+fn a_capture_panicking_at_teardown_reaches_the_runtime_owner() {
     use std::task::{Context, Poll};
 
     let mut host = HeadlessHost::new(window());
@@ -1042,7 +1067,8 @@ impl CapabilityProvider<ClipboardCapability> for ExplodingProvider {
     }
 }
 
-pub(crate) fn a_provider_after_a_teardown_failure_is_kept_not_dropped() {
+#[test]
+fn a_provider_after_a_teardown_failure_is_kept_not_dropped() {
     let scripted = ScriptedClipboard::new();
     scripted.hold_reads();
     let provider = ExplodingProvider(scripted);
@@ -1070,7 +1096,8 @@ pub(crate) fn a_provider_after_a_teardown_failure_is_kept_not_dropped() {
 /// borrow of the selection held; a newer claim, or another application
 /// selecting, makes it stale, and a stale claim's drop leaves the selection
 /// alone.
-pub(crate) fn a_primary_read_after_a_release_never_joins_the_read_before_it() {
+#[test]
+fn a_primary_read_after_a_release_never_joins_the_read_before_it() {
     let mut host = HeadlessHost::new(linux_window());
     let selection = acquire_capability::<PrimarySelectionCapability>(&mut host)
         .expect("the headless host provides a primary selection");
@@ -1088,7 +1115,8 @@ pub(crate) fn a_primary_read_after_a_release_never_joins_the_read_before_it() {
     );
 }
 
-pub(crate) fn a_primary_claim_is_asked_lazily_and_released_only_while_current() {
+#[test]
+fn a_primary_claim_is_asked_lazily_and_released_only_while_current() {
     let mut host = HeadlessHost::new(linux_window());
     let scripted = host.primary_selection();
     let selection = acquire_capability::<PrimarySelectionCapability>(&mut host)
@@ -1136,7 +1164,8 @@ pub(crate) fn a_primary_claim_is_asked_lazily_and_released_only_while_current() 
 /// The platform rows fail against a host that registers the primary selection
 /// whatever the platform: a field under a Windows convention would paste it
 /// on a middle press.
-pub(crate) fn a_runtime_without_a_primary_selection_answers_not_registered() {
+#[test]
+fn a_runtime_without_a_primary_selection_answers_not_registered() {
     use flui_platform::TargetPlatform::{Android, Linux, MacOS, Unknown, Windows, iOS};
 
     let mut host = HeadlessHost::with_capabilities(window(), CapabilityRegistry::empty());
@@ -1197,7 +1226,8 @@ impl Drop for ClaimsThenPanics {
 /// When the claim a new one replaces panics as its captures drop, the new
 /// claim, whose guard never reached its caller, is withdrawn; a claim that
 /// panicking `Drop` made in turn stays current.
-pub(crate) fn a_claim_whose_predecessor_panics_as_it_drops_is_withdrawn() {
+#[test]
+fn a_claim_whose_predecessor_panics_as_it_drops_is_withdrawn() {
     let mut host = HeadlessHost::new(linux_window());
     let scripted = host.primary_selection();
     let selection = acquire_capability::<PrimarySelectionCapability>(&mut host)
@@ -1307,7 +1337,8 @@ impl flui_platform::capability::ActivityBridge for EndedActivity {
 /// A provider sees the Activity the composition root offers through the
 /// registry's host bridge at each acquisition: none before the host installs
 /// one, then the one installed, and none again once it is taken back.
-pub(crate) fn a_provider_sees_the_activity_the_host_offers() {
+#[test]
+fn a_provider_sees_the_activity_the_host_offers() {
     let host_bridge = flui_platform::capability::HostBridge::new();
     let mut registrar = CapabilityRegistrar::new();
     registrar.provide::<ActivitySeen>(|ctx: &ProviderContext<'_>| Ok(ctx.activity().is_some()));
@@ -1344,7 +1375,8 @@ pub(crate) fn a_provider_sees_the_activity_the_host_offers() {
 /// -        self.assets = flui_platform::assets::AssetBundle::new(Arc::new(assets));
 /// +        drop(assets);
 /// ```
-pub(crate) fn a_headless_window_serves_only_the_assets_its_test_names() {
+#[test]
+fn a_headless_window_serves_only_the_assets_its_test_names() {
     use flui_platform::assets::{AssetBundleCapability, AssetKey, AssetLoadError};
     use flui_platform::testing::MemoryAssets;
 

@@ -14,6 +14,7 @@ fn friction(drag: f64, position: f64, velocity: f64) -> FrictionSimulation {
         .expect("admitted friction")
 }
 
+#[test]
 fn weak_drag_preserves_frame_motion() {
     // Constant velocity is the independent limiting oracle as drag → 1.
     let weak_drag = friction(1.0_f64.next_down(), 0.0, 8000.0);
@@ -25,6 +26,7 @@ fn weak_drag_preserves_frame_motion() {
     );
 }
 
+#[test]
 fn weak_drag_preserves_arrival_time() {
     let weak_drag = friction(1.0_f64.next_down(), 0.0, 8000.0);
     let arrival = weak_drag.time_at_x(0.01);
@@ -34,6 +36,7 @@ fn weak_drag_preserves_arrival_time() {
     );
 }
 
+#[test]
 fn weak_drag_with_a_subnormal_tolerance_reaches_finite_rest() {
     let distance = f64::from_bits(1);
     for speed in [SpeedLimit::AtMost(distance), SpeedLimit::Derived] {
@@ -55,6 +58,7 @@ fn weak_drag_with_a_subnormal_tolerance_reaches_finite_rest() {
     }
 }
 
+#[test]
 fn unreachable_and_stationary_queries() {
     let sim = friction(0.135, 0.0, 100.0);
     let resting = -100.0 / 0.135_f64.ln();
@@ -85,12 +89,15 @@ fn roundtrip(drag: f64, start: f64, velocity: f64) {
     assert_eq!(sim.x(f64::NAN), start);
     assert_eq!(sim.x(f64::INFINITY), start - velocity / drag.ln());
 }
+#[test]
 fn positive_normal_drag() {
     roundtrip(0.135, 10.0, 8000.0);
 }
+#[test]
 fn negative_normal_drag() {
     roundtrip(0.135, -10.0, -8000.0);
 }
+#[test]
 fn nearly_unit_drag() {
     roundtrip(1.0_f64.next_down(), 0.0, 8000.0);
 }
@@ -106,6 +113,7 @@ fn assert_drag_refused(drag: f64) {
         other => panic!("drag {drag} must be refused, got {other:?}"),
     }
 }
+#[test]
 fn drag_outside_the_open_unit_interval() {
     for drag in [0.0, -0.5, 1.0, 1.5, f64::NAN, f64::INFINITY] {
         assert_drag_refused(drag);
@@ -115,6 +123,7 @@ fn drag_outside_the_open_unit_interval() {
 }
 
 /// Rest comes from the remaining glide: `|v·dᵗ / ln d| ≤ distance`.
+#[test]
 fn rests_when_the_remaining_glide_is_within_distance() {
     let drag: f64 = 0.135;
     let sim = FrictionSimulation::try_new(
@@ -134,41 +143,16 @@ fn rests_when_the_remaining_glide_is_within_distance() {
     );
 }
 
-#[test]
-fn friction_preserves_small_decay_and_position_time_roundtrips() {
-    crate::run_table(&[
-        ("weak drag frame motion", weak_drag_preserves_frame_motion),
-        ("weak drag arrival time", weak_drag_preserves_arrival_time),
-        (
-            "weak drag subnormal tolerance",
-            weak_drag_with_a_subnormal_tolerance_reaches_finite_rest,
-        ),
-        ("positive normal drag", positive_normal_drag),
-        ("negative normal drag", negative_normal_drag),
-        ("nearly unit drag", nearly_unit_drag),
-        (
-            "unreachable and stationary queries",
-            unreachable_and_stationary_queries,
-        ),
-        (
-            "drag outside the open unit interval",
-            drag_outside_the_open_unit_interval,
-        ),
-        (
-            "rests when the remaining glide is within distance",
-            rests_when_the_remaining_glide_is_within_distance,
-        ),
-    ]);
-}
-
 // --- bounds -------------------------------------------------------------------
 
+#[test]
 fn unordered() {
     assert_eq!(
         SimulationBounds::try_new(1.0, 0.0),
         Err(SimulationError::InvalidBounds { min: 1.0, max: 0.0 })
     );
 }
+#[test]
 fn not_finite() {
     for (min, max) in [
         (f64::NAN, 1.0),
@@ -182,6 +166,7 @@ fn not_finite() {
         );
     }
 }
+#[test]
 fn empty_range_is_admitted() {
     let bounds = SimulationBounds::try_new(5.0, 5.0).expect("a point range");
     let sim = BoundedFrictionSimulation::try_new(0.135, 5.0, 100.0, bounds, Tolerance::DEFAULT)
@@ -189,6 +174,7 @@ fn empty_range_is_admitted() {
     assert!(sim.is_done(0.0));
     assert_eq!(sim.x(1.0), 5.0);
 }
+#[test]
 fn bounded_friction_stops_at_the_bound_it_travels_toward() {
     let bounds = SimulationBounds::try_new(0.0, 100.0).expect("bounds");
     let sim = BoundedFrictionSimulation::try_new(0.135, 50.0, 8000.0, bounds, Tolerance::DEFAULT)
@@ -198,19 +184,6 @@ fn bounded_friction_stops_at_the_bound_it_travels_toward() {
     assert!(sim.is_done(reach));
     assert_eq!(sim.x(reach), 100.0);
     assert_eq!(sim.dx(reach), 0.0);
-}
-
-#[test]
-fn bounds_refuse_unordered_and_nan() {
-    crate::run_table(&[
-        ("unordered", unordered),
-        ("not finite", not_finite),
-        ("empty range is admitted", empty_range_is_admitted),
-        (
-            "bounded friction stops at the bound it travels toward",
-            bounded_friction_stops_at_the_bound_it_travels_toward,
-        ),
-    ]);
 }
 
 // --- bouncing -----------------------------------------------------------------
@@ -257,15 +230,19 @@ fn hands_over_at(position: f64, velocity: f64, edge: f64) {
     assert!(sim.is_done(t_edge + 10.0));
     assert_eq!(sim.x(t_edge + 10.0), edge);
 }
+#[test]
 fn into_the_upper_edge() {
     hands_over_at(90.0, 2000.0, 100.0);
 }
+#[test]
 fn into_the_lower_edge() {
     hands_over_at(10.0, -2000.0, 0.0);
 }
+#[test]
 fn from_the_edge_outward() {
     hands_over_at(100.0, 500.0, 100.0);
 }
+#[test]
 fn friction_that_rests_inside_never_springs() {
     let bounds = SimulationBounds::try_new(0.0, 1000.0).expect("bounds");
     let sim = BouncingScrollSimulation::try_new(
@@ -284,6 +261,7 @@ fn friction_that_rests_inside_never_springs() {
     assert!(sim.is_done(100.0));
     assert_eq!(sim.x(100.0), 100.0 - 200.0 / 0.135_f64.ln());
 }
+#[test]
 fn outside_the_range_springs_back() {
     let bounds = SimulationBounds::try_new(0.0, 100.0).expect("bounds");
     let sim = BouncingScrollSimulation::try_new(
@@ -301,25 +279,9 @@ fn outside_the_range_springs_back() {
     assert_eq!(sim.x(10.0), 100.0);
 }
 
-#[test]
-fn bouncing_simulation_hands_friction_to_spring_at_the_edge() {
-    crate::run_table(&[
-        ("into the upper edge", into_the_upper_edge),
-        ("into the lower edge", into_the_lower_edge),
-        ("from the edge outward", from_the_edge_outward),
-        (
-            "friction that rests inside never springs",
-            friction_that_rests_inside_never_springs,
-        ),
-        (
-            "outside the range springs back",
-            outside_the_range_springs_back,
-        ),
-    ]);
-}
-
 // --- tolerance ----------------------------------------------------------------
 
+#[test]
 fn valid_tolerances() {
     assert!(Tolerance::try_new(1e-3, SpeedLimit::AtMost(1e-3)).is_ok());
     assert!(Tolerance::try_new(0.5, SpeedLimit::Derived).is_ok());
@@ -343,6 +305,7 @@ fn valid_tolerances() {
         Tolerance::try_new(1.0 / 64.0, SpeedLimit::Derived)
     );
 }
+#[test]
 fn refused_tolerances() {
     for (distance, velocity) in [
         (f64::NAN, 1.0),
@@ -372,6 +335,7 @@ fn refused_tolerances() {
         "an infinite fixed limit is refused by name"
     );
 }
+#[test]
 fn device_pixel_ratio_scales_the_rest() {
     // 8000 px/s at drag 0.135 leaves half a device pixel at 4.4874 s (dpr 1)
     // and at 4.8336 s (dpr 2).
@@ -390,6 +354,7 @@ fn device_pixel_ratio_scales_the_rest() {
     assert!(!at(2.0).is_done(4.8335) && at(2.0).is_done(4.8336));
 }
 
+#[test]
 fn color_spring_fades_to_transparent_without_darkening() {
     // Springs run in premultiplied Oklab (ADR-0149): a fade to transparent black
     // keeps the opaque end's red instead of passing through dark red.
@@ -416,6 +381,7 @@ fn color_spring_fades_to_transparent_without_darkening() {
     assert!(v.value().is_transparent());
 }
 
+#[test]
 fn transparent_color_keeps_its_identity_at_rest() {
     let spring =
         SpringDescription::with_response_and_damping(std::time::Duration::from_millis(300), 1.0)
@@ -433,24 +399,4 @@ fn transparent_color_keeps_its_identity_at_rest() {
     v.advance(std::time::Duration::from_secs(5));
     assert!(v.is_settled());
     assert_eq!(v.value(), clear_blue, "settled at a transparent target");
-}
-
-#[test]
-fn tolerance_constructors_validate_and_scale_with_dpr() {
-    crate::run_table(&[
-        ("valid tolerances", valid_tolerances),
-        ("refused tolerances", refused_tolerances),
-        (
-            "transparent color keeps its identity at rest",
-            transparent_color_keeps_its_identity_at_rest,
-        ),
-        (
-            "device pixel ratio scales the rest",
-            device_pixel_ratio_scales_the_rest,
-        ),
-        (
-            "color spring fades to transparent without darkening",
-            color_spring_fades_to_transparent_without_darkening,
-        ),
-    ]);
 }

@@ -66,7 +66,7 @@ Flutter has an `enableFeedback` on each control and style
 (`a_well_answers_a_press_with_the_click_of_its_platform`,
 `press_feedback_vibrates_for_a_long_press_as_its_platform_does`).
 
-The `ink_feedback_contracts` table pins the tokens, the wave's radius and fade
+`tests/ink_ripple.rs` and `tests/ink_well.rs` pin the tokens, the wave's radius and fade
 timing (a release waits out the 75 ms fade-in; a cancel or a drag past the
 slop fades at once), clipping between adjacent wells, finite geometry for a
 huge well, a press without a wave, reduced motion and a disabled
@@ -350,7 +350,7 @@ the resolved page builder above its navigator, with the dialog's 150 ms fade
 in the popup slot, inside an `AnimatedTheme`, so a theme change animates the
 colours and reaches routes pushed after it, never one already running.
 
-`page_transitions_by_platform_and_variant` checks each default and variant at
+`tests/page_transitions.rs` (`android_fades_forwards_over_450_ms`, `apple_platforms_slide_over_500_ms`, `desktop_platforms_zoom_over_300_ms`, and their siblings) checks each default and variant at
 its duration boundary (still running just before, settled after) and against
 its curve at mid-run; `a_material_dialog_fades_in_over_150_ms` pins the
 dialog and `page_transitions_theme_defaults_and_equality` the map.
@@ -396,7 +396,9 @@ the source is back), so `on_closed` never runs under the closing transform; the
 landing only wakes the task, because it can be reached from the morph's
 `dispose`, where user code must not run.
 
-The rows of `open_container_morph_by_scenario` read the committed scene:
+The scenarios in `tests/open_container.rs` (`half_time_rect_is_between_and_the_placeholder_keeps_size`,
+`scrolling_between_push_and_pop_moves_the_reverse_end`, `pop_with_a_result_resolves_on_closed`,
+and their siblings) read the committed scene:
 `half time` (rect strictly between, curve value, placeholder keeps the marker
 still; fails with the page below animating), `reverse re-measure` (fails without
 the per-tick measurement), `pop result`, `flipped exit`, `fade schedules`,
@@ -638,7 +640,7 @@ the configuration is constructed. There is no mutable controller or externally
 replaceable list on this widget, so adding a public count/index type would add
 a conversion without removing another source of count disagreement.
 
-`navigation_and_layout_contracts` includes the public rows
+`tests/navigation_bar.rs` includes
 `an_empty_destination_list_is_rejected`, `a_single_destination_is_rejected`,
 `an_index_at_the_destination_count_is_rejected` and
 `an_unrepresentable_destination_index_is_rejected`; pointer delivery and disabled
@@ -653,8 +655,8 @@ disabled configuration before invoking application code. A callback panic
 propagates with the action still claimed; dismissal follows only a successful
 callback. A newly mounted action starts with a fresh claim.
 
-The `overlay_contracts` rows
-`tests/snack_bar.rs::action_press_closes_the_snack_bar_and_is_single_fire`
+In `tests/snack_bar.rs`,
+`action_press_closes_the_snack_bar_and_is_single_fire`
 and `action_callback_panic_disables_the_button_and_fresh_action_progresses`
 exercise consecutive contacts before a frame, successful dismissal, disabled
 button semantics after an ordinary callback panic, and fresh-action input.
@@ -705,8 +707,8 @@ choosing the resting endpoint from the current position, as the panel's
 preacceptance cancellation already does. Cancellation cannot turn a short
 fast movement into a fling toward the opposite endpoint.
 
-The `overlay_contracts` rows
-`tests/drawer.rs::cancelled_fast_edge_drag_settles_closed_below_halfway`
+In `tests/drawer.rs`,
+`cancelled_fast_edge_drag_settles_closed_below_halfway`
 and `cancelled_fast_panel_drag_settles_open_above_halfway` dispatch pointer
 cancellation, tick the settle animation and check both the public handle and
 the mounted scrim, then complete a fresh gesture to the opposite endpoint.
@@ -722,7 +724,7 @@ column its full horizontal padding. Only the absence of both tiers selects
 the default half-padding beside the checkbox. Heading and data cells consume
 the same resolved choice.
 
-The `selection_control_contracts` rows
+In `tests/data_table.rs`,
 `themed_checkbox_margin_matches_the_same_widget_margin` and
 `checkbox_margin_override_beats_the_theme_without_changing_default_spacing`
 compare actual mounted heading/data text insets and checkbox-column widths;
@@ -737,7 +739,7 @@ not a lower bound on explicit smaller overrides. Preferred size and the
 mounted layout consume the same calculation. Mixed default/override tabs and
 larger overrides keep their existing maximum-height behavior.
 
-The `navigation_and_layout_contracts` rows
+In `tests/tabs.rs`,
 `small_tab_height_overrides_determine_the_mounted_bar_height` and
 `mixed_and_empty_tab_bars_keep_their_content_height_rules` observe preferred
 size and actual loose-parent layout, with bottom indicator-band coordinates.
@@ -759,7 +761,7 @@ This does not contain a callback body's panic competing with its consumed
 `FnOnce` captures' destruction before control returns: that destructor runs
 during the callback's unwind and aborts, as in std (ADR-0281 §1).
 
-`overlay_contracts` row
+In `tests/snack_bar.rs`,
 `a_completion_panic_still_advances_the_accepted_snack_bar_queue` observes the
 original ordinary completion panic, the next accepted bar's mounted entrance
 and eventual Timeout on virtual frames, then a fresh show/remove operation.
@@ -859,7 +861,7 @@ indeterminate one shows the soft burst standing still and releases its controlle
 `MaterialApp`'s refresh indicator style shows `LoadingIndicator` for `MaterialStyle::Expressive`
 and `CircularProgressIndicator` otherwise.
 
-`progress_indicator_variants` pins each rule: `linear gap and stop`, `circular determinate
+`tests/progress_variants.rs` pins each rule: `linear_gap_and_stop`, `circular determinate
 arcs` (including the jump under reduced motion), `determinate values stay finite`, `circular
 indeterminate is the activity arc`, `waves rise, lie flat and travel`, `wave amplitude eases
 in`, `material app refresh shows the circular indicator`, `loading indicator morphs on a

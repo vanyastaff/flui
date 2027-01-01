@@ -67,6 +67,7 @@ fn wake_in_flight_releases_owner_storage() {
     );
 }
 
+#[test]
 fn repeated_scheduler_request_retries_failed_delivery() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -93,6 +94,7 @@ fn repeated_scheduler_request_retries_failed_delivery() {
     );
 }
 
+#[test]
 fn hookless_requests_preserve_debt_until_a_hook_is_installed() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -113,6 +115,7 @@ fn hookless_requests_preserve_debt_until_a_hook_is_installed() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
+#[test]
 fn older_success_cannot_acknowledge_a_newer_failed_request() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -152,6 +155,7 @@ fn older_success_cannot_acknowledge_a_newer_failed_request() {
     );
 }
 
+#[test]
 fn reentrant_fresh_request_is_delivered_without_recursing() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -184,6 +188,7 @@ fn reentrant_fresh_request_is_delivered_without_recursing() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
+#[test]
 fn repeated_cloned_task_wake_retries_a_panicking_hook() {
     let scheduler = UpdateScheduler::new();
     let frame = install_owner(&scheduler);
@@ -224,6 +229,7 @@ fn repeated_cloned_task_wake_retries_a_panicking_hook() {
     assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 
+#[test]
 fn scheduled_async_wake_retries_both_delivery_layers() {
     let scheduler = UpdateScheduler::new();
     let frame = install_owner(&scheduler);
@@ -264,6 +270,7 @@ fn scheduled_async_wake_retries_both_delivery_layers() {
     drop(token);
 }
 
+#[test]
 fn driver_older_success_cannot_erase_newer_failed_wake() {
     fn pending(frame: &OwnerFrame) -> (flui_scheduler::TaskToken, Waker) {
         let driver = frame.async_driver();
@@ -310,6 +317,7 @@ fn driver_older_success_cannot_erase_newer_failed_wake() {
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 2);
 }
 
+#[test]
 fn competing_reentrant_failures_preserve_the_first_panic() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -347,6 +355,7 @@ fn competing_reentrant_failures_preserve_the_first_panic() {
     );
 }
 
+#[test]
 fn a_panicking_self_uninstalled_hook_destroys_its_captures() {
     struct Capture(Arc<AtomicUsize>);
     impl Drop for Capture {
@@ -390,6 +399,7 @@ fn a_panicking_self_uninstalled_hook_destroys_its_captures() {
     );
 }
 
+#[test]
 fn perpetual_reentrant_demand_is_bounded_and_retained() {
     let scheduler = UpdateScheduler::new();
     let _owner = install_owner(&scheduler);
@@ -416,17 +426,18 @@ fn perpetual_reentrant_demand_is_bounded_and_retained() {
     );
 }
 
-fn reentrant_hook_replacement_delivers_the_current_hook_after_failure() {
+mod reentrant_hook_replacement_delivers_the_current_hook_after_failure {
+    use super::*;
+
+    #[test]
     fn scheduler() {
         assert_reentrant_hook_replacement_after_failure(false);
     }
+
+    #[test]
     fn driver() {
         assert_reentrant_hook_replacement_after_failure(true);
     }
-    crate::run_table(
-        "reentrant_hook_replacement",
-        &[("scheduler", scheduler as fn()), ("driver", driver as fn())],
-    );
 }
 
 thread_local! {
@@ -515,6 +526,7 @@ fn assert_reentrant_hook_replacement_after_failure(use_driver: bool) {
     OWNER_DRIVER.with(|owner| owner.borrow_mut().take());
 }
 
+#[test]
 fn initial_hook_retirement_destroys_the_compensating_envelope_on_failure() {
     struct Capture {
         drops: Arc<AtomicUsize>,
@@ -585,61 +597,4 @@ fn initial_hook_retirement_destroys_the_compensating_envelope_on_failure() {
     pump_owner();
     scheduler.request_frame();
     assert_eq!(next_calls.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn coalesced_wake_delivery_recovery() {
-    crate::run_table(
-        "coalesced_wake_delivery_recovery",
-        &[
-            (
-                "initial_hook_retirement_destroys_the_compensating_envelope_on_failure",
-                initial_hook_retirement_destroys_the_compensating_envelope_on_failure as fn(),
-            ),
-            (
-                "reentrant_hook_replacement_delivers_the_current_hook_after_failure",
-                reentrant_hook_replacement_delivers_the_current_hook_after_failure as fn(),
-            ),
-            (
-                "perpetual_reentrant_demand_is_bounded_and_retained",
-                perpetual_reentrant_demand_is_bounded_and_retained as fn(),
-            ),
-            (
-                "a_panicking_self_uninstalled_hook_destroys_its_captures",
-                a_panicking_self_uninstalled_hook_destroys_its_captures as fn(),
-            ),
-            (
-                "scheduled_async_wake_retries_both_delivery_layers",
-                scheduled_async_wake_retries_both_delivery_layers as fn(),
-            ),
-            (
-                "driver_older_success_cannot_erase_newer_failed_wake",
-                driver_older_success_cannot_erase_newer_failed_wake as fn(),
-            ),
-            (
-                "competing_reentrant_failures_preserve_the_first_panic",
-                competing_reentrant_failures_preserve_the_first_panic as fn(),
-            ),
-            (
-                "repeated_scheduler_request_retries_failed_delivery",
-                repeated_scheduler_request_retries_failed_delivery as fn(),
-            ),
-            (
-                "hookless_requests_preserve_debt_until_a_hook_is_installed",
-                hookless_requests_preserve_debt_until_a_hook_is_installed as fn(),
-            ),
-            (
-                "older_success_cannot_acknowledge_a_newer_failed_request",
-                older_success_cannot_acknowledge_a_newer_failed_request as fn(),
-            ),
-            (
-                "reentrant_fresh_request_is_delivered_without_recursing",
-                reentrant_fresh_request_is_delivered_without_recursing as fn(),
-            ),
-            (
-                "repeated_cloned_task_wake_retries_a_panicking_hook",
-                repeated_cloned_task_wake_retries_a_panicking_hook as fn(),
-            ),
-        ],
-    );
 }

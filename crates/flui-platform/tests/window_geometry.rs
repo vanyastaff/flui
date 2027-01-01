@@ -11,6 +11,7 @@ use flui_platform::{
 /// NaN or an inverted rectangle reads as.
 const BAD_SIDES: [f64; 4] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0];
 
+#[test]
 fn an_extent_is_finite_and_not_negative() {
     for (width, height) in [(0.0, 0.0), (1.0, 0.0), (800.0, 600.0), (f64::MAX, 1.0)] {
         let extent = WindowExtent::try_new(Size::new(width, height)).expect("an extent");
@@ -31,6 +32,7 @@ fn an_extent_is_finite_and_not_negative() {
     assert_eq!(WindowExtent::default(), WindowExtent::ZERO);
 }
 
+#[test]
 fn a_rectangle_is_a_finite_position_and_an_extent() {
     let display = DisplayRegistry::new()
         .mint(&DisplayKey::Injected(1))
@@ -72,6 +74,7 @@ fn a_rectangle_is_a_finite_position_and_an_extent() {
     assert_eq!(moved.position().map(WindowPosition::display), Some(display));
 }
 
+#[test]
 fn limits_are_extents() {
     assert_eq!(
         SizeConstraints::try_new(None, None),
@@ -93,6 +96,7 @@ fn limits_are_extents() {
 /// The refusal of a report equals itself, a NaN in it included, so a host,
 /// a test or a diagnostic that compares two refusals of the same report sees
 /// one; refusals of different numbers differ.
+#[test]
 fn a_refusal_equals_itself() {
     let refusals = [
         WindowExtent::try_new(Size::new(f64::NAN, 600.0)).expect_err("a NaN side"),
@@ -114,23 +118,4 @@ fn a_refusal_equals_itself() {
             );
         }
     }
-}
-
-#[test]
-fn window_geometry() {
-    crate::run_table(
-        "window_geometry",
-        &[
-            (
-                "an_extent_is_finite_and_not_negative",
-                an_extent_is_finite_and_not_negative,
-            ),
-            (
-                "a_rectangle_is_a_finite_position_and_an_extent",
-                a_rectangle_is_a_finite_position_and_an_extent,
-            ),
-            ("limits_are_extents", limits_are_extents),
-            ("a_refusal_equals_itself", a_refusal_equals_itself),
-        ],
-    );
 }

@@ -13,6 +13,7 @@ fn with_cell(cell: f32) -> [f32; 20] {
     values
 }
 
+#[test]
 pub(crate) fn a_filter_parameter_that_is_not_finite_is_refused() {
     for number in NOT_FINITE {
         let narrow = number as f32;
@@ -49,6 +50,7 @@ pub(crate) fn a_filter_parameter_that_is_not_finite_is_refused() {
 
 /// What a wire carries is read by `try_new`: a number that is not finite fails the read.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_filter_parameter_that_is_not_finite_fails_its_read() {
     use flui_painting::paint::ImageFilter;
 
@@ -105,6 +107,7 @@ pub(crate) fn a_filter_parameter_that_is_not_finite_fails_its_read() {
     assert_eq!(read::<ColorMatrix>(&sepia), Ok(sepia));
 }
 
+#[test]
 pub(crate) fn a_negative_length_filters_nothing() {
     for length in [-1.0, -f64::MAX, -0.0] {
         let length = FilterLength::try_new(length).expect("a finite length");
@@ -114,6 +117,7 @@ pub(crate) fn a_negative_length_filters_nothing() {
     assert_eq!(FilterLength::default(), FilterLength::ZERO);
 }
 
+#[test]
 pub(crate) fn a_unit_amount_past_an_end_is_that_end() {
     for (amount, end) in [
         (1.0, UnitAmount::ONE),
@@ -132,6 +136,7 @@ pub(crate) fn a_unit_amount_past_an_end_is_that_end() {
     assert_eq!(FilterAmount::new(-3.0).get(), -3.0);
 }
 
+#[test]
 pub(crate) fn every_adjustment_of_a_finite_amount_gives_a_finite_matrix() {
     let amounts = [
         0.0,
@@ -170,6 +175,7 @@ pub(crate) fn every_adjustment_of_a_finite_amount_gives_a_finite_matrix() {
     assert_ne!(rotated(90.0), rotated(45.0));
 }
 
+#[test]
 pub(crate) fn a_filter_parameter_built_from_nan_panics_naming_try_new() {
     let cases: [(&str, &dyn Fn()); 4] = [
         ("FilterLength::try_new", &|| {

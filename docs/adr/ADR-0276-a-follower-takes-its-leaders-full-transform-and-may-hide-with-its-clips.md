@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
-- **Revised:** 2026-12-30 (§1: the place a follower is painted from is taken out)
+- **Revised:** 2026-12-30 (§1: the place a follower is painted from is taken out); 2027-01-01 (Confirmation names `crates/flui-layer/tests/follower.rs` directly)
 - **Related:** [ADR-0232](ADR-0232-annotated-regions-and-overlay-style.md) (the annotation lookup
   places a follower through the same resolution)
 - **Amended by:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -100,7 +100,7 @@ closed. Clips at or above the common ancestor already clip the follower and are 
 
 ### Confirmation
 
-`flui-layer`'s `follower_resolution` table (`tests/follower.rs`: `a_scaled_leader_scales_the_follower`,
+`crates/flui-layer/tests/follower.rs` (`a_scaled_leader_scales_the_follower`,
 `a_rotated_leader_rotates_the_follower`, `a_leader_inside_another_follower_resolves_through_it`,
 `a_singular_transform_on_a_chain_resolves_to_nothing`,
 `followers_nested_past_the_limit_resolve_to_nothing`, `a_cycle_through_leaders_resolves_to_nothing`,

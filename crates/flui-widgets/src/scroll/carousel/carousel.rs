@@ -459,6 +459,9 @@ impl StatefulView for Carousel {
             .map_or(super::autoplay::MIN_AUTOPLAY_PERIOD, |autoplay| {
                 autoplay.period()
             });
+        let focus = FocusNode::new();
+        focus.set_can_request_focus(false);
+        focus.set_skip_traversal(true);
         CarouselState {
             shared: Rc::new(Shared {
                 controller: RefCell::new(controller),
@@ -480,7 +483,7 @@ impl StatefulView for Carousel {
             scroll_listener: None,
             frames_listener: None,
             pause_listener: None,
-            focus: FocusNode::new(),
+            focus,
             focus_manager: None,
             lifecycle: None,
             rebuild: ctx.rebuild_handle(),
@@ -781,8 +784,7 @@ impl ViewState<Carousel> for CarouselState {
         }
         let Some(_) = view.autoplay else {
             return Focus::with_external_node(Rc::clone(&self.focus), scrollable)
-                .can_request_focus(false)
-                .skip_traversal(true)
+                .include_semantics(false)
                 .boxed();
         };
 
@@ -840,8 +842,7 @@ impl ViewState<Carousel> for CarouselState {
             Rc::clone(&self.focus),
             Column::new((Align::new(end).child(button), Expanded::new(carousel))),
         )
-        .can_request_focus(false)
-        .skip_traversal(true)
+        .include_semantics(false)
         .boxed()
     }
 

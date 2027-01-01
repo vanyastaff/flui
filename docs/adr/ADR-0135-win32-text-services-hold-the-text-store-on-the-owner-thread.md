@@ -8,7 +8,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for §1's `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
-- **Revised:** 2026-12-23 (§1: the store a commit in place goes through)
+- **Revised:** 2026-12-23 (§1: the store a commit in place goes through); 2027-01-01 (Verification names `tests/text_store_host.rs` and `tests/text_input_retirement.rs` directly)
 - **Revised:** 2026-11-03 — §4's failure clause states ADR-0281's rule; which backends serve a
   text store host is [`docs/platform-parity.md`](../platform-parity.md)'s.
 - **Revised:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
@@ -153,12 +153,12 @@ composition must still end somewhere.
 
 - `flui-native` `traits::owner::tests::the_owner_platform_reads_a_window_s_text_store_host`
   and the `compile_fail` examples on `HostWindow::text_store_host` (§2).
-- `flui-interaction` `the_owner_drives_its_text_store_host` (focus follows attach, frame and
+- `flui-interaction` `tests/text_store_host.rs` (focus follows attach, frame and
   reentry queueing, the answers, a completion that outlives its detach, close, a close that
   applies a queued focus change before its completion, push and no backend),
   `two_panicking_host_operations_in_a_close_still_unfocus` (a close keeps its ADR-0123
   containment) and
-  `text_input_retirement_allows_reentry_and_preserves_recovery`'s pull-host row (issue #1052's
+  `tests/text_input_retirement.rs`'s pull-host test (issue #1052's
   reentrant retirement on a pull owner) (§1, §4).
 - `flui-widgets` `owner_code_is_contained_at_every_point`'s `host:` rows, one child process
   each: a panicking focus change with the queue behind it, a focus change and a completion both

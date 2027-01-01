@@ -70,6 +70,7 @@ fn ramp_hold_ramp() -> Keyframes<f64> {
 
 // ---- placement --------------------------------------------------------------
 
+#[test]
 fn segments_follow_each_other() {
     let track = ramp_hold_ramp();
     assert_eq!(track.total(), ms(400));
@@ -79,6 +80,7 @@ fn segments_follow_each_other() {
     assert_close(track.value_at(ms(350)), 20.0, "held until total");
 }
 
+#[test]
 fn delay_is_a_leading_hold() {
     let track = Keyframes::builder(0.0, ms(300))
         .hold(ms(100))
@@ -89,16 +91,9 @@ fn delay_is_a_leading_hold() {
     assert_close(track.value_at(ms(200)), 0.5, "half way through the motion");
 }
 
-#[test]
-fn keyframes_segments_follow_each_other() {
-    crate::run_table(&[
-        ("segments in order", segments_follow_each_other),
-        ("delay as leading hold", delay_is_a_leading_hold),
-    ]);
-}
-
 // ---- exact boundaries -------------------------------------------------------
 
+#[test]
 fn eased_boundaries_are_keyframes() {
     let track = Keyframes::builder(0.1, ms(300))
         .to(0.7, ms(100), curves::EASE_IN_OUT)
@@ -110,6 +105,7 @@ fn eased_boundaries_are_keyframes() {
     assert_eq!(track.value_at(ms(200)).to_bits(), 0.3_f64.to_bits());
 }
 
+#[test]
 fn jump_is_right_continuous() {
     let track = Keyframes::builder(0.0, ms(200))
         .to(1.0, ms(100), Linear)
@@ -131,6 +127,7 @@ fn jump_is_right_continuous() {
     assert_close(track.value_at(ms(150)), 5.5, "after");
 }
 
+#[test]
 fn jump_at_zero_replaces_the_start() {
     let track = Keyframes::builder(0.0, ms(100))
         .jump(3.0)
@@ -140,17 +137,9 @@ fn jump_at_zero_replaces_the_start() {
     assert_eq!(track.value_at(Duration::ZERO), 3.0);
 }
 
-#[test]
-fn keyframes_boundaries_are_exact() {
-    crate::run_table(&[
-        ("eased boundaries", eased_boundaries_are_keyframes),
-        ("jump", jump_is_right_continuous),
-        ("jump at zero", jump_at_zero_replaces_the_start),
-    ]);
-}
-
 // ---- curve ownership --------------------------------------------------------
 
+#[test]
 fn curve_shapes_only_its_own_segment() {
     let track = Keyframes::builder(0.0, ms(200))
         .to(1.0, ms(100), Linear)
@@ -162,19 +151,16 @@ fn curve_shapes_only_its_own_segment() {
     assert_close(track.value_at(ms(150)), 1.25, "square segment: 1 + 0.5²");
 }
 
-#[test]
-fn keyframes_curve_belongs_to_arriving_segment() {
-    crate::run_table(&[("square after linear", curve_shapes_only_its_own_segment)]);
-}
-
 // ---- clamp and loop ---------------------------------------------------------
 
+#[test]
 fn clamps_past_total() {
     let track = ramp_hold_ramp();
     assert_eq!(track.value_at(ms(400) + ms(1)), track.value_at(ms(400)));
     assert_close(track.value_at(Duration::MAX), 20.0, "far past total");
 }
 
+#[test]
 fn loops_modulo_total() {
     let track = ramp_hold_ramp();
     assert_close(track.value_at_looped(ms(450)), 5.0, "second cycle");
@@ -190,6 +176,7 @@ fn loops_modulo_total() {
     );
 }
 
+#[test]
 fn duration_max_loops_without_panic() {
     let track = Keyframes::builder(0.0, Duration::from_secs(1))
         .to(1.0, Duration::from_secs(1), Linear)
@@ -204,20 +191,9 @@ fn duration_max_loops_without_panic() {
     );
 }
 
-#[test]
-fn keyframes_clamp_and_loop() {
-    crate::run_table(&[
-        ("clamp", clamps_past_total),
-        ("loop", loops_modulo_total),
-        (
-            "duration_max_loops_without_panic",
-            duration_max_loops_without_panic,
-        ),
-    ]);
-}
-
 // ---- progress ---------------------------------------------------------------
 
+#[test]
 fn progress_maps_to_time() {
     let track = ramp_hold_ramp();
     assert_close(track.transform(0.0), 0.0, "t = 0");
@@ -230,6 +206,7 @@ fn progress_maps_to_time() {
     assert_close(track.transform(f64::NEG_INFINITY), 0.0, "-inf");
 }
 
+#[test]
 fn progress_on_the_longest_track() {
     let track = Keyframes::builder(0.0, Duration::MAX)
         .to(1.0, Duration::MAX, Linear)
@@ -237,14 +214,6 @@ fn progress_on_the_longest_track() {
         .expect("fits");
     assert_close(track.transform(1.0), 1.0, "t = 1 of Duration::MAX");
     assert_close(track.transform(0.5), 0.5, "t = 0.5 of Duration::MAX");
-}
-
-#[test]
-fn keyframes_progress_maps_to_time() {
-    crate::run_table(&[
-        ("progress", progress_maps_to_time),
-        ("longest track", progress_on_the_longest_track),
-    ]);
 }
 
 /// Two linear segments, 0 → 1 → 2, lasting `first` and `last`.
@@ -256,6 +225,7 @@ fn two_ramps(first: Duration, last: Duration) -> Keyframes<f64> {
         .expect("fits")
 }
 
+#[test]
 fn huge_segments_keep_interior_progress() {
     let half = Duration::MAX / 2;
     let track = two_ramps(half, half);
@@ -266,6 +236,7 @@ fn huge_segments_keep_interior_progress() {
     assert_eq!(track.transform(1.0), 2.0);
 }
 
+#[test]
 fn tiny_last_segment_reaches_its_end_and_interior() {
     let track = two_ramps(Duration::from_secs(1), Duration::from_nanos(10));
     assert_close(
@@ -276,26 +247,16 @@ fn tiny_last_segment_reaches_its_end_and_interior() {
     assert_eq!(track.transform(1.0), 2.0);
 }
 
+#[test]
 fn tiny_first_segment_keeps_its_interior() {
     let track = two_ramps(Duration::from_nanos(10), Duration::from_secs(1));
     assert_eq!(track.value_at(Duration::ZERO), 0.0);
     assert_close(track.value_at(Duration::from_nanos(5)), 0.5, "5 of 10 ns");
 }
 
-#[test]
-fn keyframes_extreme_durations_keep_relative_progress() {
-    crate::run_table(&[
-        ("huge segments", huge_segments_keep_interior_progress),
-        (
-            "tiny last segment",
-            tiny_last_segment_reaches_its_end_and_interior,
-        ),
-        ("tiny first segment", tiny_first_segment_keeps_its_interior),
-    ]);
-}
-
 // ---- build errors -----------------------------------------------------------
 
+#[test]
 fn zero_total() {
     let error = Keyframes::builder(0.0, Duration::ZERO)
         .build()
@@ -303,6 +264,7 @@ fn zero_total() {
     assert_eq!(error, KeyframesError::ZeroTotal);
 }
 
+#[test]
 fn overrun() {
     let error = Keyframes::builder(0.0, ms(100))
         .to(1.0, ms(60), Linear)
@@ -319,6 +281,7 @@ fn overrun() {
     );
 }
 
+#[test]
 fn duration_overflow() {
     let error = Keyframes::builder(0.0, Duration::MAX)
         .hold(Duration::MAX)
@@ -328,6 +291,7 @@ fn duration_overflow() {
     assert_eq!(error, KeyframesError::DurationOverflow { index: 1 });
 }
 
+#[test]
 fn non_finite_start() {
     let error = Keyframes::builder(f64::INFINITY, ms(100))
         .build()
@@ -335,6 +299,7 @@ fn non_finite_start() {
     assert_eq!(error, KeyframesError::NonFiniteValue { index: 0 });
 }
 
+#[test]
 fn non_finite_keyframe() {
     let error = Keyframes::builder(0.0, ms(300))
         .to(1.0, ms(100), Linear)
@@ -345,25 +310,13 @@ fn non_finite_keyframe() {
     assert_eq!(error, KeyframesError::NonFiniteValue { index: 3 });
 }
 
+#[test]
 fn non_finite_jump() {
     let error = Keyframes::builder(0.0, ms(100))
         .jump(f64::NEG_INFINITY)
         .build()
         .expect_err("the track is invalid");
     assert_eq!(error, KeyframesError::NonFiniteValue { index: 1 });
-}
-
-#[test]
-fn keyframes_build_rejects_invalid_tracks() {
-    crate::run_table(&[
-        ("zero total", zero_total),
-        ("overrun", overrun),
-        ("duration overflow", duration_overflow),
-        ("non-finite start", non_finite_start),
-        ("non-finite keyframe", non_finite_keyframe),
-        ("non-finite jump", non_finite_jump),
-        ("panicking drops", panicking_drops_keep_the_validation_error),
-    ]);
 }
 
 /// A keyframe value whose destructor panics.
@@ -397,6 +350,7 @@ impl MotionValue for Volatile {
 
 type VolatileBuild = fn() -> Result<Keyframes<Volatile>, KeyframesError>;
 
+#[test]
 fn panicking_drops_keep_the_validation_error() {
     let cases: [(VolatileBuild, KeyframesError); 3] = [
         (
@@ -440,6 +394,7 @@ fn panicking_drops_keep_the_validation_error() {
 
 // ---- non-finite samples -----------------------------------------------------
 
+#[test]
 fn nan_curve_publishes_segment_start() {
     let track = Keyframes::builder(0.0, ms(200))
         .to(1.0, ms(100), Linear)
@@ -449,6 +404,7 @@ fn nan_curve_publishes_segment_start() {
     assert_eq!(track.value_at(ms(150)), 1.0);
 }
 
+#[test]
 fn infinite_curve_publishes_segment_start() {
     let track = Keyframes::builder(2.0, ms(100))
         .to(3.0, ms(100), Broken(f64::INFINITY))
@@ -457,6 +413,7 @@ fn infinite_curve_publishes_segment_start() {
     assert_eq!(track.value_at(ms(50)), 2.0);
 }
 
+#[test]
 fn overflowing_cubic_stays_finite() {
     let track = Keyframes::builder(0.0, ms(300))
         .cubic(1e308, ms(100))
@@ -471,6 +428,7 @@ fn overflowing_cubic_stays_finite() {
     assert_eq!(track.value_at(ms(100)), 1e308);
 }
 
+#[test]
 fn overflowing_ramp_stays_finite() {
     let track = Keyframes::builder(1e308, ms(100))
         .to(-1e308, ms(100), Linear)
@@ -487,23 +445,6 @@ fn overflowing_ramp_stays_finite() {
 }
 
 #[test]
-fn keyframes_never_publish_non_finite() {
-    crate::run_table(&[
-        (
-            "large Hermite tangents cancel",
-            large_hermite_tangents_cancel,
-        ),
-        ("NaN curve", nan_curve_publishes_segment_start),
-        ("infinite curve", infinite_curve_publishes_segment_start),
-        ("overflowing cubic", overflowing_cubic_stays_finite),
-        ("overflowing ramp", overflowing_ramp_stays_finite),
-        (
-            "far-apart Catmull-Rom tangent",
-            far_apart_catmull_rom_tangent_survives,
-        ),
-    ]);
-}
-
 fn large_hermite_tangents_cancel() {
     let track = Keyframes::builder(-1e308, Duration::from_secs(102))
         .to(1.0, Duration::from_secs(1), Linear)
@@ -514,6 +455,7 @@ fn large_hermite_tangents_cancel() {
     assert_eq!(track.value_at(Duration::from_secs(51)), 1.5);
 }
 
+#[test]
 fn far_apart_catmull_rom_tangent_survives() {
     let track = Keyframes::builder(1e308, Duration::from_secs(2))
         .cubic(0.0, Duration::from_secs(1))
@@ -529,6 +471,7 @@ fn far_apart_catmull_rom_tangent_survives() {
 
 // ---- cubic segments ---------------------------------------------------------
 
+#[test]
 fn cubic_hits_a_late_keyframe_at_its_time() {
     // Keys (0, 0), (0.9 s, 0.5), (1 s, 1): a spline solved by time, not by
     // parameter, reads exactly 0.5 at 0.9 s.
@@ -541,6 +484,7 @@ fn cubic_hits_a_late_keyframe_at_its_time() {
     assert_eq!(track.value_at(Duration::from_secs(1)), 1.0);
 }
 
+#[test]
 fn rectangle_tracks_animate_bounds_without_normalizing() {
     for (start, end) in [
         (
@@ -585,6 +529,7 @@ fn rectangle_tracks_animate_bounds_without_normalizing() {
     }
 }
 
+#[test]
 fn cubic_hermite_midpoint() {
     // Keys 0, 1, 0 at 0, 1, 2 s. The end velocities are zero and the middle
     // tangent (0 − 0) / 2 s is zero, so each half is the Hermite basis
@@ -611,6 +556,7 @@ fn cubic_midpoint_after(curve: impl Curve + 'static) -> f64 {
     track.value_at(ms(1500))
 }
 
+#[test]
 fn steps_segment_hands_over_no_velocity() {
     // A jump has no finite derivative; a difference across it read ~3750.
     assert_close(
@@ -634,10 +580,12 @@ impl Curve for DeclaredFlat {
     }
 }
 
+#[test]
 fn custom_slope_seeds_the_next_cubic() {
     assert_close(cubic_midpoint_after(DeclaredFlat), 1.5, "declared flat end");
 }
 
+#[test]
 fn hold_and_jump_seed_zero_cubic_velocity() {
     let held = Keyframes::builder(1.0, ms(2000))
         .hold(ms(1000))
@@ -658,6 +606,7 @@ fn hold_and_jump_seed_zero_cubic_velocity() {
     }
 }
 
+#[test]
 fn cubic_borrows_the_following_eased_velocity() {
     // Square's incoming slope is zero. Its mirrored curve has incoming
     // slope two, so a two-unit rise in one second starts at four units/s.
@@ -691,6 +640,7 @@ fn cubic_borrows_the_following_eased_velocity() {
     }
 }
 
+#[test]
 fn cubic_before_hold_and_jump_has_zero_final_velocity() {
     let held = Keyframes::builder(0.0, ms(2000))
         .cubic(1.0, ms(1000))
@@ -707,38 +657,6 @@ fn cubic_before_hold_and_jump_has_zero_final_velocity() {
         assert_close(track.value_at(ms(250)), 5.0 / 32.0, label);
         assert_close(track.value_at(ms(500)), 0.5, label);
     }
-}
-
-#[test]
-fn cubic_keyframes_pass_through_keys() {
-    crate::run_table(&[
-        ("late keyframe", cubic_hits_a_late_keyframe_at_its_time),
-        (
-            "rectangle bounds preserve their geometry",
-            rectangle_tracks_animate_bounds_without_normalizing,
-        ),
-        ("Hermite midpoint", cubic_hermite_midpoint),
-        (
-            "steps hand over no velocity",
-            steps_segment_hands_over_no_velocity,
-        ),
-        (
-            "custom slope seeds the next cubic",
-            custom_slope_seeds_the_next_cubic,
-        ),
-        (
-            "hold and jump seed zero cubic velocity",
-            hold_and_jump_seed_zero_cubic_velocity,
-        ),
-        (
-            "cubic borrows following eased velocity",
-            cubic_borrows_the_following_eased_velocity,
-        ),
-        (
-            "cubic before hold and jump",
-            cubic_before_hold_and_jump_has_zero_final_velocity,
-        ),
-    ]);
 }
 
 /// The one-sided second-order derivative estimates of `track` at `at`.
@@ -878,10 +796,12 @@ fn stagger_rows_for(count: usize) {
     }
 }
 
+#[test]
 fn one_element() {
     stagger_rows_for(1);
 }
 
+#[test]
 fn four_elements() {
     stagger_rows_for(4);
     assert_eq!(
@@ -890,6 +810,7 @@ fn four_elements() {
     );
 }
 
+#[test]
 fn five_elements() {
     stagger_rows_for(5);
     assert_eq!(
@@ -898,6 +819,7 @@ fn five_elements() {
     );
 }
 
+#[test]
 fn huge_count_saturates() {
     let stagger = Stagger::new(Duration::from_secs(2), StaggerOrigin::First);
     assert_eq!(stagger.delay(usize::MAX, usize::MAX), Duration::MAX);
@@ -908,18 +830,9 @@ fn huge_count_saturates() {
     );
 }
 
-#[test]
-fn stagger_delays_follow_origin() {
-    crate::run_table(&[
-        ("n = 1", one_element),
-        ("n = 4", four_elements),
-        ("n = 5", five_elements),
-        ("huge_count_saturates", huge_count_saturates),
-    ]);
-}
-
 // ---- groups and stateless failure -------------------------------------------
 
+#[test]
 fn tracks_share_one_progress() {
     let total = Duration::from_secs(6);
     let rotation = Keyframes::builder(0.0, total)
@@ -945,10 +858,6 @@ fn tracks_share_one_progress() {
 }
 
 #[test]
-fn keyframes_group_shares_one_clock() {
-    crate::run_table(&[("three indicator tracks", tracks_share_one_progress)]);
-}
-
 fn panicking_curve_leaves_track_intact() {
     let track = Keyframes::builder(0.0, ms(100))
         .to(1.0, ms(100), PanicsLate)
@@ -958,9 +867,4 @@ fn panicking_curve_leaves_track_intact() {
     assert!(failed.is_err(), "the curve panics late in the segment");
     assert_close(track.value_at(ms(40)), 0.4, "the next query samples afresh");
     assert_eq!(track.value_at(ms(100)), 1.0);
-}
-
-#[test]
-fn keyframes_survive_panicking_curve() {
-    crate::run_table(&[("panicking curve", panicking_curve_leaves_track_intact)]);
 }

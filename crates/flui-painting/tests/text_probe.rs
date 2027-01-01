@@ -73,6 +73,7 @@ fn named(name: &str) -> TextPainter {
 /// A cell of a table asks for its widest and its narrowest width, a dry layout for its height
 /// and baseline in a box or two, and then it is laid out: that is one shaping, of a text the
 /// context keeps nothing of and of one it would keep the second time.
+#[test]
 pub(crate) fn a_text_asked_before_its_layout_is_shaped_once() {
     let fonts = fonts();
     let long = PROSE.repeat(60);
@@ -98,6 +99,7 @@ pub(crate) fn a_text_asked_before_its_layout_is_shaped_once() {
 
 /// A paragraph that is laid out answers for other boxes from its own shaping, as one under an
 /// `IntrinsicHeight` does at each width the window is dragged through.
+#[test]
 pub(crate) fn a_text_laid_out_answers_for_other_boxes_without_shaping() {
     let mut ctx = keeping_nothing(&fonts());
     let mut text = painter(TextSpan::new(PROSE.repeat(8)));
@@ -112,6 +114,7 @@ pub(crate) fn a_text_laid_out_answers_for_other_boxes_without_shaping() {
 
 /// Whatever was asked before, in whatever box, the answers are those of a painter asked
 /// first, and the layout that follows is that of a painter asked nothing.
+#[test]
 pub(crate) fn a_text_asked_before_answers_as_a_fresh_one() {
     let fonts = fonts();
     let mut fresh_ctx = keeping_nothing(&fonts);
@@ -146,6 +149,7 @@ pub(crate) fn a_text_asked_before_answers_as_a_fresh_one() {
 }
 
 /// Asking about other boxes leaves the layout the painter has as it was.
+#[test]
 pub(crate) fn asking_moves_no_line_of_the_layout() {
     let mut ctx = keeping_nothing(&fonts());
     for (name, mut text, len) in texts() {
@@ -159,6 +163,7 @@ pub(crate) fn asking_moves_no_line_of_the_layout() {
 }
 
 /// A text or a setting changed after a question is measured and laid out as it is now.
+#[test]
 pub(crate) fn a_change_after_a_question_is_what_the_next_one_reads() {
     type Change = fn(&mut TextPainter);
     let changes: [(&str, Change); 9] = [
@@ -213,6 +218,7 @@ pub(crate) fn a_change_after_a_question_is_what_the_next_one_reads() {
 
 /// A question asked with other fonts or in another size than the last one is not answered from
 /// what the last one shaped.
+#[test]
 pub(crate) fn a_question_under_other_fonts_or_sizes_is_shaped_for_them() {
     let fonts = fonts();
     let mut ctx = keeping_nothing(&fonts);
@@ -237,6 +243,7 @@ pub(crate) fn a_question_under_other_fonts_or_sizes_is_shaped_for_them() {
 
 /// A box no text fits in is refused, and so is a sizing without its answers yet. The next question is
 /// answered from the same shaping.
+#[test]
 pub(crate) fn a_refused_question_leaves_the_next_one_its_answer() {
     let mut ctx = keeping_nothing(&fonts());
     let text = painter(TextSpan::new(PROSE));
@@ -265,6 +272,7 @@ pub(crate) fn a_refused_question_leaves_the_next_one_its_answer() {
 
 /// A measured text holds the sizes it was shaped at, so the next question is answered though
 /// nothing else keeps them.
+#[test]
 pub(crate) fn a_measured_text_is_answered_at_the_sizes_it_was_shaped_at() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     let request = TextSizeRequest {
@@ -300,6 +308,7 @@ const BOXES_OF_A_LABEL: [f64; 7] = [WIDE, 180.0, 61.0, WIDE, 40.0, 61.0, 180.0];
 
 /// A text on one line is kept as its glyphs and shaped again the first time a box breaks it,
 /// asked of it or laid out in, and never after that; in the boxes it fits it is not shaped again.
+#[test]
 pub(crate) fn a_label_is_shaped_again_once() {
     const TEXT: &str = "Margaret Hamilton";
     type Use = fn(&mut TextPainter, &mut TextContext, f64);
@@ -365,6 +374,7 @@ pub(crate) fn a_label_is_shaped_again_once() {
 
 /// A painter that has the lines of a text keeps them in a box the context has it in as a label alone,
 /// and shapes nothing more: here the context has dropped its texts, and kept that one again since.
+#[test]
 pub(crate) fn a_painter_keeps_the_lines_only_it_has() {
     const TEXT: &str = "Margaret Hamilton";
     let shaped_after = |lay_out: fn(&mut TextContext, &mut TextPainter)| {
@@ -398,6 +408,7 @@ pub(crate) fn a_painter_keeps_the_lines_only_it_has() {
 }
 
 /// A label a measurement was lent answers the layout after it, though the context has dropped its own.
+#[test]
 pub(crate) fn a_measured_label_is_laid_out_as_it_is() {
     for width in [WIDE, 180.0] {
         let mut ctx = TextContext::new(&fonts());

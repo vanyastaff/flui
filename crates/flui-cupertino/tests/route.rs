@@ -79,7 +79,8 @@ fn next_page() -> BoxedView {
     ColoredBox::new(NEXT_PAGE).into_view().boxed()
 }
 
-pub fn cupertino_route_does_not_slide_under_reduced_motion() {
+#[test]
+fn cupertino_route_does_not_slide_under_reduced_motion() {
     use flui_sdk::animation::MotionPolicy;
     use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
     use flui_sdk::widgets::GestureDetector;
@@ -148,7 +149,8 @@ fn edge_shadows(drawn: &DrawList) -> Vec<f64> {
 /// -        let shadowed = DecoratedBoxTransition::new(Rc::new(edge_shadow), child);
 /// +        let shadowed = child;
 /// ```
-pub fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
+#[test]
+fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
     push_next(&slot);
@@ -246,7 +248,8 @@ fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
 /// -                    SharedCurve::new(curves::FAST_EASE_IN_TO_SLOW_EASE_OUT),
 /// +                    SharedCurve::new(curves::LINEAR),
 /// ```
-pub fn cupertino_app_slides_a_page_in_from_off_the_right_edge_over_500ms() {
+#[test]
+fn cupertino_app_slides_a_page_in_from_off_the_right_edge_over_500ms() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
     push_next(&slot);
@@ -322,7 +325,8 @@ fn barrier_opacities(drawn: &DrawList) -> Vec<f32> {
 /// -            let progress = BARRIER_CURVE.transform(value);
 /// +            let progress = 1.0;
 /// ```
-pub fn cupertino_app_dims_the_page_below_while_the_next_slides_over_it() {
+#[test]
+fn cupertino_app_dims_the_page_below_while_the_next_slides_over_it() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
     assert!(
@@ -355,7 +359,8 @@ pub fn cupertino_app_dims_the_page_below_while_the_next_slides_over_it() {
 /// -        true
 /// +        false
 /// ```
-pub fn cupertino_app_page_pops_on_an_edge_swipe() {
+#[test]
+fn cupertino_app_page_pops_on_an_edge_swipe() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
     push_next(&slot);
@@ -424,7 +429,8 @@ impl StatelessView for OpensNext {
 /// -        true
 /// +        false
 /// ```
-pub fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
+#[test]
+fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
     let router = Router::new(Screen::Home, |screen: &Screen, _ctx| match screen {
         Screen::Home => OpensNext.boxed(),
         Screen::Next => Text::new("Next page").boxed(),
@@ -454,7 +460,8 @@ pub fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
 
 /// The swipe that takes a pushed page back is no finding, by the word its strip gives, and it leaves nothing on the page for
 /// a reader to stop at. A card on the page that drags to the side has no other way of its own.
-pub fn the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is() {
+#[test]
+fn the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is() {
     use flui_protocol::audit::AuditRule;
     use flui_protocol::wire::Role;
     use flui_sdk::widgets::{Center, DragSlot, GestureDetector};

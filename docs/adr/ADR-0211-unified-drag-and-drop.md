@@ -6,7 +6,7 @@
   `FluiView.startDragAndDrop` (API 24) with the whole clip at the start; a drag from another app
   permits a copy; `OnReceiveContentListener` receives only pasted and keyboard text.
 - **Date:** 2026-10-13
-- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{nested_scroll,drag_and_drop}.rs`.
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{nested_scroll,drag_and_drop}.rs`; 2027-01-01: Consequences and verification names `crates/flui-runtime/tests/contracts/drag_drop.rs` directly.
 - **Amended:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
   §4: a start that cannot reach the OS fails with `DragError::Unsupported`, which says why
   (`NotOnThisPlatform` with no drag source or for a contact the OS loop cannot carry,
@@ -248,7 +248,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
   `autoscroll_finds_the_target_scrolled_under_a_resting_pointer`, and the
   input-path matrix test `draggable_and_drop_target_by_every_path`;
   `reorder_never_mints_an_offer` comes with `ReorderableList`;
-  `crates/flui-runtime/tests/` holds `drag_and_drop_reaches_the_runtime`, whose
+  `crates/flui-runtime/tests/contracts/drag_drop.rs` holds the runtime drag-and-drop scenarios, whose
   `a_drag_between_runtimes_delivers_serialized_representations_only` runs two runtimes of one
   host sharing its nonce, and whose `a_drag_crosses_into_a_sibling_window_on_its_capture`,
   `closing_the_source_window_cancels_the_drag_over_its_sibling`,

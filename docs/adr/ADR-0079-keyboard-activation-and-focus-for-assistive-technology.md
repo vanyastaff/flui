@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-09-23)
 - **Date:** 2026-09-24
-- **Revised:** 2026-12-31: link confirmation tests run directly in `crates/flui-widgets/tests/text.rs`.
+- **Revised:** 2026-12-31: link confirmation tests run directly in `crates/flui-widgets/tests/text.rs`; 2027-01-01: held-key focus confirmation names `tests/focus_keys.rs` in `flui-interaction` and `tests/focus.rs` in `flui-widgets`.
 - **Superseded-by:** [ADR-0203](ADR-0203-semantics-vocabulary.md), in part: the semantics focus
   action. `Focus` and `Blur` are published and routed through the widget's owner-local action
   lane (ADR-0086 §3), so the focus node never crosses the `Send + Sync` handler seam; and
@@ -109,7 +109,7 @@ Amends §1 and the `Escape` item of "Not implemented"; the rest stands.
   node of a covered route hears it. The press's path is told instead, through
   `FocusNode::register_on_key_cancel`, and so is it when the window loses activation with the
   key held: a held-key consumer such as a keyboard scroll ends what the press began
-  (`keyboard_focus_contracts` in `flui-interaction` and `flui-widgets`).
+  (`tests/focus_keys.rs` in `flui-interaction` and `tests/focus.rs` in `flui-widgets`).
 - **Escape sends `DismissIntent`.** Only a dismissible surface answers it.
 - **Back sends `BackIntent`:** Alt+Left and `BrowserBack`, or Cmd+[ and `BrowserBack` on macOS and
   iOS (Option+Left moves by word there), once per press.

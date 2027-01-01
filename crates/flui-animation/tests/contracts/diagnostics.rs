@@ -163,6 +163,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Observer {
     }
 }
 
+#[test]
 fn transitions_follow_real_run_outcomes() {
     flui_testing::log_capture::disarm_interest_cache();
     let records = Arc::new(CrossThreadMutex::new(Vec::new()));
@@ -251,6 +252,7 @@ fn transitions_follow_real_run_outcomes() {
     }
 }
 
+#[test]
 fn filtered_diagnostics_do_not_emit() {
     flui_testing::log_capture::disarm_interest_cache();
     let records = Arc::new(CrossThreadMutex::new(Vec::new()));
@@ -291,6 +293,7 @@ fn filtered_diagnostics_do_not_emit() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_failures_preserve_delivery_and_recovery() {
     flui_testing::log_capture::disarm_interest_cache();
     let mut faults = Vec::new();
@@ -422,6 +425,7 @@ fn subscriber_failures_preserve_delivery_and_recovery() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_commands_preserve_committed_receipts() {
     struct CancelOnce(AtomicBool);
     impl<S: Subscriber> Layer<S> for CancelOnce {
@@ -480,6 +484,7 @@ fn subscriber_commands_preserve_committed_receipts() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn playback_and_motion_policy_changes_are_observable() {
     flui_testing::log_capture::disarm_interest_cache();
     let records = Arc::new(CrossThreadMutex::new(Vec::new()));
@@ -609,6 +614,7 @@ fn diagnostic_subscriber_retirement_contract() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn source_failure_survives_failed_observation_and_keeps_peers_deliverable() {
     struct CurveOnce(std::cell::Cell<bool>);
     impl flui_animation::Curve for CurveOnce {
@@ -677,71 +683,6 @@ fn source_failure_survives_failed_observation_and_keeps_peers_deliverable() {
         driver.tick_all(&clock.frame(Duration::from_millis(100)));
         assert!(original.is_complete() && peer_run.is_complete());
     });
-}
-
-#[test]
-fn animation_observation_contract() {
-    crate::run_table(&[
-        (
-            "run_outcomes_and_feature_boundary",
-            transitions_follow_real_run_outcomes,
-        ),
-        ("filtered_diagnostics", filtered_diagnostics_do_not_emit),
-        (
-            "rate_command_during_sampling",
-            a_rate_command_during_sampling_remains_pending,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_failure_matrix",
-            subscriber_failures_preserve_delivery_and_recovery,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_commands",
-            subscriber_commands_preserve_committed_receipts,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "motion_policy",
-            playback_and_motion_policy_changes_are_observable,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "source_failure_and_observer_close",
-            source_failure_survives_failed_observation_and_keeps_peers_deliverable,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_cancels_before_curve_sampling",
-            subscriber_cancellation_silences_the_displaced_curve,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_cancels_before_simulation_sampling",
-            subscriber_cancellation_silences_the_displaced_simulation,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_disposes_before_value_delivery",
-            subscriber_disposal_silences_value_delivery,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_listener_admission",
-            subscriber_listener_admission_waits_for_the_next_value,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "subscriber_registry_admission",
-            subscriber_registry_admission_waits_for_the_next_tick,
-        ),
-        #[cfg(feature = "diagnostics")]
-        (
-            "controller_dispatcher_identity",
-            controller_events_keep_their_owning_dispatcher,
-        ),
-    ]);
 }
 
 #[cfg(feature = "diagnostics")]
@@ -827,11 +768,13 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for AdmitFromSpan {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_listener_admission_waits_for_the_next_value() {
     observer_admission_round(&[Admission::Listener]);
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_registry_admission_waits_for_the_next_tick() {
     observer_admission_round(&[Admission::Controller, Admission::Child]);
 }
@@ -918,6 +861,7 @@ fn observer_admission_round(admissions: &[Admission]) {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn controller_events_keep_their_owning_dispatcher() {
     type Receipt = (Fields, Option<&'static str>);
     struct Capture(Arc<CrossThreadMutex<Vec<Receipt>>>);
@@ -985,6 +929,7 @@ fn controller_events_keep_their_owning_dispatcher() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_disposal_silences_value_delivery() {
     struct DisposeListeners {
         armed: Arc<AtomicBool>,
@@ -1081,6 +1026,7 @@ fn subscriber_disposal_silences_value_delivery() {
     assert!(failures.is_empty(), "disposal hooks failed: {failures:?}");
 }
 
+#[test]
 fn a_rate_command_during_sampling_remains_pending() {
     struct RateOnce(std::cell::Cell<bool>);
     impl flui_animation::Curve for RateOnce {
@@ -1118,11 +1064,13 @@ fn a_rate_command_during_sampling_remains_pending() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_cancellation_silences_the_displaced_curve() {
     subscriber_cancellation_silences_the_displaced_source(false);
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn subscriber_cancellation_silences_the_displaced_simulation() {
     subscriber_cancellation_silences_the_displaced_source(true);
 }
@@ -1259,6 +1207,7 @@ fn unbounded() -> flui_animation::DrivenController {
         .build_on(None)
 }
 
+#[test]
 fn a_disposed_controller_refuses_a_run() {
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let controller = owner.controller().clone();
@@ -1268,6 +1217,7 @@ fn a_disposed_controller_refuses_a_run() {
     });
 }
 
+#[test]
 fn a_mutation_during_build_is_refused() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -1285,6 +1235,7 @@ fn a_mutation_during_build_is_refused() {
     );
 }
 
+#[test]
 fn a_disposed_controller_tears_down_quietly() {
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let controller = owner.controller().clone();
@@ -1309,6 +1260,7 @@ fn a_disposed_controller_tears_down_quietly() {
     );
 }
 
+#[test]
 fn an_infinite_repeat_has_no_endpoint_to_finish() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let _run = owner.controller().repeat(RepeatMode::Restart);
@@ -1317,6 +1269,7 @@ fn an_infinite_repeat_has_no_endpoint_to_finish() {
     });
 }
 
+#[test]
 fn a_repeat_without_a_finite_range_is_refused() {
     let owner = unbounded();
     refuses(
@@ -1328,6 +1281,7 @@ fn a_repeat_without_a_finite_range_is_refused() {
     );
 }
 
+#[test]
 fn a_zero_gesture_extent_is_refused() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     refuses(
@@ -1339,6 +1293,7 @@ fn a_zero_gesture_extent_is_refused() {
     );
 }
 
+#[test]
 fn an_overflowing_gesture_velocity_is_refused() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     refuses(
@@ -1355,6 +1310,7 @@ fn an_overflowing_gesture_velocity_is_refused() {
     );
 }
 
+#[test]
 fn an_oscillating_fling_spring_is_refused() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let spring = SpringDescription::with_damping_ratio(1.0, 100.0, 0.5).expect("spring");
@@ -1365,6 +1321,7 @@ fn an_oscillating_fling_spring_is_refused() {
     );
 }
 
+#[test]
 fn an_unrepresentable_fling_is_refused() {
     let bounds = flui_animation::ValueRange::try_new(1e308, 1.1e308).expect("finite range");
     let owner = AnimationController::builder(Duration::from_secs(1))
@@ -1380,6 +1337,7 @@ fn an_unrepresentable_fling_is_refused() {
     });
 }
 
+#[test]
 fn a_nan_target_is_refused() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     refuses(
@@ -1391,6 +1349,7 @@ fn a_nan_target_is_refused() {
     );
 }
 
+#[test]
 fn a_run_toward_an_infinite_bound_is_refused() {
     let owner = unbounded();
     refuses("AnimationController::reverse", "unbounded_target", || {
@@ -1398,6 +1357,7 @@ fn a_run_toward_an_infinite_bound_is_refused() {
     });
 }
 
+#[test]
 fn an_overflowing_span_is_refused() {
     let owner = unbounded();
     owner
@@ -1457,12 +1417,14 @@ fn linear() -> MotionSpec {
     }
 }
 
+#[test]
 fn a_non_finite_initial_value_is_refused() {
     refuses("AnimatedValue::try_new", "non_finite_component", || {
         assert!(AnimatedValue::try_new(f64::NAN, linear(), None).is_err());
     });
 }
 
+#[test]
 fn an_invalid_rest_distance_is_refused() {
     let mut value = AnimatedValue::try_new(NegativeDistance(0.0), linear(), None).expect("value");
     let spring =
@@ -1474,6 +1436,7 @@ fn an_invalid_rest_distance_is_refused() {
 
 /// A later member's conversion ticks the frame and moves an earlier
 /// member's published seam.
+#[test]
 fn a_group_invalidated_while_preparing_is_refused() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -1504,6 +1467,7 @@ fn a_group_invalidated_while_preparing_is_refused() {
     });
 }
 
+#[test]
 fn a_group_whose_preparation_panicked_is_refused() {
     let mut left = AnimatedValue::try_new(0.0, linear(), None).expect("left");
     let mut right = AnimatedValue::try_new(
@@ -1537,6 +1501,7 @@ fn a_group_whose_preparation_panicked_is_refused() {
 /// A subscriber that panics on a refusal cannot replace the command's typed
 /// error, whether the event goes to the current dispatcher or, with
 /// `diagnostics`, to the dispatcher that owns the controller's span.
+#[test]
 fn a_panicking_refusal_subscriber_keeps_the_typed_error() {
     struct PanicOnRefusal;
     impl<S: Subscriber> Layer<S> for PanicOnRefusal {
@@ -1608,59 +1573,6 @@ fn a_panicking_span_clone_keeps_the_typed_error() {
             "a panic while naming the controller is contained"
         );
     });
-}
-
-#[test]
-fn refusal_diagnostic_contract() {
-    crate::run_table(&[
-        (
-            "a panicking subscriber keeps the typed error",
-            a_panicking_refusal_subscriber_keeps_the_typed_error,
-        ),
-        ("disposed", a_disposed_controller_refuses_a_run),
-        ("mutated_during_build", a_mutation_during_build_is_refused),
-        (
-            "disposed teardown",
-            a_disposed_controller_tears_down_quietly,
-        ),
-        (
-            "no_finite_endpoint",
-            an_infinite_repeat_has_no_endpoint_to_finish,
-        ),
-        (
-            "invalid_repeat_range",
-            a_repeat_without_a_finite_range_is_refused,
-        ),
-        ("invalid_extent", a_zero_gesture_extent_is_refused),
-        (
-            "velocity_overflow",
-            an_overflowing_gesture_velocity_is_refused,
-        ),
-        (
-            "underdamped_fling_spring",
-            an_oscillating_fling_spring_is_refused,
-        ),
-        ("simulation", an_unrepresentable_fling_is_refused),
-        ("non_finite_input", a_nan_target_is_refused),
-        (
-            "unbounded_target",
-            a_run_toward_an_infinite_bound_is_refused,
-        ),
-        ("span_overflow", an_overflowing_span_is_refused),
-        (
-            "non_finite_component",
-            a_non_finite_initial_value_is_refused,
-        ),
-        ("component_simulation", an_invalid_rest_distance_is_refused),
-        (
-            "reentrant_motion",
-            a_group_invalidated_while_preparing_is_refused,
-        ),
-        (
-            "admission_aborted",
-            a_group_whose_preparation_panicked_is_refused,
-        ),
-    ]);
 }
 
 /// Controller spans and the refusals parented to them.
@@ -1798,6 +1710,7 @@ fn bound_run() -> (
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn a_run_ticked_to_its_end_settles_on_its_clock() {
     let reasons = settle_reasons(|| {
         let (driver, mut clock, _owner) = bound_run();
@@ -1807,6 +1720,7 @@ fn a_run_ticked_to_its_end_settles_on_its_clock() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn a_run_settled_by_reduced_motion_says_so() {
     let reasons = settle_reasons(|| {
         let (driver, mut clock, _owner) = bound_run();
@@ -1817,6 +1731,7 @@ fn a_run_settled_by_reduced_motion_says_so() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn a_run_settled_by_an_exhausted_clock_says_so() {
     let reasons = settle_reasons(|| {
         let (driver, mut clock, _owner) = bound_run();
@@ -1826,27 +1741,13 @@ fn a_run_settled_by_an_exhausted_clock_says_so() {
 }
 
 #[cfg(feature = "diagnostics")]
+#[test]
 fn a_finished_run_was_stopped() {
     let reasons = settle_reasons(|| {
         let (_registry, _clock, owner) = bound_run();
         owner.controller().finish().expect("finite run");
     });
     assert_eq!(reasons, ["stopped"]);
-}
-
-/// A completion receipt says why its run settled.
-#[cfg(feature = "diagnostics")]
-#[test]
-fn completion_receipts_state_why_the_run_settled() {
-    crate::run_table(&[
-        ("clock", a_run_ticked_to_its_end_settles_on_its_clock),
-        ("reduced_motion", a_run_settled_by_reduced_motion_says_so),
-        (
-            "exhausted_clock",
-            a_run_settled_by_an_exhausted_clock_says_so,
-        ),
-        ("stopped", a_finished_run_was_stopped),
-    ]);
 }
 
 /// `(phase, payload, label)` of each contained-panic report; the layer

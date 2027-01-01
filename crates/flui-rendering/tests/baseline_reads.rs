@@ -125,6 +125,7 @@ fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
 /// puts the new baseline on its line. An aligner that reads the ideographic baseline of a leaf
 /// that has no alphabetic one is left alone when that line holds, so a read is compared by its
 /// kind.
+#[test]
 pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
     for case in [
         "direct",

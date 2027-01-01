@@ -34,7 +34,8 @@ fn button_window() -> TestWindow {
 /// `.style(..)` override on the widget itself must resolve over the theme's
 /// `elevated_button_theme` (`widget_style ?? theme_style ?? default`), read as the colour of the
 /// Material surface the button composes.
-pub fn widget_level_style_wins_over_the_elevated_button_theme() {
+#[test]
+fn widget_level_style_wins_over_the_elevated_button_theme() {
     let themed_background = Color::rgb(1, 1, 1);
     let widget_background = Color::rgb(9, 9, 9);
     let mut theme = ThemeData::light();
@@ -74,7 +75,8 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
 /// A button rebuilt under another theme takes that theme's defaults: the
 /// default style the button keeps between builds follows the theme it was
 /// computed from, read as the colour of the Material surface it composes.
-pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
+#[test]
+fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
     let themed = |surface: Color| {
         let mut theme = ThemeData::light();
         theme.color_scheme.surface_container_low = surface;
@@ -105,7 +107,8 @@ pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
 /// A `FilledButton` turned tonal under the same theme data takes the tonal
 /// table's defaults: the theme is the same `Rc`, so only the table tells the
 /// two default styles apart.
-pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
+#[test]
+fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
     let mut theme = ThemeData::light();
     let (filled, tonal) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
     theme.color_scheme.primary = filled;
@@ -156,7 +159,8 @@ pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
 /// One button, one label: the child `Text`'s `RenderParagraph` label merges
 /// into the button node `ButtonStyleButtonCore` describes on its well,
 /// rather than forming a second, separate node.
-pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
+#[test]
+fn elevated_button_with_text_child_announces_one_labelled_button_node() {
     let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
@@ -184,7 +188,8 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
 /// The button is one node whatever its state: enabled, it offers the click
 /// and the focus a screen reader acts on; disabled, it says so and offers
 /// no click. Either way it covers the button's box and has no child node.
-pub fn style_button_is_one_button_node_enabled_or_disabled() {
+#[test]
+fn style_button_is_one_button_node_enabled_or_disabled() {
     for enabled in [true, false] {
         let name = if enabled { "enabled" } else { "disabled" };
         let mut button = ElevatedButton::new(Text::new("Save"));
@@ -229,7 +234,8 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
 /// application names it, since the end's audit refuses an unnamed control: a toggle by a
 /// `Semantics` label around it, whose node the toggle joins and keeps its identifier on
 /// (ADR-0407 §3), and the icon button by its icon's label.
-pub fn material_controls_publish_their_identifier() {
+#[test]
+fn material_controls_publish_their_identifier() {
     use flui_material::{
         Checkbox, Chip, FilledButton, FilterChip, IconButton, InputDecoration, OutlinedButton,
         Radio, Switch, TextButton, TextField,
@@ -362,7 +368,8 @@ pub fn material_controls_publish_their_identifier() {
 
 /// A button wider and taller than its label holds it at its centre, whichever kind of button it is, and
 /// where the style says otherwise there: the button's own style first, then the theme's.
-pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
+#[test]
+fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
     /// Where the painted label's centre is from the centre of the window, which the button fills.
     fn offset(button: impl IntoView, theme: ThemeData) -> (f64, f64) {
         let mut t = Tester::mount_in(Theme::new(theme, button), button_window());
@@ -429,7 +436,8 @@ pub fn a_label_sits_at_the_centre_of_a_larger_button_or_where_the_style_says() {
 /// A control whose label is one text with a widget among its words is named by the words, as one
 /// whose label is a text alone: by its contents, where the text stays a node below it, or by what
 /// it merges.
-pub fn a_control_is_named_by_the_words_beside_a_widget_in_its_label() {
+#[test]
+fn a_control_is_named_by_the_words_beside_a_widget_in_its_label() {
     use flui_material::{DefaultTabController, Material, Switch, Tab, TabBar};
     use flui_sdk::view::{BoxedView, ViewExt};
     use flui_sdk::widgets::{InlineContentBuilder, MergeSemantics, Row, SizedBox};

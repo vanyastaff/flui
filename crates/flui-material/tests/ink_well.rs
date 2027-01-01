@@ -69,7 +69,8 @@ fn something_focused(t: &mut Tester) -> bool {
         .any(|node| node.focused)
 }
 
-pub fn press_highlight_lasts_its_delay_under_reduced_motion() {
+#[test]
+fn press_highlight_lasts_its_delay_under_reduced_motion() {
     use flui_sdk::animation::MotionOverride;
     let states = WidgetStatesController::default();
     let mut t = Tester::mount_in(
@@ -99,7 +100,8 @@ pub fn press_highlight_lasts_its_delay_under_reduced_motion() {
 
 /// A tap, then Enter on the focused well, each write the probe's signal at dispatch; the frames
 /// the tap plays rebuild the reader with the first value before the key comes.
-pub fn pointer_and_keyboard_activation_write_the_owning_signal() {
+#[test]
+fn pointer_and_keyboard_activation_write_the_owning_signal() {
     let node = FocusNode::with_debug_label("writer-activation");
     let child_node = Rc::clone(&node);
     let probe = common::SignalProbe::new(move |signals| {
@@ -120,7 +122,8 @@ pub fn pointer_and_keyboard_activation_write_the_owning_signal() {
     t.finish();
 }
 
-pub fn disabled_ink_well_does_not_fire_a_tap_callback() {
+#[test]
+fn disabled_ink_well_does_not_fire_a_tap_callback() {
     // Mutation-honest companion to the enabled case above: this test only
     // proves something if a *would-be* tap on a disabled InkWell is
     // observably inert. It mounts with no `on_tap` at all (there is nothing
@@ -149,7 +152,8 @@ pub fn disabled_ink_well_does_not_fire_a_tap_callback() {
 /// to `on_pressed` — no separate writer bridge. The write lands at dispatch
 /// and the signal's reader rebuilds on the next frame. That the key was handled is read as the
 /// write it made.
-pub fn enter_on_a_focused_elevated_button_writes_a_signal_and_rebuilds_its_reader() {
+#[test]
+fn enter_on_a_focused_elevated_button_writes_a_signal_and_rebuilds_its_reader() {
     use flui_material::ElevatedButton;
 
     let probe = common::SignalProbe::new(|signals| {
@@ -229,7 +233,8 @@ fn click(t: &mut Tester, x: f64, y: f64) {
 /// `Focused` is the focus the well holds and `FocusVisible` the focus a user
 /// can see: focus taken after a click is held and not shown, neither as the
 /// state nor as a ring, and the next key shows both, in the theme's ring style.
-pub fn a_well_shows_focus_only_when_the_keyboard_is_in_use() {
+#[test]
+fn a_well_shows_focus_only_when_the_keyboard_is_in_use() {
     let node = FocusNode::with_debug_label("visible-focus");
     let states = WidgetStatesController::default();
     let mut t = Tester::mount_in(
@@ -266,7 +271,8 @@ pub fn a_well_shows_focus_only_when_the_keyboard_is_in_use() {
 }
 
 /// A checkbox shows its focus with the M3 halo, so it draws no ring.
-pub fn a_checkbox_shows_focus_with_its_halo_not_a_ring() {
+#[test]
+fn a_checkbox_shows_focus_with_its_halo_not_a_ring() {
     let mut t = Tester::mount_in(
         themed(
             Semantics::new()
@@ -388,7 +394,8 @@ fn logging(log: &TapLog, entry: &'static str) -> OnTap {
 /// /crates/flui-widgets/src/interaction/node.rs
 /// -                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
 /// ```
-pub fn ink_well_a11y_tree_matches_wrappers() {
+#[test]
+fn ink_well_a11y_tree_matches_wrappers() {
     use flui_sdk::widgets::Column;
 
     for enabled in [true, false] {
@@ -471,7 +478,8 @@ fn make_contact(t: &mut Tester, contact: Contact, x: f64, y: f64) {
 /// -            .recognizers(self.recognizers.recognizer_set(None));
 /// +            ;
 /// ```
-pub fn ink_well_contests_like_gesture_detector() {
+#[test]
+fn ink_well_contests_like_gesture_detector() {
     use flui_sdk::widgets::{Column, SingleChildScrollView};
 
     for made_contact in [
@@ -564,7 +572,8 @@ pub fn ink_well_contests_like_gesture_detector() {
 /// -        let actions = self.actions.as_ref()?;
 /// +        let actions = self.actions.as_ref().filter(|_| self.operable())?;
 /// ```
-pub fn a_disabled_ink_well_is_disabled_in_every_part() {
+#[test]
+fn a_disabled_ink_well_is_disabled_in_every_part() {
     use flui_sdk::widgets::{
         Action as IntentAction, ActionOutcome, Actions, ActivateIntent, Focus, GestureDetector,
         Stack,
@@ -709,7 +718,8 @@ impl ViewState<ToggledWell> for ToggledWellState {
 /// -            failure.contain(|| replaced.write(WRITTEN, WidgetStates::NONE));
 /// +            let _ = replaced;
 /// ```
-pub fn a_replaced_controller_keeps_no_disabled() {
+#[test]
+fn a_replaced_controller_keeps_no_disabled() {
     let enabled = flui_testing::widgets::SharedSignal::new(false);
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
     let first = flui_testing::widgets::SharedSignal::new(true);
@@ -761,7 +771,8 @@ pub fn a_replaced_controller_keeps_no_disabled() {
 /// -                drop(outgoing);
 /// -            }
 /// ```
-pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
+#[test]
+fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
     let first = flui_testing::widgets::SharedSignal::new(true);
@@ -870,7 +881,8 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 /// +        std::mem::forget(Rc::clone(&core));
 ///          let tap = Rc::new(press_feedback(&core, self.presses()));
 /// ```
-pub fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
+#[test]
+fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
     let shown = flui_testing::widgets::SharedSignal::new(true);
     let calls = Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
@@ -988,15 +1000,16 @@ impl ViewState<SwitchedControl> for SwitchedControlState {
 /// and its frame runs one build more than the elements it builds.
 /// ```diff
 /// src/button_style_button.rs
-/// -        if new_view.is_interactive() != old_view.is_interactive() {
-/// -            self.states
-/// -                .update(WidgetState::Disabled, !new_view.is_interactive());
-/// -        }
+/// -                if interactive_changed {
+/// -                    self.states
+/// -                        .update(WidgetState::Disabled, !new_view.is_interactive());
+/// -                }
 /// ```
 ///
 /// Each control carries the name an application gives it, so the end of the test finds every
 /// control named.
-pub fn a_control_turned_off_or_on_builds_each_element_once() {
+#[test]
+fn a_control_turned_off_or_on_builds_each_element_once() {
     use flui_material::{Chip, ElevatedButton, FloatingActionButton, Radio, Switch};
 
     let cases: [(&str, SwitchedBuild); 7] = [
@@ -1091,7 +1104,8 @@ pub fn a_control_turned_off_or_on_builds_each_element_once() {
 /// -        if !self.painted.get() && self.is_active() {
 /// +        if true {
 /// ```
-pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() {
+#[test]
+fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() {
     let states = WidgetStatesController::default();
     let mut t = Tester::mount_in(
         themed(
@@ -1168,7 +1182,8 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
 /// -            .behavior(HitTestBehavior::Opaque)
 /// +            .behavior(HitTestBehavior::Translucent)
 /// ```
-pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
+#[test]
+fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
     use flui_sdk::painting::Alignment;
     use flui_sdk::rendering::HitTestBehavior;
     use flui_sdk::widgets::{Align, GestureDetector, Listener, Stack};
@@ -1216,7 +1231,8 @@ pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
 /// fire the tap, a long press does not fire it either, and the secondary button fires only
 /// its own. Flutter 3.50.1's `InkWell` gives the same answers (`ink_well.dart`'s
 /// `handleTap`, `handleDoubleTap`, `handleLongPress`, `handleSecondaryTap`).
-pub fn each_press_of_a_well_reaches_its_own_handler() {
+#[test]
+fn each_press_of_a_well_reaches_its_own_handler() {
     type Act = fn(&mut Tester);
     let cases: [(&str, Act, &[&str]); 4] = [
         ("tap", |t| t.tap(&find::text("Well")), &["tap"]),
@@ -1263,7 +1279,8 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
 
 /// A well whose only handler is a press other than the tap is enabled and answers that press:
 /// Flutter's `isWidgetEnabled` counts every press callback, not only `onTap`.
-pub fn a_well_with_only_another_press_is_enabled() {
+#[test]
+fn a_well_with_only_another_press_is_enabled() {
     type Mount = fn(InkWell, TapLog) -> InkWell;
     type Act = fn(&mut Tester);
     let cases: [(&str, Mount, Act); 3] = [
@@ -1316,7 +1333,8 @@ pub fn a_well_with_only_another_press_is_enabled() {
 /// primary press only while one of its primary presses has a handler and the secondary button
 /// only while its secondary tap has one, as Flutter 3.50.1's `InkWell` wires its detector
 /// (`_primaryButtonEnabled`, `_secondaryButtonEnabled`).
-pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
+#[test]
+fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
     type Mount = fn(InkWell) -> InkWell;
     type Act = fn(&mut Tester);
     let cases: [(&str, Mount, Act); 2] = [
@@ -1366,7 +1384,8 @@ fn double_tap(t: &mut Tester) {
 /// A rebuild that adds a press the well did not take gives it the recognizer for it, and one
 /// that takes the press away removes it, so the press goes to the detector around the well
 /// again: the well's presses, the tap among them, follow its view.
-pub fn a_rebuild_changes_the_presses_a_well_answers() {
+#[test]
+fn a_rebuild_changes_the_presses_a_well_answers() {
     let log: TapLog = Rc::default();
     let presses = flui_testing::widgets::SharedSignal::new(Presses {
         tap: true,

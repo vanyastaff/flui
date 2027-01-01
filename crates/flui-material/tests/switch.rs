@@ -46,7 +46,8 @@ fn themed(switch: Switch) -> Theme {
     )
 }
 
-pub fn tap_fires_on_changed_with_the_flipped_value() {
+#[test]
+fn tap_fires_on_changed_with_the_flipped_value() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
     let mut t = Tester::mount_in(
@@ -72,7 +73,8 @@ pub fn tap_fires_on_changed_with_the_flipped_value() {
 /// switch's own swallow is read as its node's disabled state and the tap the agent refuses on
 /// it; the `InkWell`-level swallow behavior itself is proven by `tests/ink_well.rs`'s
 /// disabled-state coverage.
-pub fn disabled_switch_swallows_a_tap_then_resyncs_once_a_handler_is_added() {
+#[test]
+fn disabled_switch_swallows_a_tap_then_resyncs_once_a_handler_is_added() {
     let taps = Rc::new(RefCell::new(0_u32));
     let switch = find::text("Wi-Fi");
 
@@ -97,7 +99,8 @@ pub fn disabled_switch_swallows_a_tap_then_resyncs_once_a_handler_is_added() {
     t.finish();
 }
 
-pub fn mounted_switch_exports_its_role_and_toggle_state() {
+#[test]
+fn mounted_switch_exports_its_role_and_toggle_state() {
     for (value, expected) in [(false, Checked::False), (true, Checked::True)] {
         let mut t = Tester::mount_in(
             themed(Switch::new(value).on_changed(|_ctx, _| {})),
@@ -188,7 +191,8 @@ fn strictly_between(value: f64, a: f64, b: f64) -> bool {
 /// Half way through a toggle the thumb centre, the thumb radius and the
 /// track colour are each strictly between their off and on values; right
 /// to left mirrors the thumb's travel about the track's centre.
-pub fn a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl() {
+#[test]
+fn a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl() {
     let mut halves = Vec::new();
     for (direction, off_x, on_x) in [
         (TextDirection::Ltr, THUMB_START_X, THUMB_END_X),
@@ -234,7 +238,8 @@ pub fn a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl() 
 
 /// Turning a switch back off part way through turning it on continues from
 /// the shown thumb position instead of jumping to an end.
-pub fn reversing_a_toggle_mid_flight_continues_from_the_shown_position() {
+#[test]
+fn reversing_a_toggle_mid_flight_continues_from_the_shown_position() {
     let mut t = Tester::mount_in(animated_switch(false, TextDirection::Ltr), switch_window());
     t.replace_root(animated_switch(true, TextDirection::Ltr));
     t.pump_for(HALF_TOGGLE);
@@ -275,7 +280,8 @@ pub fn reversing_a_toggle_mid_flight_continues_from_the_shown_position() {
 
 /// Under reduced motion the first frame after a toggle shows the new value,
 /// where full motion is still at the start of its run.
-pub fn reduced_motion_shows_a_toggle_on_its_first_frame() {
+#[test]
+fn reduced_motion_shows_a_toggle_on_its_first_frame() {
     let (mut t, _) = toggled_on(TextDirection::Ltr, MotionOverride::Full);
     let full = painted_switch(&mut t);
     t.finish();

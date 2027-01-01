@@ -118,6 +118,7 @@ impl RenderSliver for FixedSliver {
     }
 }
 
+#[test]
 pub(crate) fn viewport_lays_out_forward_slivers_and_applies_content_dimensions() {
     let viewport = RenderViewport::with_offset(
         AxisDirection::TopToBottom,
@@ -176,6 +177,7 @@ pub(crate) fn viewport_lays_out_forward_slivers_and_applies_content_dimensions()
 /// A position seeded past content that fits the viewport is clamped by the
 /// first layout, although the extents it reports equal the position's initial
 /// `0.0` pair: under either viewport, with a sliver or with none.
+#[test]
 pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout() {
     #[derive(Debug, Clone, Copy)]
     enum Viewport {
@@ -251,6 +253,7 @@ pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_l
 /// `0.0` pair: called directly, as a `ScrollController` does, and through a
 /// layout proposal. A proposal taken before them is stale, since accepting it
 /// would take them back.
+#[test]
 pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initial_ones() {
     use flui_rendering::error::RenderError;
     use flui_rendering::view::ViewportLayout as _;
@@ -288,6 +291,7 @@ pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initi
 /// A position seeded with a NaN starts at zero, before any extents and after them: a NaN names no
 /// place, and no extents could clamp it into their range. An infinite seed names an end, which the
 /// first extents give.
+#[test]
 pub(crate) fn a_position_seeded_with_a_nan_starts_at_zero() {
     for (seed, start, bounded) in [
         (f64::NAN, 0.0, 0.0),
@@ -308,6 +312,7 @@ pub(crate) fn a_position_seeded_with_a_nan_starts_at_zero() {
 
 /// A sliver reports its painted area in its own paint coordinates; the
 /// viewport's scroll places it in the window.
+#[test]
 pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {
     let viewport = RenderViewport::with_offset(
         AxisDirection::TopToBottom,
@@ -355,6 +360,7 @@ pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {
 // 0` for the reverse group, so its physical offset —
 // `size - layout_offset(0) - paint_extent(40) == size - 40` on the
 // paint-origin axis — is EXACTLY the old all-reverse row's expected value.
+#[test]
 pub(crate) fn viewport_positions_first_sliver_for_axis_and_growth_matrix() {
     let cases = [
         (

@@ -50,7 +50,8 @@ fn panics_once() -> impl Fn() + 'static {
 /// A position observer panicking while a tab change moves the position does
 /// not keep the committed index from its listeners: they hear it, and the
 /// observer's panic still reaches the caller.
-pub fn a_panicking_position_observer_does_not_hide_the_index_change() {
+#[test]
+fn a_panicking_position_observer_does_not_hide_the_index_change() {
     let controller = TabController::new(3, 0);
     let heard = Rc::new(Cell::new(0));
     let counter = Rc::clone(&heard);
@@ -72,7 +73,8 @@ pub fn a_panicking_position_observer_does_not_hide_the_index_change() {
 /// An observer that re-enters the controller while another observer of the
 /// same notification panics: the nested change is applied before the panic
 /// leaves, so it cannot overwrite the next change.
-pub fn a_nested_change_beside_a_panicking_observer_does_not_outlive_it() {
+#[test]
+fn a_nested_change_beside_a_panicking_observer_does_not_outlive_it() {
     let controller = TabController::new(4, 0);
     let reentered = Rc::new(Cell::new(false));
     let nested = {
@@ -186,7 +188,8 @@ pub(crate) fn painted_indicator(t: &mut Tester) -> (f64, f64) {
 
 /// A real tap on the second (of two, equal-width) tabs reaches the controller
 /// through [`flui_material::InkWell`]'s dispatch.
-pub fn tap_sets_the_controller_index_through_real_pointer_dispatch() {
+#[test]
+fn tap_sets_the_controller_index_through_real_pointer_dispatch() {
     let controller = TabController::new(2, 0);
     let mut t = mount_in(
         themed(
@@ -221,7 +224,8 @@ impl Drop for PanicsOnDrop {
 /// owner of its captures to the delivery's snapshot; that owner's destruction
 /// panicking must neither lose the listener's own failure nor skip the
 /// listeners after it.
-pub fn a_listener_that_removes_itself_and_panics_does_not_skip_the_rest() {
+#[test]
+fn a_listener_that_removes_itself_and_panics_does_not_skip_the_rest() {
     let controller = TabController::new(3, 0);
     let own = Rc::new(RefCell::new(None::<flui_sdk::foundation::Subscription>));
     let capture = PanicsOnDrop;
@@ -266,7 +270,8 @@ impl flui_sdk::animation::Curve for VerticalStart {
     }
 }
 
-pub fn a_refused_motion_still_lands_on_the_committed_index() {
+#[test]
+fn a_refused_motion_still_lands_on_the_committed_index() {
     let controller = TabController::new(4, 0).with_motion(MotionSpec::Curve {
         duration: Duration::from_millis(300),
         curve: SharedCurve::new(VerticalStart),
@@ -292,7 +297,8 @@ pub fn a_refused_motion_still_lands_on_the_committed_index() {
 /// `on_tap` still runs when the position observer that the tap's tab change
 /// notifies panics. The panic unwinds through the tap that delivered it, which
 /// poisons the tester: its end runs no checks, and says so.
-pub fn on_tap_runs_beside_a_panicking_position_observer() {
+#[test]
+fn on_tap_runs_beside_a_panicking_position_observer() {
     let controller = TabController::new(2, 0);
     let _observer = controller.position().listen(Rc::new(panics_once()));
     let tapped = Rc::new(Cell::new(None));
@@ -330,7 +336,8 @@ pub fn on_tap_runs_beside_a_panicking_position_observer() {
 /// the newest, and when that bar unmounts it follows the one that is left.
 /// The first bar runs on the window's frame clock; the second under a clock
 /// of its own that nothing ticks.
-pub fn the_position_follows_the_surviving_bars_clock() {
+#[test]
+fn the_position_follows_the_surviving_bars_clock() {
     let other_clock = Vsync::new();
     let controller = linear_controller();
     let bar = || {
@@ -365,7 +372,8 @@ pub fn the_position_follows_the_surviving_bars_clock() {
 /// no longer belongs to that bar's clock: a later change settles at once
 /// instead of waiting on a clock nothing ticks. The bar runs under a clock of
 /// its own, which nothing ticks.
-pub fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
+#[test]
+fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
     let other_clock = Vsync::new();
     let controller = linear_controller();
     let tree = |with_bar: bool| {
@@ -396,7 +404,8 @@ pub fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
 /// The indicator paints over the bottom band of every tab but takes no
 /// pointers: a tap on that band still reaches the tab under it. The band is
 /// the tab's bottom 2 px, so the tap is aimed 1 px above the tab's bottom edge.
-pub fn a_tap_on_the_indicator_band_reaches_the_tab() {
+#[test]
+fn a_tap_on_the_indicator_band_reaches_the_tab() {
     let controller = TabController::new(2, 0);
     let mut t = mount_in(
         themed(
@@ -422,7 +431,8 @@ pub fn a_tap_on_the_indicator_band_reaches_the_tab() {
 /// selected re-creates the controller with a clamped index — end to end,
 /// through a real root swap: mounting does not panic, and a subsequent tap
 /// still dispatches correctly through the re-created controller.
-pub fn default_tab_controller_survives_a_length_shrink_past_the_selected_index() {
+#[test]
+fn default_tab_controller_survives_a_length_shrink_past_the_selected_index() {
     let three_tabs = vec![Tab::text("One"), Tab::text("Two"), Tab::text("Three")];
     let bar = |count: usize, tabs: Vec<Tab>| {
         Constrain::new(bar_constraints(300.0, 48.0)).child(themed(
@@ -464,14 +474,16 @@ pub fn default_tab_controller_survives_a_length_shrink_past_the_selected_index()
 
 /// Loose height permits the bar's own allocation to be observed, rather than
 /// forcing the expected size from the parent.
-pub fn small_tab_height_overrides_determine_the_mounted_bar_height() {
+#[test]
+fn small_tab_height_overrides_determine_the_mounted_bar_height() {
     assert_mounted_tab_height(
         vec![Tab::text("One").height(20.0), Tab::text("Two").height(28.0)],
         30.0,
     );
 }
 
-pub fn mixed_and_empty_tab_bars_keep_their_content_height_rules() {
+#[test]
+fn mixed_and_empty_tab_bars_keep_their_content_height_rules() {
     assert_mounted_tab_height(vec![Tab::text("One").height(20.0), Tab::text("Two")], 48.0);
     assert_mounted_tab_height(
         vec![Tab::text("One").height(60.0), Tab::text("Two").height(28.0)],
@@ -586,7 +598,8 @@ fn close(actual: f64, expected: f64) -> bool {
 /// A tap with no `TabBarView` attached commits the index at once and
 /// animates the position, and the linear indicator, through the tabs between,
 /// settling on the tapped tab.
-pub fn a_tap_without_a_view_animates_the_position_and_settles() {
+#[test]
+fn a_tap_without_a_view_animates_the_position_and_settles() {
     let controller = linear_controller();
     let mut t = mount_bar(
         &controller,
@@ -627,7 +640,8 @@ pub fn a_tap_without_a_view_animates_the_position_and_settles() {
 
 /// Under `Elastic` the leading edge leads and the trailing edge follows: the
 /// indicator is wider mid-way than on either tab.
-pub fn the_elastic_indicator_stretches_mid_way_between_tabs() {
+#[test]
+fn the_elastic_indicator_stretches_mid_way_between_tabs() {
     let controller = linear_controller();
     let mut t = mount_bar(
         &controller,
@@ -663,7 +677,8 @@ pub fn the_elastic_indicator_stretches_mid_way_between_tabs() {
 
 /// Under a right-to-left `Directionality` the first tab is rightmost and the
 /// indicator moves leftward with the position.
-pub fn the_indicator_mirrors_in_a_right_to_left_row() {
+#[test]
+fn the_indicator_mirrors_in_a_right_to_left_row() {
     let controller = linear_controller();
     let mut t = mount_bar(
         &controller,
@@ -699,7 +714,8 @@ pub fn the_indicator_mirrors_in_a_right_to_left_row() {
 
 /// Reduced motion settles the owned position on the first frame after a
 /// tab change; with full motion the same first frame still shows the old tab.
-pub fn reduced_motion_settles_the_owned_position_on_the_first_frame() {
+#[test]
+fn reduced_motion_settles_the_owned_position_on_the_first_frame() {
     for (preference, expected) in [(MotionOverride::Full, 0.0), (MotionOverride::Reduce, 1.0)] {
         let controller = linear_controller();
         let mut t = mount_bar(
@@ -761,7 +777,8 @@ impl flui_sdk::view::ViewState<TabsInBuild> for TabsInBuildState {
 
 /// `set_index` and `animate_to` called from `build` are refused with a typed
 /// error: the index stays and no listener hears of it (ADR-0074 §5.2).
-pub(crate) fn controller_mutation_during_build_is_refused() {
+#[test]
+fn controller_mutation_during_build_is_refused() {
     let controller = linear_controller();
     let outcome = Rc::new(std::cell::RefCell::new(Vec::new()));
     let notified = Rc::new(Cell::new(0));
@@ -868,7 +885,8 @@ impl flui_sdk::view::ViewState<SelectionReader> for SelectionReaderState {
 /// A tap's event callback changes the tab; the controller notifies with no
 /// borrow held, so its listener reads the controller and writes a signal
 /// through a captured writer source, and the reader rebuilds reading both.
-pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
+#[test]
+fn tab_controller_listener_writes_from_an_event_callback() {
     let seen = Rc::new(Cell::new(None));
     let mut t = mount_in(
         SelectionReader {
@@ -904,7 +922,8 @@ pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
 /// +        Description::new(SemanticsRole::Tab)
 /// ```
 ///
-pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
+#[test]
+fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
     use flui_protocol::wire::ActionName;
     use flui_sdk::widgets::Semantics;
 
@@ -1027,7 +1046,8 @@ where
 /// -            .collects_semantics()
 /// +        let next = (ctx.collects_semantics() || true)
 /// ```
-pub fn a_selection_change_keeps_every_tab_in_place() {
+#[test]
+fn a_selection_change_keeps_every_tab_in_place() {
     let bar = |controller: &TabController| {
         Theme::new(
             ThemeData::light(),

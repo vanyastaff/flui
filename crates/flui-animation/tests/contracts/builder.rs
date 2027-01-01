@@ -69,25 +69,32 @@ fn non_finite_initial_value(input: f64, bounded: bool, expected: f64) {
     });
 }
 
+#[test]
 fn bounded_initial_nan() {
     non_finite_initial_value(f64::NAN, true, 3.0);
 }
+#[test]
 fn bounded_initial_positive_infinity() {
     non_finite_initial_value(f64::INFINITY, true, 7.0);
 }
+#[test]
 fn bounded_initial_negative_infinity() {
     non_finite_initial_value(f64::NEG_INFINITY, true, 3.0);
 }
+#[test]
 fn unbounded_initial_nan() {
     non_finite_initial_value(f64::NAN, false, 0.0);
 }
+#[test]
 fn unbounded_initial_positive_infinity() {
     non_finite_initial_value(f64::INFINITY, false, 0.0);
 }
+#[test]
 fn unbounded_initial_negative_infinity() {
     non_finite_initial_value(f64::NEG_INFINITY, false, 0.0);
 }
 
+#[test]
 fn finite_initial_values_drive_from_the_canonical_sample() {
     let warnings = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::with_default(WarningCount(Arc::clone(&warnings)), || {
@@ -127,6 +134,7 @@ fn finite_initial_values_drive_from_the_canonical_sample() {
     );
 }
 
+#[test]
 fn default_bounds_and_directional_durations_drive_both_legs() {
     let controller = AnimationController::builder(Duration::from_secs(1))
         .reverse_duration(Duration::from_secs(2))
@@ -145,38 +153,6 @@ fn default_bounds_and_directional_durations_drive_both_legs() {
     controller.tick_at(Duration::from_secs(2));
     assert_eq!(controller.value(), 0.0);
     assert!(exit.is_complete());
-}
-
-#[test]
-fn controller_builder_contract() {
-    crate::run_table(&[
-        (
-            "finite initial samples",
-            finite_initial_values_drive_from_the_canonical_sample,
-        ),
-        (
-            "default bounds and directional durations",
-            default_bounds_and_directional_durations_drive_both_legs,
-        ),
-        ("bounded initial NaN", bounded_initial_nan),
-        (
-            "bounded initial positive infinity",
-            bounded_initial_positive_infinity,
-        ),
-        (
-            "bounded initial negative infinity",
-            bounded_initial_negative_infinity,
-        ),
-        ("unbounded initial NaN", unbounded_initial_nan),
-        (
-            "unbounded initial positive infinity",
-            unbounded_initial_positive_infinity,
-        ),
-        (
-            "unbounded initial negative infinity",
-            unbounded_initial_negative_infinity,
-        ),
-    ]);
 }
 
 /// `.bounds()` applies the constructors' rule: bounded means finite,

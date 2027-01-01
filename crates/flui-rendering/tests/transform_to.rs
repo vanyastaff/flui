@@ -84,6 +84,7 @@ fn assert_point_eq(actual: Point, expected: Point) {
 
 /// A box's paint transform translates by the child's committed offset, and
 /// `transform_to` composes one step per level. Two nested offsets must add.
+#[test]
 pub(crate) fn transform_to_accumulates_offsets_through_a_plain_chain() {
     let run = RenderTester::mount(
         box_node(OffsetBox(Offset::new(10.0, 5.0)))

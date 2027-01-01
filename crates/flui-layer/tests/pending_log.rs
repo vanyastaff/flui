@@ -96,12 +96,13 @@ fn covers(damage: DamageRegion, x: f64, y: f64) -> bool {
     })
 }
 
-// pending_log_contract
+// Pending version log and folding
 
 /// A seventeenth unacknowledged version folds the two oldest into one with
 /// the newer id: the damage still covers the folded changes, and
 /// acknowledging the older of the two drops nothing.
-pub(crate) fn a_full_log_folds_its_two_oldest_entries() {
+#[test]
+fn a_full_log_folds_its_two_oldest_entries() {
     let (mut owner, leaves) = acked_owner(1);
     let base = owner.publication().base;
     let ids: Vec<SceneVersionId> = (0..17)
@@ -138,7 +139,8 @@ pub(crate) fn a_full_log_folds_its_two_oldest_entries() {
 
 /// Damage from an older base covers every change since a newer one, and an
 /// acknowledgement moves the base forward only.
-pub(crate) fn damage_from_an_older_base_covers_the_newer_one() {
+#[test]
+fn damage_from_an_older_base_covers_the_newer_one() {
     let (mut owner, leaves) = acked_owner(2);
     let first = move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
     let second = move_to(&mut owner, leaves[1], 300.0, 300.0, SURFACE);
@@ -165,7 +167,8 @@ pub(crate) fn damage_from_an_older_base_covers_the_newer_one() {
 
 /// A renewed lineage publishes full with no base, and an acknowledgement of
 /// another lineage, the old one's or another owner's, changes nothing.
-pub(crate) fn a_base_from_another_lineage_renders_full() {
+#[test]
+fn a_base_from_another_lineage_renders_full() {
     let (mut owner, leaves) = acked_owner(1);
     let old = move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
     drop(owner.renew(ResyncReason::RasterReset));
@@ -204,7 +207,8 @@ pub(crate) fn a_base_from_another_lineage_renders_full() {
 /// A completion that never arrives costs a larger region at the next base,
 /// never a change left out, and `None` (the raster side holds nothing)
 /// changes nothing.
-pub(crate) fn a_lost_completion_over_reports_and_never_under_reports() {
+#[test]
+fn a_lost_completion_over_reports_and_never_under_reports() {
     let (mut owner, leaves) = acked_owner(3);
     let base = owner.publication().base;
     let _lost = move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
@@ -231,7 +235,8 @@ pub(crate) fn a_lost_completion_over_reports_and_never_under_reports() {
 
 /// A log that spans two surface keys publishes full until the version for
 /// the new surface is acknowledged.
-pub(crate) fn a_surface_change_in_the_log_publishes_full() {
+#[test]
+fn a_surface_change_in_the_log_publishes_full() {
     let (mut owner, leaves) = acked_owner(1);
     move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
     move_to(&mut owner, leaves[0], 200.0, 200.0, RESIZED);
@@ -316,7 +321,8 @@ fn probed_owner() -> (Rc<RefCell<SceneOwner>>, SceneVersionId) {
 
 /// The content an acknowledgement releases drops after the owner's borrow
 /// ends: a destructor that calls the owner again finds it free.
-pub(crate) fn a_released_content_drops_after_the_owner_is_released() {
+#[test]
+fn a_released_content_drops_after_the_owner_is_released() {
     let (owner, replaced) = probed_owner();
     commit(&owner, |owner, outbox| {
         outbox.release(owner.completed(Some(replaced)));
@@ -327,7 +333,8 @@ pub(crate) fn a_released_content_drops_after_the_owner_is_released() {
 
 /// A raster side that never acknowledges: the log stays at sixteen entries,
 /// and the content a fold lets go of drops after the owner's borrow ends.
-pub(crate) fn a_fold_releases_its_contents_after_the_owner_is_released() {
+#[test]
+fn a_fold_releases_its_contents_after_the_owner_is_released() {
     let (owner, _) = probed_owner();
     let root = owner.borrow().current().root();
     for _ in 0..40 {
@@ -347,7 +354,8 @@ pub(crate) fn a_fold_releases_its_contents_after_the_owner_is_released() {
 
 /// Damage repairs the image of its base only on the surface that image was drawn on: a surface
 /// recreated at the same size, or an image lost with its resources, draws in full.
-pub(crate) fn a_recreated_surface_of_the_same_size_draws_in_full() {
+#[test]
+fn a_recreated_surface_of_the_same_size_draws_in_full() {
     let (mut owner, leaves) = acked_owner(1);
     let shown = owner.current().id();
     let mut raster = RasterBase::new(DamageMode::On { full_above: 1.0 });

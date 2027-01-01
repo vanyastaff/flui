@@ -21,6 +21,7 @@ impl ReclaimMemory for Named<'_> {
     }
 }
 
+#[test]
 fn every_receiver_runs_in_order_and_the_first_failure_is_kept() {
     let log = RefCell::new(Vec::new());
     let receivers = [
@@ -57,6 +58,7 @@ fn every_receiver_runs_in_order_and_the_first_failure_is_kept() {
     );
 }
 
+#[test]
 fn no_failure_holds_nothing_and_resumes_nothing() {
     let log = RefCell::new(Vec::new());
     let receivers = [Named {
@@ -69,6 +71,7 @@ fn no_failure_holds_nothing_and_resumes_nothing() {
     failure.resume();
 }
 
+#[test]
 fn a_held_failure_resumes_as_the_original_panic() {
     let mut failure = FirstPanic::new();
     assert_eq!(
@@ -81,22 +84,4 @@ fn a_held_failure_resumes_as_the_original_panic() {
     let raised =
         flui_foundation::panic::catch(|| failure.resume()).expect_err("the held failure is raised");
     assert_eq!(raised.text(), Some("one"));
-}
-
-#[test]
-fn reclaim_memory() {
-    crate::run_table(&[
-        (
-            "every_receiver_runs_in_order_and_the_first_failure_is_kept",
-            every_receiver_runs_in_order_and_the_first_failure_is_kept,
-        ),
-        (
-            "no_failure_holds_nothing_and_resumes_nothing",
-            no_failure_holds_nothing_and_resumes_nothing,
-        ),
-        (
-            "a_held_failure_resumes_as_the_original_panic",
-            a_held_failure_resumes_as_the_original_panic,
-        ),
-    ]);
 }

@@ -119,7 +119,7 @@ when the bar changes. A bounded index tied to one bar would likewise need
 revalidation on replacement. The existing dynamic configuration contract keeps
 that check at consumption instead of adding an unused public index type.
 
-`navigation_contracts` includes
+`tests/tab_scaffold.rs` includes
 `out_of_range_controller_selection_reports_error_and_recovers` (invalid live
 selection, subsequent valid selection and pointer delivery) and
 `standalone_bar_rejects_an_out_of_range_selection`.
@@ -137,7 +137,7 @@ and binds `ActivateIntent` and `ButtonActivateIntent` to the press, as
 `InkWell` does; the switch keeps a disabled button from taking focus and
 leaves its bindings declared and switched off.
 
-The `component_contracts` family checks the labelled tap button,
+`tests/button.rs` checks `cupertino_button_with_text_child_announces_one_labelled_button_node`,
 `long_press_only_button_announces_enabled`, and
 `disabled_button_announces_disabled` through the emitted accessibility tree,
 and `the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus`

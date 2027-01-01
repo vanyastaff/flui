@@ -18,6 +18,7 @@ use flui_platform::{
     WindowGeometry, WindowInsets, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
 
+#[test]
 fn preferences_round_trip_through_their_parts() {
     let preferences = SystemPreferences::default()
         .with_text_scale(1.5)
@@ -68,6 +69,7 @@ fn preferences_round_trip_through_their_parts() {
     assert_eq!(parts.try_into_preferences(), Ok(preferences));
 }
 
+#[test]
 fn preference_parts_validate_as_the_builder_does() {
     let mut parts = SystemPreferences::default().into_parts();
     parts.text_scale = Some(f64::NAN);
@@ -77,6 +79,7 @@ fn preference_parts_validate_as_the_builder_does() {
     );
 }
 
+#[test]
 fn a_display_round_trips_through_its_parts() {
     let registry = DisplayRegistry::new();
     let id = registry.mint(&DisplayKey::Injected(9)).expect("id");
@@ -101,6 +104,7 @@ fn a_display_round_trips_through_its_parts() {
     assert_eq!(parts.into_description(id), display);
 }
 
+#[test]
 fn a_window_state_round_trips_through_its_parts() {
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     let mut capabilities = WindowCapabilities::ALL
@@ -187,6 +191,7 @@ fn extent(width: f64, height: f64) -> WindowExtent {
     WindowExtent::try_new(Size::new(width, height)).expect("a finite extent")
 }
 
+#[test]
 fn parts_leave_the_revision_and_publication_to_the_publishing_window() {
     let first = WindowState::new(WindowGeometry::unplaced(extent(1.0, 1.0)), extent(1.0, 1.0))
         .with_capabilities(
@@ -222,33 +227,4 @@ fn parts_leave_the_revision_and_publication_to_the_publishing_window() {
 /// The capabilities `state`'s parts describe, as a mirror rebuilds them.
 fn sample_capabilities(state: &WindowState) -> WindowCapabilities {
     state.capabilities.into_parts().into_capabilities()
-}
-
-#[test]
-fn parts_table() {
-    crate::run_table(
-        "parts_table",
-        &[
-            (
-                "preferences_round_trip_through_their_parts",
-                preferences_round_trip_through_their_parts as fn(),
-            ),
-            (
-                "preference_parts_validate_as_the_builder_does",
-                preference_parts_validate_as_the_builder_does as fn(),
-            ),
-            (
-                "a_display_round_trips_through_its_parts",
-                a_display_round_trips_through_its_parts as fn(),
-            ),
-            (
-                "a_window_state_round_trips_through_its_parts",
-                a_window_state_round_trips_through_its_parts as fn(),
-            ),
-            (
-                "parts_leave_the_revision_and_publication_to_the_publishing_window",
-                parts_leave_the_revision_and_publication_to_the_publishing_window as fn(),
-            ),
-        ],
-    );
 }

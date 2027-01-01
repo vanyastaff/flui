@@ -42,7 +42,8 @@ fn click_of(node: &Node) -> Option<ActionName> {
 /// is the tap target, not just the title: the tile wraps its ENTIRE content
 /// (padding included) in a single `InkWell`, so the test probes the mounted
 /// surface rather than the title's own bounds.
-pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
+#[test]
+fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
     let taps = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&taps);
     let mut t = Tester::mount_in(
@@ -92,7 +93,8 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 /// not this test's claim, so it is split off rather than pinned. What the merged
 /// node still lacks against Flutter — its `'Title'` label, its `tap` action
 /// — is recorded in `crates/flui-semantics/ARCHITECTURE.md`, not asserted here.
-pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
+#[test]
+fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
     let mut t = Tester::mount_in(
         themed(
             MergeSemantics::new().child(
@@ -125,7 +127,8 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
 /// not also run the tile's tap: the node announces the radio's selection, so
 /// the radio owns the click (ADR-0392). In `RadioListTile`'s form the tap and
 /// the radio share one callback, so the click runs it once.
-pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
+#[test]
+fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
     for shared in [false, true] {
         let ran = Rc::new(RefCell::new(Vec::<&'static str>::new()));
         let (radio_ran, tile_ran) = (Rc::clone(&ran), Rc::clone(&ran));
@@ -167,7 +170,8 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
 /// tile that is not selectable declares no selection, even while highlighted.
 /// Neither drops a state its role does not carry (the harness fails a frame
 /// that does).
-pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
+#[test]
+fn a_selectable_tile_is_an_option_whether_or_not_selected() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
 
@@ -216,7 +220,8 @@ pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
 /// -            .enabled(self.enabled);
 /// +            .enabled(self.on_tap.is_some());
 /// ```
-pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
+#[test]
+fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
 
@@ -279,7 +284,8 @@ pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
 /// -            .enabled(self.enabled);
 /// +            .enabled(true);
 /// ```
-pub fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
+#[test]
+fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let taps = Arc::new(AtomicUsize::new(0));
     let mut t = Tester::mount_in(
@@ -351,7 +357,8 @@ impl ViewState<SwitchedTile> for SwitchedTileState {
 /// The default insets are stated by the reading edge, 16 before the leading widget and 24 after
 /// the trailing one: under RTL the tile is the mirror image of itself. Insets the caller states
 /// are physical and stay on their sides.
-pub fn the_default_insets_follow_the_reading_direction() {
+#[test]
+fn the_default_insets_follow_the_reading_direction() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::foundation::geometry::EdgeInsets;
     use flui_sdk::widgets::{Directionality, SizedBox};

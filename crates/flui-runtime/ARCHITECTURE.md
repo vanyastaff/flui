@@ -44,9 +44,11 @@ host.
   once before diagnostics. Delivery-only failure preserves committed samples
   and can continue; computation or unknown failure rejects an admitted fresh
   or retained attempt. Independent controllers, input deadlines and sibling
-  presentations still progress. The public pump tables
-  `presentation_delivery_failure_keeps_healthy_sampling_build_and_completion`
-  and `presentation_computation_failure_rejects_its_frame_and_preserves_healthy_work`
+  presentations still progress. In `tests/contracts/frame_clock.rs`,
+  `healthy_sampling_builds_and_completes`,
+  `value_delivery_failure_keeps_healthy_frame_work`,
+  `curve_computation_preserves_healthy_work`,
+  `delivery_then_computation_rejects_the_frame` and their siblings
   distinguish displayed values, build, completion, addressed reports and the
   next healthy operation.
 
@@ -56,9 +58,9 @@ host.
   Explicit deadline update authority commits each revision before waking.
   A failed pure query receives one automatic probe after 100 ms, then parks;
   an unknown poll cannot automatically replay the same revision. Healthy earlier
-  deadlines remain eligible. `owner_sampling_contract` exercises the restored
+  deadlines remain eligible. `tests/contracts/owner_sampling.rs` exercises the restored
   owner boundary, inert reads, competing diagnostics and live publisher updates;
-  interaction's `owner_deadline_recovery_matrix` pins quarantine and revision
+  interaction's `tests/deadline_recovery.rs` pins quarantine and revision
   identity. The interval is FLUI recovery policy, not an OS execution guarantee.
   Deadline-query reentry shares the enclosing owner opportunity; nested inbox
   work does not recursively rediscover its active source or restart a poll
@@ -89,27 +91,34 @@ host.
   completion demand
   wakes a clean presentation without rebuilding its widget tree or submitting
   another scene. Withdrawal closes admission before retiring callback captures.
-  `native_text_preparation_does_not_complete_the_presentation` and
-  `clean_presentation_completion_keeps_the_tree_clean` pin the real pump paths.
+  `measured_text_delivers_its_lifecycle_completion_callback`,
+  `missing_captured_sizes_withhold_the_lifecycle_completion_callback` and
+  `a_clean_presentation_delivers_successor_callbacks_without_rebuilding` in
+  `tests/contracts/text_frame.rs` pin the real pump paths.
 
 - **Invalid authored text waits for changed input.** A typed text-layout error
   withholds scene submission and retains layout debt. The failure handler receives
   the ordinary error; unchanged invalid input does not request a continuous frame
-  retry. A pending build or live layout invalidation resumes work. The public
-  `invalid_authored_text_waits_for_changed_input_and_then_presents` drives the real
+  retry. A pending build or live layout invalidation resumes work.
+  `rejected_text_parks_until_rebuild`,
+  `independent_animation_does_not_retry_unchanged_rejected_text` and
+  `failure_handler_rebuild_recovers_the_retained_layout` in
+  `tests/contracts/text_frame.rs` drive the real
   pump, rebuild handle and sink through rejection and recovery (ADR-0181).
 
   A competing shared text-context loan also retains layout debt until an explicit
   input invalidation. It reports `TextContextBusy`, without poisoning the node,
   requesting native sizing or continuously retrying unchanged work. Releasing
   the loan alone does not create frame demand.
-  `competing_text_measurement_waits_for_changed_input` pins refusal and subsequent
+  `a_competing_text_loan_waits_for_an_explicit_input_change` in
+  `tests/contracts/text_frame.rs` pins refusal and subsequent
   changed-input recovery through the public runtime pump.
 
   An exact sizing source without a preparation owner likewise cannot progress
   by repeating unchanged measurements. Its first refusal retains layout and
   callback debt; changing the inherited provider resumes the presentation.
-  `native_text_preparation_does_not_complete_the_presentation` includes the
+  `an_unregistered_capture_parks_until_its_provider_changes` in
+  `tests/contracts/text_frame.rs` covers the
   unavailable-source case and observes one callback after repaired geometry.
 
 - **Registered text preparation resumes the same presentation segment.** The
@@ -134,9 +143,11 @@ host.
   debt; held expired receipts park geometry and permit document edits, while
   matching late replies can heal. Waiting requires the installed producer's
   readiness or park cue. Incomplete geometry is unavailable to IME, hit-testing
-  and scene submission. `registered_text_preparation_preserves_the_actual_presentation_attempt`
-  pins fractional continuation and repeated already-pending rebuild admission;
-  `owner_delivery_contract` pins released-checkout service and close fencing.
+  and scene submission. `an_animated_size_resumes_its_original_tick_after_host_service_yields`
+  and `a_same_queued_rebuild_admission_cancels_the_old_preparation_premise` in
+  `tests/contracts/text_frame.rs` pin fractional continuation and repeated
+  already-pending rebuild admission;
+  `tests/contracts/owner_delivery.rs` pins released-checkout service and close fencing.
   Delivery-only sampling preserves a compatible frozen frontier. A publication
   blocker invalidates old receipt authority, withdraws geometry and restores
   runnable layout while the replacement barrier stays uncommitted. The retained
@@ -371,7 +382,7 @@ host.
   state (`UiRuntime::owner_frame`, which returns `OwnerFrame`) is `testing` only,
   so a host has no way to
   draw a frame, or end one, except the pump. Tests of the draw step alone
-  reach it through `render_frame_for_test` and `draw_frame`, both under
+  reach it through `RuntimeProbe::render_frame` and `draw_frame`, both under
   `testing`. `trybuild_ui::ui_tests` checks the private draw-step diagnostic
   from a host caller and compiles a valid pump caller. It also rejects moving
   a clone from `RenderingBinding::root_pipeline_owner` to another thread while
@@ -463,8 +474,8 @@ host.
   `SemanticsHost::ensure_semantics`,
   `ExecutionServices::with_limits`/`owns_default_pools`/`default_pools_started`,
   the announce/event delivery, the UI runtime's
-  `for_test` constructors and `*_for_test` probes such as
-  `text_context_for_test`, the `testing` doubles),
+  `for_test` constructors, what `UiRuntime::probe` answers and the other
+  items of `flui_runtime::testing`),
   compile only under `cfg(test)` or the `testing` feature, which only
   dev edges and the headless test driver `flui-testing` enable (it is a
   test-only crate, reached by applications through dev edges or the facade's
@@ -537,7 +548,7 @@ Background preparation failure leaves ready futures unpolled and restores their
 wake delivery. Recovery adopts geometry before the next task batch, while
 self-wakes remain pending for a subsequent background turn with frames disabled.
 
-The public `owner_metrics_contract` rows
+In `tests/contracts/owner_metrics.rs`,
 `native_geometry_controls_admission_and_retries_without_a_frame` and
 `late_geometry_recovery_is_isolated_per_presentation` use actual mounted touch
 contacts, the owner pump and an exact scripted window. They pin initial and
@@ -582,7 +593,7 @@ next render's motion sampling, and an AT request — decoded on the owner thread
 after the adapter's thread only transported it — to the semantics owner with an
 assistive sequence id the binding minted. The window payload is the runtime's
 normalized `WindowObservation`, derived from the window's state snapshot, so
-no raw platform event crosses into it. `owner_input_contract`'s
+no raw platform event crosses into it. `tests/contracts/owner_input.rs`'s
 `accessibility_input_reaches_the_semantics_owner` pins the AT path.
 
 ### Recorded input is emitted where it is applied
@@ -619,7 +630,7 @@ life) delivers that tap's pending gap and `End` row, or reports
 not offered that tap yet (the running row too, when its call has not started),
 and rows queued for a later pass, as lost in those final rows.
 An AT request no handler ran for is recorded `Unhandled`, as a key is. Handles are
-generation-bound and generations are never reused. `input_tap_delivery_contract`
+generation-bound and generations are never reused. `tests/contracts/input_tap.rs`
 pins each of these.
 
 ### Observing input follows its presentation's accepted motion
@@ -632,7 +643,7 @@ arena settlement and the observing input before the first failure resumes.
 Reentrant movement stays debt for the next operation or frame. This observes
 input-produced state; layout and paint still follow their frame transaction.
 
-The public flui-testing `containment_and_isolation_matrix` rows
+In `flui-testing`'s `tests/runtime_input_lifecycle.rs`,
 `mouse_motion_precedes_keyboard_without_a_frame`,
 `touch_motion_precedes_keyboard_without_a_frame` and their resampled variants
 pin measured coordinates before Key. The single and competing rows
@@ -727,7 +738,7 @@ tree acknowledgement remains accepted input across a reversible pause.
 `window_blur_keeps_a_queued_hover` and
 `host_pause_keeps_a_completed_held_tap_for_the_first_commit` exercise these
 contracts through addressed platform input and the real realm pump in
-`flui-testing`'s `containment_and_isolation_matrix`.
+`flui-testing`'s `tests/runtime_input_lifecycle.rs`.
 
 The binding commits this drain before emitting its optional diagnostic.
 `a_panicking_pause_diagnostic_cannot_skip_motion_drain` and
@@ -2001,8 +2012,8 @@ spawn exactly at that boundary, then proves both that task and the next task run
 
 An unmatched release or exhausted deferral count refuses its atomic update
 before mutation. Catching that refusal therefore leaves later valid operations
-usable. The public `unmatched_first_frame_release_preserves_the_next_deferral`
-row in `flui-testing`'s `headless_frame_driver_matrix` proves the gate withholds and then
+usable. `unmatched_first_frame_release_preserves_the_next_deferral`
+in `flui-testing`'s `tests/first_frame_deferral.rs` proves the gate withholds and then
 releases after recovery; the production frame's use of it is
 `deferred_painted_frame_waits_for_the_later_present_to_commit`. `the_first_frame_gate_counts_deferrals` in `renderer_binding.rs`
 also contains the terminal-count row; only its initial count is injected
@@ -2047,7 +2058,9 @@ attempt. A text failure that waits for input arms nothing. A clean segment that 
 clears the streak and the wait; a painted one clears them once its verdict commits the current
 tree, and a frame that settles `Failed` waits out the same backoff before its tree is painted again
 (ADR-0334); a frame the host answers `Refused` waits for its window's next change instead.
-`headless_frame_driver_matrix` in `flui-testing` pins the
+`tests/headless_host.rs` in `flui-testing` (`a_repeating_frame_failure_backs_off_but_keeps_retrying`,
+`a_single_frame_failure_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff`,
+`a_failure_streak_past_thirty_three_keeps_the_one_second_cap`) pins the
 cadence at 60, 120 and 240 Hz, the single-failure redraw, the press bypass and a
 streak of forty.
 
@@ -2056,7 +2069,7 @@ recovery, before the build walk. Their mutations are reconciled before any
 retained geometry can publish. Outside-frame scheduling reports use an owned
 batch taken before checkout returns and delivered afterwards, without a runtime
 storage guard. Each report uses the current handler, so replacement can affect
-later reports without reentering the original checkout. `owner_sampling_contract`
+later reports without reentering the original checkout. `tests/contracts/owner_sampling.rs`
 pins this public owner path with query, tracing, handler and earlier-operation
 failures in competition.
 
@@ -2081,11 +2094,13 @@ every presentation, including one opened later, and turning haptics off drains
 its queue the same way; closing runs one final delivery
 pass, or, after a failure, withdraws the observers without running them. Any
 number of observers register through `HapticsHandle::observe`; each outcome
-reaches every one of them once, and leaves the mailbox when all have it. **Tests:** `frame_presented_widget_haptics_follow_the_presentation`,
-`haptics_preference_suppresses_both_tiers`,
-`frame_aligned_haptics_play_only_with_a_presented_frame`, and the queue's own rows in
-`flui-interaction` (`frame_presented_haptics_play_with_the_frame` and the
-mailbox rows ADR-0210 names, with `several_observers_each_receive_every_outcome_once`
+reaches every one of them once, and leaves the mailbox when all have it. **Tests:** `a_presented_frame_plays_the_queued_request`,
+`a_frame_never_presented_suppresses_the_request` and `hiding_the_window_drains_the_queue`
+(`flui-widgets`' `tests/haptics.rs`), `haptics_preference_suppresses_both_tiers`,
+`frame_aligned_haptics_play_only_with_a_presented_frame`, and the queue's own tests in
+`flui-interaction`'s `tests/haptics.rs` (`the_frame_is_requested_and_the_ticket_matched`,
+`an_expired_request_is_suppressed_and_never_played_late`, and the
+mailbox tests ADR-0210 names, with `several_observers_each_receive_every_outcome_once`
 and `removing_an_observer_releases_the_head_it_held`).
 
 ### A presentation stores its display; every pacing reader reads that one value

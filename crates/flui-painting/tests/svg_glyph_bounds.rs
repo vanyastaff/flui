@@ -141,6 +141,7 @@ fn refused(drawn: &Drawn) -> bool {
 /// coordinate and a transformed coordinate, the depth of plain groups, the
 /// nodes the walk visits across references, the clip shapes, and the nested
 /// groups, clips and references.
+#[test]
 pub(crate) fn each_bound_draws_at_its_limit_and_refuses_past_it() {
     let red = red();
     let at_coordinate = |x: u32| glyph(&format!(r#"<path d="M0 0 L{x} 0" fill="none"/>"#));
@@ -274,6 +275,7 @@ pub(crate) fn each_bound_draws_at_its_limit_and_refuses_past_it() {
 /// walk without it would overflow the stack on; a fan-out of references
 /// draws nothing the operations count. A path whose curves were laid down whole before one was
 /// looked at would hold 84 MB of 1 500 000 segments.
+#[test]
 pub(crate) fn svg_bounds_refuse_before_their_work() {
     let rows: [(&str, SvgDocument); 16] = [
         (
@@ -375,6 +377,7 @@ pub(crate) fn svg_bounds_refuse_before_their_work() {
 /// skipped and the glyph draws; a reserved flag, another method, a size that
 /// disagrees, a member or header cut short, an extra field past the end and
 /// text that is not UTF-8 are refused, and the glyph draws its outline.
+#[test]
 pub(crate) fn a_gzip_document_is_read_by_its_header() {
     const FHCRC: u8 = 1 << 1;
     const FEXTRA: u8 = 1 << 2;
@@ -456,6 +459,7 @@ pub(crate) fn a_gzip_document_is_read_by_its_header() {
 /// where the same square of one draw fits; a glyph of seven nested groups
 /// holds eight layers of 2^20 / 8 pixels, a side of 362, so at 512 px its
 /// 410 pixel square is oversized. Each fits a size down.
+#[test]
 pub(crate) fn a_glyph_of_more_passes_has_a_smaller_image_side() {
     let draws = glyph(&r#"<rect x="0" y="-10" width="10" height="10"/>"#.repeat(2_047));
     let one = glyph("");

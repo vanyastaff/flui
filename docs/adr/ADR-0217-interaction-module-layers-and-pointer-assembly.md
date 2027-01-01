@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2027-01-01: Consequences and verification names `crates/flui-interaction/tests/binding_services.rs` directly.
 - **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask module-dag` gate only (Decision, Consequences): the rule stands and its reader
   confirms it.
@@ -134,7 +135,7 @@ A recognizer change cannot reach `binding`, a service is testable alone, every b
 assembly path that Linux CI executes, and gesture consumers see one trackpad grammar.
 
 - `cargo xtask module-dag` with no exceptions, in `checks`.
-- `binding_services_are_keyed_by_surface` and `a_closed_binding_drains_services_after_dispatch`
+- `crates/flui-interaction/tests/binding_services.rs` (surface keying and post-dispatch service drain)
   through the public binding.
 - `pointer_assembly` rows in `flui-native`'s tests: contact reuse after Up, device hot-plug,
   click count across the OS double-click interval, pan-zoom accumulation, move batching, a

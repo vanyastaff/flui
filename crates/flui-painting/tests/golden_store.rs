@@ -66,6 +66,7 @@ fn moved(by: u8) -> Vec<u8> {
     rgba
 }
 
+#[test]
 pub(crate) fn a_frame_within_the_tolerance_matches_and_one_beyond_differs() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -107,6 +108,7 @@ pub(crate) fn a_frame_within_the_tolerance_matches_and_one_beyond_differs() {
     assert_eq!((diff.mismatched_pixels(), diff.max_channel_diff()), (1, 2));
 }
 
+#[test]
 pub(crate) fn an_exact_record_refuses_a_change_of_one() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 0);
@@ -118,6 +120,7 @@ pub(crate) fn an_exact_record_refuses_a_change_of_one() {
     assert!(matches!(outcome, GoldenOutcome::Differs(_)), "{outcome:?}");
 }
 
+#[test]
 pub(crate) fn a_mismatch_writes_the_actual_expected_and_diff_images() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 0);
@@ -160,6 +163,7 @@ pub(crate) fn a_mismatch_writes_the_actual_expected_and_diff_images() {
     assert_ne!(diff.get_pixel(0, 0).0, [255, 0, 128, 255], "pixel 0 is not");
 }
 
+#[test]
 pub(crate) fn a_missing_reference_differs_and_writes_only_the_actual() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -185,6 +189,7 @@ pub(crate) fn a_missing_reference_differs_and_writes_only_the_actual() {
     );
 }
 
+#[test]
 pub(crate) fn a_reference_of_another_size_differs() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -203,6 +208,7 @@ pub(crate) fn a_reference_of_another_size_differs() {
     assert!(mismatch.to_string().contains("8x4"), "{mismatch}");
 }
 
+#[test]
 pub(crate) fn another_adapter_cannot_verify_and_blesses_nothing() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -263,6 +269,7 @@ pub(crate) fn another_adapter_cannot_verify_and_blesses_nothing() {
 /// -            self.likeness
 /// +            return Ok(self.cannot_verify(run));
 /// ```
+#[test]
 pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() {
     let dir = tempfile::tempdir().expect("scratch directory");
     blessed(&store_in(dir.path(), 0), "cards", &pixels());
@@ -323,6 +330,7 @@ pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() 
     }
 }
 
+#[test]
 pub(crate) fn a_bless_rewrites_only_a_changed_reference() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -349,6 +357,7 @@ pub(crate) fn a_bless_rewrites_only_a_changed_reference() {
     );
 }
 
+#[test]
 pub(crate) fn a_name_or_size_outside_the_rules_is_refused() {
     let rgba = pixels();
     for name in [
@@ -382,6 +391,7 @@ pub(crate) fn a_name_or_size_outside_the_rules_is_refused() {
     assert!(try_compare_rgba8(&[], &[], u32::MAX, u32::MAX, 0).is_err());
 }
 
+#[test]
 pub(crate) fn a_record_that_is_missing_or_misspelled_is_refused() {
     let dir = tempfile::tempdir().expect("scratch directory");
     assert!(matches!(
@@ -403,6 +413,7 @@ pub(crate) fn a_record_that_is_missing_or_misspelled_is_refused() {
     ));
 }
 
+#[test]
 pub(crate) fn a_store_begins_with_the_adapter_of_its_first_run() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let dir = dir.path().join("tests/goldens");
@@ -439,6 +450,7 @@ pub(crate) fn a_store_begins_with_the_adapter_of_its_first_run() {
     );
 }
 
+#[test]
 pub(crate) fn a_reference_that_does_not_decode_is_an_error() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);
@@ -450,6 +462,7 @@ pub(crate) fn a_reference_that_does_not_decode_is_an_error() {
     ));
 }
 
+#[test]
 pub(crate) fn a_png_is_written_at_its_size_or_refused() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 0);

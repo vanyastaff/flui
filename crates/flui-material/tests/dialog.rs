@@ -23,7 +23,8 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 /// the action's own node and checked for being hit where it is drawn. (A bare
 /// `GestureDetector` publishes no node of its own: its click and label merge into the
 /// dialog's.)
-pub fn a_tap_on_an_action_fires_its_handler() {
+#[test]
+fn a_tap_on_an_action_fires_its_handler() {
     let taps = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&taps);
 
@@ -53,7 +54,8 @@ pub fn a_tap_on_an_action_fires_its_handler() {
 
 /// An alert without a title is named for what it is, in the scope's language, before the
 /// text it holds; one with a title is named by it.
-pub fn a_dialog_without_a_title_is_named() {
+#[test]
+fn a_dialog_without_a_title_is_named() {
     let name = |dialog: AlertDialog, german: bool| -> Option<String> {
         let themed = Theme::new(ThemeData::light(), dialog);
         let root = if german {
@@ -107,7 +109,8 @@ fn long_actions() -> Vec<BoxedView> {
 /// -                            .overflow_alignment(OverflowBarAlignment::End),
 /// +                            .main_axis_alignment(MainAxisAlignment::End),
 /// ```
-pub fn actions_too_wide_for_a_row_stand_in_a_column() {
+#[test]
+fn actions_too_wide_for_a_row_stand_in_a_column() {
     for direction in [TextDirection::Ltr, TextDirection::Rtl] {
         let mut t = Tester::mount_in(
             Theme::new(
@@ -184,7 +187,8 @@ impl StatelessView for CoveredReader {
 /// src/dialog.rs
 /// -        media.view_padding = media.padding();
 /// ```
-pub fn a_dialog_stands_above_the_soft_keyboard() {
+#[test]
+fn a_dialog_stands_above_the_soft_keyboard() {
     let docked = |bottom| {
         SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
             inset: EdgeInsets::new(0.0, 0.0, bottom, 0.0),

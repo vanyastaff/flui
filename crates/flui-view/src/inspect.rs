@@ -48,9 +48,9 @@ impl Inspect for dyn ElementBase {
     }
 }
 
-fn element_id(id: InspectId) -> Option<ElementId> {
+fn element_id(tree: &ElementTree, id: InspectId) -> Option<ElementId> {
     match id.link() {
-        Link::Element(id) => Some(id),
+        Link::Element(name) => tree.named(name),
         _ => None,
     }
 }
@@ -71,13 +71,13 @@ impl InspectTree for ElementInspect<'_> {
 
     /// `None` for an element that is building, which the tree holds out of its slot.
     fn node(&self, id: InspectId) -> Option<NodeView<'_, dyn ElementBase>> {
-        let id = element_id(id)?;
+        let id = element_id(self.tree, id)?;
         let element = self.tree.get(id)?.element_opt()?;
         Some(NodeView {
             object: element,
             rect: None,
             links: Links {
-                element: Some(id),
+                element: Some(id.name()),
                 render: element.render_id().map(flui_foundation::RenderId::name),
                 ..Links::default()
             },
@@ -86,7 +86,7 @@ impl InspectTree for ElementInspect<'_> {
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
         let mut children = Vec::new();
-        if let Some(id) = element_id(id) {
+        if let Some(id) = element_id(self.tree, id) {
             self.tree
                 .extend_owned_children(id, self.managers, &mut children);
         }
@@ -94,7 +94,8 @@ impl InspectTree for ElementInspect<'_> {
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        let Some((node_id, node)) = element_id(id).and_then(|id| Some((id, self.tree.get(id)?)))
+        let Some((node_id, node)) =
+            element_id(self.tree, id).and_then(|id| Some((id, self.tree.get(id)?)))
         else {
             return;
         };

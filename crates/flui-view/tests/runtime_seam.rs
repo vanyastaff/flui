@@ -7,7 +7,6 @@ use std::{
     rc::Rc,
 };
 
-use flui_foundation::ElementId;
 use flui_objects::RenderSizedBox;
 use flui_rendering::{RenderUpdateImpact, protocol::BoxProtocol};
 use flui_view::__runtime::WidgetsBinding;
@@ -18,11 +17,21 @@ use flui_view::{
     element::ElementKind,
 };
 
+#[derive(Clone, StatelessView)]
+struct SeamLeaf;
+
+impl StatelessView for SeamLeaf {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.clone()
+    }
+}
+
 #[test]
 fn with_global_key_registry_resolves_this_bindings_keys_only_while_entered() {
     let binding = WidgetsBinding::new();
+    binding.attach_root_widget(&SeamLeaf).expect("attach root");
+    let id = binding.root_element().expect("root element mounted");
     let key = GlobalKey::<()>::new();
-    let id = ElementId::new(7);
     binding.with_build_owner_mut(|owner| owner.register_global_key(&key, id));
 
     assert_eq!(key.current_element(), KeyLookup::NoActiveRuntime);
@@ -37,8 +46,9 @@ fn with_global_key_registry_resolves_this_bindings_keys_only_while_entered() {
 fn composite_resolves_a_key_held_by_any_member() {
     let first = WidgetsBinding::new();
     let second = WidgetsBinding::new();
+    second.attach_root_widget(&SeamLeaf).expect("attach root");
+    let id = second.root_element().expect("root element mounted");
     let key = GlobalKey::<()>::new();
-    let id = ElementId::new(11);
     second.with_build_owner_mut(|owner| owner.register_global_key(&key, id));
 
     let composite = GlobalKeyRegistryComposite::assemble([&first, &second]);

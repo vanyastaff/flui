@@ -20,18 +20,6 @@ use flui_platform::{
     },
 };
 
-fn run_rows(rows: &[(&str, fn())]) {
-    let mut failed = Vec::new();
-    for &(name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("row `{name}` failed");
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed rows: {failed:?}");
-}
-
 type Edges = Rc<RefCell<Vec<(Option<FocusNodeId>, Option<FocusNodeId>)>>>;
 
 fn record_edges(manager: &FocusManager) -> (Edges, flui_foundation::Subscription) {
@@ -71,140 +59,6 @@ fn primary(manager: &FocusManager) -> Option<FocusNodeId> {
 
 // â”€â”€ Transitions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-#[test]
-fn focus_transition_contracts() {
-    run_rows(&[
-        (
-            "reentrant_request_during_notification_is_applied_after_and_published_in_order",
-            reentrant_request_during_notification_is_applied_after_and_published_in_order,
-        ),
-        (
-            "nested_replacement_publishes_no_stale_edge",
-            nested_replacement_publishes_no_stale_edge,
-        ),
-        (
-            "every move of the focus is counted",
-            every_move_of_the_focus_is_counted,
-        ),
-        (
-            "a widget's node it let go answers stale",
-            widget_node_let_go_answers_stale,
-        ),
-        (
-            "removal publishes one edge to the next candidate",
-            removal_publishes_one_edge_to_the_next_candidate,
-        ),
-        (
-            "removal of the last candidate wraps to the first",
-            removal_of_the_last_candidate_wraps_to_the_first,
-        ),
-        (
-            "removals in one frame keep the first position",
-            removals_in_one_frame_keep_the_first_position,
-        ),
-        (
-            "removal leaves no focus only without candidates",
-            removal_leaves_no_focus_only_without_candidates,
-        ),
-        (
-            "removal of the scope focuses the enclosing scope",
-            removal_of_the_scope_focuses_the_enclosing_scope,
-        ),
-        (
-            "removal never parks focus on a scope",
-            removal_never_parks_focus_on_a_scope,
-        ),
-        (
-            "a removed node put back keeps the focus",
-            removed_node_put_back_keeps_the_focus,
-        ),
-        (
-            "an explicit request replaces the successor",
-            explicit_request_replaces_the_successor,
-        ),
-        (
-            "traversal settles the removal first",
-            traversal_settles_the_removal_first,
-        ),
-        (
-            "removal inside a unit enters the unit",
-            removal_inside_a_unit_enters_the_unit,
-        ),
-        (
-            "a first focus asked behind a barred ancestor lands when it reopens",
-            first_focus_behind_a_barred_ancestor_lands_when_it_reopens,
-        ),
-        (
-            "a page left while it waits does not take the focus back",
-            a_page_left_while_it_waits_does_not_take_the_focus_back,
-        ),
-        (
-            "a page given the focus back waits again",
-            a_page_given_the_focus_back_waits_again,
-        ),
-        (
-            "a page whose field came holds no focus of its own",
-            a_page_whose_field_came_holds_no_focus_of_its_own,
-        ),
-        (
-            "a superseded inner first focus leaves the scope's restoration",
-            superseded_inner_first_focus_leaves_the_scope_restoration,
-        ),
-        (
-            "a descendant hears an ancestor bar and reopen its focus",
-            descendants_hear_an_ancestor_bar_and_reopen_their_focus,
-        ),
-        (
-            "a gate under a barred node changes nothing below it",
-            a_gate_under_a_barred_node_changes_nothing_below_it,
-        ),
-        (
-            "a plain node that stops taking focus leaves its children eligible",
-            a_plain_node_that_stops_taking_focus_leaves_its_children_eligible,
-        ),
-        (
-            "a panicking listener costs neither the others nor a pending first focus",
-            a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus,
-        ),
-        (
-            "a subtree moved under a barred parent hears it",
-            a_subtree_moved_under_a_barred_parent_hears_it,
-        ),
-        (
-            "the_ancestors_of_a_removed_focused_node_hear_it_go",
-            the_ancestors_of_a_removed_focused_node_hear_it_go,
-        ),
-        (
-            "a_focused_node_that_moves_tells_both_parents",
-            a_focused_node_that_moves_tells_both_parents,
-        ),
-        (
-            "a_close_after_a_failed_focus_listener_keeps_the_failure",
-            a_close_after_a_failed_focus_listener_keeps_the_failure,
-        ),
-        (
-            "a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure",
-            a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure,
-        ),
-        (
-            "a_close_that_failed_tells_no_manager_listener",
-            a_close_that_failed_tells_no_manager_listener,
-        ),
-        (
-            "a_request_from_the_parent_a_focused_node_left_waits_for_the_move",
-            a_request_from_the_parent_a_focused_node_left_waits_for_the_move,
-        ),
-        (
-            "a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up",
-            a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up,
-        ),
-        (
-            "a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one",
-            a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one,
-        ),
-    ]);
-}
-
 /// A scope inside a node that bars its descendants focus, which asked for
 /// its first focus before it had a candidate, and the candidate that came
 /// later.
@@ -234,6 +88,7 @@ fn pending_inner_first_focus(outer: &Rc<FocusNode>) -> PendingInnerFirstFocus {
 
 /// The request is accepted while barred, and fulfilled once the ancestor
 /// lets its descendants take focus again.
+#[test]
 fn first_focus_behind_a_barred_ancestor_lands_when_it_reopens() {
     let manager = FocusManager::new();
     let gate = FocusNode::with_debug_label("gate");
@@ -245,6 +100,7 @@ fn first_focus_behind_a_barred_ancestor_lands_when_it_reopens() {
 
 /// A page that waits for its first field and is left, by Tab or by a focus asked for elsewhere, does
 /// not take the focus back when the field comes. One that is barred while it waits still takes it.
+#[test]
 fn a_page_left_while_it_waits_does_not_take_the_focus_back() {
     for (row, leaves) in ["tab out of the view", "request elsewhere", "barred"]
         .iter()
@@ -275,6 +131,7 @@ fn a_page_left_while_it_waits_does_not_take_the_focus_back() {
 /// The page waits again once it has the focus back, as from a menu bar that borrowed it: the field
 /// takes it, whether it comes after that or came before. A listener that moves the focus on and
 /// enters the page anew does not cost it the wait either.
+#[test]
 fn a_page_given_the_focus_back_waits_again() {
     for (row, order) in ["field last", "field first", "entered anew by a listener"]
         .into_iter()
@@ -312,6 +169,7 @@ fn a_page_given_the_focus_back_waits_again() {
 
 /// A page entered out of the tree asks to hold the focus until a field comes. The field that comes
 /// takes that request over, so a page put in after the field stopped taking the focus holds nothing.
+#[test]
 fn a_page_whose_field_came_holds_no_focus_of_its_own() {
     let manager = FocusManager::new();
     let page = FocusScopeNode::with_debug_label("page");
@@ -329,6 +187,7 @@ fn a_page_whose_field_came_holds_no_focus_of_its_own() {
 /// A scope that restores its own focus (a route a closing dialog uncovers)
 /// supersedes the intents waiting inside it before it reopens: the focus
 /// returns to what it remembers.
+#[test]
 fn superseded_inner_first_focus_leaves_the_scope_restoration() {
     let manager = FocusManager::new();
     let route = FocusScopeNode::with_debug_label("route");
@@ -354,6 +213,7 @@ fn superseded_inner_first_focus_leaves_the_scope_restoration() {
 /// could take focus hears that it no longer can, then that it can again. A
 /// node whose own flag is off, or that sits under another barred node, keeps
 /// its answer and hears nothing.
+#[test]
 fn descendants_hear_an_ancestor_bar_and_reopen_their_focus() {
     let manager = FocusManager::new();
     let gate = FocusNode::with_debug_label("gate");
@@ -426,6 +286,7 @@ fn hear(nodes: &[(&'static str, &Rc<FocusNode>)]) -> (Heard, Vec<flui_foundation
 
 /// A node barred by an ancestor above it stays barred whatever a node
 /// between them does, so it hears nothing.
+#[test]
 fn a_gate_under_a_barred_node_changes_nothing_below_it() {
     let manager = FocusManager::new();
     let shell = FocusNode::with_debug_label("shell");
@@ -446,6 +307,7 @@ fn a_gate_under_a_barred_node_changes_nothing_below_it() {
 
 /// A node that is not a scope lets its descendants take focus whatever its
 /// own flag says: only the node itself hears its flag change.
+#[test]
 fn a_plain_node_that_stops_taking_focus_leaves_its_children_eligible() {
     let manager = FocusManager::new();
     let plain = FocusNode::with_debug_label("plain");
@@ -464,6 +326,7 @@ fn a_plain_node_that_stops_taking_focus_leaves_its_children_eligible() {
 /// A descendant's listener that panics while an ancestor reopens is
 /// contained: the listeners after it still hear the change, the first focus
 /// a scope inside asked for still lands, and the panic is resumed after.
+#[test]
 fn a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus() {
     let manager = FocusManager::new();
     let gate = FocusNode::with_debug_label("gate");
@@ -493,6 +356,7 @@ fn a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus() {
 /// each node in it can do with no flag of theirs changing: each one that
 /// could take focus hears it, then hears the move back. A listener that
 /// panics during the move leaves the moved node's attachment current.
+#[test]
 fn a_subtree_moved_under_a_barred_parent_hears_it() {
     let manager = FocusManager::new();
     let open = FocusNode::with_debug_label("open");
@@ -593,6 +457,7 @@ fn grouped() -> Grouped {
 /// +        let _ = self.retell_path();
 /// +        let previous_path: FocusPath = previous.iter().flat_map(|node| node.ancestors()).collect();
 /// ```
+#[test]
 fn the_ancestors_of_a_removed_focused_node_hear_it_go() {
     let g = grouped();
     let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
@@ -621,6 +486,7 @@ fn the_ancestors_of_a_removed_focused_node_hear_it_go() {
 /// -                    manager.primary_moved_in_tree();
 /// +                    drop(manager);
 /// ```
+#[test]
 fn a_focused_node_that_moves_tells_both_parents() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -652,6 +518,7 @@ fn a_focused_node_that_moves_tells_both_parents() {
 /// -                        latch.preserve(recovery.has_failure());
 /// +                        latch.preserve(recovery.has_failure() && !began);
 /// ```
+#[test]
 fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
     let changes: [fn(&Grouped); 2] = [
         |g| g.attachment.reparent(&g.second).expect("moves"),
@@ -695,6 +562,7 @@ fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
 /// -                failure_guard.preserve(recovery.has_failure());
 /// +                let _ = (&failure_guard, recovery);
 /// ```
+#[test]
 fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
     type Listen = fn(&Grouped, Box<dyn Fn()>) -> flui_foundation::Subscription;
     type Change = fn(&Grouped);
@@ -751,6 +619,7 @@ fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
 /// -            if previous.is_some() && self.notification_depth.get() == 0 && !round.has_failure() {
 /// +            if previous.is_some() && self.notification_depth.get() == 0 {
 /// ```
+#[test]
 fn a_close_that_failed_tells_no_manager_listener() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -774,6 +643,7 @@ fn a_close_that_failed_tells_no_manager_listener() {
 ///              self.tell_path_change(&mut round);
 ///          }
 /// ```
+#[test]
 fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -800,6 +670,7 @@ fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
 /// -        if !primary.can_request_focus() {
 /// +        if false {
 /// ```
+#[test]
 fn a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up() {
     let g = grouped();
     g.second.set_descendants_are_focusable(false);
@@ -819,6 +690,7 @@ fn a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up() {
 /// -            if manager.is_none() && expected_manager.is_some() {
 /// +            if false {
 /// ```
+#[test]
 fn a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one() {
     let manager = FocusManager::new();
     let (loose, node) = (FocusNode::new(), FocusNode::new());
@@ -836,6 +708,7 @@ fn a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one() {
 
 /// A listener that requests focus during a notification has its request
 /// applied after that notification, and edges are published in order.
+#[test]
 fn reentrant_request_during_notification_is_applied_after_and_published_in_order() {
     let (manager, nodes, _attachments) = manager_with_nodes(3);
     let _ = nodes[0].request_focus();
@@ -866,6 +739,7 @@ fn reentrant_request_during_notification_is_applied_after_and_published_in_order
 
 /// Replacing a node from a focus listener is refused before anything
 /// changes, so no edge for it is published ahead of the one in flight.
+#[test]
 fn nested_replacement_publishes_no_stale_edge() {
     let (manager, nodes, mut attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -913,6 +787,7 @@ fn nested_replacement_publishes_no_stale_edge() {
 /// Every way the primary focus leaves a node counts as a move of it: a request, a traversal's, a
 /// node replaced under the focus, and the manager's close. A request for the node that has it does
 /// not. A reader that kept the count tells by it whether the focus moved since.
+#[test]
 fn every_move_of_the_focus_is_counted() {
     let (manager, nodes, attachments) = manager_with_nodes(2);
     let start = manager.transitions();
@@ -938,6 +813,7 @@ fn every_move_of_the_focus_is_counted() {
 /// A widget's own node answers `Stale` once its widget detached or replaced
 /// it, including after an ancestor's removal; an application's node detached
 /// with its host still waits for its next attachment.
+#[test]
 fn widget_node_let_go_answers_stale() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -980,6 +856,7 @@ fn widget_node_let_go_answers_stale() {
     assert!(external.has_primary_focus());
 }
 
+#[test]
 fn removal_publishes_one_edge_to_the_next_candidate() {
     let (manager, nodes, mut attachments) = manager_with_nodes(3);
     let _ = nodes[1].request_focus();
@@ -998,6 +875,7 @@ fn removal_publishes_one_edge_to_the_next_candidate() {
     );
 }
 
+#[test]
 fn removal_of_the_last_candidate_wraps_to_the_first() {
     let (manager, nodes, mut attachments) = manager_with_nodes(3);
     let _ = nodes[2].request_focus();
@@ -1006,6 +884,7 @@ fn removal_of_the_last_candidate_wraps_to_the_first() {
     assert!(nodes[0].has_primary_focus());
 }
 
+#[test]
 fn removals_in_one_frame_keep_the_first_position() {
     let (manager, nodes, mut attachments) = manager_with_nodes(4);
     let _ = nodes[1].request_focus();
@@ -1016,6 +895,7 @@ fn removals_in_one_frame_keep_the_first_position() {
     assert!(nodes[3].has_primary_focus());
 }
 
+#[test]
 fn removal_leaves_no_focus_only_without_candidates() {
     let (manager, nodes, mut attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1026,6 +906,7 @@ fn removal_leaves_no_focus_only_without_candidates() {
     assert_eq!(edges.borrow().as_slice(), &[(Some(nodes[0].id()), None)]);
 }
 
+#[test]
 fn removal_of_the_scope_focuses_the_enclosing_scope() {
     let manager = FocusManager::new();
     let outside = FocusNode::with_debug_label("outside");
@@ -1050,6 +931,7 @@ fn removal_of_the_scope_focuses_the_enclosing_scope() {
     );
 }
 
+#[test]
 fn removal_never_parks_focus_on_a_scope() {
     let manager = FocusManager::new();
     let route = FocusScopeNode::with_debug_label("route");
@@ -1065,6 +947,7 @@ fn removal_never_parks_focus_on_a_scope() {
     assert_eq!(primary(&manager), None);
 }
 
+#[test]
 fn removed_node_put_back_keeps_the_focus() {
     let (manager, nodes, mut attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1076,6 +959,7 @@ fn removed_node_put_back_keeps_the_focus() {
     assert!(edges.borrow().is_empty());
 }
 
+#[test]
 fn explicit_request_replaces_the_successor() {
     let (manager, nodes, mut attachments) = manager_with_nodes(3);
     let _ = nodes[1].request_focus();
@@ -1090,6 +974,7 @@ fn explicit_request_replaces_the_successor() {
     );
 }
 
+#[test]
 fn traversal_settles_the_removal_first() {
     let (manager, nodes, mut attachments) = manager_with_nodes(4);
     let _ = nodes[1].request_focus();
@@ -1105,6 +990,7 @@ fn traversal_settles_the_removal_first() {
     );
 }
 
+#[test]
 fn removal_inside_a_unit_enters_the_unit() {
     let manager = FocusManager::new();
     let list = FocusNode::with_debug_label("list");
@@ -1180,36 +1066,6 @@ fn list_fixture(scope: Option<&Rc<FocusScopeNode>>) -> ListFixture {
 }
 
 #[test]
-fn traversal_unit_contracts() {
-    run_rows(&[
-        ("a unit is one tab stop", unit_is_one_tab_stop),
-        (
-            "an arrow leaves a unit and enters it through its entry",
-            an_arrow_leaves_a_unit_and_enters_it_through_its_entry,
-        ),
-        (
-            "pending and unit entries focus the unit",
-            pending_and_unit_entries_focus_the_unit,
-        ),
-        (
-            "an entry outside the unit focuses the unit",
-            entry_outside_the_unit_focuses_the_unit,
-        ),
-        (
-            "a panicking entry focuses the unit",
-            panicking_entry_focuses_the_unit,
-        ),
-        (
-            "scope history restores through the entry",
-            scope_history_restores_through_the_entry,
-        ),
-        (
-            "dropping the registration ends the unit",
-            dropping_the_registration_ends_the_unit,
-        ),
-    ]);
-}
-
 fn unit_is_one_tab_stop() {
     let fixture = list_fixture(None);
     let entered = Rc::clone(&fixture.rows[1]);
@@ -1250,6 +1106,7 @@ fn unit_is_one_tab_stop() {
 /// -        if !inside {
 /// +        if true {
 /// ```
+#[test]
 fn an_arrow_leaves_a_unit_and_enters_it_through_its_entry() {
     let fixture = list_fixture(None);
     let ListFixture {
@@ -1282,6 +1139,7 @@ fn an_arrow_leaves_a_unit_and_enters_it_through_its_entry() {
     assert!(rows[0].has_primary_focus(), "Right enters it the same way");
 }
 
+#[test]
 fn pending_and_unit_entries_focus_the_unit() {
     for target in [|| EntryTarget::Pending, || EntryTarget::Unit] {
         let fixture = list_fixture(None);
@@ -1295,6 +1153,7 @@ fn pending_and_unit_entries_focus_the_unit() {
     }
 }
 
+#[test]
 fn entry_outside_the_unit_focuses_the_unit() {
     let fixture = list_fixture(None);
     let outside = Rc::clone(&fixture.after);
@@ -1306,6 +1165,7 @@ fn entry_outside_the_unit_focuses_the_unit() {
     assert!(fixture.list.has_primary_focus());
 }
 
+#[test]
 fn panicking_entry_focuses_the_unit() {
     let fixture = list_fixture(None);
     let _entry = fixture
@@ -1323,6 +1183,7 @@ fn panicking_entry_focuses_the_unit() {
     assert!(fixture.after.has_primary_focus(), "traversal keeps working");
 }
 
+#[test]
 fn scope_history_restores_through_the_entry() {
     let route = FocusScopeNode::with_debug_label("route");
     let fixture = list_fixture(Some(&route));
@@ -1341,6 +1202,7 @@ fn scope_history_restores_through_the_entry() {
     );
 }
 
+#[test]
 fn dropping_the_registration_ends_the_unit() {
     let fixture = list_fixture(None);
     let entry = fixture
@@ -1377,83 +1239,10 @@ fn count_keys(node: &Rc<FocusNode>) -> Rc<Cell<usize>> {
     count
 }
 
-#[test]
-fn keyboard_focus_contracts() {
-    run_rows(&[
-        (
-            "key_repeats_follow_their_key_down",
-            key_repeats_follow_their_key_down,
-        ),
-        (
-            "a_release_after_focus_moved_only_cancels_its_press",
-            a_release_after_focus_moved_only_cancels_its_press,
-        ),
-        (
-            "a_press_again_without_its_release_cancels_the_first",
-            a_press_again_without_its_release_cancels_the_first,
-        ),
-        (
-            "a_cancellation_that_moves_focus_takes_the_new_press_along",
-            a_cancellation_that_moves_focus_takes_the_new_press_along,
-        ),
-        (
-            "a_cancellation_that_forgets_held_keys_keeps_the_new_press",
-            a_cancellation_that_forgets_held_keys_keeps_the_new_press,
-        ),
-        (
-            "a_failing_cancellation_stays_the_first_failure",
-            a_failing_cancellation_stays_the_first_failure,
-        ),
-        (
-            "traversal hands repeats to the new focus",
-            traversal_hands_repeats_to_the_new_focus,
-        ),
-        (
-            "repeats inside a unit follow the unit",
-            repeats_inside_a_unit_follow_the_unit,
-        ),
-        (
-            "orphan releases reach only global handlers",
-            orphan_releases_reach_only_global_handlers,
-        ),
-        (
-            "input method keys never reach the walk",
-            input_method_keys_never_reach_the_walk,
-        ),
-        (
-            "forgotten keys stop repeating",
-            forgotten_keys_stop_repeating,
-        ),
-        (
-            "a key-down no release follows is held by nobody",
-            a_key_down_no_release_follows_is_held_by_nobody,
-        ),
-        (
-            "an orphan release is reported with the ledger let go",
-            an_orphan_release_is_reported_with_the_ledger_let_go,
-        ),
-        (
-            "a panicking handler keeps its key's record",
-            panicking_handler_keeps_its_keys_record,
-        ),
-        (
-            "focus is visible after keyboard and assistive moves",
-            focus_is_visible_after_keyboard_and_assistive_moves,
-        ),
-        (
-            "a focused node tells what brought the focus",
-            a_focused_node_tells_what_brought_the_focus,
-        ),
-        (
-            "a modality change notifies the focused node",
-            modality_change_notifies_the_focused_node,
-        ),
-    ]);
-}
-
 /// Enter's key-down moves focus to another node programmatically (opens a
 /// page); the held key's repeats and release do nothing there. A fresh press
 /// on the new node repeats normally.
+#[test]
 fn key_repeats_follow_their_key_down() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1508,6 +1297,7 @@ fn record_cancels(node: &Rc<FocusNode>) -> (Rc<RefCell<Vec<Code>>>, FocusNodeReg
 /// resolving at the primary focus) or at the new focus acts on it. Every node
 /// on the press's path is told the key was cancelled instead, which ends what
 /// the press began (a keyboard scroll).
+#[test]
 fn a_release_after_focus_moved_only_cancels_its_press() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let root = manager.root_scope().as_focus_node();
@@ -1599,6 +1389,7 @@ fn a_release_after_focus_moved_only_cancels_its_press() {
 /// another unit: the new press belongs to the new focus, and the first
 /// press's path is told its key was cancelled, since no release will reach
 /// it now.
+#[test]
 fn a_press_again_without_its_release_cancels_the_first() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1631,6 +1422,7 @@ fn a_press_again_without_its_release_cancels_the_first() {
 
 /// The cancelled press's handler moves focus: the new press is delivered to
 /// that focus, and so is its release.
+#[test]
 fn a_cancellation_that_moves_focus_takes_the_new_press_along() {
     let (manager, nodes, _attachments) = manager_with_nodes(3);
     let _ = nodes[0].request_focus();
@@ -1660,6 +1452,7 @@ fn a_cancellation_that_moves_focus_takes_the_new_press_along() {
 
 /// The cancelled press's handler forgets every held key: the new press is
 /// admitted after it, so its release still reaches the focus.
+#[test]
 fn a_cancellation_that_forgets_held_keys_keeps_the_new_press() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1691,6 +1484,7 @@ fn a_cancellation_that_forgets_held_keys_keeps_the_new_press() {
 /// The cancelled press's handler fails, and so does a listener hearing the
 /// new press show focus: the cancellation's failure is the one that
 /// propagates, and the new press is still delivered.
+#[test]
 fn a_failing_cancellation_stays_the_first_failure() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1713,6 +1507,7 @@ fn a_failing_cancellation_stays_the_first_failure() {
 }
 
 /// Tab moves focus by traversal; its repeats keep moving it.
+#[test]
 fn traversal_hands_repeats_to_the_new_focus() {
     let (manager, nodes, _attachments) = manager_with_nodes(4);
     let tabber = Rc::downgrade(&manager);
@@ -1734,6 +1529,7 @@ fn traversal_hands_repeats_to_the_new_focus() {
 
 /// A key held on a list row keeps repeating when focus moves to another row
 /// of the same list.
+#[test]
 fn repeats_inside_a_unit_follow_the_unit() {
     let fixture = list_fixture(None);
     let _entry = fixture
@@ -1763,6 +1559,7 @@ fn repeats_inside_a_unit_follow_the_unit() {
     assert!(fixture.rows[2].has_primary_focus());
 }
 
+#[test]
 fn orphan_releases_reach_only_global_handlers() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1779,6 +1576,7 @@ fn orphan_releases_reach_only_global_handlers() {
     assert_eq!(global.get(), 2);
 }
 
+#[test]
 fn input_method_keys_never_reach_the_walk() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1797,6 +1595,7 @@ fn input_method_keys_never_reach_the_walk() {
     assert_eq!(node_keys.get(), 0);
 }
 
+#[test]
 fn forgotten_keys_stop_repeating() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1818,6 +1617,7 @@ fn forgotten_keys_stop_repeating() {
 /// A character a host posts without a key (Windows' Alt+numpad entry) reaches
 /// the focus as a press, and nothing holds it: no release follows, so losing
 /// activation later cancels nothing on its path.
+#[test]
 fn a_key_down_no_release_follows_is_held_by_nobody() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1866,6 +1666,7 @@ impl tracing::Subscriber for ReenteringWarning {
 
 /// The release of a code-less key nobody holds is reported, and the report
 /// may call back into the manager: the ledger is let go before it.
+#[test]
 fn an_orphan_release_is_reported_with_the_ledger_let_go() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1895,6 +1696,7 @@ fn an_orphan_release_is_reported_with_the_ledger_let_go() {
     assert_eq!(node_keys.get(), 0, "the walk does not see it");
 }
 
+#[test]
 fn panicking_handler_keeps_its_keys_record() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     let _ = nodes[0].request_focus();
@@ -1914,6 +1716,7 @@ fn panicking_handler_keeps_its_keys_record() {
     assert_eq!(calls.get(), 3);
 }
 
+#[test]
 fn focus_is_visible_after_keyboard_and_assistive_moves() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     let _ = nodes[0].request_focus();
@@ -1962,6 +1765,7 @@ fn focus_is_visible_after_keyboard_and_assistive_moves() {
     );
 }
 
+#[test]
 fn a_focused_node_tells_what_brought_the_focus() {
     let (manager, nodes, _attachments) = manager_with_nodes(2);
     assert_eq!(nodes[0].focus_cause(), None);
@@ -1982,6 +1786,7 @@ fn a_focused_node_tells_what_brought_the_focus() {
     assert_eq!(nodes[1].focus_cause(), Some(FocusCause::TraversalBack));
 }
 
+#[test]
 fn modality_change_notifies_the_focused_node() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     assert!(manager.focus_next());

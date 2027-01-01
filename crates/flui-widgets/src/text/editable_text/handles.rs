@@ -1170,7 +1170,21 @@ impl FieldHandles {
     /// last was: what the next layout moves the end's leader to while the
     /// text stays as it is, as it does through a handle drag.
     fn controller_end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
-        let (selection, caret, _) = self.controller_state()?;
+        let (mut selection, mut caret, _) = self.controller_state()?;
+        let obscured = self.parts.borrow().as_ref().and_then(|parts| {
+            parts.obscure.get().then(|| {
+                (
+                    parts.controller.borrow().value(),
+                    parts.obscuring_character.get(),
+                )
+            })
+        });
+        if let Some((source, mask)) = obscured {
+            let mut offsets = [selection.start, selection.end, caret.offset];
+            let _ = super::obscuring::obscure(source.as_str(), &mut offsets, mask);
+            selection = offsets[0]..offsets[1];
+            caret = TextPosition::new(offsets[2], caret.affinity);
+        }
         let selection = Some(selection).filter(|range| !range.is_empty());
         self.caret_line(|_| end_position(side, selection, caret))
     }

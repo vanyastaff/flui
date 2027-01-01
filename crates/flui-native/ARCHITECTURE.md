@@ -7103,7 +7103,8 @@ memory store per application that the platform owns, or with the root a test
 names with `with_data_root`, where the test reads back the bytes written.
 `DataStore` hides which of the two, with `FileStore`'s calls.
 
-`flui-app`'s `headless_storage_reaches_app_lifecycle` acquires storage from a
+`flui-app`'s `tests/headless_storage.rs` (`selected_memory_reaches_app`,
+`memory_isolated_across_runs`, `disk_survives_fresh_platform`) acquires storage from a
 mounted widget and reads and publishes through the runner's IO lane. It checks
 the configured directory's precedence over the application ID, sharing with the
 platform's store, isolation between applications and platforms, and disk readback

@@ -46,6 +46,7 @@ fn row(stage: &Stage, i: usize) -> RenderId {
 
 /// A strip the clip hides that owes a paint records its fragment for its reach alone: no node
 /// of it is drawn, on the first frame and when it is marked again.
+#[test]
 pub(crate) fn a_hidden_child_that_owes_a_paint_is_measured_and_not_drawn() {
     let mut stage = Stage::plain(Window::new());
     let work = |stage: &mut Stage| {
@@ -77,6 +78,7 @@ pub(crate) fn a_hidden_child_that_owes_a_paint_is_measured_and_not_drawn() {
 /// A paint that panics while a clip hides its strip is called by the measure, caught once and not
 /// called by the paint that follows, which fills its box: the strip shows as its
 /// filled box when a scroll brings it in, and its paint is called again once it changes.
+#[test]
 pub(crate) fn a_paint_that_panics_out_of_view_is_caught_once() {
     let mut stage = Stage::plain(Window::new());
     let hidden = stage.strips[4];
@@ -151,6 +153,7 @@ fn draw_text(ctx: &mut PaintContext<'_, Variable>, text: TextSpan) {
 ///
 /// Fails against a measure whose panic is the node's: the row shows its filled box until
 /// something marks it again.
+#[test]
 pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
     for in_a_clip in [false, true] {
         a_row_reads_back_its_drawing(in_a_clip, false);
@@ -162,6 +165,7 @@ pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
 ///
 /// Fails against a recorder that takes any run that was read back for a measure's: the row shows
 /// its filled box and nobody is told why.
+#[test]
 pub(crate) fn a_panic_after_a_run_that_was_read_back_is_reported() {
     let mut stage = Stage::of_rows(Window::new(), |i| {
         drawn(move |ctx| {
@@ -187,6 +191,7 @@ pub(crate) fn a_panic_after_a_run_that_was_read_back_is_reported() {
 /// the mark that asks for a retry, and shows the row.
 ///
 /// Fails against a measure that calls it: the row is painted twice in that frame.
+#[test]
 pub(crate) fn a_poisoned_row_is_painted_not_measured() {
     for in_a_clip in [false, true] {
         a_row_reads_back_its_drawing(in_a_clip, true);
@@ -271,6 +276,7 @@ fn a_row_reads_back_its_drawing(in_a_clip: bool, poisoned: bool) {
 
 /// A row that holds a repaint boundary cannot be measured. That is learned once: it is
 /// painted from then on while it is hidden, whether or not it was in view meanwhile.
+#[test]
 pub(crate) fn a_child_no_measure_answers_for_is_measured_once() {
     let framed = |i: usize, strip: TreeNode| {
         if i == 0 {
@@ -316,6 +322,7 @@ pub(crate) fn a_child_no_measure_answers_for_is_measured_once() {
 ///
 /// Fails against a note that only a row in view clears: the strip is painted into the content
 /// and taken out again by every later frame of, say, a resize.
+#[test]
 pub(crate) fn a_hidden_child_is_measured_again_once_a_paint_could_bound_it() {
     let mut stage = Stage::plain(Window::new());
     let last = stage.strips[STRIPS - 1];
@@ -341,6 +348,7 @@ pub(crate) fn a_hidden_child_is_measured_again_once_a_paint_could_bound_it() {
 /// A child that shows nothing, as an opacity of 0 or a sliver out of view does, bounds the
 /// hidden row it lies in: the row is left out by what a measure learned of it, and the change
 /// that shows the child reaches it, since that change is marked.
+#[test]
 pub(crate) fn a_hidden_row_with_an_invisible_child_is_measured() {
     let mut strips = Strips::default();
     let row = drawn(only_children)
@@ -379,6 +387,7 @@ pub(crate) fn a_hidden_row_with_an_invisible_child_is_measured() {
 ///
 /// Fails against a measure that notes only the outermost row: every row below it is measured
 /// again by the paint that follows, once for each row above it.
+#[test]
 pub(crate) fn a_measure_no_bound_came_of_is_not_repeated_below() {
     const DEPTH: usize = 3;
     let mut strips = Strips::default();
@@ -409,6 +418,7 @@ pub(crate) fn a_measure_no_bound_came_of_is_not_repeated_below() {
 ///
 /// Fails against a paint after a measure that trusts those flags: the scene keeps the
 /// strip's ink of the frame before.
+#[test]
 pub(crate) fn a_child_painted_after_its_measure_shows_what_it_draws_now() {
     let mut stage = Stage::plain(Window::new());
     let _ = stage.tree();
@@ -425,6 +435,7 @@ pub(crate) fn a_child_painted_after_its_measure_shows_what_it_draws_now() {
 ///
 /// Fails against a measure that leaves the older reach in place when it keeps none: the
 /// strip owes nothing after the measure, so the scroll reads that reach and leaves it out.
+#[test]
 pub(crate) fn a_reach_too_far_to_keep_leaves_no_older_one() {
     const FAR_BELOW: f64 = 5_000_000.0;
     let mut stage = Stage::plain(Window::new());
@@ -553,6 +564,7 @@ fn ruled(above: f64, below: f64) -> TreeNode {
 /// Fails against a boundary that cuts its parent's run only where it is slotted: with no slot
 /// the two lines are one run, the box is clean, and the chunk of the first line alone is
 /// kept in the place of both.
+#[test]
 pub(crate) fn a_box_around_a_boundary_that_leaves_the_scene_keeps_its_ink() {
     let mount = || {
         Stage::mount(Window::new(), |i, strip| {
@@ -590,6 +602,7 @@ pub(crate) fn a_box_around_a_boundary_that_leaves_the_scene_keeps_its_ink() {
 ///
 /// Fails against a paint that asks where the box around all of its ink lies: that box
 /// spans the window.
+#[test]
 pub(crate) fn a_row_that_draws_only_around_the_window_is_left_out_of_it() {
     let mount = |scroll: f64| {
         Stage::mount(
@@ -640,6 +653,7 @@ pub(crate) fn a_row_that_draws_only_around_the_window_is_left_out_of_it() {
 /// Fails against a measure that takes the extent of such a run, against one that reads on past
 /// it (what it learns of the children is of an order the paint may not follow), and against a
 /// paint that does not tell of the read: the row is measured again before every paint.
+#[test]
 pub(crate) fn a_row_that_reads_back_its_drawing_is_painted() {
     /// Draws a text and answers whether its canvas says that something is drawn.
     type Read = fn(&mut PaintContext<'_, Variable>) -> bool;
@@ -696,6 +710,7 @@ pub(crate) fn a_row_that_reads_back_its_drawing_is_painted() {
 ///
 /// Fails against a measure whose canvas leaves the text out of its bounds: the painter panics on
 /// the missing answer, and the row is painted.
+#[test]
 pub(crate) fn a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_clip() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i < 4 {
@@ -728,6 +743,7 @@ pub(crate) fn a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_cli
 
 /// A measure keeps the order a row paints its children in, as a paint does, and one that stops
 /// keeps none: the paint after it does.
+#[test]
 pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
     let mut strips = Strips::default();
     let reversed = drawn(|ctx| {
@@ -773,6 +789,7 @@ pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
 /// presented at the opacity of the scopes it is painted in, as one of a row in view is, and
 /// what is drawn after a scope has ended and a child placed elsewhere, after one the layout
 /// left out, count: a row that shows by one of them is painted.
+#[test]
 pub(crate) fn a_measure_follows_the_scopes_a_row_paints_in() {
     let mut strips = Strips::default();
     let still = || PaintTransform::at_rest(Matrix4::translation(0.0, 0.0, 0.0));
@@ -831,6 +848,7 @@ pub(crate) fn a_measure_follows_the_scopes_a_row_paints_in() {
 
 /// A row a track moves draws where the track is at a tick, with no other transform too: it is
 /// painted though its box is hidden.
+#[test]
 pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
     let mut strips = Strips::default();
     let still = || {
@@ -869,6 +887,7 @@ pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
 ///
 /// Fails against a measure that reads on: it measures the strip under no clip, for a reach
 /// nothing asks for, and the paint draws it all the same.
+#[test]
 pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
     let mut strips = Strips::default();
     let led = drawn(|ctx| {
@@ -891,6 +910,7 @@ pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
 
 /// A measure reads the reach kept of a child that owes nothing, and walks only the child that
 /// changed.
+#[test]
 pub(crate) fn a_measure_of_a_row_walks_only_its_changed_children() {
     let mut strips = Strips::default();
     let row = drawn(only_children)
@@ -916,6 +936,7 @@ pub(crate) fn a_measure_of_a_row_walks_only_its_changed_children() {
 /// bounds, and says so once: each row is measured in the first frame alone.
 ///
 /// Fails against a row that asks for a measure of the child again in each paint.
+#[test]
 pub(crate) fn a_child_too_far_to_keep_is_not_measured_again() {
     const PAST: f64 = 5_000_000.0;
     let mut strips = Strips::default();
@@ -939,6 +960,7 @@ pub(crate) fn a_child_too_far_to_keep_is_not_measured_again() {
 /// of such an update stands until the frame is applied, whatever walk served it.
 ///
 /// Fails against a paint that takes the mark for a change since the measure.
+#[test]
 pub(crate) fn a_pending_layer_update_is_measured_once() {
     let mut strips = Strips::default();
     let faded = box_node(Mounted::new(RenderOpacity::new(0.5)))
@@ -981,6 +1003,7 @@ pub(crate) fn a_pending_layer_update_is_measured_once() {
 /// strip moves is not known.
 ///
 /// Fails against a measure that takes such ink for the strip's own.
+#[test]
 pub(crate) fn a_strip_that_places_its_ink_is_painted_when_a_measure_finds_out() {
     let mut stage = Stage::plain(Window::new());
     let last = stage.strips[4];
@@ -1003,6 +1026,7 @@ pub(crate) fn a_strip_that_places_its_ink_is_painted_when_a_measure_finds_out() 
 /// nothing marks it.
 ///
 /// Fails against a recorder that tells of a painter's reading its place only with a run it drew.
+#[test]
 pub(crate) fn a_row_that_draws_by_where_it_is_is_painted_wherever_that_is() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
@@ -1029,6 +1053,7 @@ pub(crate) fn a_row_that_draws_by_where_it_is_is_painted_wherever_that_is() {
 ///
 /// Fails against a measure that keeps the older reach: it took the marks of the child that
 /// would have said the reach is stale.
+#[test]
 pub(crate) fn a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_only_child() {
     let mut strips = Strips::default();
     let row = drawn(only_children)
@@ -1064,6 +1089,7 @@ pub(crate) fn a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_on
 /// Fails against a recorder that takes the run for ended before its canvas is empty: the next
 /// node draws on the canvas the painter left, at its place. And against one whose last run ends
 /// outside the catch of its node: the panic fails the frame, and each one after it.
+#[test]
 pub(crate) fn a_canvas_a_painter_left_saved_is_not_the_next_ones() {
     fn unbalance(ctx: &mut PaintContext<'_, Variable>) {
         let canvas = ctx.canvas();

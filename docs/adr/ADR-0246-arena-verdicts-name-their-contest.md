@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-19)
 - **Date:** 2026-10-17
+- **Revised:** 2027-01-01: Consequences names `crates/flui-interaction/tests/gesture_lifecycle.rs` directly.
 - **Related:** [ADR-0161](ADR-0161-immutable-owner-local-gesture-recognizers.md),
   [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md)
 
@@ -36,7 +37,7 @@ so no verdict settles it.
 Every external `GestureArenaMember` implementation changes its two signatures;
 a member that used the pointer reads `contest.pointer()`. The contest cannot be
 constructed outside the crate, so a verdict cannot be forged by pointer.
-`gesture_lifecycle_matrix` pins the cases:
+`crates/flui-interaction/tests/gesture_lifecycle.rs` pins the cases:
 `a_held_earlier_contest_cannot_end_the_next_contact` for long press, swipe and
 force press, and `a_swept_earlier_generation_keeps_the_next_contacts_successors`
 for the carried successors.

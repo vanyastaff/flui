@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/listener.rs`.
+- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-interaction/tests/interaction_lane.rs` directly.
 - **Related:** [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md)
   (owned contact identity and terminal events),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
@@ -91,7 +91,11 @@ by the logical contract tests.
 
 ## Validation
 
-`explicit_pointer_capture_contract` exercises the public interaction lane and
+The pointer-capture tests in `crates/flui-interaction/tests/interaction_lane.rs`
+(`capture_keeps_the_full_implicit_down_route`,
+`capture_selects_one_target_after_the_down_round`,
+`capture_drop_defers_exactly_one_loss_to_owner_entry`,
+`capture_release_defers_exactly_one_loss_to_owner_entry`) exercise the public interaction lane and
 binding: full Down observation, exclusive later routing, implicit routing,
 typed acquisition failures, stale generation, owner/device isolation, native
 termination, accepted queued and committed-frame motion, wake failure,

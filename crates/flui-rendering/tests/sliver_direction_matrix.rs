@@ -9,6 +9,7 @@ use flui_rendering::{
     view::ScrollDirection,
 };
 
+#[test]
 pub(crate) fn sliver_direction_matrix_eight_by_three() {
     let cases = [
         (TopToBottom, GrowthDirection::Forward, TopToBottom, true),

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
+- **Revised:** 2027-01-01: Evidence names `crates/flui-animation/tests/contracts/controller_robustness.rs` directly.
 - **Related:** [ADR-0064](ADR-0064-animation-completion-is-one-controller-resolved-future.md),
   [ADR-0179](ADR-0179-controller-registration-ownership.md),
   [ADR-0195](ADR-0195-presentation-motion-policy.md)
@@ -50,7 +51,7 @@ Web Animations conformance.
 
 ## Evidence
 
-The public `controller_robustness_contract` rows cover finite forward/reverse motion,
+The public tests in `crates/flui-animation/tests/contracts/controller_robustness.rs` cover finite forward/reverse motion,
 paused motion, finite repeat parity, native physical endpoints, atomic refusal,
 reentrant replacement, owner release, failed wakers and source retirement custody.
 `status_delivery_failure_custody` exercises completion capture and waiter retention

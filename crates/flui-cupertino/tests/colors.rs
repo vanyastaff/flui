@@ -41,7 +41,8 @@ impl StatelessView for StaticResolveCapture {
 /// `Dynamic` color's light variant) would still pass a construct-and-compare
 /// unit test but fails here, since a real ambient theme is present and could
 /// have perturbed the result if `resolve` consulted it.
-pub fn static_color_resolves_to_itself_through_a_real_context() {
+#[test]
+fn static_color_resolves_to_itself_through_a_real_context() {
     let sentinel = Color::rgba(11, 22, 33, 200);
     let captured: Rc<RefCell<Option<Color>>> = Rc::new(RefCell::new(None));
 
@@ -102,7 +103,8 @@ impl StatelessView for ColorReader {
 /// A retained reader below a `MediaQuery` the test replaces follows its contrast and its
 /// brightness unless the theme's own brightness is set, and does not rebuild for a change of
 /// the window size, which no colour reads.
-pub fn retained_colors_follow_contrast_and_explicit_brightness() {
+#[test]
+fn retained_colors_follow_contrast_and_explicit_brightness() {
     use std::{cell::RefCell, rc::Rc};
 
     let light = Color::rgb(10, 20, 30);
@@ -193,7 +195,8 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
 
 /// A colour with no contrast variant, and one below a `MediaQuery` of its own, neither rebuilds
 /// nor recolours when the outer `MediaQuery` the test replaces turns contrast on.
-pub fn authored_and_nested_colors_ignore_outer_contrast() {
+#[test]
+fn authored_and_nested_colors_ignore_outer_contrast() {
     use std::{cell::RefCell, rc::Rc};
 
     let base = Color::rgb(10, 20, 30);
@@ -274,7 +277,8 @@ fn resolved_under(color: CupertinoColor, brightness: Brightness, high_contrast: 
 /// table and the fixed greys, resolved through a mounted tree to Flutter's
 /// values (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/colors.dart`):
 /// light, dark, light high-contrast, dark high-contrast.
-pub fn palette_constants_resolve_to_flutters_values() {
+#[test]
+fn palette_constants_resolve_to_flutters_values() {
     let rows: [(&str, CupertinoColor, [Color; 4]); 11] = [
         (
             "SYSTEM_GREEN",
@@ -415,7 +419,8 @@ fn at_level(level: Option<CupertinoUserInterfaceLevelData>, child: impl IntoView
 /// base level or with no level above it, the base variant. A retained
 /// reader follows a live change of the level, and a colour with no elevated
 /// variant does not depend on the level.
-pub fn an_elevated_level_picks_the_elevated_variants() {
+#[test]
+fn an_elevated_level_picks_the_elevated_variants() {
     use std::{cell::RefCell, rc::Rc};
 
     use CupertinoUserInterfaceLevelData::{Base, Elevated};
@@ -593,7 +598,8 @@ impl StatelessView for ThemeReader {
 /// scaffold background is the elevated variant, while the first keeps the
 /// base one. The level is part of the theme's resolution key, so the
 /// resolution the first reader cached is not handed to the second.
-pub fn a_theme_below_an_elevated_level_resolves_apart() {
+#[test]
+fn a_theme_below_an_elevated_level_resolves_apart() {
     use std::{cell::RefCell, rc::Rc};
 
     use CupertinoUserInterfaceLevelData::{Base, Elevated};

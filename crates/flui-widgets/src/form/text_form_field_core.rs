@@ -216,10 +216,14 @@ impl TextFormFieldCore {
             }
             _ => {}
         }
-        if let Some(handle) = &new.handle
-            && !handle.same_field(&self.handle)
-        {
-            self.handle = handle.clone();
+        match (&old.handle, &new.handle) {
+            (_, Some(handle)) if !handle.same_field(&self.handle) => {
+                self.handle = handle.clone();
+            }
+            (Some(_), None) => {
+                self.handle = FormFieldHandle::new();
+            }
+            _ => {}
         }
     }
 

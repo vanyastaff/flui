@@ -107,6 +107,7 @@ pub(crate) fn near(got: [u8; 4], want: [u8; 4], tolerance: u8) -> bool {
 /// alpha left of x = 250 units and blue at half alpha right of it, where
 /// opacity applied to each rect instead of the group would mix the blue
 /// over the red.
+#[test]
 pub(crate) fn an_svg_glyph_matches_its_reference() {
     let gradient = document(&format!(
         r##"<defs><linearGradient id="ramp" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="850" y2="0"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect id="glyph1" {SQUARE} fill="url(#ramp)"/>"##
@@ -189,6 +190,7 @@ pub(crate) fn an_svg_glyph_matches_its_reference() {
 /// The arcs of a path in a glyph draw the circle they are parts of, whether each flag stands
 /// apart or packed, however the radii are given: ones far too small are scaled up until they reach,
 /// and an arc between equal ends draws nothing.
+#[test]
 pub(crate) fn an_arc_in_an_svg_glyph_draws_its_circle() {
     let circle = document(r##"<circle id="glyph1" cx="450" cy="-400" r="400" fill="#f00"/>"##);
     let of = |shape: &str| {
@@ -237,6 +239,7 @@ pub(crate) fn an_arc_in_an_svg_glyph_draws_its_circle() {
 /// A glyph painting `currentColor` takes the colour of the run that draws
 /// it: the key carries the run's colour, and the raster resolves it, so one
 /// converted glyph draws red for a red run and blue for a blue one.
+#[test]
 pub(crate) fn current_color_follows_the_run() {
     let text = document(&format!(
         r#"<rect id="glyph1" {SQUARE} fill="currentColor"/>"#
@@ -270,6 +273,7 @@ pub(crate) fn current_color_follows_the_run() {
 /// square of 3.2 em fits at 32 px and is too large at 256 px, where the SVG
 /// square painting `currentColor` draws instead, in the run's colour, since
 /// the key carries it at every size.
+#[test]
 pub(crate) fn a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour() {
     let text = document(&format!(
         r#"<rect id="glyph1" {SQUARE} fill="currentColor"/>"#
@@ -303,6 +307,7 @@ pub(crate) fn a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colo
 /// `var(--color1, #0f0)` takes entry 1 of the face's first `CPAL` palette,
 /// with its alpha, and its fallback where the face has no palette or the
 /// palette no such entry.
+#[test]
 pub(crate) fn a_palette_variable_takes_its_entry_or_fallback() {
     let text = document(&format!(
         r#"<rect id="glyph1" {SQUARE} fill="var(--color1, #0f0)"/>"#
@@ -337,6 +342,7 @@ pub(crate) fn a_palette_variable_takes_its_entry_or_fallback() {
 
 /// Two glyphs of one document: the one that uses a filter draws its
 /// outline, and its neighbour in the same document draws in colour.
+#[test]
 pub(crate) fn one_glyphs_refusal_leaves_its_neighbours() {
     let text = document(&format!(
         r##"<g id="glyph1"><filter id="f"/><rect {SQUARE} fill="#f00"/></g><rect id="glyph2" x="0" y="-500" width="500" height="500" fill="#00f"/>"##
@@ -362,6 +368,7 @@ pub(crate) fn one_glyphs_refusal_leaves_its_neighbours() {
 
 /// A refused glyph is read once: a hundred draws of it at four sizes count
 /// one refusal, as its cache entry keeps it from being read again.
+#[test]
 pub(crate) fn a_refused_svg_glyph_is_read_once() {
     let text = document(&format!(
         r##"<g id="glyph1"><filter id="f"/><rect {SQUARE} fill="#f00"/></g>"##
@@ -432,6 +439,7 @@ fn placed_quarter_right(
 /// which places its paint at the key's subpixel offset, so its glyphs keep
 /// their subpixel bins; a face with a strike alone draws the bitmap, which
 /// ignores the offset, so its glyphs are binned at zero.
+#[test]
 pub(crate) fn a_vector_colour_glyph_keeps_its_subpixel_offset() {
     let text = document(&format!(r##"<rect id="glyph1" {SQUARE} fill="#f00"/>"##));
     let green = [0, 255, 0, 255].repeat(32 * 32);

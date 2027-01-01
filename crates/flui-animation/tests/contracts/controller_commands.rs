@@ -20,6 +20,7 @@ fn controller(ms: u64) -> (DrivenController, AnimationController) {
     (owner, handle)
 }
 
+#[test]
 fn forward_from_mid_scales_run_duration() {
     let (_owner, c) = controller(100);
     c.forward_from(0.5).unwrap();
@@ -32,6 +33,7 @@ fn forward_from_mid_scales_run_duration() {
     assert_eq!(c.status(), AnimationStatus::ForwardSettled);
 }
 
+#[test]
 fn small_distances_keep_their_authored_duration() {
     for (from, target) in [(0.0, 0.5e-6), (0.5e-6, 0.0)] {
         let (_owner, c) = controller(1000);
@@ -55,6 +57,7 @@ fn small_distances_keep_their_authored_duration() {
     }
 }
 
+#[test]
 fn small_remaining_distance_runs_until_its_scaled_deadline() {
     for reverse in [false, true] {
         let (_owner, c) = controller(1000);
@@ -74,6 +77,7 @@ fn small_remaining_distance_runs_until_its_scaled_deadline() {
     }
 }
 
+#[test]
 fn small_from_jumps_notify_their_exact_value() {
     for reverse in [false, true] {
         let (_owner, c) = controller(1000);
@@ -100,6 +104,7 @@ fn small_from_jumps_notify_their_exact_value() {
     }
 }
 
+#[test]
 fn small_zero_duration_settlement_notifies_the_endpoint() {
     let (_owner, c) = controller(1000);
     let values = Rc::new(RefCell::new(Vec::new()));
@@ -116,6 +121,7 @@ fn small_zero_duration_settlement_notifies_the_endpoint() {
     listener.detach();
 }
 
+#[test]
 fn nearby_interior_positions_keep_their_directional_phase() {
     for reverse in [false, true] {
         for position in [0.5e-6, 1.0 - 0.5e-6] {
@@ -148,6 +154,7 @@ fn nearby_interior_positions_keep_their_directional_phase() {
     }
 }
 
+#[test]
 fn set_value_nan_is_canonicalized() {
     let (_owner, c) = controller(100);
     c.set_value(0.5).expect("no build is running");
@@ -156,6 +163,7 @@ fn set_value_nan_is_canonicalized() {
     assert_eq!(c.status(), AnimationStatus::ReverseSettled);
 }
 
+#[test]
 fn bounded_ranges_refuse_infinity_and_unbounded_starts_at_zero() {
     assert_eq!(ValueRange::try_new(20.0, 10.0), Err(RangeDefect::Inverted));
     assert_eq!(
@@ -177,12 +185,14 @@ fn bounded_ranges_refuse_infinity_and_unbounded_starts_at_zero() {
     assert!(run.is_pending());
 }
 
+#[test]
 fn disposed_controller_rejects_forward() {
     let (mut owner, c) = controller(100);
     owner.dispose();
     assert!(matches!(c.forward(), Err(AnimationError::Disposed)));
 }
 
+#[test]
 fn bounded_controller_clamps_infinite_target_and_from_to_the_pointed_at_bound() {
     let (_owner, c) = controller(100);
     c.animate_to(f64::INFINITY, None).unwrap();
@@ -204,6 +214,7 @@ fn bounded_controller_clamps_infinite_target_and_from_to_the_pointed_at_bound() 
     );
 }
 
+#[test]
 fn fling_refuses_a_non_finite_velocity() {
     let (_owner, c) = controller(100);
     assert!(
@@ -230,6 +241,7 @@ impl Simulation for GoesNanMidRun {
     }
 }
 
+#[test]
 fn a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_value() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -259,6 +271,7 @@ fn a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_va
     );
 }
 
+#[test]
 fn status_callback_can_reenter_controller_without_deadlock() {
     let (_owner, c) = controller(100);
     let reentered = Arc::new(AtomicUsize::new(0));
@@ -276,6 +289,7 @@ fn status_callback_can_reenter_controller_without_deadlock() {
     assert_eq!(reentered.load(Ordering::SeqCst), 1);
 }
 
+#[test]
 fn repeat_consumes_all_cycles_in_one_long_frame() {
     let (_owner, c) = controller(100);
     c.repeat(
@@ -291,6 +305,7 @@ fn repeat_consumes_all_cycles_in_one_long_frame() {
 
 /// A repeat that could never change value is refused: equal endpoints by
 /// `ValueRange`, a range outside the bounds once clamped into them.
+#[test]
 fn repeat_rejects_an_empty_range() {
     assert_eq!(ValueRange::try_new(0.5, 0.5), Err(RangeDefect::Inverted));
     let (_owner, c) = controller(100);
@@ -309,6 +324,7 @@ fn repeat_rejects_an_empty_range() {
 /// Zero iterations settle at the call, at the current value clamped into
 /// the range: no iteration ran, so there is no end to land on, in either
 /// mode and whatever the period.
+#[test]
 fn zero_iterations_settle_at_the_call_without_landing() {
     for mode in [RepeatMode::Restart, RepeatMode::Alternate] {
         let (_owner, c) = controller(100);
@@ -332,6 +348,7 @@ fn zero_iterations_settle_at_the_call_without_landing() {
     }
 }
 
+#[test]
 fn repeat_value_is_partition_invariant_across_a_skipped_cycle() {
     for mode in [RepeatMode::Restart, RepeatMode::Alternate] {
         let (_direct_owner, direct) = controller(1000);
@@ -353,6 +370,7 @@ fn repeat_value_is_partition_invariant_across_a_skipped_cycle() {
     }
 }
 
+#[test]
 fn finite_bounce_holds_stale_samples_and_settles_on_its_final_leg() {
     let (_owner, c) = controller(100);
     c.repeat(RepeatSpec::new(RepeatMode::Alternate).iterations(Iterations::Finite(4)))
@@ -383,6 +401,7 @@ fn finite_bounce_holds_stale_samples_and_settles_on_its_final_leg() {
 /// A restarting repeat asked for at the upper endpoint begins again from the lower one, so it plays
 /// every iteration it was asked for, a second play of a finite repeat among them. An alternating
 /// one stands at the end of its first leg there, and goes on with the second.
+#[test]
 fn a_repeat_from_the_upper_endpoint_plays_every_iteration() {
     let millis = Duration::from_millis;
     for count in [1, 3] {
@@ -420,6 +439,7 @@ fn a_repeat_from_the_upper_endpoint_plays_every_iteration() {
     );
 }
 
+#[test]
 fn maximum_elapsed_time_exhausts_a_finite_repeat() {
     let (_owner, c) = controller(100);
     c.repeat(
@@ -433,6 +453,7 @@ fn maximum_elapsed_time_exhausts_a_finite_repeat() {
     assert!((c.value() - 1.0).abs() < 1e-6);
 }
 
+#[test]
 fn repeat_with_zero_period_settles_synchronously_at_the_call() {
     let (_owner, c) = controller(100);
     let generation = c.run_generation();
@@ -458,6 +479,7 @@ fn repeat_with_zero_period_settles_synchronously_at_the_call() {
     assert_eq!(c.status(), AnimationStatus::ForwardSettled);
 }
 
+#[test]
 fn repeat_reverse_leg_velocity_is_negative() {
     let (_owner, c) = controller(100);
     c.repeat(RepeatSpec::new(RepeatMode::Alternate).period(Duration::from_secs(1)))
@@ -467,6 +489,7 @@ fn repeat_reverse_leg_velocity_is_negative() {
     assert!((c.velocity() - (-1.0)).abs() < 1e-6);
 }
 
+#[test]
 fn animate_to_curved_eases_through_the_given_curve() {
     let (_owner, c) = controller(100);
     c.animate_to_curved(1.0, Some(Duration::from_millis(100)), curves::EASE_IN_QUINT)
@@ -479,6 +502,7 @@ fn animate_to_curved_eases_through_the_given_curve() {
     assert_eq!(c.status(), AnimationStatus::ForwardSettled);
 }
 
+#[test]
 fn a_zero_duration_run_cancels_the_displaced_run_after_its_own_status_is_observable() {
     let (_owner, c) = controller(100);
     let first = c.forward().unwrap();
@@ -512,6 +536,7 @@ impl Simulation for InstantSimulation {
     }
 }
 
+#[test]
 fn simulation_run_future_resolves_ok_when_the_simulation_finishes() {
     let (_owner, c) = controller(100);
     let future = c.animate_with(InstantSimulation { value: 0.5 }).unwrap();
@@ -520,6 +545,7 @@ fn simulation_run_future_resolves_ok_when_the_simulation_finishes() {
     assert!(future.is_complete());
 }
 
+#[test]
 fn stop_cancels_the_active_run() {
     let (_owner, c) = controller(100);
     let future = c.forward().unwrap();
@@ -527,6 +553,7 @@ fn stop_cancels_the_active_run() {
     assert!(future.is_canceled());
 }
 
+#[test]
 fn completion_callback_can_read_and_write_its_controller() {
     let (_owner, c) = controller(100);
     let source = c.clone();
@@ -547,6 +574,7 @@ fn completion_callback_can_read_and_write_its_controller() {
     );
 }
 
+#[test]
 fn a_panicking_status_listener_leaves_the_finished_run_ok() {
     let (_owner, c) = controller(100);
     let future = c.forward().unwrap();
@@ -574,6 +602,7 @@ fn a_panicking_status_listener_leaves_the_finished_run_ok() {
 /// `set_value` mid-run ends the run while the status stays directional, so
 /// `velocity()` reports no motion until a new run starts, on a bounded and
 /// an unbounded controller alike.
+#[test]
 fn velocity_is_zero_once_set_value_ends_the_run() {
     for bounded in [true, false] {
         let builder = AnimationController::builder(Duration::from_secs(1));
@@ -613,6 +642,7 @@ fn velocity_is_zero_once_set_value_ends_the_run() {
 /// refuses with `MutatedDuringBuild` and leaves value, status and listeners
 /// alone; once the build ends the same commands land (ADR-0074 §5.2). A
 /// registry nested under the bound one reads the root's phase.
+#[test]
 fn controller_mutation_during_build_is_refused() {
     let driver = VsyncDriver::new();
     let root = driver.vsync().clone();
@@ -646,145 +676,4 @@ fn controller_mutation_during_build_is_refused() {
     assert!(!nested.is_building());
     c.set_value(0.9).expect("the build ended");
     assert_eq!(c.value(), 0.9);
-}
-
-#[test]
-fn controller_contract() {
-    crate::run_table(&[
-        (
-            "controller mutation during build is refused",
-            controller_mutation_during_build_is_refused,
-        ),
-        (
-            "velocity is zero once set_value ends the run",
-            velocity_is_zero_once_set_value_ends_the_run,
-        ),
-        (
-            "small distances keep authored duration",
-            small_distances_keep_their_authored_duration,
-        ),
-        (
-            "small remaining distance keeps scaled deadline",
-            small_remaining_distance_runs_until_its_scaled_deadline,
-        ),
-        (
-            "small from jumps notify",
-            small_from_jumps_notify_their_exact_value,
-        ),
-        (
-            "small zero duration settlement notifies",
-            small_zero_duration_settlement_notifies_the_endpoint,
-        ),
-        (
-            "nearby interior positions keep phase",
-            nearby_interior_positions_keep_their_directional_phase,
-        ),
-        (
-            "forward from mid scales run duration",
-            forward_from_mid_scales_run_duration,
-        ),
-        (
-            "set value nan is canonicalized",
-            set_value_nan_is_canonicalized,
-        ),
-        (
-            "finite bounds and unbounded origin",
-            bounded_ranges_refuse_infinity_and_unbounded_starts_at_zero,
-        ),
-        (
-            "disposed controller rejects forward",
-            disposed_controller_rejects_forward,
-        ),
-        (
-            "infinite target and from clamp to their bound",
-            bounded_controller_clamps_infinite_target_and_from_to_the_pointed_at_bound,
-        ),
-        (
-            "animate to curved uses the given curve",
-            animate_to_curved_eases_through_the_given_curve,
-        ),
-        ("stop cancels the active run", stop_cancels_the_active_run),
-        (
-            "simulation future resolves on completion",
-            simulation_run_future_resolves_ok_when_the_simulation_finishes,
-        ),
-    ]);
-}
-
-#[test]
-fn repeat_contract() {
-    crate::run_table(&[
-        (
-            "repeat consumes all cycles in one long frame",
-            repeat_consumes_all_cycles_in_one_long_frame,
-        ),
-        (
-            "repeat refuses an empty range",
-            repeat_rejects_an_empty_range,
-        ),
-        (
-            "zero iterations settle at the call",
-            zero_iterations_settle_at_the_call_without_landing,
-        ),
-        (
-            "repeat sample is partition invariant",
-            repeat_value_is_partition_invariant_across_a_skipped_cycle,
-        ),
-        (
-            "finite bounce holds stale time and exhausts",
-            finite_bounce_holds_stale_samples_and_settles_on_its_final_leg,
-        ),
-        (
-            "a repeat from the upper endpoint plays every iteration",
-            a_repeat_from_the_upper_endpoint_plays_every_iteration,
-        ),
-        (
-            "maximum time exhausts finite repeat",
-            maximum_elapsed_time_exhausts_a_finite_repeat,
-        ),
-        (
-            "zero period settles synchronously",
-            repeat_with_zero_period_settles_synchronously_at_the_call,
-        ),
-        (
-            "reverse leg velocity is negative",
-            repeat_reverse_leg_velocity_is_negative,
-        ),
-    ]);
-}
-
-#[test]
-fn controller_failure_contract() {
-    crate::run_table(&[
-        (
-            "fling refuses non-finite velocity",
-            fling_refuses_a_non_finite_velocity,
-        ),
-        (
-            "non-finite simulation sample ends the run",
-            a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_value,
-        ),
-        (
-            "listener failure preserves successful completion",
-            a_panicking_status_listener_leaves_the_finished_run_ok,
-        ),
-    ]);
-}
-
-#[test]
-fn reentrancy_and_run_ordering() {
-    crate::run_table(&[
-        (
-            "status callback reenters controller",
-            status_callback_can_reenter_controller_without_deadlock,
-        ),
-        (
-            "zero duration displacement preserves delivery order",
-            a_zero_duration_run_cancels_the_displaced_run_after_its_own_status_is_observable,
-        ),
-        (
-            "completion callback reads and writes its controller",
-            completion_callback_can_read_and_write_its_controller,
-        ),
-    ]);
 }

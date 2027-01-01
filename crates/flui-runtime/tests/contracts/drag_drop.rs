@@ -216,43 +216,12 @@ fn receiver_into(
     }
 }
 
-struct Sink;
-
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
-/// A sink that answers every frame with its verdict.
-struct Answering(SubmitVerdict);
-
-impl flui_runtime::sink::FrameSink for Answering {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.0
-    }
-}
-
 /// A host whose frames are drawn, through a sink that answers them with `verdict`.
 fn framing(verdict: SubmitVerdict) -> ScriptedHost {
     ScriptedHost::new().on_frame(move |_, _, runtime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Answering(verdict),
+            &mut flui_runtime::testing::ScriptedSink::always(verdict),
         );
     })
 }
@@ -341,7 +310,7 @@ fn publish_at(
 ) -> (Vec<PresentationDispatcher>, PresentationAddress) {
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let address = owner
@@ -431,7 +400,7 @@ fn world_on<V: flui_view::View + Clone + 'static>(
     mount(&mut runtime, secondary, second);
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     mount(&mut runtime, primary, first);
     let handle = runtime.drag_handle();
@@ -563,6 +532,7 @@ fn poll_text(fetch: DragFetch) -> String {
     }
 }
 
+#[test]
 fn a_drag_from_another_application_reaches_the_receiver_under_it() {
     let (first_seen, first) = receiver(Some(COPY), true);
     let (_second_seen, second) = receiver(None, false);
@@ -601,6 +571,7 @@ fn a_drag_from_another_application_reaches_the_receiver_under_it() {
     assert!(!world.dnd.is_active());
 }
 
+#[test]
 fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
     let (seen, first) = receiver(Some(COPY), true);
     let (_unused, second) = receiver(None, false);
@@ -645,6 +616,7 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
 
 /// The last window closes with a drop its receiver is still taking: the OS hears that the drop is
 /// over, since no turn of the runtime comes after to tell it.
+#[test]
 fn a_drop_still_being_taken_ends_with_the_last_window() {
     let (seen, first) = receiver(Some(COPY), true);
     let (_unused, second) = receiver(None, false);
@@ -696,6 +668,7 @@ fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
 /// A window suspended under a drag takes no input, so its receiver hears of nothing but the end:
 /// the drag leaves it, and a drop over the window is told to the source as failed. The source of a
 /// move would delete an item nobody took otherwise.
+#[test]
 fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
     for dropped in [true, false] {
         let (world, seen, session) = hovering_the_second_window();
@@ -727,6 +700,7 @@ fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
 
 /// A drop waits behind the close of the window it is on, so it finds nothing to take it there: its
 /// source hears that it failed.
+#[test]
 fn a_drop_behind_the_close_of_its_window_is_told_as_failed() {
     let (world, seen, session) = hovering_the_second_window();
     let (closing, dnd) = (world.dispatchers[1].clone(), world.dnd.clone());
@@ -758,6 +732,7 @@ fn start_foreign(world: &World) {
         .expect("no session runs yet");
 }
 
+#[test]
 fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_the_tree() {
     let (seen, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
@@ -794,6 +769,7 @@ fn a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_
     );
 }
 
+#[test]
 fn a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told() {
     let (seen, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
@@ -824,6 +800,7 @@ fn a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told() {
     assert_eq!(world.dnd.open_offers(), 0, "and the OS is told it is done");
 }
 
+#[test]
 fn a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_once() {
     let (seen, first) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
@@ -838,6 +815,7 @@ fn a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_
     assert_eq!(events(&seen), ["enter", "left"]);
 }
 
+#[test]
 fn a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os() {
     let (seen, anchor) = receiver(Some(COPY), false);
     let (_unused, second) = receiver(None, false);
@@ -886,6 +864,7 @@ fn a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os
     );
 }
 
+#[test]
 fn a_drag_between_presentations_of_one_runtime_redeems_its_value() {
     let (_first_seen, first) = receiver(None, false);
     let (second_seen, second) = receiver(Some(MOVE), false);
@@ -927,6 +906,7 @@ fn a_drag_between_presentations_of_one_runtime_redeems_its_value() {
     );
 }
 
+#[test]
 fn a_drag_between_runtimes_delivers_serialized_representations_only() {
     let platform = HeadlessPlatform::new()
         .with_os_drag(OsDragStart::OnLeavingWindow)
@@ -1007,6 +987,7 @@ fn a_drag_between_runtimes_delivers_serialized_representations_only() {
     );
 }
 
+#[test]
 fn a_window_that_cannot_start_the_session_keeps_the_drag_in_its_window() {
     // No OS drag: the platform is built without `with_os_drag`.
     let platform = HeadlessPlatform::new();
@@ -1040,6 +1021,7 @@ fn events(seen: &Seen) -> Vec<String> {
     seen.events.borrow().clone()
 }
 
+#[test]
 fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
     // Both receivers record into one log, so the order across windows shows.
     let seen = Rc::new(Seen::default());
@@ -1106,6 +1088,7 @@ fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
     assert!(!world.dnd.is_active());
 }
 
+#[test]
 fn closing_the_source_window_cancels_the_drag_over_its_sibling() {
     let (_first_seen, first) = receiver(None, false);
     let (second_seen, second) = receiver(Some(MOVE), false);
@@ -1130,6 +1113,7 @@ fn closing_the_source_window_cancels_the_drag_over_its_sibling() {
     assert!(!world.dnd.is_active());
 }
 
+#[test]
 fn a_hovered_window_that_closes_is_left_at_once() {
     let (_first_seen, first) = receiver(None, false);
     let (second_seen, second) = receiver(Some(MOVE), false);
@@ -1164,6 +1148,7 @@ fn a_hovered_window_that_closes_is_left_at_once() {
     assert_eq!(events(&second_seen), ["enter", "left"]);
 }
 
+#[test]
 fn drags_from_both_windows_cross_independently() {
     let (first_seen, first) = receiver(Some(MOVE), false);
     let (second_seen, second) = receiver(Some(MOVE), false);
@@ -1250,6 +1235,7 @@ impl PlatformDragSource for FirstStartPanics {
 /// Two drags leave their window and the backend's first start panics: that
 /// drag goes back to its window as a refused one does, the start after it
 /// still runs, and the panic propagates once both are done.
+#[test]
 fn a_start_that_panics_is_a_refusal_and_the_next_still_starts() {
     let platform = HeadlessPlatform::new();
     let (host, _) = open(&platform);
@@ -1321,6 +1307,7 @@ fn pressed_drag(world: &World) -> (Rc<DragSession>, PressId) {
 
 /// The host that asks for the drag of a press waits for the answer inside its own call: the drag
 /// goes with it, and one the owner can only answer later stays in its window for good.
+#[test]
 fn a_lift_is_answered_in_the_call_or_not_at_all() {
     let (_seen, first) = receiver(None, false);
     let (_unused, second) = receiver(None, false);
@@ -1353,6 +1340,7 @@ fn a_lift_is_answered_in_the_call_or_not_at_all() {
 /// -            if ui_runtime.refuses_input(presentation) || Self::holds_pointer(presentation) {
 /// +            if ui_runtime.refuses_input(presentation) {
 /// ```
+#[test]
 fn a_lift_waits_for_the_tree_on_screen_as_the_input_does() {
     let (_seen, first) = receiver(None, false);
     let (_unused, second) = receiver(None, false);
@@ -1370,94 +1358,6 @@ fn a_lift_waits_for_the_tree_on_screen_as_the_input_does() {
 }
 
 #[test]
-fn drag_and_drop_reaches_the_runtime() {
-    crate::table_test::run_table(
-        "drag and drop delivery",
-        &[
-            (
-                "a_lift_is_answered_in_the_call_or_not_at_all",
-                a_lift_is_answered_in_the_call_or_not_at_all as fn(),
-            ),
-            (
-                "a_lift_waits_for_the_tree_on_screen_as_the_input_does",
-                a_lift_waits_for_the_tree_on_screen_as_the_input_does,
-            ),
-            (
-                "a_start_that_panics_is_a_refusal_and_the_next_still_starts",
-                a_start_that_panics_is_a_refusal_and_the_next_still_starts,
-            ),
-            (
-                "a_drag_from_another_application_reaches_the_receiver_under_it",
-                a_drag_from_another_application_reaches_the_receiver_under_it,
-            ),
-            (
-                "a_drop_stays_open_at_the_os_until_its_request_resolves",
-                a_drop_stays_open_at_the_os_until_its_request_resolves,
-            ),
-            (
-                "a_drop_still_being_taken_ends_with_the_last_window",
-                a_drop_still_being_taken_ends_with_the_last_window,
-            ),
-            (
-                "a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops",
-                a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops,
-            ),
-            (
-                "a_drop_behind_the_close_of_its_window_is_told_as_failed",
-                a_drop_behind_the_close_of_its_window_is_told_as_failed,
-            ),
-            (
-                "a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_the_tree",
-                a_drag_over_a_window_whose_frame_was_withheld_waits_for_the_frame_that_shows_the_tree,
-            ),
-            (
-                "a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told",
-                a_drop_on_a_window_whose_frame_was_withheld_lands_where_the_os_was_told,
-            ),
-            (
-                "a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_once",
-                a_drag_that_leaves_a_window_whose_frame_was_withheld_leaves_its_receivers_at_once,
-            ),
-            (
-                "a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os",
-                a_build_that_unmounts_the_accepting_receiver_withdraws_its_answer_from_the_os,
-            ),
-            (
-                "a_drag_between_presentations_of_one_runtime_redeems_its_value",
-                a_drag_between_presentations_of_one_runtime_redeems_its_value,
-            ),
-            (
-                "a_drag_between_runtimes_delivers_serialized_representations_only",
-                a_drag_between_runtimes_delivers_serialized_representations_only,
-            ),
-            (
-                "a_window_that_cannot_start_the_session_keeps_the_drag_in_its_window",
-                a_window_that_cannot_start_the_session_keeps_the_drag_in_its_window,
-            ),
-            (
-                "a_drag_crosses_into_a_sibling_window_on_its_capture",
-                a_drag_crosses_into_a_sibling_window_on_its_capture,
-            ),
-            (
-                "closing_the_source_window_cancels_the_drag_over_its_sibling",
-                closing_the_source_window_cancels_the_drag_over_its_sibling,
-            ),
-            (
-                "a_hovered_window_that_closes_is_left_at_once",
-                a_hovered_window_that_closes_is_left_at_once,
-            ),
-            (
-                "drags_from_both_windows_cross_independently",
-                drags_from_both_windows_cross_independently,
-            ),
-            (
-                "escape_in_hovered_sibling_window_cancels_in_window_drag",
-                escape_in_hovered_sibling_window_cancels_in_window_drag,
-            ),
-        ],
-    );
-}
-
 fn escape_in_hovered_sibling_window_cancels_in_window_drag() {
     use flui_platform::EventTime;
     use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};

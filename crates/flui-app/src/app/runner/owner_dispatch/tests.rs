@@ -2506,7 +2506,7 @@ fn isolated_windows_shape_over_the_runtimes_font_collection() {
             dispatcher,
             RuntimeTask::TestCallback(Box::new(move |ui_runtime| {
                 assert!(
-                    ui_runtime.text_context_for_test().with(|text| {
+                    ui_runtime.probe().text_context().with(|text| {
                         flui_painting::FontCollection::ptr_eq(text.fonts(), &app_fonts)
                     }),
                     "a runner-built ui_runtime must own a text context over the app's font collection"
@@ -2578,7 +2578,8 @@ fn resized_rescales_only_the_addressed_presentation() {
         observe_runtime(primary, move |runtime| {
             let ratio = |id| {
                 runtime
-                    .presentation_device_pixel_ratio_for_test(id)
+                    .probe()
+                    .device_pixel_ratio(id)
                     .expect("both presentations are resident")
             };
             (
@@ -2634,7 +2635,8 @@ fn resizing_a_secondary_leaves_the_primary_surface_alone() {
     let primary_ratio = || {
         observe_runtime(primary, move |runtime| {
             runtime
-                .presentation_device_pixel_ratio_for_test(primary.address.presentation_id)
+                .probe()
+                .device_pixel_ratio(primary.address.presentation_id)
                 .expect("primary presentation is resident")
         })
     };

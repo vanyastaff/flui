@@ -7,11 +7,12 @@ use flui_foundation::{
 };
 use flui_painting::TextSizing;
 use flui_runtime::owner::{OwnerHost, WindowObservation};
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
-use flui_runtime::testing::ScriptedHost;
+
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::UiRuntime;
 
 use crate::HostInputExt as _;
+use crate::painted_text::{painting_sink, paragraphs};
 use flui_view::prelude::*;
 use flui_widgets::MotionBuilder;
 use flui_widgets::ScrollView;
@@ -42,31 +43,13 @@ impl StatelessView for OpacityTarget {
     }
 }
 
-#[derive(Default)]
-struct OpacitySceneSink {
-    alpha: Option<f64>,
-}
-
-impl FrameSink for OpacitySceneSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        let tree = scene.scene.flatten();
-        self.alpha = tree.iter().find_map(|(_, node)| {
-            if let flui_layer::Layer::Opacity(layer) = node.layer() {
-                Some(layer.alpha())
-            } else {
-                None
-            }
-        });
-        SubmitVerdict::Presented
-    }
+/// The opacity of the last frame's first opacity layer.
+fn painted_alpha(sink: &ScriptedSink) -> Option<f64> {
+    let tree = sink.scene.as_ref()?.flatten();
+    tree.iter().find_map(|(_, node)| match node.layer() {
+        flui_layer::Layer::Opacity(layer) => Some(layer.alpha()),
+        _ => None,
+    })
 }
 
 #[test]
@@ -79,12 +62,7 @@ fn implicit_opacity_settles_under_reduce() {
         time::Duration,
     };
 
-    fn frame(
-        runtime: &mut UiRuntime,
-        clock: &ManualClock,
-        sink: &mut OpacitySceneSink,
-        millis: u64,
-    ) {
+    fn frame(runtime: &mut UiRuntime, clock: &ManualClock, sink: &mut ScriptedSink, millis: u64) {
         clock.advance(Duration::from_millis(millis));
         let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(clock.now()), sink);
     }
@@ -106,9 +84,9 @@ fn implicit_opacity_settles_under_reduce() {
         runtime
             .attach_root_widget(&OpacityTarget(Rc::clone(&target)))
             .expect("opacity root");
-        let mut sink = OpacitySceneSink::default();
+        let mut sink = painting_sink();
         frame(&mut runtime, &clock, &mut sink, 16);
-        assert_eq!(sink.alpha, Some(0.2));
+        assert_eq!(painted_alpha(&sink), Some(0.2));
         target.set(0.8);
         runtime.enter(|runtime| {
             runtime
@@ -118,21 +96,25 @@ fn implicit_opacity_settles_under_reduce() {
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 400);
-        let moving = sink.alpha.expect("painted opacity");
+        let moving = painted_alpha(&sink).expect("painted opacity");
         assert!(moving > 0.2 && moving < 0.8);
         runtime.set_motion_override(preference);
-        assert_eq!(sink.alpha, Some(moving), "publication waits for the frame");
+        assert_eq!(
+            painted_alpha(&sink),
+            Some(moving),
+            "publication waits for the frame"
+        );
         frame(&mut runtime, &clock, &mut sink, 16);
         if preference == MotionOverride::Reduce {
             assert_eq!(
-                sink.alpha,
+                painted_alpha(&sink),
                 Some(0.8),
                 "the next painted scene reaches the authored endpoint"
             );
             assert!(!runtime.vsync().has_running());
         } else {
-            assert!(sink.alpha.expect("moving opacity") > moving);
-            assert!(sink.alpha.expect("moving opacity") < 0.8);
+            assert!(painted_alpha(&sink).expect("moving opacity") > moving);
+            assert!(painted_alpha(&sink).expect("moving opacity") < 0.8);
             assert!(runtime.vsync().has_running());
         }
     }
@@ -194,15 +176,9 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(clock.now()),
         trace: RefCell::default(),
         expects_present: Cell::new(None),
@@ -386,41 +362,9 @@ impl StatelessView for MetricsReader {
     }
 }
 
-struct Sink {
-    size: Rc<Cell<(u32, u32)>>,
-    submitted: usize,
-    paragraphs: Vec<std::sync::Arc<flui_painting::ShapedParagraph>>,
-}
-
-impl FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        self.size.get()
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        let tree = scene.scene.flatten();
-        self.paragraphs.clear();
-        for (_, node) in tree.iter() {
-            if let flui_layer::Layer::Picture(picture) = node.layer() {
-                for command in picture.picture() {
-                    if let flui_painting::DrawOp::Paragraph { paragraph, .. } = &command.op {
-                        self.paragraphs.push(std::sync::Arc::clone(paragraph));
-                    }
-                }
-            }
-        }
-        self.submitted += 1;
-        SubmitVerdict::Presented
-    }
-}
-
 struct Effects {
     address: PresentationAddress,
-    sink: RefCell<Sink>,
-    size: Rc<Cell<(u32, u32)>>,
+    sink: RefCell<ScriptedSink>,
     frame_time: Cell<web_time::Instant>,
     trace: RefCell<Vec<&'static str>>,
     expects_present: Cell<Option<bool>>,
@@ -438,15 +382,9 @@ impl Effects {
     /// The effects of an 800×600 presentation at `address` that expects
     /// nothing in particular of its frames.
     fn new(address: PresentationAddress, owner: &OwnerHost) -> Self {
-        let size = Rc::new(Cell::new((800, 600)));
         Self {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(web_time::Instant::now()),
             trace: RefCell::default(),
             expects_present: Cell::new(None),
@@ -571,10 +509,10 @@ impl Effects {
             .push((metrics.logical(), metrics.scale().get()));
         self.trace.borrow_mut().push("native resize");
         let physical = metrics.physical();
-        self.size.set((
+        self.sink.borrow_mut().size = (
             physical.width.unsigned_abs(),
             physical.height.unsigned_abs(),
-        ));
+        );
     }
 
     fn end_turn(&self) {
@@ -585,6 +523,7 @@ impl Effects {
     }
 }
 
+#[test]
 fn initial_inherited_scale_matches_the_renderer() {
     use flui_runtime::ui_runtime::RuntimeHostServices;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -635,11 +574,7 @@ fn initial_inherited_scale_matches_the_renderer() {
         runtime
             .attach_root_widget(&Reader(Rc::clone(&observed)))
             .expect("root");
-        let mut sink = Sink {
-            size: Rc::new(Cell::new((1600, 1200))),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        };
+        let mut sink = painting_sink().with_size(1600, 1200);
         assert!(
             runtime
                 .pump(
@@ -649,7 +584,9 @@ fn initial_inherited_scale_matches_the_renderer() {
                 .presented()
         );
         assert_eq!(
-            runtime.presentation_device_pixel_ratio_for_test(runtime.presentation_id()),
+            runtime
+                .probe()
+                .device_pixel_ratio(runtime.presentation_id()),
             Some(accepted)
         );
         assert_eq!(
@@ -660,6 +597,7 @@ fn initial_inherited_scale_matches_the_renderer() {
     }
 }
 
+#[test]
 fn resize_and_surface_restore_reach_the_product_frame() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -680,15 +618,9 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(web_time::Instant::now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(Some(true)),
@@ -720,7 +652,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         observed.borrow().last(),
         Some(&(Size::new(200.0, 100.0), 2.0))
     );
-    assert_eq!(effects.sink.borrow().submitted, 2);
+    assert_eq!(effects.sink.borrow().submit_calls, 2);
     assert_eq!(*effects.trace.borrow(), ["frame", "native resize", "frame"]);
     assert_eq!(
         *effects.native_sizes.borrow(),
@@ -730,17 +662,17 @@ fn resize_and_surface_restore_reach_the_product_frame() {
     frames
         .deliver(crate::VSYNC, &host)
         .expect("settled idle frame");
-    assert_eq!(effects.sink.borrow().submitted, 2);
+    assert_eq!(effects.sink.borrow().submit_calls, 2);
     frames.surface_restored(&host).expect("surface restoration");
     effects.expects_present.set(Some(true));
     frames
         .deliver(crate::VSYNC, &host)
         .expect("restored surface frame");
-    assert_eq!(effects.sink.borrow().submitted, 3);
+    assert_eq!(effects.sink.borrow().submit_calls, 3);
     // A scale the host reports reaches the renderer and the inherited
     // consumer alike, without a caller obtaining and mutating the root's
     // source.
-    effects.size.set((200, 100));
+    effects.sink.borrow_mut().size = (200, 100);
     effects.expects_present.set(None);
     owner
         .presentation_dispatcher(address)
@@ -835,11 +767,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         ContrastReader(Rc::clone(&initial_contrast)).boxed(),
     ]))
     .expect("attach seeded root");
-    let mut sink = Sink {
-        size: Rc::new(Cell::new((800, 600))),
-        submitted: 0,
-        paragraphs: Vec::new(),
-    };
+    let mut sink = painting_sink();
     assert!(
         late.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
@@ -869,6 +797,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
     assert_eq!(owner.phase(), Ok(None));
 }
 
+#[test]
 fn a_secondary_window_observation_does_not_present_the_primary() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -887,15 +816,9 @@ fn a_secondary_window_observation_does_not_present_the_primary() {
         )
         .expect("publish secondary")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address: primary,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(web_time::Instant::now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(Some(true)),
@@ -925,111 +848,11 @@ fn a_secondary_window_observation_does_not_present_the_primary() {
     frames
         .deliver(crate::VSYNC, &host)
         .expect("secondary observation leaves primary idle");
-    assert_eq!(effects.sink.borrow().submitted, 1);
+    assert_eq!(effects.sink.borrow().submit_calls, 1);
     owner.shutdown(&host);
 }
 
 #[test]
-fn owner_metrics_contract() {
-    crate::table_test::run_table(
-        "owner_metrics_contract",
-        &[
-            (
-                "initial_inherited_scale_matches_the_renderer",
-                initial_inherited_scale_matches_the_renderer as fn(),
-            ),
-            (
-                "bold_text_changes_the_painted_glyphs",
-                bold_text_changes_the_painted_glyphs as fn(),
-            ),
-            (
-                "preferred_locales_select_resources_and_direction",
-                preferred_locales_select_resources_and_direction as fn(),
-            ),
-            (
-                "regional_formats_reach_media_query",
-                regional_formats_reach_media_query as fn(),
-            ),
-            (
-                "native_geometry_controls_admission_and_retries_without_a_frame",
-                native_geometry_controls_admission_and_retries_without_a_frame as fn(),
-            ),
-            (
-                "late_geometry_recovery_is_isolated_per_presentation",
-                late_geometry_recovery_is_isolated_per_presentation as fn(),
-            ),
-            (
-                "native_fling_profile_controls_real_scroll_inertia",
-                native_fling_profile_controls_real_scroll_inertia as fn(),
-            ),
-            (
-                "wheel_preferences_reach_the_next_mounted_input",
-                wheel_preferences_reach_the_next_mounted_input as fn(),
-            ),
-            (
-                "gesture_preferences_are_captured_in_input_order_before_a_frame",
-                gesture_preferences_are_captured_in_input_order_before_a_frame as fn(),
-            ),
-            (
-                "gesture_values_follow_the_presentation_display",
-                gesture_values_follow_the_presentation_display as fn(),
-            ),
-            (
-                "a_failed_move_keeps_its_regions_subscribers_and_row",
-                a_failed_move_keeps_its_regions_subscribers_and_row as fn(),
-            ),
-            (
-                "accessibility_floor_holds_under_an_authored_scope",
-                accessibility_floor_holds_under_an_authored_scope as fn(),
-            ),
-            (
-                "preference_fanout_survives_a_failing_runtime",
-                preference_fanout_survives_a_failing_runtime as fn(),
-            ),
-            (
-                "preference_fanout_passes_a_closed_sibling",
-                preference_fanout_passes_a_closed_sibling as fn(),
-            ),
-            (
-                "a_revision_is_accepted_before_the_turn_that_delivers_it",
-                a_revision_is_accepted_before_the_turn_that_delivers_it as fn(),
-            ),
-            (
-                "an_older_preference_revision_cannot_replace_a_newer_seed",
-                an_older_preference_revision_cannot_replace_a_newer_seed as fn(),
-            ),
-            (
-                "queued_preferences_are_not_coalesced_across_an_input",
-                queued_preferences_are_not_coalesced_across_an_input as fn(),
-            ),
-            (
-                "text_scale_reaches_a_late_runtime_and_its_later_presentation",
-                text_scale_reaches_a_late_runtime_and_its_later_presentation as fn(),
-            ),
-            (
-                "a_secondary_window_observation_does_not_present_the_primary",
-                a_secondary_window_observation_does_not_present_the_primary as fn(),
-            ),
-            (
-                "resize_failure_preserves_other_batched_window_state",
-                resize_failure_preserves_other_batched_window_state as fn(),
-            ),
-            (
-                "pointer_stream_and_keyboard_survive_interleaved_resize",
-                pointer_stream_and_keyboard_survive_interleaved_resize as fn(),
-            ),
-            (
-                "queued_state_bursts_coalesce_between_observing_frames",
-                queued_state_bursts_coalesce_between_observing_frames as fn(),
-            ),
-            (
-                "resize_and_surface_restore_reach_the_product_frame",
-                resize_and_surface_restore_reach_the_product_frame as fn(),
-            ),
-        ],
-    );
-}
-
 fn bold_text_changes_the_painted_glyphs() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::{FontVariation, FontWeight, OpenTypeTag, TextSpan, TextStyle};
@@ -1101,15 +924,9 @@ fn bold_text_changes_the_painted_glyphs() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish text runtime")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(web_time::Instant::now()),
             trace: RefCell::new(Vec::new()),
             expects_present: Cell::new(None),
@@ -1128,11 +945,11 @@ fn bold_text_changes_the_painted_glyphs() {
         let coordinates = || {
             let sink = effects.sink.borrow();
             assert_eq!(
-                sink.paragraphs.len(),
+                paragraphs(&sink).len(),
                 1,
                 "one paragraph reaches the submitted frame"
             );
-            let paragraph = &sink.paragraphs[0];
+            let paragraph = &paragraphs(&sink)[0];
             assert_eq!(paragraph.text(), "AA");
             let runs: Vec<_> = paragraph.runs().collect();
             assert_eq!(runs.len(), 1, "the generated family shapes one run");
@@ -1259,11 +1076,7 @@ fn bold_text_changes_the_painted_glyphs() {
             let late_root = text_root("AA");
             late.attach_root_widget(&late_root)
                 .expect("mount late text consumer");
-            let mut sink = Sink {
-                size: Rc::new(Cell::new((800, 600))),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            };
+            let mut sink = painting_sink();
             assert!(
                 late.pump(
                     &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
@@ -1271,7 +1084,8 @@ fn bold_text_changes_the_painted_glyphs() {
                 )
                 .presented()
             );
-            let late_paragraph = sink.paragraphs.first().expect("late painted paragraph");
+            let late_paragraphs = paragraphs(&sink);
+            let late_paragraph = late_paragraphs.first().expect("late painted paragraph");
             assert_eq!(late_paragraph.text(), "AA");
             let late_run = late_paragraph.runs().next().expect("late painted run");
             assert_eq!(
@@ -1297,7 +1111,8 @@ fn bold_text_changes_the_painted_glyphs() {
                 )
                 .presented()
             );
-            let paragraph = sink.paragraphs.first().expect("late presentation frame");
+            let painted = paragraphs(&sink);
+            let paragraph = painted.first().expect("late presentation frame");
             assert_eq!(
                 paragraph.text(),
                 "AAA",
@@ -1322,7 +1137,6 @@ fn bold_text_changes_the_painted_glyphs() {
                 .commit();
             let late_effects = Rc::new(Effects {
                 address: late_address,
-                size: Rc::clone(&sink.size),
                 sink: RefCell::new(sink),
                 frame_time: Cell::new(web_time::Instant::now()),
                 trace: RefCell::new(Vec::new()),
@@ -1349,7 +1163,8 @@ fn bold_text_changes_the_painted_glyphs() {
                 .deliver(crate::VSYNC, &late_host)
                 .expect("late text-weight frame");
             let sink = late_effects.sink.borrow();
-            let restored = sink.paragraphs[0].runs().next().expect("restored run");
+            let painted = paragraphs(&sink);
+            let restored = painted[0].runs().next().expect("restored run");
             let restored = match restored.coords() {
                 [] => vec![0],
                 coords => coords.to_vec(),
@@ -1367,6 +1182,7 @@ fn bold_text_changes_the_painted_glyphs() {
 /// the accepted snapshot (ADR-0278), and a reader of them rebuilds only when
 /// they change. Fails if the runtime's commit drops the formats, or the
 /// field is not its own dependency.
+#[test]
 fn regional_formats_reach_media_query() {
     use flui_platform::{HourCycle, RegionalFormats, SystemPreferences, Weekday};
 
@@ -1425,6 +1241,7 @@ fn regional_formats_reach_media_query() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn preferred_locales_select_resources_and_direction() {
     use flui_foundation::TextDirection;
     use flui_platform::{Locale, SystemPreferences};
@@ -1511,15 +1328,9 @@ fn preferred_locales_select_resources_and_direction() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish localized runtime")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(web_time::Instant::now()),
             trace: RefCell::new(Vec::new()),
             expects_present: Cell::new(None),
@@ -1636,11 +1447,7 @@ fn preferred_locales_select_resources_and_direction() {
                     .localizations_delegates(vec![BoxedLocalizationsDelegate::new(Greetings)]),
             )
             .expect("late root");
-            let mut sink = Sink {
-                size: Rc::new(Cell::new((800, 600))),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            };
+            let mut sink = painting_sink();
             assert!(
                 late.pump(
                     &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
@@ -1659,7 +1466,6 @@ fn preferred_locales_select_resources_and_direction() {
                 .commit();
             let late_effects = Rc::new(Effects {
                 address: late_address,
-                size: Rc::clone(&sink.size),
                 sink: RefCell::new(sink),
                 frame_time: Cell::new(web_time::Instant::now()),
                 trace: RefCell::default(),
@@ -1698,6 +1504,7 @@ fn preferred_locales_select_resources_and_direction() {
     }
 }
 
+#[test]
 fn native_fling_profile_controls_real_scroll_inertia() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -1773,15 +1580,9 @@ fn native_fling_profile_controls_real_scroll_inertia() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((300, 300)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink().with_size(300, 300)),
         frame_time: Cell::new(clock.now()),
         trace: RefCell::default(),
         expects_present: Cell::new(None),
@@ -1863,6 +1664,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn late_geometry_recovery_is_isolated_per_presentation() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -1921,15 +1723,9 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish recipient")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(clock.now()),
             trace: RefCell::default(),
             expects_present: Cell::new(None),
@@ -2108,6 +1904,7 @@ impl ScriptedGeometry {
 /// Geometry belongs to the display a presentation is on: a move to a display
 /// of equal or different scale re-reads it for new contacts, while a contact
 /// admitted before the move keeps its snapshot.
+#[test]
 fn gesture_values_follow_the_presentation_display() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -2163,15 +1960,9 @@ fn gesture_values_follow_the_presentation_display() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: size.clone(),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(clock.now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(None),
@@ -2301,6 +2092,7 @@ impl flui_platform::WindowControl for SharedControl {
 /// still commits them, a move whose gesture-geometry refresh panics still
 /// re-sends them, and a move whose re-send panics still reaches the window's
 /// state subscribers and the recording, with the regions kept for the next.
+#[test]
 fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     use flui_foundation::geometry::Point;
     use flui_platform::WindowRevision;
@@ -2368,19 +2160,6 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
             flui_widgets::ColoredBox::new(flui_painting::styling::Color::RED),
         ))
         .expect("mount");
-    struct Sink;
-    impl FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> SubmitVerdict {
-            SubmitVerdict::Presented
-        }
-    }
     let address = PresentationAddress {
         ui_runtime_id: runtime.id(),
         presentation_id: id,
@@ -2391,7 +2170,7 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     let _ = flui_foundation::panic::catch(|| {
         runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Sink,
+            &mut ScriptedSink::always_presents(),
         )
     });
     let sent = || {
@@ -2460,6 +2239,7 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     tap.finish().expect("complete recording");
 }
 
+#[test]
 fn native_geometry_controls_admission_and_retries_without_a_frame() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -2519,15 +2299,9 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: size.clone(),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(clock.now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(None),
@@ -2596,7 +2370,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         "accepted absence restores baseline for the next admission"
     );
     assert_eq!(
-        effects.sink.borrow().submitted,
+        effects.sink.borrow().submit_calls,
         1,
         "query retry does not submit a frame"
     );
@@ -2765,7 +2539,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         "a subsequent accepted absence restores baseline after maximum native geometry"
     );
 
-    let submissions_before_retries = effects.sink.borrow().submitted;
+    let submissions_before_retries = effects.sink.borrow().submit_calls;
     window.set_answer(Err(PreferenceQueryError::Unsupported(
         flui_platform::Unsupported::new(flui_platform::UnsupportedReason::Unavailable),
     )));
@@ -2797,7 +2571,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         );
     }
     assert_eq!(
-        effects.sink.borrow().submitted,
+        effects.sink.borrow().submit_calls,
         submissions_before_retries,
         "failure recovery produces no synthetic frames"
     );
@@ -2881,7 +2655,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         .expect("sibling background authority");
     scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
     let frames_before = scheduler.frame_count();
-    let submissions_before = effects.sink.borrow().submitted;
+    let submissions_before = effects.sink.borrow().submit_calls;
     let retry_deadline = || {
         let deadline = Rc::new(Cell::new(None));
         let observed = Rc::clone(&deadline);
@@ -3019,7 +2793,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             frames_before,
             "background recovery fabricates no frame"
         );
-        assert_eq!(effects.sink.borrow().submitted, submissions_before);
+        assert_eq!(effects.sink.borrow().submit_calls, submissions_before);
         assert!(
             !scheduler.frames_enabled(),
             "background progress does not enable visual frames"
@@ -3051,6 +2825,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn wheel_preferences_reach_the_next_mounted_input() {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
@@ -3074,15 +2849,9 @@ fn wheel_preferences_reach_the_next_mounted_input() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(web_time::Instant::now()),
             trace: RefCell::new(Vec::new()),
             expects_present: Cell::new(None),
@@ -3306,6 +3075,7 @@ impl flui_view::ViewState<AuthoredGestureTiming> for AuthoredGestureTimingState 
     }
 }
 
+#[test]
 fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
     use flui_foundation::{ManualClock, MonotonicClock, geometry::Offset};
     use flui_interaction::{
@@ -3355,15 +3125,9 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(clock.now()),
             trace: RefCell::new(Vec::new()),
             expects_present: Cell::new(None),
@@ -3466,6 +3230,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
 
 /// An authored scope below the host's observed touch-and-hold delay is raised
 /// to it for new admissions, and follows the host when the floor goes away.
+#[test]
 fn accessibility_floor_holds_under_an_authored_scope() {
     use flui_foundation::{ManualClock, MonotonicClock, geometry::Offset};
     use flui_interaction::{
@@ -3503,15 +3268,9 @@ fn accessibility_floor_holds_under_an_authored_scope() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(clock.now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(None),
@@ -3573,6 +3332,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn preference_fanout_survives_a_failing_runtime() {
     use std::sync::{
         Arc,
@@ -3602,15 +3362,9 @@ fn preference_fanout_survives_a_failing_runtime() {
                 .publication(owner.prepare_runtime(runtime))
                 .expect("publish recipient")
                 .commit();
-            let size = Rc::new(Cell::new((800, 600)));
             let effects = Rc::new(Effects {
                 address,
-                sink: RefCell::new(Sink {
-                    size: Rc::clone(&size),
-                    submitted: 0,
-                    paragraphs: Vec::new(),
-                }),
-                size,
+                sink: RefCell::new(painting_sink()),
                 frame_time: Cell::new(web_time::Instant::now()),
                 trace: RefCell::default(),
                 expects_present: Cell::new(Some(true)),
@@ -3699,6 +3453,7 @@ fn preference_fanout_survives_a_failing_runtime() {
     }
 }
 
+#[test]
 fn preference_fanout_passes_a_closed_sibling() {
     let owner = OwnerHost::new();
     let (closing, _) = preference_recipient(&owner);
@@ -3730,6 +3485,7 @@ fn preference_fanout_passes_a_closed_sibling() {
 
 /// The host commits a revision before any of its delivery runs: the owner turn
 /// that delivers it already finds it accepted.
+#[test]
 fn a_revision_is_accepted_before_the_turn_that_delivers_it() {
     let owner = OwnerHost::new();
     let (recipient, _) = preference_recipient(&owner);
@@ -3748,6 +3504,7 @@ fn a_revision_is_accepted_before_the_turn_that_delivers_it() {
     owner.shutdown(&recipient.host);
 }
 
+#[test]
 fn an_older_preference_revision_cannot_replace_a_newer_seed() {
     let owner = OwnerHost::new();
     let (first, _) = preference_recipient(&owner);
@@ -3814,6 +3571,7 @@ fn an_older_preference_revision_cannot_replace_a_newer_seed() {
 /// Preferences and input accepted while the owner is busy run in the order they
 /// were accepted, and no frame separates them: each wheel input scrolls by the
 /// step of the revision accepted just before it, not of an earlier or later one.
+#[test]
 fn queued_preferences_are_not_coalesced_across_an_input() {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
@@ -3928,17 +3686,14 @@ fn seeded_runtime(owner: &OwnerHost) -> UiRuntime {
 
 /// One frame of a runtime that is not published to an owner.
 fn pump_once(runtime: &mut UiRuntime) {
-    let mut sink = Sink {
-        size: Rc::new(Cell::new((800, 600))),
-        submitted: 0,
-        paragraphs: Vec::new(),
-    };
+    let mut sink = painting_sink();
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
         &mut sink,
     );
 }
 
+#[test]
 fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     let owner = OwnerHost::new();
     let (first, _) = preference_recipient(&owner);
@@ -3966,6 +3721,7 @@ fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     owner.shutdown(&first.host);
 }
 
+#[test]
 fn queued_state_bursts_coalesce_between_observing_frames() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -3986,15 +3742,9 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let size = Rc::new(Cell::new((800, 600)));
     let effects = Rc::new(Effects {
         address,
-        sink: RefCell::new(Sink {
-            size: Rc::clone(&size),
-            submitted: 0,
-            paragraphs: Vec::new(),
-        }),
-        size,
+        sink: RefCell::new(painting_sink()),
         frame_time: Cell::new(web_time::Instant::now()),
         trace: RefCell::new(Vec::new()),
         expects_present: Cell::new(Some(true)),
@@ -4045,6 +3795,7 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn resize_failure_preserves_other_batched_window_state() {
     use flui_platform::Brightness;
     use std::sync::{
@@ -4090,15 +3841,9 @@ fn resize_failure_preserves_other_batched_window_state() {
             .publication(owner.prepare_runtime(runtime))
             .expect("publish")
             .commit();
-        let size = Rc::new(Cell::new((800, 600)));
         let effects = Rc::new(Effects {
             address,
-            sink: RefCell::new(Sink {
-                size: Rc::clone(&size),
-                submitted: 0,
-                paragraphs: Vec::new(),
-            }),
-            size,
+            sink: RefCell::new(painting_sink()),
             frame_time: Cell::new(web_time::Instant::now()),
             trace: RefCell::new(Vec::new()),
             expects_present: Cell::new(Some(true)),
@@ -4219,6 +3964,7 @@ fn resize_failure_preserves_other_batched_window_state() {
     }
 }
 
+#[test]
 fn pointer_stream_and_keyboard_survive_interleaved_resize() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::{
@@ -4284,15 +4030,9 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                 .publication(owner.prepare_runtime(runtime))
                 .expect("publish")
                 .commit();
-            let size = Rc::new(Cell::new((800, 600)));
             let effects = Rc::new(Effects {
                 address,
-                sink: RefCell::new(Sink {
-                    size: Rc::clone(&size),
-                    submitted: 0,
-                    paragraphs: Vec::new(),
-                }),
-                size,
+                sink: RefCell::new(painting_sink()),
                 frame_time: Cell::new(web_time::Instant::now()),
                 trace: RefCell::new(Vec::new()),
                 expects_present: Cell::new(Some(true)),

@@ -114,7 +114,8 @@ fn looks(t: &mut Tester) -> (Vec<Color>, Vec<Color>) {
 /// -            .hover_label(self.hover_label)
 /// +
 /// ```
-pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
+#[test]
+fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
     for platform in [
         TargetPlatform::MacOS,
         TargetPlatform::Linux,
@@ -178,7 +179,8 @@ pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
 /// -            TargetPlatform::iOS | TargetPlatform::Android | TargetPlatform::Fuchsia
 /// +            TargetPlatform::Android | TargetPlatform::Fuchsia
 /// ```
-pub fn a_phone_keeps_the_plain_menu() {
+#[test]
+fn a_phone_keeps_the_plain_menu() {
     for platform in [TargetPlatform::iOS, TargetPlatform::Android] {
         let mut t = clicked(&SharedSignal::new(Brightness::Light), platform);
         assert!(
@@ -201,7 +203,8 @@ pub fn a_phone_keeps_the_plain_menu() {
 /// -            Some((of, style)) if *of == colors => Rc::clone(style),
 /// +            Some((_, style)) => Rc::clone(style),
 /// ```
-pub fn the_menu_follows_a_theme_that_changed_between_openings() {
+#[test]
+fn the_menu_follows_a_theme_that_changed_between_openings() {
     let brightness = SharedSignal::new(Brightness::Light);
     let mut t = clicked(&brightness, TargetPlatform::MacOS);
     let dark = Color::rgba(0x30, 0x30, 0x30, 0xB2);

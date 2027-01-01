@@ -130,7 +130,8 @@ fn create_tree_and_owner() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>
 // R6: find_ancestor_view returns the nearest matching ancestor
 // ============================================================================
 
-pub(crate) fn find_ancestor_view_returns_nearest_match() {
+#[test]
+fn find_ancestor_view_returns_nearest_match() {
     // Tree shape: LabeledView(42) -> Spacer -> Recorder.
     // From the recorder's build, find_ancestor::<LabeledView> should yield 42.
     let (tree, owner) = create_tree_and_owner();

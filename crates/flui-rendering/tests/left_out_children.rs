@@ -45,6 +45,7 @@ fn block(rect: Rect<f64>) -> TreeNode {
 /// draws, and the clip still hides it, as in the first frame of the same tree (ADR-0539).
 ///
 /// Fails against an edge as wide as a device pixel is under the transform: the child comes back.
+#[test]
 pub(crate) fn a_transform_that_shrinks_leaves_out_the_same_clean_child() {
     let mount = |scale: &Rc<Cell<f64>>| {
         let scale = Rc::clone(scale);
@@ -98,6 +99,7 @@ pub(crate) fn a_transform_that_shrinks_leaves_out_the_same_clean_child() {
 ///
 /// Fails against a transform that opens the clips around it: the first frame leaves the child
 /// out and the second holds it.
+#[test]
 pub(crate) fn between_clips_that_share_no_point_a_transform_shows_nothing() {
     let mut strips = Strips::default();
     let turned = drawn(|ctx| {
@@ -141,6 +143,7 @@ pub(crate) fn between_clips_that_share_no_point_a_transform_shows_nothing() {
 ///
 /// Fails against a paint that keeps the child's reach, which is nothing: the next one leaves the
 /// child out.
+#[test]
 pub(crate) fn a_child_that_holds_an_empty_boundary_below_a_transform_stays() {
     let mut strips = Strips::default();
     let empty = box_node(Mounted::new(RenderRepaintBoundary)).child(drawn(|_| {}));
@@ -170,6 +173,7 @@ pub(crate) fn a_child_that_holds_an_empty_boundary_below_a_transform_stays() {
 ///
 /// Fails against a paint that is taken out and leaves its count behind: the next frame records
 /// every chunk of the child again.
+#[test]
 pub(crate) fn a_child_taken_out_at_one_place_leaves_no_count_behind() {
     let mut stage = Stage::mount(Window::shaped(Shape::LastTwice), |i, strip| {
         if i < 4 {
@@ -214,6 +218,7 @@ pub(crate) fn a_child_taken_out_at_one_place_leaves_no_count_behind() {
 ///
 /// Fails against a boundary whose reach is that of all it holds: the box around the two parts
 /// its clip hides and the one it shows is near the window, and nothing that shows is.
+#[test]
 pub(crate) fn a_boundary_reaches_as_far_as_what_shows_of_it() {
     // The window shows 0..50, and a boundary keeps its layer up to 250 px from there.
     for (top, placed) in [(150.0, false), (50.0, true)] {
@@ -342,6 +347,7 @@ impl Lending {
 ///
 /// Fails against a walk that drops one itself: the destructor finds the pipeline borrowed, so
 /// one that asks it anything panics, and one that panics fails the paint of a row nobody sees.
+#[test]
 pub(crate) fn what_a_row_recorded_for_no_scene_drops_with_the_pipeline_free() {
     let rows = [
         Lending {

@@ -53,7 +53,7 @@
   (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-30: §6 reads a filter under a camera in the picture it is drawn in and takes both rects to the
-  surface, where it damaged the whole window.
+  surface, where it damaged the whole window. 2027-01-01: Confirmation names the `flui-layer` test modules (`scene`, `scene_damage`, `region`, `pending_log`, `scene_bounds`) directly.
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
@@ -892,25 +892,25 @@ consecutive versions. The patch damage must cover the diff damage.
 - Gates: `cargo xtask globals` passes with the lineage mint under its `counter` grant;
   `cargo xtask send-impls` lists no new `unsafe impl`; no author-written `Send` or `Sync` bound is
   added, so `cargo xtask send-positions` is unchanged.
-- `flui-layer` (`tests/main.rs` modules, to be added): the `scene_apply_contract` table
+- `flui-layer`: `tests/scene.rs` and `tests/scene_damage.rs`
   (`a_slot_naming_its_own_ancestor_is_refused`, `a_stale_generation_is_refused`,
   `a_node_of_another_owner_is_refused`,
   `a_node_named_by_two_slots_is_refused`, `a_refused_patch_leaves_the_version_and_log_unchanged`,
   `a_place_damages_the_subtree_under_both_placements`,
   `an_effect_chain_change_damages_every_slot_under_it`,
-  `a_follower_resolves_after_its_leaders_boundary_moves_parents`); the `region_contract` table
+  `a_follower_resolves_after_its_leaders_boundary_moves_parents`); `tests/region.rs`
   (`a_ninth_rect_merges_the_cheapest_pair`, `rects_that_share_a_side_merge`, `merged_rects_stay_pairwise_disjoint`,
-  `a_non_finite_rect_escalates_to_full`, `full_keeps_its_first_reason`); the
-  `content_version_contract` table (`a_replaced_owner_never_reports_unchanged`,
-  `an_exhausted_mint_renews_the_lineage_and_publishes_full`, through `IdMint::starting_after`); the
-  `pending_log_contract` table (`a_full_log_folds_its_two_oldest_entries`,
+  `a_non_finite_rect_escalates_to_full`, `full_keeps_its_first_reason`); content-version tests in
+  `tests/scene.rs` (`a_replaced_owner_never_reports_unchanged`,
+  `an_exhausted_mint_renews_the_lineage_and_publishes_full`, through `IdMint::starting_after`);
+  `tests/pending_log.rs` (`a_full_log_folds_its_two_oldest_entries`,
   `damage_from_an_older_base_covers_the_newer_one`, `a_base_from_another_lineage_renders_full`,
   `a_lost_completion_over_reports_and_never_under_reports`,
   `a_surface_change_in_the_log_publishes_full`); and the property test
   `patch_damage_covers_diff_damage`, which runs random trees, marks, moves and followers against the
   §11 oracle and fails on a planted patch that drops one operation's footprint;
   `stored_bounds_are_a_function_of_the_version`, which compares the bounds of random patched trees
-  with those of the same scene published at once; and the `scene_bounds_follow_the_scene` table (a
+  with those of the same scene published at once; and `tests/scene_bounds.rs` (a
   settled track and a child that drew back leave their ancestors as small as they are). The existing
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
@@ -926,8 +926,8 @@ consecutive versions. The patch damage must cover the diff damage.
   `a_render_object_above_a_change_keeps_the_chunk_it_records_again` and
   `a_render_object_no_mark_walked_through_keeps_its_chunk_unread` (`boundary_contents.rs`), and
   `flui-painting`'s `a_list_draws_as_another_that_holds_the_same_values` (`recording.rs`).
-- Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users` (the
-  `scene_patch_damage` table: a texture draw and a texture layer under a backdrop, closed over
+- Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users`
+  (`tests/scene_damage.rs`: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s
   `a_texture_frame_damages_only_its_users` (the `raster_host_damage_matrix` table: a texture
   frame drained with an empty patch reaches the backend as its user's rect alone), with

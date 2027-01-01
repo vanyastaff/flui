@@ -69,7 +69,8 @@ impl ViewState<Probe> for ProbeState {
 /// -                    let content = if build_tab {
 /// +                    let content = if active {
 /// ```
-pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
+#[test]
+fn an_inactive_tabs_state_survives_switching_away_and_back() {
     let created = Rc::new(Cell::new(0_u32));
     let created_for_closure = Rc::clone(&created);
 
@@ -108,7 +109,8 @@ pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
 /// rebuilds the scaffold's active tab — an end-to-end proof that
 /// `CupertinoTabScaffold` actually wires the bar's `on_tap`, not just that
 /// `CupertinoTabController::set_index` compiles.
-pub fn tapping_a_tab_item_switches_the_active_tab() {
+#[test]
+fn tapping_a_tab_item_switches_the_active_tab() {
     let controller = CupertinoTabController::new(0);
     let scaffold = CupertinoTabScaffold::new(two_tab_bar(), controller.clone(), |_ctx, index| {
         if index == 0 {
@@ -141,7 +143,8 @@ pub fn tapping_a_tab_item_switches_the_active_tab() {
 
 /// A changed controller is checked against the live bar, and a later valid
 /// selection can build content again after the error boundary recovers.
-pub fn out_of_range_controller_selection_reports_error_and_recovers() {
+#[test]
+fn out_of_range_controller_selection_reports_error_and_recovers() {
     let controller = CupertinoTabController::new(0);
     let scaffold = CupertinoTabScaffold::new(two_tab_bar(), controller.clone(), |_ctx, _index| {
         SizedBox::new(11.0, 11.0).boxed()
@@ -169,7 +172,8 @@ pub fn out_of_range_controller_selection_reports_error_and_recovers() {
     t.finish();
 }
 
-pub fn standalone_bar_rejects_an_out_of_range_selection() {
+#[test]
+fn standalone_bar_rejects_an_out_of_range_selection() {
     let result = flui_sdk::foundation::panic::catch(|| two_tab_bar().current_index(2));
     assert!(
         result.is_err(),
@@ -179,7 +183,8 @@ pub fn standalone_bar_rejects_an_out_of_range_selection() {
 
 /// A relay on the tab controller runs inside the enclosing delivery's
 /// recovery scope: after an earlier listener panics, it sees that failure.
-pub fn tab_controller_relays_keep_failure_custody() {
+#[test]
+fn tab_controller_relays_keep_failure_custody() {
     use flui_sdk::foundation::Listenable;
     let controller = CupertinoTabController::new(0);
     let first = controller.listen(Rc::new(|| panic!("first listener")));
@@ -203,7 +208,8 @@ pub fn tab_controller_relays_keep_failure_custody() {
 /// `set_index` called from the scaffold's build (here, its tab builder) is
 /// refused with a typed error: the index stays and no listener hears of it.
 /// The same call from outside a build lands (ADR-0074 §5.2).
-pub fn controller_mutation_during_build_is_refused() {
+#[test]
+fn controller_mutation_during_build_is_refused() {
     let controller = CupertinoTabController::new(0);
     let outcome = Rc::new(std::cell::RefCell::new(Vec::new()));
     let notified = Rc::new(Cell::new(0_u32));
@@ -244,7 +250,8 @@ pub fn controller_mutation_during_build_is_refused() {
 /// A scaffold that a rebuild hands a controller no scaffold has used binds it
 /// before the build that reads it: the new controller's write from the tab
 /// builder is refused, as the first controller's would be.
-pub fn a_swapped_in_controller_refuses_writes_during_build() {
+#[test]
+fn a_swapped_in_controller_refuses_writes_during_build() {
     let first = CupertinoTabController::new(0);
     let scaffold = |controller: CupertinoTabController, write: bool| {
         let in_build = controller.clone();
@@ -285,7 +292,8 @@ pub fn a_swapped_in_controller_refuses_writes_during_build() {
 
 /// The controls of a tab out of sight are not to be focused, and the tab that
 /// comes back has the focus it was left with, unless the user moved it away.
-pub fn a_tab_keeps_its_focus_to_itself() {
+#[test]
+fn a_tab_keeps_its_focus_to_itself() {
     let nodes = ["first", "second"].map(FocusNode::with_debug_label);
     let held = nodes.clone();
     let controller = CupertinoTabController::new(0);
@@ -321,7 +329,8 @@ pub fn a_tab_keeps_its_focus_to_itself() {
 
 /// The tab shown leaves with the bar's last item, and the one that takes its
 /// place has the focus it was left with.
-pub fn a_tab_that_leaves_with_the_focus_gives_it_back() {
+#[test]
+fn a_tab_that_leaves_with_the_focus_gives_it_back() {
     let nodes = ["first", "second", "third"].map(FocusNode::with_debug_label);
     let controller = CupertinoTabController::new(0);
     let scaffold = |tabs: usize| {

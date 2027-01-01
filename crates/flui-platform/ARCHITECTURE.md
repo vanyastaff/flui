@@ -27,7 +27,7 @@ this one path (ADR-0151 §9).
   keeps resolving known keys after exhaustion (`exhausted_counter_refuses_without_wrapping`;
   the compile-fail fixture `display_id_cannot_be_built_from_a_number`). `RefreshPeriod`
   is 1 ms to 1 s and every constructor refuses what does not describe a cadence, with
-  rational rates converted in `u128` (`refresh_value_classification_table`). A snapshot
+  rational rates converted in `u128` (`tests/display.rs`). A snapshot
   never substitutes 60 Hz; that is a consumer's policy (ADR-0236). A display's scale
   is a `DevicePixelRatio`, held by its type to the range a screen can have
   (`DevicePixelRatio::MIN..=MAX`): a host reads the number its operating system reports
@@ -50,7 +50,7 @@ this one path (ADR-0151 §9).
   `DisplayColor` is `Standard(gamut)` or `High(gamut, headroom)`: only the high range
   carries a headroom (or the absence of one), so a standard-range display that
   contradicts its range cannot be built, and its `headroom()` is `Headroom::SDR`
-  (`display_colour_table`). `Headroom` refuses a NaN, an infinity, a value below 1 and a
+  (`tests/display.rs`). `Headroom` refuses a NaN, an infinity, a value below 1 and a
   luminance ratio that overflows. A profile change
   is a display change: a new revision of the same monotone snapshot, so an older sample
   never replaces a newer profile.
@@ -332,7 +332,7 @@ this one path (ADR-0151 §9).
   `Unavailable`, `NotRegistered`, `NoWindow`); each answers
   `unsupported() -> Option<Unsupported>`, and only `Unavailable` is worth
   asking again (`is_retryable`). No reason names an operating-system version
-  (ADR-0244). The table test `every_error_carries_its_reason` holds every
+  (ADR-0244). The `unsupported` tests (`tests/unsupported.rs`) hold every
   carrier to it.
 - **A closed enum is a decision** (ADR-0329, the workspace's
   `clippy::exhaustive_enums`): a
@@ -472,7 +472,7 @@ this one path (ADR-0151 §9).
 times, sensors, metadata and measured/predicted membership. It does not repeat
 source admission when distinct readings collapse to equal local values.
 Mapper refusal leaves the source unchanged (ADR-0184). The public
-`input_vocabulary_contract` row
+`tests/input_vocabulary.rs` test
 `position_mapping_preserves_readings_and_refuses_partial_output` pins refusal
 at each sample family and later successful conversion.
 
@@ -481,7 +481,7 @@ at each sample family and later successful conversion.
 `Locale` validates a complete BCP 47 tag through one parser boundary (ADR-0173).
 Variants, extensions and private use survive equality and serialization;
 component constructors reject malformed roles rather than creating unchecked
-values. The public `preferences_contract` rows
+values. The public `tests/preferences.rs` scenarios
 `preferred_language_identity_preserves_variants_and_extensions`,
 `malformed_preferred_language_tags_are_refused` and
 `deprecated_subtags_canonicalize_everywhere_a_locale_is_built` pin identity,
@@ -809,7 +809,7 @@ hardware Enter and every platform's action key behave alike. The Send action is
 marker trait in full (`std::marker::Send`) in every user's diagnostics.
 
 **Tests:** the `text::store` module's unit tests; the store tests that need a
-store are `flui-interaction`'s (`queued_text_store_grants_respect_gate_changes`,
+store are `flui-interaction`'s (`tests/lock_gate.rs`,
 `ime_events_project_onto_the_store_as_the_text_input_contract_says`); each host's
 mapping of the options is pinned beside it (`keyboard_traits`,
 `editor_info`, `ContentType::of`, the Web's hints, `scope_for`), the field's in
@@ -832,7 +832,7 @@ it leaves pending, never a named key (ADR-0346). A variant has a producer: a
 pointer revision or a pen squeeze joins the vocabulary with the host that
 reports it (`docs/gaps.md`). A value is checked once, where it is built, so the
 framework never re-checks finiteness downstream.
-**Tests:** `input_vocabulary_contract` here (sanitization, "no sensor",
+**Tests:** `tests/input_vocabulary.rs` here (sanitization, "no sensor",
 scroll units, button sets, generated key spellings, key-down kinds, the dead
 key) and `flui-native`'s backend conformance table.
 
@@ -843,7 +843,7 @@ input, `flui-interaction`'s frame queue and its resampler. The later move takes 
 checked history with its storage and keeps the latest `COALESCED_HISTORY_LIMIT` readings, so a
 stalled frame neither copies nor grows it. A complete pointer-identity mismatch is refused before
 any mutation. Histories already in order are joined without filtering or sorting; overlapping or
-out-of-order packets go through both. `input_vocabulary_contract` holds it:
+out-of-order packets go through both. `tests/input_vocabulary.rs` holds it:
 `coalescing_transfers_only_checked_history_ownership` for ordered, overlapping, equal-time sensor
 and future readings, and `a_folded_history_keeps_the_latest_readings_in_its_storage` for the bound
 and the storage.
@@ -882,7 +882,7 @@ only degrade, never fail. `PlatformHaptics` gained `perform_with`, `play` and
 `capabilities` with default bodies, so an implementor of the Stable `perform`
 keeps compiling; `testing::FakeHaptics` (ADR-0264) records each request with the actuator that
 played it and the outcome it returned.
-**Tests:** `haptic_pattern_builder_rejects_invalid_patterns`.
+**Tests:** `tests/haptics.rs`.
 
 ### Each operating system's creation options are one typed value of it
 
@@ -905,7 +905,7 @@ module a tier of its own), so they take the least committal shape, every
 struct and enum `#[non_exhaustive]` and no conversion to the system's own
 values, which stay with the host.
 **Tests:** `a_win32_window_opens_with_its_options` (`flui-native`),
-`config_to_options_keeps_every_field` (`flui-app`).
+`tests/config_options.rs` (`flui-app`).
 
 ### The sandbox is detected once, for every crate that needs it
 

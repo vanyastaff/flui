@@ -266,12 +266,12 @@ pub(crate) fn emit(describe: impl FnOnce() -> ReconcileEvent) {
         target: RECONCILE_TARGET,
         tracing::Level::TRACE,
         kind = u64::from(event.kind.as_u8()),
-        parent = event.parent.as_u64(),
+        parent = event.parent.name().as_u64(),
         child_key = event.child_key.unwrap_or(0),
         child_key_present = event.child_key.is_some(),
         slot = event.slot as u64,
         view_type_id = ?event.view_type_id,
-        from_parent = event.from_parent.map_or(0_u64, ElementId::as_u64),
+        from_parent = event.from_parent.map_or(0_u64, |id| id.name().as_u64()),
         from_parent_present = event.from_parent.is_some(),
     );
 }

@@ -312,30 +312,39 @@ fn run(kind: &str) {
         .case(kind)
         .run(|| in_child(kind));
 }
-pub(crate) fn dispose_payload_is_dropped_after_containment() {
+#[test]
+fn dispose_payload_is_dropped_after_containment() {
     run("dispose");
 }
-pub(crate) fn deactivate_payload_is_dropped_after_containment() {
+#[test]
+fn deactivate_payload_is_dropped_after_containment() {
     run("deactivate");
 }
-pub(crate) fn render_unmount_payload_is_dropped_after_containment() {
+#[test]
+fn render_unmount_payload_is_dropped_after_containment() {
     run("render");
 }
-pub(crate) fn dispose_and_reporting_payloads_cannot_compete() {
+#[test]
+fn dispose_and_reporting_payloads_cannot_compete() {
     run("dispose_report");
 }
-pub(crate) fn deactivate_and_reporting_payloads_cannot_compete() {
+#[test]
+fn deactivate_and_reporting_payloads_cannot_compete() {
     run("deactivate_report");
 }
-pub(crate) fn render_unmount_and_reporting_payloads_cannot_compete() {
+#[test]
+fn render_unmount_and_reporting_payloads_cannot_compete() {
     run("render_report");
 }
-pub(crate) fn dispose_payload_cannot_replace_incoming_unwind() {
+#[test]
+fn dispose_payload_cannot_replace_incoming_unwind() {
     run("dispose_incoming");
 }
-pub(crate) fn deactivate_payload_cannot_replace_incoming_unwind() {
+#[test]
+fn deactivate_payload_cannot_replace_incoming_unwind() {
     run("deactivate_incoming");
 }
-pub(crate) fn render_unmount_payload_cannot_replace_incoming_unwind() {
+#[test]
+fn render_unmount_payload_cannot_replace_incoming_unwind() {
     run("render_incoming");
 }

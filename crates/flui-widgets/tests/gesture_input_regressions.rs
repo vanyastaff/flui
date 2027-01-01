@@ -403,3 +403,68 @@ fn anchored_drag_controller_swap_preserves_plane_pipeline_under_transform() {
     mouse.release(&mut t);
     t.finish();
 }
+
+#[test]
+fn interactive_viewer_preserves_internal_transform_across_parent_rebuild() {
+    use flui_widgets::InteractiveViewer;
+
+    let rebuild = Rc::new(ValueNotifier::new(0_u32));
+    let app = WidgetsApp::new(
+        SizedBox::new(300.0, 300.0).child(ValueListenableBuilder::new(
+            Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
+            move |_ctx, _tick, _child| {
+                Semantics::new()
+                    .label("Scene")
+                    .child(
+                        InteractiveViewer::new(
+                            crate::common::viewer_alternatives(),
+                            SizedBox::new(300.0, 300.0).child(Text::new("Marker")),
+                        )
+                        .max_scale(4.0),
+                    )
+                    .boxed()
+            },
+        )),
+    );
+    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(300, 300)));
+    t.pump();
+
+    let zoom_value = |t: &mut Tester| -> Option<String> {
+        let tree = t.snapshot();
+        nodes_below_window(&tree)
+            .into_iter()
+            .find(|node| node.name.as_deref() == Some("Scene"))
+            .and_then(|node| node.value.clone())
+    };
+    let before = zoom_value(&mut t);
+    assert_eq!(before.as_deref(), Some("100%"));
+
+    // Double-tap to zoom in (updates the internal TransformationController).
+    let tap = LogicalPoint::new(150.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, tap);
+    t.pump_for(Duration::from_millis(16));
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(40));
+    finger.press(&mut t, tap);
+    t.pump_for(Duration::from_millis(16));
+    finger.release(&mut t);
+    t.settle();
+
+    let zoomed = zoom_value(&mut t);
+    assert_ne!(
+        zoomed, before,
+        "precondition: double-tap should zoom InteractiveViewer (before={before:?}, zoomed={zoomed:?})"
+    );
+
+    // Trigger an unrelated parent rebuild; the internal transform must persist.
+    rebuild.notify();
+    t.pump_for(Duration::from_millis(32));
+    let after_rebuild = zoom_value(&mut t);
+    assert_eq!(
+        after_rebuild, zoomed,
+        "parent rebuild must preserve InteractiveViewer's internal zoom level"
+    );
+    t.settle();
+    t.finish();
+}

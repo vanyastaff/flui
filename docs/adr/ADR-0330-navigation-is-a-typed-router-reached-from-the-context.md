@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-11-13
-- **Revised:** 2026-12-31: §2 and §5 confirmation scenarios run directly in `crates/flui-widgets/tests/{router,url_owner}.rs`.
+- **Revised:** 2026-12-31: §2 and §5 confirmation scenarios run directly in `crates/flui-widgets/tests/{router,url_owner}.rs`; 2027-01-01: §1 and §5 confirmation names `crates/flui-widgets/tests/{routable_derive,url_owner}.rs` directly.
 - **Revised:** 2026-11-16 — the runner row of §5's confirmation that checked the window focused last is named for the rule ADR-0339 §2 put in its place (a URL for the application goes to the main window).
 - **Supersedes:** [ADR-0093](ADR-0093-router-is-the-primary-navigation-api.md) in full (it stated
   the Router as the one navigation API, with its handle acquired only in a lifecycle hook and
@@ -420,8 +420,8 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
 
 - §1: `derived_routable_round_trips` (`crates/flui-widgets/tests/routable_derive.rs`), a property
   test over a derived route enum with multi-parameter, string, literal-sibling and non-ASCII
-  patterns and query fields of each kind, with the query rows of
-  `route_locations_preserve_encoded_segment_identity` (`+` as a space, order and repeats, the
+  patterns and query fields of each kind, with the location-encoding and query tests in
+  `crates/flui-widgets/tests/routable_derive.rs` (`+` as a space, order and repeats, the
   bare key, the prefixes without the query, defaults and `Param`);
   `crates/flui-widgets/tests/routable_ui.rs` compiles the accepted shapes
   (`routable_ui/pass/`) and every rejection against its diagnostic (`routable_ui/fail/`); the
@@ -476,9 +476,13 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   (the initial and the replaced pages never built),
   `a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame` (the hook's redirect applies)
   and `a_cold_url_no_router_took_is_dropped_after_the_first_frame` (the warning, `NoUrlOwner`, a
-  Router mounted later opens on its own stack); `opened_urls_split_into_scheme_host_and_route_location`
-  (the path without its authority, an empty path, case, escapes and the query, the length
-  bound, the declarations, the port and the origin), `a_page_opens_the_urls_of_its_own_origin`
+  Router mounted later opens on its own stack); the URL parsing tests in
+  `crates/flui-widgets/tests/url_owner.rs` (`three_slashes_open_the_whole_path`,
+  `the_authority_is_not_part_of_the_path`, `an_empty_path_opens_the_root`,
+  `scheme_and_host_compare_in_lower_case`, `escapes_and_query_reach_the_location`,
+  `a_url_over_the_bound_is_refused_unread`, `the_port_is_read_and_checked`,
+  `an_origin_is_scheme_host_and_port`, `declarations_admit_by_scheme_and_by_domain`),
+  `a_page_opens_the_urls_of_its_own_origin`
   (before the origin is set and for another domain, a subdomain, port or scheme the URL is
   refused; the page's origin opens), and on Node `web_the_page_address_is_the_link_it_launched_with`
   (`crates/flui-native/tests/wasm32/page_address.rs`: the address is one cold link heard after

@@ -33,6 +33,7 @@ use flui_semantics::{
 /// A panic in authored semantics code leaves the semantics phase, so a host
 /// driving the phases that catches it keeps an owner that routes later marks
 /// normally.
+#[test]
 pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
     #[derive(Debug)]
     struct Panicking;
@@ -89,6 +90,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// The wake after enabling semantics, or the owner's teardown on disabling,
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
+#[test]
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -230,6 +232,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
 /// frame, whether it is removed or replaced: neither leaves a node marked, and a tree kept past
 /// it would publish to assistive technology what the window no longer shows. The stale tree is
 /// work the next frame owes until that frame removes it.
+#[test]
 pub(crate) fn a_removed_root_empties_the_semantics_tree() {
     let mut scene = SceneHost::new();
     let mut owner =
@@ -418,6 +421,7 @@ impl EditedField {
 /// (ADR-0487). Only a line the edit added has a new one.
 ///
 /// Fails where a run's identity depends on its text or on its place.
+#[test]
 pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
     // What the lines were, what they are, and which of the old lines each new one is.
     type Edit = (
@@ -579,6 +583,7 @@ pub(crate) fn a_run_keeps_its_identity_through_an_edit() {
 /// text, is a new run (ADR-0487).
 ///
 /// Fails if a pass keeps the identity of a run its field no longer has.
+#[test]
 pub(crate) fn a_run_that_left_comes_back_as_a_new_one() {
     let mut field = EditedField::publish(&["one", "two"]);
     let first = field.identities();
@@ -618,6 +623,7 @@ pub(crate) fn a_run_that_left_comes_back_as_a_new_one() {
 /// fields come and go.
 ///
 /// Fails if a pass forgets a field without giving its identities back.
+#[test]
 pub(crate) fn a_field_that_left_gives_its_identities_back() {
     let tree = box_node(SemanticsContainer::default().with_boundary())
         .child(box_node(text_field(&["one\n", "two"])).label("leaves"))
@@ -1099,6 +1105,7 @@ fn assert_snapshot_node(
 // MergeSemantics-equivalent collapses its whole subtree into one node.
 // ============================================================================
 
+#[test]
 pub(crate) fn merge_semantics_boundary_collapses_plain_children_into_one_node() {
     let run = RenderTester::mount(
         box_node(SemanticsContainer::merge_semantics())
@@ -1138,6 +1145,7 @@ pub(crate) fn merge_semantics_boundary_collapses_plain_children_into_one_node() 
 /// A merge inside a merge keeps its own node: a card that merges its content
 /// still lets a screen reader stop on the tile inside it, which merges its own
 /// label and button into one node (ADR-0206, decision 4).
+#[test]
 pub(crate) fn nested_merge_semantics_keeps_its_own_node() {
     let run = RenderTester::mount(
         box_node(SemanticsContainer::merge_semantics())
@@ -1196,6 +1204,7 @@ fn identified(identifier: &str, label: Option<&str>) -> SemanticsConfiguration {
 /// ancestor names that ancestor when it has none, a merged parent keeps its
 /// own over its merged child's, and an identifier alone forms and joins no
 /// node.
+#[test]
 pub(crate) fn an_identifier_names_the_node_its_configuration_forms_or_joins() {
     // The walk root's own children always form nodes, so the cases sit under
     // a plain boundary, where contributors are absorbed.
@@ -1278,6 +1287,7 @@ pub(crate) fn an_identifier_names_the_node_its_configuration_forms_or_joins() {
 // ExcludeSemantics-equivalent drops its subtree entirely from the walk.
 // ============================================================================
 
+#[test]
 pub(crate) fn excludes_semantics_subtree_drops_descendant_content() {
     let run = RenderTester::mount(
         box_node(SemanticsContainer::exclude_semantics())
@@ -1306,6 +1316,7 @@ pub(crate) fn excludes_semantics_subtree_drops_descendant_content() {
     );
 }
 
+#[test]
 pub(crate) fn explicit_child_nodes_forms_direct_contributors() {
     let mut group_configuration = SemanticsConfiguration::new();
     group_configuration.set_label("Group");
@@ -1381,6 +1392,7 @@ pub(crate) fn explicit_child_nodes_forms_direct_contributors() {
     );
 }
 
+#[test]
 pub(crate) fn sibling_insert_and_reorder_preserve_existing_accessibility_ids() {
     let mut run = RenderTester::mount(
         box_node(SemanticsContainer::default())
@@ -1468,6 +1480,7 @@ pub(crate) fn sibling_insert_and_reorder_preserve_existing_accessibility_ids() {
 /// A child with nothing left after its ancestor's semantics clip contributes
 /// no node at all — it is not on screen and not reachable, so announcing it
 /// would point a screen reader at empty space.
+#[test]
 pub(crate) fn a_semantics_clip_drops_a_child_that_falls_entirely_outside_it() {
     let run = RenderTester::mount(
         box_node(
@@ -1496,6 +1509,7 @@ pub(crate) fn a_semantics_clip_drops_a_child_that_falls_entirely_outside_it() {
 /// published node, so it bounds no cell below it: a list that declares one
 /// does not clear a cell the published tree has no table for. An application
 /// only logs the dropped shape, so the cell must still reach the platform.
+#[test]
 pub(crate) fn a_table_shape_the_role_drops_bounds_no_cell() {
     use std::num::NonZeroUsize;
 
@@ -1551,6 +1565,7 @@ pub(crate) fn a_table_shape_the_role_drops_bounds_no_cell() {
 /// Eight sibling groups each hold a node that lists one region key twice. The
 /// whole-tree assembly names the last of them in preorder; marking all eight on
 /// a mounted tree describes the eight groups again and must name that same host.
+#[test]
 pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
     use flui_semantics::{SemanticsRegion, SemanticsRegionKey};
     const GROUPS: usize = 8;
@@ -1630,6 +1645,7 @@ pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
 /// A handler a pass replaces panics as it is destroyed. What the next passes keep of the tree
 /// still describes it: the holder whose last uncontained child became contained clips its
 /// children.
+#[test]
 pub(crate) fn a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1768,6 +1784,7 @@ pub(crate) fn a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole
 ///
 /// Fails if the control counts as contributing what it did before the annotation joined it, which
 /// drops the annotation's label and identifier from the node.
+#[test]
 pub(crate) fn a_change_below_a_named_control_keeps_the_annotation_on_its_node() {
     let mut control = labelled("Go");
     control.set_role(SemanticsRole::Button);
@@ -1841,6 +1858,7 @@ pub(crate) fn labelled(label: &str) -> SemanticsConfiguration {
 /// (ADR-0407 §2): the control's node takes the annotation's label before its
 /// own, and no node forms above it. An annotation over the control and other
 /// content still forms the node above both.
+#[test]
 pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {
     let run = RenderTester::mount(
         box_node(SemanticsContainer::default()).label("root").child(
@@ -1912,6 +1930,7 @@ pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {
 /// A tree two nodes of which share an identity is reported by the frame driver once the pipeline is
 /// free: a subscriber reads the window from the event and is told there is no tree to have. The
 /// read itself reports nothing, so the event is not raised from inside it.
+#[test]
 pub(crate) fn a_subscriber_reads_the_window_while_a_tree_defect_is_reported() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2004,6 +2023,7 @@ fn window_over(configuration: SemanticsConfiguration) -> flui_rendering::Pipelin
 
 /// An annotation whose only content is a custom action without its label forms the node the report
 /// names, though the node offers nothing.
+#[test]
 pub(crate) fn a_custom_action_without_a_label_is_reported_on_the_node_it_forms() {
     use flui_semantics::{SemanticsActionHandler, SemanticsDiagnostic};
 
@@ -2033,6 +2053,7 @@ pub(crate) fn a_custom_action_without_a_label_is_reported_on_the_node_it_forms()
 
 /// What a semantics owner found and has not handed on, as after a publication that panicked, is the
 /// pipeline's once the owner is disposed or replaced.
+#[test]
 pub(crate) fn a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline() {
     use flui_rendering::PipelineOwner;
     use flui_semantics::{RefusedEdit, SemanticsDiagnostic, SemanticsOwner};

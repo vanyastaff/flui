@@ -14,6 +14,7 @@ const RAMP: [Color; 2] = [Color::RED, Color::BLUE];
 
 /// An anchor that follows the text is turned over in right-to-left text and a physical one stays,
 /// in each gradient and in one that has an anchor of each kind; what is no anchor is kept.
+#[test]
 pub(crate) fn a_gradient_resolves_the_anchors_that_follow_the_text() {
     let along = LinearGradient::along_text(RAMP).tile_mode(TileMode::Mirror);
     let physical = |begin, end| LinearGradient::new(begin, end, RAMP).tile_mode(TileMode::Mirror);
@@ -53,6 +54,7 @@ pub(crate) fn a_gradient_resolves_the_anchors_that_follow_the_text() {
 
 /// A gradient of physical anchors and one of anchors that follow the text both become a
 /// `Gradient` of either, and resolve as they were.
+#[test]
 pub(crate) fn a_gradient_of_either_kind_of_anchor_becomes_one_of_both() {
     let physical = LinearGradient::diagonal(RAMP);
     let either = Gradient::<AlignmentGeometry>::from(physical.clone());
@@ -78,6 +80,7 @@ pub(crate) fn a_gradient_of_either_kind_of_anchor_becomes_one_of_both() {
 
 /// An image held to the end of its box is held to its left in right-to-left text, with its other
 /// settings as they were.
+#[test]
 pub(crate) fn a_decoration_image_resolves_its_alignment() {
     let red = Image::solid_color(1, 1, Color::RED);
     let image = || DecorationImage::new(red.clone()).with_opacity(0.5);
@@ -94,6 +97,7 @@ pub(crate) fn a_decoration_image_resolves_its_alignment() {
 }
 
 /// A logical decoration resolves every part that has a side and keeps the others.
+#[test]
 pub(crate) fn a_logical_decoration_resolves_every_part() {
     let rule = |width| Some(BorderSide::new(Color::GREEN, width, BorderStyle::Solid));
     let radius = |radius| Radius::circular(radius);
@@ -161,6 +165,7 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
 
 /// The frame of a decoration costs a physical one nothing: 312 bytes, as before it had one, the
 /// word of its border gradient included.
+#[test]
 pub(crate) fn a_physical_decoration_keeps_its_size() {
     let size = size_of::<BoxDecoration>();
     assert!(size <= 312, "a BoxDecoration takes {size} bytes");
@@ -169,6 +174,7 @@ pub(crate) fn a_physical_decoration_keeps_its_size() {
 /// A physical decoration is stored as it was before it had a frame, so a stored one reads back,
 /// and a logical one is stored too.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_decoration_is_stored_in_either_frame() {
     // Written by the form a decoration had before it named a frame, and before a border had a
     // gradient: it reads back, and is written with the field it has gained.

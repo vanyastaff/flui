@@ -21,6 +21,7 @@ impl GestureArenaMember for Rival {
     fn reject_gesture(&self, _: GestureContest) {}
 }
 
+#[test]
 fn up_before_acceptance_rejects_drag_and_preserves_the_competitor() {
     let arena = GestureArena::new();
     let pointer = PointerId::new(std::num::NonZeroU64::new(2).expect("nonzero pointer"));
@@ -54,6 +55,7 @@ fn up_before_acceptance_rejects_drag_and_preserves_the_competitor() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn cancelling_drag_from_start_drops_the_stale_update_and_recovers() {
     let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
     let pointer = PointerId::new(std::num::NonZeroU64::new(2).expect("nonzero pointer"));
@@ -144,48 +146,10 @@ fn cancelling_drag_from_start_drops_the_stale_update_and_recovers() {
     assert!(arena.is_empty());
 }
 
-#[test]
-fn drag_lifecycle_contracts() {
-    for (name, case) in [
-        (
-            "remaining_touches_continue_in_admission_order_without_a_jump",
-            remaining_touches_continue_in_admission_order_without_a_jump as fn(),
-        ),
-        (
-            "continuation_cancel_commits_before_reentry_and_retains_the_first_failure",
-            continuation_cancel_commits_before_reentry_and_retains_the_first_failure,
-        ),
-        (
-            "continuation_does_not_take_a_rejected_or_other_device_contact",
-            continuation_does_not_take_a_rejected_or_other_device_contact,
-        ),
-        (
-            "up_before_acceptance_rejects_drag_and_preserves_the_competitor",
-            up_before_acceptance_rejects_drag_and_preserves_the_competitor as fn(),
-        ),
-        (
-            "cancelling_drag_from_start_drops_the_stale_update_and_recovers",
-            cancelling_drag_from_start_drops_the_stale_update_and_recovers,
-        ),
-        (
-            "a_successor_starts_the_drag_only_past_its_own_slop",
-            a_successor_starts_the_drag_only_past_its_own_slop,
-        ),
-        (
-            "axial_fling_limits_read_the_drag_axis",
-            axial_fling_limits_read_the_drag_axis,
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("drag contract {name} failed");
-            payload.raise();
-        }
-    }
-}
-
 /// Two still fingers on a lone drag win their contacts by default; lifting
 /// the first hands the drag to the second, which starts it only once it
 /// crosses its own slop, never from the lift.
+#[test]
 fn a_successor_starts_the_drag_only_past_its_own_slop() {
     use flui_interaction::gesture::DragPointerStrategy;
     let arena = GestureArena::binding_driven(Rc::new(flui_foundation::ManualClock::new()));
@@ -226,6 +190,7 @@ fn a_successor_starts_the_drag_only_past_its_own_slop() {
 /// diagonal release is capped on its axis, not by its 2D speed, and the
 /// root-space fling is that admitted fling carried through the node's
 /// transform, with no perpendicular component the axis dropped.
+#[test]
 fn axial_fling_limits_read_the_drag_axis() {
     type Transform = fn(f64, f64) -> (f64, f64);
     let identity: Transform = |x, y| (x, y);
@@ -413,6 +378,7 @@ fn fling_row(
     }
 }
 
+#[test]
 fn continuation_cancel_commits_before_reentry_and_retains_the_first_failure() {
     use flui_interaction::gesture::DragPointerStrategy;
     for callback_panics in [false, true] {
@@ -507,6 +473,7 @@ fn continuation_cancel_commits_before_reentry_and_retains_the_first_failure() {
     }
 }
 
+#[test]
 fn continuation_does_not_take_a_rejected_or_other_device_contact() {
     use flui_interaction::gesture::DragPointerStrategy;
     use flui_platform::input::pointer::DeviceId;
@@ -615,6 +582,7 @@ fn continuation_does_not_take_a_rejected_or_other_device_contact() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn remaining_touches_continue_in_admission_order_without_a_jump() {
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::DragPointerStrategy;

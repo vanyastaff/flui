@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-18)
 - **Date:** 2026-11-18
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-animation/tests/contracts/status_delivery.rs` directly.
 - **Supersedes:** [ADR-0180](ADR-0180-source-bound-animation-status-subscriptions.md)
 - **Related:** [ADR-0109](ADR-0109-notification-channel-surface.md) (the value channel's owned
   `Subscription`), [ADR-0178](ADR-0178-notification-first-failure-custody.md) (first-failure
@@ -104,7 +105,7 @@ removal during delivery, `detach` removing at once, `forget` keeping the callbac
 retires, a surviving subscription after source teardown, a custom source built with `for_source`,
 capture reentry, failure custody and the progress after it. Its wrapper rows cover clone lifetime,
 proxy parent replacement and a switch hop, and its enclosing-cleanup row checks that
-`detach_with_recovery` keeps an established failure. `status_delivery_contract` and
+`detach_with_recovery` keeps an established failure. `crates/flui-animation/tests/contracts/status_delivery.rs` and
 `status_delivery_failure_custody` cover delivery and retirement through every owner.
 
 ## Pros and cons of the options

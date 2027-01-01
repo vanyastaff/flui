@@ -262,20 +262,11 @@ fn async_image_loads_are_owned_by_their_widget() {
 /// Async consumers reuse a completed decode, including after a failed cold
 /// request has recovered. Removing the source proves the hit performs no I/O.
 #[test]
-fn asset_image_async_reuses_completed_decodes_after_cold_failure_recovery() {
-    common::cases::run_cases(
-        "completed decoded cache",
-        &[
-            ("completed source", completed_source),
-            ("failed source recovers", failed_source_recovers),
-        ],
-    );
-}
-
 fn completed_source() {
     reuse_decoded_source(false);
 }
 
+#[test]
 fn failed_source_recovers() {
     reuse_decoded_source(true);
 }

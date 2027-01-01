@@ -113,6 +113,7 @@ impl PresentationState {
     pub(crate) fn new(
         id: PresentationId,
         pipeline_owner: PipelineOwner,
+        element_tree: flui_view::__runtime::ElementTree,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         window: PresentationWindow,
         capabilities: RuntimeCapabilities<'_>,
@@ -156,9 +157,10 @@ impl PresentationState {
             capabilities.close.notify.clone(),
         );
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(
+        let widgets = WidgetsBinding::with_focus_manager_and_tree(
             Rc::clone(&focus),
             Rc::clone(gestures.tap_regions()),
+            element_tree,
         );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns

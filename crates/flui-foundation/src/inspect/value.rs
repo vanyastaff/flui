@@ -597,8 +597,14 @@ impl ToValue for RenderId {
     }
 }
 
+impl ToValue for ElementId {
+    /// An element outside its owner is its name (ADR-0636).
+    fn to_value(&self) -> Value<'_> {
+        Value::Link(Link::Element(self.name()))
+    }
+}
+
 to_value_link!(
-    ElementId => Element,
     SceneLayer => Layer,
     SemanticsId => Semantics
 );

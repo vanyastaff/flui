@@ -19,7 +19,8 @@ fn required(value: &str) -> Option<String> {
 ///
 /// Fails without the builder writing the field's error into the decoration:
 /// nothing renders "Required".
-pub fn validator_error_reaches_the_input_decorator_error_line() {
+#[test]
+fn validator_error_reaches_the_input_decorator_error_line() {
     let form = FormHandle::new();
     let node = FocusNode::with_debug_label("email");
     let mut t = Tester::mount_in(
@@ -56,7 +57,8 @@ pub fn validator_error_reaches_the_input_decorator_error_line() {
 
 /// A field whose decoration is disabled takes no input, as a `TextField` with that decoration
 /// takes none; `TextFormField::enabled` wins over the decoration either way.
-pub fn the_decoration_decides_whether_the_field_is_enabled() {
+#[test]
+fn the_decoration_decides_whether_the_field_is_enabled() {
     for (explicit, decoration, editable) in [
         (None, true, true),
         (None, false, false),

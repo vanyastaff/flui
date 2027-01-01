@@ -847,7 +847,8 @@ fn failures_without_input(host: &mut HeadlessHost, span: Duration) -> Vec<Durati
 ///
 /// Fails without the backoff: the frame is retried on every wake, so the
 /// interval is a single period or none.
-pub(crate) fn a_repeating_frame_failure_backs_off_but_keeps_retrying() {
+#[test]
+fn a_repeating_frame_failure_backs_off_but_keeps_retrying() {
     use flui_runtime::frame_failure::FAILURE_RETRY_CAP;
 
     for hz in [60_u64, 120, 240] {
@@ -897,7 +898,8 @@ pub(crate) fn a_repeating_frame_failure_backs_off_but_keeps_retrying() {
 ///
 /// Fails without the retry deadline: a dropped frame leaves no wake, and a host
 /// with no input never comes back to it.
-pub(crate) fn a_single_frame_failure_redraws_without_input() {
+#[test]
+fn a_single_frame_failure_redraws_without_input() {
     use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 
     let (mut host, armed) = tripwire_ui_runtime(true);
@@ -930,7 +932,8 @@ pub(crate) fn a_single_frame_failure_redraws_without_input() {
 ///
 /// Fails if motion or any input re-attempts the frame: a report arrives
 /// before the deadline.
-pub(crate) fn a_pointer_move_does_not_bypass_the_backoff() {
+#[test]
+fn a_pointer_move_does_not_bypass_the_backoff() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
         PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
@@ -988,7 +991,8 @@ pub(crate) fn a_pointer_move_does_not_bypass_the_backoff() {
 /// an overflowed shift's wait.
 ///
 /// Fails with an unbounded shift: `T << 32` overflows and the wait wraps.
-pub(crate) fn a_failure_streak_past_thirty_three_keeps_the_one_second_cap() {
+#[test]
+fn a_failure_streak_past_thirty_three_keeps_the_one_second_cap() {
     use flui_runtime::frame_failure::FAILURE_RETRY_CAP;
 
     let (mut host, _armed) = tripwire_ui_runtime(true);

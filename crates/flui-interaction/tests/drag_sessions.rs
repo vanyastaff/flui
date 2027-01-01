@@ -54,15 +54,6 @@ const NO_OS_DRAG: DragError =
 const COPY: TransferActions = TransferActions::COPY;
 const MOVE: TransferActions = TransferActions::MOVE;
 
-fn run_table(table: &str, cases: &[(&str, fn())]) {
-    let failed: Vec<&str> = cases
-        .iter()
-        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
-}
-
 type Log = Rc<RefCell<Vec<String>>>;
 
 fn action_name(actions: TransferActions) -> String {
@@ -587,6 +578,7 @@ fn enter_one(f: &Fixture) -> OsDragParts {
 
 // --- drop_reaches_only_last_accepting_target -----------------------------------------------------
 
+#[test]
 fn drop_reaches_only_last_accepting_target() {
     in_lane(|f| {
         let a = f.spot("A", 0.0, 50.0, Some(COPY));
@@ -616,6 +608,7 @@ fn drop_reaches_only_last_accepting_target() {
     });
 }
 
+#[test]
 fn a_receiver_that_accepted_and_then_declined_gets_no_drop() {
     in_lane(|f| {
         let w = desktop();
@@ -638,6 +631,7 @@ fn a_receiver_that_accepted_and_then_declined_gets_no_drop() {
 
 // --- declined_target_under_pointer_receives_leave -------------------------------------------------
 
+#[test]
 fn declined_target_under_pointer_receives_leave() {
     in_lane(|f| {
         let declining = f.spot("D", 0.0, 100.0, None);
@@ -677,6 +671,7 @@ fn declined_target_under_pointer_receives_leave() {
 
 // --- concurrent_sessions_are_independent -----------------------------------------------------------
 
+#[test]
 fn concurrent_sessions_are_independent() {
     in_lane(|f| {
         let _a = f.spot("A", 0.0, 50.0, Some(COPY));
@@ -708,6 +703,7 @@ fn concurrent_sessions_are_independent() {
 
 // --- session_id_exhaustion_refuses_permanently ----------------------------------------------------
 
+#[test]
 fn session_id_exhaustion_refuses_permanently() {
     let lane = InteractionLane::try_new().expect("lane");
     let f = Fixture::new(&lane);
@@ -740,6 +736,7 @@ fn session_id_exhaustion_refuses_permanently() {
 
 // --- refusals --------------------------------------------------------------------------------------
 
+#[test]
 fn refusals_at_start() {
     in_lane(|f| {
         let start = |items: Vec<DragItem>, allowed, reach: Option<DragReach>| {
@@ -853,6 +850,7 @@ fn a_busy_tree_past_the_edge_hands_nothing_to_the_os() {
     });
 }
 
+#[test]
 fn escalates_only_outside_window_with_outside_actions_or_sibling_presentation() {
     struct Case {
         name: &'static str,
@@ -1023,6 +1021,7 @@ fn escalates_only_outside_window_with_outside_actions_or_sibling_presentation() 
 /// The host could not start the OS session a drag escalated to: back in its
 /// window the drag targets and drops as before, and it does not ask the
 /// backend that refused again.
+#[test]
 fn a_refused_os_drag_still_drops_in_its_window() {
     in_lane(|f| {
         let _target = f.spot("T", 0.0, 50.0, Some(COPY));
@@ -1072,6 +1071,7 @@ fn a_refused_os_drag_still_drops_in_its_window() {
     });
 }
 
+#[test]
 fn an_at_start_backend_decides_at_the_start_and_never_escalates_later() {
     let lane = InteractionLane::try_new().expect("lane");
     let f = Fixture::new(&lane);
@@ -1130,6 +1130,7 @@ fn an_at_start_backend_decides_at_the_start_and_never_escalates_later() {
 
 // --- the OS delivers the drag to a sibling presentation of the same runtime -----------------------
 
+#[test]
 fn drag_between_presentations_of_one_runtime_redeems_the_value() {
     let lane = InteractionLane::try_new().expect("lane");
     let f = Fixture::new(&lane);
@@ -1212,6 +1213,7 @@ fn drag_between_presentations_of_one_runtime_redeems_the_value() {
 
 // --- a drop stays open at the OS while a request made from it is outstanding --------------------
 
+#[test]
 fn a_drop_is_concluded_once_its_requests_resolve() {
     in_lane(|f| {
         let target = Rc::new(Spot {
@@ -1369,6 +1371,7 @@ impl DropReceiver for Taker {
 /// deletes its original on that word. Whatever the target asked for as it took the drop counts, and
 /// so do the requests of its hover still outstanding then; one that asked and was given nothing has
 /// nothing. A drop whose target failed, or that no target took, did nothing.
+#[test]
 fn a_drop_is_taken_with_all_its_target_asked_for() {
     use DropConclusion::{Failed, Taken};
     use Ends::{Dropped, Refused, Served, TooLarge};
@@ -1534,6 +1537,7 @@ fn ask(drag: &DragView<'_>, format: &TransferFormat, max_bytes: u64) {
 /// A move inside its own application takes the item away only where the target has it, whichever
 /// way it was dropped: released over the target, pasted into it, or through an OS session. The
 /// data is there as the target asks, so the source hears at once.
+#[test]
 fn a_drag_of_the_runtime_ends_as_its_target_took_the_data() {
     use DropConclusion::{Failed, Taken};
 
@@ -1745,6 +1749,7 @@ fn a_drag_of_the_runtime_ends_as_its_target_took_the_data() {
 /// Two receivers lie under the drop, and the outer one asked for the data as the drag entered it.
 /// The inner one takes the drop, so what became of the outer's request, or of the outer itself, is
 /// not held against it.
+#[test]
 fn a_drop_is_judged_by_the_receiver_that_took_it() {
     for (what, leaves, ends) in [
         ("the outer's is refused", None, Ends::Refused),
@@ -1811,6 +1816,7 @@ fn a_drop_is_judged_by_the_receiver_that_took_it() {
 /// the drop. How that request ended before the drop says nothing of the new one, and neither does
 /// its data. One still unanswered at the drop may be what the new one waits for too, so where it ends
 /// without its data the drop is done only if the new one was given something of its own.
+#[test]
 fn a_receiver_is_told_apart_from_the_one_it_replaced() {
     use DropConclusion::{Failed, Taken};
 
@@ -1910,6 +1916,7 @@ fn a_receiver_is_told_apart_from_the_one_it_replaced() {
 /// The runtime stops with a drop another window still reads and an offer that hovers: the OS hears
 /// that the drop failed, and only of it, whatever ends later. A source waiting on the drop would
 /// wait until the OS gave up otherwise.
+#[test]
 fn a_runtime_that_stops_tells_how_its_drops_stand() {
     in_lane(|f| {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
@@ -1970,6 +1977,7 @@ fn a_runtime_that_stops_tells_how_its_drops_stand() {
 
 /// The OS drops an offer no window of the runtime holds a hover of, as when the window closed under
 /// it: nobody takes the drop, and the OS hears so rather than wait.
+#[test]
 fn a_drop_whose_hover_is_gone_fails() {
     in_lane(|f| {
         let offer = f.text_offer();
@@ -2006,6 +2014,7 @@ impl DropReceiver for FailingTake {
 /// A held cut is pasted into a receiver that panics taking it: the cut ends
 /// cancelled, as a drop whose receiver failed does, and a second paste cannot
 /// move it again.
+#[test]
 fn a_paste_whose_receiver_panics_ends_the_held_cut() {
     in_lane(|f| {
         let target = f
@@ -2062,6 +2071,7 @@ impl DragObserver for FailingObserver {
 
 /// A cancel whose receiver fails to leave and whose observer then fails to
 /// hear the end reports the receiver's failure, the first one.
+#[test]
 fn a_cancel_whose_observer_panics_keeps_the_first_failure() {
     in_lane(|f| {
         let spot = f.spot("P", 0.0, 100.0, Some(COPY));
@@ -2095,6 +2105,7 @@ fn a_cancel_whose_observer_panics_keeps_the_first_failure() {
 
 /// The window an OS drop landed in closes while a request made from the drop
 /// is outstanding: the offer is concluded then, once.
+#[test]
 fn closing_the_window_that_took_a_drop_waits_for_its_fetch() {
     in_lane(|f| {
         let target = Rc::new(Spot {
@@ -2166,6 +2177,7 @@ fn closing_the_window_that_took_a_drop_waits_for_its_fetch() {
 
 // --- the value stays in the source runtime ---------------------------------------------------------
 
+#[test]
 fn value_is_redeemed_only_in_source_runtime() {
     let lane_a = InteractionLane::try_new().expect("lane");
     let lane_b = InteractionLane::try_new().expect("lane");
@@ -2273,6 +2285,7 @@ fn value_is_redeemed_only_in_source_runtime() {
 
 // --- reentrancy and containment ----------------------------------------------------------------------
 
+#[test]
 fn a_receiver_that_cancels_the_session_while_entered_still_leaves_once() {
     in_lane(|f| {
         let spot = f.spot("R", 0.0, 100.0, Some(COPY));
@@ -2296,6 +2309,7 @@ fn a_receiver_that_cancels_the_session_while_entered_still_leaves_once() {
 /// A receiver panics in the hover update an OS drop carries: the drop still
 /// runs, every receiver entered hears its end, the OS hears the target is
 /// done, and then the panic propagates.
+#[test]
 fn a_panicking_hover_before_an_os_drop_still_concludes_it() {
     in_lane(|f| {
         let _a = f.spot("A", 0.0, 50.0, Some(COPY));
@@ -2340,6 +2354,7 @@ fn a_panicking_hover_before_an_os_drop_still_concludes_it() {
     });
 }
 
+#[test]
 fn a_panicking_receiver_does_not_strand_the_others() {
     in_lane(|f| {
         let first = f.spot("P", 0.0, 100.0, Some(COPY));
@@ -2361,6 +2376,7 @@ fn a_panicking_receiver_does_not_strand_the_others() {
 
 // --- spring-loading hook -------------------------------------------------------------------------------
 
+#[test]
 fn spring_loading_hook_fires_once_per_hover() {
     in_lane(|f| {
         let spot = Rc::new(Spot {
@@ -2404,6 +2420,7 @@ fn spring_loading_hook_fires_once_per_hover() {
 
 // --- in-window drags keep every other contact --------------------------------------------------------
 
+#[test]
 fn in_window_drag_keeps_second_finger_and_pen() {
     let lane = InteractionLane::try_new().expect("lane");
     let f = Fixture::new(&lane);
@@ -2525,6 +2542,7 @@ fn spring(ms: u64) -> SpringLoading {
     }
 }
 
+#[test]
 fn an_undated_hover_still_comes_due() {
     in_lane(|f| {
         let _spot = f.spring_spot("U", 0.0, 100.0, Some(COPY), Some(spring(100)));
@@ -2558,6 +2576,7 @@ fn an_undated_hover_still_comes_due() {
     });
 }
 
+#[test]
 fn a_held_hover_spring_loads_only_once_released() {
     in_lane(|f| {
         let _spot = f.spring_spot("W", 0.0, 100.0, Some(COPY), Some(spring(100)));
@@ -2602,6 +2621,7 @@ fn a_held_hover_spring_loads_only_once_released() {
     });
 }
 
+#[test]
 fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
     in_lane(|f| {
         let gone = f.unregistered("G", Some(COPY), Some(spring(100)));
@@ -2732,6 +2752,7 @@ fn a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop() {
 
 /// Two drags whose receiver a build unmounts, and telling the OS about the first fails: the
 /// second's answer is still withdrawn, and the failure propagates after it.
+#[test]
 fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
     in_lane(|f| {
         let gone = f.unregistered("G", Some(COPY), None);
@@ -2787,6 +2808,7 @@ fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
 
 /// A receiver goes away without a build, and telling the OS at the tick fails: the next tick
 /// tells it again, once.
+#[test]
 fn a_withdrawal_that_fails_in_a_tick_is_told_again() {
     in_lane(|f| {
         let gone = f.unregistered("T", Some(COPY), None);
@@ -2836,6 +2858,7 @@ fn a_withdrawal_that_fails_in_a_tick_is_told_again() {
 
 /// A withdrawal fails, then the move after it fails to reach the OS too: the withdrawal is still
 /// owed, and the next build tells the OS.
+#[test]
 fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
     in_lane(|f| {
         let gone = f.unregistered("M", Some(COPY), None);
@@ -2887,6 +2910,7 @@ fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
     });
 }
 
+#[test]
 fn a_replaced_registration_is_a_new_receiver() {
     in_lane(|f| {
         let first = f.unregistered("R1", Some(COPY), None);
@@ -2920,6 +2944,7 @@ fn a_replaced_registration_is_a_new_receiver() {
     });
 }
 
+#[test]
 fn two_sessions_competing_for_one_target() {
     in_lane(|f| {
         let target = f.spot("T", 0.0, 100.0, Some(COPY));
@@ -2970,6 +2995,7 @@ fn two_sessions_competing_for_one_target() {
     });
 }
 
+#[test]
 fn a_receiver_panicking_in_spring_loading_is_contained() {
     in_lane(|f| {
         let failing = f.spring_spot("P", 0.0, 100.0, Some(COPY), Some(spring(100)));
@@ -3000,6 +3026,7 @@ fn a_receiver_panicking_in_spring_loading_is_contained() {
     });
 }
 
+#[test]
 fn a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart() {
     in_lane(|f| {
         let _spot = f.spot("O", 0.0, 100.0, Some(COPY));
@@ -3055,6 +3082,7 @@ fn a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart() {
     });
 }
 
+#[test]
 fn autoscroll_frames_ask_innermost_first_until_one_scrolls() {
     in_lane(|f| {
         let frame = Duration::from_nanos(16_666_667);
@@ -3193,6 +3221,7 @@ impl PlatformDragSource for HoardingDragSource {
 /// -        if seen.insert(descriptor.format.essence().to_owned()) {
 /// +        if seen.insert(descriptor.format.essence().to_owned()) || true {
 /// ```
+#[test]
 fn an_os_session_names_its_press_and_offers_only_what_it_can() {
     in_lane(|f| {
         let press = IdMint::<PressId>::new().next().expect("fresh mint");
@@ -3353,6 +3382,7 @@ const ENDED_CANCELLED: &str = "observer:ended Cancelled";
 /// called, dropped uncalled while the OS runs it or inside a start that
 /// succeeded, or never started at all. A hook dropped inside a start that
 /// failed is the refusal's, and one a refusing backend kept means nothing.
+#[test]
 fn an_os_session_ends_however_its_end_hook_goes() {
     in_lane(|f| {
         let session = escalated(f);
@@ -3441,6 +3471,7 @@ impl Drop for PanicsOnDrop {
 /// The OS ends a session whose handle is gone: the entry goes with it, and the
 /// drag's value failing as it is dropped does not keep the observer from
 /// hearing the end.
+#[test]
 fn an_os_end_whose_value_fails_to_drop_still_tells_the_observer() {
     in_lane(|f| {
         let session = f.start_with(
@@ -3476,6 +3507,7 @@ fn an_os_end_whose_value_fails_to_drop_still_tells_the_observer() {
 
 /// A receiver fails with an OS drop, and so does telling the OS the target is
 /// done: the receiver's failure is the one that propagates.
+#[test]
 fn a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver() {
     in_lane(|f| {
         let spot = f.spot("D", 0.0, 100.0, Some(COPY));
@@ -3515,6 +3547,7 @@ fn a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver() {
 
 /// One OS offer over two windows of the runtime is two hovers: closing one
 /// window leaves its receivers, and the other window's hover takes the drop.
+#[test]
 fn one_offer_over_two_windows_is_two_hovers() {
     in_lane(|f| {
         let second = presentation(2);
@@ -3558,6 +3591,7 @@ fn one_offer_over_two_windows_is_two_hovers() {
 /// A receiver over one window fetches from an OS offer, and the offer drops
 /// over another window: the OS is not told the target is done until that
 /// fetch resolves.
+#[test]
 fn a_drop_waits_for_a_fetch_made_over_another_window() {
     in_lane(|f| {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
@@ -3574,6 +3608,7 @@ fn a_drop_waits_for_a_fetch_made_over_another_window() {
 
 /// The window the drop landed in closes while a fetch made over another
 /// window is outstanding: the OS is still not told until that fetch resolves.
+#[test]
 fn closing_the_dropped_window_waits_for_a_fetch_made_over_another() {
     in_lane(|f| {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
@@ -3591,6 +3626,7 @@ fn closing_the_dropped_window_waits_for_a_fetch_made_over_another() {
 /// The same offer hovers two windows, each over an accepting receiver, and the
 /// pointer is over the first: the second window's receiver going away does not
 /// withdraw the first window's answer.
+#[test]
 fn another_windows_hover_keeps_the_answer_standing() {
     in_lane(|f| {
         let second = presentation(2);
@@ -3630,6 +3666,7 @@ fn another_windows_hover_keeps_the_answer_standing() {
 /// A receiver fetches from an OS offer over one window, and the pointer moves
 /// on: that window hears the offer exit, and the drop lands over another. The
 /// OS is not told the target is done until the fetch resolves.
+#[test]
 fn a_fetch_from_a_hover_that_left_holds_the_drop_open() {
     in_lane(|f| {
         let (offer, fetch) = fetched_over_a_window_that_left(f, true);
@@ -3655,6 +3692,7 @@ fn a_fetch_from_a_hover_that_left_holds_the_drop_open() {
 /// The only hover of an offer leaves while a fetch it made is in flight, and
 /// the offer comes back over another window and drops: the earlier fetch
 /// still holds the drop open.
+#[test]
 fn an_offer_outlives_its_last_hover_while_a_fetch_is_in_flight() {
     in_lane(|f| {
         let (offer, fetch) = fetched_over_a_window_that_left(f, false);
@@ -3738,6 +3776,7 @@ fn fetched_over_a_window_that_left(f: &Fixture, stay: bool) -> (DataTransferOffe
 /// loop sleeps: releasing it wakes the owner, which then has the drop to
 /// conclude. Without the wake nothing would tick the owner until unrelated
 /// input arrived, and the OS would wait on the target all that time.
+#[test]
 fn the_last_fetch_resolved_off_thread_wakes_the_owner() {
     in_lane(|f| {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
@@ -3780,6 +3819,7 @@ fn the_last_fetch_resolved_off_thread_wakes_the_owner() {
 
 /// A fetch dropped on another thread before it resolves releases the drop the
 /// same way.
+#[test]
 fn the_last_fetch_dropped_off_thread_wakes_the_owner() {
     in_lane(|f| {
         let (id, fetch) = dropped_while_fetching_elsewhere(f);
@@ -3899,6 +3939,7 @@ impl HitTestProbe for TiltProbe {
 
 /// A receiver under a perspective ancestor sees the drag at the point of its
 /// own plane under the pointer, as a pointer target under it would.
+#[test]
 fn a_receiver_under_perspective_sees_its_own_plane() {
     use flui_foundation::geometry::Matrix4;
     in_lane(|f| {
@@ -4045,6 +4086,7 @@ type FetchPath = fn(u64) -> Result<TransferPayload, TransferError>;
 
 /// The limit holds on every path a fetch takes, refused with the size and the
 /// limit; a payload of exactly the limit is delivered.
+#[test]
 fn a_fetch_is_held_to_its_limit_on_every_path() {
     let paths: [(&str, FetchPath); 2] = [
         ("in process", fetched_in_process),
@@ -4070,225 +4112,12 @@ fn a_fetch_is_held_to_its_limit_on_every_path() {
     }
 }
 
-#[test]
-fn drag_sessions() {
-    run_table(
-        "drag sessions",
-        &[
-            (
-                "an_os_session_names_its_press_and_offers_only_what_it_can",
-                an_os_session_names_its_press_and_offers_only_what_it_can,
-            ),
-            (
-                "a_fetch_is_held_to_its_limit_on_every_path",
-                a_fetch_is_held_to_its_limit_on_every_path,
-            ),
-            (
-                "a_receiver_under_perspective_sees_its_own_plane",
-                a_receiver_under_perspective_sees_its_own_plane,
-            ),
-            (
-                "a_drop_waits_for_a_fetch_made_over_another_window",
-                a_drop_waits_for_a_fetch_made_over_another_window,
-            ),
-            (
-                "the_last_fetch_resolved_off_thread_wakes_the_owner",
-                the_last_fetch_resolved_off_thread_wakes_the_owner,
-            ),
-            (
-                "the_last_fetch_dropped_off_thread_wakes_the_owner",
-                the_last_fetch_dropped_off_thread_wakes_the_owner,
-            ),
-            (
-                "a_fetch_from_a_hover_that_left_holds_the_drop_open",
-                a_fetch_from_a_hover_that_left_holds_the_drop_open,
-            ),
-            (
-                "an_offer_outlives_its_last_hover_while_a_fetch_is_in_flight",
-                an_offer_outlives_its_last_hover_while_a_fetch_is_in_flight,
-            ),
-            (
-                "closing_the_dropped_window_waits_for_a_fetch_made_over_another",
-                closing_the_dropped_window_waits_for_a_fetch_made_over_another,
-            ),
-            (
-                "another_windows_hover_keeps_the_answer_standing",
-                another_windows_hover_keeps_the_answer_standing,
-            ),
-            (
-                "an_os_session_ends_however_its_end_hook_goes",
-                an_os_session_ends_however_its_end_hook_goes,
-            ),
-            (
-                "an_os_end_whose_value_fails_to_drop_still_tells_the_observer",
-                an_os_end_whose_value_fails_to_drop_still_tells_the_observer,
-            ),
-            (
-                "a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver",
-                a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver,
-            ),
-            (
-                "one_offer_over_two_windows_is_two_hovers",
-                one_offer_over_two_windows_is_two_hovers,
-            ),
-            (
-                "an_undated_hover_still_comes_due",
-                an_undated_hover_still_comes_due,
-            ),
-            (
-                "a_held_hover_spring_loads_only_once_released",
-                a_held_hover_spring_loads_only_once_released,
-            ),
-            (
-                "a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop",
-                a_receiver_removed_mid_hover_leaves_once_and_takes_no_drop,
-            ),
-            (
-                "a_withdrawal_that_fails_still_withdraws_the_other_answers",
-                a_withdrawal_that_fails_still_withdraws_the_other_answers,
-            ),
-            (
-                "a_withdrawal_that_fails_in_a_tick_is_told_again",
-                a_withdrawal_that_fails_in_a_tick_is_told_again,
-            ),
-            (
-                "a_move_the_os_never_heard_keeps_the_withdrawal_owed",
-                a_move_the_os_never_heard_keeps_the_withdrawal_owed,
-            ),
-            (
-                "a_replaced_registration_is_a_new_receiver",
-                a_replaced_registration_is_a_new_receiver,
-            ),
-            (
-                "two_sessions_competing_for_one_target",
-                two_sessions_competing_for_one_target,
-            ),
-            (
-                "a_receiver_panicking_in_spring_loading_is_contained",
-                a_receiver_panicking_in_spring_loading_is_contained,
-            ),
-            (
-                "a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart",
-                a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart,
-            ),
-            (
-                "autoscroll_frames_ask_innermost_first_until_one_scrolls",
-                autoscroll_frames_ask_innermost_first_until_one_scrolls,
-            ),
-            (
-                "in_window_drag_keeps_second_finger_and_pen",
-                in_window_drag_keeps_second_finger_and_pen,
-            ),
-            (
-                "escalates_only_outside_window_with_outside_actions_or_sibling_presentation",
-                escalates_only_outside_window_with_outside_actions_or_sibling_presentation,
-            ),
-            (
-                "an_at_start_backend_decides_at_the_start_and_never_escalates_later",
-                an_at_start_backend_decides_at_the_start_and_never_escalates_later,
-            ),
-            (
-                "a_refused_os_drag_still_drops_in_its_window",
-                a_refused_os_drag_still_drops_in_its_window,
-            ),
-            (
-                "drag_between_presentations_of_one_runtime_redeems_the_value",
-                drag_between_presentations_of_one_runtime_redeems_the_value,
-            ),
-            (
-                "drop_reaches_only_last_accepting_target",
-                drop_reaches_only_last_accepting_target,
-            ),
-            (
-                "a_receiver_that_accepted_and_then_declined_gets_no_drop",
-                a_receiver_that_accepted_and_then_declined_gets_no_drop,
-            ),
-            (
-                "declined_target_under_pointer_receives_leave",
-                declined_target_under_pointer_receives_leave,
-            ),
-            (
-                "concurrent_sessions_are_independent",
-                concurrent_sessions_are_independent,
-            ),
-            (
-                "session_id_exhaustion_refuses_permanently",
-                session_id_exhaustion_refuses_permanently,
-            ),
-            (
-                "value_is_redeemed_only_in_source_runtime",
-                value_is_redeemed_only_in_source_runtime,
-            ),
-            ("refusals_at_start", refusals_at_start),
-            (
-                "a_drop_is_concluded_once_its_requests_resolve",
-                a_drop_is_concluded_once_its_requests_resolve,
-            ),
-            (
-                "a_drop_is_taken_with_all_its_target_asked_for",
-                a_drop_is_taken_with_all_its_target_asked_for,
-            ),
-            (
-                "a_receiver_that_cancels_the_session_while_entered_still_leaves_once",
-                a_receiver_that_cancels_the_session_while_entered_still_leaves_once,
-            ),
-            (
-                "a_cancel_whose_observer_panics_keeps_the_first_failure",
-                a_cancel_whose_observer_panics_keeps_the_first_failure,
-            ),
-            (
-                "a_drag_of_the_runtime_ends_as_its_target_took_the_data",
-                a_drag_of_the_runtime_ends_as_its_target_took_the_data,
-            ),
-            (
-                "a_drop_is_judged_by_the_receiver_that_took_it",
-                a_drop_is_judged_by_the_receiver_that_took_it,
-            ),
-            (
-                "a_receiver_is_told_apart_from_the_one_it_replaced",
-                a_receiver_is_told_apart_from_the_one_it_replaced,
-            ),
-            (
-                "a_runtime_that_stops_tells_how_its_drops_stand",
-                a_runtime_that_stops_tells_how_its_drops_stand,
-            ),
-            (
-                "a_drop_whose_hover_is_gone_fails",
-                a_drop_whose_hover_is_gone_fails,
-            ),
-            (
-                "a_paste_whose_receiver_panics_ends_the_held_cut",
-                a_paste_whose_receiver_panics_ends_the_held_cut,
-            ),
-            (
-                "closing_the_window_that_took_a_drop_waits_for_its_fetch",
-                closing_the_window_that_took_a_drop_waits_for_its_fetch,
-            ),
-            (
-                "a_panicking_hover_before_an_os_drop_still_concludes_it",
-                a_panicking_hover_before_an_os_drop_still_concludes_it,
-            ),
-            (
-                "a_panicking_receiver_does_not_strand_the_others",
-                a_panicking_receiver_does_not_strand_the_others,
-            ),
-            (
-                "spring_loading_hook_fires_once_per_hover",
-                spring_loading_hook_fires_once_per_hover,
-            ),
-            (
-                "resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback",
-                resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback,
-            ),
-        ],
-    );
-}
-
 /// Resting-pointer OS drop race (ADR-0211 §16):
 /// 1. When the pointer rests at the same point, `Dropped` delivers to the
 ///    receiver that answered the OS without re-hit-testing a shifted tree.
 /// 2. `recheck_resting_offers` re-hit-tests when the tree shifts under a
 ///    resting OS drag and pushes updated `DropFeedback` to the OS.
+#[test]
 fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
     let lane = InteractionLane::try_new().expect("lane");
     lane.enter(|| {

@@ -475,6 +475,9 @@ struct Bar {
     reduced_motion: Cell<bool>,
     /// Where the latest contact the bar took went down.
     pressed: Cell<Option<Landing>>,
+    /// Whether the latest scroll signal over this widget landed on the thumb or
+    /// track (in local coordinates).
+    wheel_hit: Cell<bool>,
     /// Whether a drag of the thumb is under way.
     dragging: Cell<bool>,
     /// The pixels the bar last saw, so a change of extents alone shows nothing.
@@ -712,6 +715,13 @@ impl Bar {
     /// Move the position by a wheel or trackpad tick that reached the bar;
     /// the tick goes on outward when the position cannot move its way.
     fn wheel(&self, event: &ScrollEvent, preferences: &WheelPreferences) -> EventPropagation {
+        // Only claim wheel events that landed on the scrollbar's own thumb or
+        // track (recorded in local coordinates by `on_pointer_signal`) so wheel
+        // ticks over the scroll view content never double-dispatch `wheel_claim`
+        // or hijack unrelated children.
+        if !self.wheel_hit.get() {
+            return EventPropagation::Continue;
+        }
         let Some(shown) = self.shown() else {
             return EventPropagation::Continue;
         };
@@ -966,6 +976,7 @@ impl StatefulView for Scrollbar {
             fade_bound: Cell::new(false),
             reduced_motion: Cell::new(false),
             pressed: Cell::new(None),
+            wheel_hit: Cell::new(false),
             dragging: Cell::new(false),
             last_pixels: Cell::new(0.0),
             repaint: ChangeNotifier::new(),
@@ -1048,6 +1059,7 @@ impl ViewState<Scrollbar> for ScrollbarState {
             Rc::clone(&self.bar),
         );
         let wheeled = Rc::clone(&self.bar);
+        let signaled = Rc::clone(&self.bar);
         let pressed = Rc::clone(&self.bar);
         let wheel_preferences = GestureArenaScope::wheel_preferences_of(ctx);
         // A pan, so a bar whose scroll view attaches after this build drags
@@ -1115,6 +1127,15 @@ impl ViewState<Scrollbar> for ScrollbarState {
         // Over the bar the scroll view is off the hit path, so the bar moves
         // it by the wheel; over the content the scroll view claims first.
         Listener::new()
+            .on_pointer_signal(move |_ctx, dispatch| {
+                if let PointerEvent::Scroll(_) = dispatch.local {
+                    let on_bar = dispatch
+                        .local
+                        .position()
+                        .is_some_and(|local| signaled.takes(local).is_some());
+                    signaled.wheel_hit.set(on_bar);
+                }
+            })
             .on_scroll_claim(move |event| wheeled.wheel(event, &wheel_preferences.snapshot()))
             .child(detector)
     }

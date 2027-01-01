@@ -88,19 +88,24 @@ fn retained_waker_lifecycle(eager: bool, complete: bool) {
     );
 }
 
+#[test]
 fn lazy_completion() {
     retained_waker_lifecycle(false, true);
 }
+#[test]
 fn lazy_cancellation() {
     retained_waker_lifecycle(false, false);
 }
+#[test]
 fn eager_completion() {
     retained_waker_lifecycle(true, true);
 }
+#[test]
 fn eager_cancellation() {
     retained_waker_lifecycle(true, false);
 }
 
+#[test]
 fn pending_waker_does_not_retain_driver() {
     struct Retired(Arc<AtomicBool>);
     impl Drop for Retired {
@@ -130,21 +135,4 @@ fn pending_waker_does_not_retain_driver() {
     );
     waker.wake_by_ref();
     drop(token);
-}
-
-#[test]
-fn task_waker_lifecycle() {
-    crate::run_table(
-        "task_waker_lifecycle",
-        &[
-            ("lazy_completion", lazy_completion as fn()),
-            ("lazy_cancellation", lazy_cancellation as fn()),
-            ("eager_completion", eager_completion as fn()),
-            ("eager_cancellation", eager_cancellation as fn()),
-            (
-                "pending_waker_does_not_retain_driver",
-                pending_waker_does_not_retain_driver as fn(),
-            ),
-        ],
-    );
 }

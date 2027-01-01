@@ -215,12 +215,23 @@ impl WidgetsBinding {
         focus_manager: Rc<FocusManager>,
         tap_regions: Rc<TapRegionRegistry>,
     ) -> Self {
+        Self::with_focus_manager_and_tree(focus_manager, tap_regions, ElementTree::new())
+    }
+
+    /// Create a binding over an already-leased [`ElementTree`] (ADR-0636),
+    /// binding its [`BuildOwner`] to that tree's seal.
+    pub fn with_focus_manager_and_tree(
+        focus_manager: Rc<FocusManager>,
+        tap_regions: Rc<TapRegionRegistry>,
+        element_tree: ElementTree,
+    ) -> Self {
         let lifecycle = crate::lifecycle::LifecycleSource::new();
         let mut build_owner = BuildOwner::with_focus_manager(focus_manager, tap_regions);
         build_owner.set_lifecycle_handle(lifecycle.handle());
+        build_owner.bind_tree_seal(element_tree.seal());
         let inner = Rc::new(TreeCell::new(WidgetsBindingInner {
             build_owner,
-            element_tree: ElementTree::new(),
+            element_tree,
             root_element: None,
             pipeline_owner: None,
             build_scheduled: false,
@@ -1473,16 +1484,32 @@ mod tests {
 
     #[test]
     fn reclaim_frees_the_build_owners_queue_room_unless_the_tree_is_held() {
+        use crate::ViewExt;
         use flui_foundation::memory::MemoryPressureLevel;
 
         let binding = WidgetsBinding::new();
-        binding.with_build_owner_mut(|owner| {
-            for raw in 1..=1_000 {
-                owner.schedule_build_for(ElementId::new(raw), 0, crate::RebuildReason::StateChange);
+        {
+            let mut inner = binding.inner.write();
+            let WidgetsBindingInner {
+                build_owner,
+                element_tree,
+                ..
+            } = &mut *inner;
+            let root =
+                element_tree.mount_root(&LeafView.boxed(), &mut build_owner.element_owner_mut());
+            build_owner.schedule_build_for(root, 0, crate::RebuildReason::StateChange);
+            for idx in 0..999 {
+                let child = element_tree.insert(
+                    &LeafView.boxed(),
+                    root,
+                    idx,
+                    &mut build_owner.element_owner_mut(),
+                );
+                build_owner.schedule_build_for(child, 1, crate::RebuildReason::StateChange);
             }
-            owner.dirty_elements.drain_entries().for_each(drop);
-            owner.dirty_reasons.clear();
-        });
+            build_owner.dirty_elements.drain_entries().for_each(drop);
+            build_owner.dirty_reasons.clear();
+        }
         let grown = binding.with_build_owner(BuildOwner::dirty_queue_room_bytes);
         assert!(grown > 0);
         let held = binding.with_build_owner(|_| binding.reclaim(MemoryPressureLevel::Critical));

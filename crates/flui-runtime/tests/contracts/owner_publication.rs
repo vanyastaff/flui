@@ -74,6 +74,7 @@ impl Drop for RetirementCapture {
     }
 }
 
+#[test]
 fn cancelled_proposal_preserves_retirement_and_retention_policy() {
     // A capture that panics while an outer failure unwinds aborts, as in std
     // (ADR-0281), so the outer failure runs only with healthy captures.
@@ -135,6 +136,7 @@ fn cancelled_proposal_preserves_retirement_and_retention_policy() {
     }
 }
 
+#[test]
 fn separately_prepared_siblings_keep_distinct_publication_identities() {
     let owner = OwnerHost::new();
     let primary = owner
@@ -163,6 +165,7 @@ fn separately_prepared_siblings_keep_distinct_publication_identities() {
     assert_eq!(owner.runtime_count(), 1);
 }
 
+#[test]
 fn shared_preparation_requires_the_exact_authorizing_presentation() {
     let owner = OwnerHost::new();
     let primary = owner
@@ -191,6 +194,7 @@ fn shared_preparation_requires_the_exact_authorizing_presentation() {
     }
 }
 
+#[test]
 fn only_the_originating_host_can_publish_a_prepared_runtime() {
     let owner = OwnerHost::new();
     let other = OwnerHost::new();
@@ -208,6 +212,7 @@ fn only_the_originating_host_can_publish_a_prepared_runtime() {
     assert_eq!(owner.runtime_count(), 1);
 }
 
+#[test]
 fn competing_publication_returns_the_proposal_for_retry() {
     let owner = OwnerHost::new();
     let first = owner.prepare_runtime(runtime());
@@ -232,6 +237,7 @@ fn competing_publication_returns_the_proposal_for_retry() {
     assert_eq!(owner.runtime_count(), 2);
 }
 
+#[test]
 fn owner_retirement_preserves_the_first_failure_and_releases_every_runtime() {
     for (first, second) in [
         (None, None),
@@ -278,6 +284,7 @@ fn owner_retirement_preserves_the_first_failure_and_releases_every_runtime() {
     }
 }
 
+#[test]
 fn abandoned_publication_releases_the_registry_before_runtime_retirement() {
     struct OnRetirement {
         owner: OwnerHost,
@@ -310,41 +317,4 @@ fn abandoned_publication_releases_the_registry_before_runtime_retirement() {
         .expect("registry remains usable after retirement reentry")
         .commit();
     assert_eq!(owner.runtime_count(), 1);
-}
-
-#[test]
-fn owner_publication_contract() {
-    crate::table_test::run_table(
-        "owner_publication_contract",
-        &[
-            (
-                "cancelled_proposal_preserves_retirement_and_retention_policy",
-                cancelled_proposal_preserves_retirement_and_retention_policy as fn(),
-            ),
-            (
-                "owner_retirement_preserves_the_first_failure_and_releases_every_runtime",
-                owner_retirement_preserves_the_first_failure_and_releases_every_runtime as fn(),
-            ),
-            (
-                "separately_prepared_siblings_keep_distinct_publication_identities",
-                separately_prepared_siblings_keep_distinct_publication_identities as fn(),
-            ),
-            (
-                "shared_preparation_requires_the_exact_authorizing_presentation",
-                shared_preparation_requires_the_exact_authorizing_presentation as fn(),
-            ),
-            (
-                "only_the_originating_host_can_publish_a_prepared_runtime",
-                only_the_originating_host_can_publish_a_prepared_runtime as fn(),
-            ),
-            (
-                "competing_publication_returns_the_proposal_for_retry",
-                competing_publication_returns_the_proposal_for_retry as fn(),
-            ),
-            (
-                "abandoned_publication_releases_the_registry_before_runtime_retirement",
-                abandoned_publication_releases_the_registry_before_runtime_retirement as fn(),
-            ),
-        ],
-    );
 }

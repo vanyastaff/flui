@@ -1,5 +1,5 @@
-//! What the suites of this crate share beside the scenario tester: their table runner, the German
-//! localizations and the end of a test whose control cannot be named yet.
+//! What the suites of this crate share beside the scenario tester: the German localizations and
+//! the end of a test whose control cannot be named yet.
 
 pub use flui_testing::widgets::{ProbeSignals, SignalProbe};
 
@@ -13,29 +13,6 @@ use flui_sdk::widgets::{Localizations, Pack, WidgetsMessages, pack};
 /// "Zeile N auswählen", bound over the catalog's own: every other message
 /// reads from the next pack of the order.
 const GERMAN: Pack<WidgetsMessages> = pack!(WidgetsMessages, "de", "l10n/de.toml");
-
-/// Runs every `(name, scenario)` row of a table-driven test. Every row runs,
-/// and the failure report names each row that failed.
-pub fn run_cases(cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if let Err(payload) = flui_sdk::foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
-            failures.push(format!("case `{name}` failed: {message}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
 
 /// Ends `t` with its checks and says whether its report holds exactly the audit's
 /// [`Unnamed`](flui_protocol::audit::AuditRule::Unnamed) findings on the nodes `unnamed`, one

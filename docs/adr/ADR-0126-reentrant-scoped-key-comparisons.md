@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-05)
 - **Date:** 2026-10-05
+- **Revised:** 2027-01-01: Validation names `crates/flui-view/tests/lifecycle_panic_containment.rs` directly.
 - **Supersedes:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md), only its §3 exhaustive outcome claim for custom key callbacks
 - **Related:** [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md)
 
@@ -53,8 +54,9 @@ containment policy.
 
 ## Validation
 
-The public `owner_key_lookup_reentry` rows join
-`lifecycle_panic_containment_matrix`. They cover read reentry, relevant and
+The public `owner_key_lookup_reentry` tests in
+`crates/flui-view/tests/lifecycle_panic_containment.rs` (`support/owner_key_lookup_reentry.rs`)
+cover read reentry, relevant and
 unrelated bucket mutation, equivalent insertion, same-length replacement,
 bounded refusal, callback failures, first and later snapshot retirement,
 independent progress, passive release, retake, stale ownership and a mounted

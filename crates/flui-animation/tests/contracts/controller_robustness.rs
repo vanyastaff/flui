@@ -73,6 +73,7 @@ fn is_animating_after_set_value_stops_the_run() {
     assert_is_animating_everywhere(&controller, false);
 }
 
+#[test]
 fn is_animating_after_the_run_completes() {
     let controller = controller();
     let _run = controller.forward().expect("run starts");
@@ -80,6 +81,7 @@ fn is_animating_after_the_run_completes() {
     assert_is_animating_everywhere(&controller, false);
 }
 
+#[test]
 fn a_constant_phase_does_not_install_a_run() {
     use flui_animation::{AnimationSwitch, ConstantAnimation, Tween, TweenAnimation};
     use std::rc::Rc;
@@ -126,6 +128,7 @@ fn a_constant_phase_does_not_install_a_run() {
     }
 }
 
+#[test]
 fn a_switch_tracks_activity_after_hopping_to_a_live_source() {
     use std::rc::Rc;
 
@@ -189,6 +192,7 @@ fn a_switch_tracks_activity_after_hopping_to_a_live_source() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn directional_phase_wire_names() {
     for (phase, wire) in [
         (AnimationStatus::Forward, "\"Forward\""),
@@ -306,18 +310,21 @@ fn max_duration_forward_over_the_full_range() {
     });
 }
 
+#[test]
 fn max_duration_forward() {
     max_duration_start_from(0.25, |controller| {
         let _run = controller.forward().expect("forward starts");
     });
 }
 
+#[test]
 fn max_duration_reverse() {
     max_duration_start_from(0.25, |controller| {
         let _run = controller.reverse().expect("reverse starts");
     });
 }
 
+#[test]
 fn max_duration_animate_to() {
     max_duration_start_from(0.25, |controller| {
         let _run = controller
@@ -423,6 +430,7 @@ fn finite_clock_time_anchors_a_run() {
     );
 }
 
+#[test]
 fn backwards_frame_time_resumes_the_run() {
     let (driver, owner) = registered_run();
     let controller = owner.controller();
@@ -447,6 +455,7 @@ fn backwards_frame_time_resumes_the_run() {
     assert_eq!(controller.status(), AnimationStatus::ForwardSettled);
 }
 
+#[test]
 fn repeated_frame_time_announces_completion_once() {
     let (driver, owner) = registered_run();
     let controller = owner.controller();
@@ -472,6 +481,7 @@ fn repeated_frame_time_announces_completion_once() {
     assert_eq!(*statuses.borrow_mut(), [AnimationStatus::ForwardSettled]);
 }
 
+#[test]
 fn explicit_finish_completes_the_original_finite_run() {
     use flui_animation::{MotionClock, PlaybackRate};
     use std::{cell::RefCell, rc::Rc};
@@ -555,6 +565,7 @@ fn explicit_finish_completes_the_original_finite_run() {
     }
 }
 
+#[test]
 fn explicit_finish_uses_the_last_repeat_leg() {
     use flui_animation::{Iterations, RepeatMode, RepeatSpec, ValueRange};
     let range = ValueRange::try_new(0.2, 0.8).expect("ordered range");
@@ -583,6 +594,7 @@ fn explicit_finish_uses_the_last_repeat_leg() {
     }
 }
 
+#[test]
 fn explicit_finish_refuses_an_undeclared_endpoint_without_sampling() {
     use flui_animation::Simulation;
     use std::{cell::Cell, rc::Rc};
@@ -643,6 +655,7 @@ fn explicit_finish_refuses_an_undeclared_endpoint_without_sampling() {
     }
 }
 
+#[test]
 fn explicit_finish_reaches_native_physical_endpoints() {
     use flui_animation::{MotionSpec, SpringDescription};
     let slow = SpringDescription::with_damping_ratio(1.0, 1e-12, 1.0).unwrap();
@@ -667,6 +680,7 @@ fn explicit_finish_reaches_native_physical_endpoints() {
     }
 }
 
+#[test]
 fn explicit_finish_distinguishes_parked_owned_work_and_disposal() {
     use flui_animation::{AnimationError, MotionClock, MotionOverride};
     let driver = VsyncDriver::new();
@@ -690,6 +704,7 @@ fn explicit_finish_distinguishes_parked_owned_work_and_disposal() {
     assert_eq!(controller.finish(), Err(AnimationError::Disposed));
 }
 
+#[test]
 fn explicit_finish_preserves_a_reentrant_replacement() {
     use std::{
         cell::{Cell, RefCell},
@@ -761,6 +776,7 @@ fn explicit_finish_preserves_a_reentrant_replacement() {
     }
 }
 
+#[test]
 fn explicit_finish_retires_sources_with_failure_custody() {
     use std::{
         cell::{Cell, RefCell},
@@ -882,80 +898,6 @@ fn explicit_finish_retires_sources_with_failure_custody() {
 }
 
 #[test]
-fn controller_robustness_contract() {
-    crate::run_table(&[
-        (
-            "typed input refusals",
-            typed_refusals_preserve_the_original_run,
-        ),
-        (
-            "overflowing repeat span",
-            overflowing_repeat_span_preserves_the_run,
-        ),
-        (
-            "explicit finish releases its owner during delivery",
-            explicit_finish_allows_owner_release_during_delivery,
-        ),
-        (
-            "explicit finish delivers a failing future waker",
-            explicit_finish_preserves_success_after_waker_failure,
-        ),
-        (
-            "explicit finish retires sources under the first failure",
-            explicit_finish_retires_sources_with_failure_custody,
-        ),
-        (
-            "explicit finish preserves reentrant replacements",
-            explicit_finish_preserves_a_reentrant_replacement,
-        ),
-        (
-            "explicit finish reaches physical endpoints",
-            explicit_finish_reaches_native_physical_endpoints,
-        ),
-        (
-            "explicit finish distinguishes parked work and disposal",
-            explicit_finish_distinguishes_parked_owned_work_and_disposal,
-        ),
-        (
-            "explicit finish preserves the original future",
-            explicit_finish_completes_the_original_finite_run,
-        ),
-        (
-            "explicit finish lands on the final repeat leg",
-            explicit_finish_uses_the_last_repeat_leg,
-        ),
-        (
-            "explicit finish refuses unknown endpoints atomically",
-            explicit_finish_refuses_an_undeclared_endpoint_without_sampling,
-        ),
-        #[cfg(feature = "serde")]
-        ("directional phase wire names", directional_phase_wire_names),
-        (
-            "a constant phase does not install a run",
-            a_constant_phase_does_not_install_a_run,
-        ),
-        (
-            "switch activity follows the adopted live train",
-            a_switch_tracks_activity_after_hopping_to_a_live_source,
-        ),
-        (
-            "is_animating after the run completes",
-            is_animating_after_the_run_completes,
-        ),
-        ("Duration::MAX forward", max_duration_forward),
-        ("Duration::MAX reverse", max_duration_reverse),
-        ("Duration::MAX animate_to", max_duration_animate_to),
-        (
-            "backwards frame time resumes the run",
-            backwards_frame_time_resumes_the_run,
-        ),
-        (
-            "repeated frame time announces completion once",
-            repeated_frame_time_announces_completion_once,
-        ),
-    ]);
-}
-
 fn explicit_finish_allows_owner_release_during_delivery() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1016,6 +958,7 @@ fn explicit_finish_allows_owner_release_during_delivery() {
     }
 }
 
+#[test]
 fn explicit_finish_preserves_success_after_waker_failure() {
     use flui_foundation::testing::CountingWaker;
     use std::future::Future;
@@ -1046,6 +989,7 @@ fn explicit_finish_preserves_success_after_waker_failure() {
     assert!(next.is_complete());
 }
 
+#[test]
 fn typed_refusals_preserve_the_original_run() {
     use flui_animation::{AnimationError, AnimationInput, AnimationRunFuture};
     use std::future::Future;
@@ -1126,6 +1070,7 @@ fn typed_refusals_preserve_the_original_run() {
     assert_eq!(Pin::new(&mut run).poll(&mut context), Poll::Ready(Ok(())));
 }
 
+#[test]
 fn overflowing_repeat_span_preserves_the_run() {
     use std::future::Future;
     use std::pin::Pin;

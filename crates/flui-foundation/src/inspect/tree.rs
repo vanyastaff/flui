@@ -37,8 +37,9 @@ pub struct SceneLayer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Link {
-    /// An element (the widget tree).
-    Element(ElementId),
+    /// An element (the widget tree), by its name: its slot and count, which its owner resolves
+    /// (ADR-0636).
+    Element(SlotName),
     /// A render object, by its name: its slot and count, which its owner resolves (ADR-0565 §4).
     Render(SlotName),
     /// A layer.
@@ -63,8 +64,9 @@ impl Link {
 impl fmt::Display for Link {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (slot, generation) = match *self {
-            Self::Element(id) => (u64::from(id.index()), u64::from(id.generation().as_u32())),
-            Self::Render(name) => (u64::from(name.slot()), u64::from(name.count().get())),
+            Self::Element(name) | Self::Render(name) => {
+                (u64::from(name.slot()), u64::from(name.count().get()))
+            }
             Self::Layer(layer) => (u64::from(layer.slot), u64::from(layer.generation.as_u32())),
             Self::Semantics(id) => (id.get() as u64, 1),
         };
@@ -106,7 +108,7 @@ impl From<Link> for InspectId {
 
 impl From<ElementId> for InspectId {
     fn from(id: ElementId) -> Self {
-        Self(Link::Element(id))
+        Self(Link::Element(id.name()))
     }
 }
 
@@ -137,8 +139,8 @@ impl fmt::Display for InspectId {
 /// A node's links to its counterparts in the other trees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Links {
-    /// The element that built it.
-    pub element: Option<ElementId>,
+    /// The element that built it, by its name (ADR-0636).
+    pub element: Option<SlotName>,
     /// Its render object, by its name (ADR-0565 §4).
     pub render: Option<SlotName>,
     /// Its layer.

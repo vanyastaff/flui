@@ -21,6 +21,7 @@ impl BuildOwner {
     pub fn reclaim(&mut self, _level: MemoryPressureLevel) {
         self.dirty_elements.release_room();
         self.dirty_reasons.shrink_to_fit();
+        self.pending_dependency_changes.shrink();
         self.reactive.release_room();
     }
 
@@ -115,5 +116,17 @@ mod tests {
         for raw in 1..=10 {
             assert!(owner.dirty_reasons.contains(ElementId::new(raw)));
         }
+    }
+
+    #[test]
+    fn pending_dependency_changes_give_back_their_room_on_reclaim() {
+        let mut owner = BuildOwner::new();
+        for raw in 1..=100 {
+            owner.pending_dependency_changes.insert(ElementId::new(raw));
+        }
+        owner.pending_dependency_changes.clear();
+        assert!(owner.pending_dependency_changes.capacity() > 0);
+        owner.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(owner.pending_dependency_changes.capacity(), 0);
     }
 }

@@ -140,6 +140,7 @@ fn mount(
 /// frame commits without the node's opacity and without its child, the descriptor runs once,
 /// one report names the node at the paint site, and the paint mark that follows the fix paints
 /// it again.
+#[test]
 pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
     let armed = Rc::new(Cell::new(false));
     let calls = Rc::new(Cell::new(0));
@@ -210,6 +211,7 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
 
 /// A frame that unwinds out of the pipeline painted nothing, so the run reads it empty: no
 /// opacity, no picture, not painted, instead of the layers of the frame before it.
+#[test]
 pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderFlex::row())).child(
@@ -259,6 +261,7 @@ pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
 /// draws under none.
 ///
 /// Fails when what the node resolved is kept: the sibling's paint starts with that opacity.
+#[test]
 pub(crate) fn a_clipper_that_panics_leaves_no_effect_to_the_next_node() {
     let lane = InteractionLane::try_new().expect("an interaction lane");
     let handle = lane.dispatch_handle();

@@ -88,7 +88,8 @@ fn build(
 /// `build` on each build with the recorder's own element, and
 /// `did_change_dependencies` when a reactivation refreshes what the build
 /// depended on. A build of the recorder alone does not build its child.
-pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
+#[test]
+fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
     let tree = Rc::new(RefCell::new(ElementTree::new()));
     let owner = Rc::new(RefCell::new(BuildOwner::new()));
     let outer = Recording::new();
@@ -175,7 +176,8 @@ pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
 /// A new recorder handed to the element replaces the old one's recording and
 /// hooks: the update and every later call land in the new recording, and the
 /// new `did_change_dependencies` hook runs in place of the old.
-pub(crate) fn an_updated_recorder_records_into_the_new_recording_with_the_new_hooks() {
+#[test]
+fn an_updated_recorder_records_into_the_new_recording_with_the_new_hooks() {
     let tree = Rc::new(RefCell::new(ElementTree::new()));
     let owner = Rc::new(RefCell::new(BuildOwner::new()));
     let first = Recording::new();

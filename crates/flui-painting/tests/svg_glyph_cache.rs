@@ -20,6 +20,7 @@ fn red() -> String {
 /// refused glyph read before 511 others is still kept, so drawing it again
 /// counts no second refusal; read before 512 others it is dropped, read
 /// again and counted again.
+#[test]
 pub(crate) fn the_glyph_cache_keeps_512_entries() {
     let mut body = format!(r#"<g id="glyph1"><filter id="f"/>{}</g>"#, red());
     for glyph in 2..=513 {
@@ -56,6 +57,7 @@ pub(crate) fn the_glyph_cache_keeps_512_entries() {
 /// drawing it again parses nothing; read before five it is dropped, and
 /// drawing it parses its document of 19 000 nodes again, which holds more
 /// than 1 MiB at once.
+#[test]
 pub(crate) fn the_glyph_cache_drops_the_least_recent_past_its_bytes() {
     let small = document(&format!(
         r#"<g id="glyph1">{}{}</g>"#,
@@ -95,6 +97,7 @@ pub(crate) fn the_glyph_cache_drops_the_least_recent_past_its_bytes() {
 /// Two glyphs of one gzip document inflating to 3 MiB: the second glyph's
 /// conversion reads the document the first inflated, and holds well under
 /// 1 MiB at once.
+#[test]
 pub(crate) fn a_document_is_inflated_once_for_its_glyphs() {
     let text = document(&format!(
         r##"<rect id="glyph1" {SQUARE} fill="#f00"/><rect id="glyph2" {SQUARE} fill="#00f"/><!--{}-->"##,
@@ -114,6 +117,7 @@ pub(crate) fn a_document_is_inflated_once_for_its_glyphs() {
 /// text, which does not parse, and its prefix, a document of its own.
 /// Glyph 1 of the whole text draws its outline and glyph 2 of the prefix
 /// draws blue, whichever is read first.
+#[test]
 pub(crate) fn records_at_one_offset_read_the_bytes_their_lengths_name() {
     let prefix = document(&format!(
         r##"<rect id="glyph1" {SQUARE} fill="#f00"/><rect id="glyph2" {SQUARE} fill="#00f"/>"##
@@ -176,6 +180,7 @@ impl tracing::Subscriber for PanickingSubscriber {
 /// A refusal is kept before the event that reports it: where the subscriber
 /// panics on that event, the next draw of the glyph reads the kept refusal,
 /// converts nothing and counts none.
+#[test]
 pub(crate) fn a_refusal_is_kept_before_its_event() {
     let text = document(&format!(r#"<g id="glyph1"><filter id="f"/>{}</g>"#, red()));
     let mut raster = rasterizer(svg_glyph_font(&[SvgDocument::plain(1..=1, &text)], &[]));

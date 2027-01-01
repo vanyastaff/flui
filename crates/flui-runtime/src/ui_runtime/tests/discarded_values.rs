@@ -23,7 +23,8 @@ impl Drop for Bomb {
 
 fn graph_of(ui_runtime: &UiRuntime, id: flui_foundation::PresentationId) -> Reactive {
     ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
 }
 
@@ -213,7 +214,7 @@ fn deliver_one_failure_to(end: HandlerEnd) -> (usize, usize, bool) {
         })
         .count();
     assert!(!presented, "the failed frame is not presented");
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     assert!(
         ui_runtime.render_frame(&mut backend),
         "the next frame presents"

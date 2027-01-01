@@ -11,7 +11,8 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A widget-level `.color(...)` override wins over a configured
 /// `divider_theme.color` — the standard widget → theme → default cascade.
-pub fn widget_color_override_wins_over_the_divider_theme() {
+#[test]
+fn widget_color_override_wins_over_the_divider_theme() {
     let mut theme = ThemeData::light();
     theme.divider_theme = Some(DividerThemeData {
         color: Some(Color::rgb(1, 1, 1)),
@@ -45,7 +46,8 @@ pub fn widget_color_override_wins_over_the_divider_theme() {
 /// The line is the bottom side of a border on a box as high as the line is thick, as in
 /// Flutter, so painting resolves its width to whole device pixels (ADR-0425 §5): a fill of
 /// the box would cover one device pixel or two at a fractional ratio, by its offset.
-pub fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
+#[test]
+fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
     let mut t = Tester::mount_in(
         Constrain::loose(Size::new(400.0, 400.0)).child(Theme::new(
             ThemeData::light(),
@@ -81,7 +83,8 @@ pub fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
 
 /// `indent` is the space before the line's leading edge and `end_indent` the space after its
 /// trailing one, so under RTL they stand on the right and on the left.
-pub fn the_indents_follow_the_reading_direction() {
+#[test]
+fn the_indents_follow_the_reading_direction() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::Directionality;
 

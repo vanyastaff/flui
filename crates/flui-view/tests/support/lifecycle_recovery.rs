@@ -450,26 +450,33 @@ fn child(kind: &str) {
         .case(kind)
         .run(|| in_child(kind));
 }
-pub(crate) fn self_cancelled_callback_failure_destroys_its_capture() {
+#[test]
+fn self_cancelled_callback_failure_destroys_its_capture() {
     child("cancel");
 }
-pub(crate) fn self_cancellation_drops_its_payload_and_its_capture() {
+#[test]
+fn self_cancellation_drops_its_payload_and_its_capture() {
     child("cancel_opaque");
 }
-pub(crate) fn terminal_release_keeps_the_earlier_callback_failure() {
+#[test]
+fn terminal_release_keeps_the_earlier_callback_failure() {
     child("terminal");
 }
-pub(crate) fn release_destroys_later_envelopes_after_first_retirement_failure() {
+#[test]
+fn release_destroys_later_envelopes_after_first_retirement_failure() {
     child("retirement");
 }
-pub(crate) fn subscription_retirement_during_unwind_destroys_its_envelope() {
+#[test]
+fn subscription_retirement_during_unwind_destroys_its_envelope() {
     child("token_unwind");
 }
-pub(crate) fn source_retirement_during_unwind_destroys_its_envelopes() {
+#[test]
+fn source_retirement_during_unwind_destroys_its_envelopes() {
     child("source_unwind");
 }
 
-pub(crate) fn successful_lifecycle_cancellation_retires_captures_and_keeps_fifo() {
+#[test]
+fn successful_lifecycle_cancellation_retires_captures_and_keeps_fifo() {
     struct CountDrop(Arc<AtomicUsize>);
     impl Drop for CountDrop {
         fn drop(&mut self) {
@@ -502,21 +509,26 @@ pub(crate) fn successful_lifecycle_cancellation_retires_captures_and_keeps_fifo(
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
-pub(crate) fn caught_failure_protects_nested_pending_subscription_retirement() {
+#[test]
+fn caught_failure_protects_nested_pending_subscription_retirement() {
     child("nested_cancel");
 }
 
-pub(crate) fn caught_failure_destroys_rejected_lifecycle_callback() {
+#[test]
+fn caught_failure_destroys_rejected_lifecycle_callback() {
     child("rejected_caught");
 }
-pub(crate) fn live_source_rejection_during_unwind_destroys_captures() {
+#[test]
+fn live_source_rejection_during_unwind_destroys_captures() {
     child("rejected_live_unwind");
 }
-pub(crate) fn dead_source_rejection_during_unwind_destroys_captures() {
+#[test]
+fn dead_source_rejection_during_unwind_destroys_captures() {
     child("rejected_dead_unwind");
 }
 
-pub(crate) fn preserving_close_destroys_rejections_during_and_after_it() {
+#[test]
+fn preserving_close_destroys_rejections_during_and_after_it() {
     struct CountDrop(Arc<AtomicUsize>);
     impl Drop for CountDrop {
         fn drop(&mut self) {

@@ -176,7 +176,8 @@ fn leaf(writer: &mut SceneWriter<'_>, node: SceneNodeId) -> SceneOp {
 /// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
 /// +                .any(|_| false)
 /// ```
-pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
+#[test]
+fn damage_under_a_popup_counts_toward_its_surface() {
     let mut window = Window::new();
     let [side, page, inner] = window.nodes;
     type Edit = Box<dyn FnOnce(&mut Window, &mut SceneWriter<'_>)>;
@@ -281,7 +282,8 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
 /// -        return false;
 /// -    }
 /// ```
-pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
+#[test]
+fn a_popup_shown_by_another_node_has_another_page() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -332,7 +334,8 @@ pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
 /// -            if shown.holds(Address { node, entry }) {
 /// +            if true {
 /// ```
-pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
+#[test]
+fn a_page_follows_what_moves_it_from_the_window() {
     let (menu, submenu) = two_popups();
     let link = LayerLink::new();
     let whole = Duration::from_millis(100);
@@ -433,7 +436,8 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
 /// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
 /// +                .any(|_| false)
 /// ```
-pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
+#[test]
+fn a_popup_on_the_page_of_another_is_no_part_of_it() {
     let (menu, submenu) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -469,7 +473,8 @@ pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
 /// -                        mark(above.entry(Address { node, entry }));
 /// -                    }
 /// ```
-pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
+#[test]
+fn a_follower_on_a_page_is_found_past_one_that_arrives() {
     let (menu, _) = two_popups();
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
@@ -517,7 +522,8 @@ pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
 /// -            (Some((a, depth)), Some((b, now))) if depth == now && same_entry(old, a, new, b) => {}
 /// +            (Some((a, _)), Some((b, _))) if same_entry(old, a, new, b) => {}
 /// ```
-pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
+#[test]
+fn a_page_changes_as_a_recording_leaves_its_effect() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -560,7 +566,8 @@ pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
 /// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
 /// +        .any(|user| shown.holds(*user))
 /// ```
-pub(crate) fn a_texture_draws_the_page_it_is_on() {
+#[test]
+fn a_texture_draws_the_page_it_is_on() {
     let (menu, submenu) = two_popups();
     let [window, on_menu, on_submenu] = [1, 2, 3].map(TextureId::new);
     let mut owner = SceneOwner::new();
@@ -622,7 +629,8 @@ pub(crate) fn a_texture_draws_the_page_it_is_on() {
 /// -        let (left, top) = to_window.project_plane_point(page.left(), page.top())?;
 /// +        let (left, top) = (page.left(), page.top());
 /// ```
-pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
+#[test]
+fn what_is_over_the_popups_is_on_the_pages_it_meets() {
     let (menu, other) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -770,7 +778,8 @@ pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
 /// -                Above::new(geometry).entry(at).is_some()
 /// +                false
 /// ```
-pub(crate) fn what_moves_over_a_popup_moves_its_page() {
+#[test]
+fn what_moves_over_a_popup_moves_its_page() {
     let (menu, submenu) = two_popups();
     let texture = TextureId::new(1);
     let start = TrackTime::from_nanos(5_000_000);
@@ -846,7 +855,8 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
 /// -                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
 /// +                    || (self.over.iter()).any(|over| geometry.is_inside(at, *over))
 /// ```
-pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
+#[test]
+fn what_is_over_a_popup_is_in_the_order_of_the_window() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -933,7 +943,8 @@ pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
 /// +            shown.width(),
 /// +            shown.height(),
 /// ```
-pub(crate) fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
+#[test]
+fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();

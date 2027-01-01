@@ -110,6 +110,7 @@ fn half_to_f32(bits: u16) -> f32 {
 /// `Rgba16Float` holding the extended-range sRGB `Color::display_p3` gives for it, and
 /// its white stays white. A P3 image whose colours all lie within sRGB, an sRGB-tagged
 /// image and a 16-bit sRGB-tagged image stay RGBA8.
+#[test]
 pub(crate) fn an_icc_tagged_png_converts_at_decode() {
     let wide = image::RgbaImage::from_fn(2, 1, |x, _| {
         if x == 0 {
@@ -269,6 +270,7 @@ fn raised_black_profile() -> Vec<u8> {
 /// (`WorkingConversion::curves`): both give a colour the same channels, at either depth,
 /// for a matrix profile of each transfer and for one whose channels act on each other,
 /// which has no such tables.
+#[test]
 pub(crate) fn a_large_tagged_image_converts_as_a_small_one() {
     /// Pixels of a small image, below any table.
     const PIECE: u32 = 250;
@@ -348,6 +350,7 @@ pub(crate) fn a_large_tagged_image_converts_as_a_small_one() {
 
 /// One colour outside sRGB makes the whole image `Rgba16Float` wherever it stands: in a
 /// block the first look over the image passes by, or in the short last one.
+#[test]
 pub(crate) fn a_lone_wide_colour_keeps_an_image_wide() {
     for (width, height, at) in [(256, 12, 256 * 5 + 77), (100, 31, 3099), (3, 2, 5)] {
         let mut pixels =
@@ -371,6 +374,7 @@ pub(crate) fn a_lone_wide_colour_keeps_an_image_wide() {
 
 /// A profile converts at the size `decode_at` reduces to: a Display P3 red image, 8-bit
 /// or 16-bit, reduced to half its size still holds the extended red as `Rgba16Float`.
+#[test]
 pub(crate) fn a_reduced_icc_tagged_png_converts_at_its_size() {
     let expected = Color::display_p3(1.0, 0.0, 0.0, 1.0).to_rgba_f32_array();
     let narrow = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
@@ -403,6 +407,7 @@ pub(crate) fn a_reduced_icc_tagged_png_converts_at_its_size() {
 /// A grey image tagged with a grey profile converts through it: a linear grey of
 /// 128/255 is 0.502 in linear light and lands at the sRGB code of that light, 188,
 /// in every channel.
+#[test]
 pub(crate) fn a_grey_profile_converts_at_decode() {
     let linear_grey = moxcms::ColorProfile::new_gray_with_gamma(1.0)
         .encode()
@@ -434,6 +439,7 @@ pub(crate) fn a_grey_profile_converts_at_decode() {
 /// image and a gain-mapped one round-trip as themselves, a map larger than its base
 /// is refused, and a form written before the format was carried reads as RGBA8.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn an_image_serde_form_carries_its_pixels() {
     use flui_painting::paint::{
         GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange,
@@ -487,6 +493,7 @@ pub(crate) fn an_image_serde_form_carries_its_pixels() {
 /// inflates far past 1 MiB stops inflating there: its decode asks for no block much
 /// over twice the bound, where inflating under the decode's limit would ask for all
 /// 8 MiB.
+#[test]
 pub(crate) fn a_refused_profile_decodes_as_srgb() {
     let pixels = image::RgbaImage::from_fn(3, 2, |x, y| {
         image::Rgba([
@@ -541,6 +548,7 @@ fn palette_png(width: u32, height: u32, colour: [u8; 3], profile: &[u8]) -> Vec<
 /// eight bytes a pixel: a Display P3 red image whose RGBA8 copy fits the limit and
 /// whose float copy does not is refused with what the float copy would take, and that
 /// copy is never allocated. The same image within sRGB decodes as RGBA8.
+#[test]
 pub(crate) fn a_float_image_is_bounded_at_its_stored_depth() {
     const WIDTH: u32 = 8192;
     let height = u32::try_from(MAX_DECODED_IMAGE_BYTES / (8 * u64::from(WIDTH)) + 1)
@@ -582,6 +590,7 @@ pub(crate) fn a_float_image_is_bounded_at_its_stored_depth() {
 /// An `Rgba16Float` image holds finite channels and an alpha in `0.0..=1.0`: a
 /// buffer with an infinity, a NaN or an alpha past one is refused at the first such
 /// pixel, and a buffer of the wrong length by its byte count.
+#[test]
 pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
     let image_of = |pixels: &[[u16; 4]]| {
         let data: Vec<u8> = pixels
@@ -635,6 +644,7 @@ pub(crate) fn a_float_image_refuses_a_channel_that_is_not_finite() {
 /// sRGB-encoded 0.5 projects as its RGBA8 twin of code 128 does within the byte's
 /// rounding, and one of 1.25 per channel, which no RGBA8 sky holds, projects
 /// `L(0,0) = 4π Y(0,0)` times its linear radiance.
+#[test]
 pub(crate) fn a_float_sky_projects_its_own_radiance() {
     use flui_painting::scene3d::RadianceSh9;
     /// `Y(0,0)`, the constant spherical harmonic.

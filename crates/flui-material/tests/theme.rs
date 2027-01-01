@@ -50,7 +50,8 @@ impl StatelessView for ThemeOfCapture {
 
 /// `Theme::of` returns exactly the ancestor's data when a `Theme` is present
 /// — the success path of the panicking accessor.
-pub fn theme_of_panicking_accessor_returns_ancestor_theme_data() {
+#[test]
+fn theme_of_panicking_accessor_returns_ancestor_theme_data() {
     let captured: Rc<RefCell<Option<Rc<ThemeData>>>> = Rc::new(RefCell::new(None));
     // Sentinel primary color distinct from both presets so the assertion
     // fails if `Theme::of` returned a preset instead of the provided value.
@@ -85,7 +86,8 @@ pub fn theme_of_panicking_accessor_returns_ancestor_theme_data() {
 
 /// Every `Theme::of` below one `Theme` hands out the allocation the `Theme`
 /// was given, not a copy of the `ThemeData`.
-pub fn theme_of_shares_the_ancestor_data_instead_of_copying_it() {
+#[test]
+fn theme_of_shares_the_ancestor_data_instead_of_copying_it() {
     use flui_sdk::widgets::Column;
 
     let provided = Rc::new(ThemeData::dark());
@@ -161,7 +163,8 @@ impl StatelessView for PaintedThemeRoles {
 
 /// Theme roles with equal authored sizes must retain different growth profiles
 /// through style merging, measurement and the submitted paragraph glyphs.
-pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
+#[test]
+fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
     use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
@@ -289,7 +292,8 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
 
 /// `Theme` provides its `focus_ring` to every focus ring below it, a
 /// control from `flui-widgets` included.
-pub fn theme_installs_the_focus_ring_style() {
+#[test]
+fn theme_installs_the_focus_ring_style() {
     use crate::ink_well::{ring_painted, themed};
     use flui_sdk::widgets::{RawButton, Text};
 

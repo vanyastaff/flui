@@ -156,6 +156,7 @@ impl RenderObject<BoxProtocol> for RawTextQueries {
     }
 }
 
+#[test]
 fn shared_text_alias_refuses_raw_queries_and_recovers() {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(
@@ -205,6 +206,7 @@ fn shared_text_alias_refuses_raw_queries_and_recovers() {
     assert!(baseline.is_finite() && baseline > 0.0);
 }
 
+#[test]
 fn text_handle_debug_allows_formatter_measurement_reentry() {
     struct MeasuringWriter<'a> {
         text: &'a TextContextHandle,
@@ -603,14 +605,17 @@ fn rejected_text_scale_recovers(scale: f64) {
     assert!(!owner.has_dirty_nodes(), "recovery consumes retained work");
 }
 
+#[test]
 fn zero_text_scale_recovers() {
     rejected_text_scale_recovers(0.0);
 }
 
+#[test]
 fn non_finite_text_scale_recovers() {
     rejected_text_scale_recovers(f64::NAN);
 }
 
+#[test]
 fn overflowing_text_scale_recovers() {
     rejected_text_scale_recovers(f64::MAX);
 }
@@ -675,14 +680,17 @@ fn rejected_viewport_text_preserves_committed_metrics(shrink_wrap: bool) {
     assert_eq!(metrics(&owner), committed);
 }
 
+#[test]
 fn rejected_viewport_text_preserves_metrics() {
     rejected_viewport_text_preserves_committed_metrics(false);
 }
 
+#[test]
 fn rejected_shrink_wrapping_viewport_text_preserves_metrics() {
     rejected_viewport_text_preserves_committed_metrics(true);
 }
 
+#[test]
 fn rejected_root_text_preserves_the_published_view_size() {
     use flui_rendering::view::RenderView;
 
@@ -797,14 +805,17 @@ fn page_resize_survives_text_failure(resize_cross_axis: bool) {
     );
 }
 
+#[test]
 fn independent_viewport_resize_survives_text_failure() {
     page_resize_survives_text_failure(false);
 }
 
+#[test]
 fn rejected_viewport_resize_preserves_the_fractional_page() {
     page_resize_survives_text_failure(true);
 }
 
+#[test]
 fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     use flui_animation::__runtime::VsyncDriver;
     use flui_animation::{MotionClock, SharedCurve, curves};
@@ -870,104 +881,6 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
 }
 
 #[test]
-fn rejected_text_layout_is_fallible_through_queries_and_frames() {
-    crate::run_table(&[
-        (
-            "shared_text_alias_refuses_raw_queries_and_recovers",
-            shared_text_alias_refuses_raw_queries_and_recovers,
-        ),
-        (
-            "text_handle_debug_allows_formatter_measurement_reentry",
-            text_handle_debug_allows_formatter_measurement_reentry,
-        ),
-        (
-            "numeric_sizing_is_presentation_local",
-            numeric_sizing_is_presentation_local,
-        ),
-        (
-            "numeric_sizing_commits_every_measurement_before_reentrant_wake",
-            numeric_sizing_commits_every_measurement_before_reentrant_wake,
-        ),
-        (
-            "numeric_sizing_retains_wake_capture_across_last_owner_release",
-            numeric_sizing_retains_wake_capture_across_last_owner_release,
-        ),
-        ("zero_text_scale_recovers", zero_text_scale_recovers),
-        (
-            "non_finite_text_scale_recovers",
-            non_finite_text_scale_recovers,
-        ),
-        (
-            "overflowing_text_scale_recovers",
-            overflowing_text_scale_recovers,
-        ),
-        (
-            "rejected_viewport_text_preserves_metrics",
-            rejected_viewport_text_preserves_metrics,
-        ),
-        (
-            "rejected_shrink_wrapping_viewport_text_preserves_metrics",
-            rejected_shrink_wrapping_viewport_text_preserves_metrics,
-        ),
-        (
-            "rejected_root_text_preserves_the_published_view_size",
-            rejected_root_text_preserves_the_published_view_size,
-        ),
-        (
-            "independent_viewport_resize_survives_text_failure",
-            independent_viewport_resize_survives_text_failure,
-        ),
-        (
-            "rejected_viewport_resize_preserves_the_fractional_page",
-            rejected_viewport_resize_preserves_the_fractional_page,
-        ),
-        (
-            "rejected_tight_text_layout_does_not_stop_the_size_controller",
-            rejected_tight_text_layout_does_not_stop_the_size_controller,
-        ),
-        (
-            "rejected_viewport_correction_preserves_scroll_metrics",
-            rejected_viewport_correction_preserves_scroll_metrics,
-        ),
-        (
-            "rejected_shrink_wrapping_correction_preserves_scroll_metrics",
-            rejected_shrink_wrapping_correction_preserves_scroll_metrics,
-        ),
-        (
-            "rejected_shrink_wrapping_correction_preserves_viewport_dimension",
-            rejected_shrink_wrapping_correction_preserves_viewport_dimension,
-        ),
-        (
-            "scroll_input_during_layout_survives_rejection",
-            scroll_input_during_layout_survives_rejection,
-        ),
-        (
-            "scroll_input_during_shrink_wrapping_layout_survives_rejection",
-            scroll_input_during_shrink_wrapping_layout_survives_rejection,
-        ),
-        (
-            "text_failure_retains_independent_pending_layout",
-            text_failure_retains_independent_pending_layout,
-        ),
-        (
-            "fixed_offset_refuses_a_stale_proposal",
-            fixed_offset_refuses_a_stale_proposal,
-        ),
-        (
-            "scroll_position_refuses_a_stale_proposal",
-            scroll_position_refuses_a_stale_proposal,
-        ),
-        (
-            "unchanged_nonfinite_offset_is_not_new_input",
-            unchanged_nonfinite_offset_is_not_new_input,
-        ),
-        (
-            "shrink_wrapped_page_resize_measures_the_mapped_position",
-            shrink_wrapped_page_resize_measures_the_mapped_position,
-        ),
-    ]);
-}
-
 fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     use flui_foundation::RenderId;
     use flui_foundation::sync::CrossThreadMutex;
@@ -1099,6 +1012,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     }
 }
 
+#[test]
 fn numeric_sizing_retains_wake_capture_across_last_owner_release() {
     use flui_painting::TextSizing;
     use flui_rendering::{PipelineCell, pipeline::WeakPipelineCell};
@@ -1224,6 +1138,7 @@ fn numeric_sizing_retains_wake_capture_across_last_owner_release() {
     }
 }
 
+#[test]
 fn numeric_sizing_is_presentation_local() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::TextSizing;
@@ -1410,14 +1325,17 @@ fn rejected_correction_preserves_scroll_metrics(shrink_wrap: bool, shrunk_extent
     );
 }
 
+#[test]
 fn rejected_viewport_correction_preserves_scroll_metrics() {
     rejected_correction_preserves_scroll_metrics(false, 150.0);
 }
 
+#[test]
 fn rejected_shrink_wrapping_correction_preserves_scroll_metrics() {
     rejected_correction_preserves_scroll_metrics(true, 150.0);
 }
 
+#[test]
 fn rejected_shrink_wrapping_correction_preserves_viewport_dimension() {
     rejected_correction_preserves_scroll_metrics(true, 50.0);
 }
@@ -1491,14 +1409,17 @@ fn scroll_input_during_layout_is_retried(shrink_wrap: bool) {
     assert_eq!(position.max_scroll_extent(), 900.0);
 }
 
+#[test]
 fn scroll_input_during_layout_survives_rejection() {
     scroll_input_during_layout_is_retried(false);
 }
 
+#[test]
 fn scroll_input_during_shrink_wrapping_layout_survives_rejection() {
     scroll_input_during_layout_is_retried(true);
 }
 
+#[test]
 fn text_failure_retains_independent_pending_layout() {
     use flui_objects::{RenderConstrainedBox, RenderSliverToBoxAdapter, RenderViewport};
     use flui_rendering::{constraints::AxisDirection, testing::sliver_node, view::ScrollPosition};
@@ -1611,14 +1532,17 @@ fn stale_proposal_preserves_input<O: flui_rendering::view::ViewportOffset>(mut o
     assert_eq!(offset.pixels(), 25.0);
 }
 
+#[test]
 fn fixed_offset_refuses_a_stale_proposal() {
     stale_proposal_preserves_input(flui_rendering::view::FixedViewportOffset::zero());
 }
 
+#[test]
 fn scroll_position_refuses_a_stale_proposal() {
     stale_proposal_preserves_input(flui_rendering::view::ScrollPosition::fixed(0.0));
 }
 
+#[test]
 fn unchanged_nonfinite_offset_is_not_new_input() {
     use flui_rendering::view::{FixedViewportOffset, ScrollPosition, ViewportOffset};
     fn unchanged<O: ViewportOffset>(mut offset: O) {
@@ -1632,6 +1556,7 @@ fn unchanged_nonfinite_offset_is_not_new_input() {
     unchanged(ScrollPosition::fixed(0.0));
 }
 
+#[test]
 fn shrink_wrapped_page_resize_measures_the_mapped_position() {
     use flui_objects::{
         RenderConstrainedBox, RenderShrinkWrappingViewport, RenderSliverToBoxAdapter,
@@ -1718,6 +1643,7 @@ fn laid_out_paragraph_and_box(
 /// A face registered on the collection marks for layout and paint the node
 /// that measured text, and not the one that measured none. Fails if the
 /// pipeline never learns of the change, or marks the whole tree.
+#[test]
 fn a_font_change_marks_only_the_nodes_that_measured_text() {
     let text = ui_runtime_text();
     let (mut owner, paragraph, colored) = laid_out_paragraph_and_box(&text);
@@ -1743,6 +1669,7 @@ fn a_font_change_marks_only_the_nodes_that_measured_text() {
 /// A render object is marked because it measured through its context, with
 /// no code of its own that listens for fonts. Fails if the marking needs the
 /// render object to opt in.
+#[test]
 fn a_render_object_with_no_font_hook_is_marked() {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(&text, box_node(MeasuresThroughTheContext).label("leaf"));
@@ -1763,6 +1690,7 @@ fn a_render_object_with_no_font_hook_is_marked() {
 /// Without a registration a drain marks nothing, frame after frame: the
 /// record costs no layout while the collection is unchanged. Fails if a
 /// drain treats the record itself as a change.
+#[test]
 fn no_change_marks_nothing() {
     let text = ui_runtime_text();
     let (mut owner, _, _) = laid_out_paragraph_and_box(&text);
@@ -1778,6 +1706,7 @@ fn no_change_marks_nothing() {
 /// leaves it for the next drain, which applies it. Fails if the drain borrows
 /// the lent context unconditionally (a `BUG:` panic), or if a deferred change
 /// is forgotten.
+#[test]
 fn a_drain_while_the_context_is_lent_defers_the_change() {
     let text = ui_runtime_text();
     let (mut owner, paragraph, _) = laid_out_paragraph_and_box(&text);
@@ -1819,6 +1748,7 @@ fn a_drain_while_the_context_is_lent_defers_the_change() {
 /// A node removed after it measured is skipped, and a survivor that measured
 /// is still marked. Fails if a stale record stops the walk or the change
 /// reaches no one.
+#[test]
 fn a_node_removed_after_measuring_is_skipped() {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(
@@ -1855,6 +1785,7 @@ fn a_node_removed_after_measuring_is_skipped() {
 /// A long session that builds and drops text nodes and never registers a
 /// font keeps the record bounded by the live tree, not by every node it ever
 /// built. Fails if removed nodes stay recorded until a font change.
+#[test]
 fn the_record_stays_bounded_without_a_font_change() {
     const REBUILDS: usize = 500;
     let text = ui_runtime_text();
@@ -1881,18 +1812,22 @@ fn the_record_stays_bounded_without_a_font_change() {
     );
 }
 
+#[test]
 fn font_change_diagnostic_failure_preserves_every_measured_paragraph() {
     font_change_failure_case(true, false, None);
 }
 
+#[test]
 fn font_change_wake_failure_preserves_every_measured_paragraph() {
     font_change_failure_case(false, true, None);
 }
 
+#[test]
 fn competing_font_change_failures_preserve_the_diagnostic_and_measured_tail() {
     font_change_failure_case(true, true, None);
 }
 
+#[test]
 fn font_change_wake_failure_has_delivery_provenance() {
     font_change_failure_case(
         false,
@@ -2081,59 +2016,5 @@ fn font_change_failure_case(
     assert!(
         !owner.has_dirty_nodes(),
         "both accepted updates complete together"
-    );
-}
-
-/// A face registered on the pipeline's font collection lays out again what
-/// measured text through the pipeline's context, and nothing else.
-#[test]
-fn font_change_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "a_font_change_marks_only_the_nodes_that_measured_text",
-            a_font_change_marks_only_the_nodes_that_measured_text,
-        ),
-        (
-            "a_render_object_with_no_font_hook_is_marked",
-            a_render_object_with_no_font_hook_is_marked,
-        ),
-        ("no_change_marks_nothing", no_change_marks_nothing),
-        (
-            "a_drain_while_the_context_is_lent_defers_the_change",
-            a_drain_while_the_context_is_lent_defers_the_change,
-        ),
-        (
-            "a_node_removed_after_measuring_is_skipped",
-            a_node_removed_after_measuring_is_skipped,
-        ),
-        (
-            "the_record_stays_bounded_without_a_font_change",
-            the_record_stays_bounded_without_a_font_change,
-        ),
-        (
-            "font_change_diagnostic_failure_preserves_every_measured_paragraph",
-            font_change_diagnostic_failure_preserves_every_measured_paragraph,
-        ),
-        (
-            "font_change_wake_failure_preserves_every_measured_paragraph",
-            font_change_wake_failure_preserves_every_measured_paragraph,
-        ),
-        (
-            "competing_font_change_failures_preserve_the_diagnostic_and_measured_tail",
-            competing_font_change_failures_preserve_the_diagnostic_and_measured_tail,
-        ),
-        (
-            "font_change_wake_failure_has_delivery_provenance",
-            font_change_wake_failure_has_delivery_provenance,
-        ),
-    ];
-    let failed: Vec<&str> = cases
-        .iter()
-        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(
-        failed.is_empty(),
-        "font_change_contract: failing cases: {failed:?}"
     );
 }

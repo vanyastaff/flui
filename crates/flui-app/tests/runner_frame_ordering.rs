@@ -125,6 +125,7 @@ fn production_lines(source: &str) -> Vec<&str> {
 ///
 /// A runner that called `drive_frame` or `handle_begin_frame` around its render would name one of
 /// the calls refused here.
+#[test]
 fn every_runner_frame_site_drives_the_ui_runtime_pump() {
     let code_lines: Vec<&str> = RUNNER_SOURCES
         .iter()
@@ -187,6 +188,7 @@ fn every_runner_frame_site_drives_the_ui_runtime_pump() {
 /// src/app/runner/desktop.rs
 /// -                ui_runtime.pump_background();
 /// ```
+#[test]
 fn every_background_wake_calls_pump_background() {
     let code_lines: Vec<&str> = RUNNER_SOURCES
         .iter()
@@ -211,6 +213,7 @@ fn every_background_wake_calls_pump_background() {
 ///
 /// A runner that draws through a renderer of its own builds no slot, and the count of slots here
 /// breaks.
+#[test]
 fn frame_sites_drive_the_raster_executor() {
     // `main` split the flat `runner.rs` into the `runner/` module, so this
     // pin scans every file in it (the shared `RUNNER_SOURCES` list) rather
@@ -240,26 +243,5 @@ fn frame_sites_drive_the_raster_executor() {
         slot_sites, 1,
         "expected exactly one PRODUCTION send of a `RasterCommand::Frame` (the raster host's \
          submit, through which every window draws); found {slot_sites}"
-    );
-}
-
-#[test]
-fn runner_frame_ordering_scan() {
-    crate::run_table(
-        "runner_frame_ordering_scan",
-        &[
-            (
-                "every_runner_frame_site_drives_the_ui_runtime_pump",
-                every_runner_frame_site_drives_the_ui_runtime_pump as fn(),
-            ),
-            (
-                "every_background_wake_calls_pump_background",
-                every_background_wake_calls_pump_background as fn(),
-            ),
-            (
-                "frame_sites_drive_the_raster_executor",
-                frame_sites_drive_the_raster_executor as fn(),
-            ),
-        ],
     );
 }

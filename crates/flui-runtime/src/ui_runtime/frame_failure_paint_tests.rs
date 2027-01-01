@@ -88,7 +88,7 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
             other => Seen::Other(format!("{other:?}")),
         });
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let root = owner.insert(Box::new(PanicsInPaint)
             as Box<
                 dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
@@ -173,7 +173,7 @@ pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
     );
 
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the dropped frame arms its retry"
     );
     assert!(
@@ -235,7 +235,7 @@ pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report()
             sink.borrow_mut().push(*unreported);
         }
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let mut column =
             flui_rendering::testing::box_node(Mounted::new(flui_objects::RenderFlex::column()));
         for _ in 0..panicking {

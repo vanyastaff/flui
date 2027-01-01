@@ -151,8 +151,14 @@ fn a_packed_key_never_carries_or_decodes_the_reserved_domain_bit() {
     assert_eq!(name.as_u64() & DOMAIN_BIT, 0);
     assert_eq!(SlotName::from_u64(name.as_u64()), Some(name));
     assert_eq!(name.count(), Count::LAST);
-    let element = ElementId::new_gen(u32::MAX, Generation::LAST);
-    assert_eq!(element.as_u64() & DOMAIN_BIT, 0);
+    let element = ElementId::fixture((1 << SEALED_SLOT_BITS) - 1, Count::LAST);
+    let element_name = element.name();
+    assert_eq!(element_name.as_u64() & DOMAIN_BIT, 0);
+    assert_eq!(
+        SlotName::from_u64(element_name.as_u64()),
+        Some(element_name)
+    );
+    assert_eq!(element_name.count(), Count::LAST);
     let presentation = PresentationId::new_gen(u32::MAX, Generation::LAST);
     assert_eq!(
         PresentationId::from_u64(presentation.as_u64()),

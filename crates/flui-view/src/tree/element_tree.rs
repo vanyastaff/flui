@@ -8,10 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::ElementId;
-use flui_foundation::PagedSlab;
-#[cfg(test)]
-use flui_foundation::generation::Generation;
-use flui_foundation::generation::{GenSlots, Release};
+use flui_foundation::generation::{ArenaSeal, SealRefused, SlotName};
 
 use crate::element::ElementKind;
 use crate::owner::LifecycleHook;
@@ -35,6 +32,7 @@ mod mounting;
 mod removal;
 mod render_children;
 mod render_place;
+mod slab;
 
 pub(crate) use child_place::ChildPlace;
 pub use element_node::ElementNode;
@@ -58,13 +56,8 @@ pub(crate) use render_place::RenderPlace;
 /// }
 /// ```
 pub struct ElementTree {
-    /// Slab storage for element nodes.
-    nodes: PagedSlab<ElementNode>,
-    /// Per-slot generations (`GenSlots`), parallel to `nodes`: an id minted
-    /// against a slot carries its live generation, so a straggler id refuses
-    /// instead of naming the slot's next occupant; an exhausted generation
-    /// closes the slot, and its release refuses before any mutation.
-    generations: GenSlots,
+    /// Sealed paged slab storage for element nodes (ADR-0636).
+    nodes: slab::ElementSlab,
     /// Root element ID.
     root: Option<ElementId>,
     /// Dirty render parents and parentless non-render roots whose direct render
@@ -105,16 +98,41 @@ impl Default for ElementTree {
 }
 
 impl ElementTree {
-    /// Create a new empty ElementTree.
-    pub fn new() -> Self {
-        Self {
-            nodes: PagedSlab::new(),
-            generations: GenSlots::new(),
+    /// Create a new empty `ElementTree`, leasing a seal from `ELEMENT_SEALS`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealRefused`] if all 4 095 seals are leased or spent (ADR-0636).
+    pub fn try_new() -> Result<Self, SealRefused> {
+        Ok(Self {
+            nodes: slab::ElementSlab::try_new()?,
             root: None,
             dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
-        }
+        })
+    }
+
+    /// Create a new empty `ElementTree`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no seal is available in `ELEMENT_SEALS`; use [`Self::try_new`]
+    /// to handle [`SealRefused`].
+    pub fn new() -> Self {
+        Self::try_new().expect("ElementTree::new: seal pool exhausted (use ElementTree::try_new)")
+    }
+
+    /// Resolves an external [`SlotName`] back to this tree's live sealed [`ElementId`].
+    #[must_use]
+    pub fn named(&self, name: SlotName) -> Option<ElementId> {
+        self.nodes.named(name)
+    }
+
+    /// The seal leased for this tree's ids (ADR-0636).
+    #[inline]
+    pub(crate) const fn seal(&self) -> ArenaSeal {
+        self.nodes.seal()
     }
 
     pub(crate) fn begin_reconcile(&self, parent_id: ElementId) -> ReconcileGuard {
@@ -132,64 +150,11 @@ impl ElementTree {
         self.reconcile_state.active_parent.get() == Some(parent_id)
     }
 
-    /// Mint an [`ElementId`] for a freshly-inserted slab slot: a fresh slot
-    /// mints its first generation, a reused slot carries the generation the
-    /// prior remove's commit left, so the minted id differs from any id the
-    /// slot's previous occupant had.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `slab_index` exceeds `u32::MAX` — the element tree cannot
-    /// hold more than `u32::MAX` live slots because [`ElementId`] packs the
-    /// index into 32 bits. This is the index-cap bound.
-    fn alloc_id(&mut self, slab_index: usize) -> ElementId {
-        let index = slab_index_to_u32(slab_index);
-        let generation = if let Some(live) = self.generations.generation(index) {
-            // Reused slot: generation already stepped by the prior remove.
-            live
-        } else {
-            // Fresh slot: the slab grew by exactly one. Seed its first.
-            debug_assert_eq!(
-                slab_index,
-                self.generations.slot_count(),
-                "slab must grow by exactly one slot per insert"
-            );
-            self.generations.mint_fresh()
-        };
-        ElementId::new_gen(index, generation)
-    }
-
     /// Resolve an [`ElementId`] to its live slab index, applying the
-    /// generation-staleness compare.
-    ///
-    /// Returns `None` when the id is stale (its generation no longer matches
-    /// the slot's current counter — the slot was freed and possibly reused) or
-    /// when the slot is empty. This is the single chokepoint for staleness: all
-    /// public accessors route through it, so no call site outside this module
-    /// indexes the slab by a raw `id.index()`.
+    /// seal-and-count compare (ADR-0636).
     #[inline]
     fn resolve_index(&self, id: ElementId) -> Option<usize> {
-        let index = id.index() as usize;
-        match self.generations.generation(id.index()) {
-            Some(live) if live == id.generation() && self.nodes.contains(index) => Some(index),
-            _ => None,
-        }
-    }
-
-    /// Preflight a removal: the peek runs before any hook or unmount, so a
-    /// caught panic between it and the commit steps nothing, and the released
-    /// identity cannot be minted from under a partially torn-down occupant. A
-    /// slot whose generation space is exhausted has no step: the removal
-    /// refuses while the current occupant stays live.
-    fn next_generation(&self, index: usize) -> Release {
-        self.generations
-            .peek(slab_index_to_u32(index))
-            .unwrap_or_else(|| {
-                panic!(
-                    "ElementTree: slab slot {index} exhausted its generations \
-                     (ABA-safety overflow — removal refused)"
-                )
-            })
+        self.nodes.resolve(id)
     }
 
     /// Get the root element ID.
@@ -366,49 +331,14 @@ impl ElementTree {
     }
 
     /// Iterate over all live element IDs.
-    ///
-    /// Each id is minted from the slot's *current* generation, so the yielded
-    /// ids round-trip through [`ElementTree::get`] (a `new(index+1)` shortcut
-    /// would carry generation 1 and fail the staleness compare on any reused
-    /// slot).
     pub fn iter(&self) -> impl Iterator<Item = ElementId> + '_ {
-        self.nodes
-            .iter()
-            .map(move |(index, _)| self.id_of_index(index))
+        self.nodes.iter().map(|(id, _)| id)
     }
 
     /// Iterate over all live element nodes.
     pub fn iter_nodes(&self) -> impl Iterator<Item = (ElementId, &ElementNode)> + '_ {
-        self.nodes
-            .iter()
-            .map(|(index, node)| (self.id_of_index(index), node))
+        self.nodes.iter()
     }
-
-    /// The id the live slab slot `index` answers, with its live generation.
-    fn id_of_index(&self, index: usize) -> ElementId {
-        let slot = slab_index_to_u32(index);
-        let generation = self
-            .generations
-            .generation(slot)
-            .expect("BUG: the generation ledger runs parallel to the slab");
-        ElementId::new_gen(slot, generation)
-    }
-}
-
-/// Narrow a live slab index to the 32-bit field [`ElementId`] packs it into.
-///
-/// Every index reaching this helper names an occupied (or about-to-be-occupied)
-/// slot, and [`ElementTree::alloc_id`] is the sole minting path — it routes
-/// through here, so an index that exceeds `u32::MAX` fails *at insert time*
-/// rather than silently truncating later. The `expect` therefore states a real
-/// structural cap (the tree cannot hold more than `u32::MAX` live elements),
-/// not a "can't happen".
-#[inline]
-fn slab_index_to_u32(index: usize) -> u32 {
-    u32::try_from(index).expect(
-        "ElementTree: slab index exceeds u32::MAX live elements \
-         (ElementId packs the slot index into 32 bits)",
-    )
 }
 
 impl std::fmt::Debug for ElementTree {
@@ -780,7 +710,7 @@ mod tests {
             "test precondition: slab must reuse the freed slot"
         );
         assert_ne!(id_a, id_b, "reused slot must mint a distinct generation");
-        assert_eq!(id_b.generation().as_u32(), 2, "reused slot generation = 2");
+        assert_eq!(id_b.name().count().get(), 2, "reused slot count = 2");
 
         // The stale id resolves to None; the live id resolves to B.
         assert!(

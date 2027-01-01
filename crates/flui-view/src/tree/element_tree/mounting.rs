@@ -167,11 +167,9 @@ impl ElementTree {
             node
         };
 
-        let slab_index = self.nodes.insert(node);
+        owner.tree_seal.get_or_insert(self.seal());
+        let (slab_index, id) = self.nodes.insert(node);
         owner.element_counts.mounted_one();
-        // Mint the generational id from the slot's current generation
-        // (fresh slot → gen 1; reused slot → the bumped post-free value).
-        let id = self.alloc_id(slab_index);
 
         // Stamp the element with its own ElementId BEFORE
         // `mount` so the Variable-arity reconciler can read it back
@@ -564,9 +562,8 @@ impl ElementTree {
             let mut node = ElementNode::new(element, Some(parent), slot);
             node.set_depth(parent_depth + 1);
 
-            let slab_index = self.nodes.insert(node);
+            let (slab_index, id) = self.nodes.insert(node);
             owner.element_counts.mounted_one();
-            let id = self.alloc_id(slab_index);
 
             // Same self-id stamping as mount_root.
             self.nodes[slab_index].element_mut().set_self_id(id);

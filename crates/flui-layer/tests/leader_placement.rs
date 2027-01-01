@@ -92,7 +92,8 @@ fn at(placement: &LeaderPlacement, x: f64, y: f64) -> (f64, f64) {
 
 /// With no clip on the chain the clip is `None` and the transform holds
 /// every offset above the leader and its own.
-pub(crate) fn no_clip_on_the_chain() {
+#[test]
+fn no_clip_on_the_chain() {
     let link = LayerLink::new();
     let placed = placement(link, |w| {
         w.open(OffsetLayer::new(Offset::new(10.0, 20.0)))
@@ -106,7 +107,8 @@ pub(crate) fn no_clip_on_the_chain() {
 
 /// A leader inside a follower is placed through the follower's resolved
 /// placement, and a clip inside the follower is mapped through it.
-pub(crate) fn a_follower_on_the_chain_places_the_leader_and_its_clip() {
+#[test]
+fn a_follower_on_the_chain_places_the_leader_and_its_clip() {
     let anchor = LayerLink::new();
     let link = LayerLink::new();
     let placed = placement(link, |w| {
@@ -123,7 +125,8 @@ pub(crate) fn a_follower_on_the_chain_places_the_leader_and_its_clip() {
 
 /// A follower that resolves to nothing (its link has no leader and it hides
 /// unlinked) gives the leader inside it no placement.
-pub(crate) fn a_hidden_follower_gives_no_placement() {
+#[test]
+fn a_hidden_follower_gives_no_placement() {
     let unlinked = LayerLink::new();
     let link = LayerLink::new();
     let placed = placement(link, |w| {
@@ -140,7 +143,8 @@ pub(crate) fn a_hidden_follower_gives_no_placement() {
 
 /// Clips that leave nothing give `Rect::ZERO`, whether they miss each other,
 /// only touch, or one of them has no area.
-pub(crate) fn clips_that_leave_nothing_give_the_zero_rect() {
+#[test]
+fn clips_that_leave_nothing_give_the_zero_rect() {
     type Clips = [(f64, f64, f64, f64); 2];
     let cases: [(&str, Clips); 3] = [
         ("apart", [(0.0, 0.0, 10.0, 10.0), (20.0, 20.0, 30.0, 30.0)]),
@@ -170,7 +174,8 @@ pub(crate) fn clips_that_leave_nothing_give_the_zero_rect() {
 /// clip a perspective puts partly behind the eye give no placement, rather
 /// than a leader read as unclipped; the same perspective with the clip in
 /// front of the eye gives the rect over its projected corners.
-pub(crate) fn a_chain_or_clip_with_no_place_on_the_surface_gives_no_placement() {
+#[test]
+fn a_chain_or_clip_with_no_place_on_the_surface_gives_no_placement() {
     let mut infinite = Matrix4::IDENTITY;
     infinite.m[12] = f64::INFINITY;
     // w = 1 + x / 100: at or behind the eye left of x = -100.
@@ -224,7 +229,8 @@ pub(crate) fn a_chain_or_clip_with_no_place_on_the_surface_gives_no_placement() 
 }
 
 /// A link no leader publishes under has no placement.
-pub(crate) fn a_link_with_no_leader_gives_no_placement() {
+#[test]
+fn a_link_with_no_leader_gives_no_placement() {
     let link = LayerLink::new();
     let placed = placement(link, |w| {
         w.open(leader(LayerLink::new(), 0.0, 0.0)).draw();
@@ -235,7 +241,8 @@ pub(crate) fn a_link_with_no_leader_gives_no_placement() {
 /// A leader and a clip under two turns of 45° about Y are placed at half their
 /// width, where each layer drops the depth its matrix gives (ADR-0437): the
 /// product of the two turns would leave them none.
-pub(crate) fn nested_turns_place_the_leader_and_its_clip_where_they_are_drawn() {
+#[test]
+fn nested_turns_place_the_leader_and_its_clip_where_they_are_drawn() {
     let turned = || TransformLayer::at_rest(Matrix4::rotation_y(std::f64::consts::FRAC_PI_4));
     let link = LayerLink::new();
     let placed = placement(link, |w| {
@@ -261,7 +268,8 @@ pub(crate) fn nested_turns_place_the_leader_and_its_clip_where_they_are_drawn() 
 
 /// Clips that only touch along either axis leave `Rect::ZERO`, and clips
 /// that overlap by less than a pixel leave that sliver, along either axis.
-pub(crate) fn clips_cut_along_each_axis_alike() {
+#[test]
+fn clips_cut_along_each_axis_alike() {
     type Clips = [(f64, f64, f64, f64); 2];
     let cases: [(&str, Clips, Rect); 4] = [
         (
@@ -337,7 +345,8 @@ fn nested(depth: usize) -> (Option<LeaderPlacement>, Option<(f64, f64)>) {
 /// A leader inside nested followers is placed while each follower on its
 /// chain resolves, to the depth `leader_origin` resolves to, and not past
 /// it.
-pub(crate) fn nested_followers_place_the_leader_to_the_depth_its_origin_resolves() {
+#[test]
+fn nested_followers_place_the_leader_to_the_depth_its_origin_resolves() {
     let mut placed_at = Vec::new();
     for depth in 1..=20 {
         let (placed, origin) = nested(depth);
@@ -409,7 +418,8 @@ fn asymmetric_perspective() -> Matrix4 {
 /// A clip under a perspective with every corner in front of the eye is cut
 /// to the rect over its projected corners, each corner divided by its own
 /// `w`, for a matrix in which each entry counts.
-pub(crate) fn a_clip_under_a_perspective_covers_its_projected_corners() {
+#[test]
+fn a_clip_under_a_perspective_covers_its_projected_corners() {
     let matrix = asymmetric_perspective();
     let rect = Rect::from_ltrb(10.0, 20.0, 50.0, 60.0);
     let left = under_perspective(matrix, rect)
@@ -430,7 +440,8 @@ pub(crate) fn a_clip_under_a_perspective_covers_its_projected_corners() {
 /// for gives no placement: a corner whose `w` overflows, whose `x` overflows,
 /// or whose `y` overflows, each while the matrix and the other corners stay
 /// finite.
-pub(crate) fn a_clip_with_a_corner_past_the_finite_gives_no_placement() {
+#[test]
+fn a_clip_with_a_corner_past_the_finite_gives_no_placement() {
     let rect = Rect::from_ltrb(0.0, 0.0, 40.0, 40.0);
     // `w` at (40, 40) is 0.9e308 twice over plus one; at every other
     // corner it is finite, and every numerator is.
@@ -457,7 +468,8 @@ pub(crate) fn a_clip_with_a_corner_past_the_finite_gives_no_placement() {
 /// Under a perspective, a clip whose corners project onto one line covers
 /// nothing, `Rect::ZERO`, along either axis; one whose corners project less
 /// than a pixel apart covers that rect.
-pub(crate) fn a_clip_projected_onto_a_line_covers_nothing() {
+#[test]
+fn a_clip_projected_onto_a_line_covers_nothing() {
     let rect = Rect::from_ltrb(0.0, 0.0, 40.0, 40.0);
     // Each projects every corner to x = 0 (or y = 0), while w varies.
     let mut no_x = Matrix4::IDENTITY;
@@ -512,7 +524,8 @@ pub(crate) fn a_clip_projected_onto_a_line_covers_nothing() {
 /// +                        outer.intersect(&on_page).unwrap_or(Rect::ZERO)
 /// +                    }));
 /// ```
-pub(crate) fn a_popup_gives_its_page_past_the_clips_above() {
+#[test]
+fn a_popup_gives_its_page_past_the_clips_above() {
     let link = LayerLink::new();
     let popup = flui_foundation::IdMint::new().next().expect("an id");
     let page = Rect::from_xywh(0.0, 0.0, 120.0, 80.0);
@@ -538,7 +551,8 @@ pub(crate) fn a_popup_gives_its_page_past_the_clips_above() {
 
 /// A scale above a popup moves the corner of its page and neither shrinks the page nor what is on it,
 /// which is drawn on a surface of its own.
-pub(crate) fn a_scale_above_a_popup_moves_its_corner_alone() {
+#[test]
+fn a_scale_above_a_popup_moves_its_corner_alone() {
     let link = LayerLink::new();
     let popup = flui_foundation::IdMint::new().next().expect("an id");
     let placed = placement(link, |scene| {

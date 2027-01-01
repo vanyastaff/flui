@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2027-01-01: Confirmation names `tests/text_decorations.rs` and `tests/text_overflow.rs` directly.
 - **Supersedes:** [ADR-0030](ADR-0030-platform-text-input-ime-capability.md) §6 "Underline — a
   declared approximation" and the Consequences line restating it only (the composing underline is
   a decoration over the composed bytes);
@@ -131,7 +132,7 @@ deleted.
 
 ### Confirmation
 
-- `flui-painting` table `text_decorations_contract`: `an_underline_lies_where_the_font_puts_it`,
+- `crates/flui-painting/tests/text_decorations.rs`: `an_underline_lies_where_the_font_puts_it`,
   `a_line_through_is_drawn_over_the_glyphs`, `each_style_draws_its_shape`,
   `trailing_whitespace_and_breaks_are_not_decorated`,
   `a_decoration_only_change_repaints_without_relayout`,
@@ -140,7 +141,7 @@ deleted.
   `a_range_decoration_is_the_spans_decoration`, `a_thickness_scales_the_fonts`,
   `a_decoration_thickness_is_bounded`, `decorations_interpolate_their_colour_and_thickness`,
   `a_pattern_far_from_the_origin_is_drawn_in_bounded_steps`.
-- `flui-painting` table `text_overflow_contract`: `the_ellipsis_is_painted_as_the_root_is`.
+- `crates/flui-painting/tests/text_overflow.rs`: `the_ellipsis_is_painted_as_the_root_is`.
 - `flui-painting` unit test `decoration_metrics_trust_the_font_only_in_range` (substituted and
   non-finite metrics fall back).
 - `flui-painting` row `every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds`

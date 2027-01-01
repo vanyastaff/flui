@@ -263,9 +263,12 @@ impl ViewState<SnackBarAction> for SnackBarActionState {
                     return;
                 }
                 rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+                let entry_id = messenger
+                    .as_ref()
+                    .and_then(crate::ScaffoldMessengerHandle::current_entry_id);
                 on_pressed(ctx);
-                if let Some(messenger) = &messenger {
-                    messenger.hide_current_snack_bar_because(SnackBarClosedReason::Action);
+                if let (Some(messenger), Some(entry_id)) = (&messenger, entry_id) {
+                    messenger.hide_entry_if_current(entry_id, SnackBarClosedReason::Action);
                 }
             });
         }
@@ -334,6 +337,8 @@ fn build_content(snack_bar: &SnackBar, theme: &ThemeData, direction: TextDirecti
 /// [`AnimatedBuilder`]. See [`SnackBar`]'s "Entrance animation" section.
 #[derive(Clone, StatefulView)]
 pub(crate) struct SnackBarPresenter {
+    #[view(key)]
+    key: flui_sdk::view::ValueKey<u64>,
     snack_bar: SnackBar,
     animation: AnimationController,
     hover: SnackBarHoverTarget,
@@ -345,7 +350,9 @@ impl SnackBarPresenter {
         animation: AnimationController,
         hover: SnackBarHoverTarget,
     ) -> Self {
+        let key = flui_sdk::view::ValueKey::new(hover.entry_id());
         Self {
+            key,
             snack_bar,
             animation,
             hover,

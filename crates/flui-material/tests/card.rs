@@ -15,7 +15,8 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 /// an unset `shape` on the same theme slot must still fall through to the
 /// M3 default independently (proven via `card.rs`'s own unit tests; this
 /// mount only needs to prove the theme tier is reachable at all).
-pub fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
+#[test]
+fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
     let themed_color = Color::rgb(77, 88, 99);
     let mut theme = ThemeData::light();
     theme.card_theme = Some(CardThemeData {
@@ -49,7 +50,8 @@ pub fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 
 /// Each variant's fill, elevation and line are those of M3's table; an outlined card's line can be
 /// named, and any card given one.
-pub fn a_card_takes_the_look_of_its_variant() {
+#[test]
+fn a_card_takes_the_look_of_its_variant() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let line = BorderSide::new(colors.outline_variant, 1.0, BorderStyle::Solid);
@@ -84,7 +86,8 @@ pub fn a_card_takes_the_look_of_its_variant() {
 
 /// The theme's card comes before the defaults of each variant, and leaves an outlined card its
 /// line.
-pub fn the_card_theme_overrides_each_variant() {
+#[test]
+fn the_card_theme_overrides_each_variant() {
     let mut theme = ThemeData::light();
     theme.card_theme = Some(CardThemeData {
         color: Some(Color::GREEN),

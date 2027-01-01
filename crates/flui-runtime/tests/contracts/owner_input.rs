@@ -20,6 +20,7 @@ fn key(code: Code) -> PlatformInput {
 
 /// Native focus loss retains the mounted target; an absent release in host
 /// HTML creates no replay obligation when the canvas owns the next press.
+#[test]
 fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     use flui_interaction::focus::FocusNode;
     use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
@@ -58,22 +59,9 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
         true,
         true,
     );
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (160, 80)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(160, 80),
     );
     let _ = field.request_focus();
     assert!(
@@ -230,6 +218,7 @@ pub(super) fn fixture(handled: bool) -> (OwnerHost, PresentationAddress, Effects
     (owner, address, effects)
 }
 
+#[test]
 fn keyboard_preserves_accepted_order_and_shares_the_callback_budget() {
     for handled in [false, true] {
         let (owner, address, effects) = fixture(handled);
@@ -281,6 +270,7 @@ fn keyboard_preserves_accepted_order_and_shares_the_callback_budget() {
     }
 }
 
+#[test]
 fn queued_resize_and_input_remain_ordered_across_native_callbacks() {
     let (owner, address, effects) = fixture(true);
     let frame = owner.frame_dispatcher(address).expect("frame");
@@ -318,6 +308,7 @@ fn queued_resize_and_input_remain_ordered_across_native_callbacks() {
     );
 }
 
+#[test]
 fn non_keyboard_input_reports_deferred_delivery_when_carried_work_uses_the_budget() {
     let (owner, address, effects) = fixture(true);
     let frame = owner.frame_dispatcher(address).expect("frame");
@@ -344,6 +335,7 @@ fn non_keyboard_input_reports_deferred_delivery_when_carried_work_uses_the_budge
     );
 }
 
+#[test]
 fn reentrant_keyboard_is_queued_until_the_frame_returns() {
     let (owner, address, effects) = fixture(false);
     effects.nested_input.set(true);
@@ -356,6 +348,7 @@ fn reentrant_keyboard_is_queued_until_the_frame_returns() {
     assert_eq!(effects.host.continuations(), 0);
 }
 
+#[test]
 fn pending_metrics_do_not_cross_ordered_operations() {
     use flui_runtime::owner::{RuntimeOperation, WindowObservation};
 
@@ -490,6 +483,7 @@ fn pending_metrics_do_not_cross_ordered_operations() {
 /// +        presentation
 /// +            .held_pointer_input()
 /// ```
+#[test]
 fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event};
@@ -522,8 +516,7 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
         runtime
             .attach_root_widget(&region)
             .expect("the root attaches");
-        let mut sink =
-            crate::motion_tracks::Cadences(Vec::new(), flui_runtime::sink::TracksDrawn::OnCadence);
+        let mut sink = crate::motion_tracks::small();
         let address = PresentationAddress {
             ui_runtime_id: runtime.id(),
             presentation_id: runtime.presentation_id(),
@@ -571,6 +564,7 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
 /// A UI runtime over a window that opens hidden starts `Hidden`, its
 /// scheduler included: the snapshot that reports the window as it opened
 /// changes nothing, and showing it climbs from `Hidden`.
+#[test]
 fn a_runtime_starts_in_its_window_lifecycle() {
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Resumed};
 
@@ -619,6 +613,7 @@ fn a_runtime_starts_in_its_window_lifecycle() {
     );
 }
 
+#[test]
 fn window_observations_update_only_the_target_runtime_lifecycle() {
     use flui_runtime::owner::WindowObservation;
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
@@ -712,6 +707,7 @@ impl flui_semantics::platform::PlatformAccessibility for RecordingBridge {
 /// published runs nothing; a panicking handler wakes the owner for the
 /// requests behind it; a request queued before a frame is applied, and
 /// recorded, before that frame; a full inbox refuses the request.
+#[test]
 fn accessibility_input_reaches_the_semantics_owner() {
     use flui_runtime::presentation::PresentationWindow;
     use flui_runtime::{HostInput, InputRecord};
@@ -763,23 +759,10 @@ fn accessibility_input_reaches_the_semantics_owner() {
                 .child(SizedBox::new(10.0, 10.0)),
         )))
         .expect("mount");
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let mut runtime = runtime;
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
     );
     let node = |label: &str| {
         bridge
@@ -937,6 +920,7 @@ impl flui_rendering::traits::RenderBox for PanicOnHit {
 /// back an empty path that reads as "nothing is here", and contains a render
 /// object's panic: the path to every other target is complete, and the panic
 /// is the caller's to report once the event reached it.
+#[test]
 fn a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic() {
     use flui_rendering::traits::RenderObject;
     use flui_runtime::renderer_binding::ViewHitTest;
@@ -1020,6 +1004,7 @@ type NestedLocks = Rc<RefCell<Vec<String>>>;
 /// src/owner/delivery.rs
 /// -        first.contain(|| runtime.finish_checkout());
 /// ```
+#[test]
 fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
     use flui_interaction::testing::InMemoryTextStore;
     use flui_platform::text::store::{
@@ -1089,22 +1074,9 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
         true,
         true,
     );
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
     );
     let address = owner
         .publication(owner.prepare_runtime(runtime))
@@ -1143,62 +1115,5 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
         erased.request_lock(LockGrant::read(|_| {}), LockTiming::Sync),
         Ok(LockOutcome::Granted),
         "back in its slot, the runtime admits a platform entry again"
-    );
-}
-#[test]
-fn owner_input_contract() {
-    crate::table_test::run_table(
-        "owner_input_contract",
-        &[
-            (
-                "mounted_shortcut_recovers_after_native_focus_loss_without_replay",
-                mounted_shortcut_recovers_after_native_focus_loss_without_replay as fn(),
-            ),
-            (
-                "pending_metrics_do_not_cross_ordered_operations",
-                pending_metrics_do_not_cross_ordered_operations as fn(),
-            ),
-            (
-                "window_observations_update_only_the_target_runtime_lifecycle",
-                window_observations_update_only_the_target_runtime_lifecycle as fn(),
-            ),
-            (
-                "a_leave_of_the_window_asks_for_its_frame_past_a_panic",
-                a_leave_of_the_window_asks_for_its_frame_past_a_panic as fn(),
-            ),
-            (
-                "a_runtime_starts_in_its_window_lifecycle",
-                a_runtime_starts_in_its_window_lifecycle as fn(),
-            ),
-            (
-                "keyboard_preserves_accepted_order_and_shares_the_callback_budget",
-                keyboard_preserves_accepted_order_and_shares_the_callback_budget as fn(),
-            ),
-            (
-                "queued_resize_and_input_remain_ordered_across_native_callbacks",
-                queued_resize_and_input_remain_ordered_across_native_callbacks as fn(),
-            ),
-            (
-                "non_keyboard_input_reports_deferred_delivery_when_carried_work_uses_the_budget",
-                non_keyboard_input_reports_deferred_delivery_when_carried_work_uses_the_budget
-                    as fn(),
-            ),
-            (
-                "reentrant_keyboard_is_queued_until_the_frame_returns",
-                reentrant_keyboard_is_queued_until_the_frame_returns as fn(),
-            ),
-            (
-                "accessibility_input_reaches_the_semantics_owner",
-                accessibility_input_reaches_the_semantics_owner as fn(),
-            ),
-            (
-                "a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic",
-                a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic as fn(),
-            ),
-            (
-                "a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code",
-                a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code as fn(),
-            ),
-        ],
     );
 }

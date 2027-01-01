@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/{ownership,vsync}.rs` directly.
 - **Supersedes:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), shared descendant topology only; [ADR-0125](ADR-0125-vsync-registration-authority.md), child attachment returning `Option` only.
 - **Related:** [ADR-0179](ADR-0179-controller-registration-ownership.md), [ADR-0195](ADR-0195-presentation-motion-policy.md).
 
@@ -73,7 +74,7 @@ setup assertions do; expected refusals use the fallible replacement operation.
 
 ## Verification
 
-`vsync_admission_contract` checks policy isolation, duplicate refusal and one
+`crates/flui-animation/tests/contracts/{ownership,vsync}.rs` check policy isolation, duplicate refusal and one
 sample, cycles without mutation, reattachment after detach or parent release,
 stale tokens, and recovery after a failed attachment wake. Its transfer rows
 cover earlier and later clock origins, nested controllers, expired parents and

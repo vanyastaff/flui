@@ -48,7 +48,8 @@ fn themed(label: &str, checkbox: Checkbox) -> Theme {
 /// previously observed value (as a caller's rebuild renders `Checkbox` with the new `value` from
 /// `on_changed`), proving the cycle end to end through a tap, not just `Checkbox::next_value`'s
 /// unit-level pure function.
-pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
+#[test]
+fn tristate_cycle_survives_a_rebuild_between_each_tap() {
     let observed: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
 
     let build = |value: Option<bool>| {
@@ -80,7 +81,8 @@ pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
 
 /// Issue #1102 AC: valid tristate `None` paints the dash AND exports mixed — never the old
 /// release hole of dash + unchecked. The node the label names is the checkbox's own.
-pub fn indeterminate_tristate_exports_mixed_semantics() {
+#[test]
+fn indeterminate_tristate_exports_mixed_semantics() {
     let mut t = Tester::mount_in(
         themed(
             "indeterminate",
@@ -108,7 +110,8 @@ pub fn indeterminate_tristate_exports_mixed_semantics() {
 /// its click, as UI Automation's Toggle pattern does, so a disabled toggle's row reads
 /// `disabled` and no focus, and a disabled chip's row also reads that it offers no `invoke`. A
 /// radio reports its state as `selected`, the selection item UI Automation reads it through.
-pub fn toggles_and_chips_are_one_node_with_their_state() {
+#[test]
+fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_material::{Chip, FilterChip, Radio, Switch};
     use flui_protocol::tree::outline;
     use flui_sdk::view::prelude::*;
@@ -370,7 +373,8 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
 /// A toggle given no label invents none: its node has no name, and the end's audit refuses
 /// exactly that node as unnamed. The end is read through `Tester::try_finish`, whose report must
 /// hold the audit's one finding and nothing else, so the other end checks still pass.
-pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
+#[test]
+fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
     use flui_material::{Radio, Switch};
     use flui_protocol::tree::outline;
     use flui_sdk::view::prelude::*;

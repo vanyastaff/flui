@@ -54,6 +54,7 @@ fn triangle(offset: f64) -> Path {
 
 /// A closed square counts its closing edge; an open polyline does not; a circle is its
 /// circumference.
+#[test]
 pub(crate) fn length_traces_what_a_stroke_draws() {
     close(square().length(), 400.0, 1e-9, "square");
     let mut open = Path::new();
@@ -213,6 +214,7 @@ pub(crate) fn length_traces_what_a_stroke_draws() {
 }
 
 /// The first half of the square runs along the top and right edges to the far corner.
+#[test]
 pub(crate) fn a_half_trim_keeps_the_first_half() {
     let half = square().trim(0.0, 0.5);
     close(half.length(), 200.0, 1e-6, "half length");
@@ -231,6 +233,7 @@ pub(crate) fn a_half_trim_keeps_the_first_half() {
 }
 
 /// A window past the end wraps through the start: the left edge, then the top edge.
+#[test]
 pub(crate) fn a_trim_with_start_after_end_wraps_through_the_start() {
     let wrapped = square().trim(0.75, 0.25);
     close(wrapped.length(), 200.0, 1e-6, "wrapped length");
@@ -246,6 +249,7 @@ pub(crate) fn a_trim_with_start_after_end_wraps_through_the_start() {
 }
 
 /// A window over two contours keeps a piece of each, as separate contours.
+#[test]
 pub(crate) fn a_trim_across_contours_keeps_each_piece_apart() {
     let mut two = square();
     two.add_rect(Rect::from_ltrb(200.0, 0.0, 300.0, 100.0));
@@ -409,6 +413,7 @@ pub(crate) fn a_trim_across_contours_keeps_each_piece_apart() {
 
 /// The full window is the path itself; degenerate windows and paths give an empty path;
 /// fractions outside the unit range are clamped; the fill type survives.
+#[test]
 pub(crate) fn degenerate_trims_are_empty_and_finite() {
     let path = square();
     assert!(path.trim(0.0, 1.0).shares_commands_with(&path));
@@ -442,6 +447,7 @@ pub(crate) fn degenerate_trims_are_empty_and_finite() {
 
 /// Scaling scales the length, rotating keeps it, translating matches `translate`;
 /// perspective and non-finite matrices are refused.
+#[test]
 pub(crate) fn transform_maps_the_curves_and_refuses_perspective() {
     let circle = Path::circle(Point::new(0.0, 0.0), 10.0);
     let doubled = circle
@@ -691,6 +697,7 @@ pub(crate) fn transform_maps_the_curves_and_refuses_perspective() {
 
 /// Compatible paths interpolate point by point with exact ends; incompatible ones, a
 /// non-finite `t` and an overflowing result give `None`.
+#[test]
 pub(crate) fn lerp_morphs_compatible_paths_only() {
     let (a, b) = (triangle(0.0), triangle(20.0));
     let at = |t: f64| Path::lerp(&a, &b, t).expect("compatible");
@@ -826,6 +833,7 @@ pub(crate) fn lerp_morphs_compatible_paths_only() {
 /// A rounded rectangle whose curves a fill or a shadow already built moves into a clip
 /// layer without copying them: the moved copy records the offset and reads as the curves
 /// moved. An edited path has no shape to defer to, so its move copies the curves.
+#[test]
 pub(crate) fn a_drawn_rounded_rectangle_moves_without_copying_its_curves() {
     let rrect = RRect::from_rect_circular(Rect::from_ltrb(0.0, 0.0, 120.0, 48.0), 12.0);
     let offset = Offset::new(16.0, 340.0);
@@ -868,6 +876,7 @@ pub(crate) fn a_drawn_rounded_rectangle_moves_without_copying_its_curves() {
 /// after it or never, it is the same path: equal, with the same elements to the bit, so a
 /// morph between the two still works; its bounds hold the curves; and a clone shares the
 /// curves the first read builds.
+#[test]
 pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     /// How far the curves built for an oval or an arc stray from the true ellipse.
     const CURVE_TOLERANCE: f64 = 1e-3;
@@ -1017,6 +1026,7 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
 /// given: longer than their sides scaled to fit, zero or negative on an axis square, and all
 /// of them square a rectangle. Its curves are those of the shape it answers, so a reader of
 /// the shape and a reader of the curves see one outline.
+#[test]
 pub(crate) fn a_path_holds_the_corners_it_is_drawn_with() {
     let rect = Rect::from_ltrb(10.0, 20.0, 130.0, 64.0);
     let pill = RRect::from_rect_circular(rect, 22.0);
@@ -1069,6 +1079,7 @@ pub(crate) fn a_path_holds_the_corners_it_is_drawn_with() {
 /// for the shape as for the path of it: beside such a corner the radii that fit stay as they
 /// are, and the ones that do not are scaled without it. A hit test of the shape and one of its
 /// path answer alike.
+#[test]
 pub(crate) fn a_corner_square_on_one_axis_takes_no_room_from_the_others() {
     let rect = Rect::from_xywh(3.0, 5.0, 100.0, 20.0);
     let square = [
@@ -1146,6 +1157,7 @@ fn agree(rect: Rect<f64>, shape: impl Fn(Point<f64>) -> bool, path: impl Fn(Poin
 
 /// A pill whose height is not a whole number stays one wherever it is moved: the move may round
 /// its side an ulp shorter than its two radii, which are then fitted to the side it has.
+#[test]
 pub(crate) fn a_moved_pill_keeps_radii_that_fit_its_sides() {
     let mut rounded_shorter = 0;
     for step in 0..2_000 {
@@ -1179,6 +1191,7 @@ pub(crate) fn a_moved_pill_keeps_radii_that_fit_its_sides() {
     );
 }
 
+#[test]
 pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {
     use flui_painting::paint::PathOp;
 
@@ -1229,6 +1242,7 @@ pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {
 
 /// A quadratic whose control point stands on one of its ends has no derivative there, and leaves
 /// that end along its chord. SVG's `T` with no quadratic before it is such a curve.
+#[test]
 pub(crate) fn a_quadratic_with_its_control_on_an_end_points_along_the_chord() {
     let on_the_start = Path::try_from_svg("M0 0Q0 0 0 100").expect("a path");
     let on_the_end = Path::try_from_svg("M0 0Q30 40 30 40").expect("a path");
@@ -1253,6 +1267,7 @@ pub(crate) fn a_quadratic_with_its_control_on_an_end_points_along_the_chord() {
 
 /// A cubic whose control points stand on one of its ends has no derivative there, and leaves that
 /// end toward the first control point that stands apart, at any size of the curve.
+#[test]
 pub(crate) fn a_cubic_with_controls_on_an_end_points_at_the_next_control() {
     let toward_control = (2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt());
     for size in [1.0, 1e-120, 1e120] {
@@ -1314,6 +1329,7 @@ pub(crate) fn a_cubic_with_controls_on_an_end_points_at_the_next_control() {
 
 /// A query answers the point its distance along the curve reaches: the piece `extract` cuts there
 /// ends within five thousandths of a pixel of it, the errors of both added.
+#[test]
 pub(crate) fn a_query_answers_where_a_cut_at_its_distance_ends() {
     let mut path = Path::new();
     path.move_to(Point::new(5.0, 7.0));

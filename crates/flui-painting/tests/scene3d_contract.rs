@@ -40,6 +40,7 @@ pub(crate) fn build_glb(json_str: &str, bin_bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+#[test]
 pub fn glb_roundtrip_and_malformed_chunk_rejection() {
     let source_mesh = Mesh3d::uv_sphere(1.25, 12, 8);
     let source_mat = PbrMaterial::from_color(Color::rgb(204, 102, 51), 0.4).metallic(0.25);
@@ -106,6 +107,7 @@ pub fn glb_roundtrip_and_malformed_chunk_rejection() {
     );
 }
 
+#[test]
 pub fn bvh_sah_split_and_watertight_raycast() {
     let cols = 8_u32;
     let rows = 8_u32;
@@ -156,6 +158,7 @@ pub fn bvh_sah_split_and_watertight_raycast() {
     assert!(grid.raycast(miss_ray, false).is_none());
 }
 
+#[test]
 pub fn scene3d_draw_ops_bounds_finiteness_and_fingerprint() {
     let viewport = Rect::from_xywh(12.0, 24.0, 160.0, 120.0);
     let scene_a = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
@@ -280,6 +283,7 @@ pub fn scene3d_draw_ops_bounds_finiteness_and_fingerprint() {
     );
 }
 
+#[test]
 pub fn security_and_validator_hardening() {
     use std::fmt::Write as _;
 
@@ -414,6 +418,7 @@ pub fn security_and_validator_hardening() {
 
 /// A ray answers every instance it meets once, the nearest first whatever their order in the
 /// scene, and the nearest alone is `raycast`'s; one beside the ray or behind its face is no hit.
+#[test]
 pub fn a_ray_answers_every_instance_nearest_first() {
     let quad =
         |transform| MeshInstance3d::new(Mesh3d::quad(1.0, 1.0), PbrMaterial::default(), transform);
@@ -451,6 +456,7 @@ pub fn a_ray_answers_every_instance_nearest_first() {
 /// +                let nz = sin_phi * sin_theta;
 /// +                let tangent = [-sin_theta, 0.0, cos_theta, 1.0];
 /// ```
+#[test]
 pub fn the_made_meshes_face_outwards_and_carry_pictures_unmirrored() {
     let sub = |to: [f32; 3], from: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|axis| to[axis] - from[axis])
@@ -497,6 +503,7 @@ pub fn the_made_meshes_face_outwards_and_carry_pictures_unmirrored() {
 /// its display list's fingerprint, field by field, so a retained frame never
 /// shows the lighting of the scene before; an invalid light makes the scene
 /// non-finite.
+#[test]
 pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
     let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
     let fingerprint = |scene: &Scene3d| {
@@ -557,6 +564,7 @@ pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
 /// scene that differs in any one value `PartialEq` compares, of its camera, lights,
 /// materials, meshes or transforms, hashes apart from every other; and a builder
 /// applied to a clone whose hash was computed hashes its new content, not the kept one.
+#[test]
 pub fn content_hash_follows_equality_and_every_builder() {
     use flui_foundation::geometry::Size;
     use flui_painting::{
@@ -885,6 +893,7 @@ const UPRIGHT: [[f32; 2]; 3] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
 
 /// glTF 2.0 gives a factor a material leaves out the value 1, and so a primitive that names no
 /// material; an exporter leaves out what equals the default.
+#[test]
 pub fn a_glb_material_takes_gltfs_defaults() {
     for (case, material, metallic, roughness) in [
         ("no material", None, 1.0, 1.0),
@@ -915,6 +924,7 @@ pub fn a_glb_material_takes_gltfs_defaults() {
 /// `baseColorFactor` is linear and [`PbrMaterial::base_color`] sRGB, which the shader decodes: a
 /// loaded factor of a half is shaded as a half, and an encoded colour is the one another viewer
 /// shows.
+#[test]
 pub fn a_glb_base_color_factor_is_linear() {
     let near = |actual: &[f32], expected: &[f32]| {
         actual.len() == expected.len()
@@ -949,6 +959,7 @@ pub fn a_glb_base_color_factor_is_linear() {
 
 /// A primitive without tangents gets them with the handedness of its mapping, so that
 /// `cross(n, t) * w` points up the picture whether the mapping is mirrored or not.
+#[test]
 pub fn a_generated_tangent_knows_a_mirrored_mapping() {
     for (case, uvs, tangent) in [
         ("upright", UPRIGHT, [1.0, 0.0, 0.0, 1.0]),

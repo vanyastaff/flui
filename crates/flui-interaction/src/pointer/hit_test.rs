@@ -17,7 +17,7 @@ use flui_platform::input::pointer::{
 };
 
 use crate::{
-    containment::{FirstPanic, catch, caught},
+    containment::{FirstPanic, caught},
     events::{Cursor, CursorIcon, PointerEvent},
     pointer::MouseTrackerAnnotation,
     pointer::interaction_lane::{
@@ -61,21 +61,20 @@ impl EventPropagation {
 #[derive(Clone)]
 pub(crate) struct ScrollRoute {
     target: ScrollTarget,
-    transform: Option<Matrix4>,
+    transform: super::interaction_lane::LocalEventTransform,
 }
 
 impl ScrollRoute {
     pub(crate) fn dispatch(&self, event: &ScrollEvent, claimed: impl FnOnce()) -> bool {
-        let local_event = if let Some(transform) = self.transform {
-            if !transform.is_invertible() {
-                return false;
+        let local_event = match self.transform {
+            super::interaction_lane::LocalEventTransform::Global => *event,
+            super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Local(transform) => {
+                let Some(local) = transform_scroll_event(event, &transform) else {
+                    return false;
+                };
+                local
             }
-            let Some(local) = transform_scroll_event(event, &transform) else {
-                return false;
-            };
-            local
-        } else {
-            *event
         };
         let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
@@ -104,7 +103,7 @@ impl ScrollRoute {
 #[derive(Clone)]
 pub(crate) struct PanZoomRoute {
     target: PanZoomTarget,
-    transform: Option<Matrix4>,
+    transform: super::interaction_lane::LocalEventTransform,
 }
 
 impl PanZoomRoute {
@@ -118,16 +117,15 @@ impl PanZoomRoute {
         claimed: impl FnOnce(),
         admission: Option<super::PanZoomAdmissionAuthority<'_>>,
     ) -> bool {
-        let local_event = if let Some(transform) = self.transform {
-            if !transform.is_invertible() {
-                return false;
+        let local_event = match self.transform {
+            super::interaction_lane::LocalEventTransform::Global => *event,
+            super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Local(transform) => {
+                let Some(local) = transform_pan_zoom_event(event, &transform) else {
+                    return false;
+                };
+                local
             }
-            let Some(local) = transform_pan_zoom_event(event, &transform) else {
-                return false;
-            };
-            local
-        } else {
-            *event
         };
         let handle = match self.target.lane_handle() {
             Ok(handle) => handle,
@@ -906,44 +904,7 @@ impl HitTestResult {
                 return FirstPanic::new();
             }
         };
-        let resolution = match handle.resolve_pointer_route(&self.path) {
-            Ok(resolution) => resolution,
-            Err(error) => {
-                tracing::error!(
-                    ?error,
-                    "pointer route resolution failed; event not delivered"
-                );
-                return FirstPanic::new();
-            }
-        };
-        for miss in resolution.misses() {
-            tracing::debug!(
-                path_index = miss.path_index(),
-                "hit path target unregistered before resolution"
-            );
-        }
-        let token = resolution.token();
-        let delivery = handle.invoke_pointer_route(token.clone(), event);
-        // Mandatory cleanup precedes any resumed panic: the ephemeral route is
-        // released whether or not a target panicked.
-        let release = catch(|| handle.release_route(token));
-        let mut first_panic = match delivery {
-            Ok(panic) => panic,
-            Err(error) => {
-                tracing::error!(?error, "pointer route invocation failed");
-                FirstPanic::new()
-            }
-        };
-        match release {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::error!(?error, "failed to release ephemeral pointer route");
-            }
-            Err(panic) => {
-                keep_first(&mut first_panic, panic, "ephemeral route cleanup");
-            }
-        }
-        first_panic
+        handle.dispatch_ephemeral_pointer(&self.path, event)
     }
 
     /// Dispatch a pointer event to every ordinary pointer target AND every
@@ -1012,7 +973,9 @@ impl HitTestResult {
             if let Some(target) = entry.scroll_target.clone() {
                 let route = ScrollRoute {
                     target,
-                    transform: entry.transform,
+                    transform: super::interaction_lane::LocalEventTransform::capture(
+                        entry.transform.as_ref(),
+                    ),
                 };
                 if route.dispatch(event, || claimed(route.clone())) {
                     return true;
@@ -1079,7 +1042,9 @@ impl HitTestResult {
             if let Some(target) = entry.pan_zoom_target.clone() {
                 let route = PanZoomRoute {
                     target,
-                    transform: entry.transform,
+                    transform: super::interaction_lane::LocalEventTransform::capture(
+                        entry.transform.as_ref(),
+                    ),
                 };
                 let stage = |retirement| staged(route.clone(), retirement);
                 let claim = || claimed(route.clone());

@@ -14,6 +14,7 @@ use flui_platform::{
     input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState},
 };
 
+#[test]
 fn geometric_focus_navigation_pins_ranking_and_admission() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
@@ -133,6 +134,7 @@ fn geometric_focus_navigation_pins_ranking_and_admission() {
     }
 }
 
+#[test]
 fn bounded_focus_reentry_publishes_in_order_and_recovers() {
     let manager = FocusManager::new();
     let nodes = [FocusNode::new(), FocusNode::new()];
@@ -201,6 +203,7 @@ fn bounded_focus_reentry_publishes_in_order_and_recovers() {
 /// keeps the last destination agrees with `primary_focus`; the same holds when
 /// the chain returns to an earlier node (A → B → C → B), and the next request
 /// publishes alone.
+#[test]
 fn node_listener_reentry_publishes_each_transition_in_order() {
     for (name, chain) in [
         ("A -> B -> C", &[1, 2][..]),
@@ -309,6 +312,7 @@ impl tracing::Subscriber for CommitFocusDiagnostic {
     }
 }
 
+#[test]
 fn commit_diagnostics_preserve_focus_round_and_queued_requests() {
     for (diagnostic_fails, observer_fails, reenter) in [
         (true, false, false),
@@ -401,6 +405,7 @@ fn commit_diagnostics_preserve_focus_round_and_queued_requests() {
     }
 }
 
+#[test]
 fn directional_edges_match_linear_scope_outcomes() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
@@ -455,6 +460,7 @@ fn directional_edges_match_linear_scope_outcomes() {
     }
 }
 
+#[test]
 fn directional_navigation_enters_a_scope_with_nothing_focused() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::FocusDirection;
@@ -480,6 +486,7 @@ fn directional_navigation_enters_a_scope_with_nothing_focused() {
 
 /// A page with no controls holds the focus in its scope: a move goes on to what is
 /// around it, or out of the view, unless the scope keeps it.
+#[test]
 fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
@@ -537,6 +544,7 @@ fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
     }
 }
 
+#[test]
 fn weak_traversal_links_revalidate_groups_and_registration_generations() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{
@@ -603,6 +611,7 @@ fn weak_traversal_links_revalidate_groups_and_registration_generations() {
     drop((stale, current));
 }
 
+#[test]
 fn directional_provider_failure_preserves_first_failure_and_recovery() {
     use flui_foundation::{ReadingPlace, geometry::Rect};
     use flui_interaction::focus::{FocusDirection, FocusPosition, TraversalEdgeBehavior};
@@ -687,6 +696,7 @@ fn directional_provider_failure_preserves_first_failure_and_recovery() {
     }
 }
 
+#[test]
 fn group_policy_replacement_preserves_failure_and_future_traversal() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{
@@ -772,6 +782,7 @@ fn group_policy_replacement_preserves_failure_and_future_traversal() {
     }
 }
 
+#[test]
 fn directional_geometry_snapshots_run_once_and_respect_reentrant_focus() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
@@ -815,6 +826,7 @@ fn directional_geometry_snapshots_run_once_and_respect_reentrant_focus() {
     assert!(nodes[1].has_primary_focus());
 }
 
+#[test]
 fn subscription_withdrawal_preserves_independent_listeners() {
     let manager = FocusManager::new();
     let node = FocusNode::new();
@@ -847,6 +859,7 @@ fn subscription_withdrawal_preserves_independent_listeners() {
     drop(subscription);
 }
 
+#[test]
 fn subscription_retirement_can_reenter_the_same_node() {
     struct SubscribeOnDrop {
         node: Weak<FocusNode>,
@@ -883,6 +896,7 @@ fn subscription_retirement_can_reenter_the_same_node() {
     assert_eq!(calls.get(), 1);
 }
 
+#[test]
 fn subscription_withdrawal_propagates_the_capture_failure_and_recovers() {
     struct FailingCapture(Rc<Cell<usize>>);
     impl Drop for FailingCapture {
@@ -922,6 +936,7 @@ fn subscription_withdrawal_propagates_the_capture_failure_and_recovers() {
     assert_eq!(calls.get(), 1);
 }
 
+#[test]
 fn key_dispatch_preserves_propagation_outcomes() {
     for outcome in [
         KeyEventResult::Ignored,
@@ -975,6 +990,7 @@ fn expect_failure(run: impl FnOnce()) {
     drop(payload);
 }
 
+#[test]
 fn focus_listener_capture_dies_with_its_manager() {
     let (capture, probe) = capture();
     let manager = FocusManager::new();
@@ -995,6 +1011,7 @@ fn focus_listener_capture_dies_with_its_manager() {
     );
 }
 
+#[test]
 fn global_key_handler_capture_dies_with_its_manager() {
     let (capture, probe) = capture();
     let manager = FocusManager::new();
@@ -1009,6 +1026,7 @@ fn global_key_handler_capture_dies_with_its_manager() {
     assert!(probe.upgrade().is_none(), "the handler capture is released");
 }
 
+#[test]
 fn node_key_handler_capture_dies_with_its_node() {
     let (capture, probe) = capture();
     let node = FocusNode::with_debug_label("handler");
@@ -1026,6 +1044,7 @@ fn node_key_handler_capture_dies_with_its_node() {
 /// A close that already owes a failure retains only last owners: a handler
 /// its caller still holds, whether withdrawn by the close or rejected by the
 /// closed manager, is released with the caller.
+#[test]
 fn closing_manager_leaves_shared_callbacks_with_their_caller() {
     let (capture, probe) = capture();
     let handler: Rc<dyn Fn(&KeyEvent) -> KeyEventResult> = Rc::new(move |_| {
@@ -1044,6 +1063,7 @@ fn closing_manager_leaves_shared_callbacks_with_their_caller() {
 /// The same holds for a preserving gesture close: router routes, global
 /// handlers and the cursor callback the caller still holds are released with
 /// the caller rather than leaked by the closed binding.
+#[test]
 fn closing_gestures_leave_shared_callbacks_with_their_caller() {
     use flui_interaction::__runtime::{close_gestures, close_mouse_tracker};
     use flui_interaction::binding::GestureBinding;
@@ -1093,6 +1113,7 @@ fn closing_gestures_leave_shared_callbacks_with_their_caller() {
 
 /// A dispatch owner that rejects registrations while its close is preserving
 /// releases the shared payload and mouse callbacks its caller still holds.
+#[test]
 fn closing_dispatch_leaves_shared_payloads_with_their_caller() {
     use flui_interaction::__runtime::{CloseWindow, close_dispatch, presentation_dispatch};
     use flui_interaction::pointer::InteractionLane;
@@ -1140,6 +1161,7 @@ impl FocusTraversalPolicy for PanickingPolicy {
     }
 }
 
+#[test]
 fn traversal_policy_and_candidates_die_with_their_scope() {
     let (capture, probe) = capture();
     let scope = FocusScopeNode::with_debug_label("scope");
@@ -1155,14 +1177,17 @@ fn traversal_policy_and_candidates_die_with_their_scope() {
     assert!(candidate.upgrade().is_none(), "the candidate is released");
 }
 
+#[test]
 fn node_listener_failure_publishes_every_committed_edge() {
     assert_focus_notification_recovery(true, 0);
 }
 
+#[test]
 fn competing_manager_listener_failures_preserve_the_first_edge_failure() {
     assert_focus_notification_recovery(false, 2);
 }
 
+#[test]
 fn node_and_manager_listener_failures_preserve_the_node_failure() {
     assert_focus_notification_recovery(true, 1);
 }
@@ -1251,6 +1276,7 @@ fn assert_focus_notification_recovery(node_panics: bool, manager_panics: usize) 
     drop(attachment);
 }
 
+#[test]
 fn reentrant_listener_replacement_survives_a_failed_notification() {
     let manager = FocusManager::new();
     let node = FocusNode::with_debug_label("reentrant listener");
@@ -1319,10 +1345,12 @@ impl Drop for NestedCloseContext {
     }
 }
 
+#[test]
 fn nested_close_after_observer_failure_destroys_healthy_captures() {
     assert_nested_close_preserves_observer_failure(false);
 }
 
+#[test]
 fn nested_close_retirement_cannot_compete_with_the_earlier_observer_failure() {
     assert_nested_close_preserves_observer_failure(true);
 }
@@ -1398,10 +1426,12 @@ impl tracing::Subscriber for StaleFocusDiagnosticPanic {
     }
 }
 
+#[test]
 fn queued_diagnostic_failure_keeps_the_accepted_tail_deliverable() {
     assert_queued_diagnostic_recovery(false);
 }
 
+#[test]
 fn earlier_observer_failure_survives_a_queued_diagnostic_failure() {
     assert_queued_diagnostic_recovery(true);
 }
@@ -1483,10 +1513,12 @@ impl Drop for QueuedNodeContext {
     }
 }
 
+#[test]
 fn queued_retirement_failure_keeps_the_accepted_tail_deliverable() {
     assert_queued_retirement_recovery(false);
 }
 
+#[test]
 fn earlier_observer_failure_destroys_the_retired_queued_last_owner() {
     assert_queued_retirement_recovery(true);
 }
@@ -1579,14 +1611,17 @@ fn assert_queued_retirement_recovery(earlier_failure: bool) {
     drop(attachments);
 }
 
+#[test]
 fn node_failure_keeps_accepted_focus_requests_deliverable() {
     assert_queued_focus_recovery(true, false);
 }
 
+#[test]
 fn manager_failure_keeps_accepted_focus_requests_deliverable() {
     assert_queued_focus_recovery(false, false);
 }
 
+#[test]
 fn competing_queued_focus_failures_preserve_the_first_failure() {
     assert_queued_focus_recovery(false, true);
 }
@@ -1688,191 +1723,20 @@ fn assert_queued_focus_recovery(from_node: bool, competing: bool) {
     drop(attachments);
 }
 
-#[test]
-fn caught_callback_failures_leave_captures_with_their_owner() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "bounded focus reentry ordering and healthy recovery",
-            bounded_focus_reentry_publishes_in_order_and_recovers,
-        ),
-        (
-            "node listener reentry ordering",
-            node_listener_reentry_publishes_each_transition_in_order,
-        ),
-        (
-            "commit diagnostics, competing observers and reentrant FIFO",
-            commit_diagnostics_preserve_focus_round_and_queued_requests,
-        ),
-        (
-            "directional geometry snapshots and reentrant focus",
-            directional_geometry_snapshots_run_once_and_respect_reentrant_focus,
-        ),
-        (
-            "group policy replacement and failure recovery",
-            group_policy_replacement_preserves_failure_and_future_traversal,
-        ),
-        (
-            "weak traversal ownership and generations",
-            weak_traversal_links_revalidate_groups_and_registration_generations,
-        ),
-        (
-            "directional provider failure and recovery",
-            directional_provider_failure_preserves_first_failure_and_recovery,
-        ),
-        (
-            "geometric focus ranking and admission",
-            geometric_focus_navigation_pins_ranking_and_admission,
-        ),
-        (
-            "directional scope edges",
-            directional_edges_match_linear_scope_outcomes,
-        ),
-        (
-            "directional entry with nothing focused",
-            directional_navigation_enters_a_scope_with_nothing_focused,
-        ),
-        (
-            "scopes with nothing to enter",
-            a_scope_with_nothing_to_enter_is_left_for_the_one_around_it,
-        ),
-        (
-            "subscription ownership and independent listeners",
-            subscription_withdrawal_preserves_independent_listeners,
-        ),
-        (
-            "subscription retirement reentry",
-            subscription_retirement_can_reenter_the_same_node,
-        ),
-        (
-            "subscription withdrawal failure and recovery",
-            subscription_withdrawal_propagates_the_capture_failure_and_recovers,
-        ),
-        (
-            "key dispatch propagation outcomes",
-            key_dispatch_preserves_propagation_outcomes,
-        ),
-        (
-            "nested close destroys healthy captures after observer failure",
-            nested_close_after_observer_failure_destroys_healthy_captures,
-        ),
-        (
-            "nested close destroys competing captures after observer failure",
-            nested_close_retirement_cannot_compete_with_the_earlier_observer_failure,
-        ),
-        (
-            "queued diagnostic failure and accepted tail",
-            queued_diagnostic_failure_keeps_the_accepted_tail_deliverable,
-        ),
-        (
-            "earlier observer failure and queued diagnostic",
-            earlier_observer_failure_survives_a_queued_diagnostic_failure,
-        ),
-        (
-            "queued retirement failure and accepted tail",
-            queued_retirement_failure_keeps_the_accepted_tail_deliverable,
-        ),
-        (
-            "earlier observer failure and queued retirement",
-            earlier_observer_failure_destroys_the_retired_queued_last_owner,
-        ),
-        (
-            "accepted focus requests after node failure",
-            node_failure_keeps_accepted_focus_requests_deliverable,
-        ),
-        (
-            "accepted focus requests after manager failure",
-            manager_failure_keeps_accepted_focus_requests_deliverable,
-        ),
-        (
-            "competing queued focus failures",
-            competing_queued_focus_failures_preserve_the_first_failure,
-        ),
-        (
-            "node notification failure",
-            node_listener_failure_publishes_every_committed_edge,
-        ),
-        (
-            "competing manager notification failures",
-            competing_manager_listener_failures_preserve_the_first_edge_failure,
-        ),
-        (
-            "node and manager notification failures",
-            node_and_manager_listener_failures_preserve_the_node_failure,
-        ),
-        (
-            "reentrant listener replacement",
-            reentrant_listener_replacement_survives_a_failed_notification,
-        ),
-        (
-            "focus listener",
-            focus_listener_capture_dies_with_its_manager,
-        ),
-        (
-            "global key handler",
-            global_key_handler_capture_dies_with_its_manager,
-        ),
-        (
-            "node key handler",
-            node_key_handler_capture_dies_with_its_node,
-        ),
-        (
-            "closing manager",
-            closing_manager_leaves_shared_callbacks_with_their_caller,
-        ),
-        (
-            "closing gestures",
-            closing_gestures_leave_shared_callbacks_with_their_caller,
-        ),
-        (
-            "closing dispatch",
-            closing_dispatch_leaves_shared_payloads_with_their_caller,
-        ),
-        (
-            "traversal policy",
-            traversal_policy_and_candidates_die_with_their_scope,
-        ),
-    ];
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
-}
-
 /// Records its label into a shared log when the node's context is dropped.
 struct DropRecorder(&'static str, Rc<RefCell<Vec<&'static str>>>);
 
 #[test]
-fn manager_listener_withdrawal_preserves_a_caught_failure() {
-    let cases: &[(&str, fn())] = &[
-        ("individual listener", remove_manager_listener_after_failure),
-        (
-            "the second subscription",
-            drop_second_subscription_after_failure,
-        ),
-        ("all global keys", clear_global_keys_after_failure),
-    ];
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
-}
-
 fn remove_manager_listener_after_failure() {
     manager_withdrawal_after_failure(0);
 }
 
+#[test]
 fn drop_second_subscription_after_failure() {
     manager_withdrawal_after_failure(1);
 }
 
+#[test]
 fn clear_global_keys_after_failure() {
     manager_withdrawal_after_failure(2);
 }
@@ -1948,54 +1812,6 @@ fn manager_withdrawal_after_failure(withdrawal: usize) {
 }
 
 #[test]
-fn scoped_global_key_registration_contracts() {
-    let cases: &[(&str, fn())] = &[
-        ("independent owners", scoped_keys_withdraw_only_their_owner),
-        (
-            "snapshot revocation",
-            scoped_keys_revoke_before_their_dispatch_turn,
-        ),
-        (
-            "stale token",
-            scoped_keys_stale_tokens_do_not_remove_new_registrations,
-        ),
-        (
-            "owner closes first",
-            scoped_keys_do_not_retain_their_manager,
-        ),
-        ("closed rejection", scoped_keys_reject_closed_owners),
-        (
-            "healthy retirement failure",
-            scoped_keys_retire_outside_borrows_and_recover,
-        ),
-        ("active unwind", scoped_keys_preserve_an_active_unwind),
-        (
-            "caught observer failure",
-            scoped_keys_preserve_a_caught_observer_failure,
-        ),
-        (
-            "self withdrawal failure",
-            scoped_keys_can_withdraw_the_current_failing_callback,
-        ),
-        (
-            "key dispatch under caught focus failure",
-            nested_keys_preserve_caught_focus_failure,
-        ),
-        (
-            "nested key failure competition",
-            nested_key_failure_preserves_caught_focus_failure,
-        ),
-    ];
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
-}
-
 fn scoped_keys_withdraw_only_their_owner() {
     let manager = FocusManager::new();
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -2032,6 +1848,7 @@ fn scoped_keys_withdraw_only_their_owner() {
     );
 }
 
+#[test]
 fn scoped_keys_revoke_before_their_dispatch_turn() {
     let manager = FocusManager::new();
     let pending = Rc::new(RefCell::new(None));
@@ -2082,6 +1899,7 @@ fn scoped_keys_revoke_before_their_dispatch_turn() {
     drop(first);
 }
 
+#[test]
 fn scoped_keys_do_not_retain_their_manager() {
     for close_first in [false, true] {
         let manager = FocusManager::new();
@@ -2104,6 +1922,7 @@ fn scoped_keys_do_not_retain_their_manager() {
     }
 }
 
+#[test]
 fn scoped_keys_stale_tokens_do_not_remove_new_registrations() {
     let manager = FocusManager::new();
     let handler: flui_interaction::focus::KeyEventHandler = Rc::new(|_| KeyEventResult::Handled);
@@ -2126,6 +1945,7 @@ fn scoped_keys_stale_tokens_do_not_remove_new_registrations() {
     );
 }
 
+#[test]
 fn scoped_keys_reject_closed_owners() {
     let manager = FocusManager::new();
     manager.close();
@@ -2179,6 +1999,7 @@ fn hostile_key_registration(
         .expect("live owner accepts hostile capture")
 }
 
+#[test]
 fn scoped_keys_retire_outside_borrows_and_recover() {
     let manager = FocusManager::new();
     let drops = Rc::new(Cell::new(0));
@@ -2197,6 +2018,7 @@ fn scoped_keys_retire_outside_borrows_and_recover() {
     );
 }
 
+#[test]
 fn scoped_keys_preserve_an_active_unwind() {
     let manager = FocusManager::new();
     let drops = Rc::new(Cell::new(0));
@@ -2230,6 +2052,7 @@ fn scoped_keys_preserve_an_active_unwind() {
     drop(healthy);
 }
 
+#[test]
 fn scoped_keys_preserve_a_caught_observer_failure() {
     let manager = FocusManager::new();
     let node = FocusNode::new();
@@ -2278,6 +2101,7 @@ fn scoped_keys_preserve_a_caught_observer_failure() {
     drop(healthy);
 }
 
+#[test]
 fn scoped_keys_can_withdraw_the_current_failing_callback() {
     let manager = FocusManager::new();
     let drops = Rc::new(Cell::new(0));
@@ -2322,10 +2146,12 @@ fn scoped_keys_can_withdraw_the_current_failing_callback() {
     drop(healthy);
 }
 
+#[test]
 fn nested_keys_preserve_caught_focus_failure() {
     nested_key_dispatch_after_focus_failure(false);
 }
 
+#[test]
 fn nested_key_failure_preserves_caught_focus_failure() {
     nested_key_dispatch_after_focus_failure(true);
 }

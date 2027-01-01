@@ -89,23 +89,7 @@ impl flui_view::ViewState<MotionProbe> for MotionProbeState {
     }
 }
 
-/// A sink that presents every frame it is given.
-struct DiscardSink;
-
-impl flui_runtime::sink::FrameSink for DiscardSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (100, 100)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _scene: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
+#[test]
 fn stopping_the_realm_mid_animation_cancels_every_run() {
     use flui_animation::Animation;
     use flui_runtime::pump::SampledClock;
@@ -160,7 +144,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         }
         runtime.enter(|runtime| {
             for id in [primary, sibling] {
-                runtime.presentation_widgets_for_test(id).draw_frame();
+                runtime.probe().widgets(id).draw_frame();
             }
         });
         let mut first = first.take().expect("primary mounted");
@@ -173,7 +157,10 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         // presentations' runs off their anchor.
         let start = web_time::Instant::now();
         for elapsed in [Duration::ZERO, Duration::from_millis(20)] {
-            let _ = runtime.pump(&mut SampledClock(start + elapsed), &mut DiscardSink);
+            let _ = runtime.pump(
+                &mut SampledClock(start + elapsed),
+                &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(100, 100),
+            );
         }
         assert!(first.controller.value() > 0.0 && first.controller.is_animating());
         assert!(next.controller.value() > 0.0 && next.controller.is_animating());
@@ -219,7 +206,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
             let before = next.controller.value();
             let _ = runtime.as_mut().expect("resident runtime").pump(
                 &mut SampledClock(start + Duration::from_millis(40)),
-                &mut DiscardSink,
+                &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(100, 100),
             );
             assert!(next.controller.value() > before, "surviving run advances");
             closing_peers.borrow_mut().push(next.controller.clone());
@@ -239,6 +226,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
     }
 }
 
+#[test]
 fn close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime() {
     let owner = OwnerHost::new();
     let first = owner
@@ -339,6 +327,7 @@ fn close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime(
         .expect("surviving authorizer works");
 }
 
+#[test]
 fn native_close_failure_preserves_first_error_and_does_not_restore_the_runtime() {
     struct Capture;
     impl Drop for Capture {
@@ -426,6 +415,7 @@ impl flui_view::ViewState<DisposeProbe> for DisposeProbeState {
 /// An incoming unwind is a held failure: a UI runtime dropped during one
 /// skips its optional callbacks (`dispose`) and the unwinding failure stays
 /// the one caught; dropped healthy, it disposes its tree (ADR-0281).
+#[test]
 fn a_runtime_dropped_during_an_unwind_skips_dispose() {
     for incoming in [false, true] {
         let runtime = runtime();
@@ -439,7 +429,7 @@ fn a_runtime_dropped_during_an_unwind_skips_dispose() {
             )
             .expect("mount dispose probe");
         let id = runtime.presentation_id();
-        runtime.enter(|runtime| runtime.presentation_widgets_for_test(id).draw_frame());
+        runtime.enter(|runtime| runtime.probe().widgets(id).draw_frame());
         let result = flui_foundation::panic::catch(move || {
             let _runtime = runtime;
             if incoming {
@@ -458,30 +448,4 @@ fn a_runtime_dropped_during_an_unwind_skips_dispose() {
             assert_eq!(disposed.get(), 1, "a healthy drop disposes the tree");
         }
     }
-}
-#[test]
-fn owner_close_contract() {
-    crate::table_test::run_table(
-        "owner_close_contract",
-        &[
-            (
-                "stopping_the_realm_mid_animation_cancels_every_run",
-                stopping_the_realm_mid_animation_cancels_every_run,
-            ),
-            (
-                "close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime",
-                close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime
-                    as fn(),
-            ),
-            (
-                "native_close_failure_preserves_first_error_and_does_not_restore_the_runtime",
-                native_close_failure_preserves_first_error_and_does_not_restore_the_runtime
-                    as fn(),
-            ),
-            (
-                "a_runtime_dropped_during_an_unwind_skips_dispose",
-                a_runtime_dropped_during_an_unwind_skips_dispose,
-            ),
-        ],
-    );
 }

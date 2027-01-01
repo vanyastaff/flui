@@ -30,7 +30,7 @@ impl TreeCounts {
             return Self::default();
         }
         let runs_frames = runtime.runs_frames();
-        let widgets = runtime.presentation_widgets_for_test(window.presentation_id());
+        let widgets = runtime.probe().widgets(window.presentation_id());
         let elements = widgets.with_element_tree(flui_view::__runtime::ElementTree::len);
         let (render_objects, semantics_nodes) =
             widgets.pipeline_owner().map_or((0, 0), |pipeline| {
@@ -44,7 +44,8 @@ impl TreeCounts {
             });
         // A frame retires the scene of a root that left; a runtime that runs none keeps it.
         let scene_nodes = runtime
-            .presentation_scene_totals_for_test(window.presentation_id())
+            .probe()
+            .scene_totals(window.presentation_id())
             .filter(|_| runs_frames)
             .map_or(0, |totals| totals.pipeline_nodes);
         Self {

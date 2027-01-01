@@ -54,6 +54,7 @@ fn counters() -> Rc<[Cell<usize>; STRIPS]> {
 ///
 /// Fails against a paint that counts what the drawing recorded: the row whose ink leaves its
 /// bound stays in the scene after it was in view, and is not in it before.
+#[test]
 pub(crate) fn a_measure_takes_the_bound_of_a_drawing_and_does_not_run_it() {
     // How far above the row its bound and its ink reach, and whether it is in the scene while
     // its box is below the window.
@@ -103,6 +104,7 @@ pub(crate) fn a_measure_takes_the_bound_of_a_drawing_and_does_not_run_it() {
 /// wherever it is.
 ///
 /// Fails against a scope that leaves what was read behind.
+#[test]
 pub(crate) fn what_a_bounded_drawing_reads_does_not_unbound_its_row() {
     fn reads(canvas: &mut Canvas) {
         let _ = (canvas.len(), canvas.bounds(), canvas.transform_matrix());
@@ -146,6 +148,7 @@ pub(crate) fn what_a_bounded_drawing_reads_does_not_unbound_its_row() {
 /// view.
 ///
 /// Fails against a measure that hands such a painter an empty canvas and takes its word.
+#[test]
 pub(crate) fn a_canvas_opened_after_a_bounded_drawing_counts_in_doubt() {
     let mut stage = rows(|_, ctx| {
         ctx.draw_within(ROW, |canvas| canvas.draw_rect(ROW, &fill()));
@@ -173,6 +176,7 @@ pub(crate) fn a_canvas_opened_after_a_bounded_drawing_counts_in_doubt() {
 ///
 /// Fails against a measure that calls a poisoned node and lifts its poison without running what
 /// panicked: every scroll out and back reports it again.
+#[test]
 pub(crate) fn a_bounded_drawing_that_panics_is_reported_once_however_often_it_hides() {
     let mut stage = rows(|i, ctx| {
         ctx.draw_within(ROW, |canvas| {
@@ -203,6 +207,7 @@ pub(crate) fn a_bounded_drawing_that_panics_is_reported_once_however_often_it_hi
 ///
 /// Fails against a recorder that keeps the bound: the last row is painted by the reach of the one
 /// before.
+#[test]
 pub(crate) fn a_bound_of_a_row_that_panics_is_not_the_next_ones() {
     let runs = counters();
     let run = Rc::clone(&runs);
@@ -227,6 +232,7 @@ pub(crate) fn a_bound_of_a_row_that_panics_is_not_the_next_ones() {
 /// excuse: the bound is the painter's word whatever is around it, and the clip belongs in the
 /// drawing.
 #[cfg(debug_assertions)]
+#[test]
 pub(crate) fn a_bound_its_ink_leaves_fails_the_paint_of_its_row() {
     fn flood(canvas: &mut Canvas) {
         canvas.draw_color(Color::rgb(255, 0, 0), BlendMode::SrcOver);
@@ -253,6 +259,7 @@ pub(crate) fn a_bound_its_ink_leaves_fails_the_paint_of_its_row() {
 ///
 /// Fails against a measure that takes the marks of a poisoned node: the row paints again and the
 /// strip stays filled, or the strip leaves the table unpainted and its next panic is news.
+#[test]
 pub(crate) fn a_mended_strip_under_a_row_that_panics_is_painted_once_the_row_is() {
     let fails = Rc::new(Cell::new(false));
     let failing = Rc::clone(&fails);
@@ -356,6 +363,7 @@ fn painted_by(painter: impl CustomPainter, foreground: Option<Rc<dyn CustomPaint
 /// those are recorded as ones a font change repaints. Its canvas is saved for it once it uses the
 /// canvas: what one painter leaves is not the next one's, and one that bounds all it draws adds no
 /// command of its own.
+#[test]
 pub(crate) fn a_bounded_painter_shapes_its_text_where_it_shows() {
     let mut stage = Stage::of_rows(Window::new(), |_| painted_by(BoundedLabel, None));
     let _ = stage.tree();

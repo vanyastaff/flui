@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
+- **Revised:** 2027-01-01: Evidence and consequences names `tests/contracts/{ownership,retarget,animated_value}.rs` directly.
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   for the sentence that the operation is exposed as `motion` only: the method is `clock.set`;
   [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §4 for what
@@ -123,24 +124,24 @@ windows of one UI runtime through different rates, pause and one-frame step.
 `starting_an_idle_bound_controller_requests_its_first_frame` and
 `starting_an_idle_presentation_animation_requests_its_first_frame` assert the
 request before any forced pump; removing run-admission demand fails both.
-`driven_controller_owns_its_seat_and_run` covers same-status restarts, rate pause
+`crates/flui-animation/tests/contracts/ownership.rs` covers same-status restarts, rate pause
 and resume, nested mute, migration, competing wake/listener failures, hook
 replacement and reentrant capture retirement.
 `curved_run_velocity_is_the_curve_slope` checks the owning controller against
 independent Bézier derivatives in both directions and at different rates.
-The `retarget_seams` table covers linear endpoints, zero duration, pausing,
+The seam tests in `crates/flui-animation/tests/contracts/retarget.rs` cover linear endpoints, zero duration, pausing,
 discontinuous curves, invalid slopes and extreme representable products.
 `controller_sources_allow_reentry_and_preserve_run_ownership` covers derivative
 reentry, stale-read refusal, competing failures and a subsequent successful run.
-`controller_retarget_is_c0_and_c1_at_the_seam` covers rejected and panicking
+The continuity tests in `crates/flui-animation/tests/contracts/retarget.rs` cover rejected and panicking
 positions, a failed completion query, retained pending rates and a subsequent
-run. `controller_retarget_frame_boundaries` compares the next registered sample
+run, and `retarget_after_a_failed_frame_uses_the_published_time` compares the next registered sample
 after a rejected frame with an independently driven controller whose time starts
 at the last published seam.
 `closed_presentation_animation_cannot_wake_a_surviving_window` proves that a
 saved clock cannot schedule a sibling after owner teardown.
 
-`owning_animated_value_contract` covers atomic components, owner release during
+`crates/flui-animation/tests/contracts/animated_value.rs` covers atomic components, owner release during
 sampling, exact-target delivery, reentrant conversion and retained deadlines.
 Owning implicit property motion admits finite components only. Non-finite initial
 optional properties are omitted; a non-finite update preserves the previous

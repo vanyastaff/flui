@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-19)
 - **Date:** 2026-11-19
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-assets/tests/network_load.rs` directly.
 - **Supersedes:** [ADR-0280](ADR-0280-http-is-a-capability-of-the-host.md) §5 for the shape of an
   image load (`load_image`, `load_network_image`, an HTTP client in `LoadServices`) and its errors
   (`AssetError::HttpUnavailable`, `Http`, `HttpStatus`), and §6 for how a network source is built
@@ -90,8 +91,7 @@ pub enum ImageLoadErrorKind {
 
 ### Confirmation
 
-- `a_client_that_panics` (`flui-assets`, in
-  `network_loads_fetch_with_the_callers_client_and_recover_after_errors`): a client that panics
+- `a_client_that_panics` (`crates/flui-assets/tests/network_load.rs`): a client that panics
   is called once, and both waiters answer `Panicked` with its message; without the containment
   the panic leaves `run_until_idle`.
 - `a_missing_file_is_an_error_and_the_next_load_succeeds`, `a_path_that_is_not_a_regular_file_is_refused`,

@@ -82,11 +82,12 @@ pub(crate) fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
     })
 }
 
-// scene_patch_damage
+// Patch footprint damage
 
 /// Lines of a width of the screen damage half of it on every side of where they lie, whatever scales
 /// them: the box a version stores of them says nothing of the screen.
-pub(crate) fn lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are() {
+#[test]
+fn lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are() {
     // One that slants, a flat one, an upright one and a dot.
     for (points, damaged) in [
         (
@@ -148,7 +149,8 @@ fn recolored_lines_damage(mesh: &flui_painting::LineMesh, expected: DamageRect) 
 
 /// Moving a boundary damages its subtree where it was and where it is, and
 /// nothing between.
-pub(crate) fn a_place_damages_the_subtree_under_both_placements() {
+#[test]
+fn a_place_damages_the_subtree_under_both_placements() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -196,7 +198,8 @@ pub(crate) fn a_place_damages_the_subtree_under_both_placements() {
 
 /// An effect whose layer changes damages every slot under it, the subtrees
 /// they name included, and leaves the entries beside it alone.
-pub(crate) fn an_effect_chain_change_damages_every_slot_under_it() {
+#[test]
+fn an_effect_chain_change_damages_every_slot_under_it() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -248,7 +251,8 @@ pub(crate) fn an_effect_chain_change_damages_every_slot_under_it() {
 /// A leader whose boundary moves to another parent moves its follower: the
 /// follower is resolved after the operations and damaged under its old and
 /// new transform, though its own boundary was not touched.
-pub(crate) fn a_follower_resolves_after_its_leaders_boundary_moves_parents() {
+#[test]
+fn a_follower_resolves_after_its_leaders_boundary_moves_parents() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -311,7 +315,8 @@ pub(crate) fn a_follower_resolves_after_its_leaders_boundary_moves_parents() {
 /// A follower resolves against the leader the scene draws: a leader of the
 /// same link in a published node no slot reaches never shadows it, so moving
 /// the attached leader moves the follower's footprint.
-pub(crate) fn an_unattached_leader_never_shadows_the_attached_one() {
+#[test]
+fn an_unattached_leader_never_shadows_the_attached_one() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -367,7 +372,8 @@ pub(crate) fn an_unattached_leader_never_shadows_the_attached_one() {
 
 /// A clip layer that does not clip leaves what it holds outside its shape drawn, so a change
 /// there is damaged.
-pub(crate) fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
+#[test]
+fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
     let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 50.0);
     for clip in [
         Effect::from(ClipRectLayer::new(rect, Clip::None)),
@@ -407,7 +413,8 @@ pub(crate) fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
 /// group captures. The same filters without a group leave the far one alone,
 /// and damage that reaches the near member only through an ungrouped filter
 /// it grew over still takes the group.
-pub(crate) fn damage_under_one_backdrop_group_member_takes_every_member() {
+#[test]
+fn damage_under_one_backdrop_group_member_takes_every_member() {
     // (case, grouped, an ungrouped filter between the card and the member)
     for (case, grouped, through) in [
         ("grouped", true, false),
@@ -472,7 +479,8 @@ pub(crate) fn damage_under_one_backdrop_group_member_takes_every_member() {
 /// A magnifier's bilinear read reaches half a source pixel past its source
 /// before the map spreads it: a 10× linear magnifier over 10..20 draws
 /// 95..205, and moving it damages all of that.
-pub(crate) fn a_magnifier_damages_its_sampling_fringe() {
+#[test]
+fn a_magnifier_damages_its_sampling_fringe() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -513,7 +521,8 @@ pub(crate) fn a_magnifier_damages_its_sampling_fringe() {
 /// and 2 down draws it up to 98 − 8 = 90. A repaint of the box damages that
 /// far, and the cull keeps the node there. A box that ends on a pixel edge
 /// shows only as far as its last whole pixel draws (86).
-pub(crate) fn a_magnifier_reads_a_partly_covered_source_pixel_whole() {
+#[test]
+fn a_magnifier_reads_a_partly_covered_source_pixel_whole() {
     let magnifier = || ImageFilter::try_magnify(Point::new(98.0, 20.0), 8.0).expect("a magnifier");
     let stretch = || ImageFilter::Transform {
         transform: ImageTransform::try_scale_about(Point::new(98.0, 20.0), 8.0, 2.0)
@@ -579,7 +588,8 @@ pub(crate) fn a_magnifier_reads_a_partly_covered_source_pixel_whole() {
 /// that draws resolves at depth 0, so a chain of seventeen followers, each
 /// leader after the first inside the follower before it, still draws, and
 /// moving the first leader damages it.
-pub(crate) fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
+#[test]
+fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -634,7 +644,8 @@ pub(crate) fn a_follower_at_the_nesting_limit_damages_what_it_draws() {
 
 /// A clip on the leader's branch hides a follower under `LeaderClip::Hide`
 /// without changing its transform: the follower's footprint is damaged.
-pub(crate) fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() {
+#[test]
+fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -695,7 +706,8 @@ pub(crate) fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() 
 /// with its leader's clips and the patch names the boundary of both; a clip replaced over the
 /// leader hides it, and only then is the place it stood in damaged. As much with every follower
 /// resolved as with those passed over.
-pub(crate) fn an_effect_replaced_beside_followers_moves_none() {
+#[test]
+fn an_effect_replaced_beside_followers_moves_none() {
     // A child boundary in the effect may hold a follower or a leader, so the followers are then
     // passed over one by one.
     for (unshared, holds_slot) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -780,7 +792,8 @@ pub(crate) fn an_effect_replaced_beside_followers_moves_none() {
 
 /// An effect that turns over a child boundary moves the follower of a leader in there, though its
 /// own content holds neither of the two.
-pub(crate) fn an_effect_replaced_over_a_nested_leader_moves_its_follower() {
+#[test]
+fn an_effect_replaced_over_a_nested_leader_moves_its_follower() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -830,7 +843,8 @@ pub(crate) fn an_effect_replaced_over_a_nested_leader_moves_its_follower() {
 /// A pair in one boundary stands the same against each other whatever holds the boundary, but
 /// shows on the surface only while the root reaches it: a patch that slots the boundary, or leaves
 /// it out, moves its follower.
-pub(crate) fn a_boundary_slotted_or_left_out_moves_its_followers() {
+#[test]
+fn a_boundary_slotted_or_left_out_moves_its_followers() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -865,7 +879,8 @@ pub(crate) fn a_boundary_slotted_or_left_out_moves_its_followers() {
 /// A follower that starts to hide with its leader's clip, nothing over the leader changed, takes
 /// with it one that stands by a leader in its subtree, and brings it back when it hides no more:
 /// each time the second one has moved, and the place it stood in or comes to is damaged.
-pub(crate) fn a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds() {
+#[test]
+fn a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds() {
     let (outer, inner) = (LayerLink::new(), LayerLink::new());
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -929,7 +944,8 @@ pub(crate) fn a_follower_that_starts_to_hide_moves_the_followers_of_what_it_hold
 
 /// A follower its leader's clip hides is drawn nowhere, but its boundary's bound holds it where it
 /// would stand: the bound follows the leader all the same.
-pub(crate) fn a_hidden_follower_moves_the_bound_that_holds_it() {
+#[test]
+fn a_hidden_follower_moves_the_bound_that_holds_it() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -972,7 +988,8 @@ pub(crate) fn a_hidden_follower_moves_the_bound_that_holds_it() {
 /// hides takes with it the leader inside it, and so another follower that
 /// escapes clips: the second follower's footprint is damaged, though only
 /// the first one's leader branch changed.
-pub(crate) fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
+#[test]
+fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
     let (outer, inner) = (LayerLink::new(), LayerLink::new());
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -1047,7 +1064,8 @@ pub(crate) fn a_hidden_follower_hides_the_followers_of_the_leader_inside_it() {
 /// content (ADR-0447 §5): a move of its boundary damages where that kernel
 /// lands on the surface, even when the shrunk content itself lies off it, and
 /// nothing when the kernel does not reach the surface either.
-pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
+#[test]
+fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
     for (radius, reaches) in [(2_000.0, true), (500.0, false)] {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
@@ -1100,7 +1118,8 @@ pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_shrunk_kernel() {
 /// A boundary of thirty thousand nested effects publishes and moves on a
 /// thread of 256 KiB of stack: its footprint folds the chain without
 /// recursion.
-pub(crate) fn a_deep_effect_chain_applies_without_recursion() {
+#[test]
+fn a_deep_effect_chain_applies_without_recursion() {
     const DEPTH: u32 = 30_000;
     std::thread::Builder::new()
         .stack_size(256 * 1024)
@@ -1146,7 +1165,8 @@ pub(crate) fn a_deep_effect_chain_applies_without_recursion() {
 /// A clip around a filter under a shrinking effect bounds what the filter's
 /// kernel draws there, not the shrunk content alone: moving the boundary
 /// damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
+#[test]
+fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -1199,7 +1219,8 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_kernel() {
 /// The same clip over a shrunk filter when the filter arrives in a slotted
 /// child: growing the parent's bounds keeps its kernel through the
 /// clip, so moving the parent damages the clipped dilation.
-pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
+#[test]
+fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -1262,7 +1283,8 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_kernel() {
 /// moves, never a pass over the chunks, and each version's entries once
 /// when a chunk under them changes. A blur of 1 reaches 6 pixels, so the fifty
 /// reach 300 of the 490 between the chunks and the far node.
-pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
+#[test]
+fn filter_inputs_are_read_once_the_damage_reaches_them() {
     const FILTERS: u32 = 50;
     const CHUNKS: u32 = 200;
     let mut owner = SceneOwner::new();
@@ -1342,7 +1364,8 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
 /// links and none over a kept one: two thousand sibling followers read
 /// nothing when another node moves, and each side's links once when their
 /// boundary is republished.
-pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
+#[test]
+fn sibling_followers_pair_in_one_pass_over_their_links() {
     const FOLLOWERS: u32 = 2_000;
     let links: Vec<LayerLink> = (0..4).map(|_| LayerLink::new()).collect();
     let crowd = |extra: u32| {
@@ -1391,7 +1414,8 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
 /// A follower whose leader leaves the scene is drawn where it stands alone, or
 /// nowhere: the patch that republishes the leader's boundary without it names
 /// no node over the follower, and still damages the place it leaves.
-pub(crate) fn a_follower_whose_leader_leaves_damages_both_places() {
+#[test]
+fn a_follower_whose_leader_leaves_damages_both_places() {
     for shown in [true, false] {
         let link = LayerLink::new();
         let mut owner = SceneOwner::new();
@@ -1441,7 +1465,8 @@ pub(crate) fn a_follower_whose_leader_leaves_damages_both_places() {
 /// A patch off the chain of every follower and of its leader resolves none of
 /// them, a thousand in one boundary or not; one that moves the boundary the
 /// leaders stand in resolves each and damages where it came from and went.
-pub(crate) fn a_patch_off_every_chain_resolves_no_follower() {
+#[test]
+fn a_patch_off_every_chain_resolves_no_follower() {
     const PAIRS: u32 = 1_000;
     let links: Vec<LayerLink> = (0..PAIRS).map(|_| LayerLink::new()).collect();
     let mut owner = SceneOwner::new();
@@ -1511,7 +1536,8 @@ pub(crate) fn a_patch_off_every_chain_resolves_no_follower() {
 /// boundary under a 0.01 scale over 10 000..10 100, draws over the device
 /// span given, and moving the boundary by one device pixel damages both
 /// ends of it.
-pub(crate) fn nested_filter_kernels_add_along_the_chain() {
+#[test]
+fn nested_filter_kernels_add_along_the_chain() {
     let dilate = || ImageFilter::dilate(FilterLength::new(2_000.0));
     let blur = || ImageFilter::blur(FilterLength::new(500.0));
     let magnify = || {
@@ -1590,7 +1616,8 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
 /// before, resolve at most once in each version (24 resolutions), whether or not they hide with their
 /// leader's clips, where both chains taken from the surface resolve every enclosing follower again
 /// (531 440).
-pub(crate) fn nested_followers_resolve_below_their_common_ancestor() {
+#[test]
+fn nested_followers_resolve_below_their_common_ancestor() {
     for clip in [LeaderClip::Escape, LeaderClip::Hide] {
         nested_followers_resolve_once(clip);
     }
@@ -1642,7 +1669,8 @@ fn nested_followers_resolve_once(clip: LeaderClip) {
 
 /// A patch that changes no pixel damages nothing: a content republished
 /// with the same entries, or a change to a node the root does not reach.
-pub(crate) fn a_patch_that_changes_no_pixel_damages_nothing() {
+#[test]
+fn a_patch_that_changes_no_pixel_damages_nothing() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -1677,7 +1705,8 @@ pub(crate) fn a_patch_that_changes_no_pixel_damages_nothing() {
 
 /// Damage that meets what a backdrop blur reads takes the backdrop and its
 /// reach, though the backdrop itself did not change (ADR-0304 §6).
-pub(crate) fn damage_under_a_backdrop_takes_what_it_reads() {
+#[test]
+fn damage_under_a_backdrop_takes_what_it_reads() {
     let leaf = |version: ContentVersion| {
         let mut content = BoundaryContent::builder();
         content.chunk(chunk(2, version, Rect::from_xywh(190.0, 190.0, 20.0, 20.0)));
@@ -1719,7 +1748,8 @@ pub(crate) fn damage_under_a_backdrop_takes_what_it_reads() {
 /// entry that draws it, closed over the backdrop that reads one of them, and
 /// nothing else: not a sibling, not an unattached node that draws it, nothing
 /// for a texture no entry draws (ADR-0304 §9).
-pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
+#[test]
+fn a_texture_frame_damages_the_footprint_of_its_users() {
     let (texture, other) = (
         flui_painting::paint::TextureId::new(7),
         flui_painting::paint::TextureId::new(8),
@@ -1825,7 +1855,8 @@ pub(crate) fn a_texture_frame_damages_the_footprint_of_its_users() {
 /// [`RasterBase::damage_for`] answers a frame's whole damage: what its patch damaged, the users of
 /// the textures with a new image, and the threshold over both. Every host asks it alone
 /// (ADR-0304 §9).
-pub(crate) fn a_frame_s_damage_is_composed_in_one_place() {
+#[test]
+fn a_frame_s_damage_is_composed_in_one_place() {
     let (texture, unused) = (
         flui_painting::paint::TextureId::new(7),
         flui_painting::paint::TextureId::new(8),
@@ -1922,7 +1953,8 @@ pub(crate) fn a_frame_s_damage_is_composed_in_one_place() {
 
 /// A version draws a texture when an attached entry draws it: a loose
 /// node's draw and a texture nothing names draw nothing.
-pub(crate) fn a_version_draws_only_the_textures_of_attached_users() {
+#[test]
+fn a_version_draws_only_the_textures_of_attached_users() {
     let (attached, loose_only, unnamed) = (
         flui_painting::paint::TextureId::new(7),
         flui_painting::paint::TextureId::new(9),
@@ -2929,7 +2961,8 @@ pub(crate) fn a_row_is_damaged_where_its_own_list_showed_it() {
 /// kept by a cull of that pixel and
 /// damaged in it, where its exact geometry misses the clip: the
 /// renderer shows the node's ink there at the product of both coverages.
-pub(crate) fn damage_under_a_fractional_clip_edge_takes_the_shared_pixel() {
+#[test]
+fn damage_under_a_fractional_clip_edge_takes_the_shared_pixel() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -3043,7 +3076,8 @@ fn content_clip_repaint(
     }
 }
 
-pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
+#[test]
+fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
     let column = Rect::from_ltrb(89.0, 4.0, 90.0, 28.0);
     // (row, the clip's left edge, the box's right edge)
     for (name, left, right) in [
@@ -3087,7 +3121,8 @@ pub(crate) fn a_clip_in_a_nodes_own_content_keeps_the_pixel_it_shares() {
     }
 }
 
-pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares() {
+#[test]
+fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares() {
     for (name, transform, clip, boxed, pixels) in [
         // The clip's edge at 179.2 lands at 89.6 and the box's at 178.1 at
         // 89.05: 1.1 apart in their space, one pixel on the surface.
@@ -3139,7 +3174,8 @@ pub(crate) fn a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixe
 
 /// The bound a node stores of what stands under a perspective is anywhere, so a cull inside the
 /// clip there enters the node, though the clip cuts its box away whole.
-pub(crate) fn a_node_with_a_perspective_is_entered_by_every_cull() {
+#[test]
+fn a_node_with_a_perspective_is_entered_by_every_cull() {
     for (entry, kept) in [(3, true), (2, false)] {
         let mut transform = Matrix4::IDENTITY;
         // x feeds w, which divides what it maps, or z, which the plane drops.
@@ -3158,7 +3194,8 @@ pub(crate) fn a_node_with_a_perspective_is_entered_by_every_cull() {
 /// its ink in, where the map above them turns the two: such a pixel can touch
 /// the clip and the ink beside the corner of what they share, and between the
 /// two where they share nothing.
-pub(crate) fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows() {
+#[test]
+fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows() {
     use std::f64::consts::FRAC_PI_4;
     let turned = |x: f64, across: f64| {
         Matrix4::translation(x, 10.0, 0.0)
@@ -3240,7 +3277,8 @@ pub(crate) fn a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows
 /// space, one pixel on the surface. The fold takes the scale the follower
 /// resolves to, so the cull keeps the follower's node and a move of the
 /// leader damages the pixel it leaves and the one it comes to.
-pub(crate) fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
+#[test]
+fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     let scale = 0.5;
     let local = 1.0 / scale;
     let link = LayerLink::new();
@@ -3315,7 +3353,8 @@ pub(crate) fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
 /// clip's edge, in the pixel the edge
 /// covers in part: the repaint grows the holder's bound by the
 /// strip, so a cull of that pixel keeps the holder.
-pub(crate) fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shares() {
+#[test]
+fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shares() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -3378,7 +3417,8 @@ enum ClipMove {
     /// A composited-layer update replaces the clip alone.
     Update,
 }
-pub(crate) fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() {
+#[test]
+fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() {
     // Edges on the surface, under the ancestors' scales: under 0.5 the box
     // ends 1.1 short of the clip in the holder's space, under two of 0.5 2.2
     // short, one pixel on the surface either way.
@@ -3467,7 +3507,8 @@ pub(crate) fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() 
     }
 }
 
-pub(crate) fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
+#[test]
+fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
     // A viewport 100 high, scrolled by 37.5, over rows 20 high: row 3 lies
     // inside it, row 6 across its lower edge, rows 7 and 8 below it.
     let rows = 10;
@@ -3549,7 +3590,8 @@ pub(crate) fn a_repaint_in_a_scrolled_viewport_damages_only_what_it_shows() {
 /// the same, and a move of it damages the pixel it leaves and the one it comes to.
 ///
 /// Fails against a stored bound that takes a device pixel as no wider than a unit.
-pub(crate) fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
+#[test]
+fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() {
     for scale in [0.5, 0.25, 0.1] {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
@@ -3609,7 +3651,8 @@ pub(crate) fn an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares() 
 /// clip between the two.
 ///
 /// Fails against a reach taken by the longer axis, which meets the pixels further out.
-pub(crate) fn a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box() {
+#[test]
+fn a_blur_under_a_scale_of_the_axes_apart_is_scaled_with_its_box() {
     let blurred = |version: ContentVersion| {
         let mut canvas = Canvas::new();
         let blur = MaskFilter::blur(BlurStyle::Normal, 5.0).expect("a positive sigma");
@@ -3729,7 +3772,8 @@ fn under_transform(layer: TransformLayer, chunk: &Arc<Chunk>) -> BoundaryContent
 /// footprint with the pixel a moving translation carries, whichever way the
 /// motion flips (ADR-0425 §3, §7). A matrix whose depth or common scale does
 /// not reach the plane is a translation there too, and is carried as one.
-pub(crate) fn a_motion_flip_damages_the_scope_once() {
+#[test]
+fn a_motion_flip_damages_the_scope_once() {
     let mut doubled = Matrix4::translation(10.25, 20.5, 0.0);
     for entry in &mut doubled.m {
         *entry *= 2.0;
@@ -3775,7 +3819,8 @@ pub(crate) fn a_motion_flip_damages_the_scope_once() {
 /// device pixel the engine carries it by: a chunk of the content inside the
 /// layer, a child boundary placed under it, and that child repainted alone,
 /// and the cull keeps the child for that pixel (ADR-0425 §3).
-pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
+#[test]
+fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -3910,7 +3955,8 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
 /// src/damage/differ.rs
 /// -                Layer::Popup(_) => continue,
 /// ```
-pub(crate) fn a_popups_subtree_reaches_nothing_of_its_window() {
+#[test]
+fn a_popups_subtree_reaches_nothing_of_its_window() {
     let page = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
     let popup = flui_foundation::IdMint::new().next().expect("an id");
     let mut owner = SceneOwner::new();
@@ -3953,7 +3999,8 @@ pub(crate) fn a_popups_subtree_reaches_nothing_of_its_window() {
 /// over, and nothing outside it: the subtree can show anywhere on the mesh, and is not drawn at
 /// its place in the boundary's space (ADR-0438). The child here is laid out across the
 /// viewport's right edge and repaints a corner square inside it.
-pub(crate) fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
+#[test]
+fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
     let viewport = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
     let bounds = Rect::from_xywh(100.0, 100.0, 400.0, 80.0);
     let mut owner = SceneOwner::new();
@@ -4100,7 +4147,8 @@ pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
 /// A range that ends elsewhere inside the same rectangle moves the follower
 /// at its end, and both places are damaged; the same parts published again in
 /// another `Arc` damage nothing.
-pub(crate) fn a_range_that_ends_elsewhere_damages_the_follower_at_its_end() {
+#[test]
+fn a_range_that_ends_elsewhere_damages_the_follower_at_its_end() {
     let link = LayerLink::new();
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();

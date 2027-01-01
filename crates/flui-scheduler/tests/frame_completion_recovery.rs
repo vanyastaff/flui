@@ -284,7 +284,8 @@ const CASES: &[&str] = &[
 ];
 /// Runs every case in this process: no case aborts, since each envelope
 /// holds at most one armed capture (ADR-0281).
-pub(crate) fn completion_wake_ownership_and_recovery() {
+#[test]
+fn completion_wake_ownership_and_recovery() {
     let failures: Vec<&str> = CASES
         .iter()
         .copied()

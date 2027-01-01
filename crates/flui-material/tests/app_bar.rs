@@ -54,7 +54,8 @@ fn leading_icon_buttons(t: &mut Tester) -> usize {
 /// The implied `BackButton` is found by its name, the localized "Back" (Flutter 3.50.1's
 /// `MaterialLocalizations.backButtonTooltip`), and the tap pops it off the screen before the
 /// end's audit reads the window.
-pub fn tapping_the_implied_back_button_pops_the_route() {
+#[test]
+fn tapping_the_implied_back_button_pops_the_route() {
     let router: Rc<RefCell<Option<RouterHandle<Screen>>>> = Rc::default();
     let home: Rc<RefCell<Option<PageHandle>>> = Rc::default();
     let pages = {
@@ -107,7 +108,8 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
 /// as Flutter 3.50.1 names it by `MaterialLocalizations.backButtonTooltip`: "Back" with no
 /// `Localizations` above it, "Zurück" under a German one. The other language's name finds no
 /// button.
-pub fn a_back_button_is_named_in_the_ambient_language() {
+#[test]
+fn a_back_button_is_named_in_the_ambient_language() {
     use flui_material::BackButton;
 
     let button = || Theme::new(ThemeData::light(), BackButton::new().on_pressed(|_ctx| {}));
@@ -137,7 +139,8 @@ pub fn a_back_button_is_named_in_the_ambient_language() {
 /// Under a right-to-left `Directionality` the toolbar runs from the right: the
 /// leading slot takes the right edge, the title starts 16 from it, and the
 /// actions sit at the left edge. The action is a 40-wide box whose label fills it.
-pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
+#[test]
+fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::{Directionality, SizedBox};
 
@@ -191,7 +194,8 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
 /// -                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
 /// +                    Padding::new(EdgeInsets::symmetric(0.0, TITLE_SPACING)).child(
 /// ```
-pub fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
+#[test]
+fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::{Directionality, SizedBox};
 
@@ -240,7 +244,8 @@ pub fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
 
 /// With no title the actions still stand at the end edge, in both directions and with or
 /// without a leading slot.
-pub fn actions_without_a_title_stay_at_the_end_edge() {
+#[test]
+fn actions_without_a_title_stay_at_the_end_edge() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::{Directionality, SizedBox};
 
@@ -271,7 +276,8 @@ pub fn actions_without_a_title_stay_at_the_end_edge() {
 
 /// The title is the screen's top-level heading: a screen reader announces it
 /// as "heading level 1" and its heading navigation lands on it.
-pub fn the_title_announces_as_a_level_one_heading() {
+#[test]
+fn the_title_announces_as_a_level_one_heading() {
     let mut t = Tester::mount_in(
         Theme::new(ThemeData::light(), AppBar::new().title(Text::new("Inbox"))),
         TestWindow::new(WindowSpec::new(400, 64)),
@@ -287,7 +293,8 @@ pub fn the_title_announces_as_a_level_one_heading() {
 /// toolbar, which stands as high at every scale: 28 of a 56 px bar at the authored size, 56 at
 /// twice and still at three times. It stays the same element as the scale passes the limit, and one
 /// longer than its room ends at an ellipsis on that line.
-pub fn a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar() {
+#[test]
+fn a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar() {
     use flui_sdk::widgets::Column;
 
     let long = "Invoices of every customer since the beginning of the year";
@@ -339,7 +346,8 @@ fn a_title_at(media: MediaQueryData, toolbar_height: f64, title: impl IntoView) 
 /// A phone's system answers each size by itself, where no one factor says how large the text is: the
 /// title stops at the toolbar's height all the same. A bar lower than a line of the title as authored
 /// shows it as authored, whichever way the text is sized.
-pub fn a_title_stops_at_the_toolbar_however_the_text_is_sized() {
+#[test]
+fn a_title_stops_at_the_toolbar_however_the_text_is_sized() {
     use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_sdk::painting::TextSizing;
 
@@ -378,7 +386,8 @@ pub fn a_title_stops_at_the_toolbar_however_the_text_is_sized() {
 
 /// The bar keeps the title clear of the top inset, so the title is told of none: a `SafeArea` in it
 /// takes no more of the toolbar, whether the text has passed the limit or not.
-pub fn a_title_is_told_of_no_inset_the_bar_took() {
+#[test]
+fn a_title_is_told_of_no_inset_the_bar_took() {
     use flui_sdk::painting::TextSizing;
     use flui_sdk::widgets::SafeArea;
 
@@ -399,7 +408,8 @@ pub fn a_title_is_told_of_no_inset_the_bar_took() {
 
 /// The clock over an app bar is seen on the bar's own background, whatever the theme: the bar
 /// names dark icons or light ones, and a background one sees through is that of the theme's surface.
-pub fn the_bar_names_the_icons_seen_on_its_background() {
+#[test]
+fn the_bar_names_the_icons_seen_on_its_background() {
     use flui_objects::RenderAnnotatedRegion;
     use flui_sdk::painting::styling::Color;
     use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
@@ -445,7 +455,8 @@ pub fn the_bar_names_the_icons_seen_on_its_background() {
 }
 
 /// A page that has a picture under the bar names the icons itself, on a sliver bar too.
-pub fn a_page_names_the_icons_over_its_picture() {
+#[test]
+fn a_page_names_the_icons_over_its_picture() {
     use flui_material::SliverAppBar;
     use flui_objects::RenderAnnotatedRegion;
     use flui_sdk::platform::SystemUiOverlayStyle;
@@ -503,7 +514,8 @@ impl StatelessView for Drawers {
 
 /// A bar shows a menu button at its start for the scaffold's drawer and, with no actions of its
 /// own, one at its end for the end drawer. Each opens its drawer, and goes with it.
-pub fn a_bar_implies_a_button_for_each_drawer_of_its_scaffold() {
+#[test]
+fn a_bar_implies_a_button_for_each_drawer_of_its_scaffold() {
     let page = |start, end, bar| Drawers { start, end, bar };
     let bar = || AppBar::new().title(Text::new("Title"));
     let menus = |t: &mut Tester| -> Vec<flui_protocol::tree::Rect> {
@@ -571,7 +583,8 @@ pub fn a_bar_implies_a_button_for_each_drawer_of_its_scaffold() {
 
 /// On a page that can pop, the drawer's button stands where the way back would; an end drawer's
 /// stands at the other end and leaves it.
-pub fn a_drawers_button_takes_the_place_of_the_way_back() {
+#[test]
+fn a_drawers_button_takes_the_place_of_the_way_back() {
     for (start, end, names) in [
         (false, false, ["Back"].as_slice()),
         (true, false, &["Open navigation menu"]),

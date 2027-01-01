@@ -889,10 +889,10 @@ impl Action<SelectAllTextIntent> for AreaAction {
 impl Action<CopySelectionTextIntent> for AreaAction {
     fn is_enabled(&self, intent: &CopySelectionTextIntent) -> bool {
         *intent == CopySelectionTextIntent::Copy
-            && self
-                .0
-                .upgrade()
-                .is_some_and(|model| model.selection.borrow().is_some())
+            && self.0.upgrade().is_some_and(|model| {
+                model.clipboard.borrow().is_some()
+                    && model.selected_text().is_some_and(|text| !text.is_empty())
+            })
     }
 
     fn invoke(

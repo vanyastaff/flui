@@ -105,7 +105,8 @@ fn rescaling_one_window_leaves_the_other(
 /// The largest ratio a screen can have is a scale the window takes: its
 /// metrics stay finite and its bounds follow. A ratio outside that range is
 /// not a `DevicePixelRatio`, so no window is asked for one.
-pub(crate) fn the_largest_ratio_a_screen_can_have_is_a_scale_the_window_takes() {
+#[test]
+fn the_largest_ratio_a_screen_can_have_is_a_scale_the_window_takes() {
     let (mut host, window, _) = two_windows();
     host.set_scale_factor(
         window,
@@ -129,11 +130,13 @@ pub(crate) fn the_largest_ratio_a_screen_can_have_is_a_scale_the_window_takes() 
     );
 }
 
-pub(crate) fn rescaling_a_secondary_window_updates_only_its_semantics_bounds() {
+#[test]
+fn rescaling_a_secondary_window_updates_only_its_semantics_bounds() {
     rescaling_one_window_leaves_the_other(|primary, secondary| (secondary, primary));
 }
 
-pub(crate) fn rescaling_the_primary_window_updates_only_its_semantics_bounds() {
+#[test]
+fn rescaling_the_primary_window_updates_only_its_semantics_bounds() {
     rescaling_one_window_leaves_the_other(|primary, secondary| (primary, secondary));
 }
 
@@ -158,7 +161,8 @@ impl flui_view::prelude::StatelessView for MediaQueryReader {
 /// A widget under a secondary window reads that window's own `MediaQuery`
 /// (its size and scale, not the primary's), and rebuilds with the new ratio
 /// when the window moves to another monitor.
-pub(crate) fn a_secondary_window_publishes_its_own_media_query() {
+#[test]
+fn a_secondary_window_publishes_its_own_media_query() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
     let second = host.open_window(HeadlessWindow::new(60, 30));
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -194,7 +198,8 @@ pub(crate) fn a_secondary_window_publishes_its_own_media_query() {
 /// A window opened at a scale presents at it from its first frame, the primary window and one
 /// opened beside it alike: its widgets read the ratio at their first build and its semantics
 /// carry bounds in its device pixels, with no change reported.
-pub(crate) fn a_window_opened_at_a_scale_presents_at_it_from_its_first_frame() {
+#[test]
+fn a_window_opened_at_a_scale_presents_at_it_from_its_first_frame() {
     let two = flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range");
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24).with_scale_factor(two));
     let primary = host.primary_window();

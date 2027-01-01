@@ -66,15 +66,18 @@ fn hover() -> PointerEvent {
     event
 }
 
-pub(crate) fn mouse_motion_precedes_keyboard_without_a_frame() {
+#[test]
+fn mouse_motion_precedes_keyboard_without_a_frame() {
     assert_motion_keyboard_order(PointerKind::Mouse, false, false, false);
 }
 
-pub(crate) fn ime_commit_observes_preceding_measured_motion() {
+#[test]
+fn ime_commit_observes_preceding_measured_motion() {
     assert_ime_motion_order(false);
 }
 
-pub(crate) fn runtime_keyboard_barrier_preserves_scale_contacts_and_continuity() {
+#[test]
+fn runtime_keyboard_barrier_preserves_scale_contacts_and_continuity() {
     use flui_interaction::events::{make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::focus::KeyEventResult;
     use flui_interaction::testing::input::KeyEventBuilder;
@@ -164,7 +167,8 @@ pub(crate) fn runtime_keyboard_barrier_preserves_scale_contacts_and_continuity()
     }
 }
 
-pub(crate) fn keyboard_motion_barrier_uses_resolved_focus_owner_during_reentrant_focus_change() {
+#[test]
+fn keyboard_motion_barrier_uses_resolved_focus_owner_during_reentrant_focus_change() {
     use flui_interaction::focus::{FocusNode, KeyEventResult};
     use flui_interaction::testing::input::KeyEventBuilder;
     use flui_platform::input::keyboard::Code;
@@ -187,7 +191,7 @@ pub(crate) fn keyboard_motion_barrier_uses_resolved_focus_owner_during_reentrant
     let secondary_keys = Rc::clone(&observations);
     let node = FocusNode::new();
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &Focus::new(
                 Listener::new()
@@ -265,7 +269,8 @@ pub(crate) fn keyboard_motion_barrier_uses_resolved_focus_owner_during_reentrant
     );
 }
 
-pub(crate) fn ime_commit_survives_competing_motion_and_owner_failures() {
+#[test]
+fn ime_commit_survives_competing_motion_and_owner_failures() {
     assert_ime_motion_order(true);
 }
 
@@ -367,19 +372,23 @@ fn assert_ime_motion_order(fail: bool) {
     assert_eq!(observed.borrow().len(), 2);
 }
 
-pub(crate) fn keyboard_reads_all_frozen_contacts_after_sibling_failure() {
+#[test]
+fn keyboard_reads_all_frozen_contacts_after_sibling_failure() {
     assert_keyboard_contact_prefix(true, false, true);
 }
 
-pub(crate) fn keyboard_barrier_keeps_reentrant_contact_motion_for_the_next_round() {
+#[test]
+fn keyboard_barrier_keeps_reentrant_contact_motion_for_the_next_round() {
     assert_keyboard_contact_prefix(false, true, true);
 }
 
-pub(crate) fn keyboard_barrier_keeps_frozen_coalesced_motion_before_reentrant_replacement() {
+#[test]
+fn keyboard_barrier_keeps_frozen_coalesced_motion_before_reentrant_replacement() {
     assert_keyboard_contact_prefix(false, true, false);
 }
 
-pub(crate) fn keyboard_coalesced_prefix_survives_reentrant_capture_release() {
+#[test]
+fn keyboard_coalesced_prefix_survives_reentrant_capture_release() {
     use flui_interaction::events::{make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::focus::KeyEventResult;
     use flui_interaction::testing::input::KeyEventBuilder;
@@ -657,27 +666,33 @@ fn assert_keyboard_contact_prefix(fail: bool, reenter: bool, resampling: bool) {
     );
 }
 
-pub(crate) fn touch_motion_precedes_keyboard_without_a_frame() {
+#[test]
+fn touch_motion_precedes_keyboard_without_a_frame() {
     assert_motion_keyboard_order(PointerKind::Touch, false, false, false);
 }
 
-pub(crate) fn resampled_mouse_motion_precedes_keyboard_without_a_frame() {
+#[test]
+fn resampled_mouse_motion_precedes_keyboard_without_a_frame() {
     assert_motion_keyboard_order(PointerKind::Mouse, true, false, false);
 }
 
-pub(crate) fn resampled_touch_motion_precedes_keyboard_without_a_frame() {
+#[test]
+fn resampled_touch_motion_precedes_keyboard_without_a_frame() {
     assert_motion_keyboard_order(PointerKind::Touch, true, false, false);
 }
 
-pub(crate) fn motion_failure_keeps_following_keyboard_and_contact_terminal() {
+#[test]
+fn motion_failure_keeps_following_keyboard_and_contact_terminal() {
     assert_motion_keyboard_order(PointerKind::Touch, false, true, false);
 }
 
-pub(crate) fn keyboard_failure_keeps_preceding_motion_and_contact_terminal() {
+#[test]
+fn keyboard_failure_keeps_preceding_motion_and_contact_terminal() {
     assert_motion_keyboard_order(PointerKind::Touch, true, false, true);
 }
 
-pub(crate) fn motion_failure_precedes_competing_keyboard_failure_and_recovers() {
+#[test]
+fn motion_failure_precedes_competing_keyboard_failure_and_recovers() {
     assert_motion_keyboard_order(PointerKind::Touch, true, true, true);
 }
 
@@ -800,13 +815,14 @@ fn assert_motion_keyboard_order(
     );
 }
 
-pub(crate) fn a_secondary_contact_move_is_delivered_by_the_next_frame() {
+#[test]
+fn a_secondary_contact_move_is_delivered_by_the_next_frame() {
     let mut realm = UiRuntime::for_test();
     let secondary = install_secondary(&mut realm);
     let moves = Rc::new(Cell::new(0));
     let seen = moves.clone();
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &Listener::new()
                 .behavior(HitTestBehavior::Opaque)
@@ -837,7 +853,8 @@ pub(crate) fn a_secondary_contact_move_is_delivered_by_the_next_frame() {
     assert_eq!(moves.get(), 1, "a later frame cannot duplicate motion");
 }
 
-pub(crate) fn held_replay_preserves_hardware_history_and_drag_velocity() {
+#[test]
+fn held_replay_preserves_hardware_history_and_drag_velocity() {
     use flui_platform::EventTime;
     use flui_platform::input::pointer::{
         PointerButton, PointerButtons, PointerMove, PointerPosition, PointerPress, PointerRelease,
@@ -982,10 +999,7 @@ pub(crate) fn held_replay_preserves_hardware_history_and_drag_velocity() {
             velocities[0]
         );
         assert!(
-            realm
-                .presentation_gestures_for_test(primary)
-                .arena()
-                .is_empty(),
+            realm.probe().gestures(primary).arena().is_empty(),
             "terminal delivery retires its arena"
         );
         drop(velocities);
@@ -1009,12 +1023,13 @@ impl GestureArenaMember for AcceptLog {
     fn reject_gesture(&self, _: flui_interaction::gesture::GestureContest) {}
 }
 
-pub(crate) fn a_secondary_deferred_arena_verdict_is_delivered_by_the_next_frame() {
+#[test]
+fn a_secondary_deferred_arena_verdict_is_delivered_by_the_next_frame() {
     let mut realm = UiRuntime::for_test();
     let secondary = install_secondary(&mut realm);
     let accepted = Rc::new(Cell::new(0));
     let member = Rc::new(AcceptLog(accepted.clone()));
-    let arena = realm.presentation_gestures_for_test(secondary).arena();
+    let arena = realm.probe().gestures(secondary).arena();
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
     let _entry = arena.add(pointer, &member);
     arena.close(pointer);
@@ -1075,19 +1090,23 @@ fn queued_hover_after_transition(paused: bool, held: bool) {
     );
 }
 
-pub(crate) fn host_pause_discards_a_queued_hover_before_resume() {
+#[test]
+fn host_pause_discards_a_queued_hover_before_resume() {
     queued_hover_after_transition(true, false);
 }
 
-pub(crate) fn window_blur_keeps_a_queued_hover() {
+#[test]
+fn window_blur_keeps_a_queued_hover() {
     queued_hover_after_transition(false, false);
 }
 
-pub(crate) fn host_pause_discards_a_hover_held_before_the_first_commit() {
+#[test]
+fn host_pause_discards_a_hover_held_before_the_first_commit() {
     queued_hover_after_transition(true, true);
 }
 
-pub(crate) fn host_pause_keeps_a_completed_held_tap_for_the_first_commit() {
+#[test]
+fn host_pause_keeps_a_completed_held_tap_for_the_first_commit() {
     let mut realm = UiRuntime::for_test();
     let primary = realm.presentation_id();
     let downs = Rc::new(Cell::new(0));
@@ -1164,7 +1183,7 @@ fn failing_frame_motion_still_delivers_the_sibling(secondary_panics: bool) {
     pump(&mut realm);
     let secondary = install_secondary(&mut realm);
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &motion_probe(
                 counts[1].clone(),
@@ -1227,11 +1246,13 @@ fn failing_frame_motion_still_delivers_the_sibling(secondary_panics: bool) {
     );
 }
 
-pub(crate) fn a_panicking_primary_motion_does_not_erase_the_secondary_motion() {
+#[test]
+fn a_panicking_primary_motion_does_not_erase_the_secondary_motion() {
     failing_frame_motion_still_delivers_the_sibling(false);
 }
 
-pub(crate) fn competing_frame_motion_failures_preserve_the_first_and_recover() {
+#[test]
+fn competing_frame_motion_failures_preserve_the_first_and_recover() {
     failing_frame_motion_still_delivers_the_sibling(true);
 }
 
@@ -1353,11 +1374,13 @@ fn pause_diagnostic_failure_still_drains_motion(cancel_panics: bool) {
     );
 }
 
-pub(crate) fn a_panicking_pause_diagnostic_cannot_skip_motion_drain() {
+#[test]
+fn a_panicking_pause_diagnostic_cannot_skip_motion_drain() {
     pause_diagnostic_failure_still_drains_motion(false);
 }
 
-pub(crate) fn a_cancel_failure_precedes_a_pause_diagnostic_failure_and_recovers() {
+#[test]
+fn a_cancel_failure_precedes_a_pause_diagnostic_failure_and_recovers() {
     pause_diagnostic_failure_still_drains_motion(true);
 }
 
@@ -1386,16 +1409,18 @@ impl StatelessView for ShrinkingHoverRegion {
     }
 }
 
-pub(crate) fn a_secondary_layout_refreshes_its_stationary_hover() {
+#[test]
+fn a_secondary_layout_refreshes_its_stationary_hover() {
     let mut realm = UiRuntime::for_test();
     let secondary = install_secondary(&mut realm);
     let graph = realm
-        .presentation_widgets_for_test(secondary)
+        .probe()
+        .widgets(secondary)
         .with_build_owner(|owner| owner.signal_graph().clone());
     let enters = Rc::new(Cell::new(0));
     let exits = Rc::new(Cell::new(0));
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &ShrinkingHoverRegion {
                 width: graph.signal(20.0),
@@ -1410,9 +1435,7 @@ pub(crate) fn a_secondary_layout_refreshes_its_stationary_hover() {
     // Establish the mouse position independently of frame motion flushing:
     // this row isolates the committed-layout refresh contract.
     realm.enter(|realm| {
-        realm
-            .presentation_gestures_for_test(secondary)
-            .flush_pending_moves();
+        realm.probe().gestures(secondary).flush_pending_moves();
     });
     assert_eq!(
         (enters.get(), exits.get()),
@@ -1433,7 +1456,8 @@ pub(crate) fn a_secondary_layout_refreshes_its_stationary_hover() {
     );
 }
 
-pub(crate) fn pointer_frame_settles_a_pinch_once_for_both_contacts() {
+#[test]
+fn pointer_frame_settles_a_pinch_once_for_both_contacts() {
     use flui_interaction::events::{
         make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
     };

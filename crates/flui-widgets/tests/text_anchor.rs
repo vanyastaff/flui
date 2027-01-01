@@ -2,7 +2,7 @@
 //! [`TextFollower`] that stands by it in the frame that moves it, and a [`TextAnchorObserver`]
 //! that reports it after the frame. What a render object publishes for a place is pinned by the
 //! `text_leaders` rows of `flui-objects`, and how a follower resolves by `flui-layer`'s
-//! `follower_resolution`.
+//! `tests/follower.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

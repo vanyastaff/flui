@@ -58,7 +58,8 @@ impl ViewState<Probe> for ProbeState {
 /// A page's own element state survives a switch away and back: every page of
 /// the view stays mounted, the one scrolled away included, so `create_state`
 /// runs once across the round trip.
-pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
+#[test]
+fn an_inactive_tabs_state_survives_switching_away_and_back() {
     let created = Rc::new(Cell::new(0_u32));
     let created_for_tab_0 = Rc::clone(&created);
 
@@ -165,7 +166,8 @@ fn release(t: &mut Tester) {
 /// linear indicator with it, while the unreleased drag leaves `index` alone.
 /// Reduced motion does not hold the finger back: a drag is direct
 /// manipulation, not animation.
-pub fn a_drag_moves_the_position_and_indicator_but_not_the_index() {
+#[test]
+fn a_drag_moves_the_position_and_indicator_but_not_the_index() {
     for preference in [MotionOverride::Full, MotionOverride::Reduce] {
         let controller = TabController::new(4, 0);
         let mut t = mount_tabs_over_pages(&controller);
@@ -193,7 +195,8 @@ pub fn a_drag_moves_the_position_and_indicator_but_not_the_index() {
 
 /// Releasing a drag past half a page lets the pager settle on the next page,
 /// and only then does `index` commit to it.
-pub fn a_released_drag_commits_the_page_it_settles_on() {
+#[test]
+fn a_released_drag_commits_the_page_it_settles_on() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
 
@@ -215,7 +218,8 @@ pub fn a_released_drag_commits_the_page_it_settles_on() {
 /// A jump while the controller's own animation runs the pager stops that run
 /// synchronously; the stop must not commit the page the run was interrupted
 /// on over the index the jump just committed.
-pub fn a_jump_during_a_tab_animation_keeps_the_jumped_index() {
+#[test]
+fn a_jump_during_a_tab_animation_keeps_the_jumped_index() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
 
@@ -244,7 +248,8 @@ pub fn a_jump_during_a_tab_animation_keeps_the_jumped_index() {
 /// A controller drives at most one `TabBarView`: a second view on it is
 /// refused (its build fails into an error view) and the first keeps the
 /// position.
-pub fn a_second_view_on_one_controller_is_refused() {
+#[test]
+fn a_second_view_on_one_controller_is_refused() {
     let controller = TabController::new(2, 0);
     let mut t = Tester::mount_in(
         Theme::new(
@@ -272,7 +277,8 @@ pub fn a_second_view_on_one_controller_is_refused() {
 /// Removing the view while the controller animates a tab change keeps the
 /// committed target: tearing the pager down stops its run, and that stop is
 /// not the user settling a page.
-pub fn unmounting_the_view_mid_animation_keeps_the_committed_index() {
+#[test]
+fn unmounting_the_view_mid_animation_keeps_the_committed_index() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
 
@@ -291,7 +297,8 @@ pub fn unmounting_the_view_mid_animation_keeps_the_committed_index() {
 
 /// Removing the view while the user is dragging it ends the drag because the
 /// pager is leaving; the page it was dragged to is not a settled choice.
-pub fn unmounting_the_view_mid_drag_keeps_the_index() {
+#[test]
+fn unmounting_the_view_mid_drag_keeps_the_index() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
 
@@ -309,7 +316,8 @@ pub fn unmounting_the_view_mid_drag_keeps_the_index() {
 /// A second view refused by an attached controller leaves the holder's
 /// motion policy alone. The refused view sits under a `MediaQuery` of its own
 /// that reduces motion, as an application scopes a policy to one subtree.
-pub fn a_refused_view_does_not_change_the_holders_motion_policy() {
+#[test]
+fn a_refused_view_does_not_change_the_holders_motion_policy() {
     let controller = TabController::new(4, 0);
     let reduced = MediaQueryData {
         motion: MotionPolicy::Reduce,
@@ -341,7 +349,8 @@ pub fn a_refused_view_does_not_change_the_holders_motion_policy() {
 
 /// A view updated into a children mismatch fails its build; it must give its
 /// claim back so a correct view can take the controller.
-pub fn an_updated_view_that_fails_releases_its_claim() {
+#[test]
+fn an_updated_view_that_fails_releases_its_claim() {
     let controller = TabController::new(4, 0);
     let tree = |first: usize, second: bool| {
         let other: BoxedView = if second {
@@ -375,7 +384,8 @@ pub fn an_updated_view_that_fails_releases_its_claim() {
 /// nearest to where the pulse left the pager (a pulse short of half a page
 /// stays, one past half a page moves on) and the view settles onto it, so the
 /// position agrees with the index.
-pub fn a_wheel_pulse_settles_onto_the_committed_page() {
+#[test]
+fn a_wheel_pulse_settles_onto_the_committed_page() {
     for (pages, settled) in [(0.25, 0), (0.6, 1)] {
         let controller = TabController::new(4, 0);
         let mut t = mount_tabs_over_pages(&controller);
@@ -403,7 +413,8 @@ pub fn a_wheel_pulse_settles_onto_the_committed_page() {
 
 /// A custom curve the motion core refuses must not strand an attached pager
 /// on its old page.
-pub fn a_refused_curve_still_moves_an_attached_pager() {
+#[test]
+fn a_refused_curve_still_moves_an_attached_pager() {
     let controller = TabController::new(4, 0).with_motion(MotionSpec::Curve {
         duration: Duration::from_millis(300),
         curve: SharedCurve::new(crate::tabs::VerticalStart),
@@ -420,7 +431,8 @@ pub fn a_refused_curve_still_moves_an_attached_pager() {
 
 /// A pager whose viewport collapsed to nothing moves its page without
 /// publishing pixels; position observers still hear the change.
-pub fn a_page_change_in_a_collapsed_viewport_reaches_position_observers() {
+#[test]
+fn a_page_change_in_a_collapsed_viewport_reaches_position_observers() {
     use flui_sdk::foundation::Listenable as _;
     use flui_sdk::painting::Alignment;
     use flui_sdk::widgets::Align;
@@ -450,7 +462,8 @@ pub fn a_page_change_in_a_collapsed_viewport_reaches_position_observers() {
 /// A tab change on an attached view settles on the next frame under reduced
 /// motion, as the owned position does; under full motion it is still on its
 /// way.
-pub fn reduced_motion_settles_an_attached_view_on_the_first_frame() {
+#[test]
+fn reduced_motion_settles_an_attached_view_on_the_first_frame() {
     for (preference, settled) in [
         (MotionOverride::Full, false),
         (MotionOverride::Reduce, true),
@@ -476,7 +489,8 @@ pub fn reduced_motion_settles_an_attached_view_on_the_first_frame() {
 
 /// A view whose children do not match the controller fails its build without
 /// claiming the controller, so a correct view on it still mounts.
-pub fn a_failed_view_does_not_claim_the_controller() {
+#[test]
+fn a_failed_view_does_not_claim_the_controller() {
     let controller = TabController::new(2, 0);
     let mut t = Tester::mount_in(
         Column::new(vec![
@@ -493,7 +507,8 @@ pub fn a_failed_view_does_not_claim_the_controller() {
 /// A view removed from a controller and mounted on it again commits a
 /// released drag: the leaving of the first view's pager does not carry over
 /// to the next view's.
-pub fn a_view_mounted_again_commits_a_released_drag() {
+#[test]
+fn a_view_mounted_again_commits_a_released_drag() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
 
@@ -535,7 +550,8 @@ fn fling_to_the_next_page(t: &mut Tester) {
 /// -        !position.is_scrolling() && !position.is_held()
 /// +        !position.is_scrolling()
 /// ```
-pub fn a_finger_that_catches_the_pages_holds_them() {
+#[test]
+fn a_finger_that_catches_the_pages_holds_them() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
     fling_to_the_next_page(&mut t);
@@ -568,7 +584,8 @@ pub fn a_finger_that_catches_the_pages_holds_them() {
 /// -                let _ = tap_controller.go_to(index);
 /// +                let _ = tap_controller.animate_to(index);
 /// ```
-pub fn a_tap_on_the_selected_tab_brings_its_pages_back() {
+#[test]
+fn a_tap_on_the_selected_tab_brings_its_pages_back() {
     let controller = TabController::new(4, 0);
     let mut t = mount_tabs_over_pages(&controller);
     fling_to_the_next_page(&mut t);
@@ -587,7 +604,8 @@ pub fn a_tap_on_the_selected_tab_brings_its_pages_back() {
 /// -        let committed = self.commit(settled);
 /// +        let committed = false;
 /// ```
-pub fn a_key_that_turns_a_page_selects_its_tab() {
+#[test]
+fn a_key_that_turns_a_page_selects_its_tab() {
     let controller = TabController::new(4, 0);
     let mut t = Tester::mount_in(
         Theme::new(

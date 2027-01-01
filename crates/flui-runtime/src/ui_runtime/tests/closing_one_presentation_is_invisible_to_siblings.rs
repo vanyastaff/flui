@@ -288,7 +288,7 @@ fn run_custom_key_child(fail: bool) {
         .attach_root_widget(&root)
         .expect("custom global keys mount");
     ui_runtime
-        .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
+        .attach_root_widget_to(b, &SizedBox::square(30.0))
         .expect("B mounts");
     let mut clock = flui_foundation::ManualClock::new();
     let mut sink = ScriptedSink::new(|_, _| crate::sink::SubmitVerdict::Presented);
@@ -354,11 +354,10 @@ fn run_custom_key_child(fail: bool) {
     assert!(!ui_runtime.close_presentation_entered(a));
     // Existing state can remain retained, but the same keys must be usable by B.
     armed.store(false, Ordering::Relaxed);
+    ui_runtime.probe().widgets(b).detach_root_widget();
     ui_runtime
-        .presentation_widgets_for_test(b)
-        .detach_root_widget();
-    ui_runtime
-        .presentation_widgets_for_test(b)
+        .probe()
+        .widgets(b)
         .attach_root_widget(&root)
         .expect("B reuses both custom keys");
     ui_runtime.request_redraw();
@@ -458,12 +457,13 @@ fn run_ui_runtime_sibling_child() {
     };
     ui_runtime.attach_root_widget(&probe(0)).expect("A mounts");
     ui_runtime
-        .attach_root_widget_to_for_test(b, &probe(1))
+        .attach_root_widget_to(b, &probe(1))
         .expect("B mounts");
     for (graph, id) in graphs.iter().zip([a, b]) {
         graph.borrow_mut().replace(
             ui_runtime
-                .presentation_widgets_for_test(id)
+                .probe()
+                .widgets(id)
                 .with_build_owner(|owner| owner.signal_graph().clone()),
         );
     }
@@ -670,7 +670,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
         .attach_root_widget(&SizedBox::square(10.0))
         .expect("A root");
     ui_runtime
-        .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
+        .attach_root_widget_to(b, &SizedBox::square(30.0))
         .expect("B root");
     let a_handle = ui_runtime
         .presentations
@@ -1032,10 +1032,11 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         .attach_root_widget(&observer)
         .expect("A mounts disposal observer");
     let observer_graph = ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .with_build_owner(|owner| owner.signal_graph().clone());
     ui_runtime
-        .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
+        .attach_root_widget_to(b, &SizedBox::square(30.0))
         .expect("B mounts");
     let agent = ui_runtime
         .dev_agent_window(a, &Trail::new())
@@ -1533,11 +1534,10 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
     // Mount through the same public widget producer with A's identical key.
     // Its failed BuildOwner remains retained; explicit withdrawal must make
     // the key available to the surviving owner.
+    ui_runtime.probe().widgets(b).detach_root_widget();
     ui_runtime
-        .presentation_widgets_for_test(b)
-        .detach_root_widget();
-    ui_runtime
-        .presentation_widgets_for_test(b)
+        .probe()
+        .widgets(b)
         .attach_root_widget(&observer)
         .expect("surviving presentation mounts the reclaimed GlobalKey");
     ui_runtime.request_redraw();
@@ -1802,7 +1802,8 @@ fn a_queued_command_outliving_a_teardown_failure_does_not_abort() {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let graph = ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone());
     let signal = graph.signal(0_u32);
     let held = PanicsOnDrop("queued write capture failed");
@@ -1871,15 +1872,13 @@ fn a_close_that_holds_a_failure_detaches_once() {
         .attach_root_widget(&SizedBox::square(10.0))
         .expect("A mounts");
     ui_runtime
-        .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
+        .attach_root_widget_to(b, &SizedBox::square(30.0))
         .expect("B mounts");
     let observer = std::rc::Rc::new(DetachCounter::default());
-    ui_runtime
-        .presentation_widgets_for_test(a)
-        .with_build_owner_mut(|owner| {
-            owner.set_tree_observer(std::rc::Rc::clone(&observer)
-                as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
-        });
+    ui_runtime.probe().widgets(a).with_build_owner_mut(|owner| {
+        owner.set_tree_observer(std::rc::Rc::clone(&observer)
+            as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
+    });
     let held: Box<dyn std::any::Any + Send> = Box::new("presentation retirement failed");
     let mut held_failure = flui_foundation::panic::FirstPanic::new();
     held_failure.record(held);
@@ -1945,7 +1944,8 @@ fn a_handler_capture_sending_on_drop_is_refused() {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let graph = ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone());
     let capture = SendsOnDrop {
         sender: ui_runtime.command_sender(),

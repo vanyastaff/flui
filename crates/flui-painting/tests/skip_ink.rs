@@ -138,6 +138,7 @@ fn runs_between(
 /// -                    placed.flat_map(move |placed| placed.shown(glyph, baseline))
 /// +                    placed.flat_map(move |placed| placed.shown(glyph, baseline).map(|(shown, _)| (shown, 0.0)))
 /// ```
+#[test]
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let thick = TextDecoration::UNDERLINE
         .with_thickness(DecorationThickness::try_new(2.0).expect("a valid scale"));
@@ -277,6 +278,7 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
 
 /// Which lines a glyph breaks: an underline and an overline, not a line-through; none where the
 /// decoration says so; and none of a letter that would be left without a line.
+#[test]
 pub(crate) fn a_line_is_whole_where_it_is_asked_to_be() {
     let through = TextDecoration::LINE_THROUGH;
     let run_on = TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::None);
@@ -313,6 +315,7 @@ pub(crate) fn a_line_is_whole_where_it_is_asked_to_be() {
 /// -        TextDecorationStyle::Dotted => DOTTED + 1.0,
 /// +        TextDecorationStyle::Dotted => 1.0,
 /// ```
+#[test]
 pub(crate) fn letters_that_are_all_tails_keep_a_line() {
     for style in [
         TextDecorationStyle::Solid,
@@ -349,6 +352,7 @@ pub(crate) fn letters_that_are_all_tails_keep_a_line() {
 /// -            (TextDecorationStyle::Wavy, _) => (top, top + 2.0 * thickness),
 /// +            (TextDecorationStyle::Wavy, _) => (top - thickness, top + 2.0 * thickness),
 /// ```
+#[test]
 pub(crate) fn a_thick_line_runs_on_under_letters_without_a_tail() {
     let drawn = |style, scale, skip_ink| {
         let decoration = TextDecoration::UNDERLINE
@@ -382,6 +386,7 @@ pub(crate) fn a_thick_line_runs_on_under_letters_without_a_tail() {
 /// A line runs on under Han, kana, Bopomofo and Hangul unless every script is asked for. No
 /// bundled face has them: each is the box of a character no face has, with a cedilla of its own
 /// that reaches into the line as their glyphs do.
+#[test]
 pub(crate) fn a_line_runs_on_under_scripts_set_close_to_it() {
     let every = TextDecoration::UNDERLINE.with_skip_ink(TextDecorationSkipInk::All);
     for text in [
@@ -400,6 +405,7 @@ pub(crate) fn a_line_runs_on_under_scripts_set_close_to_it() {
 
 /// Every style leaves the same letter free, and its pattern goes on past it where it would have
 /// been: what is drawn of dots, dashes and a wave is part of what the unbroken line draws.
+#[test]
 pub(crate) fn every_style_leaves_a_tail_free() {
     let shapes = |style: TextDecorationStyle, skip_ink: TextDecorationSkipInk| {
         let decoration = TextDecoration::UNDERLINE
@@ -480,6 +486,7 @@ fn extents(commands: impl Iterator<Item = PathCommand>) -> Vec<[f64; 2]> {
 }
 
 /// A text laid out in blocks breaks its lines where the same text laid out whole does.
+#[test]
 pub(crate) fn a_long_text_breaks_its_lines_as_a_short_one_does() {
     let text = "a gap\nmy query";
     let whole = bars(&record(underlined(text), 4000.0));
@@ -501,6 +508,7 @@ pub(crate) fn a_long_text_breaks_its_lines_as_a_short_one_does() {
 
 /// Between two decorations that differ in it, whether glyphs are left free switches at the
 /// midpoint, and the colour blends as it does between two that agree.
+#[test]
 pub(crate) fn leaving_glyphs_free_switches_at_the_midpoint() {
     let styled = |skip_ink, color| {
         let decoration = TextDecoration::new(TextDecorationLines::UNDERLINE);

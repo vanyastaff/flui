@@ -11,7 +11,8 @@
 - **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
   that moves the place an attempt was laid out at asks for one more;
   2026-12-30: §2, the motion of a viewer is told by its controller; §6, a viewport holds its scroll in one layer
-  (ADR-0622) and lays out at the offset that layer holds
+  (ADR-0622) and lays out at the offset that layer holds;
+  2027-01-01: Targets and Confirmation name `crates/flui-animation/tests/contracts/run_ownership.rs` directly
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -179,7 +180,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 
 | Target | Bar | Held by | Change |
 |---|---|---|---|
-| A run's end reaches every reader | for each source and each operation that starts or ends a run on a live source, the answer a value listener read at its last notification equals `is_animating()` after the call; a disposal calls no listener | `no_change_of_run_ownership_is_silent`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, unit test of the drag's private `DragOffset` directly and through a `ProxyAnimation`, *new*, and the drag's release through the widget with the statement change, scenario | animation |
+| A run's end reaches every reader | for each source and each operation that starts or ends a run on a live source, the answer a value listener read at its last notification equals `is_animating()` after the call; a disposal calls no listener | `crates/flui-animation/tests/contracts/run_ownership.rs`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, unit test of the drag's private `DragOffset` directly and through a `ProxyAnimation`, *new*, and the drag's release through the widget with the statement change, scenario | animation |
 | A statement rebuilt per tick ends with its run | the lift, the shared-axis page, `AnimatedContainer` and the viewer (a release at zero speed and the end of a fling) each report an `at_rest` transform in the frame after the run or gesture ends | `a_rebuilt_transform_comes_to_rest_with_its_run`, scenario, *new* | statement |
 | The statement moves no pixel by itself | a moving translation carried as a layer reads as the same translation spliced as an offset | `the_transform_update_path_and_a_repaint_produce_the_same_pixels` (`tests/composited_layer_update_readback.rs:222`), with a translation row | statement |
 | Two fills or clips that share an edge off the grid | the shared row reads `[255, 0, 0]` within 2 on lavapipe in every row of the table (boxes, decorated slivers, hard clips, antialiased clips, rectangles and rounded rectangles) | `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`, facade readback; its row moves into `sliver_clip_readbacks` and the table `sliver_clip_seam_readbacks` goes | grid |
@@ -956,8 +957,8 @@ The rows of "Targets" confirm the change their last column names. Beside them:
 
 The animation change:
 
-- The table of `no_change_of_run_ownership_is_silent` has a row for each source that owns
-  runs and each operation of `controller/commands.rs` that starts or ends one, and a row in
+- `crates/flui-animation/tests/contracts/run_ownership.rs` has a test for each source that owns
+  runs and each operation of `controller/commands.rs` that starts or ends one, and a test in
   which a disposal mid-run calls no listener.
 - `a_resize_is_reported_for_each_advance_of_the_collapse` (scenario, *new*): `Dismissible`'s
   `on_resize` across the start and the end of its resize run.

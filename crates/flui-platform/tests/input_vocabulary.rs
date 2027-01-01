@@ -15,8 +15,6 @@ use flui_platform::input::pointer::{
     ScrollEvent, ScrollPhase, ScrollUnit, TangentialPressure, Twist,
 };
 
-use crate::run_table;
-
 const T0: EventTime = EventTime::from_nanos(1_000);
 
 fn mouse() -> PointerSource {
@@ -39,6 +37,7 @@ fn non_finite(quantity: Quantity) -> Result<(), InputValueError> {
     Err(InputValueError::NonFinite { quantity })
 }
 
+#[test]
 fn a_non_finite_position_is_refused() {
     for (x, y) in [
         (f64::NAN, 0.0),
@@ -53,6 +52,7 @@ fn a_non_finite_position_is_refused() {
     }
 }
 
+#[test]
 fn a_device_without_a_pressure_sensor_reads_none_not_a_default() {
     let mouse_reading = PointerSample::new(T0, position(1.0, 2.0));
     assert_eq!(mouse_reading.pressure, None);
@@ -66,6 +66,7 @@ fn a_device_without_a_pressure_sensor_reads_none_not_a_default() {
     );
 }
 
+#[test]
 fn a_non_finite_sensor_reading_is_refused() {
     assert_eq!(
         Pressure::try_new(f32::NAN).map(drop),
@@ -89,6 +90,7 @@ fn a_non_finite_sensor_reading_is_refused() {
     );
 }
 
+#[test]
 fn an_out_of_range_reading_is_refused_or_saturated() {
     assert!(matches!(
         Pressure::try_new(1.5),
@@ -128,6 +130,7 @@ fn an_out_of_range_reading_is_refused_or_saturated() {
     ));
 }
 
+#[test]
 fn periodic_angles_are_wrapped() {
     let orientation = PenOrientation::try_new(FRAC_PI_2, -FRAC_PI_2).expect("valid");
     assert!((orientation.azimuth().expect("reported azimuth") - 3.0 * FRAC_PI_2).abs() < 1e-12);
@@ -135,6 +138,7 @@ fn periodic_angles_are_wrapped() {
     assert!((0.0..TAU).contains(&twist), "{twist}");
 }
 
+#[test]
 fn partial_pen_orientation_preserves_only_reported_angles() {
     let cases = [
         (
@@ -182,6 +186,7 @@ fn partial_pen_orientation_preserves_only_reported_angles() {
     );
 }
 
+#[test]
 fn a_negative_or_non_finite_contact_size_is_refused() {
     assert!(ContactSize::try_new(Size::new(-1.0, 2.0)).is_err());
     assert_eq!(
@@ -194,6 +199,7 @@ fn a_negative_or_non_finite_contact_size_is_refused() {
     );
 }
 
+#[test]
 fn a_button_event_holds_the_button_after_a_press_and_not_after_a_release() {
     let held = PointerButtons::only(PointerButton::PRIMARY);
     let sample = PointerSample::new(T0, position(0.0, 0.0));
@@ -203,6 +209,7 @@ fn a_button_event_holds_the_button_after_a_press_and_not_after_a_release() {
     assert!(release.buttons().is_empty());
 }
 
+#[test]
 fn button_numbers_skip_the_eraser_slot() {
     for refused in [0, 6, 33] {
         assert!(PointerButton::try_from(refused).is_err(), "{refused}");
@@ -214,6 +221,7 @@ fn button_numbers_skip_the_eraser_slot() {
     assert_eq!(PointerButton::try_from(5), Ok(PointerButton::FORWARD));
 }
 
+#[test]
 fn coalesced_and_predicted_readings_are_ordered_around_the_current_one() {
     let moved = PointerMove::new(mouse(), PointerButtons::NONE, sampled_at(50))
         .with_coalesced(vec![sampled_at(40), sampled_at(10), sampled_at(60)])
@@ -236,6 +244,7 @@ fn coalesced_and_predicted_readings_are_ordered_around_the_current_one() {
     assert_eq!(moved.coalesced(), [elsewhere].as_slice());
 }
 
+#[test]
 fn a_scroll_keeps_its_unit() {
     for unit in [ScrollUnit::Lines, ScrollUnit::Pages, ScrollUnit::Pixels] {
         let delta = ScrollDelta::try_new(unit, 4.5, -2.25).expect("finite");
@@ -247,6 +256,7 @@ fn a_scroll_keeps_its_unit() {
     }
 }
 
+#[test]
 fn a_non_finite_scroll_delta_is_refused_and_zero_keeps_the_phase() {
     assert_eq!(
         ScrollDelta::try_new(ScrollUnit::Pixels, f64::NAN, 0.0).map(drop),
@@ -262,6 +272,7 @@ fn a_non_finite_scroll_delta_is_refused_and_zero_keeps_the_phase() {
     assert_eq!(ended.phase, Some(ScrollPhase::Ended));
 }
 
+#[test]
 fn a_pan_zoom_transform_is_finite_with_a_positive_scale() {
     for scale in [0.0, -2.0] {
         assert!(matches!(
@@ -291,6 +302,7 @@ fn a_pan_zoom_transform_is_finite_with_a_positive_scale() {
 /// A repeat and a key-down with no release are kinds of key-down: the event
 /// keeps the one it was built with, and a release carries neither (an
 /// auto-repeated release does not compile, `KeyState`'s doctest).
+#[test]
 fn a_repeat_and_a_missing_release_are_kinds_of_key_down() {
     for press in [KeyPress::First, KeyPress::AutoRepeat, KeyPress::Unpaired] {
         let down = KeyEvent::new(KeyState::Down(press), Key::character("a"), Code::KeyA, T0);
@@ -301,6 +313,7 @@ fn a_repeat_and_a_missing_release_are_kinds_of_key_down() {
 }
 
 /// A dead key is not a named key: it carries the accent it leaves pending.
+#[test]
 fn a_dead_key_carries_its_accent_and_no_named_key_spells_it() {
     assert_eq!(NamedKey::from_w3c("Dead"), None);
     assert!(NamedKey::ALL.iter().all(|key| key.as_str() != "Dead"));
@@ -308,6 +321,7 @@ fn a_dead_key_carries_its_accent_and_no_named_key_spells_it() {
     assert_ne!(Key::Dead(None), Key::Named(NamedKey::Unidentified));
 }
 
+#[test]
 fn character_keys_preserve_nonempty_native_text_and_refuse_empty_text() {
     // The common vocabulary admits native/authored text without applying the
     // Web producer's NFC or single-base grammar, or resolving named spellings.
@@ -325,6 +339,7 @@ fn character_keys_preserve_nonempty_native_text_and_refuse_empty_text() {
     assert_eq!(Key::from(NamedKey::Tab), Key::Named(NamedKey::Tab));
 }
 
+#[test]
 fn every_generated_key_is_found_by_its_w3c_spelling() {
     for key in NamedKey::ALL {
         assert_eq!(NamedKey::from_w3c(key.as_str()), Some(*key), "{key:?}");
@@ -334,6 +349,7 @@ fn every_generated_key_is_found_by_its_w3c_spelling() {
     }
 }
 
+#[test]
 fn event_times_subtract_without_underflow() {
     let later = EventTime::from_nanos(5_000);
     assert_eq!(
@@ -343,6 +359,7 @@ fn event_times_subtract_without_underflow() {
     assert_eq!(T0.saturating_duration_since(later), Duration::ZERO);
 }
 
+#[test]
 fn coalescing_preserves_the_latest_dispatch_and_real_history() {
     use flui_platform::input::keyboard::Modifiers;
     let old_current = sampled_at(10);
@@ -379,6 +396,7 @@ fn coalescing_preserves_the_latest_dispatch_and_real_history() {
     );
 }
 
+#[test]
 fn coalescing_transfers_only_checked_history_ownership() {
     use flui_platform::input::keyboard::Modifiers;
     let sensor = sampled_at(20).with_pressure(Pressure::try_new(0.2).expect("pressure"));
@@ -448,6 +466,7 @@ fn coalescing_transfers_only_checked_history_ownership() {
 
 /// A move that folds in every earlier one, through a stall of three whole
 /// histories, keeps the latest one, in the storage it filled.
+#[test]
 fn a_folded_history_keeps_the_latest_readings_in_its_storage() {
     const LIMIT: u64 = PointerMove::COALESCED_HISTORY_LIMIT as u64;
     let moved = |nanos| {
@@ -493,6 +512,7 @@ fn a_folded_history_keeps_the_latest_readings_in_its_storage() {
     }
 }
 
+#[test]
 fn coalescing_refuses_every_pointer_metadata_mismatch_without_mutation() {
     use flui_platform::input::pointer::{DeviceId, MismatchedPointerSource};
     let base = mouse();
@@ -519,6 +539,7 @@ fn coalescing_refuses_every_pointer_metadata_mismatch_without_mutation() {
     }
 }
 
+#[test]
 fn coalescing_keeps_distinct_current_time_readings_and_excludes_future_history() {
     let current = sampled_at(20);
     let same_time_sensor = current.with_pressure(Pressure::try_new(0.5).expect("valid pressure"));
@@ -536,6 +557,7 @@ fn coalescing_keeps_distinct_current_time_readings_and_excludes_future_history()
     assert_eq!(*newer.current(), current);
 }
 
+#[test]
 fn position_mapping_preserves_readings_and_refuses_partial_output() {
     let sample = |x| {
         PointerSample::new(T0, position(x, 2.0))
@@ -583,6 +605,7 @@ fn position_mapping_preserves_readings_and_refuses_partial_output() {
 
 /// A movement kept from another conversion, or left by a refused one, says
 /// nothing of the next: mapping into it answers what mapping afresh does.
+#[test]
 fn mapping_into_a_kept_movement_answers_what_mapping_afresh_does() {
     let mouse_move = |xs: &[f64], buttons| {
         let (current, history) = xs.split_last().expect("a current reading");
@@ -617,114 +640,8 @@ fn mapping_into_a_kept_movement_answers_what_mapping_afresh_does() {
     }
 }
 
-#[test]
-fn input_vocabulary_contract() {
-    run_table(
-        "input_vocabulary_contract",
-        &[
-            (
-                "mapping_into_a_kept_movement_answers_what_mapping_afresh_does",
-                mapping_into_a_kept_movement_answers_what_mapping_afresh_does,
-            ),
-            (
-                "position_mapping_preserves_readings_and_refuses_partial_output",
-                position_mapping_preserves_readings_and_refuses_partial_output,
-            ),
-            (
-                "a_non_finite_position_is_refused",
-                a_non_finite_position_is_refused,
-            ),
-            (
-                "a_device_without_a_pressure_sensor_reads_none_not_a_default",
-                a_device_without_a_pressure_sensor_reads_none_not_a_default,
-            ),
-            (
-                "a_non_finite_sensor_reading_is_refused",
-                a_non_finite_sensor_reading_is_refused,
-            ),
-            (
-                "an_out_of_range_reading_is_refused_or_saturated",
-                an_out_of_range_reading_is_refused_or_saturated,
-            ),
-            ("periodic_angles_are_wrapped", periodic_angles_are_wrapped),
-            (
-                "partial_pen_orientation_preserves_only_reported_angles",
-                partial_pen_orientation_preserves_only_reported_angles,
-            ),
-            (
-                "a_negative_or_non_finite_contact_size_is_refused",
-                a_negative_or_non_finite_contact_size_is_refused,
-            ),
-            (
-                "a_button_event_holds_the_button_after_a_press_and_not_after_a_release",
-                a_button_event_holds_the_button_after_a_press_and_not_after_a_release,
-            ),
-            (
-                "button_numbers_skip_the_eraser_slot",
-                button_numbers_skip_the_eraser_slot,
-            ),
-            (
-                "coalesced_and_predicted_readings_are_ordered_around_the_current_one",
-                coalesced_and_predicted_readings_are_ordered_around_the_current_one,
-            ),
-            ("a_scroll_keeps_its_unit", a_scroll_keeps_its_unit),
-            (
-                "a_non_finite_scroll_delta_is_refused_and_zero_keeps_the_phase",
-                a_non_finite_scroll_delta_is_refused_and_zero_keeps_the_phase,
-            ),
-            (
-                "a_pan_zoom_transform_is_finite_with_a_positive_scale",
-                a_pan_zoom_transform_is_finite_with_a_positive_scale,
-            ),
-            (
-                "a_pan_zoom_event_is_always_a_trackpad_gesture",
-                a_pan_zoom_event_is_always_a_trackpad_gesture,
-            ),
-            (
-                "a_repeat_and_a_missing_release_are_kinds_of_key_down",
-                a_repeat_and_a_missing_release_are_kinds_of_key_down,
-            ),
-            (
-                "a_dead_key_carries_its_accent_and_no_named_key_spells_it",
-                a_dead_key_carries_its_accent_and_no_named_key_spells_it,
-            ),
-            (
-                "character_keys_preserve_nonempty_native_text_and_refuse_empty_text",
-                character_keys_preserve_nonempty_native_text_and_refuse_empty_text,
-            ),
-            (
-                "every_generated_key_is_found_by_its_w3c_spelling",
-                every_generated_key_is_found_by_its_w3c_spelling,
-            ),
-            (
-                "event_times_subtract_without_underflow",
-                event_times_subtract_without_underflow,
-            ),
-            (
-                "coalescing_preserves_the_latest_dispatch_and_real_history",
-                coalescing_preserves_the_latest_dispatch_and_real_history,
-            ),
-            (
-                "coalescing_refuses_every_pointer_metadata_mismatch_without_mutation",
-                coalescing_refuses_every_pointer_metadata_mismatch_without_mutation,
-            ),
-            (
-                "a_folded_history_keeps_the_latest_readings_in_its_storage",
-                a_folded_history_keeps_the_latest_readings_in_its_storage,
-            ),
-            (
-                "coalescing_transfers_only_checked_history_ownership",
-                coalescing_transfers_only_checked_history_ownership,
-            ),
-            (
-                "coalescing_keeps_distinct_current_time_readings_and_excludes_future_history",
-                coalescing_keeps_distinct_current_time_readings_and_excludes_future_history,
-            ),
-        ],
-    );
-}
-
 /// A pan/zoom event is a trackpad's, whatever pointer info it was built from.
+#[test]
 fn a_pan_zoom_event_is_always_a_trackpad_gesture() {
     use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase};
     let event = PanZoomEvent::new(mouse(), T0, position(1.0, 1.0), PanZoomPhase::Start);

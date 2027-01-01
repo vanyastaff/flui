@@ -126,7 +126,8 @@ fn elements(list: &LazyList) -> Vec<ElementId> {
 
 /// Mounting keyed items, updating them in place and moving them by key all
 /// read each key from the view that carries it: no step copies one.
-pub(crate) fn keyed_lazy_items_mount_update_and_move_without_copying_a_key() {
+#[test]
+fn keyed_lazy_items_mount_update_and_move_without_copying_a_key() {
     let copies = Rc::new(Cell::new(0));
     let mut mounted = LazyList::over(&keyed_viewport(ITEM_COUNT, Order::Forward, &copies));
     let mounted_ids = elements(&mounted);
@@ -153,7 +154,8 @@ pub(crate) fn keyed_lazy_items_mount_update_and_move_without_copying_a_key() {
 
 /// A reconcile that evicts every keyed resident (the list emptied) updates
 /// none of them, so any copy of a key in that frame is the reconcile's own.
-pub(crate) fn evicting_keyed_residents_copies_no_key() {
+#[test]
+fn evicting_keyed_residents_copies_no_key() {
     let copies = Rc::new(Cell::new(0));
     let mut mounted = LazyList::over(&keyed_viewport(ITEM_COUNT, Order::Forward, &copies));
     assert_eq!(

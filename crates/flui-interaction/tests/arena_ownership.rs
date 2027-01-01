@@ -1,4 +1,4 @@
-//! ADR-0208 rows of `gesture_lifecycle_matrix`: nested composition, the
+//! ADR-0208 arena ownership contracts: nested composition, the
 //! `Sequenced` hand-off, the delay ceiling, device admission and the
 //! cancellation a claimed contact sends the rest of its route.
 
@@ -75,7 +75,8 @@ fn down(pointer: PointerId, position: Offset<f64>, kind: PointerKind) -> Pointer
 
 use GestureDisposition::{Accepted, Rejected};
 
-pub(crate) fn nested_composition_waits_on_an_enclosing_preferred_branch() {
+#[test]
+fn nested_composition_waits_on_an_enclosing_preferred_branch() {
     let arena = GestureArena::new();
     let (preferred, fallback) = arena
         .compose(GestureComposition::RequireFailure)
@@ -118,7 +119,8 @@ pub(crate) fn nested_composition_waits_on_an_enclosing_preferred_branch() {
     );
 }
 
-pub(crate) fn sequenced_hold_hands_its_won_contact_to_the_successor() {
+#[test]
+fn sequenced_hold_hands_its_won_contact_to_the_successor() {
     let arena = GestureArena::new();
     let branch = arena.sequenced().expect("sequenced composition");
     assert_eq!(
@@ -177,7 +179,8 @@ pub(crate) fn sequenced_hold_hands_its_won_contact_to_the_successor() {
 /// An earlier generation a hold kept past its Up sweeps while the same
 /// pointer's next contact is down, its hold won and its successor carried:
 /// the sweep ends only its own contest's successors.
-pub(crate) fn a_swept_earlier_generation_keeps_the_next_contacts_successors() {
+#[test]
+fn a_swept_earlier_generation_keeps_the_next_contacts_successors() {
     let arena = GestureArena::new();
     let branch = arena.sequenced().expect("sequenced composition");
     let log = Log::default();
@@ -215,7 +218,8 @@ pub(crate) fn a_swept_earlier_generation_keeps_the_next_contacts_successors() {
 ///                  }
 /// +                ArenaFollowUp::ResolveInFavorOf(_) => {}
 /// ```
-pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
+#[test]
+fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
     let arena = GestureArena::new();
     let (preferred, fallback) = arena
         .compose(GestureComposition::RequireFailure)
@@ -251,7 +255,8 @@ pub(crate) fn a_waiting_fallback_wins_once_its_preferred_member_is_gone() {
 /// +        let _ = named;
 /// +        let index: usize = None?;
 /// ```
-pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
+#[test]
+fn a_successor_votes_until_its_contact_is_handed_off() {
     for through in ["entry", "arena", "arena.resolve"] {
         for vote in [Rejected, Accepted] {
             let arena = GestureArena::new();
@@ -303,7 +308,8 @@ pub(crate) fn a_successor_votes_until_its_contact_is_handed_off() {
 /// -                .map(|carried| carried.contest.pointer()),
 /// -        );
 /// ```
-pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
+#[test]
+fn a_close_ends_the_contact_a_successor_waits_for() {
     use flui_interaction::__runtime::CloseMode;
     for (mode, told) in [
         (CloseMode::Ordinary, true),
@@ -344,7 +350,8 @@ pub(crate) fn a_close_ends_the_contact_a_successor_waits_for() {
 /// +        if false {
 ///              self.latch_motion(pointer);
 /// ```
-pub(crate) fn hover_freezes_under_a_drag_a_long_press_handed_over() {
+#[test]
+fn hover_freezes_under_a_drag_a_long_press_handed_over() {
     let clock = ManualClock::new();
     let lane = InteractionLane::try_new().expect("lane");
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -389,7 +396,8 @@ pub(crate) fn hover_freezes_under_a_drag_a_long_press_handed_over() {
     assert!(!binding.is_hover_frozen(), "the contact ended");
 }
 
-pub(crate) fn sequenced_successor_fails_with_its_hold() {
+#[test]
+fn sequenced_successor_fails_with_its_hold() {
     let arena = GestureArena::new();
     let branch = arena.sequenced().expect("sequenced composition");
     let log = Log::default();
@@ -414,7 +422,8 @@ pub(crate) fn sequenced_successor_fails_with_its_hold() {
     assert_eq!(log.borrow().last(), Some(&("competitor", Accepted)));
 }
 
-pub(crate) fn unhanded_successor_is_rejected_when_its_contact_ends() {
+#[test]
+fn unhanded_successor_is_rejected_when_its_contact_ends() {
     let arena = GestureArena::new();
     let branch = arena.sequenced().expect("sequenced composition");
     let log = Log::default();
@@ -432,7 +441,8 @@ pub(crate) fn unhanded_successor_is_rejected_when_its_contact_ends() {
     );
 }
 
-pub(crate) fn composition_refuses_a_path_past_the_delay_ceiling() {
+#[test]
+fn composition_refuses_a_path_past_the_delay_ceiling() {
     let hold = Duration::from_millis(1300);
     let arena =
         GestureArena::new().with_settings(GestureSettings::default().with_long_press_timeout(hold));
@@ -478,7 +488,8 @@ pub(crate) fn composition_refuses_a_path_past_the_delay_ceiling() {
     );
 }
 
-pub(crate) fn closed_arena_refuses_composition() {
+#[test]
+fn closed_arena_refuses_composition() {
     let lane = InteractionLane::try_new().expect("owner lane");
     let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     lane.enter(|| {
@@ -493,7 +504,8 @@ pub(crate) fn closed_arena_refuses_composition() {
     );
 }
 
-pub(crate) fn allowed_devices_refuse_other_kinds_before_the_arena() {
+#[test]
+fn allowed_devices_refuse_other_kinds_before_the_arena() {
     let arena = GestureArena::new();
     let pen_only = DragGestureRecognizer::builder(arena.clone(), DragAxis::Free)
         .allowed_devices(PointerKindSet::PEN)
@@ -524,7 +536,8 @@ fn event_name(event: &PointerEvent) -> &'static str {
 /// The winner's listener keeps the contact; every other listener on the
 /// route, losers' and observers' alike, hears one `Cancel(Claimed)` and
 /// nothing more (ADR-0208 rule 5).
-pub(crate) fn claimed_contact_cancels_every_other_listener_once() {
+#[test]
+fn claimed_contact_cancels_every_other_listener_once() {
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
         let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
@@ -593,7 +606,8 @@ pub(crate) fn claimed_contact_cancels_every_other_listener_once() {
 /// A win nobody claimed cancels no listener (ADR-0208 rule 5): a lone member's
 /// default win leaves a raw listener beside it the whole contact, and a hold
 /// whose win carries a successor claims the contact only at the hand-off.
-pub(crate) fn unclaimed_wins_cancel_no_listener() {
+#[test]
+fn unclaimed_wins_cancel_no_listener() {
     use flui_interaction::gesture::{LongPressGestureRecognizer, TapGestureRecognizer};
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
@@ -696,7 +710,8 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
 ///          // The position this records was never hit-tested: the next refresh must run.
 /// -        inner.refreshed_at = None;
 /// ```
-pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
+#[test]
+fn hover_freezes_while_a_scroll_is_latched() {
     use flui_interaction::events::PointerButtons;
     use flui_interaction::pointer::{HitRevision, MouseRegionCallbacks, MouseTrackerAnnotation};
     // (dragging device, the device whose hover is watched, heard under the
@@ -839,7 +854,8 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
 /// admits a hold member that beats tap and long-press on that contact, not a
 /// drag. The press stays hit-testable: the tap and the long press are
 /// admitted, then lose to the hold.
-pub(crate) fn hold_on_down_beats_tap_and_long_press_not_drag() {
+#[test]
+fn hold_on_down_beats_tap_and_long_press_not_drag() {
     use flui_interaction::gesture::{
         HoldEnd, HoldGestureRecognizer, LongPressGestureRecognizer, TapGestureRecognizer,
     };
@@ -986,7 +1002,8 @@ pub(crate) fn hold_on_down_beats_tap_and_long_press_not_drag() {
 /// (ADR-0208 rule 4): a beaten member whose rejection fails leaves the hold
 /// tracking, announced and released, and one whose rejection abandons the
 /// contest leaves no hold announced for it.
-pub(crate) fn a_hold_tracks_its_contact_before_beaten_members_hear() {
+#[test]
+fn a_hold_tracks_its_contact_before_beaten_members_hear() {
     use flui_interaction::gesture::GestureRecognizer;
     use flui_interaction::gesture::{HoldEnd, HoldGestureRecognizer};
 
@@ -1065,7 +1082,8 @@ pub(crate) fn a_hold_tracks_its_contact_before_beaten_members_hear() {
 /// an inner long press released early, a force press on a device without
 /// pressure or a swipe that never crossed its slop cannot win the Up sweep by
 /// its place on the route, so the outer tap still fires.
-pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
+#[test]
+fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::gesture::{
         ForcePressGestureRecognizer, LongPressGestureRecognizer, SwipeGestureRecognizer,
@@ -1232,7 +1250,8 @@ fn taker_of_a_drag(
 /// -                .map(|c| (c.entry.clone(), lone.then(|| c.global_position - c.down)))
 /// +                .map(|c| (c.entry.clone(), None))
 /// ```
-pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
+#[test]
+fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
     for (heading, list_owns) in [
         (at(10.0, 17.0), true),
         (at(16.9, 17.0), true),
@@ -1259,7 +1278,8 @@ pub(crate) fn a_viewer_leaves_a_list_the_drag_along_its_axis() {
 /// -                .map(|c| (c.entry.clone(), lone.then(|| c.global_position - c.down)))
 /// +                .map(|c| (c.entry.clone(), Some(c.global_position - c.down)))
 /// ```
-pub(crate) fn a_viewer_takes_a_pinch_over_two_lists() {
+#[test]
+fn a_viewer_takes_a_pinch_over_two_lists() {
     for mode in [ScaleStartMode::Scale, ScaleStartMode::PanOrScale] {
         let pinch = taker_of_a_drag(at(-10.0, 17.0), 1.0, mode, 2);
         assert_eq!(pinch, [false, true], "[list, viewer] of a pinch: {mode:?}");

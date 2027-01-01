@@ -14,6 +14,7 @@ use flui_rendering::testing::{SceneHost, raw_tree};
 
 use crate::common::BoxedRenderObject;
 
+#[test]
 pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
     use flui_foundation::geometry::Size;
     use flui_objects::{RenderPadding, RenderRepaintBoundary};
@@ -195,6 +196,7 @@ fn retirement_child(mode: &str) {
 /// Each row runs in a bounded child process, so a panicking probe never
 /// shares a process with another row. One failing destructor leaves the rest
 /// to drop during the unwind, as std does (ADR-0281).
+#[test]
 pub(crate) fn render_tree_retirement_preserves_independent_envelopes() {
     flui_foundation::testing::child::of_this_test().each(
         &[
@@ -224,6 +226,7 @@ fn panics_when_dropped(label: &'static str) -> BoxedRenderObject {
 /// id commits like any other removal, the id never resolves again, and no
 /// later insert, `clear` included, hands the slot out under an id it could
 /// alias.
+#[test]
 pub(crate) fn an_exhausted_render_slot_retires_and_its_last_id_never_resolves_again() {
     use flui_rendering::storage::RenderTree;
 
@@ -280,6 +283,7 @@ pub(crate) fn an_exhausted_render_slot_retires_and_its_last_id_never_resolves_ag
 /// `RenderTree::clear` commits before any destructor runs: when one panics,
 /// the tree is already empty and no id minted before the clear resolves to a
 /// node inserted after it.
+#[test]
 pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
     use flui_objects::RenderPadding;
     use flui_rendering::storage::RenderTree;
@@ -306,6 +310,7 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
 /// `remove_render_object` commits the tree and the owner before a removed
 /// render object's destructor runs: when one panics, the whole subtree is
 /// gone, the removed root is cleared and the surviving parent is invalidated.
+#[test]
 pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() {
     use flui_foundation::geometry::Size;
     use flui_objects::RenderPadding;

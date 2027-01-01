@@ -50,7 +50,8 @@ fn place(tree: &LayerTree, id: LayerId, x: f64, y: f64) -> (f64, f64) {
 
 /// Leader and follower under two different `Offset` branches: both chains
 /// are walked to the root, not assumed to share an immediate parent.
-pub(crate) fn linked_across_offset_branches_sums_both_chains() {
+#[test]
+fn linked_across_offset_branches_sums_both_chains() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -65,7 +66,8 @@ pub(crate) fn linked_across_offset_branches_sums_both_chains() {
 
 /// A scale above the leader moves the anchor and scales the follower's
 /// content; a translation-only chain would put it at (10, 30).
-pub(crate) fn a_scaled_leader_scales_the_follower() {
+#[test]
+fn a_scaled_leader_scales_the_follower() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -82,7 +84,8 @@ pub(crate) fn a_scaled_leader_scales_the_follower() {
 }
 
 /// A rotation above the leader rotates the follower with it.
-pub(crate) fn a_rotated_leader_rotates_the_follower() {
+#[test]
+fn a_rotated_leader_rotates_the_follower() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -96,7 +99,8 @@ pub(crate) fn a_rotated_leader_rotates_the_follower() {
 
 /// A scale above the follower is undone, so its content lands on the leader
 /// at the leader's own scale.
-pub(crate) fn a_follower_under_a_scaled_parent_undoes_its_scale() {
+#[test]
+fn a_follower_under_a_scaled_parent_undoes_its_scale() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -110,7 +114,8 @@ pub(crate) fn a_follower_under_a_scaled_parent_undoes_its_scale() {
 
 /// A leader painted inside another follower (a submenu anchored in a menu)
 /// is placed through that follower's own resolved transform.
-pub(crate) fn a_leader_inside_another_follower_resolves_through_it() {
+#[test]
+fn a_leader_inside_another_follower_resolves_through_it() {
     let menu_link = LayerLink::new();
     let submenu_link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -125,7 +130,8 @@ pub(crate) fn a_leader_inside_another_follower_resolves_through_it() {
 
 /// A zero scale on either chain collapses the follower: it resolves to
 /// nothing rather than to a singular or non-finite transform.
-pub(crate) fn a_singular_transform_on_a_chain_resolves_to_nothing() {
+#[test]
+fn a_singular_transform_on_a_chain_resolves_to_nothing() {
     for on_leader_chain in [true, false] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -153,7 +159,8 @@ pub(crate) fn a_singular_transform_on_a_chain_resolves_to_nothing() {
 }
 
 /// A non-finite matrix on a chain is never published.
-pub(crate) fn a_non_finite_transform_on_a_chain_resolves_to_nothing() {
+#[test]
+fn a_non_finite_transform_on_a_chain_resolves_to_nothing() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -196,7 +203,8 @@ fn resolve_counting_warnings(tree: &LayerTree, id: LayerId) -> (Option<Matrix4>,
 /// A chain of followers each anchored in the previous one: a handful
 /// resolves, and past the nesting limit resolution gives up with one
 /// warning in a debug build instead of recursing without bound.
-pub(crate) fn followers_nested_past_the_limit_resolve_to_nothing() {
+#[test]
+fn followers_nested_past_the_limit_resolve_to_nothing() {
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
     let mut link = LayerLink::new();
@@ -217,7 +225,8 @@ pub(crate) fn followers_nested_past_the_limit_resolve_to_nothing() {
 
 /// Two followers whose leaders each sit inside the other form a cycle; it
 /// ends at the nesting limit with one warning in a debug build.
-pub(crate) fn a_cycle_through_leaders_resolves_to_nothing() {
+#[test]
+fn a_cycle_through_leaders_resolves_to_nothing() {
     let first_link = LayerLink::new();
     let second_link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -258,7 +267,8 @@ fn scrolled_leader(scroll: f64, leader_clip: LeaderClip) -> (LayerTree, LayerId)
 /// Under `Hide`, a follower resolves to nothing while its leader's anchor is
 /// outside a clip on the leader's chain, and comes back with it; an anchor on
 /// the clip's edge counts as inside. `Escape` ignores the clip.
-pub(crate) fn hide_follows_the_anchor_through_the_leader_clip() {
+#[test]
+fn hide_follows_the_anchor_through_the_leader_clip() {
     for (scroll, visible) in [(0.0, false), (29.0, false), (30.0, true), (100.0, true)] {
         let (tree, id) = scrolled_leader(scroll, LeaderClip::Hide);
         assert_eq!(
@@ -277,7 +287,8 @@ pub(crate) fn hide_follows_the_anchor_through_the_leader_clip() {
 
 /// A clip at the common ancestor already clips the follower itself and is
 /// not consulted.
-pub(crate) fn a_clip_at_the_common_ancestor_is_not_consulted() {
+#[test]
+fn a_clip_at_the_common_ancestor_is_not_consulted() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(clip(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
     let root = tree.root();
@@ -292,7 +303,8 @@ pub(crate) fn a_clip_at_the_common_ancestor_is_not_consulted() {
 
 /// The anchor is tested in each clip's own coordinates: under a scale of 2 a
 /// clip of 50 holds an anchor at 40, which is at 80 on screen.
-pub(crate) fn a_clip_under_a_transform_tests_the_mapped_anchor() {
+#[test]
+fn a_clip_under_a_transform_tests_the_mapped_anchor() {
     for (anchor, visible) in [(40.0, true), (60.0, false)] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -320,7 +332,8 @@ pub(crate) fn a_clip_under_a_transform_tests_the_mapped_anchor() {
 }
 
 /// Unlinked: shown at `target_offset` from the paint origin, or nothing.
-pub(crate) fn an_unlinked_follower_takes_the_unlinked_contract() {
+#[test]
+fn an_unlinked_follower_takes_the_unlinked_contract() {
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
     let shown = tree.push_child(
@@ -338,7 +351,8 @@ pub(crate) fn an_unlinked_follower_takes_the_unlinked_contract() {
 
 /// A leader painted inside the follower's subtree cannot anchor it (it is
 /// composited after the follower); the unlinked contract applies.
-pub(crate) fn leader_inside_the_follower_subtree_falls_back_to_unlinked() {
+#[test]
+fn leader_inside_the_follower_subtree_falls_back_to_unlinked() {
     let link = LayerLink::new();
     let follower = FollowerLayer::new(link)
         .with_show_when_unlinked(true)
@@ -354,7 +368,8 @@ pub(crate) fn leader_inside_the_follower_subtree_falls_back_to_unlinked() {
 /// keeps the exact 2D affine shape a consumer that admits only affine
 /// transforms (the GPU painter) requires; the general 4x4 inverse would put
 /// `49 * (1/49)` where an exact `1` belongs.
-pub(crate) fn a_scaled_follower_parent_keeps_the_affine_shape() {
+#[test]
+fn a_scaled_follower_parent_keeps_the_affine_shape() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -379,7 +394,8 @@ pub(crate) fn a_scaled_follower_parent_keeps_the_affine_shape() {
 /// each layer drops the depth its matrix gives (ADR-0437), so of two opposite
 /// turns of 60° about X each halves the anchor's 10 and it is drawn at 2.5.
 /// The product of the two would cancel and leave it at 10.
-pub(crate) fn the_clip_test_reads_the_anchor_where_nested_turns_show_it() {
+#[test]
+fn the_clip_test_reads_the_anchor_where_nested_turns_show_it() {
     for (top, shown) in [(8.0, false), (1.0, true)] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -411,7 +427,8 @@ pub(crate) fn the_clip_test_reads_the_anchor_where_nested_turns_show_it() {
 /// A leader under two turns of 45° about Y is drawn at half its distance from
 /// their axis, and its follower stands there with half its width, whichever of
 /// the two the turns are above.
-pub(crate) fn a_follower_stands_where_nested_turns_show_its_leader() {
+#[test]
+fn a_follower_stands_where_nested_turns_show_its_leader() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -440,7 +457,8 @@ pub(crate) fn a_follower_stands_where_nested_turns_show_its_leader() {
 
 /// Under `Hide`, a popup's page is the last clip on its leader's chain: an anchor on the page shows
 /// the follower wherever the clips above the popup end, and one past the page hides it.
-pub(crate) fn hide_ends_at_the_page_of_a_popup() {
+#[test]
+fn hide_ends_at_the_page_of_a_popup() {
     let page = Rect::from_xywh(0.0, 0.0, 50.0, 50.0);
     for (anchor, visible) in [(40.0, true), (60.0, false)] {
         let link = LayerLink::new();
@@ -509,7 +527,8 @@ fn beside(link: LayerLink, part: LeaderPart) -> FollowerLayer {
 /// A follower aligned within an end of a wrapped range stands past that end,
 /// right of it in left-to-right text and left of it in right-to-left text;
 /// within the whole leader it stands past the rectangle over both lines.
-pub(crate) fn a_follower_stands_past_the_end_of_its_leaders_range() {
+#[test]
+fn a_follower_stands_past_the_end_of_its_leaders_range() {
     let ltr = TextDirection::Ltr;
     let rtl = TextDirection::Rtl;
     for (part, direction, left) in [
@@ -532,7 +551,8 @@ pub(crate) fn a_follower_stands_past_the_end_of_its_leaders_range() {
 
 /// An end of a leader without parts is the whole rectangle, with nothing
 /// mirrored.
-pub(crate) fn an_end_of_a_leader_without_parts_is_the_whole_leader() {
+#[test]
+fn an_end_of_a_leader_without_parts_is_the_whole_leader() {
     for part in [LeaderPart::Start, LeaderPart::End] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -546,7 +566,8 @@ pub(crate) fn an_end_of_a_leader_without_parts_is_the_whole_leader() {
 /// Under `Hide` the point tested is on the part the follower aligns within: a
 /// clip that cuts the second line hides what hangs from the range's end and
 /// leaves what hangs from its start.
-pub(crate) fn hide_tests_the_end_a_follower_hangs_from() {
+#[test]
+fn hide_tests_the_end_a_follower_hangs_from() {
     for (part, visible) in [(LeaderPart::Start, true), (LeaderPart::End, false)] {
         let link = LayerLink::new();
         let mut tree = LayerTree::new(offset(0.0, 0.0));
@@ -566,7 +587,8 @@ pub(crate) fn hide_tests_the_end_a_follower_hangs_from() {
 }
 
 /// A turned and scaled text carries what hangs from its end round with it.
-pub(crate) fn an_end_turns_and_scales_with_its_leader() {
+#[test]
+fn an_end_turns_and_scales_with_its_leader() {
     let link = LayerLink::new();
     let mut tree = LayerTree::new(offset(0.0, 0.0));
     let root = tree.root();
@@ -584,7 +606,8 @@ pub(crate) fn an_end_turns_and_scales_with_its_leader() {
 
 /// Leaders are equal where nothing a follower or a reader of them reads
 /// differs, whichever `Arc` holds the parts.
-pub(crate) fn leaders_that_differ_in_one_input_are_unequal() {
+#[test]
+fn leaders_that_differ_in_one_input_are_unequal() {
     let link = LayerLink::new();
     let at = |x| caret(x, 0.0, TextDirection::Ltr);
     let ending = |x| Arc::new(LeaderParts::new(at(0.0), at(x), Box::new([])));

@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-24: §4 refuses no gradient for its stops: a `ColorRamp` cannot hold stops out of order
+- **Revised:** 2026-12-24: §4 refuses no gradient for its stops: a `ColorRamp` cannot hold stops out of order; 2027-01-01: Confirmation names `crates/flui-painting/tests/recording.rs` directly
 - **Superseded-by:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) for
   how §3's large payloads are held (beside the op, not boxed, and `Path` not one pointer); §3 below
   states the current rule
@@ -327,8 +327,7 @@ code, after the list is complete.
 - The compiler: the two `const` assertions of §3; `TransformId` and `RecordedOp` are private to
   `flui_painting::display_list`; `DrawOp::is_finite` and the kind match of §4 have no wildcard, so
   a new variant states its check.
-- `recording_contract` (`crates/flui-painting/tests/main.rs`), rows of
-  `tests/recording.rs`: `ops_under_one_transform_share_its_entry` (two draws under one CTM yield
+- `crates/flui-painting/tests/recording.rs`: `ops_under_one_transform_share_its_entry` (two draws under one CTM yield
   `ptr::eq` transforms, a translation yields another, and the values are the CTMs),
   `appended_commands_keep_their_transforms`, `a_non_finite_op_is_refused_by_kind` (one row per
   variant and one for a non-finite CTM: a draw is absent, a clip is empty, a save-layer is

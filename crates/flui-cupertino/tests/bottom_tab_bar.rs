@@ -23,7 +23,8 @@ fn bar_window() -> TestWindow {
 
 /// Every item's icon and label reach the submitted paint commands, independently
 /// of the render objects used to compose them. This is not a rasterization test.
-pub fn every_item_mounts_its_icon_and_label() {
+#[test]
+fn every_item_mounts_its_icon_and_label() {
     let mut t = Tester::mount_unobserved(CupertinoTabBar::new(two_items()), bar_window());
 
     let mut painted = Vec::new();
@@ -60,7 +61,8 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// src/bottom_tab_bar.rs
 /// -                            .selected(is_active)
 /// ```
-pub fn each_item_is_one_node_its_click_reaches_on_tap() {
+#[test]
+fn each_item_is_one_node_its_click_reaches_on_tap() {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -128,7 +130,8 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
 /// the separator of the brightness (Flutter 3.50.1 draws black in the dark too, which a dark bar
 /// hides: `packages/flutter/lib/src/cupertino/bottom_tab_bar.dart:75`);
 /// `border(None)` removes it and a custom border replaces it.
-pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
+#[test]
+fn the_default_border_is_a_hairline_and_border_replaces_it() {
     use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
     use flui_sdk::platform::Brightness;
 
@@ -200,7 +203,8 @@ pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
 
 /// Each item says its place among the tabs as its hint, "Tab 2 of 2" in English, as Flutter
 /// 3.50.1's `tabSemanticsLabel` does.
-pub fn a_tab_says_its_place_among_the_tabs() {
+#[test]
+fn a_tab_says_its_place_among_the_tabs() {
     use flui_protocol::wire::Role;
 
     let mut t = Tester::mount_in(CupertinoTabBar::new(two_items()), bar_window());

@@ -118,7 +118,8 @@ fn checkboxes(t: &mut Tester) -> Vec<(String, Option<Checked>)> {
 
 /// The columns, the heights, the insets of the texts and the places of the checkboxes are those
 /// of a `DataTable` of the same rows, under the defaults and under a style of its own.
-pub fn a_lazy_table_stands_where_a_data_table_does() {
+#[test]
+fn a_lazy_table_stands_where_a_data_table_does() {
     let styled = DataTableThemeData {
         data_row_min_height: Some(60.0),
         data_row_max_height: Some(60.0),
@@ -201,7 +202,8 @@ pub fn a_lazy_table_stands_where_a_data_table_does() {
 }
 
 /// Of many rows those near the window are built, and the heading stays while they pass under it.
-pub fn only_the_rows_near_the_window_are_built() {
+#[test]
+fn only_the_rows_near_the_window_are_built() {
     let built = Rc::new(RefCell::new(Vec::new()));
     let controller = SliverTableController::new();
     let table = SliverDataTable::new(columns(), 3_000, {
@@ -243,7 +245,8 @@ pub fn only_the_rows_near_the_window_are_built() {
 /// A text that is longer than its cell ends in an ellipsis on one line, and assistive technology
 /// reads the whole of it. A text that names its own overflow keeps it. A heading takes the lines
 /// that its height has room for.
-pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
+#[test]
+fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
     const LONG: &str = "A name that is much longer than the column it stands in";
     let table = SliverDataTable::new(
         vec![
@@ -277,7 +280,8 @@ pub fn a_cell_wider_than_its_column_ends_in_an_ellipsis() {
 
 /// Where the style lets a row grow, it is as tall as its tallest cell and never less than the
 /// least height; the text wraps.
-pub fn a_row_of_a_taller_style_grows_with_its_text() {
+#[test]
+fn a_row_of_a_taller_style_grows_with_its_text() {
     let table = SliverDataTable::new(
         vec![text_column("Note").column_width(TrackSize::Fixed(200.0))],
         2,
@@ -301,7 +305,8 @@ pub fn a_row_of_a_taller_style_grows_with_its_text() {
 
 /// The checkbox of the heading shows what the application says, not what the built rows are, and
 /// asks for all the rows unless they all are selected. With no handler the heading has none.
-pub fn the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler() {
+#[test]
+fn the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler() {
     let table = |selection| {
         SliverDataTable::new(columns(), 2, |index| {
             row(index).selected(index == 0).on_select_changed(|_, _| {})
@@ -334,7 +339,8 @@ pub fn the_header_checkbox_shows_the_stated_selection_and_only_with_a_handler() 
 }
 
 /// A tap on a row asks for the other state of that row, by its checkbox and by a cell.
-pub fn a_tap_on_a_row_selects_it() {
+#[test]
+fn a_tap_on_a_row_selects_it() {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let handler = Rc::clone(&asked);
     let table = SliverDataTable::new(columns(), 3, move |index| {
@@ -362,7 +368,8 @@ pub fn a_tap_on_a_row_selects_it() {
 }
 
 /// The rows pass under the heading, so a colour that lets them through is laid over the surface.
-pub fn the_heading_hides_the_rows_under_it() {
+#[test]
+fn the_heading_hides_the_rows_under_it() {
     let theme = ThemeData::light();
     let surface = theme.color_scheme.surface;
     let tint = Color::rgba(255, 0, 0, 64);
@@ -396,7 +403,8 @@ pub fn the_heading_hides_the_rows_under_it() {
 
 /// The columns stay as the first window measured them, until the data says that it is another or
 /// the look of the cells changes.
-pub fn the_columns_are_measured_again_for_other_data_and_another_look() {
+#[test]
+fn the_columns_are_measured_again_for_other_data_and_another_look() {
     let table = |name: &'static str, version: u32, look: DataTableThemeData| {
         let columns = vec![
             text_column("Id"),
@@ -453,7 +461,8 @@ pub fn the_columns_are_measured_again_for_other_data_and_another_look() {
 }
 
 /// `widest` names a value of a row that is not built, and is not shown.
-pub fn the_widest_values_widen_the_columns() {
+#[test]
+fn the_widest_values_widen_the_columns() {
     let table = || SliverDataTable::new(columns(), 3_000, row);
     let mut t = mount(table());
     let without = cell(&mut t, "Age").width();
@@ -467,7 +476,8 @@ pub fn the_widest_values_widen_the_columns() {
 
 /// A row with too few cells gets empty ones, and one with too many loses the rest. The log says it once
 /// for the rows that a build of the table brings.
-pub fn a_row_with_another_number_of_cells_is_squared_up() {
+#[test]
+fn a_row_with_another_number_of_cells_is_squared_up() {
     let table = SliverDataTable::new(columns(), 3, |index| match index {
         0 => DataRow::new(vec![text_cell("Short")]),
         _ => DataRow::new(vec![text_cell("Long"), text_cell("1"), text_cell("Extra")]),
@@ -508,7 +518,8 @@ impl ViewState<Name> for NameState {
 
 /// A row with a key keeps its state where a sort takes it, and the keys of the keyboard reach the
 /// rows that are not built.
-pub fn a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row() {
+#[test]
+fn a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row() {
     let made = Rc::new(RefCell::new(Vec::new()));
     let table = |order: Rc<[usize]>| {
         let (made, now) = (Rc::clone(&made), Rc::clone(&order));
@@ -541,7 +552,8 @@ pub fn a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row()
 }
 
 /// Each heading is one column header, named by its label, and not one inside another.
-pub fn each_heading_is_one_column_header() {
+#[test]
+fn each_heading_is_one_column_header() {
     let mut t = mount(SliverDataTable::new(columns(), 3, row));
     let headers = t.find_all(&find::role(Role::ColumnHeader).all());
     let names: Vec<_> = headers
@@ -553,7 +565,8 @@ pub fn each_heading_is_one_column_header() {
 }
 
 /// A colour of the decoration shows under the heading's, and its border is drawn over the cells.
-pub fn the_decoration_shows_at_the_heading() {
+#[test]
+fn the_decoration_shows_at_the_heading() {
     let surface = ThemeData::light().color_scheme.surface;
     let (fill, tint) = (Color::rgba(0, 0, 255, 128), Color::rgba(255, 0, 0, 64));
     let edge = Color::rgb(0, 128, 0);
@@ -597,7 +610,8 @@ pub fn the_decoration_shows_at_the_heading() {
 
 /// A decoration is drawn as around a box of the size of the table: its shape, its radius, and a
 /// shadow inside its border.
-pub fn a_decoration_is_drawn_as_around_a_box() {
+#[test]
+fn a_decoration_is_drawn_as_around_a_box() {
     let side = BorderSide::new(Color::rgb(0, 128, 0), 4.0, BorderStyle::Solid);
     let bordered = BoxDecoration::with_color(Color::RED).set_border(Some(Border::all(side)));
     let shadow = BoxShadow::new(Color::BLUE, Offset::new(1.0, 1.0), 3.0, 0.0);
@@ -649,7 +663,8 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
 }
 
 /// A decoration that comes or goes keeps the state of the rows.
-pub fn a_decoration_that_comes_keeps_the_rows() {
+#[test]
+fn a_decoration_that_comes_keeps_the_rows() {
     let made = Rc::new(RefCell::new(Vec::new()));
     let table = |decoration: Option<BoxDecoration>| {
         let made = Rc::clone(&made);
@@ -674,7 +689,8 @@ pub fn a_decoration_that_comes_keeps_the_rows() {
 
 /// A row of no height is as tall as by default, and so are its cells. One with no least height
 /// alone is as tall as its text.
-pub fn a_row_of_no_height_is_as_tall_as_by_default() {
+#[test]
+fn a_row_of_no_height_is_as_tall_as_by_default() {
     let rows = |most: f64| {
         let table = SliverDataTable::new(columns(), 2, row).style(DataTableThemeData {
             data_row_min_height: Some(0.0),
@@ -699,7 +715,8 @@ fn is_inset(decoration: &BoxDecoration) -> bool {
 
 /// The rows of a table that states no selection are not disabled, and those of one that states it are
 /// when they cannot be selected.
-pub fn a_row_is_disabled_in_a_table_with_a_selection_alone() {
+#[test]
+fn a_row_is_disabled_in_a_table_with_a_selection_alone() {
     let disabled = Color::rgb(1, 2, 3);
     for (selection, expected) in [(None, 0), (Some(RowSelection::None), 2)] {
         let color = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
@@ -726,7 +743,8 @@ pub fn a_row_is_disabled_in_a_table_with_a_selection_alone() {
 
 /// The decoration of a table, its own or its theme's, follows the text: in right-to-left text the
 /// rule at its start is the one a physical decoration draws on the right.
-pub fn a_tables_decoration_follows_the_text() {
+#[test]
+fn a_tables_decoration_follows_the_text() {
     type Decorated = fn(DecorationGeometry) -> BoxedView;
     let rule = Some(BorderSide::new(
         Color::rgb(0, 128, 0),

@@ -55,7 +55,8 @@ impl StatelessView for IconThemeProbe {
 /// `IconTheme` — the same coalesce `resolve_property` performs for
 /// `IconButton::build`'s widget-level override, here with a theme-tier value
 /// and no widget-level override in the way.
-pub fn icon_button_theme_slot_reaches_the_icons_icon_theme() {
+#[test]
+fn icon_button_theme_slot_reaches_the_icons_icon_theme() {
     let themed_color = Color::rgb(30, 40, 50);
     let captured = Rc::new(RefCell::new(None));
     let probe = IconThemeProbe {
@@ -88,7 +89,8 @@ pub fn icon_button_theme_slot_reaches_the_icons_icon_theme() {
 
 /// A toggle button reports its selection as a toggle button's pressed state, both ways; a
 /// button never made a toggle reports none.
-pub fn a_toggle_icon_button_announces_its_selection() {
+#[test]
+fn a_toggle_icon_button_announces_its_selection() {
     let announced = |button: IconButton| {
         let mut t = Tester::mount_in(
             Theme::new(ThemeData::light(), button.on_pressed(|_ctx| {})),
@@ -115,7 +117,8 @@ pub fn a_toggle_icon_button_announces_its_selection() {
 
 /// A selected toggle's icon takes the scheme's `primary`, an unselected one stays
 /// `on_surface_variant`, and a disabled one is dimmed whether selected or not.
-pub fn a_selected_icon_button_takes_the_primary_color() {
+#[test]
+fn a_selected_icon_button_takes_the_primary_color() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let icon_color = |button: fn(IconThemeProbe) -> IconButton| {
@@ -153,7 +156,8 @@ pub fn a_selected_icon_button_takes_the_primary_color() {
 /// Selecting a toggle with a selected icon cross-fades from the plain icon to it, and only
 /// the selected icon's label is heard from the first frame. The fade is read as the opacity of
 /// each `RenderAnimatedOpacity` in the frame, one at rest and two mid-fade.
-pub fn a_toggle_cross_fades_to_its_selected_icon() {
+#[test]
+fn a_toggle_cross_fades_to_its_selected_icon() {
     use std::time::Duration;
 
     use flui_objects::RenderAnimatedOpacity;
@@ -205,7 +209,8 @@ pub fn a_toggle_cross_fades_to_its_selected_icon() {
 /// A hovered toggle lays its state layer in `primary` while selected and in
 /// `on_surface_variant` while not. The mouse moves onto the button's centre through the
 /// window's input and stays there.
-pub fn a_selected_icon_button_hovers_in_primary() {
+#[test]
+fn a_selected_icon_button_hovers_in_primary() {
     use flui_painting::DrawOp;
     use flui_testing::scenario::gesture::{Gesture, Pointer};
 
@@ -265,7 +270,8 @@ pub fn a_selected_icon_button_hovers_in_primary() {
 /// -            semantics = semantics.label(label.clone());
 /// +            semantics = semantics.label(label.clone()).container(true);
 /// ```
-pub fn a_labelled_icon_names_the_button_it_sits_in() {
+#[test]
+fn a_labelled_icon_names_the_button_it_sits_in() {
     use flui_material::{ElevatedButton, FloatingActionButton};
     use flui_sdk::widgets::IconData;
     use std::cell::Cell;

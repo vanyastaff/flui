@@ -178,6 +178,8 @@ mod owner_publication;
 mod owner_registry;
 #[path = "contracts/owner_sampling.rs"]
 mod owner_sampling;
+#[path = "contracts/painted_text.rs"]
+mod painted_text;
 #[path = "contracts/quit_consultation.rs"]
 mod quit_consultation;
 #[path = "contracts/recovered_panic_context.rs"]
@@ -190,8 +192,6 @@ mod session_end_report;
 mod session_end_steps;
 #[path = "contracts/settledness.rs"]
 mod settledness;
-#[path = "../src/table_test.rs"]
-mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
 #[path = "contracts/unseen_runtime.rs"]

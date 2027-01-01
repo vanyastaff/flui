@@ -6,6 +6,7 @@ use std::rc::Rc;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 
+#[test]
 fn recursive_turns_preserve_the_admitted_frame() {
     use flui_scheduler::{ExecutionError, Instant, SchedulerPhase};
     let scheduler = UpdateScheduler::new();
@@ -41,6 +42,7 @@ fn recursive_turns_preserve_the_admitted_frame() {
     assert_eq!(owner.pump_background(|| {}), Ok(0));
 }
 
+#[test]
 fn retired_owner_refuses_without_consuming_demand() {
     use flui_scheduler::{ExecutionError, Instant};
     let scheduler = UpdateScheduler::new();
@@ -59,6 +61,7 @@ fn retired_owner_refuses_without_consuming_demand() {
     assert!(scheduler.is_frame_scheduled());
 }
 
+#[test]
 fn produced_result_is_destroyed_after_completion_failure() {
     use flui_scheduler::{Instant, SchedulerPhase};
     struct ResultCapture(Rc<std::cell::Cell<usize>>);
@@ -99,6 +102,7 @@ thread_local! {
     static EXECUTING_OWNER: RefCell<Option<Rc<OwnerFrame>>> = const { RefCell::new(None) };
 }
 
+#[test]
 fn handled_nested_failure_destroys_completion_envelope() {
     use flui_scheduler::Instant;
     use std::future::Future;
@@ -187,6 +191,7 @@ impl OwnerProbe {
     }
 }
 
+#[test]
 fn callbacks_share_owner_state_and_allow_registration_reentry() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("one frame owner");
@@ -226,6 +231,7 @@ fn callbacks_share_owner_state_and_allow_registration_reentry() {
     );
 }
 
+#[test]
 fn post_frame_storage_belongs_to_one_owner_generation() {
     struct Capture {
         drops: Rc<std::cell::Cell<usize>>,
@@ -287,37 +293,4 @@ fn post_frame_storage_belongs_to_one_owner_generation() {
         .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
         .expect("live owner frame");
     assert_eq!(events.borrow().as_slice(), ["construction", "replacement"]);
-}
-
-#[test]
-fn owner_callback_contract() {
-    crate::run_table(
-        "owner callbacks",
-        &[
-            (
-                "recursive frame and background refusal",
-                recursive_turns_preserve_the_admitted_frame,
-            ),
-            (
-                "permanent owner retirement",
-                retired_owner_refuses_without_consuming_demand,
-            ),
-            (
-                "produced result custody",
-                produced_result_is_destroyed_after_completion_failure,
-            ),
-            (
-                "handled nested failure custody",
-                handled_nested_failure_destroys_completion_envelope,
-            ),
-            (
-                "frame reentry",
-                callbacks_share_owner_state_and_allow_registration_reentry,
-            ),
-            (
-                "post-frame owner generation",
-                post_frame_storage_belongs_to_one_owner_generation,
-            ),
-        ],
-    );
 }

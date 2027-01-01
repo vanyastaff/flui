@@ -31,15 +31,6 @@ use flui_interaction::{
 use flui_platform::EventTime;
 use flui_platform::input::pointer::CancelReason;
 
-fn run_rows(rows: &[(&str, fn())]) {
-    for &(name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("row `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 type Log = Rc<RefCell<Vec<String>>>;
 
 fn pointer(id: u64) -> PointerId {
@@ -129,91 +120,9 @@ fn logged(log: &Log) -> Vec<String> {
     log.borrow().clone()
 }
 
-#[test]
-fn gesture_observer_delivery_contract() {
-    run_rows(&[
-        (
-            "decisions_are_observed_after_the_operation_that_made_them",
-            decisions_are_observed_after_the_operation_that_made_them,
-        ),
-        (
-            "a_cancelled_contact_reports_its_reason_after_dispatch",
-            a_cancelled_contact_reports_its_reason_after_dispatch,
-        ),
-        (
-            "a_deadline_resolution_is_observed_before_its_verdicts",
-            a_deadline_resolution_is_observed_before_its_verdicts,
-        ),
-        (
-            "an_observer_may_cause_decisions_reentrantly",
-            an_observer_may_cause_decisions_reentrantly,
-        ),
-        (
-            "a_panicking_observer_is_contained_and_the_first_failure_kept",
-            a_panicking_observer_is_contained_and_the_first_failure_kept,
-        ),
-        (
-            "an_observer_replaced_mid_call_takes_effect_from_the_next_observation",
-            an_observer_replaced_mid_call_takes_effect_from_the_next_observation,
-        ),
-        (
-            "an_observer_that_installs_a_replacement_then_panics_retires_contained",
-            an_observer_that_installs_a_replacement_then_panics_retires_contained,
-        ),
-        (
-            "dropping_a_handle_removes_only_its_own_registration",
-            dropping_a_handle_removes_only_its_own_registration,
-        ),
-        (
-            "observer_registration_refuses_at_generation_exhaustion",
-            observer_registration_refuses_at_generation_exhaustion,
-        ),
-        (
-            "releasing_the_observer_during_its_call_finishes_cleanly",
-            releasing_the_observer_during_its_call_finishes_cleanly,
-        ),
-        (
-            "a_reused_pointer_contests_a_new_sequence",
-            a_reused_pointer_contests_a_new_sequence,
-        ),
-        (
-            "an_elapsed_deadline_names_its_contest_and_sequence",
-            an_elapsed_deadline_names_its_contest_and_sequence,
-        ),
-        ("each_rejection_names_why", each_rejection_names_why),
-        (
-            "a_join_reports_its_whole_composition_path",
-            a_join_reports_its_whole_composition_path,
-        ),
-        (
-            "a_failed_operation_still_reaches_observers",
-            a_failed_operation_still_reaches_observers,
-        ),
-        (
-            "a_failing_clock_loses_no_committed_verdict",
-            a_failing_clock_loses_no_committed_verdict,
-        ),
-        (
-            "a_clock_failure_before_a_member_failure_is_the_one_raised",
-            a_clock_failure_before_a_member_failure_is_the_one_raised,
-        ),
-        (
-            "a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame",
-            a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame,
-        ),
-        (
-            "a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame",
-            a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame,
-        ),
-        (
-            "a_window_dropped_by_its_successful_wake_contains_its_drop_failure",
-            a_window_dropped_by_its_successful_wake_contains_its_drop_failure,
-        ),
-    ]);
-}
-
 /// Every rejection says why: the member withdrew, another won, the contest
 /// was cancelled, or the hold a successor depended on failed.
+#[test]
 fn each_rejection_names_why() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -285,6 +194,7 @@ fn each_rejection_names_why() {
 
 /// A join names every composition its member sits under, innermost first,
 /// with the branch it took and a node identity two members can share.
+#[test]
 fn a_join_reports_its_whole_composition_path() {
     let arena = GestureArena::new();
     let (preferred, fallback) = arena
@@ -360,6 +270,7 @@ fn a_join_reports_its_whole_composition_path() {
 
 /// A deadline the arena polls is reported for the contest its member joined,
 /// with the sequence the binding started at that contact's Down.
+#[test]
 fn an_elapsed_deadline_names_its_contest_and_sequence() {
     let binding = GestureBinding::new();
     let elapsed = Rc::new(RefCell::new(Vec::new()));
@@ -406,6 +317,7 @@ fn an_elapsed_deadline_names_its_contest_and_sequence() {
 
 /// Two contacts reusing one pointer ID open two contests an observer tells
 /// apart by the sequence each Down started, the one dispatch reports.
+#[test]
 fn a_reused_pointer_contests_a_new_sequence() {
     let binding = GestureBinding::new();
     let joined = Rc::new(RefCell::new(Vec::new()));
@@ -464,6 +376,7 @@ fn a_reused_pointer_contests_a_new_sequence() {
     );
 }
 
+#[test]
 fn decisions_are_observed_after_the_operation_that_made_them() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -491,6 +404,7 @@ fn decisions_are_observed_after_the_operation_that_made_them() {
     );
 }
 
+#[test]
 fn a_cancelled_contact_reports_its_reason_after_dispatch() {
     let log = Log::default();
     let binding = GestureBinding::new();
@@ -549,6 +463,7 @@ fn a_cancelled_contact_reports_its_reason_after_dispatch() {
     );
 }
 
+#[test]
 fn a_deadline_resolution_is_observed_before_its_verdicts() {
     let log = Log::default();
     let clock = Rc::new(ManualClock::new());
@@ -576,6 +491,7 @@ fn a_deadline_resolution_is_observed_before_its_verdicts() {
     );
 }
 
+#[test]
 fn an_observer_may_cause_decisions_reentrantly() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -636,6 +552,7 @@ fn panicking(
     }
 }
 
+#[test]
 fn a_panicking_observer_is_contained_and_the_first_failure_kept() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -672,6 +589,7 @@ fn a_panicking_observer_is_contained_and_the_first_failure_kept() {
     );
 }
 
+#[test]
 fn an_observer_replaced_mid_call_takes_effect_from_the_next_observation() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -726,6 +644,7 @@ impl Drop for PanicsOnDrop {
     }
 }
 
+#[test]
 fn an_observer_that_installs_a_replacement_then_panics_retires_contained() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -764,6 +683,7 @@ fn an_observer_that_installs_a_replacement_then_panics_retires_contained() {
     drop(own.borrow_mut().take());
 }
 
+#[test]
 fn dropping_a_handle_removes_only_its_own_registration() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -784,6 +704,7 @@ fn dropping_a_handle_removes_only_its_own_registration() {
     assert_eq!(logged(&log), ["kept joined ?", "kept closed"]);
 }
 
+#[test]
 fn observer_registration_refuses_at_generation_exhaustion() {
     let arena = GestureArena::new().with_observer_ids_after(u64::MAX - 1);
     let last = arena
@@ -800,6 +721,7 @@ fn observer_registration_refuses_at_generation_exhaustion() {
     );
 }
 
+#[test]
 fn releasing_the_observer_during_its_call_finishes_cleanly() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -828,6 +750,7 @@ fn releasing_the_observer_during_its_call_finishes_cleanly() {
 /// A standalone operation whose member fails still delivers the decisions it
 /// committed to observers before the failure propagates: nothing else would
 /// deliver them.
+#[test]
 fn a_failed_operation_still_reaches_observers() {
     struct FailingWinner;
     impl GestureArenaMember for FailingWinner {
@@ -858,6 +781,7 @@ fn a_failed_operation_still_reaches_observers() {
 /// A clock that fails stamping a committed verdict loses none of it: the
 /// members hear their verdicts and observers the decision, then the clock's
 /// failure propagates.
+#[test]
 fn a_failing_clock_loses_no_committed_verdict() {
     use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Debug)]
@@ -911,6 +835,7 @@ fn a_failing_clock_loses_no_committed_verdict() {
 /// the same operation is the failure raised, whether the verdict was stamped
 /// before the operation delivered (a close) or inside it (a claim on a closed
 /// contest); nothing committed is lost to either failure.
+#[test]
 fn a_clock_failure_before_a_member_failure_is_the_one_raised() {
     use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Debug)]
@@ -1044,6 +969,7 @@ fn reentrant_wake_fixture(
     (binding, observer)
 }
 
+#[test]
 fn a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame() {
     let log = Log::default();
     let window = Rc::new(wake_window());
@@ -1094,6 +1020,7 @@ impl Drop for FailingWindowDrop {
     }
 }
 
+#[test]
 fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_next_frame() {
     let log = Log::default();
     let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
@@ -1134,6 +1061,7 @@ fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_n
     );
 }
 
+#[test]
 fn a_window_dropped_by_its_successful_wake_contains_its_drop_failure() {
     let log = Log::default();
     let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));

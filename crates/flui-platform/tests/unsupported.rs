@@ -82,6 +82,7 @@ fn carries<E: Error + 'static>(make: fn(Unsupported) -> E, read: fn(&E) -> Optio
     }
 }
 
+#[test]
 fn window_commands() {
     carries(AdmissionError::from, AdmissionError::unsupported);
     assert_eq!(
@@ -99,26 +100,31 @@ fn window_commands() {
     assert_eq!(SubmitError::Closed.unsupported(), None);
 }
 
+#[test]
 fn cursors() {
     carries(CursorError::from, CursorError::unsupported);
     assert_eq!(CursorError::failed("refused".into()).unsupported(), None);
 }
 
+#[test]
 fn drags() {
     carries(DragError::from, DragError::unsupported);
     assert_eq!(DragError::SessionClosed.unsupported(), None);
 }
 
+#[test]
 fn launches() {
     carries(LaunchError::from, LaunchError::unsupported);
     assert_eq!(LaunchError::NoHandler.unsupported(), None);
 }
 
+#[test]
 fn storage() {
     carries(StorageError::from, StorageError::unsupported);
     assert_eq!(StorageError::Busy.unsupported(), None);
 }
 
+#[test]
 fn preference_queries() {
     carries(
         PreferenceQueryError::from,
@@ -131,6 +137,7 @@ fn preference_queries() {
     );
 }
 
+#[test]
 fn text_store_hosts() {
     carries(TextStoreHostError::from, TextStoreHostError::unsupported);
     assert_eq!(TextStoreHostError::NotFocused.unsupported(), None);
@@ -138,6 +145,7 @@ fn text_store_hosts() {
 
 /// A haptic outcome is no error, but its absence is the same value: nothing
 /// played, and the reason is the one it was made with.
+#[test]
 fn haptic_outcomes() {
     for reason in REASONS {
         let unsupported = Unsupported::new(reason);
@@ -152,6 +160,7 @@ fn haptic_outcomes() {
 /// Only a reason that may pass is worth asking again, and each reason says
 /// which absence it is: a host that has not implemented what the operating
 /// system has does not read as the platform lacking it.
+#[test]
 fn each_reason_answers_retry_and_message() {
     for (reason, retryable, message) in ANSWERS {
         let unsupported = Unsupported::new(reason);
@@ -163,25 +172,4 @@ fn each_reason_answers_retry_and_message() {
             "{reason:?}"
         );
     }
-}
-
-#[test]
-fn every_error_carries_its_reason() {
-    crate::run_table(
-        "every_error_carries_its_reason",
-        &[
-            ("window commands", window_commands),
-            ("cursors", cursors),
-            ("drags", drags),
-            ("storage", storage),
-            ("preference queries", preference_queries),
-            ("text store hosts", text_store_hosts),
-            ("haptic outcomes", haptic_outcomes),
-            ("launches", launches),
-            (
-                "each reason answers retry and message",
-                each_reason_answers_retry_and_message,
-            ),
-        ],
-    );
 }

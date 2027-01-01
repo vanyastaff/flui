@@ -33,7 +33,7 @@
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
 | TP18 | Драйвер и CLI: `Driver` как соединение, удаление `Element` | сделано | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect`, `expect_soft`, `Element` и `ElementLocator` удалены, действие в окне шлёт `Window::act`, `element.perform_action` ждёт свой элемент в приложении; `Launch::headless`, `Window` и имя `Driver` остаются (ADR-0400 §1); сценарии на дорожках Windows, macOS, Android, iOS и Chrome через `each`: `docs/gaps.md`, ADR-0400 |
-| TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
+| TP19 | Двойники по швам | не начата | `HeadlessSink` и двойники окна на месте; приёмник кадров в `flui_runtime::testing` один, `ScriptedSink` |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; `flui test --goldens` и `--bless` (`crates/flui-cli/tests/cli_test_goldens.rs`); каталог Material (12 листов) и Cupertino (3) в двух темах в цели фасада (`tests/material_sheets.rs`, `tests/cupertino_sheets.rs`); нет: перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, модели, `proptest!` | частично | модель редактирования текста `crates/flui-widgets/tests/editing_model.rs` (без композиции: она в модели поля ввода) и модель стека `Router` с оболочками, всплывающими окнами, охраной переходов и блокировщиками `crates/flui-widgets/tests/router_model.rs`, модель вкладок `Branches` `crates/flui-widgets/tests/branches_model.rs`, модель ленивых списков и сетки `crates/flui-widgets/tests/list_model.rs`, модель вложенных `GestureDetector` `crates/flui-widgets/tests/gesture_model.rs`, модель поля ввода между методом ввода, клавишами и приложением `crates/flui-widgets/tests/field_model.rs`, модель дерева фокуса `crates/flui-interaction/tests/focus_model.rs`, модель перетаскивания между карточками и приёмниками `crates/flui-widgets/tests/drag_model.rs`, модель списка с перестановкой строк `crates/flui-widgets/tests/reorder_model.rs`, модель выделения текста `crates/flui-widgets/tests/selection_model.rs`, модель страниц `PageView` `crates/flui-widgets/tests/pages_model.rs` и модель вкладок `crates/flui-material/tests/tabs_model.rs`; все двенадцать и журнал композиции ночью проходят в 64 раза больше сценариев (задание `models` в `fuzz.yml`); модуль `strategy` в ките `flui-rendering` (ограничения бокса; три контракта каждого типа на случайных ограничениях, `any_constraints.rs`); в китах `flui-foundation` и `flui-painting` модуля нет, пока его некому использовать; общего типажа `Model` не будет: то, что у тринадцати моделей общее, уже держит `flui_foundation::testing::goals` |
 | TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
@@ -55,7 +55,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `ScriptedSink`, `HeadlessSink`, `pump_report`.
+  `HeadlessSink`, `pump_report`.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
   тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
@@ -94,7 +94,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   - пометить `#[deprecated(note = "use …")]` остальные старые формы списка правил по мере
     постройки их замены: `lay_out` и `LaidOut`, `Harness` и `harness::mount*`,
     `dispatch_pointer_*` и `PointerScript`, `A11yQuery`, `SignalProbe` и `ProbeRoot`,
-    `ScriptedSink` и `HeadlessSink`; недостающие чтения названы в записи ADR-0400 в
+    `HeadlessSink`; недостающие чтения названы в записи ADR-0400 в
     `docs/gaps.md`;
   - `flui_testing::control_cost` мерит кучу на голом `HeadlessHost`: на тестере `text_bytes` у
     `raw_button_over_text` растёт с 8 588 до 8 591, и сдвиг базового файла решает владелец;
@@ -190,7 +190,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 ### TP19. Двойники
 
 - **Что:** по одному PR на шов, каждый сначала проверяет импорты переносимого типа: буфер обмена
-  и первичное выделение в `flui_interaction::testing`, хаптика, текстовый ввод, `TestSink`,
+  и первичное выделение в `flui_interaction::testing`, хаптика, текстовый ввод, `HeadlessSink` на `ScriptedSink`,
   двойники окна.
 - **Проверка:** каждого удалённого имени 0; набор `flui-native` на Linux; PR называет ручные
   прогоны на Windows и macOS.

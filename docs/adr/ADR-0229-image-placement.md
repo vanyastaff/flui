@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
+- **Revised:** 2027-01-01: Verification names `crates/flui-painting/tests/image_placement.rs` directly.
 - **Related:** ADR-0115 (image source regions), ADR-0098 (logical and device geometry)
 
 ## Context
@@ -44,7 +45,7 @@ logical pixel per texel.
 
 ## Verification
 
-`image_placement_contract` in `flui-painting` pins slice geometry at a 2x
+`crates/flui-painting/tests/image_placement.rs` pins slice geometry at a 2x
 scale, proportional corner shrinking, invalid slices, `FitWidth`/`FitHeight`
 crops, fractional alignment and logical-size repetition.
 `harness_image_placement_slices_and_repeats_in_logical_units` pins the mounted

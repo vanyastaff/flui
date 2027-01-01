@@ -149,7 +149,8 @@ impl View for HookOrderView {
 /// A parent can update an element between its mount and its first build,
 /// where `create_state` and `init_state` run. The state is created from the
 /// newest configuration, so it needs no update for the ones it never saw.
-pub(crate) fn an_update_before_the_first_build_creates_the_state_from_the_newest_view() {
+#[test]
+fn an_update_before_the_first_build_creates_the_state_from_the_newest_view() {
     let log = HookLog::default();
     let view = |config| HookOrderView {
         config,
@@ -185,7 +186,8 @@ pub(crate) fn an_update_before_the_first_build_creates_the_state_from_the_newest
 /// A panic in `init_state` leaves the element without a state. An update that
 /// arrives before the retry is not lost: the retry creates the state from the
 /// newest view, as the first build would have.
-pub(crate) fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newest_view() {
+#[test]
+fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newest_view() {
     let log = HookLog::default();
     let view = |config| HookOrderView {
         config,
@@ -230,7 +232,8 @@ pub(crate) fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newes
 
 /// `apply_view` runs before a build that follows a new configuration, once per
 /// change: not on a plain state rebuild, and with the view the build then sees.
-pub(crate) fn apply_view_runs_once_per_changed_configuration_before_the_build() {
+#[test]
+fn apply_view_runs_once_per_changed_configuration_before_the_build() {
     let log = HookLog::default();
     let view = |config| HookOrderView {
         config,
@@ -324,7 +327,8 @@ impl View for LifecycleCallbackView {
     }
 }
 
-pub(crate) fn stateful_activate_and_deactivate_require_completed_init_state() {
+#[test]
+fn stateful_activate_and_deactivate_require_completed_init_state() {
     let view = LifecycleCallbackView;
     let mut element = StatefulElement::new(std::rc::Rc::new(view), StatefulBehavior::new());
     let mut owner = BuildOwner::new();

@@ -521,7 +521,8 @@ impl Frames {
 // Cases
 // ============================================================================
 
-pub(crate) fn provided_value_change_notifies_like_inherited_element() {
+#[test]
+fn provided_value_change_notifies_like_inherited_element() {
     for kind in &KINDS {
         let probe = Seen::default();
         let view = |tone| (kind.provider)(tone, (kind.reader)(&probe));
@@ -548,7 +549,8 @@ pub(crate) fn provided_value_change_notifies_like_inherited_element() {
     }
 }
 
-pub(crate) fn provided_value_follows_a_moved_subtree() {
+#[test]
+fn provided_value_follows_a_moved_subtree() {
     for kind in &KINDS {
         let probe = Seen::default();
         let key = GlobalKey::<KeyedState>::new();
@@ -586,7 +588,8 @@ pub(crate) fn provided_value_follows_a_moved_subtree() {
     }
 }
 
-pub(crate) fn provided_value_unmount_releases_dependents() {
+#[test]
+fn provided_value_unmount_releases_dependents() {
     for kind in &KINDS {
         let probe = Seen::default();
         let frames = Frames::mount(&(kind.provider)(1, (kind.reader)(&probe)));
@@ -646,7 +649,8 @@ const PUBLISHERS: [(&str, Publisher); 2] = [
     }),
 ];
 
-pub(crate) fn provided_set_change_rescopes_the_subtree() {
+#[test]
+fn provided_set_change_rescopes_the_subtree() {
     for (name, publisher) in PUBLISHERS {
         let palette = Seen::default();
         let density = Seen::default();
@@ -696,7 +700,8 @@ pub(crate) fn provided_set_change_rescopes_the_subtree() {
     }
 }
 
-pub(crate) fn readers_of_a_gone_type_wake_in_child_order() {
+#[test]
+fn readers_of_a_gone_type_wake_in_child_order() {
     for (name, publisher) in PUBLISHERS {
         let woke = Rc::new(RefCell::new(Vec::new()));
         let first = Seen::logged("first", &woke);
@@ -856,6 +861,7 @@ fn chain_steps(nearer: &[(usize, Step)]) -> Vec<Step> {
 /// -for scanned in chain.iter().rev() {
 /// +for scanned in chain.iter() {
 /// ```
+#[test]
 pub(crate) fn a_scope_that_many_readers_ask_answers_the_last_as_the_first() {
     const CROWD: usize = 100;
     let steps = [
@@ -894,7 +900,8 @@ pub(crate) fn a_scope_that_many_readers_ask_answers_the_last_as_the_first() {
     }
 }
 
-pub(crate) fn a_provider_any_number_of_providers_up_is_found_and_the_nearest_shadows_it() {
+#[test]
+fn a_provider_any_number_of_providers_up_is_found_and_the_nearest_shadows_it() {
     // Each case mounts its first chain, then updates to each next one in
     // place, element for element, and checks every reader after each.
     let holders = [
@@ -958,7 +965,8 @@ pub(crate) fn a_provider_any_number_of_providers_up_is_found_and_the_nearest_sha
     }
 }
 
-pub(crate) fn a_subtree_moved_to_another_depth_reads_its_new_ancestry() {
+#[test]
+fn a_subtree_moved_to_another_depth_reads_its_new_ancestry() {
     // Two branches of different depths under one root; a keyed chain of its
     // own providers moves from the end of the shallow one to the end of the
     // deep one and back.
@@ -1041,7 +1049,8 @@ pub(crate) fn a_subtree_moved_to_another_depth_reads_its_new_ancestry() {
     }
 }
 
-pub(crate) fn a_provide_panic_is_recorded_and_keeps_the_frame() {
+#[test]
+fn a_provide_panic_is_recorded_and_keeps_the_frame() {
     for (name, publisher) in PUBLISHERS {
         let probe = Seen::default();
         let fail = Rc::new(Cell::new(false));
@@ -1078,7 +1087,8 @@ pub(crate) fn a_provide_panic_is_recorded_and_keeps_the_frame() {
 
 /// A replaced value's `Drop` runs after the change is on record: the retry
 /// publishes equal values and still reaches the reader.
-pub(crate) fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
+#[test]
+fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
     for (name, publisher) in PUBLISHERS {
         let probe = Seen::default();
         let armed = Rc::new(Cell::new(false));
@@ -1108,7 +1118,8 @@ pub(crate) fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
 
 /// `provide` is part of the element's build: a signal it reads rebuilds the
 /// element, and the value derived from it reaches the readers.
-pub(crate) fn a_signal_read_in_provide_republishes_on_write() {
+#[test]
+fn a_signal_read_in_provide_republishes_on_write() {
     for (name, publisher) in PUBLISHERS {
         let probe = Seen::default();
         let frames = Frames::empty();
@@ -1133,7 +1144,8 @@ pub(crate) fn a_signal_read_in_provide_republishes_on_write() {
 
 /// A hook that publishes one type twice publishes the last value, on the
 /// first run and on each later one.
-pub(crate) fn a_type_published_twice_keeps_the_last() {
+#[test]
+fn a_type_published_twice_keeps_the_last() {
     for (name, publisher) in PUBLISHERS {
         let probe = Seen::default();
         let frames = Frames::empty();
@@ -1181,7 +1193,8 @@ impl View for Brittle {
 
 /// Whatever of the author's fails between `provide` and the end of `build`,
 /// the build phase ends with the build: a signal is writable afterwards.
-pub(crate) fn a_failure_after_provide_ends_the_build_phase() {
+#[test]
+fn a_failure_after_provide_ends_the_build_phase() {
     let frames = Frames::empty();
     let signal = frames.owner.borrow().signal_graph().signal(0u32);
     let writer = frames.owner.borrow().writer_source();
@@ -1746,7 +1759,8 @@ impl Frames {
 
 /// A reader whose deactivation ended its lookup runs `did_change_dependencies` before the build
 /// that follows its activation, and no provider wakes it while it is inactive.
-pub(crate) fn a_reader_activated_again_runs_did_change_dependencies() {
+#[test]
+fn a_reader_activated_again_runs_did_change_dependencies() {
     for kind in &KINDS {
         let probe = Seen::default();
         let view = |tone| (kind.provider)(tone, Group(vec![(kind.reader)(&probe)]).boxed());
@@ -1783,7 +1797,8 @@ pub(crate) fn a_reader_activated_again_runs_did_change_dependencies() {
 
 /// A signal edge stands through a deactivation: a write wakes the inactive reader, which cannot
 /// build, and its activation builds it.
-pub(crate) fn a_reader_woken_while_inactive_builds_when_it_is_activated() {
+#[test]
+fn a_reader_woken_while_inactive_builds_when_it_is_activated() {
     let unmounted = Frames::empty();
     let graph = unmounted.owner.borrow().signal_graph().clone();
     let writer = unmounted.owner.borrow().writer_source();
@@ -1810,7 +1825,8 @@ pub(crate) fn a_reader_woken_while_inactive_builds_when_it_is_activated() {
 
 /// A change of the types an element publishes wakes the readers below it that looked a provider
 /// up, and not a reader of signals alone beside them.
-pub(crate) fn a_scope_refresh_wakes_the_readers_that_looked_a_provider_up() {
+#[test]
+fn a_scope_refresh_wakes_the_readers_that_looked_a_provider_up() {
     for (name, publisher) in PUBLISHERS {
         let unmounted = Frames::empty();
         let graph = unmounted.owner.borrow().signal_graph().clone();
@@ -1974,7 +1990,8 @@ impl<K: Tone> View for OrderedReader<K> {
 /// provider's reconcile queued its siblings: at its place in child order when the reconcile
 /// queued it too, after them when it did not. Over an `InheritedView`, which marks in its
 /// parent's reconcile, the dependent builds first, as before (ADR-0549 §1).
-pub(crate) fn a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued() {
+#[test]
+fn a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued() {
     let order = Rc::new(RefCell::new(Vec::new()));
     let children =
         |round: u32,
@@ -2075,7 +2092,8 @@ impl View for MintsInProvide {
 
 /// The first `provide` that stages a value mints its element's source with the build armed, where
 /// a slot user code asks for is refused.
-pub(crate) fn the_first_provide_of_an_element_mints_its_source_in_the_armed_build() {
+#[test]
+fn the_first_provide_of_an_element_mints_its_source_in_the_armed_build() {
     let unmounted = Frames::empty();
     let graph = unmounted.owner.borrow().signal_graph().clone();
     let refused = Rc::new(Cell::new(None));
@@ -2141,7 +2159,8 @@ impl View for AppliesView {
 /// `apply_view` receives the build's own context and runs inside a hook window: what it looks
 /// up stands through a build that does not run it, wakes the state when it changes, and ends
 /// when its element is deactivated (ADR-0549 §1).
-pub(crate) fn a_lookup_in_apply_view_stands_until_its_reader_is_deactivated() {
+#[test]
+fn a_lookup_in_apply_view_stands_until_its_reader_is_deactivated() {
     let applies = AppliesView {
         applied: Rc::default(),
         handle: Rc::default(),
@@ -2272,7 +2291,8 @@ impl View for MaybePaired {
 /// A lookup that reads no field of an inherited view's data is an edge with no field: a change
 /// of a field wakes it not, and what moves the lookup does: an element between it and its
 /// provider that starts publishing the type, and its own deactivation where no provider stands.
-pub(crate) fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
+#[test]
+fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
     let closure = Asked::default();
     let option = Asked::default();
     let readers = Group(vec![

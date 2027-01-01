@@ -1,6 +1,6 @@
 //! Removal and unmount of subtrees, including the inherited-dependency and unmount-hook bookkeeping they run.
 
-use flui_foundation::generation::Release;
+use flui_foundation::generation::SealedRelease;
 use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, RenderId};
 
@@ -160,14 +160,6 @@ impl ElementTree {
         stack[start..].reverse();
     }
 
-    pub(crate) fn preflight_unmount(&self, ids: &[ElementId]) {
-        for &id in ids {
-            if let Some(index) = self.resolve_index(id) {
-                self.next_generation(index);
-            }
-        }
-    }
-
     pub(crate) fn retire_lazy_children(
         &self,
         ids: &[ElementId],
@@ -213,9 +205,6 @@ impl ElementTree {
     /// Threads the split-borrow `owner` handle.
     ///
     /// # Panics
-    ///
-    /// Eager removal refuses an exhausted slot generation before teardown.
-    /// The current occupant remains live; keyed soft removal does not free a slot.
     ///
     /// Raises the first panic of a destructor of the application that runs here, such as the one of
     /// the state, once the element has left the tree. A panic of `dispose` or of an unmount hook is
@@ -273,8 +262,7 @@ impl ElementTree {
             return false;
         }
 
-        // Refuse an exhausted identity before lifecycle, dependency or slot changes.
-        let next_generation = self.next_generation(index);
+        let next_generation = self.nodes.peek_release(index);
 
         // Eager path for un-keyed elements.
         self.unmount_and_free(index, id, next_generation, owner, true, FirstPanic::new())
@@ -291,7 +279,7 @@ impl ElementTree {
         &mut self,
         index: usize,
         id: ElementId,
-        next_generation: Release,
+        next_generation: Option<SealedRelease>,
         owner: &mut crate::ElementOwner<'_>,
         announce: bool,
         mut failure: FirstPanic,
@@ -312,14 +300,9 @@ impl ElementTree {
             });
         }
 
-        let mut node = self
-            .nodes
-            .try_remove(index)
-            .expect("BUG: the slot of a live element holds it");
+        let mut node = self.nodes.vacate(index, next_generation);
         self.dirty_render_order.remove(id);
         owner.element_counts.unmounted_one();
-        // The nonfallible commit follows the preflight of the caller.
-        self.generations.commit(next_generation);
         if self.root == Some(id) {
             self.root = None;
         }
@@ -441,13 +424,6 @@ impl ElementTree {
                 self.stack_owned_children(node_id, owner.child_manager_registry, work_stack);
             }
         }
-
-        // Admit the whole finalized portion before any keyed detach or teardown.
-        // Per-node checks in remove_finalized are too late for a deepest-first
-        // walk: an exhausted ancestor would refuse after its children were freed.
-        // Keyed boundaries excluded above survive DeactivateKeyed and need no
-        // generation advance, including every node under those boundaries.
-        self.preflight_unmount(subtree);
 
         // The subtree's render objects leave the tree with their topmost one
         // (`PipelineCell::with_teardown`): every element below still finds its
@@ -629,8 +605,9 @@ impl ElementTree {
             return false;
         };
 
-        // Even keyed finalization must refuse before unregistering or unmounting.
-        let next_generation = self.next_generation(index);
+        // Peek the slot's release before unregistering or unmounting; an
+        // exhausted slot retires cleanly on vacate (ADR-0636).
+        let next_generation = self.nodes.peek_release(index);
 
         // Unregister the GlobalKey if this element had one. We do it
         // BEFORE `unmount` so the registry doesn't briefly resolve to

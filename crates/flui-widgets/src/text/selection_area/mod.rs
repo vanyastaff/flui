@@ -375,6 +375,7 @@ impl ViewState<SelectionArea> for SelectionAreaState {
         *self.model.clipboard.borrow_mut() = ctx.capability::<ClipboardCapability>().ok();
         *self.model.post_frame.borrow_mut() = ctx.post_frame_handle();
         *self.model.handles.overlay.borrow_mut() = Overlay::maybe_of(ctx);
+        *self.model.handles.haptics.borrow_mut() = ctx.haptics();
         let model = Rc::downgrade(&self.model);
         *self.model.registry.on_change.borrow_mut() = Some(Box::new(move |change| {
             if let Some(model) = model.upgrade() {

@@ -51,7 +51,8 @@ impl RenderView for TestView {
 // Basic BuildOwner Tests
 // ============================================================================
 
-pub(crate) fn build_owners_have_isolated_focus_managers() {
+#[test]
+fn build_owners_have_isolated_focus_managers() {
     let first = BuildOwner::new();
     let second = BuildOwner::new();
 
@@ -66,7 +67,8 @@ pub(crate) fn build_owners_have_isolated_focus_managers() {
 // Build Scope Tests
 // ============================================================================
 
-pub(crate) fn test_build_scope_processes_in_depth_order() {
+#[test]
+fn test_build_scope_processes_in_depth_order() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
 
@@ -100,7 +102,8 @@ pub(crate) fn test_build_scope_processes_in_depth_order() {
     assert!(!owner.has_dirty_elements());
 }
 
-pub(crate) fn clean_binding_frames_report_no_builds() {
+#[test]
+fn clean_binding_frames_report_no_builds() {
     fn assert_no_builds(report: FrameBuildReport) {
         assert_eq!((report.elements_built, report.builds_run), (0, 0));
         assert_eq!(report.by_reason, [] as [(RebuildReason, usize); 0]);
@@ -153,7 +156,8 @@ impl DetachCounter {
 
 /// An owner dropped with its observer installed ends the observer's stream
 /// once; an observer already cleared or replaced is not told again.
-pub(crate) fn dropping_an_owner_with_an_observer_detaches_it_once() {
+#[test]
+fn dropping_an_owner_with_an_observer_detaches_it_once() {
     let installed = Rc::new(DetachCounter::default());
     let mut owner = BuildOwner::new();
     owner.set_tree_observer(Rc::clone(&installed) as Rc<dyn TreeObserver>);

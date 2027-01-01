@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`.
+- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` directly.
 - **Amended:** 2026-10-11 — current clock ownership uses the UI runtime vocabulary of ADR-0171.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md),
   [ADR-0037](ADR-0037-presentation-ownership-domains.md),
@@ -142,7 +142,7 @@ is owner-thread state (ADR-0323 §5), and no user code runs between the two.
 Native hardware timing and display cadence are
 not implied by the headless tests.
 
-The public `flui-testing::containment_and_isolation_matrix` also mounts
+The public tests in `crates/flui-testing/tests/runtime_input_lifecycle.rs` also mount
 `mouse_motion_precedes_keyboard_without_a_frame`,
 `touch_motion_precedes_keyboard_without_a_frame`, their resampled counterparts,
 `motion_failure_keeps_following_keyboard_and_contact_terminal`,

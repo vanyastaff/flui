@@ -52,6 +52,7 @@ fn valid(command: &WindowCommand) {
     assert_eq!(command.validate(), Ok(()), "{command:?} describes a window");
 }
 
+#[test]
 fn a_window_opens_with_balanced_input_unless_it_asks_for_low_latency() {
     use flui_platform::{InputLatency, WindowOptions};
     assert_eq!(
@@ -84,6 +85,7 @@ fn at(x: f64, y: f64) -> WindowPosition {
 /// A position that is not finite cannot be put in a command at all: the
 /// position's own constructor refuses it, naming the numbers. Every position
 /// it builds describes a place, negative ones included.
+#[test]
 fn position_must_be_finite() {
     for (x, y) in [
         (f64::NAN, 0.0),
@@ -100,6 +102,7 @@ fn position_must_be_finite() {
 
 /// A size that is no extent cannot be put in a command; one with no area is
 /// refused at admission.
+#[test]
 fn size_must_be_finite_and_positive() {
     invalid(
         &WindowCommand::SetSize(extent(0.0, 100.0)),
@@ -119,6 +122,7 @@ fn size_must_be_finite_and_positive() {
 
 /// A limit with no area is refused at admission; one that is no extent at all
 /// cannot be put in a command.
+#[test]
 fn constraints_with_a_bad_bound_are_refused() {
     invalid(
         &constraints(Some(size(0.0, 10.0)), None),
@@ -150,6 +154,7 @@ fn constraints_with_a_bad_bound_are_refused() {
     }
 }
 
+#[test]
 fn minimum_above_maximum_in_either_dimension_is_refused() {
     for min in [extent(200.0, 50.0), extent(50.0, 200.0)] {
         let max = extent(100.0, 100.0);
@@ -171,6 +176,7 @@ fn minimum_above_maximum_in_either_dimension_is_refused() {
 /// An opening asks for its size, limits and position as the commands do, and
 /// is refused for the same numbers, the error naming the option: nothing a
 /// command could not ask for reaches a host at open.
+#[test]
 fn an_opening_is_refused_for_what_a_command_is_refused_for() {
     let refusal = |command: WindowCommand| match command.validate() {
         Ok(()) => None,
@@ -230,12 +236,14 @@ fn an_opening_is_refused_for_what_a_command_is_refused_for() {
     );
 }
 
+#[test]
 fn open_or_absent_constraints_are_valid() {
     valid(&constraints(None, None));
     valid(&constraints(Some(size(50.0, 50.0)), None));
     valid(&constraints(None, Some(size(500.0, 500.0))));
 }
 
+#[test]
 fn a_window_opens_with_the_system_frame() {
     assert_eq!(WindowOptions::default().frame, WindowFrame::System);
     assert!(WindowFrame::System.has_system_title_bar());
@@ -248,6 +256,7 @@ fn a_window_opens_with_the_system_frame() {
     );
 }
 
+#[test]
 fn a_controls_offset_is_finite_and_non_negative() {
     for (along, down) in [
         (0.0, 0.0),
@@ -277,6 +286,7 @@ fn a_controls_offset_is_finite_and_non_negative() {
     }
 }
 
+#[test]
 fn a_window_that_cannot_take_the_app_title_bar_opens_with_the_system_frame() {
     let bar = WindowFrame::AppTitleBar(AppTitleBar::new());
     let mut takes_it = WindowCapabilities::NONE.into_parts();
@@ -289,6 +299,7 @@ fn a_window_that_cannot_take_the_app_title_bar_opens_with_the_system_frame() {
     }
 }
 
+#[test]
 fn commands_without_numbers_are_always_valid() {
     for command in [
         WindowCommand::SetTitle(String::new()),
@@ -318,6 +329,7 @@ fn admits(
     command.clone().admit(&published).map(|_admitted| ())
 }
 
+#[test]
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
     let rows: [(WindowCommand, Capability); 36] = [
         (
@@ -483,6 +495,7 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
 /// A host that makes a capability available again publishes the same
 /// capabilities as one that never marked it absent, and the revision does not
 /// move: the absence went with the value that held it.
+#[test]
 fn a_capability_restored_is_the_one_never_taken_away() {
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     let mut restored = WindowCapabilities::ALL
@@ -525,6 +538,7 @@ fn hash_of(capabilities: &WindowCapabilities) -> u64 {
 ///
 /// The list is every [`UnsupportedReason`]; a reason added to the enum fails
 /// to compile in the conversion until it is classed there.
+#[test]
 fn no_absence_is_retryable() {
     let every_reason = [
         UnsupportedReason::NotOnThisPlatform,
@@ -571,6 +585,7 @@ fn no_absence_is_retryable() {
 /// What every window is when nothing was asked of it (the normal mode, the
 /// normal level, no grab) is admitted on a window that honours nothing: a
 /// window that cannot leave it is in it already.
+#[test]
 fn restoring_normal_needs_no_capability() {
     for command in [
         WindowCommand::SetMode(WindowMode::Normal),
@@ -596,6 +611,7 @@ fn restoring_normal_needs_no_capability() {
 
 /// A resize step is a size: one that encloses no area is refused before the
 /// capabilities are asked, as a size is; lifting the steps has no numbers.
+#[test]
 fn a_resize_step_must_enclose_an_area() {
     invalid(
         &WindowCommand::SetResizeIncrements(Some(extent(0.0, 8.0))),
@@ -612,6 +628,7 @@ fn a_resize_step_must_enclose_an_area() {
 /// A cursor image is refused for what no window system shows, its sides
 /// checked before its pixels; images with one pixel buffer, or equal pixels,
 /// are equal.
+#[test]
 fn a_cursor_image_holds_only_what_a_window_system_shows() {
     use flui_platform::{CursorImage, CursorImageError};
 
@@ -701,6 +718,7 @@ fn a_cursor_image_holds_only_what_a_window_system_shows() {
 
 /// A proportion is held in lowest terms, so two spellings of one ratio are
 /// one value.
+#[test]
 fn an_aspect_ratio_is_held_in_lowest_terms() {
     for (width, height, reduced) in [
         (16, 9, (16, 9)),
@@ -724,6 +742,7 @@ fn an_aspect_ratio_is_held_in_lowest_terms() {
 /// A window holds the pointer only while it has the keyboard focus: a sample
 /// of a window without it is published holding nothing, whatever it said, so
 /// a grab lost with the focus is a state change a reader sees.
+#[test]
 fn a_grab_is_published_only_for_a_focused_window() {
     use WindowFocus::{Active, Focused, Inactive};
 
@@ -764,6 +783,7 @@ fn a_grab_is_published_only_for_a_focused_window() {
 
 /// A user's resize is a change the user makes, as a placement is; the host
 /// that cannot tell says neither.
+#[test]
 fn a_live_resize_is_the_users_change() {
     for (interaction, users) in [
         (WindowInteraction::UserPlacing, true),
@@ -775,6 +795,7 @@ fn a_live_resize_is_the_users_change() {
     }
 }
 
+#[test]
 fn admit_checks_numbers_before_capabilities() {
     let bad = WindowCommand::SetSize(extent(0.0, 10.0));
     assert_eq!(
@@ -795,6 +816,7 @@ fn base_state() -> WindowState {
     .with_display(Some(display()))
 }
 
+#[test]
 fn equal_sample_keeps_the_revision() {
     let published = base_state()
         .successor(base_state().with_title(Some("a".into())))
@@ -807,6 +829,7 @@ fn equal_sample_keeps_the_revision() {
     assert_eq!(again.revision, published.revision);
 }
 
+#[test]
 fn a_difference_advances_the_revision_by_one() {
     let first = base_state();
     let second = first
@@ -816,6 +839,7 @@ fn a_difference_advances_the_revision_by_one() {
     assert_eq!(second.mode, WindowMode::Maximized);
 }
 
+#[test]
 fn the_revision_a_sample_carries_is_ignored() {
     let mut sample = base_state();
     sample.revision = WindowRevision::LAST;
@@ -825,6 +849,7 @@ fn the_revision_a_sample_carries_is_ignored() {
     assert_eq!(next.revision, WindowRevision::ZERO);
 }
 
+#[test]
 fn the_last_revision_refuses_instead_of_wrapping() {
     let mut at_last = base_state();
     at_last.revision = WindowRevision::LAST;
@@ -852,6 +877,7 @@ fn metrics(width: i32, height: i32, scale: f64) -> WindowMetrics {
 }
 
 /// Every fact the snapshot holds is a difference the revision moves for.
+#[test]
 fn each_window_fact_advances_the_revision() {
     let mut honours_title = WindowCapabilities::NONE.into_parts();
     honours_title.sets_title = WindowCapability::Native;
@@ -924,6 +950,7 @@ fn each_window_fact_advances_the_revision() {
 /// one fact: a sample whose position names a display publishes that display
 /// as the window's, whatever display the sample said, and a window whose
 /// window system reports no position keeps the display it was given.
+#[test]
 fn a_position_names_the_display_the_window_is_on() {
     let other = DisplayRegistry::new()
         .mint(&DisplayKey::Injected(2))
@@ -963,6 +990,7 @@ fn a_position_names_the_display_the_window_is_on() {
 
 /// A report that is not a drawable area keeps the metrics before it, and
 /// publishes nothing when nothing else changed.
+#[test]
 fn a_report_that_is_not_drawable_keeps_the_metrics() {
     let drawn = base_state()
         .successor(base_state().with_metrics(Some(metrics(800, 600, 1.0))))
@@ -992,6 +1020,7 @@ fn a_report_that_is_not_drawable_keeps_the_metrics() {
 /// together: minimizing or covering a window leaves it shown, and an
 /// occlusion is published only for a shown window in another mode than
 /// minimized, whatever the window system said of the others.
+#[test]
 fn shown_minimized_and_occluded_are_three_facts() {
     use WindowMode::{Maximized, Minimized, Normal};
 
@@ -1033,6 +1062,7 @@ fn shown_minimized_and_occluded_are_three_facts() {
 /// Focus implies activation, and a hidden window is neither: a window
 /// system's two reports read as one standing, and a hidden window's standing
 /// is published inactive whatever the sample says.
+#[test]
 fn focus_implies_activation_and_a_hidden_window_has_neither() {
     use WindowFocus::{Active, Focused, Inactive};
 
@@ -1075,6 +1105,7 @@ fn focus_implies_activation_and_a_hidden_window_has_neither() {
 /// window honours last changed: a change of another fact leaves it, a change
 /// of a capability moves it to the new snapshot's, and a sample's own is
 /// ignored.
+#[test]
 fn the_capabilities_revision_moves_only_with_the_capabilities() {
     let mut honours_title = WindowCapabilities::ALL.into_parts();
     honours_title.sets_title = WindowCapability::NOT_ON_THIS_PLATFORM;
@@ -1141,6 +1172,7 @@ fn opens(admitted: AdmittedCommand, capabilities: &WindowCapabilities) -> Result
 /// the constants are each `Unpublished`, which no retry changes. Publishing
 /// equal capabilities again is another publication, and a copy is the
 /// publication itself.
+#[test]
 fn an_edit_of_published_capabilities_is_refused_at_admission() {
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     let published = as_published(WindowCapabilities::NONE);
@@ -1200,6 +1232,7 @@ fn an_edit_of_published_capabilities_is_refused_at_admission() {
 /// keeps them so: a later snapshot claiming capabilities again still holds
 /// withdrawn ones, while its other facts publish, so the counters of
 /// publications and revisions fail apart.
+#[test]
 fn withdrawn_capabilities_admit_nothing_in_every_later_snapshot() {
     let withdrawn_reason = WindowCapability::Absent(CapabilityAbsence::WITHDRAWN);
     let published = as_published(WindowCapabilities::ALL);
@@ -1249,6 +1282,7 @@ fn withdrawn_capabilities_admit_nothing_in_every_later_snapshot() {
 /// A snapshot whose capabilities no window published passes none on: its
 /// successor's capabilities, changed or not, are still refused at admission,
 /// so succeeding a hand-built snapshot never makes its capabilities admissible.
+#[test]
 fn a_successor_of_unpublished_capabilities_stays_unpublished() {
     let hand_built = base_state().with_capabilities(WindowCapabilities::ALL);
     let changed = hand_built
@@ -1275,6 +1309,7 @@ fn a_successor_of_unpublished_capabilities_stays_unpublished() {
 /// of its own: a token admitted against it does not open under the window's
 /// next capabilities, even when the window publishes its next capabilities at
 /// that very revision.
+#[test]
 fn a_successor_a_caller_computes_opens_nothing() {
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     let first = base_state().with_capabilities(as_published(WindowCapabilities::NONE));
@@ -1318,6 +1353,7 @@ fn a_successor_a_caller_computes_opens_nothing() {
 /// `Superseded`, even for a command the new capabilities still honour;
 /// admitting its clone against the new capabilities either opens or is
 /// refused by `admit`.
+#[test]
 fn a_token_opens_only_under_the_capabilities_it_was_admitted_against() {
     let published = base_state().with_capabilities(as_published(WindowCapabilities::ALL));
     let title = WindowCommand::SetTitle("t".into());
@@ -1379,6 +1415,7 @@ fn a_token_opens_only_under_the_capabilities_it_was_admitted_against() {
 /// capabilities, or capabilities built by hand, do not open it. Hand-built
 /// capabilities admit nothing at all
 /// (`an_edit_of_published_capabilities_is_refused_at_admission`).
+#[test]
 fn a_token_opens_only_on_the_window_it_was_admitted_for() {
     let first = as_published(WindowCapabilities::ALL);
     let second = as_published(WindowCapabilities::ALL);
@@ -1398,167 +1435,9 @@ fn a_token_opens_only_on_the_window_it_was_admitted_for() {
     assert_eq!(first, second, "equal in what they honour all the same");
 }
 
-#[test]
-fn window_command_validate() {
-    crate::run_table(
-        "window_command_validate",
-        &[
-            (
-                "a_window_opens_with_balanced_input_unless_it_asks_for_low_latency",
-                a_window_opens_with_balanced_input_unless_it_asks_for_low_latency,
-            ),
-            ("position_must_be_finite", position_must_be_finite),
-            (
-                "size_must_be_finite_and_positive",
-                size_must_be_finite_and_positive,
-            ),
-            (
-                "constraints_with_a_bad_bound_are_refused",
-                constraints_with_a_bad_bound_are_refused,
-            ),
-            (
-                "minimum_above_maximum_in_either_dimension_is_refused",
-                minimum_above_maximum_in_either_dimension_is_refused,
-            ),
-            (
-                "an_opening_is_refused_for_what_a_command_is_refused_for",
-                an_opening_is_refused_for_what_a_command_is_refused_for,
-            ),
-            (
-                "open_or_absent_constraints_are_valid",
-                open_or_absent_constraints_are_valid,
-            ),
-            (
-                "a_window_opens_with_the_system_frame",
-                a_window_opens_with_the_system_frame,
-            ),
-            (
-                "a_window_that_cannot_take_the_app_title_bar_opens_with_the_system_frame",
-                a_window_that_cannot_take_the_app_title_bar_opens_with_the_system_frame,
-            ),
-            (
-                "a_controls_offset_is_finite_and_non_negative",
-                a_controls_offset_is_finite_and_non_negative,
-            ),
-            (
-                "commands_without_numbers_are_always_valid",
-                commands_without_numbers_are_always_valid,
-            ),
-            (
-                "admit_refuses_exactly_when_the_capability_is_unavailable",
-                admit_refuses_exactly_when_the_capability_is_unavailable,
-            ),
-            (
-                "restoring_normal_needs_no_capability",
-                restoring_normal_needs_no_capability,
-            ),
-            (
-                "a_resize_step_must_enclose_an_area",
-                a_resize_step_must_enclose_an_area,
-            ),
-            (
-                "an_aspect_ratio_is_held_in_lowest_terms",
-                an_aspect_ratio_is_held_in_lowest_terms,
-            ),
-            (
-                "a_cursor_image_holds_only_what_a_window_system_shows",
-                a_cursor_image_holds_only_what_a_window_system_shows,
-            ),
-            (
-                "a_grab_is_published_only_for_a_focused_window",
-                a_grab_is_published_only_for_a_focused_window,
-            ),
-            (
-                "a_live_resize_is_the_users_change",
-                a_live_resize_is_the_users_change,
-            ),
-            (
-                "admit_checks_numbers_before_capabilities",
-                admit_checks_numbers_before_capabilities,
-            ),
-            (
-                "equal_sample_keeps_the_revision",
-                equal_sample_keeps_the_revision,
-            ),
-            (
-                "a_difference_advances_the_revision_by_one",
-                a_difference_advances_the_revision_by_one,
-            ),
-            (
-                "the_revision_a_sample_carries_is_ignored",
-                the_revision_a_sample_carries_is_ignored,
-            ),
-            (
-                "the_last_revision_refuses_instead_of_wrapping",
-                the_last_revision_refuses_instead_of_wrapping,
-            ),
-            (
-                "each_window_fact_advances_the_revision",
-                each_window_fact_advances_the_revision,
-            ),
-            (
-                "a_position_names_the_display_the_window_is_on",
-                a_position_names_the_display_the_window_is_on,
-            ),
-            (
-                "a_report_that_is_not_drawable_keeps_the_metrics",
-                a_report_that_is_not_drawable_keeps_the_metrics,
-            ),
-            (
-                "shown_minimized_and_occluded_are_three_facts",
-                shown_minimized_and_occluded_are_three_facts,
-            ),
-            (
-                "focus_implies_activation_and_a_hidden_window_has_neither",
-                focus_implies_activation_and_a_hidden_window_has_neither,
-            ),
-            (
-                "the_capabilities_revision_moves_only_with_the_capabilities",
-                the_capabilities_revision_moves_only_with_the_capabilities,
-            ),
-            (
-                "a_token_opens_only_under_the_capabilities_it_was_admitted_against",
-                a_token_opens_only_under_the_capabilities_it_was_admitted_against,
-            ),
-            (
-                "a_token_opens_only_on_the_window_it_was_admitted_for",
-                a_token_opens_only_on_the_window_it_was_admitted_for,
-            ),
-            (
-                "an_edit_of_published_capabilities_is_refused_at_admission",
-                an_edit_of_published_capabilities_is_refused_at_admission,
-            ),
-            (
-                "a_successor_a_caller_computes_opens_nothing",
-                a_successor_a_caller_computes_opens_nothing,
-            ),
-            (
-                "a_successor_of_unpublished_capabilities_stays_unpublished",
-                a_successor_of_unpublished_capabilities_stays_unpublished,
-            ),
-            (
-                "withdrawn_capabilities_admit_nothing_in_every_later_snapshot",
-                withdrawn_capabilities_admit_nothing_in_every_later_snapshot,
-            ),
-            (
-                "a_capability_restored_is_the_one_never_taken_away",
-                a_capability_restored_is_the_one_never_taken_away,
-            ),
-            ("no_absence_is_retryable", no_absence_is_retryable),
-            (
-                "the_presentation_report_answers_why_it_is_missing",
-                the_presentation_report_answers_why_it_is_missing,
-            ),
-            (
-                "a_refusal_answers_the_reason_the_capability_holds",
-                a_refusal_answers_the_reason_the_capability_holds,
-            ),
-        ],
-    );
-}
-
 /// A window that reports no presentation says why, the reason is part of what
 /// it honours, and one left behind once it reports again is no difference.
+#[test]
 fn the_presentation_report_answers_why_it_is_missing() {
     assert_eq!(
         WindowCapabilities::ALL.reports_presentation(),
@@ -1590,6 +1469,7 @@ fn the_presentation_report_answers_why_it_is_missing() {
 /// A capability is one value, so the reason a refusal answers is the one the
 /// field holds now: marking a capability absent a second time, by its command
 /// or by its field, leaves no earlier reason behind to answer in its place.
+#[test]
 fn a_refusal_answers_the_reason_the_capability_holds() {
     let material = WindowCommand::SetMaterial(WindowMaterial::System);
     let mut parts = WindowCapabilities::ALL

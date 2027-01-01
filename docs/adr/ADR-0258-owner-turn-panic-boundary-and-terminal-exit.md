@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-28)
 - **Date:** 2026-10-28
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/runner_teardown.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where §1 retains a payload whose destructor panics, §2 retains what a non-terminal close
   has not destroyed and a later or opaque terminal payload, and §5 retains a user `Drop` during an
@@ -412,8 +413,13 @@ was flushed before the panic resumed is what tells the fix from the old code, no
 - §2, §3: `teardown_panic_flushes_the_registry_before_resuming`,
   `dispose_panic_on_last_window_close_resumes_after_flush`,
   `capture_drop_panic_keeps_the_first_failure_and_still_flushes`,
-  `a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok`, and `user_panic_exit_code_matrix`,
-  one row per path of PANIC-POLICY's table; no row expects an abort.
+  `a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok`, and the exit-code scenarios in
+  `crates/flui-app/tests/runner_teardown.rs` (`exit_code_of_an_ordinary_close`,
+  `exit_code_after_a_tap_handler_panic`, `exit_code_after_a_post_frame_panic`,
+  `exit_code_after_a_build_panic`, `exit_code_after_a_close_handler_panic`,
+  `exit_code_after_a_dispose_panic_on_the_last_close`,
+  `exit_code_after_a_destructor_panic_at_loop_exit`),
+  one per path of PANIC-POLICY's table; none expects an abort.
 - §4: `an_application_panic_never_leaves_a_handler` (`flui-app`, headless): one row per method of
   `flui-app`'s `AppHandler` and `WindowHandler` that a route answers, each called as the platform
   calls it with an application operation that panics, and one more per method with the panic in

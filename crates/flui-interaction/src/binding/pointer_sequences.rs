@@ -49,7 +49,7 @@ pub(super) struct CachedPointerRoute {
     /// wherever the platform reports it (capture, ADR-0207 §5).
     pub(super) surface: InputSurface,
     pub(super) capture: Rc<ContactCapture>,
-    pub(super) resampler: PointerEventResampler,
+    pub(super) resampler: Option<PointerEventResampler>,
     /// Latest admitted source metadata, so lifecycle cancellation preserves
     /// the tool and role most recently observed on this contact.
     pub(super) pointer: PointerSource,
@@ -390,14 +390,23 @@ impl PointerSequences {
         self.routes
             .borrow()
             .values()
-            .filter(|cached| cached.resampler.is_tracked())
+            .filter(|cached| {
+                cached
+                    .resampler
+                    .as_ref()
+                    .is_some_and(PointerEventResampler::is_tracked)
+            })
             .count()
     }
 
     /// Whether accepted contact samples or a capture release still need a frame.
     pub(super) fn has_pending_samples(&self) -> bool {
         self.routes.borrow().values().any(|cached| {
-            cached.capture.release_requested() || cached.resampler.has_pending_events()
+            cached.capture.release_requested()
+                || cached
+                    .resampler
+                    .as_ref()
+                    .is_some_and(PointerEventResampler::has_pending_events)
         })
     }
 
@@ -405,7 +414,12 @@ impl PointerSequences {
         self.routes
             .borrow()
             .values()
-            .map(|route| route.resampler.pending_event_count())
+            .map(|route| {
+                route
+                    .resampler
+                    .as_ref()
+                    .map_or(0, PointerEventResampler::pending_event_count)
+            })
             .sum()
     }
 
@@ -416,14 +430,19 @@ impl PointerSequences {
             .routes
             .borrow()
             .iter()
-            .filter(|(_, cached)| cached.resampler.is_tracked())
-            .map(|(&pointer_id, cached)| ResamplerSnapshot {
-                pointer_id,
-                sequence: cached.sequence,
-                surface: cached.surface,
-                token: cached.token.clone(),
-                resampler: cached.resampler.clone(),
-                capture: Rc::clone(&cached.capture),
+            .filter_map(|(&pointer_id, cached)| {
+                let resampler = cached
+                    .resampler
+                    .as_ref()
+                    .filter(|resampler| resampler.is_tracked())?;
+                Some(ResamplerSnapshot {
+                    pointer_id,
+                    sequence: cached.sequence,
+                    surface: cached.surface,
+                    token: cached.token.clone(),
+                    resampler: resampler.clone(),
+                    capture: Rc::clone(&cached.capture),
+                })
             })
             .collect();
         snapshots.sort_short_by_key(|snapshot| snapshot.pointer_id);
@@ -454,7 +473,7 @@ impl PointerSequences {
         &self,
         pointer: PointerId,
         time: EventTime,
-    ) -> Option<(PointerSequence, InputSurface, PointerEventResampler)> {
+    ) -> Option<(PointerSequence, InputSurface, Option<PointerEventResampler>)> {
         self.routes.borrow_mut().get_mut(&pointer).map(|cached| {
             cached.time = time;
             (cached.sequence, cached.surface, cached.resampler.clone())
@@ -468,7 +487,7 @@ impl PointerSequences {
         PointerSequence,
         InputSurface,
         Option<ResolvedRouteToken>,
-        PointerEventResampler,
+        Option<PointerEventResampler>,
     )> {
         self.routes.borrow().get(&pointer).map(|cached| {
             (

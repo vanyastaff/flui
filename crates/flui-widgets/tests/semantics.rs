@@ -3668,6 +3668,14 @@ fn moved_by(seen: &[Option<(f64, f64)>]) -> Vec<f64> {
 
 const STEPS: [f64; 4] = [0.0, 30.0, 0.0, 30.0];
 
+/// Red-check: leave `SEMANTICS` out of what a moved `RenderTransform` marks
+/// (the moved nodes keep their old bounds).
+/// ```diff
+/// /crates/flui-objects/src/layout/transform.rs
+/// -        picture | RenderUpdateImpact::SEMANTICS
+/// +        picture
+/// ```
+#[test]
 fn nested_nodes_move_with_the_transform() {
     use flui_widgets::Transform;
     let seen = placements(
@@ -3685,6 +3693,7 @@ fn nested_nodes_move_with_the_transform() {
     assert_eq!(moved_by(&seen), STEPS);
 }
 
+#[test]
 fn a_sibling_outside_the_transform_stays() {
     use flui_widgets::{Column, Transform};
     let content = |dx| {
@@ -3697,6 +3706,7 @@ fn a_sibling_outside_the_transform_stays() {
     assert_eq!(moved_by(&placements(content, &STEPS, "still")), [0.0; 4]);
 }
 
+#[test]
 fn a_partly_clipped_node_stays_published() {
     use flui_widgets::{ClipRect, Transform};
     let seen = placements(
@@ -3712,6 +3722,7 @@ fn a_partly_clipped_node_stays_published() {
     assert!(seen.iter().all(Option::is_some), "{seen:?}");
 }
 
+#[test]
 fn a_node_moved_out_of_its_clip_comes_back() {
     use flui_widgets::{ClipRect, Transform};
     let seen = placements(
@@ -3729,6 +3740,7 @@ fn a_node_moved_out_of_its_clip_comes_back() {
 /// A clip the move carries with it decides whether the node above clips its
 /// children: inside the holder it does, carried past the holder's edge it
 /// does not, and the node above is published as a rebuild publishes it.
+#[test]
 fn a_clip_moved_past_its_holder_ends_its_clipping() {
     use flui_widgets::{ClipRect, Transform};
     publishes_as_built_afresh(
@@ -3748,6 +3760,7 @@ fn a_clip_moved_past_its_holder_ends_its_clipping() {
 /// its cache extent is painted nowhere yet still published, so assembly marks
 /// it hidden, and a hidden wrapper forms a node of its own. The label inside
 /// is moved back into view, so only the wrapper changes.
+#[test]
 fn a_wrapper_moved_into_the_cache_extent_is_hidden_with_it() {
     use flui_rendering::view::ScrollPosition;
     use flui_widgets::{SliverToBoxAdapter, Transform, Viewport};
@@ -3771,6 +3784,7 @@ fn a_wrapper_moved_into_the_cache_extent_is_hidden_with_it() {
 /// The reverse, under a labelled container: a wrapper the move takes out of
 /// the cache extent and back merges into the container, and the container is
 /// published as a rebuild publishes it.
+#[test]
 fn a_wrapper_moved_out_of_the_cache_extent_under_a_container() {
     use flui_rendering::view::ScrollPosition;
     use flui_widgets::{SliverToBoxAdapter, Transform, Viewport};
@@ -3794,6 +3808,16 @@ fn a_wrapper_moved_out_of_the_cache_extent_under_a_container() {
 /// A child of a clipping holder that a scale collapses to no area changes the
 /// holder's flag though no clip moves, and the holder is published as a
 /// rebuild publishes it.
+///
+/// Red-check: keep a subtree whose transform to the window is not the recorded
+/// one.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics/kept.rs
+/// -    let mut linear = transform.m;
+/// +    let _ = transform;
+/// +    let mut linear = [0.0_f64; 16];
+/// ```
+#[test]
 fn a_child_collapsed_under_a_clipping_holder() {
     use flui_widgets::{SingleChildScrollView, Transform};
     publishes_as_built_afresh(
@@ -3815,6 +3839,7 @@ fn a_child_collapsed_under_a_clipping_holder() {
 /// its rows, though the move re-forms only the content: the row's
 /// containment changes, and the holder is published as a rebuild publishes
 /// it.
+#[test]
 fn content_moved_out_of_its_row_and_back() {
     use flui_widgets::{Column, SingleChildScrollView, Transform};
     publishes_as_built_afresh(
@@ -3876,6 +3901,7 @@ fn publishes_as_built_afresh<V: flui_view::View>(content: impl Fn(f64) -> V, ste
     moved.finish();
 }
 
+#[test]
 fn reading_order_in_a_document_follows_the_move() {
     use flui_widgets::{Column, SelectionArea, Text, Transform};
     let seen = placements(
@@ -3891,6 +3917,7 @@ fn reading_order_in_a_document_follows_the_move() {
     assert!(seen.iter().all(Option::is_some), "{seen:?}");
 }
 
+#[test]
 fn a_text_region_moves_with_its_paragraph() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::{Text, Transform};
@@ -3910,6 +3937,7 @@ fn a_text_region_moves_with_its_paragraph() {
     assert_eq!(moved_by(&seen), STEPS);
 }
 
+#[test]
 fn a_transform_collapsed_to_scale_zero_grows_back() {
     use flui_widgets::Transform;
     let seen = placements(
@@ -3918,66 +3946,6 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
         "shrunk",
     );
     assert_eq!(seen[0], seen[2], "growing back restores the node");
-}
-
-/// A transform that only moves its subtree moves every semantics node in
-/// it, nested ones and text regions included, and leaves the siblings
-/// outside where they were. The cases cover the shapes the pass keeps and the
-/// ones it describes again: a clip that
-/// cuts the moved node, one that hides it, reading order inside a
-/// selectable document, and a transform that collapses to scale zero.
-///
-/// Red-check: leave `SEMANTICS` out of what a moved `RenderTransform` marks
-/// (the moved nodes keep their old bounds), or keep a subtree whose transform to
-/// the window is not the recorded one (the same).
-/// ```diff
-/// /crates/flui-objects/src/layout/transform.rs
-/// -        picture | RenderUpdateImpact::SEMANTICS
-/// +        picture
-/// ```
-/// ```diff
-/// /crates/flui-rendering/src/pipeline/owner/semantics/kept.rs
-/// -    let mut linear = transform.m;
-/// +    let _ = transform;
-/// +    let mut linear = [0.0_f64; 16];
-/// ```
-#[test]
-pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
-    crate::common::cases::run_cases(
-        "moved semantics",
-        &[
-            ("nested", nested_nodes_move_with_the_transform),
-            ("sibling stays", a_sibling_outside_the_transform_stays),
-            ("partial clip", a_partly_clipped_node_stays_published),
-            ("full clip", a_node_moved_out_of_its_clip_comes_back),
-            (
-                "a clip moved past its holder",
-                a_clip_moved_past_its_holder_ends_its_clipping,
-            ),
-            (
-                "a child collapsed under a clipping holder",
-                a_child_collapsed_under_a_clipping_holder,
-            ),
-            (
-                "content moved out of its row and back",
-                content_moved_out_of_its_row_and_back,
-            ),
-            (
-                "a wrapper moved into the cache extent",
-                a_wrapper_moved_into_the_cache_extent_is_hidden_with_it,
-            ),
-            (
-                "a wrapper moved out of the cache extent",
-                a_wrapper_moved_out_of_the_cache_extent_under_a_container,
-            ),
-            (
-                "reading order in a document",
-                reading_order_in_a_document_follows_the_move,
-            ),
-            ("text region", a_text_region_moves_with_its_paragraph),
-            ("scale zero", a_transform_collapsed_to_scale_zero_grows_back),
-        ],
-    );
 }
 
 /// A labelled piece of content of `role` that forms no node of its own.

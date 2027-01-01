@@ -101,7 +101,8 @@ fn scene_runtime_holding(hold: bool) -> (UiRuntime, PresentationId, Signal<u32>,
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let shift = ui_runtime
-        .presentation_widgets_for_test(id)
+        .probe()
+        .widgets(id)
         .with_build_owner(|owner| owner.signal_graph().clone())
         .signal(0_u32);
     let log = Rc::new(SceneLog::default());

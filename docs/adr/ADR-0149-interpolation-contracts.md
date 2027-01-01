@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
+- **Revised:** 2027-01-01: Verification names the foundation, painting and animation test modules directly.
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §7, in part: the bullet
   saying `Color::lerp` interpolates premultiplied components (in gamma-encoded sRGB). The rest
   of §7 stands, including the gradient defaults (Oklab, premultiplied), which `Color::lerp` now
@@ -86,11 +87,10 @@ contract that was written down nowhere, and it had drifted:
 
 ## Verification
 
-- `flui-foundation`: `matrix4_lerp_decomposes_like_css_transforms`,
-  `matrix4_lerp_endpoints_and_finiteness` (property test),
-  `angle_nearest_equivalent_takes_the_shorter_arc`.
-- `flui-painting`: `color_lerp_is_premultiplied_oklab`.
-- `flui-animation`: `integer_tweens_interpolate_across_the_full_range`.
+- `flui-foundation`: `tests/geometry/matrix4_lerp.rs` (including the property test
+  `matrix4_lerp_endpoints_and_finiteness`) and `tests/geometry/angle.rs`.
+- `flui-painting`: `tests/color_property.rs`.
+- `flui-animation`: `tests/contracts/tween.rs`.
 - `flui-widgets` contract rows: `animated_rotation_takes_the_shorter_arc`,
   `animated_rotation_takes_the_numeric_arc`, `animated_container_animates_its_transform`,
   `overshooting_padding_stays_non_negative`, `overshooting_margin_stays_non_negative`,

@@ -7,11 +7,6 @@
 //! `Color`s by type, so a capture asserts the colour itself; no further
 //! `.resolve(ctx)` runs on top of it.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -52,7 +47,8 @@ impl StatelessView for PaintedCupertinoRoles {
 
 /// Default Cupertino roles pass through a mounted theme and reach actual glyphs.
 /// This uses supplied numeric answers; it does not evaluate UIKit or claim SF parity.
-pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
+#[test]
+fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
     use flui_objects::RenderParagraph;
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
@@ -193,7 +189,8 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
 /// -            (None, Some(accent)) => accent,
 /// +            (None, Some(_)) => colors.dynamic(CupertinoColors::SYSTEM_BLUE),
 /// ```
-pub fn an_unset_primary_follows_the_system_accent() {
+#[test]
+fn an_unset_primary_follows_the_system_accent() {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
     const SYSTEM_BLUE: Color = Color::rgb(0, 122, 255);
@@ -315,7 +312,8 @@ fn brightness_forced(brightness: Brightness) -> CupertinoThemeData {
 /// -            (None, Some(accent)) => accent.contrasting_text_color(),
 /// +            (None, Some(_)) => CupertinoColors::WHITE,
 /// ```
-pub fn a_forced_brightness_or_a_light_accent_keeps_the_theme_legible() {
+#[test]
+fn a_forced_brightness_or_a_light_accent_keeps_the_theme_legible() {
     let pink = Color::rgb(255, 45, 85);
     let dark = resolved_under_accent(brightness_forced(Brightness::Dark), pink);
     assert_eq!(
@@ -351,7 +349,8 @@ pub fn a_forced_brightness_or_a_light_accent_keeps_the_theme_legible() {
 /// conflicting ambient `MediaQuery::platform_brightness` — Flutter's
 /// `brightness ?? MediaQuery...` chain short-circuits on the theme's own
 /// value, never consulting `MediaQuery` at all when it is set.
-pub fn explicit_theme_brightness_overrides_media_query() {
+#[test]
+fn explicit_theme_brightness_overrides_media_query() {
     let primary_color = mount_and_capture(|capture| {
         MediaQuery::new(
             MediaQueryData {
@@ -433,7 +432,8 @@ const TEXT_ROLES: [TextRole; 9] = [
 /// -            action_text_style: role(&self.action_text_style, &ACTION, primary),
 /// +            action_text_style: role(&None, &ACTION, primary),
 /// ```
-pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
+#[test]
+fn every_text_role_set_on_the_theme_reaches_a_reader() {
     let defaults = resolved(CupertinoThemeData::default()).text_theme;
     for (index, (name, slot, _)) in TEXT_ROLES.iter().enumerate() {
         let authored = TextStyle::new()
@@ -480,7 +480,8 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
 /// -            .find(|(key, _)| *key == inputs)
 /// +            .find(|_| false)
 /// ```
-pub fn readers_under_one_context_share_one_resolution() {
+#[test]
+fn readers_under_one_context_share_one_resolution() {
     use flui_sdk::widgets::Column;
 
     let (first, second) = (ThemeCapture::new(), ThemeCapture::new());
@@ -533,7 +534,8 @@ pub fn readers_under_one_context_share_one_resolution() {
 
 /// A local `CupertinoTheme` mounted inside a `Router` page is captured by
 /// `InheritedThemeCapture` and reaches popups opened through `PageHandle::push_popup`.
-pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
+#[test]
+fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
     use flui_sdk::widgets::{PageHandle, PopupRoute, Routable, Router};
 
     #[derive(Routable, Clone, Debug, PartialEq)]

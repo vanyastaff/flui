@@ -3,7 +3,8 @@
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-23
 - **Revised:** 2026-12-24: a gradient's colours are a `ColorRamp`, which has no stops a text refuses; 2026-12-29: §5, the
-  letters of ordinary text are a kind of run of their own
+  letters of ordinary text are a kind of run of their own;
+  2027-01-01: Confirmation names `crates/flui-painting/tests/text_fill.rs` directly
 - **Supersedes:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) §1's clause that a
   `TextStyle` paints its glyphs with `color`,
   [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) §1's and §3's clause that a decoration without a
@@ -245,7 +246,7 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
 - The compiler: `TextStyle::layout_affecting_eq` and the style's merge name every field, `GlyphFill` takes the
   place of the colour each reader asked for, a run kind is matched without a wildcard, and
   the sizes of `GlyphInstance`, `TextStyle` and `ShapedParagraph` are asserted.
-- `flui-painting`, the rows of `text_fill_contract`: `a_gradient_is_laid_over_the_text_it_was_set_for` (table: one
+- `crates/flui-painting/tests/text_fill.rs`: `a_gradient_is_laid_over_the_text_it_was_set_for` (one
   line, wrapped, centred, at the far edge, right to left, justified, wider than its box, white space at an end, white
   space alone, dropped lines, an ellipsis, a coloured child in the middle, a span over two lines, one whose line breaks
   at its first space, two words with equal gradients beside a parent with the same one, a word in a gradient of its own

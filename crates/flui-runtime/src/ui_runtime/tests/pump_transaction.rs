@@ -49,7 +49,7 @@ pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
     }
 
     let mut ui_runtime = UiRuntime::for_test();
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     let root = pipeline.with_mut(|owner| {
         let root = owner.insert::<flui_rendering::protocol::BoxProtocol>(Box::new(FixedBox));
         owner.set_root_id(Some(root));
@@ -137,7 +137,7 @@ pub(crate) fn a_stopping_realm_ticks_no_presentation() {
     let _ = runtime.pump(&mut clock, &mut sink);
     let secondary = runtime.install_second_presentation_for_test();
     runtime
-        .attach_root_widget_to_for_test(secondary, &flui_widgets::SizedBox::square(10.0))
+        .attach_root_widget_to(secondary, &flui_widgets::SizedBox::square(10.0))
         .expect("secondary root");
     let _ = runtime.pump(&mut clock, &mut sink);
     let primary_owner =
@@ -195,7 +195,7 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
         let _ = runtime.pump(&mut clock, &mut sink);
         let secondary = runtime.install_second_presentation_for_test();
         runtime
-            .attach_root_widget_to_for_test(secondary, &flui_widgets::SizedBox::square(10.0))
+            .attach_root_widget_to(secondary, &flui_widgets::SizedBox::square(10.0))
             .expect("secondary root");
         let _ = runtime.pump(&mut clock, &mut sink);
         let target = if address_primary { primary } else { secondary };
@@ -349,7 +349,7 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
     assert!(realm.pump(&mut clock, &mut sink).presented(), "A commits");
     let b = realm.install_second_presentation_for_test();
     realm
-        .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::square(200.0))
+        .attach_root_widget_to(b, &flui_widgets::SizedBox::square(200.0))
         .expect("B root");
     realm
         .set_pointer_resampling(a, PointerResampling::FrameAligned)
@@ -375,7 +375,8 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
         }));
     let seen = Rc::clone(&b_seen);
     realm
-        .presentation_gestures_for_test(b)
+        .probe()
+        .gestures(b)
         .pointer_router()
         .add_global_handler(Rc::new(move |event| {
             if let PointerEvent::Move(event) = event {

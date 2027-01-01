@@ -31,6 +31,7 @@ fn along(path: &Path) -> Vec<Point<f64>> {
 
 /// Each command, absolute and relative, written out and in the short forms icon sets use, reads
 /// as the segment it draws.
+#[test]
 pub(crate) fn each_command_reads_as_its_segment() {
     let rows: &[(&str, &[PathCommand])] = &[
         ("", &[]),
@@ -90,6 +91,7 @@ pub(crate) fn each_command_reads_as_its_segment() {
 
 /// A smooth curve goes on from the control point of a curve of its own kind alone, and leaves
 /// the current point straight after anything else.
+#[test]
 pub(crate) fn a_smooth_curve_reflects_a_curve_of_its_own_kind() {
     let cubic = |first| CubicTo(first, at(8.0, 4.0), at(9.0, 5.0));
     let rows: &[(&str, PathCommand)] = &[
@@ -120,6 +122,7 @@ pub(crate) fn a_smooth_curve_reflects_a_curve_of_its_own_kind() {
 
 /// What follows a close begins where its contour began, and a relative move after it counts from
 /// there.
+#[test]
 pub(crate) fn a_close_returns_to_the_start_of_its_contour() {
     let triangle = [
         MoveTo(at(1.0, 1.0)),
@@ -150,6 +153,7 @@ pub(crate) fn a_close_returns_to_the_start_of_its_contour() {
 
 /// The flags choose one of the four arcs two points and a radius allow; each ends exactly where
 /// the data says, and strays from the circle by no more than three parts in ten thousand.
+#[test]
 pub(crate) fn an_arc_is_the_one_its_flags_choose() {
     // Radius 5 through (0, 0) and (6, 0): centres (3, 4) and (3, -4).
     let short = 10.0 * (0.6_f64).asin();
@@ -192,6 +196,7 @@ pub(crate) fn an_arc_is_the_one_its_flags_choose() {
 }
 
 /// An ellipse turned about is the circle of radius one, scaled and then turned.
+#[test]
 pub(crate) fn an_arc_follows_its_ellipse_as_it_is_turned() {
     let place = Matrix4::rotation_z(0.5) * Matrix4::scaling(10.0, 4.0, 1.0);
     for flags in ["0 0", "0 1", "1 0", "1 1"] {
@@ -222,6 +227,7 @@ pub(crate) fn an_arc_follows_its_ellipse_as_it_is_turned() {
 
 /// An arc whose radii do not reach is scaled up until they do, one with a radius of zero is a
 /// line, one between equal ends is nothing, and one whose ends all but meet is the whole circle.
+#[test]
 pub(crate) fn an_arc_its_radii_do_not_fit_is_still_drawn() {
     let half = read("M0 0A1 1 0 0 1 6 0");
     assert!((half.length() - 3.0 * PI).abs() < 0.01, "{}", half.length());
@@ -253,6 +259,7 @@ pub(crate) fn an_arc_its_radii_do_not_fit_is_still_drawn() {
 
 /// An ellipse is turned by whole half turns for nothing, and by a quarter exactly: a flat one shows a
 /// lean of its long axis far past its width.
+#[test]
 pub(crate) fn an_arc_is_turned_by_what_is_left_of_its_half_turns() {
     let turned = |degrees: &str| read(&format!("M0 0A50 20 {degrees} 0 1 30 40"));
     for (degrees, left) in [
@@ -272,6 +279,7 @@ pub(crate) fn an_arc_is_turned_by_what_is_left_of_its_half_turns() {
 }
 
 /// Half a circle is two curves whichever way it points: a rounding does not add a third.
+#[test]
 pub(crate) fn a_half_circle_is_two_curves_in_every_direction() {
     for turn in 0..100_u8 {
         let (y, x) = f64::from(turn).sin_cos();
@@ -287,6 +295,7 @@ pub(crate) fn a_half_circle_is_two_curves_in_every_direction() {
 }
 
 /// An arc that is all but straight is laid along its chord however far off its centre is.
+#[test]
 pub(crate) fn an_all_but_straight_arc_stays_on_its_chord() {
     for radius in ["1e9", "1e13", "3e17", "1e18", "1e100", "1e308"] {
         for sweep in [0, 1] {
@@ -311,6 +320,7 @@ pub(crate) fn an_all_but_straight_arc_stays_on_its_chord() {
 /// Data written in very large or very small numbers draws an arc in as many curves as any other,
 /// a line where one radius is nothing beside the other, or is refused; never a path with a
 /// coordinate that is not a number.
+#[test]
 pub(crate) fn extreme_numbers_give_a_finite_path_or_an_error() {
     let sizes = [
         "0", "5e-324", "1e-322", "1e-320", "1e-200", "1e-160", "1", "1e160", "1e200", "1e308",
@@ -360,6 +370,7 @@ fn is_cubic(command: &PathCommand) -> bool {
 }
 
 /// Data that does not read is refused, where SVG draws what comes before the fault.
+#[test]
 pub(crate) fn malformed_data_is_refused() {
     for data in [
         "L1 1",
@@ -392,6 +403,7 @@ pub(crate) fn malformed_data_is_refused() {
 }
 
 /// What a path is written as reads back as the same curves, to the last bit.
+#[test]
 pub(crate) fn a_path_reads_back_as_it_was_written() {
     let bounds = Rect::from_origin_size(Point::new(0.1, -0.7), Size::new(1.0 / 3.0, 70.0));
     let mut open = Path::new();

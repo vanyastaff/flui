@@ -31,39 +31,6 @@ const MATERIAL_ICONS: &[u8] = include_bytes!("../assets/fonts/MaterialIcons-Regu
 const LATIN: &str = "The quick brown fox jumps over the lazy dog 0123456789";
 const SIZES: [f32; 3] = [13.0, 18.0, 32.0];
 
-/// A custom rasterizer cannot admit incomplete buffers or an overflowing byte
-/// layout; every named input runs even after another row fails.
-pub(crate) fn glyph_images_admit_only_complete_mask_and_color_buffers() {
-    use glyph_image_admission as rows;
-    super::cases::run_cases(
-        "glyph_image_admission",
-        &[
-            ("complete_mask", rows::complete_mask),
-            ("complete_color", rows::complete_color),
-            ("zero_mask_width", rows::zero_mask_width),
-            ("zero_mask_height", rows::zero_mask_height),
-            ("zero_color_width", rows::zero_color_width),
-            ("zero_color_height", rows::zero_color_height),
-            ("both_color_axes_zero", rows::both_color_axes_zero),
-            ("truncated_mask", rows::truncated_mask),
-            ("excess_mask", rows::excess_mask),
-            ("truncated_color", rows::truncated_color),
-            ("excess_color", rows::excess_color),
-            ("mask_bytes_as_color", rows::mask_bytes_as_color),
-            ("color_bytes_as_mask", rows::color_bytes_as_mask),
-            ("bytes_on_zero_color_width", rows::bytes_on_zero_color_width),
-            ("bytes_on_zero_mask_height", rows::bytes_on_zero_mask_height),
-            ("color_size_wraps_to_zero", rows::color_size_wraps_to_zero),
-            ("maximum_color_size", rows::maximum_color_size),
-            ("maximum_mask_size", rows::maximum_mask_size),
-            (
-                "healthy_image_after_refusals",
-                rows::healthy_image_after_refusals,
-            ),
-        ],
-    );
-}
-
 mod glyph_image_admission {
     use super::{GlyphContent, GlyphImage, GlyphImageError};
 
@@ -96,11 +63,13 @@ mod glyph_image_admission {
         );
     }
 
-    pub(super) fn complete_mask() {
+    #[test]
+    fn complete_mask() {
         admit(2, 2, GlyphContent::Mask, vec![0, 64, 128, 255]);
     }
 
-    pub(super) fn complete_color() {
+    #[test]
+    fn complete_color() {
         admit(
             2,
             1,
@@ -109,59 +78,73 @@ mod glyph_image_admission {
         );
     }
 
-    pub(super) fn zero_mask_width() {
+    #[test]
+    fn zero_mask_width() {
         admit(0, u32::MAX, GlyphContent::Mask, Vec::new());
     }
 
-    pub(super) fn zero_mask_height() {
+    #[test]
+    fn zero_mask_height() {
         admit(u32::MAX, 0, GlyphContent::Mask, Vec::new());
     }
 
-    pub(super) fn zero_color_width() {
+    #[test]
+    fn zero_color_width() {
         admit(0, u32::MAX, GlyphContent::Color, Vec::new());
     }
 
-    pub(super) fn zero_color_height() {
+    #[test]
+    fn zero_color_height() {
         admit(u32::MAX, 0, GlyphContent::Color, Vec::new());
     }
 
-    pub(super) fn both_color_axes_zero() {
+    #[test]
+    fn both_color_axes_zero() {
         admit(0, 0, GlyphContent::Color, Vec::new());
     }
 
-    pub(super) fn truncated_mask() {
+    #[test]
+    fn truncated_mask() {
         reject_length(2, 2, GlyphContent::Mask, 3, 4);
     }
 
-    pub(super) fn excess_mask() {
+    #[test]
+    fn excess_mask() {
         reject_length(2, 2, GlyphContent::Mask, 5, 4);
     }
 
-    pub(super) fn truncated_color() {
+    #[test]
+    fn truncated_color() {
         reject_length(2, 1, GlyphContent::Color, 7, 8);
     }
 
-    pub(super) fn excess_color() {
+    #[test]
+    fn excess_color() {
         reject_length(2, 1, GlyphContent::Color, 9, 8);
     }
 
-    pub(super) fn mask_bytes_as_color() {
+    #[test]
+    fn mask_bytes_as_color() {
         reject_length(2, 1, GlyphContent::Color, 2, 8);
     }
 
-    pub(super) fn color_bytes_as_mask() {
+    #[test]
+    fn color_bytes_as_mask() {
         reject_length(2, 1, GlyphContent::Mask, 8, 2);
     }
 
-    pub(super) fn bytes_on_zero_color_width() {
+    #[test]
+    fn bytes_on_zero_color_width() {
         reject_length(0, u32::MAX, GlyphContent::Color, 1, 0);
     }
 
-    pub(super) fn bytes_on_zero_mask_height() {
+    #[test]
+    fn bytes_on_zero_mask_height() {
         reject_length(u32::MAX, 0, GlyphContent::Mask, 1, 0);
     }
 
-    pub(super) fn color_size_wraps_to_zero() {
+    #[test]
+    fn color_size_wraps_to_zero() {
         assert_eq!(
             GlyphImage::try_new(0, 0, 1 << 31, 1 << 31, GlyphContent::Color, Vec::new()),
             Err(GlyphImageError::SizeOverflow),
@@ -169,7 +152,8 @@ mod glyph_image_admission {
         );
     }
 
-    pub(super) fn maximum_color_size() {
+    #[test]
+    fn maximum_color_size() {
         assert_eq!(
             GlyphImage::try_new(0, 0, u32::MAX, u32::MAX, GlyphContent::Color, Vec::new()),
             Err(GlyphImageError::SizeOverflow),
@@ -177,7 +161,8 @@ mod glyph_image_admission {
         );
     }
 
-    pub(super) fn maximum_mask_size() {
+    #[test]
+    fn maximum_mask_size() {
         #[cfg(target_pointer_width = "32")]
         assert_eq!(
             GlyphImage::try_new(0, 0, u32::MAX, u32::MAX, GlyphContent::Mask, Vec::new()),
@@ -195,7 +180,8 @@ mod glyph_image_admission {
         );
     }
 
-    pub(super) fn healthy_image_after_refusals() {
+    #[test]
+    fn healthy_image_after_refusals() {
         admit(1, 1, GlyphContent::Mask, vec![255]);
     }
 }
@@ -390,6 +376,7 @@ fn recorded(sample: &str, key: GlyphKey) -> Option<&'static raster_recorded::Rec
 /// and every row is drawn. Every sample runs on its vendored face alone, in a
 /// collection of its own. Fails on a bitmap that moves by a pixel or one
 /// coverage value, and on a sample that shapes other glyphs than it did.
+#[test]
 pub(crate) fn rasterizer_matches_the_recorded_reference() {
     let mut failures = Vec::new();
     let mut matched = 0;
@@ -453,6 +440,7 @@ pub(crate) fn rasterizer_matches_the_recorded_reference() {
 /// Rasterizing the same keys twice on one rasterizer, the second pass in
 /// reverse order, draws the same bitmaps: the scaler carries nothing from
 /// one glyph to the next that changes what it draws.
+#[test]
 pub(crate) fn rasterizing_a_key_twice_draws_the_same_bitmap() {
     let mut shaper = Shaper::new();
     let family = shaper.register(ROBOTO.to_vec());
@@ -475,6 +463,7 @@ pub(crate) fn rasterizing_a_key_twice_draws_the_same_bitmap() {
 }
 
 /// Cached glyphs remain drawable after the registered font source retires.
+#[test]
 pub(crate) fn registered_fonts_release_the_source_and_keep_rasterizing() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -555,27 +544,33 @@ pub(crate) fn registered_fonts_release_the_source_and_keep_rasterizing() {
     );
 }
 
+#[test]
 fn split_maximum_float_saturates() {
     assert_eq!(SubpixelBin::split(f32::MAX), (i32::MAX, SubpixelBin::Zero));
 }
+#[test]
 fn split_minimum_float_saturates() {
     assert_eq!(SubpixelBin::split(f32::MIN), (i32::MIN, SubpixelBin::Zero));
 }
+#[test]
 fn split_positive_infinity_saturates() {
     assert_eq!(
         SubpixelBin::split(f32::INFINITY),
         (i32::MAX, SubpixelBin::Zero)
     );
 }
+#[test]
 fn split_negative_infinity_saturates() {
     assert_eq!(
         SubpixelBin::split(f32::NEG_INFINITY),
         (i32::MIN, SubpixelBin::Zero)
     );
 }
+#[test]
 fn split_nan_keeps_the_documented_zero() {
     assert_eq!(SubpixelBin::split(f32::NAN), (0, SubpixelBin::Zero));
 }
+#[test]
 fn split_quarter_pixel_edges_keep_their_bins() {
     assert_eq!(SubpixelBin::split(0.125), (0, SubpixelBin::One));
     assert_eq!(SubpixelBin::split(0.375), (0, SubpixelBin::Two));
@@ -590,6 +585,7 @@ fn split_quarter_pixel_edges_keep_their_bins() {
 
 /// A position moved by whole pixels keeps its bin and moves its pixel by as
 /// many, across 0 and at every edge between bins.
+#[test]
 fn split_moves_with_whole_pixels() {
     for eighths in -24_i8..24 {
         let position = f32::from(eighths) / 8.0;
@@ -602,24 +598,6 @@ fn split_moves_with_whole_pixels() {
             );
         }
     }
-}
-
-pub(crate) fn subpixel_split_is_total_across_the_float_domain() {
-    crate::cases::run_cases(
-        "subpixel_split",
-        &[
-            ("maximum finite", split_maximum_float_saturates),
-            ("minimum finite", split_minimum_float_saturates),
-            ("positive infinity", split_positive_infinity_saturates),
-            ("negative infinity", split_negative_infinity_saturates),
-            ("NaN", split_nan_keeps_the_documented_zero),
-            (
-                "quarter pixel edges",
-                split_quarter_pixel_edges_keep_their_bins,
-            ),
-            ("whole-pixel moves", split_moves_with_whole_pixels),
-        ],
-    );
 }
 
 fn placement_paragraph(
@@ -688,6 +666,7 @@ fn place_paragraph_at(
 /// pixels away with the same key: across 0 on either axis, at a tie between
 /// bins, and far from 0, where adding the whole pixels to the offset in
 /// `f32` would round its fraction to another bin or row.
+#[test]
 pub(crate) fn placed_glyphs_move_with_whole_pixels() {
     let (paragraph, _) = placement_paragraph(flui_painting::typography::TextStyle::default());
     // (row, the offset, the whole pixels it moves by)
@@ -745,6 +724,7 @@ pub(crate) fn placed_glyphs_move_with_whole_pixels() {
 /// A glyph whose pen alone is past the `i32` range is omitted even where the
 /// whole pixels bring it back: the split would place it at a saturated
 /// column.
+#[test]
 pub(crate) fn placed_glyphs_omit_a_pen_the_split_would_saturate() {
     let (paragraph, baseline) =
         placement_paragraph(flui_painting::typography::TextStyle::default());
@@ -784,34 +764,44 @@ fn assert_origin_is_omitted(origin: (f32, f32)) {
         "next ordinary placement changed"
     );
 }
+#[test]
 fn placed_maximum_horizontal_origin_is_omitted() {
     assert_origin_is_omitted((f32::MAX, 0.0));
 }
+#[test]
 fn placed_minimum_horizontal_origin_is_omitted() {
     assert_origin_is_omitted((f32::MIN, 0.0));
 }
+#[test]
 fn placed_positive_infinite_origin_is_omitted() {
     assert_origin_is_omitted((f32::INFINITY, 0.0));
 }
+#[test]
 fn placed_negative_infinite_origin_is_omitted() {
     assert_origin_is_omitted((0.0, f32::NEG_INFINITY));
 }
+#[test]
 fn placed_nan_horizontal_origin_is_omitted() {
     assert_origin_is_omitted((f32::NAN, 0.0));
 }
+#[test]
 fn placed_nan_vertical_origin_is_omitted() {
     assert_origin_is_omitted((0.0, f32::NAN));
 }
+#[test]
 fn placed_maximum_vertical_origin_is_omitted() {
     assert_origin_is_omitted((0.0, f32::MAX));
 }
+#[test]
 fn placed_minimum_vertical_origin_is_omitted() {
     assert_origin_is_omitted((0.0, f32::MIN));
 }
+#[test]
 fn placed_exact_upper_integer_boundary_is_omitted() {
     // This IEEE f32 value is exactly 2^31, one above i32::MAX.
     assert_origin_is_omitted((f32::from_bits(0x4f00_0000), 0.0));
 }
+#[test]
 fn placed_final_vertical_row_overflow_is_omitted() {
     let (paragraph, _) = placement_paragraph(flui_painting::typography::TextStyle::default());
     let healthy = place_paragraph(&paragraph, (0.0, 0.0), 16.0);
@@ -827,48 +817,7 @@ fn placed_final_vertical_row_overflow_is_omitted() {
     assert_eq!(place_paragraph(&paragraph, (0.0, 0.0), 16.0), healthy);
 }
 
-pub(crate) fn placed_glyphs_omit_unrepresentable_coordinates() {
-    crate::cases::run_cases(
-        "glyph_coordinate_admission",
-        &[
-            (
-                "maximum horizontal",
-                placed_maximum_horizontal_origin_is_omitted,
-            ),
-            (
-                "minimum horizontal",
-                placed_minimum_horizontal_origin_is_omitted,
-            ),
-            (
-                "positive infinity",
-                placed_positive_infinite_origin_is_omitted,
-            ),
-            (
-                "negative infinity",
-                placed_negative_infinite_origin_is_omitted,
-            ),
-            ("horizontal NaN", placed_nan_horizontal_origin_is_omitted),
-            ("vertical NaN", placed_nan_vertical_origin_is_omitted),
-            (
-                "maximum vertical",
-                placed_maximum_vertical_origin_is_omitted,
-            ),
-            (
-                "minimum vertical",
-                placed_minimum_vertical_origin_is_omitted,
-            ),
-            (
-                "exact upper boundary",
-                placed_exact_upper_integer_boundary_is_omitted,
-            ),
-            (
-                "final vertical row overflow",
-                placed_final_vertical_row_overflow_is_omitted,
-            ),
-        ],
-    );
-}
-
+#[test]
 pub(crate) fn placed_glyphs_keep_representable_extremes_and_hinting() {
     let (paragraph, _) = placement_paragraph(flui_painting::typography::TextStyle::default());
     let healthy = place_paragraph(&paragraph, (0.0, 0.0), 1.0);
@@ -889,6 +838,7 @@ pub(crate) fn placed_glyphs_keep_representable_extremes_and_hinting() {
     clippy::cast_possible_truncation,
     reason = "the public baseline is a widened f32 layout value, narrowed back to its native precision"
 )]
+#[test]
 pub(crate) fn placed_glyphs_keep_cancelling_vertical_coordinates() {
     let (paragraph, baseline) = placement_paragraph(
         flui_painting::typography::TextStyle::default().with_height(4_294_967_296.0),
@@ -911,6 +861,7 @@ pub(crate) fn placed_glyphs_keep_cancelling_vertical_coordinates() {
 /// The weight synthetic bold adds: from SemiBold up, at least 100 above the
 /// face, rounded and capped at `MAX_EMBOLDEN_WEIGHT`; none below the
 /// threshold, under a 100 gap, or for a weight that is not a number.
+#[test]
 pub(crate) fn embolden_weight_is_the_weight_the_face_lacks() {
     let cases: [(f32, f32, u16); 15] = [
         (400.0, 400.0, 0),
@@ -943,6 +894,7 @@ pub(crate) fn embolden_weight_is_the_weight_the_face_lacks() {
 /// adds over `FULL_EMBOLDEN_WEIGHT`; and a key past the rasterizer's bounds
 /// (more weight than `MAX_EMBOLDEN_WEIGHT`, a skew past `MAX_SKEW_DEGREES`)
 /// is refused while the bound itself is drawn.
+#[test]
 pub(crate) fn synthetic_bold_grows_a_glyph_by_the_weight_it_adds() {
     let mut shaper = Shaper::new();
     let family = shaper.register(ROBOTO.to_vec());

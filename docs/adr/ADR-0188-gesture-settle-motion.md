@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
-- **Revised:** 2026-12-31: widget dismissible evidence tests run directly in `crates/flui-widgets/tests/dismissible.rs`.
+- **Revised:** 2026-12-31: widget dismissible evidence tests run directly in `crates/flui-widgets/tests/dismissible.rs`; 2027-01-01: Evidence names `crates/flui-animation/tests/contracts/retarget.rs` and `crates/flui-material/tests/drawer.rs` directly.
 
 ## Context
 
@@ -41,8 +41,8 @@ a finite positive dismiss-axis extent is required for dragging.
 
 ## Evidence
 
-`retarget_seams` mounts
-`fling_across_hands_the_gesture_velocity_to_the_spring`: signed velocities,
+`fling_across_hands_the_gesture_velocity_to_the_spring` in
+`crates/flui-animation/tests/contracts/retarget.rs` checks signed velocities,
 non-unit ranges, representable extreme products, refused extents and continued
 delivery of the previous run. Screen velocity is checked from position samples.
 
@@ -52,8 +52,8 @@ release and the position seam on two widths, both axes, loose and unbounded
 incoming constraints. `a_dismissible_collapses_its_laid_out_size` checks the
 painted collapse background's initial extent and one completion callback.
 
-Material's `overlay_contracts` table mounts
+Material's `crates/flui-material/tests/drawer.rs` mounts
 `a_drawer_release_keeps_finger_speed`. It pumps between pointer moves and checks
 painted position and release velocity for both edges, authored widths and a
 panel constrained below its authored width. Existing cancellation, closed-edge
-hit testing and admitted gesture-profile cases remain part of the same table.
+hit testing and admitted gesture-profile cases run in the same module.

@@ -112,7 +112,8 @@ fn windows_that_built(built: &Built, page: &Page) -> Vec<&'static str> {
     windows
 }
 
-pub(crate) fn a_link_that_launched_the_app_opens_its_first_router_on_it() {
+#[test]
+fn a_link_that_launched_the_app_opens_its_first_router_on_it() {
     let built = Built::default();
     let platform = HeadlessPlatform::new();
     // Reported before the run binds its handler, as AppKit reports
@@ -140,7 +141,8 @@ pub(crate) fn a_link_that_launched_the_app_opens_its_first_router_on_it() {
     drop(run);
 }
 
-pub(crate) fn a_link_goes_to_the_main_window_whichever_window_is_focused() {
+#[test]
+fn a_link_goes_to_the_main_window_whichever_window_is_focused() {
     let built = Built::default();
     let secondary = router("secondary", &built);
     let application = Application::new()
@@ -177,7 +179,8 @@ pub(crate) fn a_link_goes_to_the_main_window_whichever_window_is_focused() {
     drop(run);
 }
 
-pub(crate) fn an_undeclared_scheme_opens_nothing() {
+#[test]
+fn an_undeclared_scheme_opens_nothing() {
     let built = Built::default();
     let run = HeadlessRun::start(
         Application::new().declares(DECLARES),
@@ -244,7 +247,8 @@ impl ViewState<AcquiresLinks> for Acquired {
 /// or into the one it reopens after the last closed. The application's
 /// declarations admit it before it is shown to a user, and a run that ended
 /// refuses it.
-pub(crate) fn a_service_opens_the_applications_own_links() {
+#[test]
+fn a_service_opens_the_applications_own_links() {
     let built = Built::default();
     let kept = KeepsLinks::default();
     let run = HeadlessRun::start(
@@ -294,7 +298,8 @@ pub(crate) fn a_service_opens_the_applications_own_links() {
 /// A plugin has the application's links from its registration on, before the
 /// run says them: a press Apple hands over as the launch ends finds them with
 /// no widget having acquired anything.
-pub(crate) fn a_plugin_opens_links_no_widget_asked_for() {
+#[test]
+fn a_plugin_opens_links_no_widget_asked_for() {
     #[derive(Clone, Default)]
     struct Listens(Rc<RefCell<flui_platform::capability::RunAppLinks>>);
 
@@ -332,7 +337,8 @@ pub(crate) fn a_plugin_opens_links_no_widget_asked_for() {
 /// Without a scheme or a page of its own an application has no link a service
 /// could open; neither has a process the desktop does not reach, because the
 /// application runs several instances on Linux or this one runs beside another.
-pub(crate) fn an_application_no_link_reaches_has_none_of_its_own() {
+#[test]
+fn an_application_no_link_reaches_has_none_of_its_own() {
     const DOMAIN: OpenDeclarations =
         OpenDeclarations::new().associated_domains(&["notes.example.com"]);
     let alone = HeadlessPlatform::new;
@@ -365,7 +371,8 @@ pub(crate) fn an_application_no_link_reaches_has_none_of_its_own() {
 }
 
 /// More links than a user presses at once are refused, not lost in silence.
-pub(crate) fn a_link_past_the_bound_is_refused() {
+#[test]
+fn a_link_past_the_bound_is_refused() {
     let built = Built::default();
     let kept = KeepsLinks::default();
     let run = HeadlessRun::start(
@@ -391,7 +398,8 @@ pub(crate) fn a_link_past_the_bound_is_refused() {
 
 /// Opened files reach `on_open_files` in order, beside the loop's `Windows`,
 /// which opens a window for a document.
-pub(crate) fn opened_files_reach_on_open_files() {
+#[test]
+fn opened_files_reach_on_open_files() {
     let built = Built::default();
     let heard = Rc::new(RefCell::new(Vec::new()));
     let files = Rc::clone(&heard);
@@ -443,7 +451,8 @@ pub(crate) fn opened_files_reach_on_open_files() {
     drop(run);
 }
 
-pub(crate) fn a_panic_in_the_first_urls_navigation_does_not_lose_the_second() {
+#[test]
+fn a_panic_in_the_first_urls_navigation_does_not_lose_the_second() {
     let built = Built::default();
     let main = router("main", &built).on_unknown(|_| panic!("the unknown-route hook panics"));
     let run = HeadlessRun::start(Application::new().declares(DECLARES), main);
@@ -479,7 +488,8 @@ fn opens(application: Application, url: &str) -> bool {
     opened
 }
 
-pub(crate) fn the_entry_functions_manifest_declares_what_a_run_opens() {
+#[test]
+fn the_entry_functions_manifest_declares_what_a_run_opens() {
     use flui_app::__entry::{FileTypeDeclaration, OpenDeclarations, declare, join, joined_len};
 
     // What `#[flui::main]` writes at the top of the function it marks for a
@@ -557,7 +567,8 @@ fn turns(run: &HeadlessRunHandle, count: usize) {
     }
 }
 
-pub(crate) fn a_link_with_no_window_reopens_the_main_window_on_it() {
+#[test]
+fn a_link_with_no_window_reopens_the_main_window_on_it() {
     let built = Built::default();
     let run = resident(&built, Application::new());
     turns(&run, 2);
@@ -603,7 +614,8 @@ pub(crate) fn a_link_with_no_window_reopens_the_main_window_on_it() {
     drop(run);
 }
 
-pub(crate) fn a_link_that_launched_a_resident_app_opens_its_main_window_on_it() {
+#[test]
+fn a_link_that_launched_a_resident_app_opens_its_main_window_on_it() {
     let built = Built::default();
     let platform = HeadlessPlatform::new();
     platform
@@ -636,7 +648,8 @@ pub(crate) fn a_link_that_launched_a_resident_app_opens_its_main_window_on_it() 
     drop(run);
 }
 
-pub(crate) fn a_link_no_declaration_admits_opens_no_window() {
+#[test]
+fn a_link_no_declaration_admits_opens_no_window() {
     let built = Built::default();
     let run = resident(&built, Application::new());
     turns(&run, 2);
@@ -652,7 +665,8 @@ pub(crate) fn a_link_no_declaration_admits_opens_no_window() {
     drop(run);
 }
 
-pub(crate) fn a_burst_of_links_with_no_window_opens_one_window_on_the_last() {
+#[test]
+fn a_burst_of_links_with_no_window_opens_one_window_on_the_last() {
     let built = Built::default();
     let run = resident(&built, Application::new());
     turns(&run, 2);
@@ -677,7 +691,8 @@ pub(crate) fn a_burst_of_links_with_no_window_opens_one_window_on_the_last() {
     drop(run);
 }
 
-pub(crate) fn a_link_for_a_window_nobody_opens_is_refused_and_leaves_the_applications_link() {
+#[test]
+fn a_link_for_a_window_nobody_opens_is_refused_and_leaves_the_applications_link() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let handle = Rc::new(RefCell::new(None));
@@ -727,7 +742,8 @@ pub(crate) fn a_link_for_a_window_nobody_opens_is_refused_and_leaves_the_applica
     drop(run);
 }
 
-pub(crate) fn a_link_for_a_closed_window_is_refused_as_it_arrives() {
+#[test]
+fn a_link_for_a_closed_window_is_refused_as_it_arrives() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let secondary = router("secondary", &built);
@@ -771,7 +787,8 @@ pub(crate) fn a_link_for_a_closed_window_is_refused_as_it_arrives() {
     );
 }
 
-pub(crate) fn a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end() {
+#[test]
+fn a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let handle = Rc::new(RefCell::new(None));
@@ -802,7 +819,8 @@ pub(crate) fn a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end() 
     assert!(built.borrow().is_empty(), "nothing was built");
 }
 
-pub(crate) fn a_panic_in_on_open_files_ends_the_run_and_refuses_the_link() {
+#[test]
+fn a_panic_in_on_open_files_ends_the_run_and_refuses_the_link() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let run = resident(
@@ -856,7 +874,8 @@ fn closed_main_window(built: &Built) -> (HeadlessRunHandle, flui_app::testing::S
     (run, renderer)
 }
 
-pub(crate) fn a_link_whose_window_fails_before_its_runtime_is_refused_after_one_attempt() {
+#[test]
+fn a_link_whose_window_fails_before_its_runtime_is_refused_after_one_attempt() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let fail = Rc::new(std::cell::Cell::new(false));
@@ -891,7 +910,8 @@ pub(crate) fn a_link_whose_window_fails_before_its_runtime_is_refused_after_one_
     drop(run);
 }
 
-pub(crate) fn a_link_goes_to_the_main_window_not_a_window_its_files_open() {
+#[test]
+fn a_link_goes_to_the_main_window_not_a_window_its_files_open() {
     let built = Built::default();
     let document_built = Rc::clone(&built);
     let run = resident(
@@ -928,7 +948,8 @@ pub(crate) fn a_link_goes_to_the_main_window_not_a_window_its_files_open() {
     drop(run);
 }
 
-pub(crate) fn a_link_whose_window_cannot_open_causes_one_attempt_and_is_refused() {
+#[test]
+fn a_link_whose_window_cannot_open_causes_one_attempt_and_is_refused() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let (run, renderer) = closed_main_window(&built);
@@ -957,7 +978,8 @@ pub(crate) fn a_link_whose_window_cannot_open_causes_one_attempt_and_is_refused(
     drop(run);
 }
 
-pub(crate) fn a_link_goes_to_the_main_window_never_a_hidden_helper() {
+#[test]
+fn a_link_goes_to_the_main_window_never_a_hidden_helper() {
     let built = Built::default();
     let opening = Rc::new(RefCell::new(None));
     let ready = Rc::clone(&opening);
@@ -1008,7 +1030,8 @@ pub(crate) fn a_link_goes_to_the_main_window_never_a_hidden_helper() {
     drop(run);
 }
 
-pub(crate) fn a_link_restores_the_minimized_window_it_opens_in() {
+#[test]
+fn a_link_restores_the_minimized_window_it_opens_in() {
     let built = Built::default();
     let handle = Rc::new(RefCell::new(None));
     let ready = Rc::clone(&handle);
@@ -1054,7 +1077,8 @@ pub(crate) fn a_link_restores_the_minimized_window_it_opens_in() {
     drop(run);
 }
 
-pub(crate) fn a_link_shows_the_hidden_window_it_opens_in() {
+#[test]
+fn a_link_shows_the_hidden_window_it_opens_in() {
     let built = Built::default();
     let handle = Rc::new(RefCell::new(None));
     let ready = Rc::clone(&handle);
@@ -1201,7 +1225,8 @@ fn reopen_during_a_deferred_quit(resolve: impl FnOnce(PendingClose)) -> (Headles
     (run, built)
 }
 
-pub(crate) fn a_reopen_during_a_deferred_quit_opens_when_the_quit_is_abandoned() {
+#[test]
+fn a_reopen_during_a_deferred_quit_opens_when_the_quit_is_abandoned() {
     let (run, built) = reopen_during_a_deferred_quit(|pending| {
         pending.stay_open().expect("the record is the current one");
     });
@@ -1215,7 +1240,8 @@ pub(crate) fn a_reopen_during_a_deferred_quit_opens_when_the_quit_is_abandoned()
     drop(run);
 }
 
-pub(crate) fn a_reopen_during_a_deferred_quit_is_dropped_when_the_quit_goes_ahead() {
+#[test]
+fn a_reopen_during_a_deferred_quit_is_dropped_when_the_quit_goes_ahead() {
     let (run, built) = reopen_during_a_deferred_quit(|pending| {
         pending
             .discard_and_close()
@@ -1226,7 +1252,8 @@ pub(crate) fn a_reopen_during_a_deferred_quit_is_dropped_when_the_quit_goes_ahea
     drop(run);
 }
 
-pub(crate) fn a_link_that_finds_the_main_window_opening_is_refused_when_that_opening_fails() {
+#[test]
+fn a_link_that_finds_the_main_window_opening_is_refused_when_that_opening_fails() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let fail = Rc::new(std::cell::Cell::new(false));
@@ -1278,8 +1305,8 @@ pub(crate) fn a_link_that_finds_the_main_window_opening_is_refused_when_that_ope
     drop(run);
 }
 
-pub(crate) fn a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime()
- {
+#[test]
+fn a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime() {
     flui_testing::log_capture::disarm_interest_cache();
     let built = Built::default();
     let factory_built = Rc::clone(&built);

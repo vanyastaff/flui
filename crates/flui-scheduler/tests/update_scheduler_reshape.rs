@@ -9,41 +9,9 @@ use flui_scheduler::{
     PresentOutcome, UpdateScheduler, frame_pace,
 };
 
-#[test]
-fn update_scheduler_bounds_matrix() {
-    crate::run_table(
-        "update_scheduler_bounds_matrix",
-        &[
-            (
-                "frame_ids_count_per_scheduler",
-                frame_ids_count_per_scheduler as fn(),
-            ),
-            (
-                "a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs",
-                a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs as fn(),
-            ),
-            (
-                "a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one",
-                a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one as fn(),
-            ),
-            (
-                "an_evicted_cursor_resumes_in_recording_order_and_repeats_none",
-                an_evicted_cursor_resumes_in_recording_order_and_repeats_none as fn(),
-            ),
-            (
-                "a_late_frame_names_its_slowest_phase",
-                a_late_frame_names_its_slowest_phase as fn(),
-            ),
-            (
-                "frame_pace_ignores_idle_gaps",
-                frame_pace_ignores_idle_gaps as fn(),
-            ),
-        ],
-    );
-}
-
 /// Frame numbers belong to their scheduler: every scheduler's first frame is
 /// frame 1, however many frames other schedulers ran.
+#[test]
 fn frame_ids_count_per_scheduler() {
     for _ in 0..2 {
         let scheduler = UpdateScheduler::new();
@@ -67,6 +35,7 @@ fn frame_ids_count_per_scheduler() {
 
 /// A snapshot names the phase that made a late frame late, including the
 /// submit the segment's end leaves to the backend.
+#[test]
 fn a_late_frame_names_its_slowest_phase() {
     let clock = FrameClock::new();
     clock.mark_demand(DemandKind::Dirty);
@@ -110,6 +79,7 @@ fn address() -> PresentationAddress {
 
 /// Idle time between bursts of frames is neither a slow frame nor a low
 /// frame rate.
+#[test]
 fn frame_pace_ignores_idle_gaps() {
     let clock = FrameClock::new();
     let start = Instant::now();
@@ -148,6 +118,7 @@ fn frame_pace_ignores_idle_gaps() {
 
 /// A frame recorded after later frames were produced, as a queued frame is once its sink settles
 /// it, keeps the id of its own produce and takes only the inputs stamped before it was cut.
+#[test]
 fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
     let clock = FrameClock::new();
     let start = Instant::now();
@@ -218,6 +189,7 @@ fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
 /// consumer whose cursor is the later frame: the cursor follows the order of recording.
 ///
 /// Fails when the cursor filters by id.
+#[test]
 fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
     let clock = FrameClock::new();
     let start = Instant::now();
@@ -282,6 +254,7 @@ fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
 /// repeats none.
 ///
 /// Fails when the evicted cursor's pull is sorted by id.
+#[test]
 fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
     let clock = FrameClock::new();
     let start = Instant::now();
