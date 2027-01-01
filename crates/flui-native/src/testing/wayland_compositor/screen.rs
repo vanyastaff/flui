@@ -37,8 +37,8 @@ impl Refreshes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DisplayedBuffer {
-    /// Its number among those the toplevel committed ([`ClientActivity::frames`](super::ClientActivity::frames)),
-    /// from 1.
+    /// Its number among those the toplevel committed
+    /// ([`ClientActivity::frames`](super::ClientActivity::frames)), from 1.
     pub frame: u32,
     /// The refresh that showed it first.
     pub at: Instant,

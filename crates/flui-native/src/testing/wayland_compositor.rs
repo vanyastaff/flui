@@ -356,8 +356,8 @@ impl Offer {
 
     /// Show the toplevel on a screen that refreshes, and offer `wp_presentation`, which says
     /// when: a commit's frame callback is answered as the screen takes it, a commit that
-    /// another replaced before that is never seen, and [`ClientActivity::shown`] lists those that were.
-    /// Without it every callback is answered at once.
+    /// another replaced before that is never seen, and [`ClientActivity::shown`] lists those that
+    /// were. Without it every callback is answered at once.
     #[must_use]
     pub fn refreshes(mut self, refreshes: Refreshes) -> Self {
         self.refreshes = Some(refreshes);
@@ -412,7 +412,8 @@ impl Offer {
         self
     }
 
-    /// Offer `zwp_text_input_manager_v3`: [`ClientActivity::carets`] is where its client's carets are.
+    /// Offer `zwp_text_input_manager_v3`: [`ClientActivity::carets`] is where its client's carets
+    /// are.
     #[must_use]
     pub fn text_input(mut self) -> Self {
         self.text_input = true;

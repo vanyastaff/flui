@@ -555,8 +555,8 @@ fn a_frames_report_counts_that_frame_alone() {
     t.finish();
 }
 
-/// What one changed frame of `NumberText` costs on a bare [`HeadlessHost`]: the frame's report, counted
-/// inside a perf window.
+/// What one changed frame of `NumberText` costs on a bare [`HeadlessHost`]: the frame's report,
+/// counted inside a perf window.
 fn host_report() -> FrameReport {
     let number = SharedSignal::new(0);
     let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));

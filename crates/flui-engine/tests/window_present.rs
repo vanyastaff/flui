@@ -119,7 +119,8 @@ impl PresentedWindow {
         settled.remove(0)
     }
 
-    /// [`PresentedWindow::frame`] of `scene`, whose host panics once it is drawn and before it is presented.
+    /// [`PresentedWindow::frame`] of `scene`, whose host panics once it is drawn and before it is
+    /// presented.
     fn frame_its_host_unwinds(&mut self, scene: Scene) -> RasterOutcome {
         self.window.unwind_next_present();
         let settled = self.frame(scene, FIRST);
