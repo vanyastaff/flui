@@ -344,7 +344,7 @@ What leaves the tree is disposed in the removal and destroyed after the frame
 `PipelineCell`. `WidgetsBinding::free_retired` destroys them one at a time with the tree not borrowed, the
 last to leave first, so a parent lets go of the views it shares with its children before they are destroyed.
 What the sweep of the inactive elements unmounts counts as older than what the same frame's build removed
-(`Retired::end_pass`), for the same reason. A test that removes elements from a bare `BuildOwner` takes them
+(`RetiredStack::end_pass`), for the same reason. A test that removes elements from a bare `BuildOwner` takes them
 with `BuildOwner::take_retired`. Pinned by flui-runtime's
 `a_removed_view_is_destroyed_after_the_scene_is_handed_over` and
 `a_nested_view_is_destroyed_one_level_at_a_time`.

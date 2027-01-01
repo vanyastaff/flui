@@ -754,7 +754,7 @@ child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
 the fitted child outside the box unclipped. An overflow box written as its configuration
-(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+(ADR-0521) cuts by `LaidOutNode::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
 whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a

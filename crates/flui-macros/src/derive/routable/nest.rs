@@ -1,6 +1,6 @@
 //! The items `#[derive(Routable)]` generates for its `#[nest]` variants
 //! (ADR-0443 §1): one marker type and one `Nest<Marker>` impl per variant,
-//! `__nest_site`, `Branched` for a type of nests alone (§4), and
+//! `__nest_site`, `BranchedRoute` for a type of nests alone (§4), and
 //! `From<Child>` for a variant with no prefix parameter whose child type no
 //! other variant nests (see [`only_nest_of_its_child`]).
 //!

@@ -322,7 +322,7 @@ that is kept. The host, at the end of the turn:
   changed it asks for a process restart.
 - The executor pools are the loop's, not the scope's: a host runs its own IO on them (ADR-0327
   §3), started before any application code. A later application's `AppConfig::executors` is not
-  applied, and `ReloadOutcome::Restarted` names them in its `unapplied` (`Unapplied::executors`),
+  applied, and `ReloadOutcome::Restarted` names them in its `unapplied` (`UnappliedConfiguration::executors`),
   which a process restart applies. Since the pools stay, a service that ignores its cancellation
   past the deadline is abandoned and its future keeps running, as does a compute job that never
   checks its cancellation, where the end of a run closes the pools under them.
