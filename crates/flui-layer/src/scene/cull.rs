@@ -365,7 +365,6 @@ impl<'v> SubtreeCull<'v> {
                 if at != self.version.inner().root {
                     return false;
                 }
-                self.path.leave_all();
                 self.enter_node(at);
                 break;
             };
@@ -548,6 +547,17 @@ mod tests {
         for op in ops.into_iter().rev() {
             writer.push(op);
         }
+        let (loose, loose_child) = (writer.mint_node(), writer.mint_node());
+        for (node, slot) in [(loose_child, None), (loose, Some(loose_child))] {
+            let mut content = BoundaryContent::builder();
+            if let Some(child) = slot {
+                content.slot(child);
+            }
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(content.finish()),
+            });
+        }
         owner.apply(SURFACE).expect("the chain applies");
 
         let version = owner.current();
@@ -560,5 +570,14 @@ mod tests {
         }
         // The root, the boundaries down to the list, and each leaf.
         assert_eq!(cull.path.entered, 1 + DEPTH + LEAVES);
+
+        // One that hangs under no slot of the surface leaves nothing behind for the next.
+        for node in [loose_child, leaves[0]] {
+            cull.missed(EntryAddress {
+                node,
+                entry: EntryIndex::at(0),
+            });
+        }
+        assert_eq!(cull.space().node, leaves[0].key());
     }
 }

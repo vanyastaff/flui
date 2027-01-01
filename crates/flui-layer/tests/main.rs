@@ -168,6 +168,18 @@ fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
     scene_cull::a_clip_that_cuts_a_list_keeps_it_from_being_held();
 }
 
+/// A walk may go from under an effect to a child beside it without asking about the child's slot.
+///
+/// Red-check: enter the child from the space the walk stands in.
+/// ```diff
+/// src/scene/cull.rs
+/// -self.leave_to(under);
+/// ```
+#[test]
+fn a_child_beside_a_clip_is_not_cut_by_it() {
+    scene_cull::a_child_beside_a_clip_is_not_cut_by_it();
+}
+
 /// A cull asked in walk order answers each entry as one asked about that entry
 /// alone (ADR-0304 §9).
 #[test]

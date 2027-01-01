@@ -888,6 +888,67 @@ mod tests {
         }
     }
 
+    /// In a boundary that lands whole, a chunk that draws nothing and an effect that holds nothing
+    /// drawn are still left out.
+    #[test]
+    fn a_whole_boundary_leaves_out_what_shows_nothing() {
+        use flui_foundation::{RenderId, geometry::Offset};
+        use flui_layer::{
+            BoundaryContent, Chunk, ClipRectLayer, EffectLayer, Placement, SceneOp, SceneOwner,
+        };
+        use flui_painting::{Canvas, paint::Clip};
+        use std::sync::Arc;
+
+        #[derive(Default)]
+        struct EnteredPositions(Vec<usize>);
+        impl SceneVisitor for EnteredPositions {
+            fn enter(&mut self, site: Site<'_>, _item: &Item<'_>) -> Step {
+                if let Site::Entry(_, at) = site {
+                    self.0.push(at.entry.get());
+                }
+                Step::Descend
+            }
+
+            fn exit(&mut self, _site: Site<'_>, _item: &Item<'_>) {}
+        }
+
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let (root, child) = (writer.current().root(), writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut own = BoundaryContent::builder();
+        own.chunk(square(1, version, (0.0, 0.0)));
+        let blank = Canvas::new().finish();
+        let blank = Arc::new(Chunk::new(RenderId::new(2), 0, version, blank));
+        own.chunk(Arc::clone(&blank));
+        let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), Clip::HardEdge);
+        own.push_effect(EffectLayer::from(clip), RenderId::new(3), 0);
+        own.chunk(blank);
+        own.pop_effect();
+        own.chunk(square(4, version, (0.0, 0.0)));
+        let mut content = BoundaryContent::builder();
+        content.slot(child);
+        for (node, content) in [(child, own), (root, content)] {
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(content.finish()),
+            });
+            if node == child {
+                writer.push(SceneOp::Place {
+                    node,
+                    placement: Placement::try_new(Offset::ZERO).expect("a finite offset"),
+                });
+            }
+        }
+        owner.apply(SURFACE).expect("a boundary applies");
+
+        let mut entered = EnteredPositions::default();
+        let all = Rect::from_xywh(0.0, 0.0, 400.0, 400.0);
+        let tests = walk_scene(owner.current(), Some(all), &mut entered);
+        assert_eq!(entered.0, [0, 4], "the first chunk and the last");
+        assert_eq!(tests, 3, "the slot, the effect and the chunk after it");
+    }
+
     /// A blur over a slot draws past the chunk under it: a damage beside the
     /// chunk, inside the blur's reach, enters it; one past that reach does not.
     #[test]

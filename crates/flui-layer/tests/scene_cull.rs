@@ -492,6 +492,31 @@ pub(crate) fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
     );
 }
 
+/// A walk that stood under a clip and goes on to a child beside it, without asking about its slot,
+/// reads the child outside the clip.
+pub(crate) fn a_child_beside_a_clip_is_not_cut_by_it() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let (root, child) = (writer.current().root(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut own = BoundaryContent::builder();
+    own.chunk(chunk(2, version, Rect::from_xywh(40.0, 40.0, 10.0, 10.0)));
+    writer.push(publish(child, own.finish()));
+    writer.push(place(child, 0.0, 0.0));
+    let mut content = BoundaryContent::builder();
+    let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), Clip::HardEdge);
+    content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
+    content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    content.pop_effect();
+    content.slot(child);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("a clip and a child apply");
+
+    let mut cull = (owner.current()).subtree_cull(Rect::from_xywh(0.0, 0.0, 400.0, 400.0));
+    assert_eq!(cull.missed(address(root, 1)), 0, "the chunk in the clip");
+    assert_eq!(cull.missed(address(child, 0)), 0, "the chunk beside it");
+}
+
 /// A chunk lands through its node's placement; an address that names no chunk
 /// meets no rect, one that names no entry of the version is not stepped over,
 /// and an entry of a node nothing slots is stepped over alone.

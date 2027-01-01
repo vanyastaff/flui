@@ -372,6 +372,25 @@ mod tests {
         }
     }
 
+    /// The translation of a transform with a depth is divided by it, so no lattice holds it.
+    #[test]
+    fn a_perspective_keeps_its_translation_where_it_is() {
+        let mut matrix = translation(0.1, 0.3);
+        assert_ne!(
+            placed_by(matrix).settled().draw,
+            matrix,
+            "a flat one settles"
+        );
+        matrix.x_axis.w = 0.001;
+        assert_eq!(placed_by(matrix).settled().draw, matrix);
+
+        fn placed_by(matrix: glam::DMat4) -> Ctm {
+            let mut ctm = Ctm::IDENTITY;
+            ctm.concat(&matrix, TransformMotion::AtRest);
+            ctm
+        }
+    }
+
     /// One row per cell of ADR-0425 §3's table that names no `Carried` grid, and a save and a
     /// restore around a moving translation: the grid each push leaves, the matrix a draw is
     /// mapped by, and the carry a moving translation adds in whole device pixels.
