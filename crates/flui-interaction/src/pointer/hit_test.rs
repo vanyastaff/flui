@@ -1216,26 +1216,11 @@ impl LocalEvent {
         event: &PointerEvent,
         transform: &Matrix4,
     ) -> Option<&PointerEvent> {
-        if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
-        {
-            source
-                .try_map_positions_into(local, |position| {
-                    transform_position(position, transform).ok_or(())
-                })
-                .ok()?;
-        } else {
-            let local = transform_pointer_event(event, transform);
-            self.0 = Some(match (local, event) {
-                (Some(local), _) => local,
-                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
-                    up.pointer,
-                    up.sample.time,
-                    CancelReason::InvalidInput,
-                )),
-                (None, _) => return None,
-            });
-        }
-        self.0.as_ref()
+        self.localize_with(
+            event,
+            |position| transform_position(position, transform),
+            |event| transform_pointer_event(event, transform),
+        )
     }
 
     /// Fast path of [`Self::localize`] for a pure finite 2D translation:
@@ -1246,15 +1231,26 @@ impl LocalEvent {
         event: &PointerEvent,
         offset: Offset<f64>,
     ) -> Option<&PointerEvent> {
+        self.localize_with(
+            event,
+            |position| offset_position(position, offset),
+            |event| transform_pointer_event_offset(event, offset),
+        )
+    }
+
+    fn localize_with(
+        &mut self,
+        event: &PointerEvent,
+        map_position: impl Fn(PointerPosition) -> Option<PointerPosition>,
+        map_event: impl FnOnce(&PointerEvent) -> Option<PointerEvent>,
+    ) -> Option<&PointerEvent> {
         if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
         {
             source
-                .try_map_positions_into(local, |position| {
-                    offset_position(position, offset).ok_or(())
-                })
+                .try_map_positions_into(local, |position| map_position(position).ok_or(()))
                 .ok()?;
         } else {
-            let local = transform_pointer_event_offset(event, offset);
+            let local = map_event(event);
             self.0 = Some(match (local, event) {
                 (Some(local), _) => local,
                 (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
