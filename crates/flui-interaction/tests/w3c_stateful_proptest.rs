@@ -505,15 +505,16 @@ proptest! {
         // Track parent indices and attachment guards to avoid cycles when attaching.
         let mut parent_of: [Option<usize>; 6] = [None; 6];
         let mut attachments: [Option<FocusAttachment>; 6] = Default::default();
-        let is_ancestor = |parent_of: &[Option<usize>; 6], anc: usize, mut cur: usize| -> bool {
-            while let Some(p) = parent_of[cur] {
-                if p == anc {
-                    return true;
+        let is_ancestor =
+            |parent_of: &[Option<usize>; 6], ancestor: usize, mut cur: usize| -> bool {
+                while let Some(p) = parent_of[cur] {
+                    if p == ancestor {
+                        return true;
+                    }
+                    cur = p;
                 }
-                cur = p;
-            }
-            false
-        };
+                false
+            };
 
         for op in ops {
             match op {
