@@ -51,7 +51,7 @@ pub enum Progress {
     #[default]
     Hidden,
     /// A task whose extent is not known yet; a system that cannot show it
-    /// ([`Honoured::indeterminate`]) shows no progress.
+    /// ([`TaskbarCapabilities::indeterminate`]) shows no progress.
     Indeterminate,
     /// A task this far along.
     Done(Fraction),
@@ -60,7 +60,7 @@ pub enum Progress {
 /// Which parts of the entry a system shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Honoured {
+pub struct TaskbarCapabilities {
     /// A progress value.
     pub progress: bool,
     /// [`Progress::Indeterminate`].
@@ -72,7 +72,7 @@ pub struct Honoured {
     pub confirmed: bool,
 }
 
-impl Honoured {
+impl TaskbarCapabilities {
     /// What a backend shows: `progress`, `indeterminate`, `count` and
     /// `confirmed`, in that order.
     #[must_use]
@@ -118,7 +118,7 @@ pub trait TaskbarBackend: 'static {
     fn show(&self, state: EntryState);
 
     /// Which parts the system shows.
-    fn honours(&self) -> Honoured;
+    fn honours(&self) -> TaskbarCapabilities;
 }
 
 /// Widget-facing launcher entry.
@@ -160,7 +160,7 @@ impl TaskbarEntry {
 
     /// Which parts of the entry the system shows.
     #[must_use]
-    pub fn honours(&self) -> Honoured {
+    pub fn honours(&self) -> TaskbarCapabilities {
         self.backend.honours()
     }
 

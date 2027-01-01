@@ -15,7 +15,7 @@ use flui_protocol::locator::Matches;
 use flui_protocol::method::{Method as _, WindowSnapshot};
 use flui_protocol::overlay::SourceLocation;
 use flui_protocol::perf::PerfExplanation;
-use flui_protocol::session::{Qualified, RunMark};
+use flui_protocol::session::{QualifiedHandle, RunMark};
 use flui_protocol::snapshot::{NodeChange, SnapshotDelta, SnapshotReading};
 use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry, TrailEntryId};
 use flui_protocol::tree::{Node, TextLimit, Tree, element_line, outline_within};
@@ -153,7 +153,7 @@ const APP_TRAIL: &str = "`app.trail`, a `control` tool";
 
 /// `, since t47@7f2m`, as a call names the entry a trail is read on from; nothing for its start.
 fn since(entry: Option<TrailEntryId>, page: Page<'_>) -> String {
-    entry.map_or_default(|entry| format!(", since {}", Qualified::new(entry, page.run)))
+    entry.map_or_default(|entry| format!(", since {}", QualifiedHandle::new(entry, page.run)))
 }
 
 /// The part of the application's trail `app.trail` answers.
@@ -161,7 +161,7 @@ fn trail(trail: &Trail, page: Page<'_>) -> String {
     let (mut text, last) = ran(trail, page);
     if trail.entries.is_empty() && trail.dropped == 0 && trail.omitted == 0 {
         let since = last.map_or_default(|entry| {
-            let entry = Qualified::new(entry, page.run);
+            let entry = QualifiedHandle::new(entry, page.run);
             format!(" since entry {entry}")
         });
         let _ = writeln!(text, "(nothing of the app ran{since})");
@@ -176,7 +176,7 @@ fn act_trail(trail: &Trail, page: Page<'_>) -> String {
     if trail.is_unhandled() {
         let reached = trail.entries.last().map(|entry| entry.id).or(trail.since);
         let up_to = reached.map_or_default(|entry| {
-            let entry = Qualified::new(entry, page.run);
+            let entry = QualifiedHandle::new(entry, page.run);
             format!(", up to entry {entry}")
         });
         let _ = writeln!(text, "(no handler of the app was seen to run{up_to})");
@@ -203,12 +203,12 @@ fn ran(trail: &Trail, page: Page<'_>) -> (String, Option<TrailEntryId>) {
         framework => format!(", {framework} of the framework's own left out"),
     };
     if written == entries.len() {
-        let reached = Qualified::new(last.id, page.run);
+        let reached = QualifiedHandle::new(last.id, page.run);
         let text = format!("ran, up to entry {reached}{left_out}:\n{text}");
         return (text, Some(last.id));
     }
     let after = trail.since.map_or_default(|entry| {
-        let entry = Qualified::new(entry, page.run);
+        let entry = QualifiedHandle::new(entry, page.run);
         format!(" after entry {entry}")
     });
     let since = since(trail.since, page);
@@ -313,7 +313,7 @@ fn delta(changes: &SnapshotDelta, page: Page<'_>) -> String {
     // As the line it was read by named it.
     let gone = changes.gone.iter();
     let gone: Vec<String> = gone
-        .map(|gone| format!("- {}\n", Qualified::new(gone.element, page.run)))
+        .map(|gone| format!("- {}\n", QualifiedHandle::new(gone.element, page.run)))
         .collect();
     // The texts are cut for what stands beside them too.
     let beside: usize = changed.iter().chain(&gone).map(String::len).sum();

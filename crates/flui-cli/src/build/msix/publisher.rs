@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::Error;
-use crate::build::util::xml::is_xml_name_text;
+use crate::build::xml::is_xml_name_text;
 
 /// The most characters a publisher holds (the page the module cites).
 const MAX_PUBLISHER_CHARS: usize = 8192;

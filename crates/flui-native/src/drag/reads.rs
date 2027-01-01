@@ -24,9 +24,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{DataTransferId, IdMint, panic::FirstPanic};
-use flui_platform::transfer::data::{
-    TransferCompleter, TransferError, TransferPayload, TransferRequest,
-};
+use flui_platform::transfer::{TransferCompleter, TransferError, TransferPayload, TransferRequest};
 use rustc_hash::FxHashMap;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

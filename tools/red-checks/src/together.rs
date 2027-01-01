@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde_json::Value;
 
 use crate::scan::Break;
-use crate::switch::{Switched, VARIABLE};
+use crate::switch::{SwitchedFile, VARIABLE};
 use crate::tree::{LIST, RUN, Tree, filter_of, listed_in, output, tail};
 use crate::verdict::Verdict;
 
@@ -18,7 +18,7 @@ struct Changed {
     whole: String,
     /// As each break leaves it, by the break's number.
     broken: Vec<(usize, String)>,
-    switched: Switched,
+    switched: SwitchedFile,
 }
 
 impl Tree {
@@ -64,7 +64,7 @@ impl Tree {
             files
                 .entry(file)
                 .or_insert_with(|| Changed {
-                    switched: Switched::of(&whole, &[]),
+                    switched: SwitchedFile::of(&whole, &[]),
                     whole,
                     broken: Vec::new(),
                 })
@@ -72,7 +72,7 @@ impl Tree {
                 .push((number, broken));
         }
         for changed in files.values_mut() {
-            changed.switched = Switched::of(&changed.whole, &changed.broken);
+            changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
         }
         files.retain(|_, changed| !changed.switched.held.is_empty());
         Ok(files)
@@ -139,7 +139,7 @@ impl Tree {
                 tail(&build)
             );
             for changed in files.values_mut() {
-                changed.switched = Switched::of(&changed.whole, &changed.broken);
+                changed.switched = SwitchedFile::of(&changed.whole, &changed.broken);
             }
         }
     }

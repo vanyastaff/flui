@@ -13,10 +13,10 @@
 
 use std::fmt::Write as _;
 
-use super::{Gap, LayoutPart, LayoutReading, Placed, Spacing};
+use super::{Gap, LayoutPart, LayoutReading, RelativePlacement, Spacing};
 use crate::geometry::LogicalRect;
 use crate::overlay::SourceLocation;
-use crate::session::{Qualified, RunMark};
+use crate::session::{QualifiedHandle, RunMark};
 use crate::tree::ElementRef;
 
 /// What a letter off the middle of its line has to be off by to be told of: half a device pixel at a
@@ -52,7 +52,7 @@ impl LayoutReading {
     }
 }
 
-fn write_placed(placed: &Placed, text: &mut String) {
+fn write_placed(placed: &RelativePlacement, text: &mut String) {
     let _ = writeln!(
         text,
         "{} {} in {} {}: {}",
@@ -161,7 +161,7 @@ fn named(element: Option<ElementRef>, run: Option<RunMark>) -> String {
     element.map_or_else(
         || "one with no element".to_owned(),
         |ElementRef { element, .. }| match run {
-            Some(run) => Qualified::new(element, run).to_string(),
+            Some(run) => QualifiedHandle::new(element, run).to_string(),
             None => element.to_string(),
         },
     )

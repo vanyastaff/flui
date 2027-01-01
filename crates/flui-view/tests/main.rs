@@ -15,15 +15,15 @@
 mod agent_wake;
 #[path = "ancestor_finders.rs"]
 mod ancestor_finders;
-#[path = "support/async_snapshot_recovery.rs"]
+#[path = "recovery/async_snapshot_recovery.rs"]
 mod async_snapshot_recovery;
-#[path = "build_owner_tests.rs"]
-mod build_owner_tests;
+#[path = "build_owner.rs"]
+mod build_owner;
 #[cfg(feature = "testing")]
 mod build_profile;
 #[path = "build_totals.rs"]
 mod build_totals;
-#[path = "support/child_payload_recovery.rs"]
+#[path = "recovery/child_payload_recovery.rs"]
 mod child_payload_recovery;
 #[path = "child_views.rs"]
 mod child_views;
@@ -42,6 +42,8 @@ mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
 mod drop_state;
+#[path = "element_lifecycle.rs"]
+mod element_lifecycle;
 mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
@@ -74,14 +76,12 @@ mod lazy_rows;
 mod lazy_service;
 #[path = "lazy_update_containment.rs"]
 mod lazy_update_containment;
-#[path = "support/lifecycle_hook_payload_retirement.rs"]
+#[path = "recovery/lifecycle_hook_payload_retirement.rs"]
 mod lifecycle_hook_payload_retirement;
 #[path = "lifecycle_panic_containment.rs"]
 mod lifecycle_panic_containment;
-#[path = "support/lifecycle_recovery.rs"]
+#[path = "recovery/lifecycle_recovery.rs"]
 mod lifecycle_recovery;
-#[path = "lifecycle_tests.rs"]
-mod lifecycle_tests;
 #[path = "notifications.rs"]
 mod notifications;
 mod panicking_subscriber;
@@ -93,9 +93,9 @@ mod provided_values;
 #[cfg(debug_assertions)]
 #[path = "orphaned_render_mount.rs"]
 mod orphaned_render_mount;
-#[path = "support/owner_key_lookup_reentry.rs"]
+#[path = "recovery/owner_key_lookup_reentry.rs"]
 mod owner_key_lookup_reentry;
-#[path = "support/owner_key_retirement.rs"]
+#[path = "recovery/owner_key_retirement.rs"]
 mod owner_key_retirement;
 mod pending_layout_marks;
 #[path = "persist.rs"]
@@ -129,9 +129,9 @@ mod signal_reads;
 mod sliver_layout_builder;
 #[path = "stateful_render_view.rs"]
 mod stateful_render_view;
-#[path = "stateless_stateful_tests.rs"]
-mod stateless_stateful_tests;
-#[path = "support/static_children_retirement.rs"]
+#[path = "stateless_and_stateful.rs"]
+mod stateless_and_stateful;
+#[path = "recovery/static_children_retirement.rs"]
 mod static_children_retirement;
 #[path = "trybuild_ui.rs"]
 mod trybuild_ui;

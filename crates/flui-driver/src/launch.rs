@@ -122,7 +122,7 @@ impl Launch {
 
     /// Give an example's `cargo build` `wait` to finish; 20 minutes when not named. A build still
     /// running then is ended, and the launch fails with [`Error::Timeout`] awaiting
-    /// [`Awaited::Host`](crate::Awaited::Host). Only an example is built.
+    /// [`AwaitedCondition::Host`](crate::AwaitedCondition::Host). Only an example is built.
     pub fn build_wait(mut self, wait: Duration) -> Self {
         if let Target::CargoExample { build_wait, .. } = &mut self.target {
             *build_wait = wait;
@@ -475,7 +475,7 @@ fn build_example(example: &str, package: Option<&str>, wait: Duration) -> Result
         tool::run(command, MAX_BUILD_MESSAGES, wait, "cargo").map_err(|failure| match failure {
             Failure::Start(error) | Failure::Kept(error) | Failure::Io(error) => Error::Io(error),
             Failure::Timeout => Error::Timeout {
-                awaited: crate::Awaited::Host,
+                awaited: crate::AwaitedCondition::Host,
                 effect: None,
                 message: format!(
                     "{what} did not finish within {} s and was ended",

@@ -39,7 +39,8 @@ pub use flui_macros::RenderConfig;
 /// `#[keeps(G)]` on the struct names what a layout leaves for the hooks beside where the children lie:
 /// the edges of rows it draws lines along. The body gives it to
 /// [`LayoutContext::keep`](super::LayoutContext::keep), and a hook reads it by
-/// [`Shown::kept`](super::Shown::kept). That of a part is not kept either.
+/// [`LaidOutNode::kept`](super::LaidOutNode::kept). That of a part is not kept
+/// either.
 ///
 /// A part listens and reads its animations as a whole does, and its [`Render`](super::Render), if it
 /// has one, is not asked: the hooks of the whole say what of the part they use.

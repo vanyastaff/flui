@@ -214,7 +214,7 @@ impl Landing {
 
 /// What the lane itself holds down.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Held {
+pub struct LaneHolds {
     /// The mouse buttons it pressed.
     pub buttons: ButtonBits,
     /// The keys it pressed.
@@ -227,7 +227,11 @@ pub struct Held {
 /// # Errors
 ///
 /// The first rule that does not hold, in the order the module docs list them.
-pub fn check_event(desk: &Desk, landing: Option<&Landing>, held: &Held) -> Result<(), Refusal> {
+pub fn check_event(
+    desk: &Desk,
+    landing: Option<&Landing>,
+    held: &LaneHolds,
+) -> Result<(), Refusal> {
     if !desk.window_alive {
         return Err(Refusal::WindowGone);
     }

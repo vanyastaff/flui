@@ -20,7 +20,7 @@ use super::violation::{self, Refused, Violation};
 use super::{Condition, Conditions, Takes};
 use crate::compose;
 use crate::driver::Driver;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 use crate::window::Window;
 
 /// The most entries of the trail read after one step, several alike as one.
@@ -92,7 +92,7 @@ pub(super) enum Came {
 /// What an exploration ends with that whoever waits for it gave up.
 pub(super) fn interrupted() -> Error {
     Error::Timeout {
-        awaited: Awaited::Agent,
+        awaited: AwaitedCondition::Agent,
         effect: None,
         message: "the exploration was interrupted".to_owned(),
         retry: Retry::Soon,

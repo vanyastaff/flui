@@ -49,11 +49,11 @@
 mod clip {
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
+    use flui_platform::transfer::{
         DropConclusion, Mime, RepresentationDescriptor, TransferActions, TransferError,
         TransferFormat, TransferLimits, TransferPayload,
     };
-    use flui_platform::transfer::drag::{IDENTITY_ESSENCE, OsDragEnd};
 
     use crate::drag::offers::{PathStyle, TransferUri};
 
@@ -397,7 +397,7 @@ mod drops {
 
     use flui_foundation::{DataTransferId, geometry::Point};
     use flui_platform::DragDropEvent;
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::{
         DataTransferOffer, DropConclusion, DropFeedback, RepresentationDescriptor,
         RepresentationIndex, TransferActions, TransferError, TransferLimits, TransferRequest,
     };
@@ -777,12 +777,12 @@ use flui_foundation::{DataTransferId, panic::catch};
 #[cfg(target_os = "android")]
 use flui_platform::{
     Unsupported, UnsupportedReason,
-    transfer::data::{
-        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
-        TransferError, TransferLimits, TransferPayload, TransferRequest,
-    },
     transfer::drag::{
         DragError, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    },
+    transfer::{
+        DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
+        TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
 };
 #[cfg(target_os = "android")]
@@ -1283,9 +1283,7 @@ impl PlatformDragSource for AndroidDragSource {
         *self.running.borrow_mut() = Some(Running { allowed, on_end });
         self.view.transfer().set_own(Some(allowed));
         let session = match key.representation().format {
-            flui_platform::transfer::data::TransferFormat::Custom { mime } => {
-                mime.as_str().to_owned()
-            }
+            flui_platform::transfer::TransferFormat::Custom { mime } => mime.as_str().to_owned(),
             _ => String::new(),
         };
         #[expect(

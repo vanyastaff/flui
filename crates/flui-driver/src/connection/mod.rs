@@ -328,7 +328,7 @@ pub(crate) enum Heard {
 /// What a call of `method` fails with whose caller had stopped waiting before it was sent.
 pub(crate) fn not_sent(method: &str) -> Error {
     Error::Timeout {
-        awaited: crate::error::Awaited::Agent,
+        awaited: crate::error::AwaitedCondition::Agent,
         effect: None,
         message: format!("`{method}` was not sent: its caller had stopped waiting"),
         retry: Retry::Soon,
@@ -349,7 +349,7 @@ pub(crate) fn unanswered(call: &Call) -> Error {
         Retry::Never
     };
     Error::Timeout {
-        awaited: crate::error::Awaited::Agent,
+        awaited: crate::error::AwaitedCondition::Agent,
         effect,
         message: if call.is_interrupted() {
             format!(

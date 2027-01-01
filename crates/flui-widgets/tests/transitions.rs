@@ -411,7 +411,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn size() {
+    fn size_transition_lands_on_its_end() {
         let mut t = landed(|run| SizeTransition::new(run).child(child_box()));
         let (size, _) = node_geometry::<Mounted<RenderAnimatedSizeFactor>>(&mut t);
         assert_eq!(size.height, SIDE);
@@ -419,7 +419,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn align() {
+    fn align_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let corner = Tween::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT).animate(run);
             AlignTransition::new(Rc::new(corner), child_box())
@@ -430,7 +430,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn positioned() {
+    fn positioned_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let rect = Tween::new(
                 RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
@@ -445,7 +445,7 @@ mod reduced_motion_lands_on_the_end_value {
     }
 
     #[test]
-    fn decorated_box() {
+    fn decorated_box_transition_lands_on_its_end() {
         let mut t = landed(|run| {
             let fill = Tween::new(
                 BoxDecoration::with_color(Color::RED),

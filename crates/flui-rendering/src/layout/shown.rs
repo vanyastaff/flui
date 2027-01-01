@@ -13,7 +13,7 @@ use crate::traits::PaintTransform;
 /// its last layout committed.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Shown<'a, T: RenderConfig> {
+pub struct LaidOutNode<'a, T: RenderConfig> {
     /// The configuration.
     pub node: &'a T,
     /// The size of the box, or the absolute paint size of the sliver.
@@ -23,7 +23,7 @@ pub struct Shown<'a, T: RenderConfig> {
     left: &'a T::Left,
 }
 
-impl<'a, T: RenderConfig> Shown<'a, T> {
+impl<'a, T: RenderConfig> LaidOutNode<'a, T> {
     pub(super) const fn new(
         node: &'a T,
         size: Size,
@@ -42,7 +42,7 @@ impl<'a, T: RenderConfig> Shown<'a, T> {
 }
 
 /// Of a box that keeps where its child lies: `Children = One<BoxProtocol, Kept>`.
-impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
+impl<T: Render<Children = One<BoxProtocol, Kept>>> LaidOutNode<'_, T> {
     /// Where the last layout that had an end placed the child, in the coordinates of the box.
     /// `None` without a child, and for one the body did not place.
     #[must_use]
@@ -60,7 +60,7 @@ impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
 }
 
 /// Of a box that keeps where its children lie: `One<BoxProtocol, Kept>`, `Many<BoxProtocol, _, Kept>`.
-impl<T: Render<Children: KeepsPlace>> Shown<'_, T> {
+impl<T: Render<Children: KeepsPlace>> LaidOutNode<'_, T> {
     /// Whether a child the box shows leaves it on a side by more than a rounding error, or may,
     /// since where it lies is not known: before the first layout, and from a layout that failed, or
     /// that rests such a child on a stand-in for a failed descendant, until one that does not. A box
@@ -76,7 +76,7 @@ impl<T: Render<Children: KeepsPlace>> Shown<'_, T> {
 }
 
 /// Of a node whose layout leaves something for its hooks: `#[keeps(G)]`.
-impl<T, G: 'static> Shown<'_, T>
+impl<T, G: 'static> LaidOutNode<'_, T>
 where
     T: RenderConfig<Left = Option<G>>,
 {
@@ -90,7 +90,7 @@ where
 }
 
 /// Of a sliver that keeps its last layout: `Children = Through<Kept>`.
-impl<T: Render<Children = Through<Kept>>> Shown<'_, T> {
+impl<T: Render<Children = Through<Kept>>> LaidOutNode<'_, T> {
     /// What the last layout was given and gave. `None` before the first one has ended, and from a
     /// layout that failed until one that does not: the node is neither painted, hit nor presented
     /// with its child then.
@@ -100,7 +100,7 @@ impl<T: Render<Children = Through<Kept>>> Shown<'_, T> {
     }
 }
 
-/// The last layout of a sliver, as [`Shown::laid`] lends it to its hooks.
+/// The last layout of a sliver, as [`LaidOutNode::laid`] lends it to its hooks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct SliverLaid {

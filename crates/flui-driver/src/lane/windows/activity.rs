@@ -67,7 +67,7 @@ pub enum Sender {
 /// One event the guard saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Observed {
+pub enum GuardEvent {
     /// From the low-level mouse hook.
     Mouse {
         /// What it did.
@@ -158,9 +158,9 @@ impl LaneKeys {
     /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
     /// whose keys it keeps, and for what a screen reader sends on of them (`screen_reader`:
     /// one says that it runs).
-    pub fn foreign(&mut self, observed: Observed, screen_reader: bool) -> Option<&'static str> {
+    pub fn foreign(&mut self, observed: GuardEvent, screen_reader: bool) -> Option<&'static str> {
         match observed {
-            Observed::Mouse {
+            GuardEvent::Mouse {
                 motion,
                 injected,
                 extra,
@@ -174,7 +174,7 @@ impl LaneKeys {
                     MouseMotion::Wheel => "a turn of the wheel",
                 })
             }
-            Observed::Key {
+            GuardEvent::Key {
                 key,
                 injected,
                 extra,
@@ -186,7 +186,7 @@ impl LaneKeys {
                 let ours = injected && (extra == LANE_TAG || sent_on);
                 (!ours).then_some("a key press")
             }
-            Observed::Digitizer { pen, sender } => {
+            GuardEvent::Digitizer { pen, sender } => {
                 (sender == Sender::Device).then_some(if pen { "a pen" } else { "a touch" })
             }
         }
@@ -196,14 +196,14 @@ impl LaneKeys {
 /// Whether `observed` is an event the lane sent through `SendInput` coming back through the
 /// hook: proof the hook still sees the lane's input, and with it the person's.
 #[must_use]
-pub fn is_echo(observed: Observed) -> bool {
+pub fn is_echo(observed: GuardEvent) -> bool {
     match observed {
-        Observed::Mouse {
+        GuardEvent::Mouse {
             injected, extra, ..
         }
-        | Observed::Key {
+        | GuardEvent::Key {
             injected, extra, ..
         } => injected && extra == LANE_TAG,
-        Observed::Digitizer { .. } => false,
+        GuardEvent::Digitizer { .. } => false,
     }
 }

@@ -18,7 +18,7 @@ use crate::Template;
 use crate::app_id::AppId;
 use crate::build::scaffold::{ScaffoldParams, scaffold_platform_plan};
 use crate::error::CliResult;
-use crate::types::ProjectName;
+use crate::project_names::ProjectName;
 use std::path::Path;
 
 /// `src/main.rs` of a single-crate template: the entry of the desktop, iOS

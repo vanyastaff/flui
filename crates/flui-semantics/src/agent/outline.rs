@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
-use flui_protocol::locator::{Described, Locator, Pick};
+use flui_protocol::locator::{Locator, LocatorSubject, Pick};
 use flui_protocol::tree::{ElementId, Node};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 
 use super::{
     AgentFilter, Placement, WireFields, element_id, logical_bounds, surface_rect, wire_node,
@@ -220,7 +220,7 @@ struct Shown<'e, 's> {
     disabled: bool,
 }
 
-impl Described for Shown<'_, '_> {
+impl LocatorSubject for Shown<'_, '_> {
     fn role(&self) -> Role {
         wire_role(self.fields.node.role())
     }
@@ -241,7 +241,7 @@ impl Described for Shown<'_, '_> {
         self.fields.identifier()
     }
 
-    fn checked(&self) -> Option<Checked> {
+    fn checked(&self) -> Option<CheckedState> {
         self.fields.checked()
     }
 

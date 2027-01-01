@@ -11,7 +11,7 @@ use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_testing::host::UnshownFrame;
-use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::{ColoredBox, SizedBox};
 
 fn host_turn(runtime: &mut UiRuntime, sink: &mut ScriptedSink) {
@@ -47,7 +47,7 @@ fn a_frame_not_shown_is_retried_from_the_held_version() {
         SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::rgb(rgb.0, rgb.1, rgb.2)))
     };
     let mut t = Tester::mount_unobserved(tree((10, 20, 30)), WindowSpec::new(200, 100));
-    let drawn = |t: &mut Tester<Headless<Unobserved>>| format!("{:?}", t.frame().draw_list());
+    let drawn = |t: &mut Tester<Headless<UnobservedWindow>>| format!("{:?}", t.frame().draw_list());
     let shown = drawn(&mut t);
 
     t.platform().leave_unshown(1, UnshownFrame::Withdrawn);

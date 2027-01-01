@@ -202,7 +202,7 @@ impl Corners<f64> {
 // Along trait - Axis-based access
 // ============================================================================
 
-impl<T: Clone> super::traits::Along for Corners<T> {
+impl<T: Clone> super::coordinate::Along for Corners<T> {
     type Unit = (T, T);
 
     #[inline]

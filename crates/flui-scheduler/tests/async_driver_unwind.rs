@@ -556,7 +556,7 @@ impl Drop for SpawnOnDrop {
 /// under containment before any diagnostic runs, during an unwind too, and a
 /// panicking subscriber changes neither (ADR-0281).
 #[test]
-fn refused_spawn() {
+fn spawn_on_a_dead_driver_is_refused() {
     let dead = {
         let scheduler = UpdateScheduler::new();
         OwnerFrame::try_new(&scheduler)

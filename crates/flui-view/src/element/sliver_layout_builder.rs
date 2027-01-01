@@ -39,9 +39,9 @@ use flui_rendering::{constraints::SliverConstraints, protocol::SliverProtocol};
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, make_build_ctx},
-    behavior_commons::{build_or_recover, should_build_with_trace, single_child_views},
+    build_recovery::{build_or_recover, should_build_with_trace, single_child_views},
     generic::ElementCore,
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,

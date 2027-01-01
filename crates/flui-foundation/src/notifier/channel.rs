@@ -319,7 +319,7 @@ fn retire_callbacks<Arg>(mut callbacks: Vec<(ListenerId, NotificationCallback<Ar
 /// The channel a [`Subscription`](crate::notifier::Subscription) holds as a
 /// weak: the removal of its own listener. Sealed: the only implementations
 /// are this crate's listener storages, shared ([`Notifier`]'s) or held inline
-/// in a [`Hosted`](super::Hosted) value, each removing from its own list with
+/// in a [`SharedListenable`](super::SharedListenable) value, each removing from its own list with
 /// no code outside this crate run to find it, so a subscription can only
 /// detach through the channel it subscribed on: a [`ListenerId`]'s value
 /// never names another channel's registration.

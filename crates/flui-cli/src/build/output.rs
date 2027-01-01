@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 /// cargo's own default.
 #[must_use]
 pub(crate) fn project_output_root(workspace_root: &Path) -> PathBuf {
-    let (target_dir, project) = match crate::build::util::cargo::cargo_project(workspace_root) {
+    let (target_dir, project) = match crate::build::toolchain::cargo::cargo_project(workspace_root)
+    {
         Ok(cargo) => (cargo.target_dir, cargo.package),
         Err(error) => {
             crate::ui::debug(format!(

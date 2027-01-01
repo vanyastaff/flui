@@ -17,7 +17,7 @@ use flui_objects::PlacementSlot;
 use flui_view::{BoxedView, RebuildHandle};
 
 use crate::motion::Transition;
-use crate::support::retirement::Terminal;
+use crate::retirement::Terminal;
 
 /// Builds the view of one item.
 pub(super) type ItemBuilder<T> = Rc<dyn Fn(&T) -> BoxedView>;

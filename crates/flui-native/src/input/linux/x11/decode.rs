@@ -421,7 +421,7 @@ struct Master {
 /// What one event delivers: each input with the surface it belongs to, or
 /// `None` for a device change every window hears.
 #[derive(Debug, Default)]
-pub struct Decoded {
+pub struct DecodedEvent {
     /// The input, in order, each tagged with its target surface (`None` for
     /// a broadcast device change).
     pub inputs: Vec<(Option<NativeSurface>, PlatformInput)>,
@@ -972,8 +972,8 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         event: &XiEvent,
-    ) -> Decoded {
-        let mut decoded = Decoded::default();
+    ) -> DecodedEvent {
+        let mut decoded = DecodedEvent::default();
         if event.emulated {
             return decoded;
         }

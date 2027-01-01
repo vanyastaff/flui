@@ -545,7 +545,7 @@ fn a_texture_frame_damages_only_its_users() {
 /// `DamageMode::thresholded` again in `DamageBaseline::damage_for` and the frame reaches the
 /// backend as a region over more than half the surface.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -            users => self.mode.thresholded(own.union(users), surface.size),
 /// +            users => own.union(users),
 /// ```
@@ -591,7 +591,7 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// Red-check: drop the `Full` test before the texture union in
 /// `DamageBaseline::damage_for` and the scratch holds the user's footprint.
 /// ```diff
-/// /crates/flui-layer/src/damage/base.rs
+/// /crates/flui-layer/src/damage/baseline.rs
 /// -        if let DamageRegion::Full(_) = own {
 /// -            return own;
 /// -        }
@@ -2594,7 +2594,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
     );
     assert_eq!(
         ui_runtime.settle_frame(foreign),
-        flui_runtime::sink::Settled::Stale
+        flui_runtime::sink::SettleOutcome::Stale
     );
 }
 
@@ -4084,7 +4084,7 @@ fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
 /// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
-fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
+fn registered_fragment_programs_reach_the_backend_before_frames() {
     use crate::app::runner::terminal::RunRaising as _;
 
     use crate::{

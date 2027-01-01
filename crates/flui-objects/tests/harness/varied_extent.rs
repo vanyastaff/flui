@@ -1034,7 +1034,7 @@ fn harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero()
 /// 50, are returned as a scroll-offset correction, and item 5000 stays at the top. An eager
 /// list resized to answers of 20 for 30 keeps its first visible item at the top too.
 #[test]
-fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked() {
+fn harness_varied_extent_list_keeps_its_place_as_items_above_are_measured() {
     const ANCHOR: usize = 5_000;
     let extents = Extents::by(|index, _| {
         if (ANCHOR - 3..ANCHOR).contains(&index) {

@@ -10,7 +10,7 @@
 use std::fmt;
 
 use flui_view::prelude::*;
-use flui_view::{Provided, ProvidedValue};
+use flui_view::{ProvidedSlot, ProvidedValue};
 
 /// How much the user sees of a subtree, the less the later: of two scopes
 /// around it, the greater counts.
@@ -98,7 +98,7 @@ impl StatelessView for HiddenScope {
 
     /// The scope's own word joined with every scope above it: a shown scope
     /// inside a hidden one stays hidden.
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(self.sight.max(Self::sight(ctx)));
     }
 }

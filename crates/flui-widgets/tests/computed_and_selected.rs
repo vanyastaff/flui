@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow};
 use flui_view::{Reactive, SelectedKey, WriterSource};
 use flui_widgets::prelude::*;
 
@@ -34,7 +34,7 @@ impl StatelessView for Shown {
     }
 }
 
-type Window = Tester<Headless<Unobserved>>;
+type Window = Tester<Headless<UnobservedWindow>>;
 
 /// A window with nothing in it, its graph and the handle that writes it.
 fn window() -> (Window, Reactive, WriterSource) {

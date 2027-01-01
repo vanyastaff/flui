@@ -1,14 +1,14 @@
 ### Added
 
 - **`flui-foundation`**: `Hosted<T>`, a value and its listener list in the one `Rc` allocation the
-  value is shared through, built by `Hosted::new`, so a shared value and its listener list are one
+  value is shared through, built by `SharedListenable::new`, so a shared value and its listener list are one
   allocation; a value moved out of its `Rc` admits no listener and drops the ones it holds, and a
   debug build panics on its `listen` or `notify`. The facade exports it from `flui::foundation`
   ([ADR-0423](/docs/adr/ADR-0423-a-controls-state-colours-are-read-at-paint.md) §1, Proposed;
   this is its first step).
 - **`flui-painting`**: `PaintValue<T>`, a painted value that is `Fixed` or `Live`, and
   `PaintSource<R, O>`, a `PaintRecord` (a `Copy` tuple record in a `Cell`, beside its owner's
-  data) in a `Hosted`. `PaintValue::live(source, RecordField::<I>)` reads field `I` of the record at
+  data) in a `SharedListenable`. `PaintValue::live(source, RecordField::<I>)` reads field `I` of the record at
   paint through the sealed `PaintField`, so no application code runs at paint and the values one
   source paints share one subscription (ADR-0423 §3).
 - **`flui-widgets`**: `WidgetStatesController::is_disposing`, whether a control that writes the

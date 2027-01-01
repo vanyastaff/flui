@@ -364,7 +364,7 @@ fn a_write_that_cannot_be_made_leaves_the_clipboard_as_it_was() {
 /// for in a read, such a name is on no clipboard.
 #[test]
 fn a_write_whose_format_cannot_be_registered_is_refused_whole() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();
@@ -883,7 +883,7 @@ fn an_expiring_entry_clears_only_while_the_clipboard_still_holds_it() {
 
 #[test]
 fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();
@@ -954,7 +954,7 @@ fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
 /// HTML in, as markup written as HTML has.
 #[test]
 fn html_written_as_a_media_type_carries_the_header_of_html_format() {
-    use flui_platform::transfer::data::{Mime, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferPayload};
 
     let _test = ClipboardTest::begin();
     let clipboard = WindowsClipboard::new();
@@ -975,7 +975,7 @@ fn html_written_as_a_media_type_carries_the_header_of_html_format() {
 /// list under its own name; one Explorer copied reads as a list.
 #[test]
 fn files_cross_the_clipboard_in_the_form_explorer_takes() {
-    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
     use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
     let _test = ClipboardTest::begin();

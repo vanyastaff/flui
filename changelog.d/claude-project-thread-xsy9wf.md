@@ -5,7 +5,7 @@
   `create_state`, an `init_state` or the `#[flui::main]` entry, which a reassemble does not run
   again, and each function the closures they write, or a closure a method stores in a field of
   `self`, reach by name through the library. It warns with the restart that applies them, and
-  protocol 0.39 answers them as `kept` in `Reloaded::Applied` (`KeptBody`, at most
+  protocol 0.39 answers them as `kept` in `ReloadReply::Applied` (`KeptBody`, at most
   `MAX_KEPT_BODIES`).
 
 - **`flui-view`**: `flui_view::reload` (under `cfg(flui_dev_reload)`, which `flui run` passes to a
@@ -71,7 +71,7 @@
   private run endpoint of its own, names it `run` in `target/flui-agent.json` and reports it in
   `run.agent.ready` (ADR-0401).
 - **`flui-protocol`**: protocol 0.31 adds `run.reload { at_least? }`, served by the new
-  `ServedBy::Supervisor`, with `ReloadTier`, `ReloadParams`, `ReloadReport` and `Reloaded`.
+  `ServedBy::Supervisor`, with `ReloadTier`, `ReloadParams`, `ReloadReport` and `ReloadReply`.
   `ClientRole::may_call`, `launch::same_token` and `ServerLine::malformed` (with
   `envelope::Unread`) hold, for every server of the protocol, which
   calls a role may make, how a hello's token is compared and how a line that is not a request
@@ -90,7 +90,7 @@
   application's `on_open_files`. `flui_app::testing::ScriptedReload` is a hook a test drives:
   it reports the versions the test loads, runs the entry the test gives it and keeps what the
   loop reported (`ScriptedOutcome`, `RestartReason`).
-- **`flui-view`**: `ReloadOutcome::Restarted` carries `Unapplied`, what the later application
+- **`flui-view`**: `ReloadOutcome::Restarted` carries `UnappliedConfiguration`, what the later application
   configured that the restart left as the process started it: its executors, which a process
   restart applies.
 
@@ -123,7 +123,7 @@
 ### Changed
 
 - **`flui-protocol`**, **`flui-app`**, **`flui-cli`**: protocol 0.38 adds `behind` to the
-  `reassembled` outcome of the `reload` event and to `Reloaded::Applied`. It lists the view types
+  `reassembled` outcome of the `reload` event and to `ReloadReply::Applied`. It lists the view types
   whose elements a reassemble left on an earlier build's code when its frame ended
   (`ViewsBehind`). At most `MAX_VIEWS_BEHIND` are named, the rest are counted, and a longer list
   is refused while it is decoded. The app sends them. `flui run` prints them with the restart

@@ -3,8 +3,8 @@
 //! The host that runs a UI runtime's turns owns the list. After each turn, once its own steps
 //! after the pump are done, it gathers the runtime's half
 //! ([`UiRuntime::unsettled`](crate::ui_runtime::UiRuntime::unsettled)) and its own into one
-//! [`Unsettled`]: its loop wakes at [`Unsettled::wake`], a settle ends when the value lists no
-//! cause, and the agent's settled waits are answered from the same value
+//! [`UnsettledCauses`]: its loop wakes at [`UnsettledCauses::wake`], a settle ends when the value
+//! lists no cause, and the agent's settled waits are answered from the same value
 //! ([`UiRuntime::answer_settled`](crate::ui_runtime::UiRuntime::answer_settled)).
 //!
 //! A cause is added through the method of what discharges it, which writes the cause's
@@ -27,7 +27,7 @@ pub const TURNS_AT_ONE_INSTANT: u32 = 10_000;
 /// The causes that keep an application from being idle at one instant, each with what discharges
 /// it, and the earliest instant its host's loop wakes for. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unsettled {
+pub struct UnsettledCauses {
     /// The instant the list was gathered at: a cause the next turn serves wakes the loop here.
     at: Instant,
     causes: Vec<Listed>,
@@ -46,7 +46,7 @@ struct Listed {
     due: Option<Instant>,
 }
 
-impl Unsettled {
+impl UnsettledCauses {
     /// An empty list, gathered at `at`.
     #[must_use]
     pub fn new(at: Instant) -> Self {
@@ -198,7 +198,7 @@ fn cause(
 pub enum HostHalf<'a> {
     /// The host's whole list: the runtime's half and its own, gathered into one value after
     /// its turn. A wait may end idle on it.
-    Complete(&'a Unsettled),
+    Complete(&'a UnsettledCauses),
     /// The host composes no half of its own: the runtime answers from its half alone, never
     /// idle, and its answers say so (`SettleScope::RuntimeOnly`).
     Absent,
@@ -211,7 +211,7 @@ mod tests {
     use flui_protocol::wait::{ClearedBy, UnsettledReason};
     use web_time::Instant;
 
-    use super::Unsettled;
+    use super::UnsettledCauses;
 
     /// The wake is the gather instant while a next-turn cause is listed, the earliest deadline
     /// otherwise, and none for a cause only the test or the outside discharges.
@@ -221,7 +221,7 @@ mod tests {
         let later = at + Duration::from_millis(40);
         let sooner = at + Duration::from_micros(300);
 
-        let mut held = Unsettled::new(at);
+        let mut held = UnsettledCauses::new(at);
         held.test(UnsettledReason::Background, None);
         held.outside(UnsettledReason::PlatformReply, None);
         assert_eq!(held.wake(), None, "nothing a turn serves");
@@ -259,7 +259,7 @@ mod tests {
     fn a_deadline_reports_whole_milliseconds_and_wakes_at_its_instant() {
         let at = Instant::now();
         let due = at + Duration::from_micros(1_999);
-        let mut unsettled = Unsettled::new(at);
+        let mut unsettled = UnsettledCauses::new(at);
         unsettled.deadline(UnsettledReason::Timer, None, due);
 
         let timer = unsettled.causes().next().expect("the timer is listed");
@@ -271,7 +271,7 @@ mod tests {
 
         // A deadline further than the report's milliseconds can count reports the most.
         let beyond = at + Duration::from_secs(u64::MAX / 1_000 + 1);
-        let mut far = Unsettled::new(at);
+        let mut far = UnsettledCauses::new(at);
         far.deadline(UnsettledReason::Timer, None, beyond);
         let timer = far.causes().next().expect("the timer is listed");
         assert_eq!(timer.due_in_ms, Some(u64::MAX));

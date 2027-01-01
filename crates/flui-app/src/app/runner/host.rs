@@ -1561,7 +1561,7 @@ impl flui_native::AppHandler for RunnerHandler {
 
     /// Files to the application's callback, URLs to the presentation they
     /// address ([`OpenRouting::deliver`](super::opened::OpenRouting::deliver)).
-    fn opened(&self, _: &flui_native::OwnerPlatform, opened: flui_platform::Opened) {
+    fn opened(&self, _: &flui_native::OwnerPlatform, opened: flui_platform::OpenedItems) {
         contained((), "application open", || {
             if let Some(routing) = self.route(|routes| routes.opened.clone()) {
                 routing.deliver(opened);
@@ -1577,7 +1577,7 @@ impl flui_native::AppHandler for RunnerHandler {
     fn refused_links(
         &self,
         _: &flui_native::OwnerPlatform,
-        opened: &flui_platform::Opened,
+        opened: &flui_platform::OpenedItems,
     ) -> Option<flui_native::RefusedLinks> {
         contained(None, "application links", || {
             self.route(|routes| routes.opened.clone())

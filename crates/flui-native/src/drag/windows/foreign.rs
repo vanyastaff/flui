@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::DataTransferId;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DropConclusion, RepresentationDescriptor, TransferError, TransferLimits, TransferPayload,
     TransferRequest,
 };

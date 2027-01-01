@@ -1,5 +1,5 @@
-//! [`Settled::expect_layout`]: the boxes of the elements a held frame shows, against those a file keeps
-//! (ADR-0589).
+//! [`StillFrame::expect_layout`]: the boxes of the elements a held frame shows, against those a
+//! file keeps (ADR-0589).
 
 use std::io::ErrorKind;
 use std::panic::Location;
@@ -8,9 +8,9 @@ use std::path::Path;
 use flui_foundation::testing::references::{Candidate, HoldOutcome, ReferenceRun};
 use flui_protocol::layout::{LayoutPin, PinnedElement};
 
-use super::{Connection, Headless, Settled, TestError};
+use super::{Connection, Headless, StillFrame, TestError};
 
-impl<S> Settled<'_, Headless<S>>
+impl<S> StillFrame<'_, Headless<S>>
 where
     Headless<S>: Connection,
 {

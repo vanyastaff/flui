@@ -49,7 +49,7 @@ use flui_foundation::geometry::{
 use flui_protocol::{
     act::ActionRequest, arguments::ActionForm, arguments::ArgumentValues, tree::ElementId,
     tree::Node, tree::Preorder, tree::PreorderWriter, tree::ReadQuery, tree::Rect, tree::Tree,
-    tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
+    tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::CheckedState, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
@@ -1002,12 +1002,12 @@ impl<'s> WireFields<'_, 's> {
         self.node.is_focused() && (!self.node.is_root() || self.root_claims_focus)
     }
 
-    fn checked(self) -> Option<Checked> {
+    fn checked(self) -> Option<CheckedState> {
         let toggled = self.node.toggled()?;
         (!offers_selection_item(self.node)).then_some(match toggled {
-            Toggled::True => Checked::True,
-            Toggled::False => Checked::False,
-            Toggled::Mixed => Checked::Mixed,
+            Toggled::True => CheckedState::True,
+            Toggled::False => CheckedState::False,
+            Toggled::Mixed => CheckedState::Mixed,
         })
     }
 

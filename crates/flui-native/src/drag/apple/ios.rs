@@ -17,7 +17,7 @@ use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
 };

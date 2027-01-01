@@ -810,7 +810,7 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
 
     use flui_foundation::geometry::Point;
     use flui_platform::DragDropEvent;
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::{
         DataTransferOffer, RepresentationDescriptor, TransferActions, TransferFormat,
     };
 

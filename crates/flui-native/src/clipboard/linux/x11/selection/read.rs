@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
 use flui_platform::{ClipboardError, ClipboardFormat};
 use web_time::Instant;
 use x11rb::errors::ReplyOrIdError;

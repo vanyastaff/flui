@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_driver::explore::{Defect, Exploration, Found, Mix, Step};
+use flui_driver::explore::{Defect, Exploration, FoundDefect, Mix, Step};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Error, Explore, Interrupt, TextScale};
 use flui_protocol::audit::NotChecked;
@@ -147,7 +147,7 @@ pub(in crate::commands) fn brief(text: &impl ToString) -> String {
 }
 
 /// `found` as a client of the run reads it, in an application whose binary is `binary`.
-pub(in crate::commands) fn failure_told(found: &Found, binary: &str) -> FoundFailure {
+pub(in crate::commands) fn failure_told(found: &FoundDefect, binary: &str) -> FoundFailure {
     let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
     let mut failure = FoundFailure::default();
     failure.what = brief(&found.violation);

@@ -64,7 +64,7 @@ use web_time::Instant;
 
 use super::cursor;
 use super::keyboards::Keyboards;
-use super::wire::{PointerWire, Routed, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
+use super::wire::{InputRoute, PointerWire, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
 use crate::input::assembly::{NativeClock, NativeDevice, NativeSurface};
 use crate::input::availability::{self, WaylandInputGlobals};
 use crate::input::event_timestamp_ns;
@@ -873,8 +873,8 @@ impl Delivering {
                 .assemble(wire)
                 .into_iter()
                 .map(|routed| match routed {
-                    Routed::To(surface, input) => (Target::Surface(surface), input),
-                    Routed::Everywhere(input) => (Target::Everywhere, input),
+                    InputRoute::To(surface, input) => (Target::Surface(surface), input),
+                    InputRoute::Everywhere(input) => (Target::Everywhere, input),
                 }),
         );
         inputs

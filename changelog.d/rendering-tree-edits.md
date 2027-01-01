@@ -18,7 +18,7 @@
 
 - **`flui-view` edits the render tree only through the owner's operations**: parent-data
   application and reset, sliver slot stamps, the single-parent and batch render-child syncs,
-  render-object updates and releases, the creation site and the root `RenderRoot`'s
+  render-object updates and releases, the creation site and the root `RenderView`'s
   configuration. The batch sync stays one pass over frame-arena lists.
 - **`testing::edit_render_object` and `testing::update_render_object`** go through
   `PipelineOwner::update_render_object`; a stale id or another type panics with one message.

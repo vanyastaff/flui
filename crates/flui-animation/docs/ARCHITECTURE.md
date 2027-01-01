@@ -107,7 +107,7 @@ src/
 ```
 
 Integration tests are modules of one binary, `tests/main.rs` (`tests/contracts/`,
-`tests/support/`), plus two targets of their own: `tests/derive_motion_value.rs` and
+`tests/common/`), plus two targets of their own: `tests/derive_motion_value.rs` and
 `tests/tick_allocation.rs` (a counting global allocator is process-wide). `tests/compile_fail/`
 holds trybuild cases for the owner types.
 

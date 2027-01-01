@@ -15,7 +15,7 @@ use flui_platform::capability::{
 };
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
-    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, transfer::data::TransferPayload,
+    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, transfer::TransferPayload,
 };
 
 use super::shared_read::{SharedKeyedRead, SharedRead};

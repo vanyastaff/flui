@@ -14,7 +14,7 @@
 // Bench harness, not public API; `criterion_group!` generates the
 // undocumentable entry fn.
 
-mod helpers;
+mod trees;
 
 use std::hint::black_box;
 
@@ -35,7 +35,7 @@ fn bench_flat_run_layout(c: &mut Criterion) {
     for &n in &[10_usize, 100, 1_000] {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter_batched(
-                || helpers::build_flat(n),
+                || trees::build_flat(n),
                 |mut owner| {
                     owner
                         .layout_pass()
@@ -60,7 +60,7 @@ fn bench_deep_run_layout(c: &mut Criterion) {
     for &depth in &[10_usize, 100, 1_000] {
         group.bench_with_input(BenchmarkId::from_parameter(depth), &depth, |b, &depth| {
             b.iter_batched(
-                || helpers::build_deep(depth),
+                || trees::build_deep(depth),
                 |mut owner| {
                     owner
                         .layout_pass()
@@ -84,7 +84,7 @@ fn bench_wide_run_layout(c: &mut Criterion) {
     for &n in &[10_usize, 100, 1_000] {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter_batched(
-                || helpers::build_wide(n),
+                || trees::build_wide(n),
                 |mut owner| {
                     owner
                         .layout_pass()
@@ -109,7 +109,7 @@ fn bench_layout_dirty_root(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             let constraints = BoxConstraints::tight(Size::new(200.0, 200.0));
             b.iter_batched(
-                || helpers::build_flat(n),
+                || trees::build_flat(n),
                 |mut owner| {
                     let root_id = owner.root_id().expect(
                         "root must be set: build_flat always sets root_id before returning",

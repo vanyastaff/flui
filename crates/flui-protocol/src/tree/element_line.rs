@@ -8,7 +8,7 @@ use std::fmt::{self, Write as _};
 
 use super::{ElementId, Node, WindowId};
 use crate::arguments::ActionForm;
-use crate::session::{Qualified, RunMark};
+use crate::session::{QualifiedHandle, RunMark};
 use crate::wire::{ActionName, Role};
 
 /// The most bytes a line gives to each text of its element.
@@ -95,7 +95,7 @@ impl<H: fmt::Display> fmt::Display for Named<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(handle, run) = self;
         match run {
-            Some(run) => Qualified::new(handle, *run).fmt(f),
+            Some(run) => QualifiedHandle::new(handle, *run).fmt(f),
             None => handle.fmt(f),
         }
     }
@@ -209,7 +209,7 @@ pub fn line_of_run(line: &str, run: RunMark) -> Option<String> {
     let (handle, rest) = from_handle.split_once(']')?;
     let handle: ElementId = handle.parse().ok()?;
     let before = &line[..line.len() - from_handle.len()];
-    let mut written = format!("{before}{}]", Qualified::new(handle, run));
+    let mut written = format!("{before}{}]", QualifiedHandle::new(handle, run));
     // A root's window stands behind its handle.
     let window = rest
         .strip_prefix(" [window=")
@@ -217,7 +217,7 @@ pub fn line_of_run(line: &str, run: RunMark) -> Option<String> {
     let rest = match window {
         Some((window, rest)) => {
             let window: WindowId = window.parse().ok()?;
-            let _ = write!(written, " [window={}]", Qualified::new(window, run));
+            let _ = write!(written, " [window={}]", QualifiedHandle::new(window, run));
             rest
         }
         None => rest,

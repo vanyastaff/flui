@@ -62,10 +62,10 @@ use self::retired::{Held, Retired};
 pub use self::roster::TreeRowExtent;
 use self::roster::{Roster, Row};
 use crate::Directionality;
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::{ExcludeFocus, Focus};
 use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
 use crate::semantics::Semantics;
-use crate::support::command_modifiers;
 
 /// How long a block takes to reveal or hide when the tree names no duration.
 pub const DEFAULT_TREE_TOGGLE_DURATION: Duration = Duration::from_millis(150);

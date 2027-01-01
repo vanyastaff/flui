@@ -6,7 +6,7 @@ use flui_foundation::testing::eventually;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::transfer::{TransferLimits, TransferPayload};
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
     ClipboardWrite,

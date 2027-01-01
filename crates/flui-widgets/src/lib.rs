@@ -78,7 +78,10 @@ extern crate self as flui_widgets;
 // (`flui::semantics`, `flui::interaction`, `flui::rendering`, …); the
 // prelude imports the ones an app author needs.
 
-mod support;
+mod command_modifiers;
+mod controller_binding;
+mod generic_render_view;
+mod retirement;
 
 // Framework seams for the sibling `flui-*` widget crates: no semver
 // guarantee, workspace-only.
@@ -168,8 +171,8 @@ pub use localization::messages::__catalog;
 pub use localization::{
     Arguments, BoundPack, BoxedLocalizationsDelegate, Catalog, CatalogDef, CatalogKey,
     CatalogLocale, Directionality, Integer, Localizations, LocalizationsDelegate,
-    LocalizationsState, Localized, Message, MessageText, Messages, Pack, PackSize, WidgetsMessages,
-    basic_locale_list_resolution,
+    LocalizationsState, LocalizedLabel, Message, MessageText, Messages, Pack, PackSize,
+    WidgetsMessages, basic_locale_list_resolution,
 };
 
 pub use animated::{
@@ -281,7 +284,9 @@ pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, Overlay
 // inside the overlay less the keyboard and the safe area, and the placement it
 // takes, which the platform states (ADR-0536 §1).
 pub use flui_platform::ScreenOrientation;
-pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide, PopupPlacement};
+pub use flui_platform::popup::{
+    NoFit, PlacedPopup, PlacementAlignment, PlacementSide, PopupPlacement,
+};
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
@@ -314,7 +319,7 @@ pub use router::__derive;
 pub mod scene {
     pub use crate::scroll::scene_gestures::{
         DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
-        SceneRules, SceneStep, SceneStretch, Taken,
+        SceneRules, SceneStep, SceneStretch, TakenStep,
     };
 }
 /// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the
@@ -484,7 +489,7 @@ pub mod prelude {
 
     // Localization configuration.
     pub use crate::basic_locale_list_resolution;
-    pub use crate::{BoxedLocalizationsDelegate, Localized, Message, Messages, catalog, pack};
+    pub use crate::{BoxedLocalizationsDelegate, LocalizedLabel, Message, Messages, catalog, pack};
 
     // The value types the widgets above take, from the crates that own them, so
     // an app author needs only this import.

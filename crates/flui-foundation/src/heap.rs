@@ -5,8 +5,9 @@
 //! graphics driver keeps beside the application, which grows by megabytes as it warms up; and an
 //! allocator keeps what is freed for the next request.
 //!
-//! A binary that installs [`Counted`] as its global allocator is counted, and one that does not answers
-//! [`None`]. The facade installs it with its `heap-count` feature, which `flui check` builds with.
+//! A binary that installs [`CountingSystemAllocator`] as its global allocator is counted, and one
+//! that does not answers [`None`]. The facade installs it with its `heap-count` feature, which
+//! `flui check` builds with.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// thread sees less than nothing.
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
-/// The bytes the process holds now; none where its global allocator is not [`Counted`].
+/// The bytes the process holds now; none where its global allocator is not
+/// [`CountingSystemAllocator`].
 #[must_use]
 pub fn held() -> Option<u64> {
     // Whoever asks in a process that counts has allocated something, so nothing is a count that is not kept.
@@ -27,7 +29,7 @@ pub fn held() -> Option<u64> {
 
 /// The system's allocator, counted. For a binary to install; its cost is one shared counter a request.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Counted;
+pub struct CountingSystemAllocator;
 
 #[expect(
     unsafe_code,
@@ -36,7 +38,7 @@ pub struct Counted;
 // SAFETY: every method forwards its arguments unchanged to the same method of `System`, so each block is
 // resized and freed by the allocator that handed it out. The counting touches one atomic and allocates
 // nothing.
-unsafe impl GlobalAlloc for Counted {
+unsafe impl GlobalAlloc for CountingSystemAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: `layout` is the caller's own, forwarded unchanged.
         counted(layout, || unsafe { System.alloc(layout) })

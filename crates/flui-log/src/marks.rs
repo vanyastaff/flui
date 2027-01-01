@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use flui_foundation::trail::{MARK_TARGET, Place, Ran, Trail, mark_text};
+use flui_foundation::trail::{MARK_TARGET, Place, Trail, TrailStep, mark_text};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::{Event, Subscriber};
@@ -72,7 +72,7 @@ impl<S: Subscriber> Layer<S> for Marks {
         });
         // The values were written out above, so no code of the application runs in the trail.
         let text = said.text.into();
-        self.trail.add(None, place, Ran::Mark { text });
+        self.trail.add(None, place, TrailStep::Mark { text });
     }
 }
 
@@ -95,7 +95,7 @@ impl Visit for Said {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::trail::{Query, Ran};
+    use flui_foundation::trail::{Query, TrailStep};
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -113,7 +113,7 @@ mod tests {
         let entries = reading.entries.into_iter();
         entries
             .map(|entry| match entry.ran {
-                Ran::Mark { text } => (entry.place.map(|place| place.line), text.to_string()),
+                TrailStep::Mark { text } => (entry.place.map(|place| place.line), text.to_string()),
                 other => panic!("a mark, not {other:?}"),
             })
             .collect()

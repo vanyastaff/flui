@@ -30,7 +30,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use flui_foundation::geometry::Size;
 use flui_testing::FrameReport;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow};
 use flui_view::__runtime::FrameBuildReport;
 use flui_view::{Reactive, RebuildHandle, RebuildReason, Signal, View};
 use flui_widgets::prelude::*;
@@ -315,7 +315,7 @@ impl StatelessView for AppB {
 // ------------------------------------------------------------------ driver
 
 /// The window a scenario changes: nothing reads it, so a frame is the application's own work.
-type Bench = Tester<Headless<Unobserved>>;
+type Bench = Tester<Headless<UnobservedWindow>>;
 
 /// Applies "the change" for step `i` to what the mounted tree reads.
 type Change = Box<dyn FnMut(u64)>;

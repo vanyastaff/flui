@@ -25,7 +25,7 @@ use objc2_app_kit::{
 };
 
 use super::MacOSWindow;
-use super::ext::AppKitWindow;
+use super::appkit_window::AppKitWindow;
 use crate::owner::apple::macos::content_view;
 use crate::owner::apple::macos::native_views::FILL;
 

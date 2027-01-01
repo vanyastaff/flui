@@ -94,7 +94,7 @@ impl Inspect for RenderCustomPaint {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        use flui_foundation::inspect::{Unit, Untyped, Value};
+        use flui_foundation::inspect::{DebugField, Unit, Value};
         out.field("has_painter", &self.painter().is_some())
             .default(&false);
         out.field(
@@ -119,14 +119,14 @@ impl Inspect for RenderCustomPaint {
             deprecated,
             reason = "a painter is a user trait object with no typed value"
         )]
-        out.value("painter", Value::Debug(Untyped::new(&self.painter())));
+        out.value("painter", Value::Debug(DebugField::new(&self.painter())));
         #[expect(
             deprecated,
             reason = "a painter is a user trait object with no typed value"
         )]
         out.value(
             "foreground_painter",
-            Value::Debug(Untyped::new(&self.foreground_painter())),
+            Value::Debug(DebugField::new(&self.foreground_painter())),
         );
     }
 }

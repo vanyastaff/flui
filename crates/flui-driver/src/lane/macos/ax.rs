@@ -23,7 +23,7 @@ use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFRetained, CFType};
 
 use flui_protocol::tree::{ElementId, Node, Rect, Tree};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 
 use crate::error::{Error, Result};
 use crate::lane::ax::{self, MESSAGING_TIMEOUT_SECONDS, Visit, Walker, read_error, timeout};
@@ -64,10 +64,13 @@ fn describe(element: &AXUIElement, id: ElementId, scale: f64, reads: &mut Proper
     node.description = read("AXHelp").as_deref().and_then(ax::string);
     match role {
         Role::CheckBox | Role::Switch | Role::RadioButton => {
-            node.checked = value
-                .as_deref()
-                .and_then(ax::boolean)
-                .map(|on| if on { Checked::True } else { Checked::False });
+            node.checked = value.as_deref().and_then(ax::boolean).map(|on| {
+                if on {
+                    CheckedState::True
+                } else {
+                    CheckedState::False
+                }
+            });
         }
         Role::Tab => node.selected = value.as_deref().and_then(ax::boolean),
         Role::TextInput | Role::PasswordInput | Role::ComboBox => {

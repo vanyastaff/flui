@@ -19,7 +19,7 @@ use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, Resolver,
 };
-use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::transfer::{TransferLimits, TransferPayload};
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite,

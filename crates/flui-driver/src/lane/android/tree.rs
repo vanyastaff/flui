@@ -46,7 +46,7 @@
 
 use flui_protocol::error::ErrorCode;
 use flui_protocol::tree::{ElementId, Node, Place, PreorderWriter, Rect, Tree};
-use flui_protocol::wire::{ActionName, Checked};
+use flui_protocol::wire::{ActionName, CheckedState};
 
 use super::roles;
 use super::uiautomator::{Bounds, UiDump, UiNode};
@@ -227,7 +227,7 @@ fn fits(app: &Node, os: &UiNode, mapping: Mapping) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Toggle {
     /// The read reports it as `checked`: none, or the state.
-    Checked(Option<Checked>),
+    Checked(Option<CheckedState>),
     /// A radio button's selection, which is its toggled state.
     RadioSelection(bool),
     /// A node of a selection role whose toggled state the read does not report: the dump's
@@ -261,12 +261,11 @@ impl Toggle {
     fn agrees(self, os: &UiNode) -> bool {
         match self {
             Self::Checked(None) => !os.checkable,
-            Self::Checked(Some(Checked::False)) | Self::RadioSelection(false) => {
+            Self::Checked(Some(CheckedState::False)) | Self::RadioSelection(false) => {
                 os.checkable && !os.checked
             }
-            Self::Checked(Some(Checked::True | Checked::Mixed)) | Self::RadioSelection(true) => {
-                os.checkable && os.checked
-            }
+            Self::Checked(Some(CheckedState::True | CheckedState::Mixed))
+            | Self::RadioSelection(true) => os.checkable && os.checked,
             Self::Unread => true,
         }
     }
@@ -648,7 +647,13 @@ impl Walk<'_> {
             Some(Toggle::RadioSelection(_)) => node.selected = checked,
             Some(Toggle::Unread) => node.selected = os.selected.then_some(true),
             Some(Toggle::Checked(_)) | None => {
-                node.checked = checked.map(|on| if on { Checked::True } else { Checked::False });
+                node.checked = checked.map(|on| {
+                    if on {
+                        CheckedState::True
+                    } else {
+                        CheckedState::False
+                    }
+                });
                 node.selected = os.selected.then_some(true);
             }
         }

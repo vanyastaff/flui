@@ -7,7 +7,7 @@ use web_time::Instant;
 
 use super::UiRuntime;
 use crate::presentation::{PresentationState, TracksRest};
-use crate::settledness::{HostHalf, Unsettled};
+use crate::settledness::{HostHalf, UnsettledCauses};
 
 /// What a host's loop has to run at one instant ([`UiRuntime::turn_due`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub enum TurnDue {
 
 impl UiRuntime {
     /// Lists into `into` what keeps this runtime from being idle at the instant `into` was
-    /// gathered at ([`Unsettled::at`], set by [`Unsettled::new`]), each cause with what
+    /// gathered at ([`UnsettledCauses::at`], set by [`UnsettledCauses::new`]), each cause with what
     /// discharges it as the runtime's own state says:
     ///
     /// - a redraw (`NeedsRedraw`), a scheduled frame (`FrameScheduled`), work a frame takes
@@ -70,9 +70,9 @@ impl UiRuntime {
     ///   application, frames on or off.
     ///
     /// A frame a covered window owes its surface is its host's half, never listed here. Each
-    /// cause is read at [`Unsettled::at`], the instant `into` was gathered at. Reads state and
-    /// runs no user code.
-    pub fn unsettled(&self, into: &mut Unsettled) {
+    /// cause is read at [`UnsettledCauses::at`], the instant `into` was gathered at. Reads state
+    /// and runs no user code.
+    pub fn unsettled(&self, into: &mut UnsettledCauses) {
         let frames_enabled = self.scheduler.frames_enabled();
         let task_woken = self.owner_frame.ready_task_count() != 0;
         if frames_enabled {
@@ -174,13 +174,13 @@ impl UiRuntime {
     }
 
     /// What a host's loop has to run now, gathering into `into` what keeps the runtime from
-    /// being idle: a turn is due when the list's wake ([`Unsettled::wake`]) has come, and it is a
-    /// frame where frames run ([`Self::runs_frames`]) and a background turn where they do not.
+    /// being idle: a turn is due when the list's wake ([`UnsettledCauses::wake`]) has come, and it
+    /// is a frame where frames run ([`Self::runs_frames`]) and a background turn where they do not.
     /// The decision reads the list a host sleeps by, so a host never sleeps past a turn this
     /// answers is due, nor wakes for one it answers is not. A host that also paces by a display
     /// puts its own gate in front.
     #[must_use]
-    pub fn turn_due(&self, into: &mut Unsettled) -> TurnDue {
+    pub fn turn_due(&self, into: &mut UnsettledCauses) -> TurnDue {
         let now = flui_foundation::MonotonicClock::now(&self.clock);
         into.restart(now);
         self.unsettled(into);
@@ -207,7 +207,7 @@ impl UiRuntime {
     /// window, and of the whole application, through it.
     pub fn list_for_next_turn(
         &self,
-        into: &mut Unsettled,
+        into: &mut UnsettledCauses,
         reason: UnsettledReason,
         presentation: Option<PresentationId>,
     ) {
@@ -239,7 +239,7 @@ impl UiRuntime {
     /// application's own, which the caller lists with no window.
     fn list_frame_work(
         &self,
-        into: &mut Unsettled,
+        into: &mut UnsettledCauses,
         reason: UnsettledReason,
         also: &dyn Fn(&PresentationState) -> bool,
     ) -> bool {
@@ -332,7 +332,7 @@ impl UiRuntime {
     /// `SettleScope::RuntimeOnly`: what [`HostHalf::Absent`] answers. Reached only through the
     /// agent's owner side (`AgentSide::answer_from_runtime_half`).
     pub(super) fn answer_settled_agent_waits_from_own_half(&self, now: Instant) {
-        let mut unsettled = Unsettled::new(now);
+        let mut unsettled = UnsettledCauses::new(now);
         self.unsettled(&mut unsettled);
         self.answer_settled_agent_waits(&unsettled, SettleScope::RuntimeOnly);
     }

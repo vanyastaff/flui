@@ -54,7 +54,7 @@ impl ViewState<Repeating> for RepeatingState {
     }
 }
 
-/// `Settled::ticking` reads the ticker among the causes held: true while the controller runs;
+/// `StillFrame::ticking` reads the ticker among the causes held: true while the controller runs;
 /// false once it is stopped, though it stays registered with the window, and while a rebuild
 /// the test asked for keeps the window busy.
 ///

@@ -15,14 +15,14 @@ use flui_native::{HostWindow, Platform as _};
 use flui_platform::DragDropEvent;
 use flui_platform::WindowOptions;
 use flui_platform::input::pointer::PressId;
-use flui_platform::transfer::data::{
-    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
-    TransferRequest,
-};
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragStart, OsDragTerms,
     ProcessNonce,
+};
+use flui_platform::transfer::{
+    DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
+    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+    TransferRequest,
 };
 use flui_platform::{DispatchEventResult, PlatformInput};
 

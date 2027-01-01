@@ -14,7 +14,7 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::snapshot::SNAPSHOT_NODES;
 use flui_driver::protocol::window::{Pixels, Screenshot};
 use flui_driver::testing::{Reply, ScriptedAgent};
-use flui_driver::trace::{GapReason, Row, Shown, Step, Trace, TraceOptions};
+use flui_driver::trace::{GapReason, Row, Step, Trace, TraceOptions, WindowEvidence};
 use flui_driver::{Driver, Error, GestureOptions, Locator, TapParams, TypeTextParams};
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ fn step<'a>(trace: &'a Trace, method: &str) -> Step<'a> {
 }
 
 /// The names of the elements a window `shown` had.
-fn names(trace: &Trace, shown: Option<&Shown>) -> Vec<String> {
+fn names(trace: &Trace, shown: Option<&WindowEvidence>) -> Vec<String> {
     let tree = trace
         .tree(shown.expect("the window was looked at"))
         .expect("the tree reads")
@@ -329,7 +329,7 @@ fn an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it() {
         .map(|step| step.command.shown.is_some())
         .collect();
     assert_eq!(has_moved, [true, false, true], "the first look, and news");
-    let red = |shown: Option<&Shown>| {
+    let red = |shown: Option<&WindowEvidence>| {
         let shown = shown.expect("a look");
         let picture = trace.picture(shown).expect("it reads").expect("a picture");
         picture.pixel(0, 0).expect("a pixel")[0]
@@ -505,7 +505,7 @@ fn a_command_in_another_window_is_shown_there() {
         )?;
         Ok(())
     });
-    let window = |shown: Option<&Shown>| shown.map(|shown| shown.window.to_string());
+    let window = |shown: Option<&WindowEvidence>| shown.map(|shown| shown.window.to_string());
     let windows: Vec<_> = trace
         .steps()
         .iter()

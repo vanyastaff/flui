@@ -781,75 +781,75 @@ pub enum Divergence {
 
 /// A target's refusal of a kind of row it does not reproduce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unsupported;
+pub struct UnsupportedRow;
 
 /// What a recording replays into. A registry's rows reach it as the input
 /// the registry assembles; each other row as itself. A target takes the rows
 /// it reproduces and refuses the rest, which is the default.
 pub trait ReplayTarget {
     /// Input a registry's rows assembled.
-    fn input(&mut self, input: PlatformInput) -> Result<(), Unsupported> {
+    fn input(&mut self, input: PlatformInput) -> Result<(), UnsupportedRow> {
         let _ = input;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// A system notice.
-    fn notice(&mut self, notice: SystemNotice) -> Result<(), Unsupported> {
+    fn notice(&mut self, notice: SystemNotice) -> Result<(), UnsupportedRow> {
         let _ = notice;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// A phase of the session ending.
-    fn session_end(&mut self, phase: SessionEndPhase) -> Result<(), Unsupported> {
+    fn session_end(&mut self, phase: SessionEndPhase) -> Result<(), UnsupportedRow> {
         let _ = phase;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// A reopen.
-    fn reopen(&mut self) -> Result<(), Unsupported> {
-        Err(Unsupported)
+    fn reopen(&mut self) -> Result<(), UnsupportedRow> {
+        Err(UnsupportedRow)
     }
 
     /// An input method's event.
-    fn ime(&mut self, event: &ImeEvent) -> Result<(), Unsupported> {
+    fn ime(&mut self, event: &ImeEvent) -> Result<(), UnsupportedRow> {
         let _ = event;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// A key event the window delivered.
-    fn key(&mut self, event: &KeyEvent) -> Result<(), Unsupported> {
+    fn key(&mut self, event: &KeyEvent) -> Result<(), UnsupportedRow> {
         let _ = event;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// What a read of the system preferences returned: the target answers
     /// the application's next read with it.
-    fn preferences(&mut self, read: &PreferenceRead) -> Result<(), Unsupported> {
+    fn preferences(&mut self, read: &PreferenceRead) -> Result<(), UnsupportedRow> {
         let _ = read;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// What a read of the displays returned: the target answers the
     /// application's next read with it.
-    fn displays(&mut self, read: &DisplayRead) -> Result<(), Unsupported> {
+    fn displays(&mut self, read: &DisplayRead) -> Result<(), UnsupportedRow> {
         let _ = read;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// A snapshot a window published: the target publishes it for its
     /// window, through the window's successor rules.
-    fn window_state(&mut self, state: &RecordedWindowState) -> Result<(), Unsupported> {
+    fn window_state(&mut self, state: &RecordedWindowState) -> Result<(), UnsupportedRow> {
         let _ = state;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// The window was told to serve `focus`'s store, or none: the target
     /// makes the store it replays that store's locks on, starting with the
     /// recorded status. A store it was told about earlier stays: a lock
     /// deferred past a focus change still runs on it.
-    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), Unsupported> {
+    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), UnsupportedRow> {
         let _ = focus;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 
     /// The store the target replays `store`'s locks on, which an earlier
@@ -861,16 +861,16 @@ pub trait ReplayTarget {
 
     /// The window system asks to close the window: the target asks its
     /// window's handler and returns what was decided.
-    fn close_request(&mut self) -> Result<CloseDecision, Unsupported> {
-        Err(Unsupported)
+    fn close_request(&mut self) -> Result<CloseDecision, UnsupportedRow> {
+        Err(UnsupportedRow)
     }
 
     /// The window closed: the target closes its window unless it already
     /// has (after a close request its handler granted), without asking its
     /// handler.
-    fn closed(&mut self, cause: CloseCause) -> Result<(), Unsupported> {
+    fn closed(&mut self, cause: CloseCause) -> Result<(), UnsupportedRow> {
         let _ = cause;
-        Err(Unsupported)
+        Err(UnsupportedRow)
     }
 }
 
@@ -878,7 +878,7 @@ pub trait ReplayTarget {
 struct Collect(Vec<PlatformInput>);
 
 impl ReplayTarget for Collect {
-    fn input(&mut self, input: PlatformInput) -> Result<(), Unsupported> {
+    fn input(&mut self, input: PlatformInput) -> Result<(), UnsupportedRow> {
         self.0.push(input);
         Ok(())
     }
@@ -1066,8 +1066,8 @@ impl NativeRecording {
     pub fn replay(&self) -> Result<Vec<PlatformInput>, ReplayError> {
         let mut collect = Collect(Vec::new());
         match self.replay_into(&mut collect)? {
-            Replayed::Whole => Ok(collect.0),
-            Replayed::Cut { line, reason } => Err(ReplayError::Cut { line, reason }),
+            ReplayExtent::Whole => Ok(collect.0),
+            ReplayExtent::Cut { line, reason } => Err(ReplayError::Cut { line, reason }),
         }
     }
 
@@ -1080,7 +1080,7 @@ impl NativeRecording {
     ///
     /// [`ReplayError`] for the first row `target` refuses or whose text was
     /// redacted; the rows after it are not replayed.
-    pub fn replay_into(&self, target: &mut dyn ReplayTarget) -> Result<Replayed, ReplayError> {
+    pub fn replay_into(&self, target: &mut dyn ReplayTarget) -> Result<ReplayExtent, ReplayError> {
         let mut registry = self.header.registry();
         let mut batch = MoveBatch::new();
         let mut touchpad = TouchpadAssembler::new(NativeSurface(0));
@@ -1090,7 +1090,7 @@ impl NativeRecording {
         let mut stores = std::collections::BTreeMap::<RecordedStore, bool>::new();
         for (index, row) in self.rows.iter().enumerate() {
             let line = index as u64 + 2;
-            let unsupported = |Unsupported| ReplayError::Unsupported {
+            let unsupported = |UnsupportedRow| ReplayError::Unsupported {
                 line,
                 row: row.name(),
             };
@@ -1229,7 +1229,7 @@ impl NativeRecording {
                 // The writer stopped here: everything before replayed, and the
                 // caller learns the recording is not whole.
                 Row::Cut(reason) => {
-                    return Ok(Replayed::Cut {
+                    return Ok(ReplayExtent::Cut {
                         line,
                         reason: *reason,
                     });
@@ -1255,7 +1255,7 @@ impl NativeRecording {
                 target.input(input).map_err(unsupported)?;
             }
         }
-        Ok(Replayed::Whole)
+        Ok(ReplayExtent::Whole)
     }
 }
 
@@ -1266,7 +1266,7 @@ impl NativeRecording {
     clippy::exhaustive_enums,
     reason = "a recording is whole or its writer cut it"
 )]
-pub enum Replayed {
+pub enum ReplayExtent {
     /// Every row, the recording being whole.
     Whole,
     /// Every row before line `line`, where the writer cut the recording.

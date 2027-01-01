@@ -16,7 +16,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::build::util::xml::xml_escape;
+use crate::build::xml::xml_escape;
 use crate::declarations::{Declarations, FileType};
 
 /// Which bundle the keys are for.

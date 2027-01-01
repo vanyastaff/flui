@@ -454,7 +454,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use flui_platform::capability::Abandoned;
+    use flui_platform::capability::AbandonedReason;
     use flui_platform::launch::{ExternalUri, LaunchError, LaunchResult, Launcher, Scheme};
     use flui_platform::{SystemFailure, UnsupportedReason};
 
@@ -655,7 +655,7 @@ mod tests {
             ),
             &ctx,
         );
-        let answered: Rc<RefCell<Option<Result<LaunchResult, Abandoned>>>> = Rc::default();
+        let answered: Rc<RefCell<Option<Result<LaunchResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&answered);
         launcher
             .open_path(&std::env::temp_dir().join("report.pdf"))
@@ -670,7 +670,7 @@ mod tests {
 
         let drive = Scheme::try_new("c").expect("a scheme the caller allows");
         let uri = ExternalUri::try_new("c:report.pdf", &[drive]).expect("admitted at the seam");
-        let refused: Rc<RefCell<Option<Result<LaunchResult, Abandoned>>>> = Rc::default();
+        let refused: Rc<RefCell<Option<Result<LaunchResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&refused);
         launcher
             .open_uri(&uri)
@@ -696,7 +696,8 @@ mod tests {
         );
         let asked = Path::new(r"\\?\C:\docs\report.pdf");
         for request in [launcher.reveal_path(asked), launcher.trash_path(asked)] {
-            let answered: Rc<RefCell<Option<Result<LaunchResult, Abandoned>>>> = Rc::default();
+            let answered: Rc<RefCell<Option<Result<LaunchResult, AbandonedReason>>>> =
+                Rc::default();
             let into = Rc::clone(&answered);
             request.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
             owner.turn_until(|| answered.borrow().is_some());

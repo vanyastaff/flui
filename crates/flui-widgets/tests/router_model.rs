@@ -15,7 +15,7 @@
 //! A guard refuses and redirects by rules that change between the steps, and is asked again. A page
 //! may hold the stack by a `NavigationBlocker`, which is told of each edit it blocked. Branches
 //! are not here, nor is a route or a popup whose own code navigates:
-//! `outlet`, `router_guard`, `router_nextgen` and `branches` hold those.
+//! `outlet`, `router_guard`, `navigation_blocker` and `branches` hold those.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};

@@ -9,7 +9,7 @@ use crate::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 
 use super::fields::{Field, Fields, Inspect, Level, Meta, Seq, Sink, Unit};
 use super::tree::{InspectId, InspectTree, Link, Links};
-use super::value::{Identity, Rgba, Shared, Value};
+use super::value::{Identity, Rgba, SharedObject, Value};
 
 /// A [`Value`] that owns its data, as a snapshot keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,9 +113,9 @@ impl OwnedValue {
             Self::Matrix(matrix) => Value::Matrix(matrix),
             Self::Duration(duration) => Value::Duration(*duration),
             Self::Link(link) => Value::Link(*link),
-            Self::Shared { ty, number } => Value::Shared(Shared::numbered(ty, *number)),
+            Self::Shared { ty, number } => Value::Shared(SharedObject::numbered(ty, *number)),
             // The text, so it prints as written rather than quoted.
-            Self::Debug(text) => Value::Debug(super::value::Untyped(text)),
+            Self::Debug(text) => Value::Debug(super::value::DebugField(text)),
             Self::None => Value::None,
             Self::Seq(_) => return None,
         })
@@ -427,7 +427,7 @@ pub(crate) struct Numbering {
 }
 
 impl Numbering {
-    pub(crate) fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
+    pub(crate) fn number(&mut self, shared: SharedObject<'_>) -> NonZeroU32 {
         let Some(identity) = shared.identity() else {
             return shared
                 .number()
@@ -561,7 +561,7 @@ from_field! {
     &'a Matrix4 => "matrix", OwnedValue::Matrix(matrix) => matrix.as_ref();
     Duration => "duration", OwnedValue::Duration(duration) => *duration;
     Link => "link", OwnedValue::Link(link) => *link;
-    Shared<'a> => "shared", OwnedValue::Shared { ty, number } => Shared::numbered(ty, *number);
+    SharedObject<'a> => "shared", OwnedValue::Shared { ty, number } => SharedObject::numbered(ty, *number);
     &'a [OwnedValue] => "seq", OwnedValue::Seq(items) => items.as_slice();
 }
 

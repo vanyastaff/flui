@@ -57,7 +57,7 @@ pub struct Standing {
     pub rect: Rect,
     /// How it stands to the other element asked about, or, where none was, how its content stands
     /// to the box drawn around it. `None` for one that draws nothing.
-    pub placed: Option<Placed>,
+    pub placed: Option<RelativePlacement>,
     /// Its neighbours from left to right, where it has some.
     pub row: Option<Spacing>,
     /// Its neighbours from top to bottom, where it has some.
@@ -67,7 +67,7 @@ pub struct Standing {
 /// How one box stands to another.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct Placed {
+pub struct RelativePlacement {
     /// Whose drawing it is: the render object, or the lowest one over all of it.
     pub content: RenderId,
     /// The box of that drawing.
@@ -216,11 +216,11 @@ impl PipelineOwner {
     /// A label is judged where the control shows one text and nothing else, upright, and a box is
     /// drawn around it, by the control or by what the control fills: words with no box of
     /// their own have no middle a person sees. It is off where both its lines and its letters
-    /// ([`Placed::letters_below`]) are, to the same side, by more than a pixel: one a person moved
-    /// until its letters stood in the middle is not. Off by more than 4 pixels it is taken for meant.
-    /// Both limits are in the label's own pixels, so a control shown scaled is judged as at rest. Left
-    /// and right are not judged, since buttons keep more room beside an icon than beside the words on
-    /// purpose.
+    /// ([`RelativePlacement::letters_below`]) are, to the same side, by more than a pixel: one a
+    /// person moved until its letters stood in the middle is not. Off by more than 4 pixels it is
+    /// taken for meant. Both limits are in the label's own pixels, so a control shown scaled is
+    /// judged as at rest. Left and right are not judged, since buttons keep more room beside an
+    /// icon than beside the words on purpose.
     ///
     /// Reads the committed layout and `version`; changes nothing.
     ///
@@ -233,7 +233,7 @@ impl PipelineOwner {
         &self,
         version: &SceneVersion,
         controls: impl IntoIterator<Item = RenderId>,
-    ) -> Option<Vec<(RenderId, Placed)>> {
+    ) -> Option<Vec<(RenderId, RelativePlacement)>> {
         let frame = self.scene_frame_node()?;
         version.node(frame)?;
         let mut controls = controls.into_iter().peekable();
@@ -242,7 +242,7 @@ impl PipelineOwner {
         }
         let drawn = drawn_by_each(version, frame)?;
         let shown = Shown::read(self, &drawn);
-        let is_off = |placed: &Placed| {
+        let is_off = |placed: &RelativePlacement| {
             let text = drawn.get(&placed.content);
             let (Some(letters_below), Some(scale)) =
                 (placed.letters_below, text.and_then(|text| text.upright))
@@ -511,7 +511,7 @@ impl<'d> Shown<'d> {
     /// How the content of `of` stands to the box drawn around it: the nearest drawing above the
     /// content, or `of`'s own box where that comes first. The content of what is no larger than it
     /// stands to what is drawn around it outside.
-    fn content_of(&self, of: RenderId) -> Option<Placed> {
+    fn content_of(&self, of: RenderId) -> Option<RelativePlacement> {
         let drawing = self.node(of).drawing?;
         let content = drawing.holds_content;
         // One that draws a part of the content is not the box around it; one that only holds it
@@ -537,7 +537,7 @@ impl<'d> Shown<'d> {
     /// it and under it, by the control or below, or above by what the control fills. A focus ring is
     /// drawn over the control and is there only for a while, and a page around one button is no part
     /// of it. `None` where the control shows nothing or stands in no such box.
-    fn content_in_its_box(&self, control: RenderId) -> Option<Placed> {
+    fn content_in_its_box(&self, control: RenderId) -> Option<RelativePlacement> {
         let drawing = self.node(control).drawing?;
         let content = drawing.holds_content;
         let place = self.drawn.get(&content)?.place;
@@ -552,11 +552,17 @@ impl<'d> Shown<'d> {
     }
 
     /// How the box of `of` stands to the box of `to`.
-    fn against(&self, of: RenderId, to: RenderId) -> Placed {
+    fn against(&self, of: RenderId, to: RenderId) -> RelativePlacement {
         self.placed(of, self.box_around(of, to), to, self.box_around(to, of))
     }
 
-    fn placed(&self, content: RenderId, rect: Rect, against: RenderId, around: Rect) -> Placed {
+    fn placed(
+        &self,
+        content: RenderId,
+        rect: Rect,
+        against: RenderId,
+        around: Rect,
+    ) -> RelativePlacement {
         let mut shifts = Vec::new();
         let above: SlotSet<RenderId> = self.upward(against).collect();
         let common = self
@@ -569,7 +575,7 @@ impl<'d> Shown<'d> {
         let letters = (self.node(content).own == Some(rect))
             .then(|| self.drawn.get(&content)?.letters)
             .flatten();
-        Placed {
+        RelativePlacement {
             content,
             rect,
             against,

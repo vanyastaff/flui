@@ -546,7 +546,7 @@ fn field_calls(
                 if generic {
                     bounds.push(quote!(#ty: ::core::fmt::Debug));
                 }
-                quote_spanned!(field.span=> #out.value(#name, #runtime::Value::Debug(#runtime::Untyped::new(#access))))
+                quote_spanned!(field.span=> #out.value(#name, #runtime::Value::Debug(#runtime::DebugField::new(#access))))
             } else {
                 if generic {
                     bounds.push(quote!(#ty: #runtime::FieldValue));

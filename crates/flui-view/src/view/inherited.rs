@@ -141,6 +141,6 @@ macro_rules! impl_inherited_view {
 }
 
 // NOTE: InheritedElement implementation has been moved to unified Element
-// architecture. See crates/flui-view/src/element/unified.rs and
+// architecture. See crates/flui-view/src/element/typed_element.rs and
 // element/behavior.rs The type alias is exported from element/mod.rs:
 //   pub type InheritedElement<V> = Element<V, Single, InheritedBehavior<V>>;

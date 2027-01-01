@@ -13,7 +13,7 @@ use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 use flui_foundation::panic::{FirstPanic, payload_text};
-use flui_view::dev_reload::{CodeVersion, RestartFailure, Unapplied};
+use flui_view::dev_reload::{CodeVersion, RestartFailure, UnappliedConfiguration};
 
 use super::host::APP_RUNTIME;
 use super::main_window::{KeptMain, compose};
@@ -37,7 +37,7 @@ enum Failure {
 
 /// What a restart composed, until the install of its main window settles.
 pub(super) struct Composed {
-    unapplied: Unapplied,
+    unapplied: UnappliedConfiguration,
     /// The application the loop's agent answers for from then on, where the loop serves one.
     account: Option<LaterAccount>,
 }
@@ -204,7 +204,7 @@ fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
         contain(|| drop(handed));
         return Err(Failure::Launch(error));
     }
-    let unapplied = Unapplied::default().executors(handed.config.executors.is_some());
+    let unapplied = UnappliedConfiguration::default().executors(handed.config.executors.is_some());
     if unapplied.executors {
         tracing::warn!(
             "hot reload: the later application configures its executors; the loop keeps the \

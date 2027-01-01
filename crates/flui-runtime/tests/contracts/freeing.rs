@@ -11,7 +11,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
 use flui_runtime::sink::SubmitVerdict;
 use flui_runtime::testing::ScriptedSink;
-use flui_runtime::ui_runtime::{FreeBudget, Freed, UiRuntime};
+use flui_runtime::ui_runtime::{FreeBudget, FreeingProgress, UiRuntime};
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, LifecycleContext, RebuildHandle,
     RebuildReason, StatefulView, StatelessView, UnmountHook, View, ViewExt, ViewState,
@@ -617,13 +617,13 @@ fn what_a_portion_leaves_the_next_ones_free() {
     while runtime.has_retired() {
         let before = destroyed.get();
         let freed = runtime.free_retired();
-        assert_eq!(freed == Freed::Waiting, runtime.has_retired());
+        assert_eq!(freed == FreeingProgress::Waiting, runtime.has_retired());
         assert!(destroyed.get() - before <= 1, "one value a portion");
         portions += 1;
     }
     assert_eq!((portions, destroyed.get()), (6, 3));
     assert_eq!(runtime.needs_redraw(), frame_asked, "no frame for it");
-    assert_eq!(runtime.free_retired(), Freed::All);
+    assert_eq!(runtime.free_retired(), FreeingProgress::All);
 }
 
 /// A portion whose time is over at once frees the 64 values it reads the clock after, and no
@@ -640,7 +640,11 @@ fn a_portion_of_time_reads_its_clock_every_64_values() {
         std::iter::from_fn(|| runtime.has_retired().then(|| runtime.free_retired())).collect();
     assert_eq!(
         portions,
-        [Freed::Waiting, Freed::Waiting, Freed::All],
+        [
+            FreeingProgress::Waiting,
+            FreeingProgress::Waiting,
+            FreeingProgress::All
+        ],
         "36 and 64 more of the render objects"
     );
     assert_eq!(destroyed.get(), 100);
@@ -750,7 +754,7 @@ fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
 
     runtime.set_free_budget(FreeBudget::EVERYTHING);
     wakes.store(0, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(runtime.free_retired(), Freed::All);
+    assert_eq!(runtime.free_retired(), FreeingProgress::All);
     assert_eq!(reports.get(), 1);
     assert_eq!(*log.borrow(), ["last", "first"]);
     assert!(

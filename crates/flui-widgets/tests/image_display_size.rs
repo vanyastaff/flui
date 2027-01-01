@@ -24,7 +24,7 @@ use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
 use flui_scheduler::{OwnerFrame, PostFrameHandle, UpdateScheduler};
 use flui_testing::fixture::Constrain;
 use flui_testing::log_capture::capture;
-use flui_testing::scenario::{Headless, Observed, TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{Headless, ObservedWindow, TestWindow, Tester, WindowSpec};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::{RebuildReason, ViewExt as _};
@@ -78,7 +78,7 @@ struct Shown {
     size: Size,
 }
 
-fn shown(t: &mut Tester<Headless<Observed>>) -> Shown {
+fn shown(t: &mut Tester<Headless<ObservedWindow>>) -> Shown {
     let images = t
         .frame()
         .read_all::<RenderImage, (Option<(u32, u32)>, Size)>(|image| {
@@ -99,7 +99,7 @@ fn shown(t: &mut Tester<Headless<Observed>>) -> Shown {
 }
 
 /// How many builds an answer scheduled over the next `frames` frames.
-fn answered_builds(t: &mut Tester<Headless<Observed>>, frames: usize) -> usize {
+fn answered_builds(t: &mut Tester<Headless<ObservedWindow>>, frames: usize) -> usize {
     (0..frames)
         .map(|_| {
             t.pump();

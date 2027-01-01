@@ -64,7 +64,7 @@ impl Tree {
     /// # Errors
     ///
     /// The tests do not build, or one fails: then its failure on broken code would say nothing.
-    pub fn passes(&self, package: &Path, tests: &[&str]) -> Result<Passed> {
+    pub fn passes(&self, package: &Path, tests: &[&str]) -> Result<PassingTests> {
         let filter = filter_of(tests);
         let run = output(self.nextest(package, "run").args(RUN).args(["-E", &filter]))?;
         ensure!(
@@ -80,7 +80,7 @@ impl Tree {
             package.display(),
             tail(&listed)
         );
-        Ok(Passed {
+        Ok(PassingTests {
             package: package.to_owned(),
             listed: listed_in(&listed),
         })
@@ -91,7 +91,7 @@ impl Tree {
     /// # Errors
     ///
     /// The break no longer applies, a file cannot be written, or cargo does not start.
-    pub fn judge(&self, passed: &Passed, named: &Break, test: &str) -> Result<Verdict> {
+    pub fn judge(&self, passed: &PassingTests, named: &Break, test: &str) -> Result<Verdict> {
         let package = &passed.package;
         let changed = named.file_from_checkout(package);
         let file = self.root.join(&changed);
@@ -159,13 +159,13 @@ pub(crate) fn listed_in(list: &Output) -> Vec<(String, String)> {
 
 /// The tests of a package that pass on the code as it is, each with the binary that holds it.
 #[derive(Debug)]
-pub struct Passed {
+pub struct PassingTests {
     package: PathBuf,
     /// The binary by nextest's id, and the test by its path in it.
     listed: Vec<(String, String)>,
 }
 
-impl Passed {
+impl PassingTests {
     /// The arguments that build the binaries holding `test` and no other of the package; none,
     /// which builds them all, where one is neither the library's nor a file of `tests/`.
     fn targets_of(&self, test: &str) -> Vec<String> {

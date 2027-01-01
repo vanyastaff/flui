@@ -7,7 +7,7 @@
 use crate::error::{Error, Result};
 use crate::lane::windows::keys::{self, Modifier, SHIFT, TextStroke, VirtualKey};
 use crate::lane::windows::safety::{KeyEdge, LANE, Refusal, ShellShortcuts};
-use crate::lane::{ActingInput, Delivered, OsInput, SendFailure};
+use crate::lane::{ActingInput, DeliveryCount, OsInput, SendFailure};
 
 /// `VK_PACKET`, the key a Unicode packet arrives as.
 pub const PACKET: VirtualKey = VirtualKey {
@@ -221,7 +221,7 @@ impl HeldKeys {
     pub fn deliver(
         &mut self,
         stroke: Keystroke,
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -378,7 +378,7 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         send: impl FnOnce() -> std::result::Result<(), SendFailure>,
         confirm: impl FnOnce() -> Result<()>,
     ) -> Result<()> {

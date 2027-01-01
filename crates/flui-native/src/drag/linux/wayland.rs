@@ -63,12 +63,12 @@ use flui_foundation::geometry::{Offset, Point};
 use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
     TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput, WindowId};
 use wayland_client::Proxy as _;
 use wayland_client::protocol::wl_data_device_manager::DndAction;

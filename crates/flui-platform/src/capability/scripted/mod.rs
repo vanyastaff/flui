@@ -588,7 +588,7 @@ impl fmt::Debug for FailureReport {
 pub enum ScenarioFailure {
     /// A request that nothing in the scenario answers. A script's caller sees
     /// its completion end
-    /// [`ProviderDropped`](super::Abandoned::ProviderDropped).
+    /// [`ProviderDropped`](super::AbandonedReason::ProviderDropped).
     Unexpected {
         /// The script's name.
         script: &'static str,

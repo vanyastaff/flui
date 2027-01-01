@@ -10,11 +10,11 @@ use flui_foundation::geometry::Bounds;
 use flui_platform::haptics::PlatformHaptics;
 use flui_platform::testing::NoNativeSurface;
 use flui_platform::text::store::TextStoreStatus;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferError,
     TransferLimits, TransferRequest,
 };
-use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
     HapticFeedback, PlatformSystemChrome, PlatformSystemNavigation, PlatformTextInput,
     PlatformWindow, SurfaceTarget, SystemBar, SystemNavigationState, SystemUiOverlayStyle,

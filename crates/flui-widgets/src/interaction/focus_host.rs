@@ -28,7 +28,7 @@ use flui_interaction::focus::{
 use flui_platform::input::keyboard::KeyEvent;
 use flui_semantics::ActionOutcome;
 use flui_view::prelude::*;
-use flui_view::{Provided, RebuildHandle};
+use flui_view::{ProvidedSlot, RebuildHandle};
 
 use super::actions::FocusRecord;
 use super::focus::{FocusChangeHandler, FocusParent, enclosing_focus_parent, request_autofocus};
@@ -945,7 +945,7 @@ impl FocusHost {
     /// Publishes the hosted node as the parent of the focus nodes under the
     /// owner. The revision follows the node's notifications, so a dependent
     /// that reads the node's state in `build` rebuilds with it.
-    pub(crate) fn provide(&self, values: &mut Provided<'_>) {
+    pub(crate) fn provide(&self, values: &mut ProvidedSlot<'_>) {
         values.value(FocusParent {
             parent: Rc::clone(&self.node),
             revision: self.shared.node_revision.get(),

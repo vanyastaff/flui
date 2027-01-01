@@ -18,7 +18,7 @@ use super::{
 use crate::epoch::{FrameCommitState, TreeRevision};
 use crate::frame_failure::FrameFailureKind;
 use crate::presentation::PresentationState;
-use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 
 /// The most frames one presentation keeps pending. A record leaves when a settlement names it, a
 /// later frame's settlement folds it, or the sink reports that a later frame replaced it in its
@@ -271,17 +271,17 @@ impl UiRuntime {
     /// ([`SubmitVerdict::Skipped`]) leaves alone, since one queued before it may still be drawn. A
     /// settlement no pending record matches (another
     /// runtime's, an earlier life's, one already settled or folded, or a queued verdict, which no
-    /// settlement carries) is [`Settled::Stale`], traced and ignored.
+    /// settlement carries) is [`SettleOutcome::Stale`], traced and ignored.
     ///
     /// The host calls it on the owner thread, with no borrow of its own held: the settlement
     /// runs code the runtime does not own (layer read replies, the window's input regions, a
     /// haptic actuator, a `tracing` subscriber). The first panic of that code resumes after the
     /// settlement's own obligations (the retry, the hover refresh) have run.
-    pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled {
+    pub fn settle_frame(&mut self, settlement: FrameSettlement) -> SettleOutcome {
         self.enter(|ui_runtime| ui_runtime.settle_frame_entered(&settlement))
     }
 
-    fn settle_frame_entered(&self, settlement: &FrameSettlement) -> Settled {
+    fn settle_frame_entered(&self, settlement: &FrameSettlement) -> SettleOutcome {
         let FrameSettlement {
             address,
             epoch,
@@ -296,7 +296,7 @@ impl UiRuntime {
                 why,
                 "stale frame settlement ignored"
             );
-            Settled::Stale
+            SettleOutcome::Stale
         };
         if matches!(
             verdict,
@@ -348,7 +348,7 @@ impl UiRuntime {
         first.contain(|| self.finish_settlement(producer, tail));
         first.contain(|| self.answer_waits_after_settlement());
         first.resume();
-        Settled::Applied
+        SettleOutcome::Applied
     }
 
     /// Answers the waits agents parked that what a settlement did lets hold.

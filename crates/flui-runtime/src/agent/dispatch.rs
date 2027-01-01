@@ -23,8 +23,9 @@ use std::time::Duration;
 use flui_foundation::CreationSite;
 use flui_protocol::app::{AppMemoryReading, HeapReading};
 use flui_protocol::method::{
-    Addressed, AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe,
-    Method, SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
+    AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
+    SessionHolds, TargetsWindow, WindowList, WindowMethod, WindowRenderedScreenshot,
+    WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,

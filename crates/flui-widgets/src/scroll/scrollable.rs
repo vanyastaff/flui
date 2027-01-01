@@ -81,6 +81,7 @@ use flui_view::{
     BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext, ViewExt, ViewState,
 };
 
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::ContactAdmission;
 use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
@@ -101,7 +102,6 @@ use crate::scroll::{
     ScrollController, ScrollMetrics, ScrollView, ScrollViewConfig, ScrollableDetails,
     SharedScrollPhysics, SnapPolicy,
 };
-use crate::support::command_modifiers;
 use crate::{DragSlot, Focus, FocusRing, GestureDetector, Listener, Semantics};
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration, KeyEventResult};
 use flui_interaction::pointer::EventPropagation;

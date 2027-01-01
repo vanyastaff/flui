@@ -11,7 +11,7 @@ use super::restore::{ParkedRun, RunStart, RunStarts, SavedLevel};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::RunKey;
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// The routes of a level, bottom to top, with what is parked in their runs, as
 /// a handle of any level reads it: see [`Restore`](super::Restore). Read whole before user code

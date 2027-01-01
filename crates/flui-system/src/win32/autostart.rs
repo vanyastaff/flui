@@ -481,7 +481,7 @@ mod tests {
         use std::rc::Rc;
         use std::sync::Arc;
 
-        use flui_platform::capability::Abandoned;
+        use flui_platform::capability::AbandonedReason;
 
         use crate::autostart::{Autostart, AutostartResult};
         use crate::testing::win32::TestOwner;
@@ -497,7 +497,7 @@ mod tests {
             ),
             &ctx,
         );
-        let landed: Rc<RefCell<Option<Result<AutostartResult, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<AutostartResult, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         autostart
             .request(AutostartRequest::enable())

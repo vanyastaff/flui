@@ -43,8 +43,8 @@ pub(crate) struct Outline {
 /// that reads the list back, or takes it, does not find what it drew. A bounded drawing
 /// ([`Canvas::draw_within`]) is not run: it adds its bound to the extent and counts once, whatever
 /// it would record, and nothing to the bounds, so neither answers for one drawn after it.
-/// [`Measured::drawn_blind`] says whether a painter read any of these, or put another canvas in the
-/// place of the one it was lent.
+/// [`RecordingMeasure::drawn_blind`] says whether a painter read any of these, or put another
+/// canvas in the place of the one it was lent.
 #[derive(Debug)]
 pub struct MeasuringCanvas {
     canvas: Canvas,
@@ -57,16 +57,16 @@ pub struct MeasuringCanvas {
 #[derive(Debug)]
 #[must_use = "dropping `held` can run a caller's code"]
 #[non_exhaustive]
-pub struct Measured {
+pub struct RecordingMeasure {
     /// The [`damage_extent`](DisplayList::damage_extent) a drawing of the recording has, or one
     /// that holds it. `None` when it draws nothing.
     pub extent: Option<DamageExtent>,
     /// Whether a recording started at another origin would have the same extent, moved
-    /// ([`Recorded::moves_with_start`](super::Recorded::moves_with_start)).
+    /// ([`CanvasRecording::moves_with_start`](super::CanvasRecording::moves_with_start)).
     pub moves_with_start: bool,
     /// Whether the painter drew without reading back the commands it had drawn
-    /// ([`Recorded::drawn_blind`](super::Recorded::drawn_blind)), so that the extent is the one
-    /// of its drawing: when it is not, only a drawing tells how far it reaches.
+    /// ([`CanvasRecording::drawn_blind`](super::CanvasRecording::drawn_blind)), so that the extent
+    /// is the one of its drawing: when it is not, only a drawing tells how far it reaches.
     pub drawn_blind: bool,
     /// The recording, where it holds a value whose drop can run a caller's code (a list
     /// recorded elsewhere, with a paragraph in a caller's font): the taker drops it where that
@@ -123,21 +123,21 @@ impl MeasuringCanvas {
 
     /// Ends the recording, as [`Canvas::take_recording`] does, and answers what it learned.
     ///
-    /// The recording is dropped here, unless it is handed back ([`Measured::held`]), and its
-    /// room stays the canvas's up to a bound. A panic out of that drop is discarded: nothing
+    /// The recording is dropped here, unless it is handed back ([`RecordingMeasure::held`]), and
+    /// its room stays the canvas's up to a bound. A panic out of that drop is discarded: nothing
     /// asked for what it held, so no paint failed with it.
-    pub fn take(&mut self) -> Measured {
+    pub fn take(&mut self) -> RecordingMeasure {
         self.canvas.report_finished();
         self.learned()
     }
 
     /// Ends a recording its painter did not finish, a panic having cut it short: a save it left
     /// open is not told of.
-    pub fn abandon(mut self) -> Measured {
+    pub fn abandon(mut self) -> RecordingMeasure {
         self.learned()
     }
 
-    fn learned(&mut self) -> Measured {
+    fn learned(&mut self) -> RecordingMeasure {
         let Self { canvas, bounded } = self;
         let extent = match (bounded.take(), canvas.display_list.extent_at_any_scale()) {
             (Some(bounded), Some(drawn)) => Some(bounded.union(drawn)),
@@ -155,7 +155,7 @@ impl MeasuringCanvas {
         if let Err(panic) = catch(|| canvas.display_list.clear()) {
             discard_payload(panic.into_payload());
         }
-        Measured {
+        RecordingMeasure {
             extent,
             moves_with_start,
             drawn_blind,
@@ -194,7 +194,7 @@ impl Canvas {
 
     /// [`Self::draw_or_measure`] of a drawing that may record nothing, which building it tells:
     /// a measure counts it, so from here on neither canvas answers for the count and the box
-    /// ([`Recorded::drawn_blind`](super::Recorded::drawn_blind)).
+    /// ([`CanvasRecording::drawn_blind`](super::CanvasRecording::drawn_blind)).
     pub(crate) fn draw_or_measure_in_doubt(
         &mut self,
         outline: impl FnOnce() -> Option<Outline>,

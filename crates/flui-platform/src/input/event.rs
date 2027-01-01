@@ -227,7 +227,7 @@ impl PlatformInput {
 /// The push half of the data-transfer transport (ADR-0312): stage-1 arrival
 /// and stage-2/6 progress for a drag session over one window. The target's
 /// reply half flows the other way, through
-/// [`crate::transfer::data::DragTransport::update_drop_feedback`].
+/// [`crate::transfer::DragTransport::update_drop_feedback`].
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_enums,
@@ -238,9 +238,9 @@ pub enum DragDropEvent {
     /// actions the source currently permits.
     Entered {
         /// The stage-1 offer minted for this drag session.
-        offer: crate::transfer::data::DataTransferOffer,
+        offer: crate::transfer::DataTransferOffer,
         /// Actions the source currently permits.
-        allowed: crate::transfer::data::TransferActions,
+        allowed: crate::transfer::TransferActions,
         /// Logical-pixel position when the backend knows it.
         position: Option<Point<f64>>,
     },
@@ -251,7 +251,7 @@ pub enum DragDropEvent {
         /// The live session's offer id.
         id: DataTransferId,
         /// Actions the source permits as of this event.
-        allowed: crate::transfer::data::TransferActions,
+        allowed: crate::transfer::TransferActions,
         /// Logical-pixel hover position.
         position: Point<f64>,
     },
@@ -264,7 +264,7 @@ pub enum DragDropEvent {
         /// The dropped session's offer id, redeemable for the payload.
         id: DataTransferId,
         /// The effect the drop resolved to.
-        action: crate::transfer::data::TransferActions,
+        action: crate::transfer::TransferActions,
         /// Logical-pixel drop position when the backend knows it.
         position: Option<Point<f64>>,
     },

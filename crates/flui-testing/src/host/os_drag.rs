@@ -6,11 +6,11 @@ use super::HeadlessWindow;
 use std::cell::{Cell, RefCell};
 
 use flui_foundation::geometry::Rect;
-use flui_platform::transfer::data::{RepresentationDescriptor, TransferActions};
 use flui_platform::transfer::drag::{
     DragError, OsDragBeginHook, OsDragEnd, OsDragEndHook, OsDragParts, OsDragRequest, OsDragStart,
     PlatformDragSource,
 };
+use flui_platform::transfer::{RepresentationDescriptor, TransferActions};
 use flui_platform::{Unsupported, UnsupportedReason};
 
 /// The operating system's drag sessions as a [`HeadlessWindow`] plays them: a

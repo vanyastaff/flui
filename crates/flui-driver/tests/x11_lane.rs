@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::atspi::roles::{self as atspi, AtspiRole};
 use flui_driver::lane::windows::roles as uia;
-use flui_driver::lane::x11::activity::{EchoCount, Observed, RawKind};
+use flui_driver::lane::x11::activity::{EchoCount, RawGuardEvent, RawKind};
 use flui_driver::lane::x11::held::{
     HeldButtons, HeldInput, KeyInput, KeyRepeat, Keymap, Keystroke, MAX_WHEEL_CLICKS, WHEEL_STEP,
     scroll_within, turn_clicks, wheel_clicks,
@@ -15,9 +15,9 @@ use flui_driver::lane::x11::held::{
 use flui_driver::lane::x11::image::{self, PixmapFormat};
 use flui_driver::lane::x11::keys::{self, Keysym, Modifier, TextStroke};
 use flui_driver::lane::x11::safety::{
-    self, Desk, Held, Keycode, Landing, Refusal, STICKY_KEYS, check_event,
+    self, Desk, Keycode, Landing, LaneHolds, Refusal, STICKY_KEYS, check_event,
 };
-use flui_driver::lane::{Delivered, release_outcome};
+use flui_driver::lane::{DeliveryCount, release_outcome};
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Isolation;
@@ -190,7 +190,7 @@ fn code(refusal: Refusal) -> Option<ErrorCode> {
 
 #[test]
 fn each_safety_rule_refuses_with_its_code() {
-    let held = Held::default();
+    let held = LaneHolds::default();
     assert_eq!(
         check_event(&Desk::quiet(), Some(&on_target()), &held),
         Ok(())
@@ -244,7 +244,7 @@ fn each_safety_rule_refuses_with_its_code() {
         assert_eq!(code(refused.clone()), Some(expected), "{refused:?}");
     }
     // What the lane holds itself is no one else's.
-    let mine = Held {
+    let mine = LaneHolds {
         buttons: 0b1,
         keys: vec![Keycode(50)],
     };
@@ -343,7 +343,7 @@ fn send_on(held: &mut HeldInput, inputs: &[KeyInput], keymap: &Keymap) {
             held.deliver(
                 stroke,
                 keymap,
-                &mut Delivered::default(),
+                &mut DeliveryCount::default(),
                 || Ok(()),
                 || Ok(()),
             )
@@ -792,7 +792,7 @@ fn a_key_the_server_took_is_held_even_when_its_echo_never_comes() {
     let echo = held.deliver(
         stroke,
         &keymap,
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         || Ok(()),
         refuse,
     );
@@ -801,7 +801,7 @@ fn a_key_the_server_took_is_held_even_when_its_echo_never_comes() {
     let sent = held.deliver(
         Keystroke::Press(Keycode(39)),
         &keymap,
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         refuse,
         || Ok(()),
     );
@@ -816,7 +816,7 @@ fn a_key_the_server_took_is_held_even_when_its_echo_never_comes() {
 #[test]
 fn only_what_reaches_the_app_is_said_to_the_run() {
     let keymap = keymap();
-    let said = |delivered: &Delivered| delivered.effect(1).is_some();
+    let said = |delivered: &DeliveryCount| delivered.effect(1).is_some();
     for housekeeping in [
         Keystroke::Map {
             key: Keycode(255),
@@ -825,7 +825,7 @@ fn only_what_reaches_the_app_is_said_to_the_run() {
         Keystroke::Settle,
         Keystroke::Unmap(Keycode(255)),
     ] {
-        let mut delivered = Delivered::default();
+        let mut delivered = DeliveryCount::default();
         HeldInput::new()
             .deliver(housekeeping, &keymap, &mut delivered, || Ok(()), refuse)
             .expect("housekeeping waits for no echo");
@@ -835,12 +835,12 @@ fn only_what_reaches_the_app_is_said_to_the_run() {
         Keystroke::Press(Keycode(38)),
         Keystroke::Release(Keycode(38)),
     ] {
-        let mut delivered = Delivered::default();
+        let mut delivered = DeliveryCount::default();
         let echo = HeldInput::new().deliver(key, &keymap, &mut delivered, || Ok(()), refuse);
         assert!(echo.is_err());
         assert!(said(&delivered), "{key:?}");
     }
-    let mut delivered = Delivered::default();
+    let mut delivered = DeliveryCount::default();
     let _ = HeldInput::new().deliver(
         Keystroke::Press(Keycode(38)),
         &keymap,
@@ -849,11 +849,11 @@ fn only_what_reaches_the_app_is_said_to_the_run() {
         || Ok(()),
     );
     assert!(!said(&delivered), "a press the server refused");
-    let mut delivered = Delivered::default();
+    let mut delivered = DeliveryCount::default();
     let echo = HeldButtons::default().deliver(1, true, &mut delivered, || Ok(()), refuse);
     assert!(echo.is_err());
     assert!(said(&delivered), "a button whose echo never came");
-    let mut delivered = Delivered::default();
+    let mut delivered = DeliveryCount::default();
     let refused = HeldButtons::default().deliver(5, true, &mut delivered, refuse, || Ok(()));
     assert!(refused.is_err());
     assert!(!said(&delivered), "a click of the wheel the server refused");
@@ -870,7 +870,7 @@ fn a_release_or_emptying_the_server_refused_stays_held() {
             keysym: Keysym(0xFC),
         },
         &keymap,
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
         || Ok(()),
         || Ok(()),
     )
@@ -908,10 +908,10 @@ fn a_release_or_emptying_the_server_refused_stays_held() {
 
     let mut buttons = HeldButtons::default();
     buttons
-        .deliver(1, true, &mut Delivered::default(), || Ok(()), || Ok(()))
+        .deliver(1, true, &mut DeliveryCount::default(), || Ok(()), || Ok(()))
         .expect("down");
     buttons
-        .deliver(3, true, &mut Delivered::default(), || Ok(()), refuse)
+        .deliver(3, true, &mut DeliveryCount::default(), || Ok(()), refuse)
         .expect_err("no echo");
     assert_eq!(buttons.bits(), 0b101);
     let released = buttons.release_all(|button| if button == 3 { refuse() } else { Ok(()) });
@@ -970,12 +970,18 @@ fn the_held_records_follow_what_the_server_took() {
         key: Keycode(255),
         keysym: Keysym(0xFC),
     };
-    held.deliver(map, &keymap, &mut Delivered::default(), || Ok(()), refuse)
-        .expect("a mapping waits for no echo");
     held.deliver(
         map,
         &keymap,
-        &mut Delivered::default(),
+        &mut DeliveryCount::default(),
+        || Ok(()),
+        refuse,
+    )
+    .expect("a mapping waits for no echo");
+    held.deliver(
+        map,
+        &keymap,
+        &mut DeliveryCount::default(),
         || Ok(()),
         || Ok(()),
     )
@@ -1030,7 +1036,7 @@ fn the_held_records_follow_what_the_server_took() {
             .deliver(
                 button,
                 true,
-                &mut Delivered::default(),
+                &mut DeliveryCount::default(),
                 || Ok(()),
                 || Ok(()),
             )
@@ -1066,7 +1072,7 @@ fn a_release_failure_names_every_key_and_button_still_held() {
     let keys = input.unreleased(no_keymap());
     let mut buttons = HeldButtons::default();
     buttons
-        .deliver(3, true, &mut Delivered::default(), || Ok(()), || Ok(()))
+        .deliver(3, true, &mut DeliveryCount::default(), || Ok(()), || Ok(()))
         .expect("pressed");
     let buttons = buttons.release_all(|_| refuse());
     let answer = release_outcome([keys, buttons]);
@@ -1098,7 +1104,7 @@ fn a_release_failure_names_every_key_and_button_still_held() {
 #[test]
 fn a_wheel_click_left_down_is_released_with_the_rest() {
     let mut buttons = HeldButtons::default();
-    let pressed = buttons.deliver(5, true, &mut Delivered::default(), || Ok(()), refuse);
+    let pressed = buttons.deliver(5, true, &mut DeliveryCount::default(), || Ok(()), refuse);
     assert!(pressed.is_err(), "the press's echo never came");
     assert_eq!(buttons.bits(), 1 << 4, "wheel button 5 is held");
     let mut released = Vec::new();
@@ -1176,7 +1182,7 @@ fn the_release_of_everything_completes_no_sticky_keys_shortcut() {
                     .deliver(
                         stroke,
                         &full,
-                        &mut Delivered::default(),
+                        &mut DeliveryCount::default(),
                         || Ok(()),
                         || Ok(()),
                     )
@@ -1189,7 +1195,7 @@ fn the_release_of_everything_completes_no_sticky_keys_shortcut() {
             .deliver(
                 stroke,
                 &full,
-                &mut Delivered::default(),
+                &mut DeliveryCount::default(),
                 || Ok(()),
                 || Ok(()),
             )
@@ -1230,37 +1236,40 @@ fn a_scroll_turns_the_wheel_in_whole_clicks() {
 fn only_the_xtest_events_the_lane_sent_are_its_own() {
     let mut count = EchoCount::new();
     assert_eq!(
-        count.foreign(Observed::new(RawKind::Motion, false)),
+        count.foreign(RawGuardEvent::new(RawKind::Motion, false)),
         Some("a mouse move"),
         "any other device is the person's"
     );
     assert_eq!(
-        count.foreign(Observed::new(RawKind::Key, true)),
+        count.foreign(RawGuardEvent::new(RawKind::Key, true)),
         Some("input another program faked through XTEST"),
         "an XTEST event the lane did not send"
     );
     count.sent();
     count.sent();
     assert!(!count.settled());
-    assert_eq!(count.foreign(Observed::new(RawKind::Button, true)), None);
-    assert_eq!(count.foreign(Observed::new(RawKind::Key, true)), None);
+    assert_eq!(
+        count.foreign(RawGuardEvent::new(RawKind::Button, true)),
+        None
+    );
+    assert_eq!(count.foreign(RawGuardEvent::new(RawKind::Key, true)), None);
     assert!(count.settled());
     assert_eq!(count.seen(), 2);
     assert!(
         count
-            .foreign(Observed::new(RawKind::Motion, true))
+            .foreign(RawGuardEvent::new(RawKind::Motion, true))
             .is_some()
     );
     assert_eq!(
-        count.foreign(Observed::new(RawKind::Touch, false)),
+        count.foreign(RawGuardEvent::new(RawKind::Touch, false)),
         Some("a touch")
     );
     assert_eq!(
-        count.foreign(Observed::new(RawKind::Button, false)),
+        count.foreign(RawGuardEvent::new(RawKind::Button, false)),
         Some("a mouse button")
     );
     assert_eq!(
-        count.foreign(Observed::new(RawKind::Key, false)),
+        count.foreign(RawGuardEvent::new(RawKind::Key, false)),
         Some("a key press")
     );
 }

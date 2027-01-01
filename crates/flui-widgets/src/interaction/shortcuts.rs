@@ -42,7 +42,7 @@ use super::actions::{
     TextHistoryIntent, chain_at, platform_at, resolve,
 };
 use super::focus::Focus;
-use crate::support::command_modifiers;
+use crate::command_modifiers::command_modifiers;
 use flui_view::handler::event_callback;
 
 /// A callback bound to a [`SingleActivator`] in [`CallbackShortcuts`]: it

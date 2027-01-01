@@ -225,12 +225,12 @@ impl flui_native::AppHandler for Page {
     fn reopen(&self, _: &flui_native::OwnerPlatform) {}
 
     // It registers no URL scheme and no file type, so nothing is opened with it.
-    fn opened(&self, _: &flui_native::OwnerPlatform, _: flui_platform::Opened) {}
+    fn opened(&self, _: &flui_native::OwnerPlatform, _: flui_platform::OpenedItems) {}
 
     fn refused_links(
         &self,
         _: &flui_native::OwnerPlatform,
-        _: &flui_platform::Opened,
+        _: &flui_platform::OpenedItems,
     ) -> Option<flui_native::RefusedLinks> {
         Some(flui_native::RefusedLinks::default())
     }

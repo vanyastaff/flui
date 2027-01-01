@@ -25,7 +25,7 @@ pub(crate) use uti::named_utis;
 /// that it reads back as it was written.
 #[cfg(apple_host)]
 fn one_url<'a>(
-    mime: &flui_platform::transfer::data::Mime,
+    mime: &flui_platform::transfer::Mime,
     bytes: &'a [u8],
 ) -> Option<(&'static str, &'a str)> {
     uti::one_uri(mime, bytes).filter(|(_, uri)| {

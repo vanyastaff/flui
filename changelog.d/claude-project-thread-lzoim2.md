@@ -10,5 +10,5 @@
 
 - **`flui-view`**: `ElementNode::registered_global_key_hash`. Call
   `tree.registered_global_key(id).map(ViewKey::key_hash)`.
-- **`flui-rendering`**: `Laid::place_in` and `Shown::child_area`. A box that bounds the hits of its child
-  by an area computes it from its size, or leaves it with `#[keeps(..)]` and reads it by `Shown::kept`.
+- **`flui-rendering`**: `Laid::place_in` and `LaidOutNode::child_area`. A box that bounds the hits of its child
+  by an area computes it from its size, or leaves it with `#[keeps(..)]` and reads it by `LaidOutNode::kept`.

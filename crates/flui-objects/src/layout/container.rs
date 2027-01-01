@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Axis, DevicePixelRatio, EdgeInsets, Matrix4, Offset, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ColorTrack, DecorationTrack};
 use flui_painting::Alignment;
@@ -393,7 +393,7 @@ impl Inspect for RenderContainer {
                 deprecated,
                 reason = "BoxDecoration is a composite with no typed value"
             )]
-            out.value("decoration", Value::Debug(Untyped::new(decoration)));
+            out.value("decoration", Value::Debug(DebugField::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
         if let Some(limits) = self.additional_constraints {

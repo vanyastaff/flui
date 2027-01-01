@@ -11,4 +11,4 @@
 
 - `OutlinedButton` draws its outline: `ButtonStyle::side` was resolved and never painted.
 - A tab's icon takes the colour of its label and stands with it in the middle of the bar, the text of a disabled `TextField` fades, the content of a dialog is `on_surface_variant`, and the bars of a linear progress indicator have round ends, as Material 3 has them.
-- `Settled::golden` and `Settled::screenshot` draw what the raster side animates (a progress indicator, an implicit animation) at the instant the frame is held at; it stood at rest there.
+- `StillFrame::golden` and `StillFrame::screenshot` draw what the raster side animates (a progress indicator, an implicit animation) at the instant the frame is held at; it stood at rest there.

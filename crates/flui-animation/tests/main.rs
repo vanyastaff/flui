@@ -12,7 +12,7 @@
 #[path = "contracts/diagnostics.rs"]
 mod diagnostics;
 
-#[path = "support/motion_trace.rs"]
+#[path = "common/motion_trace.rs"]
 mod motion_trace;
 
 #[path = "contracts/animated_value.rs"]

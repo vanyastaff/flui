@@ -384,7 +384,7 @@ Flutter's record:
 
 Acceptance: the shared row of R2 and
 `harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`,
-`harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked`,
+`harness_varied_extent_list_keeps_its_place_as_items_above_are_measured`,
 `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`,
 `harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants` (a child that
 would be 30 high under an answer of 100: the child is 100 and the next item starts 100 later),

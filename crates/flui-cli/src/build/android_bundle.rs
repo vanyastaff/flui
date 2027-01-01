@@ -36,7 +36,7 @@ use crate::build::android_package::{
     BuildTools, LinkFormat, PackageSpec, dex_entry_name, lib_entry_name,
 };
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::process;
+use crate::build::toolchain::process;
 
 /// The `bundletool` whose behaviour the bundle asks for: Play turns each
 /// behaviour change on by the version a bundle states, so this moves only with

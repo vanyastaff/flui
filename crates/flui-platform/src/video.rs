@@ -20,7 +20,7 @@ pub use engine::{
     VideoOrder,
 };
 pub use held::{HeldVideo, Sight, VideoCapability, VideoShowing, Videos};
-pub use rules::{Heard, SeekTo, Speed, VideoRules, VideoSource, Volume};
+pub use rules::{AudioMixing, SeekTo, Speed, VideoRules, VideoSource, Volume};
 pub use state::{
     Hold, Length, Playing, Position, VideoEngineState, VideoFacts, VideoFailure, VideoFailureKind,
     VideoState,

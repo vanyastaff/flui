@@ -272,7 +272,7 @@ impl RasterSlot {
             // One whose settling panicked is still this window's frame, and
             // a presented one is on the window's screen: it reveals the
             // window while its panic resumes at the end of the wake.
-            if matches!(answer, Some(flui_runtime::sink::Settled::Stale)) {
+            if matches!(answer, Some(flui_runtime::sink::SettleOutcome::Stale)) {
                 continue;
             }
             settled = settled.and(shown);
@@ -318,7 +318,7 @@ impl RasterSlot {
             let answer = caught.contain(|| {
                 ui_runtime.correct_settled_frame(address, late.epoch, verdict, late.fault)
             });
-            if !matches!(answer, Some(flui_runtime::sink::Settled::Stale)) {
+            if !matches!(answer, Some(flui_runtime::sink::SettleOutcome::Stale)) {
                 any = true;
             }
         }

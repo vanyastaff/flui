@@ -4,7 +4,8 @@
 //! counted for the host to report.
 
 use flui_platform::{
-    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, Opened, OpenedFile, OpenedOverflow,
+    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, OpenedFile, OpenedItems,
+    OpenedOverflow,
 };
 
 /// What bounding dropped: (too long, past the limit).
@@ -19,7 +20,7 @@ fn url(n: usize) -> String {
 #[test]
 fn opened_items_and_urls_are_bounded_before_they_are_read() {
     // The 65th item is dropped, files counting after URLs.
-    let (opened, overflow) = Opened::bounded(
+    let (opened, overflow) = OpenedItems::bounded(
         (0..MAX_OPENED_ITEMS - 1).map(url),
         ["/a.note", "/b.note"].map(OpenedFile::new),
         OpenTarget::Application,
@@ -31,7 +32,7 @@ fn opened_items_and_urls_are_bounded_before_they_are_read() {
 
     let urls = (0..=MAX_OPENED_ITEMS).map(url).collect::<Vec<_>>();
     let (opened, overflow) =
-        Opened::bounded(urls.clone(), [], OpenTarget::Application, Launch::Running);
+        OpenedItems::bounded(urls.clone(), [], OpenTarget::Application, Launch::Running);
     assert_eq!(
         opened.urls,
         urls[..MAX_OPENED_ITEMS],
@@ -44,7 +45,7 @@ fn opened_items_and_urls_are_bounded_before_they_are_read() {
     let prefix = "myapp:///";
     let fits = format!("{prefix}{}", "a".repeat(MAX_OPENED_URL_LEN - prefix.len()));
     let over = format!("{fits}a");
-    let (opened, overflow) = Opened::bounded(
+    let (opened, overflow) = OpenedItems::bounded(
         [over, fits.clone(), url(1)],
         [],
         OpenTarget::Application,
@@ -53,7 +54,7 @@ fn opened_items_and_urls_are_bounded_before_they_are_read() {
     assert_eq!(opened.urls, [fits, url(1)]);
     assert_eq!(dropped(overflow), (1, 0), "one too long");
 
-    let (none, overflow) = Opened::bounded([], [], OpenTarget::Application, Launch::Running);
+    let (none, overflow) = OpenedItems::bounded([], [], OpenTarget::Application, Launch::Running);
     assert!(none.is_empty() && overflow.is_empty());
 }
 

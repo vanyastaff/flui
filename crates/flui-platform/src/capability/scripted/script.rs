@@ -94,7 +94,7 @@ enum Reply<R, A> {
     Value(A),
     Computed(Box<dyn FnOnce(&R) -> A>),
     /// The resolver dropped: the caller's completion ends
-    /// [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped).
+    /// [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped).
     Abandon,
 }
 
@@ -114,7 +114,7 @@ impl<R, A> Answer<R, A> {
     }
 
     /// Answer nothing: the resolver is dropped and the caller's completion
-    /// ends [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped),
+    /// ends [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped),
     /// as a backend torn down mid-call does.
     #[must_use]
     pub fn abandon() -> Self {
@@ -165,7 +165,7 @@ impl<R, A> fmt::Debug for Answer<R, A> {
 /// 3. the standing answer ([`otherwise`](Self::otherwise)), if one is set;
 /// 4. otherwise it is [`Unexpected`](ScenarioFailure::Unexpected): the
 ///    scenario records it and the caller's completion ends
-///    [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped).
+///    [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped).
 ///    No request is answered by a default nobody wrote.
 ///
 /// Every answer settles at the caller's next owner turn (the
@@ -480,7 +480,7 @@ where
     }
 
     /// Drop every held request unanswered, oldest first: their completions
-    /// end [`ProviderDropped`](crate::capability::Abandoned::ProviderDropped).
+    /// end [`ProviderDropped`](crate::capability::AbandonedReason::ProviderDropped).
     /// Returns how many it dropped.
     pub fn abandon_held(&self) -> usize {
         let keys = self.cell.state.borrow().requests.held_keys();

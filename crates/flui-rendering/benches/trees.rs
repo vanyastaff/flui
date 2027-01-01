@@ -4,8 +4,8 @@
 //! the integration tests, ensuring benchmarks measure the genuine production
 //! contract rather than mocks or shortcuts (bench-fidelity discipline).
 
-// Shared across the `layout`, `paint`, and `intrinsic_parent_data` benches via `mod helpers;`; each bench
-// uses only the subset it needs, so unused-in-this-unit helpers are expected.
+// Shared across the `layout`, `paint`, and `intrinsic_parent_data` benches via `mod trees;`; each
+// bench uses only the subset it needs, so unused-in-this-unit helpers are expected.
 #![expect(
     dead_code,
     reason = "each bench that includes this module uses only a subset of it"

@@ -41,7 +41,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Brightness, PlatformInput};
 use objc2::rc::{Retained, Weak as ViewWeak};

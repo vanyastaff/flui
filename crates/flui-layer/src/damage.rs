@@ -13,7 +13,7 @@
 //! `LayerDiffer` over `BoundaryStamp`s, stays behind the `testing` feature as
 //! the oracle a patch's footprint must cover (ADR-0304 §11).
 
-mod base;
+mod baseline;
 pub(crate) mod closure;
 #[cfg(any(test, feature = "testing"))]
 mod differ;
@@ -22,7 +22,7 @@ pub(crate) mod sweep;
 #[cfg(test)]
 mod tests;
 
-pub use base::DamageBaseline;
+pub use baseline::DamageBaseline;
 #[cfg(any(test, feature = "testing"))]
 pub use closure::{Closure, Closures, MAX_CLOSURE_ROUNDS, close_over, read_closure};
 #[cfg(any(test, feature = "testing"))]

@@ -2397,9 +2397,7 @@ mod tests {
     }
 
     #[test]
-    fn reload_adopts_matching_history_state_unmount_waits_for_in_flight_go_and_fallback_go_never_underflows()
-     {
-        // 1. Canonical IPv6 host comparison in `parse_base_href`.
+    fn base_href_compares_ipv6_hosts_in_canonical_form() {
         assert_eq!(
             parse_base_href("https://[0:0:0:0:0:0:0:1]/app/", Some("https://[::1]")),
             "/app"
@@ -2408,8 +2406,11 @@ mod tests {
             parse_base_href("//[0:0:0:0:0:0:0:1]:8443/app/", Some("https://[::1]:8443")),
             "/app"
         );
+    }
 
-        // 2. Page reload on `["/", "/note"]` adopts the browser's existing `multi` state
+    #[test]
+    fn reload_adopts_the_entry_the_browser_already_holds() {
+        // Page reload on `["/", "/note"]` adopts the browser's existing `multi` state
         // (`index: 1, path: "/note"`) without pushing duplicate `"/"` entries across reloads.
         let mut browser_entries: Vec<HistoryEntryKind> = vec![HistoryEntryKind::External];
         let mut browser_idx: usize = 0;
@@ -2436,8 +2437,11 @@ mod tests {
             assert_eq!(browser_idx, 1);
             assert_eq!(reloaded.session_id(), 42);
         }
+    }
 
-        // 3a. Unmounting `Router` (`stack.is_empty()`) while `Go(-1)` (`2 -> 1`) is in flight
+    #[test]
+    fn unmount_waits_for_a_back_in_flight() {
+        // Unmounting `Router` (`stack.is_empty()`) while `Go(-1)` (`2 -> 1`) is in flight
         // waits for `Go(-1)` to land before retreating `1 -> 0`, never stacking `Go(-1) + Go(-2)`.
         let mut unmount_a = MultiEntryHistory::new(WebUrlStrategy::default());
         let ua_sid = unmount_a.session_id();
@@ -2467,8 +2471,11 @@ mod tests {
             }),
             PopStateOutcome::Commands(vec![HistoryCommand::ReplaceBase { url: None }])
         );
+    }
 
-        // 3b. Unmounting `Router` while veto `Go(+1)` (`0 -> 1`) is in flight does not hand off
+    #[test]
+    fn unmount_waits_for_a_forward_in_flight() {
+        // Unmounting `Router` while veto `Go(+1)` (`0 -> 1`) is in flight does not hand off
         // prematurely to `SingleEntryHistory` at slot 0 while `Go(+1)` is still flying.
         let mut unmount_b = MultiEntryHistory::new(WebUrlStrategy::default());
         let ub_sid = unmount_b.session_id();
@@ -2509,8 +2516,11 @@ mod tests {
                 HistoryCommand::PushSentinel { url: None },
             ])
         );
+    }
 
-        // 4. Non-Navigation-API `history.go(delta)` fallback: user Forward `popstate(2)`
+    #[test]
+    fn forward_before_a_back_lands_adds_no_second_go() {
+        // Non-Navigation-API `history.go(delta)` fallback: user Forward `popstate(2)`
         // arriving ahead of in-flight `Go(-1)` keeps `pending_self_go` armed at `2 + (-1) = 1`
         // so subsequent `set_state` never stacks `Go(-2)` to index `-1`.
         let mut fallback = MultiEntryHistory::new(WebUrlStrategy::default());
@@ -2565,8 +2575,11 @@ mod tests {
             }),
             PopStateOutcome::Commands(Vec::new())
         );
+    }
 
-        // 5. When `window.navigation.traverseTo` handled the traversal (`via_navigation_api`),
+    #[test]
+    fn navigation_api_traversal_yields_to_a_user_forward() {
+        // When `window.navigation.traverseTo` handled the traversal (`via_navigation_api`),
         // a raced user Forward `popstate(2)` supersedes `traverseTo` immediately instead of
         // predicting a relative `history.go(delta)` shift.
         let mut nav_api = MultiEntryHistory::new(WebUrlStrategy::default());
@@ -2593,8 +2606,11 @@ mod tests {
             PopStateOutcome::NavigateTo { path: "/b".into() }
         );
         assert_eq!(nav_api.pending_go_ticket(), None);
+    }
 
-        // 6. Conversely, on the `history.go` fallback (`via_navigation_api == false`), rapid
+    #[test]
+    fn second_refused_back_waits_for_the_first_go_to_land() {
+        // On the `history.go` fallback (`via_navigation_api == false`), rapid
         // double-Back + double-veto must NOT stack `Go(+1) + Go(+2) = +3` past `entries.len() - 1`:
         // it waits for `Go(+1)` (`0 -> 1`) to land and then emits `Go(+1)` (`1 -> 2`).
         let mut fallback_veto = MultiEntryHistory::new(WebUrlStrategy::default());

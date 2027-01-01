@@ -153,8 +153,8 @@ impl TextureId {
     /// it holds, not by the id the registry minted, so two registries that minted other ids
     /// describe one frame alike.
     #[must_use]
-    pub const fn shared(self) -> flui_foundation::inspect::Shared<'static> {
-        flui_foundation::inspect::Shared::minted("Texture", self.0)
+    pub const fn shared(self) -> flui_foundation::inspect::SharedObject<'static> {
+        flui_foundation::inspect::SharedObject::minted("Texture", self.0)
     }
 
     /// Returns the raw `u64` value of this identifier.

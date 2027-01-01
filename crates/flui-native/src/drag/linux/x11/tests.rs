@@ -20,13 +20,13 @@ use std::time::{Duration, Instant};
 use flui_foundation::geometry::{DevicePixelRatio, Point};
 use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
 use flui_platform::input::capabilities::InputCapabilities;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{
+    DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragTerms, ProcessNonce,
+};
+use flui_platform::transfer::{
     DragTransport as _, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferPayload, TransferRequest,
-};
-use flui_platform::transfer::drag::{
-    DragError, DragSessionKey, OsDragEnd, OsDragProvider, OsDragRequest, OsDragTerms, ProcessNonce,
 };
 use flui_platform::{DispatchEventResult, DragDropEvent, PlatformInput, WindowId};
 use flui_testing::window_handler::RecordingWindowHandler;

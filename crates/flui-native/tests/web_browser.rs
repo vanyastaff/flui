@@ -27,13 +27,13 @@ use flui_platform::text::store::{
     TextStoreHost, TextStoreObserver, TextStoreStatus,
     utf16::{Utf16Offset, Utf16Range},
 };
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{
+    DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragStart, OsDragTerms, ProcessNonce,
+};
+use flui_platform::transfer::{
     DataTransferOffer, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferPayload,
-};
-use flui_platform::transfer::drag::{
-    DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragStart, OsDragTerms, ProcessNonce,
 };
 use flui_platform::{DispatchEventResult, EventTime, WindowOptions};
 use flui_platform::{DragDropEvent, PlatformInput};

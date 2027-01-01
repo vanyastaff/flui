@@ -201,7 +201,7 @@ fn percent_encoded(text: &str) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::Mime;
+    use flui_platform::transfer::Mime;
     use flui_platform::{ClipboardExpiry, ClipboardWrite};
 
     use super::*;

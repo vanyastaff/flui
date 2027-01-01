@@ -4128,7 +4128,7 @@ scopes of the page: a `PopScope` that refuses ends the Back first. A
 `RouterHandle`.
 
 **Pinned by:** `a_scope_a_blocker_and_the_guard_refuse_in_that_order` and the
-blocker's cases of `tests/router_nextgen.rs`.
+cases of `tests/navigation_blocker.rs`.
 
 ### A nested route is a run of the one stack, shown by an `Outlet`
 

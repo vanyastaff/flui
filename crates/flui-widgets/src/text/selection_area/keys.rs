@@ -6,7 +6,7 @@ use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Modifiers, NamedKey};
 
 use super::order::StepSize;
-use crate::support::has_any_command_modifier;
+use crate::command_modifiers::has_any_command_modifier;
 use crate::text::editable_text::{is_apple, is_word_jump_modifier};
 
 /// Where a key moves the end of a selection. `forward` is the way the texts read.

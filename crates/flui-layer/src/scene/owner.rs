@@ -15,7 +15,7 @@ use flui_painting::DisplayList;
 use smallvec::SmallVec;
 
 use self::patch::{Built, Patch, Scratch};
-pub use self::reclaim::{Applied, Reclaimed, ReleasedContents};
+pub use self::reclaim::{AppliedPatch, ReleasedContents, SpareStorage};
 use self::reclaim::{KEPT_CHUNK_ROOM, LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
 use self::slots::{SlotState, Slots};
 use super::content::{BoundaryContent, Chunk, ContentBuilder, ContentMark, EntryIndex};
@@ -455,7 +455,7 @@ impl SceneOwner {
 
     /// Takes back what [`ReleasedContents::reclaim`] kept, up to the owner's
     /// caps; the rest is freed. Nothing it takes holds a value of the scene.
-    pub fn restock(&mut self, mut reclaimed: Reclaimed) {
+    pub fn restock(&mut self, mut reclaimed: SpareStorage) {
         self.scratch.spares.absorb(&mut reclaimed.versions);
         let mut contents = reclaimed.contents;
         let room = SPARE_CONTENTS
@@ -729,7 +729,7 @@ impl SceneOwner {
     /// the version is unchanged, and the ids and content versions minted for
     /// the patch stay spent. What the refused operations published goes with
     /// what the owner releases next.
-    pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError> {
+    pub fn apply(&mut self, surface: SurfaceKey) -> Result<AppliedPatch, SceneError> {
         #[cfg(feature = "testing")]
         let planted = self.planted.take();
         #[cfg(not(feature = "testing"))]
@@ -859,7 +859,7 @@ impl SceneOwner {
         self.ops = ops;
         let mut released = self.released(folded);
         released.versions.extend(evicted);
-        Ok(Applied { id, released })
+        Ok(AppliedPatch { id, released })
     }
 }
 

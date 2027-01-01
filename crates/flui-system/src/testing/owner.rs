@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{
-    Abandoned, ActivityBridge, Completion, CompletionSource, HostBridge, OwnerJob, OwnerPoster,
-    OwnerScope, PendingCompletions, ProviderContext, RuntimeLocals, WindowRef,
+    AbandonedReason, ActivityBridge, Completion, CompletionSource, HostBridge, OwnerJob,
+    OwnerPoster, OwnerScope, PendingCompletions, ProviderContext, RuntimeLocals, WindowRef,
 };
 
 type Jobs = Arc<CrossThreadMutex<Vec<OwnerJob>>>;
@@ -78,7 +78,10 @@ impl TestOwner {
 
     /// `completion`'s outcome, running turns until it settles, or panic
     /// after ten seconds.
-    pub(crate) fn settle<T: 'static>(&self, mut completion: Completion<T>) -> Result<T, Abandoned> {
+    pub(crate) fn settle<T: 'static>(
+        &self,
+        mut completion: Completion<T>,
+    ) -> Result<T, AbandonedReason> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(outcome) = completion.poll() {

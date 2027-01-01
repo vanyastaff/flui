@@ -331,7 +331,7 @@ impl Future for FrameCompletionFuture {
             // nobody is listening on.
             //
             // Pinned by `a_frame_completing_while_poll_clones_the_waker_
-            // still_resolves_it` in `tests/integration_tests.rs`, which
+            // still_resolves_it` in `tests/frame_phases.rs`, which
             // opens the window deterministically with a hand-rolled
             // `RawWakerVTable` whose `clone` drives a frame, the only way a
             // frame can run inside that window: the future is `!Send`, so

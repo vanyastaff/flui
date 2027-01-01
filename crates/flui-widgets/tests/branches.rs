@@ -344,7 +344,7 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
 }
 
 /// What shows the branches of a run: `Branches`, or an `Outlet`.
-fn branches<C: flui_widgets::__derive::Branched>(
+fn branches<C: flui_widgets::__derive::BranchedRoute>(
     seen: &Rc<Seen>,
     page: impl Fn(&C, &dyn BuildContext) -> BoxedView + 'static,
 ) -> BoxedView {

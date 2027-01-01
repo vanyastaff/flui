@@ -17,7 +17,7 @@ use flui_layer::{
     SceneWriter, SurfaceKey, TextureUpdates,
 };
 use flui_painting::{Canvas, DisplayList, ShapedParagraph, paint::Paint, styling::Color};
-use flui_testing::perf::Held;
+use flui_testing::perf::BaselineHold;
 
 use crate::{baselines, paragraph};
 
@@ -188,7 +188,7 @@ fn row(text: &Arc<ShapedParagraph>, color: Color) -> DisplayList {
     canvas.finish()
 }
 
-fn hold(scenario: &str, counters: &RasterCounters) -> Held {
+fn hold(scenario: &str, counters: &RasterCounters) -> BaselineHold {
     baselines().hold(scenario, &flui_testing::raster_counters(counters))
 }
 

@@ -298,9 +298,7 @@ impl TryFrom<String> for TypeName {
     type Error = String;
 
     fn try_from(name: String) -> Result<Self, String> {
-        if (1..=64).contains(&name.chars().count())
-            && crate::build::util::xml::is_xml_name_text(&name)
-        {
+        if (1..=64).contains(&name.chars().count()) && crate::build::xml::is_xml_name_text(&name) {
             Ok(Self(name))
         } else {
             Err(format!(

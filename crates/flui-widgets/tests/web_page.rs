@@ -16,7 +16,7 @@ use flui_platform::testing::{PageCall, ScriptedEngine};
 use flui_platform::web_page::{
     GoingBy, Loading, PageEngine, PageStep, PageTarget, WebPageCapability, WebPageRules, WebPages,
 };
-use flui_platform::{Told, Unsupported, UnsupportedReason};
+use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_widgets::prelude::*;
@@ -86,9 +86,9 @@ impl StatelessView for Title {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         self.1.titles.set(self.1.titles.get() + 1);
         Text::new(match self.0.title().get(ctx) {
-            Told::Is(title) => format!("Title: {title}"),
-            Told::NotYet => "Title: none yet".to_owned(),
-            Told::Never => "Title: never".to_owned(),
+            EngineFact::Is(title) => format!("Title: {title}"),
+            EngineFact::NotYet => "Title: none yet".to_owned(),
+            EngineFact::Never => "Title: never".to_owned(),
         })
     }
 }
@@ -482,7 +482,7 @@ impl ViewState<Opens> for () {
 #[derive(Clone, StatefulView)]
 struct ShowsWhatIsThere {
     page: WebPage,
-    titles: Rc<RefCell<Vec<Told<Rc<str>>>>>,
+    titles: Rc<RefCell<Vec<EngineFact<Rc<str>>>>>,
 }
 
 impl StatefulView for ShowsWhatIsThere {
@@ -540,7 +540,10 @@ fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     host.attach_to(other, &shows).expect("a fresh window");
     frames(&mut host);
     assert_eq!(engine.pages().len(), 1);
-    assert_eq!(titles.borrow().last(), Some(&Told::Is("/help".into())));
+    assert_eq!(
+        titles.borrow().last(),
+        Some(&EngineFact::Is("/help".into()))
+    );
 
     let first = host.primary_window();
     assert!(host.request_close(first, flui_view::CloseReason::User));
@@ -549,7 +552,10 @@ fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
         .page()
         .navigate(GUIDE, GoingBy::Link { pressed: true });
     frames(&mut host);
-    assert_eq!(titles.borrow().last(), Some(&Told::Is("/guide".into())));
+    assert_eq!(
+        titles.borrow().last(),
+        Some(&EngineFact::Is("/guide".into()))
+    );
 }
 
 /// A widget that is given another page shows that one, and lets go of the first.

@@ -41,7 +41,7 @@ use flui_protocol::{
     act::ActOutcome, act::ActionabilityParams, clock::ClockParams, clock::ClockState,
     events::AnnouncementJournal, events::AnnouncementsParams, geometry::LogicalInsets,
     geometry::LogicalRect, geometry::LogicalSize, input::InputParams, input::InputPath,
-    input::Journal, input::JournalParams, input::Released, inspect::InspectParams,
+    input::Journal, input::JournalParams, input::ReleasedInput, inspect::InspectParams,
     inspect::InspectReading, locator::DerivedLocator, locator::LocateParams,
     locator::LocatorParams, locator::Matches, log::LogJournal, log::LogParams, overlay::BuildState,
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
@@ -548,9 +548,9 @@ impl Serve for method::InputReleaseActions {
 
     /// Lets go what the call's lease holds once the work queued before it has run.
     fn serve(
-        ctx: &mut ServeContext<'_, Released, hold::Input>,
+        ctx: &mut ServeContext<'_, ReleasedInput, hold::Input>,
         _: WindowParams,
-    ) -> Answer<Released> {
+    ) -> Answer<ReleasedInput> {
         let through = ctx.held.through();
         ctx.runtime.queue_release(ctx.state, through, ctx.park());
         Answer::Later

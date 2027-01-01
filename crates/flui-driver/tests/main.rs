@@ -26,7 +26,8 @@ mod emulation;
 #[cfg(any(unix, windows))]
 mod events;
 mod explore;
-// The tests `Found::to_test` writes from failures of the shop, compiled and run here as they were written.
+// The tests `FoundDefect::to_test` writes from failures of the shop, compiled and run here as they
+// were written.
 #[rustfmt::skip]
 mod explore_generated;
 #[rustfmt::skip]

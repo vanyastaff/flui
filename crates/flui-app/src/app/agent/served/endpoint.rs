@@ -15,7 +15,7 @@ use std::time::Duration;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::session::Epoch;
-use flui_runtime::agent::{Refused, Service, ServiceConfig};
+use flui_runtime::agent::{AcceptRefusal, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{
@@ -280,7 +280,7 @@ fn admit(
     let session = match service.accept(Instant::now()) {
         Ok(session) => session,
         Err(refused) => {
-            if refused == Refused::Full {
+            if refused == AcceptRefusal::Full {
                 super::trace(|| {
                     tracing::debug!("agent endpoint full; closing a connection unread");
                 });

@@ -37,7 +37,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::{BSTR, HRESULT, Interface};
 
 use flui_protocol::tree::{ElementId, Node, OUTLINE_TEXT_LIMIT, Rect, Tree};
-use flui_protocol::wire::Checked;
+use flui_protocol::wire::CheckedState;
 
 use crate::error::Result;
 use crate::lane::walk::{self, Properties, Provider, ProviderError};
@@ -287,9 +287,9 @@ impl Reader<'_> {
         }
         if self.flag(UIA_IsTogglePatternAvailablePropertyId) == Some(true) {
             node.checked = match self.integer(UIA_ToggleToggleStatePropertyId) {
-                Some(0) => Some(Checked::False),
-                Some(1) => Some(Checked::True),
-                Some(2) => Some(Checked::Mixed),
+                Some(0) => Some(CheckedState::False),
+                Some(1) => Some(CheckedState::True),
+                Some(2) => Some(CheckedState::Mixed),
                 _ => None,
             };
         }

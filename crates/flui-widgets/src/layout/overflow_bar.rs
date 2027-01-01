@@ -9,7 +9,7 @@ use flui_view::BoxedView;
 use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
 use crate::Directionality;
-use crate::support::generic_render_view_element;
+use crate::generic_render_view::generic_render_view_element;
 
 /// Lays its children out in a row when the row, with [`spacing`](Self::spacing) between each
 /// two children, fits the width it is given, and otherwise in a column of the same children,

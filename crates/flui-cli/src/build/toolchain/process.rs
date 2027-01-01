@@ -34,7 +34,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::not_started;
+use crate::build::toolchain::not_started;
 
 /// Run `command` to completion with the terminal as its stdout and stderr.
 ///

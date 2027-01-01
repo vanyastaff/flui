@@ -9,7 +9,7 @@ use flui_painting::styling::Color;
 use flui_testing::FrameReport;
 use flui_testing::heap::HeapCounts;
 use flui_testing::perf::Cost;
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     ColoredBox, CustomScrollView, ListWheelController, ListWheelScrollView, ScrollController,
@@ -38,7 +38,8 @@ fn item(index: usize) -> impl IntoView {
 
 /// The work and the cost of [`MEASURED`] frames of `list` after `go` has sent it one item on.
 fn moved(list: impl IntoView, go: impl FnOnce(Duration, SharedCurve)) -> (FrameReport, Cost) {
-    let mut t: Tester<Headless<Unobserved>> = Tester::mount_unobserved(list, TestWindow::default());
+    let mut t: Tester<Headless<UnobservedWindow>> =
+        Tester::mount_unobserved(list, TestWindow::default());
     for _ in 0..3 {
         t.pump();
     }

@@ -683,7 +683,7 @@ ids! {
 /// The form a generational domain's packed key takes: the slot bits it gives
 /// a key and what sits above them. Two forms exist, [`PlainKey`] and
 /// [`SealedKey`]; the private supertrait keeps a third out of every crate.
-pub trait KeyForm: form::Closed {
+pub trait KeyForm: form::ClosedId {
     /// The low bits of a key that hold its slot.
     const SLOT_BITS: u32;
 }
@@ -693,7 +693,7 @@ mod form {
     use core::fmt;
     use core::num::NonZeroU64;
 
-    pub trait Closed: 'static {
+    pub trait ClosedId: 'static {
         /// The word of the 0-based `slot`'s first key that no arena minted:
         /// `GenId::new`'s.
         #[track_caller]
@@ -731,7 +731,7 @@ impl KeyForm for SealedKey {
     const SLOT_BITS: u32 = SEALED_SLOT_BITS;
 }
 
-impl form::Closed for PlainKey {
+impl form::ClosedId for PlainKey {
     #[track_caller]
     fn first_word(slot: u32) -> core::num::NonZeroU64 {
         pack_generational(slot, Generation::FIRST)
@@ -755,7 +755,7 @@ impl form::Closed for PlainKey {
     }
 }
 
-impl form::Closed for SealedKey {
+impl form::ClosedId for SealedKey {
     #[track_caller]
     fn first_word(slot: u32) -> core::num::NonZeroU64 {
         pack_sealed(0, Count::FIRST, slot)
@@ -935,7 +935,7 @@ impl<T: GenDomain> GenId<T> {
         assert!(n >= 1, "GenId::new requires n >= 1 (1-based index); got 0");
         let index = u32::try_from(n - 1)
             .expect("GenId::new index overflows u32; tree exceeds u32::MAX slots");
-        Self(<T::Key as form::Closed>::first_word(index), PhantomData)
+        Self(<T::Key as form::ClosedId>::first_word(index), PhantomData)
     }
 
     /// The 0-based slab slot index packed into this id.
@@ -1094,13 +1094,13 @@ fn marker_name<T>() -> &'static str {
 
 impl<T: GenDomain> Debug for GenId<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        <T::Key as form::Closed>::fmt_debug(self.0.get(), marker_name::<T>(), f)
+        <T::Key as form::ClosedId>::fmt_debug(self.0.get(), marker_name::<T>(), f)
     }
 }
 
 impl<T: GenDomain> Display for GenId<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        <T::Key as form::Closed>::fmt_display(self.0.get(), marker_name::<T>(), f)
+        <T::Key as form::ClosedId>::fmt_display(self.0.get(), marker_name::<T>(), f)
     }
 }
 
@@ -1108,7 +1108,7 @@ impl<T: GenDomain> Display for GenId<T> {
 impl<T: GenDomain> TreeId for GenId<T> {
     #[inline]
     fn debug_value(self) -> u64 {
-        <T::Key as form::Closed>::debug_value(self.0.get())
+        <T::Key as form::ClosedId>::debug_value(self.0.get())
     }
 }
 

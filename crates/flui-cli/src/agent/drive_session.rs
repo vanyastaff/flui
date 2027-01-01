@@ -28,7 +28,7 @@ use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{self, Hold, Method as _, MethodRow, SessionClose};
 use flui_protocol::report::Report;
-use flui_protocol::session::{ClientRole, Closed, Epoch, HelloReply};
+use flui_protocol::session::{ClientRole, CloseReply, Epoch, HelloReply};
 use serde_json::Value;
 
 use super::serving::{
@@ -514,7 +514,7 @@ struct End {
 enum Why {
     Closed {
         asked: Answering,
-        closed: Closed,
+        closed: CloseReply,
     },
     AppWent(String),
     /// The endpoint that asked for them is gone.

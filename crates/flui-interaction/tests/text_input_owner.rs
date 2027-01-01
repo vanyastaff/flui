@@ -826,8 +826,7 @@ fn pull_host_focus_store_none_panic_retries_on_close_and_drop() {
 }
 
 #[test]
-fn push_platform_stale_enable_does_not_clobber_platform_enabled_after_reentrant_detach_and_failed_reenable()
- {
+fn late_enable_does_not_undo_a_reentrant_detach() {
     // Case 1: Inner reentrant detach + failing re-enable leaves `platform_enabled == false`,
     // and the stale outer enable return must not overwrite it to `true`.
     {

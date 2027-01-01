@@ -8,12 +8,12 @@ use flui_protocol::act::{ActOutcome, EffectKind};
 use flui_protocol::emulation::{EmulationParams, TextScale};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
-    ActionSequence, InputParams, InputPolicy, Journal, JournalParams, PressKeysParams, Released,
-    TapParams,
+    ActionSequence, InputParams, InputPolicy, Journal, JournalParams, PressKeysParams,
+    ReleasedInput, TapParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, Target};
 use flui_protocol::log::{LogJournal, LogParams};
-use flui_protocol::method::{self, Addressed as _, Method, WindowMethod};
+use flui_protocol::method::{self, Method, TargetsWindow as _, WindowMethod};
 use flui_protocol::session::{Placement, WindowParams};
 use flui_protocol::tree::{Preorder, ReadParams, ReadQuery, Tree, WindowId};
 use flui_protocol::wait::{Condition, SettledParams, WaitOutcome};
@@ -480,7 +480,7 @@ impl<'d> Window<'d> {
     /// # Errors
     ///
     /// When the app cannot answer.
-    pub fn release_input(&mut self) -> Result<Released> {
+    pub fn release_input(&mut self) -> Result<ReleasedInput> {
         self.driver
             .agent::<method::InputReleaseActions>(WindowParams::new(self.id), Duration::ZERO)
     }

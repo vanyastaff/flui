@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flui_platform::capability::Abandoned;
+use flui_platform::capability::AbandonedReason;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
 use flui_platform::sound::{SoundCapability, SystemSound};
 use flui_platform::testing::RecordedSounds;
@@ -235,7 +235,7 @@ fn a_binding_hears_the_system_in_order_and_unbinds_when_dropped() {
     let _ = host.pump(Duration::ZERO);
     assert_eq!(
         settled(&mut host, pending),
-        Err(Abandoned::ProviderDropped),
+        Err(AbandonedReason::ProviderDropped),
         "what still waited ends"
     );
 }
@@ -310,7 +310,7 @@ fn past_its_bound_the_oldest_waiting_call_ends() {
     let _ = host.pump(Duration::ZERO);
     assert_eq!(
         settled(&mut host, oldest),
-        Err(Abandoned::ProviderDropped),
+        Err(AbandonedReason::ProviderDropped),
         "the oldest call ends past the bound"
     );
     system.send(ShortcutEvent::Pressed(id("record")));

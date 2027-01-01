@@ -22,8 +22,8 @@ use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
 use flui_runtime::owner::{OwnerHost, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::settledness::{HostHalf, TURNS_AT_ONE_INSTANT, Unsettled};
-use flui_runtime::sink::{FrameSettlement, Settled, SubmitVerdict};
+use flui_runtime::settledness::{HostHalf, TURNS_AT_ONE_INSTANT, UnsettledCauses};
+use flui_runtime::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
@@ -161,7 +161,7 @@ fn run_until_idle(
 ) -> (UiRuntime, Held, Leased) {
     let (mut runtime, held, window) = mounted;
     // Run turns at each wake until nothing is listed, as a host's loop does.
-    let mut half = Unsettled::new(clock.now());
+    let mut half = UnsettledCauses::new(clock.now());
     for _ in 0..16 {
         let next = half.wake().map_or(Duration::from_millis(16), |wake| {
             wake.saturating_duration_since(clock.now())
@@ -171,7 +171,7 @@ fn run_until_idle(
             &mut SampledClock(clock.now()),
             &mut ScriptedSink::always_presents().with_size(40, 40),
         );
-        half = Unsettled::new(clock.now());
+        half = UnsettledCauses::new(clock.now());
         runtime.unsettled(&mut half);
         if half.is_empty() {
             break;
@@ -224,20 +224,20 @@ fn only_a_complete_half_of_test_causes_ends_a_wait_idle() {
     let clock = ManualClock::new();
     let (mut runtime, _agent, window) = idle_runtime(&clock, true);
     let now = clock.now();
-    let mut held = Unsettled::new(now);
+    let mut held = UnsettledCauses::new(now);
     held.test(UnsettledReason::Background, None);
-    let mut outside = Unsettled::new(now);
+    let mut outside = UnsettledCauses::new(now);
     outside.outside(UnsettledReason::Background, None);
 
     struct Row {
         name: &'static str,
-        half: Option<Unsettled>,
+        half: Option<UnsettledCauses>,
         idle: bool,
     }
     let rows = [
         Row {
             name: "complete, nothing listed",
-            half: Some(Unsettled::new(now)),
+            half: Some(UnsettledCauses::new(now)),
             idle: true,
         },
         Row {
@@ -308,7 +308,7 @@ fn a_wait_for_input_is_never_idle() {
     let press = Condition::Input(InputCount::new(InputKind::PointerDown, 1));
     let mut reply = wait_until(&window, press, 50);
     let _ = runtime.drain_owner_inbox();
-    let nothing = Unsettled::new(clock.now());
+    let nothing = UnsettledCauses::new(clock.now());
     runtime.answer_settled(clock.now(), HostHalf::Complete(&nothing));
     assert!(reply.try_take().is_none(), "the wait holds out");
     clock.advance(Duration::from_millis(50));
@@ -392,7 +392,7 @@ fn a_timer_that_re_arms_at_the_same_instant_ends_the_wait_after_the_turn_bound()
     // The timer is due at `now` and the redraw is the next turn's; the scenario's step is not
     // due, and held work is no turn's.
     let listed_at = |now| {
-        let mut listed = Unsettled::new(now);
+        let mut listed = UnsettledCauses::new(now);
         listed.deadline(UnsettledReason::Timer, None, now);
         listed.deadline(
             UnsettledReason::ScenarioStep,
@@ -539,14 +539,14 @@ fn a_queued_frame_s_settlement_answers_a_settled_wait_with_no_turn_after_it() {
 
     // Turns at each wake, every queued frame settled after its turn, until nothing is listed.
     let mut emptied_by_a_settlement = false;
-    let mut half = Unsettled::new(clock.now());
+    let mut half = UnsettledCauses::new(clock.now());
     for _ in 0..16 {
         let next = half.wake().map_or(Duration::from_millis(16), |wake| {
             wake.saturating_duration_since(clock.now())
         });
         clock.advance(next);
         let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
-        let mut after_turn = Unsettled::new(clock.now());
+        let mut after_turn = UnsettledCauses::new(clock.now());
         runtime.unsettled(&mut after_turn);
         for epoch in sink.epochs.drain(..) {
             let applied = runtime.settle_frame(FrameSettlement::new(
@@ -554,9 +554,9 @@ fn a_queued_frame_s_settlement_answers_a_settled_wait_with_no_turn_after_it() {
                 epoch,
                 SubmitVerdict::Presented,
             ));
-            assert_eq!(applied, Settled::Applied);
+            assert_eq!(applied, SettleOutcome::Applied);
         }
-        half = Unsettled::new(clock.now());
+        half = UnsettledCauses::new(clock.now());
         runtime.unsettled(&mut half);
         if half.is_empty() {
             emptied_by_a_settlement = !after_turn.is_empty();
@@ -582,7 +582,7 @@ fn listed(
     runtime: &UiRuntime,
     clock: &ManualClock,
 ) -> Vec<(UnsettledReason, ClearedBy, Option<WindowId>)> {
-    let mut half = Unsettled::new(clock.now());
+    let mut half = UnsettledCauses::new(clock.now());
     runtime.unsettled(&mut half);
     half.causes()
         .map(|cause| (cause.reason, cause.cleared_by, cause.window))
@@ -654,7 +654,7 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
     runtime
         .attach_root_widget(&flui_widgets::ActivityIndicator::new())
         .expect("mount an indicator that turns for ever");
-    let mut half = Unsettled::new(clock.now());
+    let mut half = UnsettledCauses::new(clock.now());
     let mut sink = queueing();
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
     let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
@@ -672,7 +672,7 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
         presentation_id: runtime.presentation_id(),
     };
     let drawn = FrameSettlement::new(address, sink.epochs[0], SubmitVerdict::Presented);
-    assert_eq!(runtime.settle_frame(drawn), Settled::Applied);
+    assert_eq!(runtime.settle_frame(drawn), SettleOutcome::Applied);
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
     assert_eq!(half.wake(), Some(clock.now()));
 }
@@ -698,7 +698,7 @@ fn a_floor_the_host_does_not_owe_is_neither_listed_nor_woken_for() {
         let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
         assert_eq!(sink.epochs.len(), 1, "the frame is in flight");
 
-        let mut half = Unsettled::new(clock.now());
+        let mut half = UnsettledCauses::new(clock.now());
         runtime.unsettled(&mut half);
         let floor_listed = half.causes().any(|cause| {
             cause.reason == UnsettledReason::Timer && cause.window == Some(window.id())
@@ -743,7 +743,7 @@ fn an_agent_frame_drives_a_frame_only_of_a_window_that_can_be_seen() {
     };
     // The redraw flag, whether the half wakes at once, and the causes it lists.
     let asked = |runtime: &UiRuntime| {
-        let mut half = Unsettled::new(clock.now());
+        let mut half = UnsettledCauses::new(clock.now());
         runtime.unsettled(&mut half);
         (
             runtime.needs_redraw(),
@@ -981,7 +981,7 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
                     "{}: the settlement's failure continues",
                     row.name
                 );
-                assert_eq!(applied, Settled::Applied, "{}", row.name);
+                assert_eq!(applied, SettleOutcome::Applied, "{}", row.name);
             }
             Err(payload) => {
                 assert!(

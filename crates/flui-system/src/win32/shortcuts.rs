@@ -392,7 +392,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use flui_platform::capability::Abandoned;
+    use flui_platform::capability::AbandonedReason;
     use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -429,7 +429,7 @@ mod tests {
 
     /// The next event `binding` hears, after the owner's turns.
     fn next(owner: &TestOwner, binding: &ShortcutBinding) -> ShortcutEvent {
-        let landed: Rc<RefCell<Option<Result<ShortcutEvent, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<ShortcutEvent, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         binding
             .next()
@@ -546,7 +546,7 @@ mod tests {
         hotkeys.table.pressed(second_id);
         assert_eq!(next(&owner, &second), ShortcutEvent::Pressed(id("same")));
         assert_eq!(second.dropped(), 0);
-        let landed: Rc<RefCell<Option<Result<ShortcutEvent, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<ShortcutEvent, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         second
             .next()

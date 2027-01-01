@@ -191,7 +191,7 @@ impl Key {
 /// What types one grapheme cluster of a text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Typed {
+pub enum ClusterInput {
     /// A key, pressed and released.
     Key(Key),
     /// A cluster no one key types, inserted as an input method commits it.
@@ -203,7 +203,7 @@ pub enum Typed {
 /// # Errors
 ///
 /// The first control character other than those, which nothing types.
-pub fn typed(text: &str) -> Result<Vec<Typed>, char> {
+pub fn typed(text: &str) -> Result<Vec<ClusterInput>, char> {
     let segmenter = const { GraphemeClusterSegmenter::new() };
     let boundaries: Vec<usize> = segmenter.segment_str(text).collect();
     boundaries
@@ -218,7 +218,10 @@ pub fn typed(text: &str) -> Result<Vec<Typed>, char> {
             if let Some(control) = name.chars().find(|c| c.is_control()) {
                 return Err(control);
             }
-            Ok(Key::named(name).map_or_else(|| Typed::Inserted(cluster.to_owned()), Typed::Key))
+            Ok(Key::named(name).map_or_else(
+                || ClusterInput::Inserted(cluster.to_owned()),
+                ClusterInput::Key,
+            ))
         })
         .collect()
 }

@@ -54,7 +54,7 @@ let help = WebPage::open(ctx, HttpUrl::try_new("https://flui.rs/help")?, WebPage
 // in `build`
 WebView::new(&help).placeholder(Spinner::new())
 
-help.shown().get(ctx);        // Told<Shown>: Shown::{Address(HttpUrl), Text}, of what is shown and not of what was asked for
+help.shown().get(ctx);        // Told<WebContent>: WebContent::{Address(HttpUrl), Text}, of what is shown and not of what was asked for
 help.title().get(ctx);        // Told<Rc<str>>
 help.can_go_back().get(ctx);  // Told<bool>, as can_go_forward
 help.loading().get(ctx);      // Loading::{Idle, Started, Finished, Failed(why), Refused(address)}

@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
-use flui_platform::transfer::data::{
-    TransferError, TransferFormat, TransferLimits, TransferPayload,
-};
+use flui_platform::transfer::{TransferError, TransferFormat, TransferLimits, TransferPayload};
 
 use crate::clipboard::apple::markup::{unmarked, unmarked_text};
 use crate::clipboard::apple::media_type_of;
@@ -339,7 +337,7 @@ pub(super) fn payload(
             }
             limits.enforce(list.len() as u64)?;
             TransferPayload::Custom {
-                mime: flui_platform::transfer::data::Mime::new("text/uri-list"),
+                mime: flui_platform::transfer::Mime::new("text/uri-list"),
                 bytes: Arc::from(list.into_bytes()),
             }
         }

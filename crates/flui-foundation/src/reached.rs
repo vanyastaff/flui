@@ -2,7 +2,7 @@
 //!
 //! A mark is for code that a match makes reachable from every program although
 //! few programs make the value it is for. The place that makes the value marks
-//! a [`Reached`], and the code behind the match asks for the mark. Where the
+//! a [`ReachedMark`], and the code behind the match asks for the mark. Where the
 //! whole program is optimised at once (`lto = "fat"`) and nothing in it makes
 //! the value, the optimiser sees a mark nobody sets, and the code behind the
 //! question is left out of the binary. Any other build keeps the code and runs
@@ -12,12 +12,12 @@
 //! that forgets to, as `flui-painting` does for a display list's payloads.
 //!
 //! ```
-//! use flui_foundation::reached::Reached;
+//! use flui_foundation::reached::ReachedMark;
 //!
 //! /// A drawing few programs record.
 //! struct Rare(u32);
 //!
-//! static RARE_MADE: Reached = Reached::new();
+//! static RARE_MADE: ReachedMark = ReachedMark::new();
 //!
 //! fn make(size: u32) -> Rare {
 //!     RARE_MADE.mark();
@@ -44,9 +44,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// handed to another thread carries it there: whatever hands the value over
 /// orders all that came before it, the mark included, ahead of the read.
 #[derive(Debug, Default)]
-pub struct Reached(AtomicBool);
+pub struct ReachedMark(AtomicBool);
 
-impl Reached {
+impl ReachedMark {
     /// A place not come to yet.
     #[must_use]
     pub const fn new() -> Self {

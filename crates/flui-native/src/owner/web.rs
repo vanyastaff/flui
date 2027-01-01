@@ -33,7 +33,7 @@ use crate::{
     owner::signal::OwnerSignal, owner::window_delivery::WindowDelivery, platform::AppHandler,
     platform::Platform,
 };
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences, WindowIdMint};
 

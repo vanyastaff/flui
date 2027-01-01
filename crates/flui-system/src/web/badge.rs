@@ -14,7 +14,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 
 use super::page::{Page, call_promise, method};
-use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarCapability};
+use crate::taskbar::{EntryState, TaskbarBackend, TaskbarCapabilities, TaskbarCapability};
 
 /// The largest count a JavaScript number holds exactly
 /// (`Number.MAX_SAFE_INTEGER`); a larger one is shown as this.
@@ -74,7 +74,7 @@ impl TaskbarBackend for WebBadge {
         }
     }
 
-    fn honours(&self) -> Honoured {
-        Honoured::new(false, false, true, false)
+    fn honours(&self) -> TaskbarCapabilities {
+        TaskbarCapabilities::new(false, false, true, false)
     }
 }

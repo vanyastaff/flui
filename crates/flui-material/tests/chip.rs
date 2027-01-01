@@ -297,9 +297,9 @@ fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
 #[test]
 fn a_filter_chip_announces_its_selection_as_pressed() {
     use flui_material::FilterChip;
-    use flui_protocol::wire::Checked;
+    use flui_protocol::wire::CheckedState;
 
-    for (selected, pressed) in [(true, Checked::True), (false, Checked::False)] {
+    for (selected, pressed) in [(true, CheckedState::True), (false, CheckedState::False)] {
         let mut t = Tester::mount_in(
             themed(
                 FilterChip::new(Text::new("Vegetarian"))

@@ -60,7 +60,7 @@ use crate::shortcuts::{
     GlobalShortcuts, Shortcut, ShortcutBackend, ShortcutEvent, ShortcutFeed, ShortcutHold,
 };
 use crate::status_icon::StatusIcons;
-use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
+use crate::taskbar::{EntryState, TaskbarBackend, TaskbarCapabilities, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
 pub use notifications::ScriptedNotifications;
@@ -299,21 +299,21 @@ impl UserDirBackend for ScriptedUserDirs {
 #[derive(Clone, Debug)]
 pub struct ScriptedTaskbar {
     shown: Rc<RefCell<Vec<EntryState>>>,
-    honours: Rc<Cell<Honoured>>,
+    honours: Rc<Cell<TaskbarCapabilities>>,
 }
 
 impl Default for ScriptedTaskbar {
     fn default() -> Self {
         Self {
             shown: Rc::default(),
-            honours: Rc::new(Cell::new(Honoured::new(true, true, true, true))),
+            honours: Rc::new(Cell::new(TaskbarCapabilities::new(true, true, true, true))),
         }
     }
 }
 
 impl ScriptedTaskbar {
     /// Honour `honours` from now on; every part, confirmed, until then.
-    pub fn set_honours(&self, honours: Honoured) {
+    pub fn set_honours(&self, honours: TaskbarCapabilities) {
         self.honours.set(honours);
     }
 
@@ -329,7 +329,7 @@ impl TaskbarBackend for ScriptedTaskbar {
         self.shown.borrow_mut().push(state);
     }
 
-    fn honours(&self) -> Honoured {
+    fn honours(&self) -> TaskbarCapabilities {
         self.honours.get()
     }
 }

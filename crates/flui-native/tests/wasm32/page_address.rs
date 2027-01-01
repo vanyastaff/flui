@@ -4,7 +4,7 @@
 //! of the display probe's page.
 //! Runs on Node in the wasm lane; nothing here touches a real browser.
 
-use flui_platform::{Launch, OpenTarget, Opened};
+use flui_platform::{Launch, OpenTarget, OpenedItems};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -56,7 +56,7 @@ async fn web_the_page_address_is_the_link_it_launched_with() {
 
     assert_eq!(
         running.log.opens(),
-        [Opened::bounded([href.to_owned()], [], OpenTarget::Application, Launch::Cold).0],
+        [OpenedItems::bounded([href.to_owned()], [], OpenTarget::Application, Launch::Cold).0],
         "the page's address is reported once, as a cold link"
     );
     let calls = running.log.calls();

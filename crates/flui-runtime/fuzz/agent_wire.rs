@@ -11,7 +11,7 @@
 
 #![cfg_attr(fuzzing, no_main)]
 
-#[path = "../tests/support/agent_wire.rs"]
+#[path = "../tests/common/agent_wire.rs"]
 mod agent_wire;
 
 /// The byte that ends a chunk: no JSON text holds it, so a seed stays readable and the
