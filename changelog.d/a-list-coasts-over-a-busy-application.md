@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-widgets`**: a fling, a turn of the wheel and a scroll by key go on for up to 240 ms while the
+- **`flui-widgets`**: a fling, a turn of the wheel and `animate_to` go on for up to 240 ms while the
   application is busy, on Wayland, X11 and Windows: the raster thread moves the content, its pinned headers
   and the thumb of the scrollbar along the path of the run, with nothing to turn on. A scroll view under a
   `NestedScroll` of the application waits for it, as does a run with motion reduced
@@ -11,7 +11,7 @@
   scroll of a viewport along one. `flui-rendering` paints over it with `PaintContext::in_scrolled_space`, and
   `RenderObject::keeps_hits_at` lets a node keep a hit from content that went on by itself.
 - **`flui-rendering`**: `ScrollOffsetWriter::set_pixels_along` and `withdraw_path` state where a run goes on and take
-  it back, `ScrollPosition::track`, `track_shown` and `listen_offset` tell what follows, and a `ViewportOffset` of an
+  it back, `ScrollPosition::track`, `track_shown`, `takes_paths` and `listen_offset` tell what follows, and a `ViewportOffset` of an
   application takes part by `path_ahead` and `commit_track`. A sliver of an application whose picture changes with
   the offset otherwise than by moving along says so by `SliverGeometry::with_pose_by_offset`
   (`Hooks::posed_by_offset`), and its viewport waits for the frame.

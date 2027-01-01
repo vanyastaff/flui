@@ -252,6 +252,7 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
             None
         };
         self.scroll.offset.commit_track(track);
+        self.scroll.offset.set_posed_by_offset(false);
         if !ctx.has_children() {
             return Ok((size, false));
         }

@@ -384,6 +384,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         let pixels = self.scroll.offset.pixels();
         let track = self.way.commit(path, pixels, laid_out, self.range, ratio);
         self.scroll.offset.commit_track(track);
+        self.scroll.offset.set_posed_by_offset(self.way.is_posed());
     }
 
     /// Has the content stand where a pass that was not accepted left it.

@@ -119,7 +119,7 @@ and no row gets it (`RenderObject::keeps_hits_at`).
 
 ### Consequences
 
-- Good, because a UI thread that is late by up to 240 ms does not stop a fling, a wheel or a key scroll on Wayland,
+- Good, because a UI thread that is late by up to 240 ms does not stop a fling, a wheel or an animated scroll on Wayland,
   X11 and Windows, in every application, with nothing to turn on.
 - Good, because the same path lets the UI thread sleep during a coast, which another record may decide.
 - Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay nothing.
@@ -146,7 +146,7 @@ and no row gets it (`RenderObject::keeps_hits_at`).
 - `crates/flui-layer/src/track/path.rs` and `scroll.rs`: the samples against the runs they are taken from, the holds
   at the rows and at the ends, the snap against layout's.
 - `crates/flui-objects/src/sliver/viewport/way.rs`: the growth of the reserve, and where a track ends.
-- `crates/flui-widgets/tests/scroll_ahead.rs`: over a fling, an animation forward and back, a wheel and a key, each tick of
+- `crates/flui-widgets/tests/scroll_ahead.rs`: over a fling, an animation forward and back and a wheel, each tick of
   200 ms against the picture of a frame at that time, with headers of each kind, in each viewport; an input in the
   middle; content that changes under the run; what waits for the application.
 - `crates/flui-engine/tests/tracks.rs`: a raster thread over an owner that is blocked.

@@ -479,6 +479,8 @@ struct Ahead {
     /// that took another way between two frames has not reached the window. Nothing once the offset was
     /// written after that layout.
     shown: Option<Arc<ScrollTrack>>,
+    /// Whether the viewport draws something else at each offset, so that it follows no path.
+    is_posed: bool,
 }
 
 impl Ahead {
@@ -814,6 +816,15 @@ impl ScrollPosition {
     #[must_use]
     pub fn track_shown(&self) -> Option<Arc<ScrollTrack>> {
         self.inner.ahead.borrow().shown.clone()
+    }
+
+    /// Whether the viewport moves its content along a path stated with the offset
+    /// ([`ScrollOffsetWriter::set_pixels_along`]), as far as its last layout tells. One that holds a
+    /// sliver [posed by the offset](crate::constraints::SliverGeometry::posed_by_offset) waits for the
+    /// frame of each, and whoever moves it need not tell where it goes.
+    #[must_use]
+    pub fn takes_paths(&self) -> bool {
+        !self.inner.ahead.borrow().is_posed
     }
 
     /// Sets how a future `apply_viewport_dimension` call reconciles `pixels`
@@ -1398,6 +1409,10 @@ impl ViewportOffset for ScrollPosition {
 
     fn path_ahead(&self) -> Option<PathTrack> {
         self.inner.ahead.borrow().path.clone()
+    }
+
+    fn set_posed_by_offset(&mut self, is_posed: bool) {
+        self.inner.ahead.borrow_mut().is_posed = is_posed;
     }
 
     fn commit_track(&mut self, track: Option<Arc<ScrollTrack>>) {

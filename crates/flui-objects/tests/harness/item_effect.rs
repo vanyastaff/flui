@@ -493,7 +493,8 @@ fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
         for axis in AXES {
             assert_eq!(
                 geometry(kind, axis, Some(&effect)),
-                geometry(kind, axis, None),
+                // What it does to an item changes with the offset.
+                geometry(kind, axis, None).with_pose_by_offset(true),
                 "{kind:?} {axis:?}"
             );
         }

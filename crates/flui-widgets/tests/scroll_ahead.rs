@@ -16,7 +16,6 @@ use flui_foundation::geometry::{Offset, Point};
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_layer::TrackTime;
 use flui_painting::{DrawOp, styling::Color};
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerRole, PointerSample, PointerSource,
@@ -253,13 +252,6 @@ impl App {
         self.up(kind, 260.0);
     }
 
-    fn page_down(&mut self) {
-        let down = KeyState::Down(KeyPress::First);
-        let time = EventTime::from_nanos(self.now().as_nanos());
-        let event = KeyEvent::new(down, Key::Named(NamedKey::PageDown), Code::PageDown, time);
-        self.host.dispatch_key(event);
-    }
-
     fn animate(&mut self) {
         self.animate_to(900.0, 400);
     }
@@ -330,7 +322,6 @@ pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
     goes_on_alone("an animation", list, &App::animate, 10, 11);
     // The easing of a wheel lasts 150 ms.
     goes_on_alone("a wheel", list, &wheel, 2, 6);
-    goes_on_alone("a key", list, &App::page_down, 2, 4);
     goes_on_alone("a run back", list, &back, 10, 11);
     // No frame has shown a step of it, and the rows it is to show are there.
     goes_on_alone("a first frame", list, &short, 1, 8);

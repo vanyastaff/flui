@@ -173,6 +173,11 @@ impl WayAhead {
         self.track = None;
     }
 
+    /// Whether the last pass met a sliver [posed by the offset](SliverGeometry::posed_by_offset).
+    pub(super) const fn is_posed(&self) -> bool {
+        self.is_posed
+    }
+
     /// The track the content follows.
     pub(super) const fn track(&self) -> Option<&Arc<ScrollTrack>> {
         self.track.as_ref()

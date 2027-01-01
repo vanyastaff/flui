@@ -119,6 +119,12 @@ pub trait ViewportOffset: Debug {
         let _ = track;
     }
 
+    /// Told by the viewport after each layout that was accepted: whether its picture changes with the
+    /// offset otherwise than by moving along, so that a [path ahead](Self::path_ahead) is of no use to it.
+    fn set_posed_by_offset(&mut self, is_posed: bool) {
+        let _ = is_posed;
+    }
+
     /// The direction in which the user is trying to change `pixels`.
     fn user_scroll_direction(&self) -> ScrollDirection;
 

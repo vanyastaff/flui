@@ -1287,7 +1287,8 @@ impl ScrollOwner {
         failure: &mut FirstPanic,
     ) -> Option<PathTrack> {
         let shown = self.controller.position();
-        if run.viewport.to_bits() != shown.viewport_dimension().to_bits()
+        if !shown.takes_paths()
+            || run.viewport.to_bits() != shown.viewport_dimension().to_bits()
             || self.node.is_under_user_connection()
         {
             return None;

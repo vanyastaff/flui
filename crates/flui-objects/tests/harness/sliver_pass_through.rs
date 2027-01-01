@@ -286,6 +286,8 @@ fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden() {
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }
+            // The edge of a clip stays at the one of the viewport, past which its content is scrolled.
+            expected.posed_by_offset = name.starts_with("RenderSliverClip");
             assert_eq!(proxy, expected, "{name}");
         } else {
             assert_eq!(position.pixels(), 0.0, "{name}: the correction is dropped");
