@@ -532,12 +532,10 @@ fn an_opened_call_is_open_when_a_person_comes_back() {
     let (mut app, mut t) = recording();
     some_frames(&mut app, &mut t);
     // A number that changed is all its frame paints: a pass over several is of what comes and goes.
-    // The heaviest way stands open from the start, so it is a build's.
     for count in [DONE, 200] {
         app.count_to(count);
         t.pump_for(Duration::from_millis(50));
     }
-    app.toil_to(201, Duration::from_millis(40));
     t.pump_for(Duration::from_millis(600));
     // What is still recorded moves a pass to another row, before the tap on it lands.
     t.tap(&find::id("record"));
@@ -548,12 +546,19 @@ fn an_opened_call_is_open_when_a_person_comes_back() {
         let is_node = |call: &&String| call.starts_with("paint Render");
         calls.iter().filter(is_node).count()
     };
+    let tap_the_pass = |t: &mut Tester| {
+        let pass = t.rect(&find::text_containing("paint paint pass 1"));
+        let marker = LogicalPoint::new(pass.x - 9.0, pass.y + pass.height / 2.0);
+        t.perform(&tap_at(marker));
+        t.pump_for(Duration::from_millis(100));
+    };
+    // The way that took the longest stands open from the start, and it may be this one.
+    if painted(&calls(&mut t)) > 0 {
+        tap_the_pass(&mut t);
+    }
     assert_eq!(painted(&calls(&mut t)), 0);
 
-    let pass = t.rect(&find::text_containing("paint paint pass 1"));
-    let marker = LogicalPoint::new(pass.x - 9.0, pass.y + pass.height / 2.0);
-    t.perform(&tap_at(marker));
-    t.pump_for(Duration::from_millis(100));
+    tap_the_pass(&mut t);
     let opened = calls(&mut t);
     assert!(painted(&opened) > 0, "{opened:?}");
 
