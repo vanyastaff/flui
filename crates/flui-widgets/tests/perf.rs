@@ -444,8 +444,8 @@ fn perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation() {
 /// Red-check: paint the rows where the scroll puts them.
 /// ```diff
 /// /crates/flui-objects/src/sliver/viewport/core.rs
-/// -            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
-/// +            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by * 0.0, in_order);
+/// -            None => ctx.in_moved_space(by, in_order),
+/// +            None => ctx.in_moved_space(by * 0.0, in_order),
 /// ```
 #[test]
 fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
@@ -483,7 +483,7 @@ fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
 /// ```diff
 /// /crates/flui-objects/src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 #[test]

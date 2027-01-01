@@ -1,6 +1,7 @@
 //! The composer that replays paint fragments into the contents of the boundaries a pass paints,
 //! and the outcome it hands to `run_paint`.
 
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use flui_foundation::geometry::Offset;
 use flui_foundation::panic::drop_contained;
 use flui_layer::{
     BoundaryContent, ContentBuilder, ContentMark, EffectLayer, Entry, EntryIndex, Lineage,
-    Placement, SceneNodeId, SceneOp, SceneWriter,
+    Placement, SceneNodeId, SceneOp, SceneWriter, TransformTrack,
 };
 use flui_painting::DisplayList;
 use rustc_hash::FxHashSet;
@@ -266,7 +267,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             &FragmentOp::ChildAt { index, offset } => {
                 Some((index..index + 1, SplicedAt::Offset(offset)))
             }
-            &FragmentOp::ChildInOwnSpace(index) => Some((index..index + 1, SplicedAt::OwnSpace)),
+            &FragmentOp::ChildInOwnSpace(index, within) => {
+                Some((index..index + 1, SplicedAt::OwnSpace(within)))
+            }
             _ => None,
         }
     }
@@ -283,7 +286,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let (slots, offset) = match inside.get(groups)? {
             FragmentOp::Children(slots) => (slots.clone(), None),
             &FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
-            &FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
+            &FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, None),
             _ => return None,
         };
         let mut after = inside[groups + 1..].iter().take(groups + 1);
@@ -347,11 +350,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             }
             FragmentOp::Push(_)
             | FragmentOp::PushTransform(_)
-            | FragmentOp::PushMove(_)
+            | FragmentOp::PushMove(..)
             | FragmentOp::Pop
             | FragmentOp::Children(_)
             | FragmentOp::ChildAt { .. }
-            | FragmentOp::ChildInOwnSpace(_)
+            | FragmentOp::ChildInOwnSpace(..)
             | FragmentOp::Measured(_)
             | FragmentOp::Unplaced
             | FragmentOp::Unmeasured => {}
@@ -665,6 +668,12 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// The paint whose run is open in the innermost content.
     pub(super) fn open_visit(&mut self) -> Option<u64> {
         self.build().open_run.map(|visit| visit.id)
+    }
+
+    /// Names `track`, which moves a space opened now, for the sites in it.
+    pub(super) fn scrolls(&mut self, track: &Arc<TransformTrack>) -> NonZeroUsize {
+        self.work.scrolls.push(Arc::clone(track));
+        NonZeroUsize::new(self.work.scrolls.len()).unwrap_or(NonZeroUsize::MIN)
     }
 
     /// Keeps what a paint of `child` at `spot` added to the innermost content since it stood at

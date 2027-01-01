@@ -1,6 +1,7 @@
 //! `AnimationController` - The primary animation driver.
 
 mod admission;
+mod ahead;
 mod commands;
 mod completion;
 mod delivery;
@@ -12,6 +13,7 @@ mod policy;
 mod run;
 mod sample;
 
+pub use ahead::MotionSample;
 pub(crate) use motion::{ValuePublication, ValueSeam};
 use policy::MotionRunState;
 pub(crate) use policy::SettleReason;
@@ -461,6 +463,24 @@ impl AnimationController {
             .iter()
             .find_map(crate::VsyncRegistration::registry)?;
         Some(registry.frame())
+    }
+
+    /// The times of the presentation this controller's registry ticks for
+    /// ([`Vsync::screen_time`](crate::Vsync::screen_time)), while its runs move with the clock those are
+    /// on ([`Vsync::runs_in_real_time`](crate::Vsync::runs_in_real_time)).
+    #[must_use]
+    pub fn screen_time(&self) -> Option<Rc<dyn crate::ScreenTime>> {
+        let registry = self
+            .inner
+            .borrow()
+            .frame_routes
+            .iter()
+            .find_map(crate::VsyncRegistration::registry)?;
+        if registry.runs_in_real_time() {
+            registry.screen_time()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {

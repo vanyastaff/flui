@@ -1177,14 +1177,16 @@ fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
 /// The group lays each child out with the scroll offset and paint room the
 /// children before it left (`scroll_offset = max(0, s - scrolled)`,
 /// `remaining_paint_extent = 100 - calcPaint(0, scrolled)`), places each at
-/// the sum of the layout extents before it, scrolls their sum, 200, and paints
+/// the sum of the layout extents before it, or at its place in the content where it is not
+/// reached yet, scrolls their sum, 200, and paints
 /// the furthest paint end of a child, at most the remaining paint extent.
 #[test]
 fn harness_sliver_main_axis_group_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: the children paint min(60, 100) = 60, min(90, 40) = 40 and
-        // min(50, 0) = 0, laid out at 0, 60 and 100; the group paints 100 and
-        // caches min(200, 350) = 200.
+        // min(50, 0) = 0, laid out at 0 and 60; the third is not reached yet and stands where a
+        // scroll brings it in from, 60 + 90 = 150. The group paints 100 and caches
+        // min(200, 350) = 200.
         Case {
             name: "at the start",
             scroll: 0.0,
@@ -1192,10 +1194,10 @@ fn harness_sliver_main_axis_group_geometry_by_scroll_offset() {
             children: &[
                 full("b1", 0.0, 60.0),
                 full("b2", 60.0, 90.0),
-                full("b3", 100.0, 50.0),
+                full("b3", 150.0, 50.0),
             ],
         },
-        // s = 40: paints 20, 80 and 0, layout offsets 0, 20 and 100; the first
+        // s = 40: paints 20, 80 and 0, layout offsets 0 and 20, the third at 150 - 40; the first
         // box is scrolled 40.
         Case {
             name: "first child scrolled 40",
@@ -1204,7 +1206,7 @@ fn harness_sliver_main_axis_group_geometry_by_scroll_offset() {
             children: &[
                 full("b1", -40.0, 60.0),
                 full("b2", 20.0, 90.0),
-                full("b3", 100.0, 50.0),
+                full("b3", 110.0, 50.0),
             ],
         },
         // s = 100: the first child is gone (paint 0), the second paints 50

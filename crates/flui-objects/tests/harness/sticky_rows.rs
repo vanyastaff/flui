@@ -805,7 +805,7 @@ fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place()
 /// Red-check: show it in the space of the rows.
 /// ```diff
 /// src/sliver/band_parts.rs
-/// -            pass.show_in_own_space(slot);
+/// -            pass.show_in_own_space(slot, within);
 /// +            pass.show(slot, None);
 /// ```
 #[test]

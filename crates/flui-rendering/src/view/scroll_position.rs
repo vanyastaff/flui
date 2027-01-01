@@ -39,9 +39,11 @@
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_foundation::panic::commit;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
+use flui_layer::{PathTrack, ScrollTrack};
 use flui_scheduler::PostFrameHandle;
 use std::cell::RefCell;
 
@@ -466,9 +468,39 @@ impl FlushState {
     }
 }
 
+/// Where the run that moves a position goes on, and what its viewport made of that (ADR-0639).
+#[derive(Default)]
+struct Ahead {
+    /// From the offset written last.
+    path: Option<PathTrack>,
+    /// From the offset laid out last, for what goes along with the content while the path leads on.
+    track: Option<Arc<ScrollTrack>>,
+    /// What the window moves the content by since the last layout, whatever became of the path: a run
+    /// that took another way between two frames has not reached the window. Nothing once the offset was
+    /// written after that layout.
+    shown: Option<Arc<ScrollTrack>>,
+    /// Whether the viewport draws something else at each offset, so that it follows no path.
+    is_posed: bool,
+}
+
+impl Ahead {
+    /// Withdraws the path and the track, and says whether there was one.
+    fn withdraw(&mut self) -> bool {
+        let was = (self.path.take(), self.track.take());
+        was.0.is_some() || was.1.is_some()
+    }
+
+    /// As [`withdraw`](Self::withdraw), for an offset the window does not show yet.
+    fn withdraw_for_another_offset(&mut self) -> bool {
+        self.shown = None;
+        self.withdraw()
+    }
+}
+
 /// The heap-allocated state shared by every clone of a [`ScrollPosition`].
 struct Inner {
     state: RefCell<State>,
+    ahead: RefCell<Ahead>,
     /// `Listenable` sink — what `ScrollController::listenable()` and
     /// `AnimatedBuilder` subscribe to.
     notifier: ChangeNotifier,
@@ -510,6 +542,15 @@ impl Inner {
             .notify_listeners_with_recovery(&mut recovery.scope());
         self.notify_with_recovery(&mut recovery.scope());
         recovery.finish();
+    }
+
+    /// Withdraws the path and the track, and has the viewport that followed them lay out and paint
+    /// its content where it stands.
+    fn withdraw_path(&self) {
+        let withdrawn = self.ahead.borrow_mut().withdraw();
+        if withdrawn {
+            self.offset_listeners.notifier().notify_listeners();
+        }
     }
 
     /// Tells both listener channels, once each, and not the nodes that describe the position:
@@ -670,6 +711,7 @@ impl ScrollPosition {
                     },
                     ..State::zero()
                 }),
+                ahead: RefCell::new(Ahead::default()),
                 notifier: ChangeNotifier::new(),
                 offset_listeners: OffsetListeners::default(),
                 described: ChangeNotifier::new(),
@@ -758,6 +800,31 @@ impl ScrollPosition {
             max_scroll_extent: state.max_scroll_extent,
             viewport_dimension: state.viewport_dimension,
         }
+    }
+
+    /// What moves the content of the viewport since its last layout, while a run that stated its path
+    /// scrolls it ([`ScrollOffsetWriter::set_pixels_along`]): where the content stands on the screen
+    /// at a time, which a late frame finds ahead of [`pixels`](ViewportOffset::pixels).
+    #[must_use]
+    pub fn track(&self) -> Option<Arc<ScrollTrack>> {
+        self.inner.ahead.borrow().track.clone()
+    }
+
+    /// The track by which the window moves the content between two frames, which goes on until the next
+    /// layout though the run that stated it took another way since. `None` where the content stands as
+    /// laid out, and once the offset was written after that.
+    #[must_use]
+    pub fn track_shown(&self) -> Option<Arc<ScrollTrack>> {
+        self.inner.ahead.borrow().shown.clone()
+    }
+
+    /// Whether the viewport moves its content along a path stated with the offset
+    /// ([`ScrollOffsetWriter::set_pixels_along`]), as far as its last layout tells. One that holds a
+    /// sliver that [does not move along](crate::constraints::MovesAlong::NOT) waits for the
+    /// frame of each, and whoever moves it need not tell where it goes.
+    #[must_use]
+    pub fn takes_paths(&self) -> bool {
+        !self.inner.ahead.borrow().is_posed
     }
 
     /// Sets how a future `apply_viewport_dimension` call reconciles `pixels`
@@ -943,6 +1010,16 @@ impl ScrollPosition {
         self.inner.activity_notifier.listen_with_recovery(relay)
     }
 
+    /// Calls `listener` after each change of what the viewport shows for this position: of the offset,
+    /// and of the [`track`](Self::track) its content follows where the offset stays. Not of extents
+    /// alone, which [`listenable`](Self::listenable) tells.
+    pub fn listen_offset(
+        &self,
+        listener: flui_foundation::ListenerCallback,
+    ) -> flui_foundation::Subscription {
+        self.inner.offset_listeners.notifier().listen(listener)
+    }
+
     /// Returns an `Rc<dyn Listenable>` sharing this position's notification channel.
     /// Each call retains the same channel identity without allocating a new notifier.
     #[must_use]
@@ -1067,8 +1144,8 @@ impl fmt::Debug for ScrollOffsetWriter {
 }
 
 impl ScrollOffsetWriter {
-    /// Move the offset to `pixels`, unclamped, for `cause`, and notify both
-    /// listener channels when it changed (epsilon-guarded: a same-value
+    /// Move the offset to `pixels`, unclamped, for `cause`, withdraw the path of the run before, and
+    /// notify both listener channels when it changed (epsilon-guarded: a same-value
     /// write, or a value that is not finite, changes and notifies nothing).
     ///
     /// # Panics
@@ -1076,6 +1153,47 @@ impl ScrollOffsetWriter {
     /// Resumes the first panic of a listener, after every listener ran and
     /// with the new offset committed.
     pub fn set_pixels(&self, pixels: f64, cause: OffsetWriteCause) {
+        let withdrawn = (self.inner.ahead.borrow_mut()).withdraw_for_another_offset();
+        if !self.write(pixels, cause) && withdrawn {
+            self.inner.offset_listeners.notifier().notify_listeners();
+        }
+    }
+
+    /// Move the offset to `pixels` as a run does at each tick: as [`set_pixels`](Self::set_pixels)
+    /// does, with the way the run goes on from there. The raster side moves the content along it
+    /// while the next tick is late (ADR-0639). `None` says that nobody can tell it.
+    ///
+    /// # Panics
+    ///
+    /// As [`set_pixels`](Self::set_pixels).
+    pub fn set_pixels_along(&self, pixels: f64, path: Option<PathTrack>, cause: OffsetWriteCause) {
+        if path.is_none() || !pixels.is_finite() {
+            self.set_pixels(pixels, cause);
+            return;
+        }
+        // The track the content follows now stays until the layout this write asks for.
+        {
+            let mut ahead = self.inner.ahead.borrow_mut();
+            (ahead.path, ahead.shown) = (path, None);
+        }
+        if !self.write(pixels, cause) {
+            // A run that begins where the offset is has its way ahead to be laid out all the same.
+            self.inner.offset_listeners.notifier().notify_listeners();
+        }
+    }
+
+    /// Withdraw the path of a run that ended or is to be paced otherwise. The viewport lays its
+    /// content out where the offset stands.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a host a mark woke, with the path withdrawn.
+    pub fn withdraw_path(&self) {
+        self.inner.withdraw_path();
+    }
+
+    /// Commits `pixels` and notifies; whether it changed the offset.
+    fn write(&self, pixels: f64, cause: OffsetWriteCause) -> bool {
         // Every scroll step writes here, and a step allocates nothing, so the
         // write commits by hand rather than through an `Outbox`: the borrow
         // closes, with the new offset in place, before any listener runs,
@@ -1083,7 +1201,7 @@ impl ScrollOffsetWriter {
         {
             let mut state = self.inner.state.borrow_mut();
             if !pixels.is_finite() || (state.pixels - pixels).abs() <= f64::EPSILON {
-                return;
+                return false;
             }
             state.pixels = pixels;
             state.before_corrections = None;
@@ -1092,6 +1210,7 @@ impl ScrollOffsetWriter {
         // After the listeners: a subscriber is user code, and the state it
         // reads back is committed.
         tracing::trace!(pixels, ?cause, "scroll offset written");
+        true
     }
 
     /// Say the same content by another offset: it now ranges over `0..=max_scroll_extent`, and
@@ -1108,6 +1227,7 @@ impl ScrollOffsetWriter {
         if !(pixels.is_finite() && max_scroll_extent.is_finite() && max_scroll_extent >= 0.0) {
             return;
         }
+        let _ = (self.inner.ahead.borrow_mut()).withdraw_for_another_offset();
         let extents_changed = {
             let mut state = self.inner.state.borrow_mut();
             // Before the offset, which may stand past them, pulled there by a finger.
@@ -1285,6 +1405,20 @@ impl ViewportOffset for ScrollPosition {
         // listeners (ADR-0051: anchor correction is not a scroll).
         self.inner.state.borrow_mut().correct_by(correction);
         self.inner.described.notify_listeners();
+    }
+
+    fn path_ahead(&self) -> Option<PathTrack> {
+        self.inner.ahead.borrow().path.clone()
+    }
+
+    fn set_posed_by_offset(&mut self, is_posed: bool) {
+        self.inner.ahead.borrow_mut().is_posed = is_posed;
+    }
+
+    fn commit_track(&mut self, track: Option<Arc<ScrollTrack>>) {
+        let mut ahead = self.inner.ahead.borrow_mut();
+        ahead.shown.clone_from(&track);
+        ahead.track = track;
     }
 
     fn user_scroll_direction(&self) -> ScrollDirection {

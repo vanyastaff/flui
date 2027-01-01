@@ -2085,6 +2085,14 @@ fn child_transform(
 fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
     /// How near the eye a box is cut, of the depth of its farthest corner.
     const CUT: f64 = 1e-6;
+    // Most nodes are only moved, which two corners answer as the four below do.
+    if let Some((dx, dy)) = transform.as_translation() {
+        let [x0, x1] = [rect.min.x, rect.max.x].map(|x| x + dx);
+        let [y0, y1] = [rect.min.y, rect.max.y].map(|y| y + dy);
+        let seen = Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        let parts = [x0, x1, y0, y1, seen.width(), seen.height()];
+        return (parts.iter().all(|part| part.is_finite())).then_some(seen);
+    }
     let m = &transform.m;
     let corners = [
         rect.min,

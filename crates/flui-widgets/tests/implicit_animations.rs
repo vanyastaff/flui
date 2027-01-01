@@ -2203,7 +2203,9 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
         |t| {
             let second = t
                 .frame()
-                .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
+                .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|node| {
+                    node.configuration().opacity()
+                })
                 .last()
                 .map(|(_, opacity)| *opacity)
                 .expect("the second child's layer");
@@ -2536,7 +2538,7 @@ fn tappable(taps: &Rc<Cell<u32>>, color: Color, height: f64) -> GestureDetector 
 /// The opacity of each child of the one cross-fade, first then second.
 fn faded(t: &mut Tester) -> Vec<f64> {
     t.frame()
-        .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
+        .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|node| node.configuration().opacity())
         .into_iter()
         .map(|(_, opacity)| opacity)
         .collect()
@@ -2590,6 +2592,34 @@ pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() 
         [1, 0],
         "only the shown child is hit"
     );
+    t.finish();
+}
+
+#[test]
+pub(crate) fn cross_fade_does_not_rebuild_elements_during_fade_ticks() {
+    let tree = |shown| {
+        cross_fade(
+            ColoredBox::new(Color::rgb(255, 0, 0)).child(SizedBox::new(40.0, 40.0)),
+            ColoredBox::new(Color::rgb(0, 0, 255)).child(SizedBox::new(40.0, 40.0)),
+            shown,
+            linear_run(),
+        )
+    };
+
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump(); // anchor frame
+
+    let built_before = t.frame().report().build.elements_built;
+    for _ in 0..8 {
+        t.pump_for(RUN / 10);
+        assert_eq!(
+            t.frame().report().build.elements_built,
+            built_before,
+            "AnimatedCrossFade must drive opacity through FadeTransition with zero element builds per tick"
+        );
+    }
+    t.pump_for(RUN);
     t.finish();
 }
 

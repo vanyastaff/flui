@@ -286,6 +286,9 @@ impl PresentationState {
             widgets.set_on_need_frame(move || request_frame());
         }
         let pace = Rc::<WindowPace>::default();
+        let track_times =
+            super::tracks::TrackTimes::new(frame_clock.source().clone(), Rc::clone(&pace));
+        vsync_driver.set_screen_time(Rc::<super::tracks::TrackTimes>::clone(&track_times));
         let haptics = Self::build_haptics(&window, &pace, &gestures, {
             let request_frame = Arc::clone(&request_frame);
             move || request_frame()
@@ -356,7 +359,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             pace,
-            tracks_shown: Cell::default(),
+            track_times,
             tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
@@ -503,6 +506,7 @@ impl PresentationState {
             Rc::downgrade(&test_request_frame),
         );
         let pace = Rc::<WindowPace>::default();
+        let track_times = super::tracks::TrackTimes::new(ClockSource::Platform, Rc::clone(&pace));
         let haptics = Self::build_haptics(&window, &pace, &gestures, || {});
         let alive = Rc::new(());
         let focus = FocusManager::new();
@@ -552,7 +556,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             pace,
-            tracks_shown: Cell::default(),
+            track_times,
             tracks_stated: Cell::default(),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),

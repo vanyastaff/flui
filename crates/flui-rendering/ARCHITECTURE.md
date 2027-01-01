@@ -1217,10 +1217,14 @@ of the space.
 its origin. So the place is in no recording, and the walk keeps a stretch of the child though it has no siblings.
 What two spaces add up to comes back within a rounding, so a layer space and a cull are compared by `stands_at`.
 
+`in_scrolled_space` is a moved space the raster side moves on by a track (ADR-0639). Its reach is that of its content
+along the whole track, and its cull is asked about each place of it, so what comes into the clips later is recorded
+now. A child in its own space there has the layer that holds it back, a repaint boundary too.
+
 **What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
 between a space and none.
 
-**Tests:** `tests/moved_space.rs`.
+**Tests:** `tests/moved_space.rs`, `tests/scrolled_space.rs`.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 

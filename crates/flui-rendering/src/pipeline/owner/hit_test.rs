@@ -1,9 +1,10 @@
 //! Hit testing of the render tree: a pointer position walked down box and sliver nodes, with the
 //! expanded areas of hit slop.
 
-use flui_foundation::geometry::{Matrix4, Offset};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::{RenderId, ensure_stack};
 use flui_interaction::pointer::HitRevision;
+use flui_layer::TrackTime;
 
 use crate::{
     constraints::{SliverConstraints, SliverGeometry},
@@ -352,6 +353,10 @@ impl PipelineOwner {
             // Entries already on the path: a node that joins the hits below it
             // joins when its subtree added any, blocking or not.
             let entries_before = result.len();
+            let at = walk.time();
+            let keeps_hit = at != TrackTime::REST
+                && Rect::from_origin_size(Point::ZERO, own_size).contains(position.to_point())
+                && render_object.keeps_hits_at(at);
             let mut hit_child = |index: usize,
                                  override_pos: Option<Offset>,
                                  local_transform: Option<Matrix4>|
@@ -436,13 +441,17 @@ impl PipelineOwner {
                 }
             };
 
-            let hit = render_object.hit_test_raw_with_child_rects(
-                position,
-                children.len(),
-                own_size,
-                child_rects,
-                &mut hit_child,
-            );
+            let hit = if keeps_hit {
+                crate::traits::HitTestOutcome::new(true, true)
+            } else {
+                render_object.hit_test_raw_with_child_rects(
+                    position,
+                    children.len(),
+                    own_size,
+                    child_rects,
+                    &mut hit_child,
+                )
+            };
             let joins_below =
                 !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
             if hit.add_self || joins_below {

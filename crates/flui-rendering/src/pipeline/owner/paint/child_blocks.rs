@@ -122,6 +122,7 @@ impl ChildBlocks {
                 reach,
                 shown: None,
                 measurable: block.measurable,
+                follows_scroll: false,
             },
             ask: block.epoch != self.epoch,
         }
@@ -326,7 +327,8 @@ mod tests {
             Walked {
                 reach: Reach::Within(ink),
                 shown: None,
-                measurable: true
+                measurable: true,
+                follows_scroll: false,
             },
             "the last block holds the eight rows that remain"
         );

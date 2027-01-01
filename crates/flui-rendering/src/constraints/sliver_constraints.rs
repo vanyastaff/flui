@@ -81,6 +81,17 @@ pub struct SliverConstraints {
 
     /// Offset from scroll position where caching starts (typically negative).
     pub cache_origin: f64,
+
+    /// How far the content scrolls until the start of the sliver is at the leading edge of the
+    /// viewport: negative once it is scrolled past, infinite for a sliver past the cache.
+    pub edge_distance: f64,
+
+    /// How much of the leading edge the pinned slivers before this one hold once they are there.
+    pub preceding_obstruction: f64,
+
+    /// Whether nothing but pinned slivers precedes this one in its viewport, before a `center` either, so
+    /// that content pulled past its start reaches it as a negative [`overlap`](Self::overlap).
+    pub starts_viewport: bool,
 }
 
 // ============================================================================
@@ -105,6 +116,9 @@ impl Hash for SliverConstraints {
         canonical_bits_f64(self.viewport_main_axis_extent).hash(state);
         canonical_bits_f64(self.remaining_cache_extent).hash(state);
         canonical_bits_f64(self.cache_origin).hash(state);
+        canonical_bits_f64(self.edge_distance).hash(state);
+        canonical_bits_f64(self.preceding_obstruction).hash(state);
+        self.starts_viewport.hash(state);
     }
 }
 
@@ -129,6 +143,9 @@ impl PartialEq for SliverConstraints {
             )
             && same(self.remaining_cache_extent, other.remaining_cache_extent)
             && same(self.cache_origin, other.cache_origin)
+            && same(self.edge_distance, other.edge_distance)
+            && same(self.preceding_obstruction, other.preceding_obstruction)
+            && self.starts_viewport == other.starts_viewport
     }
 }
 
@@ -139,10 +156,11 @@ impl Eq for SliverConstraints {}
 // ============================================================================
 
 impl SliverConstraints {
-    /// Creates new sliver constraints with all parameters.
+    /// Creates new sliver constraints for a sliver that nothing pinned precedes; where it lies follows
+    /// from what is left to paint, and is told exactly by [`Self::with_edge`].
     #[expect(
         clippy::too_many_arguments,
-        reason = "one argument per `SliverConstraints` field"
+        reason = "one argument per fact a viewport lays its slivers out by"
     )]
     #[inline]
     #[must_use]
@@ -173,6 +191,13 @@ impl SliverConstraints {
             viewport_main_axis_extent,
             remaining_cache_extent,
             cache_origin,
+            edge_distance: if scroll_offset > 0.0 {
+                -scroll_offset
+            } else {
+                viewport_main_axis_extent - remaining_paint_extent
+            },
+            preceding_obstruction: 0.0,
+            starts_viewport: false,
         }
     }
 
@@ -203,6 +228,9 @@ impl SliverConstraints {
             viewport_main_axis_extent: round_to_hundredths_runtime(self.viewport_main_axis_extent),
             remaining_cache_extent: round_to_hundredths_runtime(self.remaining_cache_extent),
             cache_origin: round_to_hundredths_runtime(self.cache_origin),
+            edge_distance: round_to_hundredths_runtime(self.edge_distance),
+            preceding_obstruction: round_to_hundredths_runtime(self.preceding_obstruction),
+            starts_viewport: self.starts_viewport,
         }
     }
 
@@ -323,6 +351,16 @@ impl SliverConstraints {
         self.cache_origin = origin;
         self
     }
+
+    /// Creates a copy whose start is `distance` of scrolling from the leading edge, of which the
+    /// pinned slivers before it hold `obstruction`.
+    #[inline]
+    #[must_use]
+    pub const fn with_edge(mut self, distance: f64, obstruction: f64) -> Self {
+        self.edge_distance = distance;
+        self.preceding_obstruction = obstruction;
+        self
+    }
 }
 
 // ============================================================================
@@ -432,6 +470,9 @@ impl Default for SliverConstraints {
             viewport_main_axis_extent: 0.0,
             remaining_cache_extent: 0.0,
             cache_origin: 0.0,
+            edge_distance: 0.0,
+            preceding_obstruction: 0.0,
+            starts_viewport: false,
         }
     }
 }

@@ -8,7 +8,7 @@ use flui_foundation::BuildPhase;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::RecoveryScope;
 
-use super::{Vsync, VsyncRetirement};
+use super::{ScreenTime, Vsync, VsyncRetirement};
 use crate::FrameTick;
 
 /// The only owner that ticks, binds and closes a root [`Vsync`] registry.
@@ -99,6 +99,12 @@ impl VsyncDriver {
     #[must_use = "a listener waits for a frame"]
     pub fn set_real_time(&self, real_time: bool) -> bool {
         self.root.set_real_time(real_time)
+    }
+
+    /// Read the times of the presentation's frames from `times`
+    /// ([`Vsync::screen_time`]).
+    pub fn set_screen_time(&self, times: Rc<dyn ScreenTime>) {
+        self.root.set_screen_time(times);
     }
 
     /// Tells those that listen to the pace of a change [`set_real_time`](Self::set_real_time) made
