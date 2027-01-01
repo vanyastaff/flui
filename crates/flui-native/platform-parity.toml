@@ -999,7 +999,7 @@ id = "spell-check"
 feature = 'Spell check'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
 note = "A field underlines the words no language of the user takes and offers their spellings in its menu ([ADR-0566](adr/ADR-0566-a-field-marks-the-words-no-language-of-the-user-knows-and-asks-for-other-spellings-as-its-menu-opens.md)), behind the facade's `system` feature. Windows: `ISpellChecker` per language of the user; macOS: `NSSpellChecker`; iOS: `UITextChecker`; Android: `SpellCheckerSession`; the first three type-checked, not run on their systems, the last run on a Galaxy S21 (2026-12-30), whose Samsung checker finds every word known. Linux: the Hunspell dictionaries on the disk, read by `spellbook` and run over the English, German, Russian and Ukrainian ones. The spellings are in the menu of a mouse or a key: the toolbar over a touch selection does not offer them. Owed on each system: a misspelled word marked, replaced, taught and ignored; two languages in one text."
-evidence = "The field: `spelling_of_a_field` (`flui-widgets`), against a scripted checker. Linux: the `spelling` tests of `flui-system`; one line of 4 KiB is checked in 0.2 to 1.9 ms."
+evidence = "The field: `editable_text_spelling` (`flui-widgets`), against a scripted checker. Linux: the `spelling` tests of `flui-system`; one line of 4 KiB is checked in 0.2 to 1.9 ms."
 
 [[group.section.row]]
 id = "autofill-passwords-one-time-codes"

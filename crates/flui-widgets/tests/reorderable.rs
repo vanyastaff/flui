@@ -441,6 +441,7 @@ fn strings(names: &[&str]) -> Vec<String> {
 /// A drag by a row's handle reports the move once, with `to` counted after
 /// the item left `from`: "a" dropped on "d" goes last, where "d" was. A drag
 /// back onto its own row moves nothing.
+#[test]
 pub(crate) fn a_handle_drag_reports_one_move_counted_after_removal() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -461,6 +462,7 @@ pub(crate) fn a_handle_drag_reports_one_move_counted_after_removal() {
 
 /// The mouse drags a row only by its handle; a touch drags it by a long
 /// press anywhere on the row, and a quick touch move does not.
+#[test]
 pub(crate) fn a_touch_long_press_drags_a_row_and_a_mouse_needs_the_handle() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -490,6 +492,7 @@ pub(crate) fn a_touch_long_press_drags_a_row_and_a_mouse_needs_the_handle() {
 
 /// A drag that does not drop moves nothing: Escape, the contact cancelled,
 /// and the list unmounted under it.
+#[test]
 pub(crate) fn a_drag_that_does_not_drop_moves_nothing() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -528,6 +531,7 @@ pub(crate) fn a_drag_that_does_not_drop_moves_nothing() {
 /// it moves over, none between two rows, the same position over the list's
 /// space after its last row, "over none" once the drag leaves the list, and
 /// once more when a drag ends over a row.
+#[test]
 pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let seen = || -> Vec<(usize, Option<usize>)> {
@@ -601,6 +605,7 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
 /// A drag shows the list's feedback under the pointer, the row's label by
 /// default, and never a second copy of the row's content: what a row owns
 /// alone (a field's focus node, a controller) is never mounted twice.
+#[test]
 pub(crate) fn a_drag_shows_the_feedback_and_never_a_second_copy_of_the_row() {
     /// How many boxes the frame lays out at the size of a row's content, beside its 44-wide handle.
     fn contents(t: &mut Tester) -> usize {
@@ -641,6 +646,7 @@ pub(crate) fn a_drag_shows_the_feedback_and_never_a_second_copy_of_the_row() {
 /// A drag of a row without a label shows a plate the row's size, so the drag
 /// is seen, and keeps that size when the row is rebuilt during the drag; the
 /// plate is gone when the drag ends.
+#[test]
 pub(crate) fn a_drag_of_an_unlabelled_row_shows_a_plate_of_its_size() {
     /// The decorated boxes of the frame, and how many of them are the size of a row.
     fn plates(t: &mut Tester) -> (usize, usize) {
@@ -678,6 +684,7 @@ pub(crate) fn a_drag_of_an_unlabelled_row_shows_a_plate_of_its_size() {
 
 /// A list turned horizontal after it mounted drags its rows by a handle
 /// moved along the new axis: the handles' recognizers follow the list's axis.
+#[test]
 pub(crate) fn a_list_that_turns_horizontal_drags_along_its_new_axis() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -703,6 +710,7 @@ pub(crate) fn a_list_that_turns_horizontal_drags_along_its_new_axis() {
 /// announced with the row's name and new position. A row offers only the
 /// moves that apply to it, and each move starts from where the model has the
 /// row now.
+#[test]
 pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -768,6 +776,7 @@ pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
 /// A dragged row scrolled out of the built band keeps its drag: resting at
 /// the list's bottom edge scrolls it, and the drop far down moves the row
 /// there.
+#[test]
 pub(crate) fn a_dragged_row_scrolled_out_of_the_band_still_drops() {
     let shelf = Shelf::numbered(200);
     let mut t = shelf.show();
@@ -787,6 +796,7 @@ pub(crate) fn a_dragged_row_scrolled_out_of_the_band_still_drops() {
 /// A row and the selectable text inside it both want a touch long press: the
 /// deeper one wins, so the long press selects a word and moves nothing, and
 /// the row's handle still drags it.
+#[test]
 pub(crate) fn a_long_press_on_selectable_text_selects_and_the_handle_still_drags() {
     let shelf = Shelf::new(&["alpha beta", "b", "c"]);
     shelf.log.selectable.set(true);
@@ -824,6 +834,7 @@ pub(crate) fn a_long_press_on_selectable_text_selects_and_the_handle_still_drags
 
 /// "Move to the end" in a long lazy list keeps focus on the moved row: the
 /// list brings it into view at its new place and focus follows its key.
+#[test]
 pub(crate) fn moving_a_row_to_the_end_of_a_long_list_keeps_its_focus() {
     let shelf = Shelf::numbered(10_000);
     let mut t = shelf.show();
@@ -868,6 +879,7 @@ fn drag_the_middle_row_to_the_start() -> ActionSequence {
 /// handle drag, assistive technology's action, its Alt key, and the row's
 /// menu opened by every path a menu has, each leaving the same model and
 /// announcement.
+#[test]
 pub(crate) fn reorderable_list() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ReorderableList",
@@ -957,6 +969,7 @@ const TEXT_X: f64 = 44.0;
 /// from the pointer, rises to elevation 6 over 150 ms, and the dragged row
 /// becomes the gap the rows between make room for, each sliding one row
 /// over 250 ms as the drag's target changes.
+#[test]
 pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
@@ -998,6 +1011,7 @@ pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
 
 /// A drag that goes straight back to the row that made room for it puts its row back, whether
 /// that row has come to rest or is on its way: the finger is where the row was taken.
+#[test]
 pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
     for on_the_way in [Duration::from_millis(100), Duration::from_secs(1)] {
         let shelf = Shelf::new(&["a", "b", "c"]);
@@ -1017,6 +1031,7 @@ pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
 
 /// Over a row longer than its own a drag makes its gap where the middle of the gap is nearest, and
 /// stays there: a pointer that trembles while the rows slide past it sends nothing to and fro.
+#[test]
 pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
     let shelf = Shelf::new(&["a", "tall", "c"]);
     let mut t = shelf.show();
@@ -1062,6 +1077,7 @@ pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
 
 /// The one row of a list has no moves to offer, and what was around it for them goes; its state
 /// and the drag it is under stay, both ways.
+#[test]
 pub(crate) fn a_row_left_alone_keeps_its_state_and_its_drag() {
     let shelf = Shelf::new(&["a", "b"]);
     let mut t = shelf.show();
@@ -1080,6 +1096,7 @@ pub(crate) fn a_row_left_alone_keeps_its_state_and_its_drag() {
 
 /// Rows that leave under a drag leave its row where it is shown: last where it was last, and first
 /// once the drag has moved over it there.
+#[test]
 pub(crate) fn a_dragged_row_keeps_its_place_as_rows_leave() {
     let shelf = Shelf::new(&["a", "b", "c"]);
     shelf.log.with_feedback.set(true);
@@ -1108,6 +1125,7 @@ pub(crate) fn a_dragged_row_keeps_its_place_as_rows_leave() {
 /// A drop reports the move once, with `to` counted after removal, and the
 /// row lands in its new place from where the proxy was let go, over 250 ms;
 /// the app's model, moved in `on_reorder`, keeps the same row.
+#[test]
 pub(crate) fn a_dropped_row_lands_from_where_it_was_let_go() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
@@ -1152,6 +1170,7 @@ pub(crate) fn a_dropped_row_lands_from_where_it_was_let_go() {
 /// Escape cancels a drag: nothing is reported, the row returns to its place
 /// from where the proxy was with the same motion, and the rows that made
 /// room slide back.
+#[test]
 pub(crate) fn a_cancelled_drag_returns_the_row_to_its_place() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
@@ -1182,6 +1201,7 @@ pub(crate) fn a_cancelled_drag_returns_the_row_to_its_place() {
 
 /// A move command slides the row and its neighbour to their new places with
 /// the motion a drag's rows use.
+#[test]
 pub(crate) fn a_move_command_slides_the_rows() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     let mut t = shelf.show();
@@ -1218,6 +1238,7 @@ pub(crate) fn a_move_command_slides_the_rows() {
 /// Under reduced motion the proxy shows lifted and the rows make room, land
 /// and slide on their next frame; the app's decorator gets the dragged row's
 /// index and the lift.
+#[test]
 pub(crate) fn reduced_motion_moves_the_rows_at_once() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
+- **Revised:** 2026-12-31: widget dismissible evidence tests run directly in `crates/flui-widgets/tests/dismissible.rs`.
 
 ## Context
 
@@ -45,7 +46,7 @@ a finite positive dismiss-axis extent is required for dragging.
 non-unit ranges, representable extreme products, refused extents and continued
 delivery of the previous run. Screen velocity is checked from position samples.
 
-The mounted `animation_and_visibility` table measures painted card coordinates
+`crates/flui-widgets/tests/dismissible.rs` measures painted card coordinates
 in `a_dismissible_release_keeps_finger_speed_on_any_width`, including backward
 release and the position seam on two widths, both axes, loose and unbounded
 incoming constraints. `a_dismissible_collapses_its_laid_out_size` checks the

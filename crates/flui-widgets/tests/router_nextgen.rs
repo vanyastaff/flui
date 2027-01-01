@@ -59,6 +59,7 @@ enum AppRoute {
 
 /// `/:..catchall` and `#[redirect("...")]` parse, print canonical URLs, and
 /// obey specificity ordering inside a live `Router`.
+#[test]
 pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     let handle_cell: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let hc = Rc::clone(&handle_cell);
@@ -140,6 +141,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
 /// without remounting stateful widgets, rebuilds enclosing `#[nest]` shell
 /// pages that inspect the outer route, and keeps mixed `go` edits atomic when
 /// `prepare` fails or `__same_page` re-enters.
+#[test]
 pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
     use flui_foundation::Listenable;
 
@@ -424,6 +426,7 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
 /// Typed `RouteLink<R>` reports active state, navigates on tap in Push / Go /
 /// Replace modes, passes `&mut EventContext` to `on_refused` so signal writes
 /// work directly, and records an application handler in the window's trail.
+#[test]
 pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
     #[derive(Clone, StatefulView)]
     struct HomeLinks {
@@ -544,6 +547,7 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
 /// all router edits (`push`, `replace`, `go`, `pop`, `pop_with`), passes
 /// `&mut EventContext` and `&BlockedNavigation` to `on_blocked` (allowing live
 /// `Signal` writes), supports dynamic `when_fn`, and cleans up on unmount.
+#[test]
 pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unmount() {
     type BlockedEvent = (char, BlockerCause, Option<String>, Option<String>);
     type BlockedLog = Rc<RefCell<Vec<BlockedEvent>>>;
@@ -739,6 +743,7 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
 /// narrow widths and side-by-side list-detail on wide widths, honours
 /// `pane_flex(primary, secondary)` width proportions, and adapts live on window
 /// resize across the breakpoint.
+#[test]
 pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum MailRoute {
@@ -863,6 +868,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
 /// - `RouteLink::is_active` updates reactively inside a persistent shell;
 /// - `RouteLink` exposes `Role::Link`, activates via `.go()` mode, semantic
 ///   click, and keyboard `Enter`.
+#[test]
 pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation()
  {
     #[derive(Routable, Debug, Clone, PartialEq)]
@@ -999,6 +1005,7 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
 /// pages, `NestLevel` blocker registration (`BlockedNavigation::from/to` outer
 /// path consistency), `HiddenScope` (`Offstage`) filtering, and parked
 /// `branches` deep links with `root` child variants.
+#[test]
 pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target()
  {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -1275,6 +1282,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
 /// delivers typed `push_for_result` values from `PageHandle::dismiss_with`,
 /// enforces `Router::guard` locking on `PageHandle::dismiss`, and preserves
 /// caller values when a blocker callback panics in `maybe_pop_with`.
+#[test]
 pub(crate) fn popup_routes_preserve_active_blockers_adaptive_scene_and_typed_page_dismiss() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Picked {
@@ -1435,6 +1443,7 @@ pub(crate) fn popup_routes_preserve_active_blockers_adaptive_scene_and_typed_pag
 
 /// `Routable::back_stack` never synthesizes catch-all (`/:..name`) routes as
 /// intermediate ancestors, even when marked `root`.
+#[test]
 pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum WithCatchAll {
@@ -1479,6 +1488,7 @@ pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
 
 /// `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
 /// `stack_signal` subscription while covered and re-renders after `pop`.
+#[test]
 pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
     #[derive(Clone, PartialEq, StatelessView)]
     struct MemoizedScenePage;
@@ -1624,6 +1634,7 @@ pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
 /// `NavigationBlockerState` unregisters cleanly on `Drop` when a sibling panics
 /// during mount before `dispose` runs, and commits `hidden` / `mounted` state
 /// before dropping a replaced `PageHandle`.
+#[test]
 pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
@@ -1817,6 +1828,7 @@ pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics(
 /// navigator boundary and reaches popups opened from inside `Outlet`, and
 /// `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
 /// specific popup (top, covered, wrong result type, already dismissed).
+#[test]
 pub(crate) fn local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
     struct AccentToken(u8);
@@ -1951,6 +1963,7 @@ pub(crate) fn local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss
 
 /// `RouteLink` exposes focusable semantics and declines Space (`ActivateIntent`)
 /// so Space neither activates the link nor bubbles to an enclosing control.
+#[test]
 pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
     let outer_activated = Rc::new(Cell::new(false));
     struct OuterActivate(Rc<Cell<bool>>);
@@ -1997,6 +2010,7 @@ pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
 /// Nested `#[nest]` shell dismissal, `Outlet`-hosted popup & `LocalHistoryEntry`
 /// pops above `NavigationBlocker`, same-location `branches` no-op `go`, and
 /// canonical `BlockedNavigation::to()` on `#[redirect]` aliases.
+#[test]
 pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blockers() {
     use crate::navigator::local_history::HandleProbe;
     use flui_widgets::__test_access::{

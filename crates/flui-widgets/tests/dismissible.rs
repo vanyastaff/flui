@@ -61,6 +61,7 @@ impl Drop for UpdateCapture {
     }
 }
 
+#[test]
 pub(crate) fn dismissal_updates_follow_owner_lifetime() {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_view::{SignalWriteExt, ViewExt};
@@ -327,6 +328,7 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
     }
 }
 
+#[test]
 pub(crate) fn dismissible_slides_without_rebuilding_per_frame() {
     use flui_widgets::SizedBox;
     for (vertical, sign) in [(false, 1.0), (false, -1.0), (true, 1.0), (true, -1.0)] {
@@ -441,10 +443,12 @@ pub(crate) fn dismissible_slides_without_rebuilding_per_frame() {
     }
 }
 
+#[test]
 pub(crate) fn dismissal_release_uses_its_captured_fling_profile() {
     dismissal_release_uses_profile(DismissDirection::Horizontal);
 }
 
+#[test]
 pub(crate) fn vertical_dismissal_release_uses_its_captured_fling_profile() {
     dismissal_release_uses_profile(DismissDirection::Vertical);
 }
@@ -577,6 +581,7 @@ fn cancelled_card(direction: DismissDirection, end: f64) {
 
 /// A vertical card's drag runs on its axis: a horizontal drag across it
 /// reaches the enclosing pan instead of starting the dismissal.
+#[test]
 pub(crate) fn a_vertical_dismissible_leaves_a_horizontal_drag_to_its_ancestor() {
     use flui_widgets::{DragSlot, SizedBox};
     let outer_starts = Rc::new(Cell::new(0));
@@ -612,18 +617,22 @@ pub(crate) fn a_vertical_dismissible_leaves_a_horizontal_drag_to_its_ancestor() 
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_cancelled_horizontal_dismiss_restores_the_card() {
     cancelled_card(DismissDirection::Horizontal, 150.0);
 }
 
+#[test]
 pub(crate) fn a_cancelled_vertical_dismiss_restores_the_card() {
     cancelled_card(DismissDirection::Vertical, 150.0);
 }
 
+#[test]
 pub(crate) fn cancelling_a_fully_slid_card_restores_it_without_dismissal() {
     cancelled_card(DismissDirection::Horizontal, 250.0);
 }
 
+#[test]
 pub(crate) fn a_returning_dismissible_migrates_between_registries() {
     for vertical in [false, true] {
         let (mut old, mut next) = (Registry::new(), Registry::new());
@@ -740,6 +749,7 @@ fn release_speed(width: f64, reverse: bool, maximum: Option<f64>, vertical: bool
 /// A fling hands the finger's speed to the settle animation whatever the
 /// card's width: the gesture's px/s become controller units per second by
 /// dividing by the width, not by a fixed scale.
+#[test]
 pub(crate) fn a_dismissible_release_keeps_finger_speed_on_any_width() {
     for vertical in [false, true] {
         for (width, reverse, maximum) in [
@@ -779,6 +789,7 @@ fn fling_out() -> flui_protocol::input::ActionSequence {
 
 /// A card free to take up to 2400 px keeps its own 150 px: the background its collapse
 /// uncovers is painted at the card's laid-out size, and the collapse ends in the dismissal.
+#[test]
 pub(crate) fn a_dismissible_collapses_its_laid_out_size() {
     let color = Color::rgb(131, 43, 71);
     let dismissed = Rc::new(Cell::new(0));
@@ -804,10 +815,12 @@ pub(crate) fn a_dismissible_collapses_its_laid_out_size() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_collapsing_dismissible_migrates_between_registries() {
     exercise_collapse_registry(false);
 }
 
+#[test]
 pub(crate) fn a_collapsing_dismissible_survives_a_migration_wake_failure() {
     exercise_collapse_registry(true);
 }
@@ -910,6 +923,7 @@ fn exercise_collapse_registry(fail_wake: bool) {
     t.finish();
 }
 
+#[test]
 pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
     use crate::common::SignalProbe;
     use flui_view::ViewExt;
@@ -1038,6 +1052,7 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
 /// back, a right-to-left card goes out toward its reading end to the left,
 /// and a touch going down in the window's system-gesture strip leaves the
 /// card to the operating system's edge swipe.
+#[test]
 pub(crate) fn a_dismissible_goes_out_only_where_its_direction_and_threshold_allow() {
     use flui_foundation::TextDirection;
     use flui_widgets::Directionality;
@@ -1187,6 +1202,7 @@ pub(crate) fn a_dismissible_goes_out_only_where_its_direction_and_threshold_allo
 /// A row slid off its closed stop holds its place in a lazy list: scrolled
 /// out of the list's cache band and back mid-slide, it keeps the contact
 /// sliding it, and the release dismisses it.
+#[test]
 pub(crate) fn a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide() {
     use flui_view::ViewExt;
     use flui_widgets::{ListView, ScrollController, ScrollView, SizedBox};
@@ -1230,6 +1246,7 @@ pub(crate) fn a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_direction_contains_the_sides_it_allows() {
     use DismissDirection as D;
     use DismissSide as S;
@@ -1252,6 +1269,7 @@ pub(crate) fn a_direction_contains_the_sides_it_allows() {
 /// `on_resize` is reported for each frame that advances the collapse, and not for the
 /// notifications that leave its progress where it was: the collapse's run starting notifies its
 /// value listeners at progress 0 (ADR-0425 §2), and so does its anchor sample.
+#[test]
 pub(crate) fn a_resize_is_reported_for_each_advance_of_the_collapse() {
     let color = Color::rgb(131, 43, 71);
     let resized = Rc::new(Cell::new(0_usize));

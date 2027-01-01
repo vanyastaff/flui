@@ -43,6 +43,7 @@ fn taps_under(barrier: AbsorbPointer) -> usize {
 ///
 /// Fails if the subtree of an absorbing box is hit-tested, or if the tap of this test reaches
 /// no detector at all, which would leave the first claim true of any widget.
+#[test]
 pub(crate) fn absorbing_true_blocks_the_tap_from_reaching_a_child_gesture_detector() {
     assert_eq!(taps_under(AbsorbPointer::new()), 0, "the default absorbs");
     assert_eq!(taps_under(AbsorbPointer::new().absorbing(true)), 0);

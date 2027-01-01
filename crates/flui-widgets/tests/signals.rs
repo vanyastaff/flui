@@ -126,6 +126,7 @@ impl ViewState<WriterInBuild> for WriterInBuildState {
     }
 }
 
+#[test]
 pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     // Mount a placeholder first: the tree's own graph is the one the build
     // contexts hand out, so the signals must be minted there.
@@ -282,6 +283,7 @@ fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
 /// Both notify through hash maps (the external rebuild inbox, the provider's
 /// dependents) whose iteration order differs from map to map, and the drain
 /// builds same-depth elements in the order they were queued.
+#[test]
 pub(crate) fn same_depth_readers_rebuild_in_child_order() {
     let child_order: Vec<usize> = (0..ORDERED_READERS).collect();
     for mount in 0..3 {
@@ -294,6 +296,7 @@ pub(crate) fn same_depth_readers_rebuild_in_child_order() {
     }
 }
 
+#[test]
 pub(crate) fn a_stale_handle_read_in_build_is_a_typed_error_through_try_get() {
     let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
     let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
@@ -318,6 +321,7 @@ pub(crate) fn a_stale_handle_read_in_build_is_a_typed_error_through_try_get() {
     assert_eq!(laid.size(laid.current_root()), size(1.0, 1.0));
 }
 
+#[test]
 pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
     let mut laid = lay_out(SizedBox::square(1.0), loose(1000.0));
     let r = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());

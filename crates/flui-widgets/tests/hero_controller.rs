@@ -105,6 +105,7 @@ fn install(navigator: &NavigatorHandle) -> Rc<HeroController> {
 /// +            }
 /// +            (value, None, history.take_undelivered())
 /// ```
+#[test]
 pub(crate) fn a_hero_controller_does_not_deadlock_the_observer_callback() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -120,6 +121,7 @@ pub(crate) fn a_hero_controller_does_not_deadlock_the_observer_callback() {
     assert_eq!(controller.measurements().len(), 2);
 }
 
+#[test]
 pub(crate) fn replacing_a_hero_navigator_retires_routes_after_attachment() {
     child::of_this_test().each(
         &[

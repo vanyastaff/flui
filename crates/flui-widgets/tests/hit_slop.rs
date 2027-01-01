@@ -59,6 +59,7 @@ fn page() -> ColoredBox {
 
 /// Two 20-px targets 30 px apart, each with 30 px of slop, so their areas
 /// overlap across the whole gap; the right one is on top.
+#[test]
 pub(crate) fn overlapping_slops_go_to_the_nearest_edge_then_the_topmost() {
     let left = Arc::new(AtomicUsize::new(0));
     let right = Arc::new(AtomicUsize::new(0));
@@ -97,6 +98,7 @@ pub(crate) fn overlapping_slops_go_to_the_nearest_edge_then_the_topmost() {
 
 /// A target hit visually keeps the tap even when a neighbour drawn above it
 /// reaches the same point with its slop.
+#[test]
 pub(crate) fn a_visual_hit_beats_a_neighbours_slop() {
     let plain = Arc::new(AtomicUsize::new(0));
     let slopped = Arc::new(AtomicUsize::new(0));
@@ -125,6 +127,7 @@ pub(crate) fn a_visual_hit_beats_a_neighbours_slop() {
 /// A target in its own composited layer above the page cannot take a tap
 /// that visually lands on the page; in the page's layer it can. A `Texture`
 /// page is a layer of its own, so a slop over it stays off it.
+#[test]
 pub(crate) fn slop_does_not_leave_its_composited_layer() {
     #[derive(Clone, Copy, Debug)]
     enum Page {
@@ -188,6 +191,7 @@ pub(crate) fn slop_does_not_leave_its_composited_layer() {
 /// that covers part of a page button's slop keeps the taps that land on it,
 /// though it takes no pointer input itself and shares the page's layer; the
 /// slop the toast leaves uncovered still reaches the button.
+#[test]
 pub(crate) fn slop_does_not_cross_an_overlay_entry() {
     let taps = Arc::new(AtomicUsize::new(0));
     let page_taps = Arc::clone(&taps);
@@ -227,6 +231,7 @@ pub(crate) fn slop_does_not_cross_an_overlay_entry() {
 
 /// A circular target ignores taps in the corners of its bounding box; they
 /// reach what is below.
+#[test]
 pub(crate) fn content_shape_rejects_the_corners_of_a_circle() {
     let circle = Arc::new(AtomicUsize::new(0));
     let below = Arc::new(AtomicUsize::new(0));
@@ -246,6 +251,7 @@ pub(crate) fn content_shape_rejects_the_corners_of_a_circle() {
 
 /// Without an authored size, the minimum target is the gesture settings'
 /// `min_target`: 44 px for iOS touch, 24 px for a Windows mouse.
+#[test]
 pub(crate) fn min_target_defaults_to_the_settings_preset() {
     fn tap_beside(platform: TargetPlatform, kind: PointerKind) -> usize {
         let taps = Arc::new(AtomicUsize::new(0));
@@ -273,6 +279,7 @@ pub(crate) fn min_target_defaults_to_the_settings_preset() {
 
 /// A host update to the live settings changes the minimum target at the next
 /// tap. Publishing schedules no frame and rebuilds nothing.
+#[test]
 pub(crate) fn min_target_follows_a_live_settings_update() {
     let source = GestureSettingsSource::new(GestureSettings::preset(
         TargetPlatform::iOS,
@@ -305,6 +312,7 @@ pub(crate) fn min_target_follows_a_live_settings_update() {
 /// List items that are each their own layer, with transparent padding between
 /// their buttons: a tap in that gap hits only the items' shared ancestors, so
 /// it goes to the nearest button's slop. (Item bounds still clip each slop.)
+#[test]
 pub(crate) fn slop_takes_the_gap_between_items_in_their_own_layers() {
     let first = Arc::new(AtomicUsize::new(0));
     let second = Arc::new(AtomicUsize::new(0));
@@ -336,6 +344,7 @@ pub(crate) fn slop_takes_the_gap_between_items_in_their_own_layers() {
 
 /// A modal barrier keeps every tap that lands on it: from a page target's slop
 /// beneath it and from a dialog target's slop above it.
+#[test]
 pub(crate) fn a_modal_barrier_blocks_slop_on_both_sides() {
     let page_target = Arc::new(AtomicUsize::new(0));
     let dialog_target = Arc::new(AtomicUsize::new(0));
@@ -369,6 +378,7 @@ pub(crate) fn a_modal_barrier_blocks_slop_on_both_sides() {
 
 /// A `ClipPath` rebuilt with the token it had and a new function is hit by the new function, also
 /// when a pointer already asked the old one since the last paint.
+#[test]
 pub(crate) fn a_reused_clip_token_is_hit_by_the_new_function() {
     if crate::common::is_not_for_recomputation(
         "a clip function changes under the token of the one before",

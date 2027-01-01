@@ -119,6 +119,7 @@ fn layers(harness: &mut Harness) -> Vec<ElementId> {
 /// -            self.shared.apply(operation, outcome);
 /// +            drop(outcome);
 /// ```
+#[test]
 pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
     let built = Built::default();
     let (handle, mut harness) = navigator_with(&built);
@@ -143,6 +144,7 @@ pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
 /// -                failure.contain(|| entry.remove());
 /// +                let _ = &entry;
 /// ```
+#[test]
 pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
     let built = Built::default();
     let (handle, mut harness) = navigator_with(&built);
@@ -169,6 +171,7 @@ pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
 ///
 /// No one-line change makes this fail an assertion: what it guards against
 /// hangs, and nextest's per-test timeout is what catches that.
+#[test]
 pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
     let pushed = Rc::new(Cell::new(0));
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -220,6 +223,7 @@ pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
 /// -        if top.route.vetoes_pop() {
 /// +        if false {
 /// ```
+#[test]
 pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     use std::cell::Cell;
 
@@ -370,6 +374,7 @@ pub(crate) mod local_history {
     /// -        if self.inner.local_history.pop_last_deferred() {
     /// +        if false {
     /// ```
+    #[test]
     pub(crate) fn an_entry_pops_before_the_route_and_observers_stay_silent() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -488,6 +493,7 @@ pub(crate) mod local_history {
     /// +        let _ = (post_frame, failure);
     /// +        callbacks.iter().for_each(|callback| callback());
     /// ```
+    #[test]
     pub(crate) fn local_history_removal_writes_after_the_flush() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -575,6 +581,7 @@ pub(crate) mod local_history {
     /// -        owner.restore_post_frame_queue();
     /// +        while owner.pop_next_active_post_frame().is_some() {}
     /// ```
+    #[test]
     pub(crate) fn a_panicking_removal_does_not_lose_the_next() {
         let built = Built::default();
         let (handle, mut harness) = navigator_with(&built);
@@ -669,6 +676,7 @@ pub(crate) mod local_history {
     /// -    failure.retire(callback);
     /// +    failure.contain(|| callback());
     /// ```
+    #[test]
     pub(crate) fn an_unmounted_navigators_owed_removal_is_severed() {
         struct Dropped(Rc<std::cell::Cell<u32>>);
         impl Drop for Dropped {
@@ -724,6 +732,7 @@ pub(crate) mod local_history {
 
     /// A handle that outlives its navigator keeps the stack, and no pop will
     /// deliver what its pages were pushed for.
+    #[test]
     pub(crate) fn an_unmounting_navigator_completes_what_is_awaited() {
         let built = Built::default();
         let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -775,6 +784,7 @@ pub(crate) mod local_history {
 /// +        self.flushing.set(false);
 /// +        outcome
 /// ```
+#[test]
 pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
     /// Panics from `did_pop`, once.
     struct PanicsOnPop {
@@ -851,6 +861,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
 /// modal registry entry — is released.
 ///
 /// Characterization: this holds on the code as it is.
+#[test]
 pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     use std::cell::Cell;
     use std::time::Duration;

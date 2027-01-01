@@ -75,6 +75,7 @@ fn capture<T: Clone + Send + Sync + 'static>(
 
 /// A right-to-left locale's subtree is right to left: `Localizations` wraps
 /// its child in the `Directionality` of its locale (`Locale::is_rtl`).
+#[test]
 pub(crate) fn a_right_to_left_locale_makes_its_subtree_right_to_left() {
     let (probe, captured) = capture(Directionality::of);
     let _harness = mount(
@@ -125,6 +126,7 @@ fn glyphs_drawn(t: &mut Tester) -> Vec<u16> {
 /// A text and a field are drawn in the forms of the application's locale, and in those of another
 /// once it changes: with nothing between, under a `Directionality` of the application's own and
 /// with a direction of their own. What reads the direction alone is not built again for that.
+#[test]
 pub(crate) fn texts_are_drawn_in_the_language_of_the_locale() {
     // Roboto draws the cedilla of Turkish as a comma in Romanian.
     let cedilla = || TextStyle::new().with_font_family("Roboto");
@@ -204,6 +206,7 @@ pub(crate) fn texts_are_drawn_in_the_language_of_the_locale() {
 /// -        .language(Directionality::language_of_render_object(ctx))
 /// +        .language(Directionality::language_of_render_object(ctx).filter(|_| false))
 /// ```
+#[test]
 pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
     #[derive(Debug)]
     struct Letter {

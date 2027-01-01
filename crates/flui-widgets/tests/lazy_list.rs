@@ -87,6 +87,7 @@ impl ViewState<ProbeItem> for ProbeItemState {
 }
 
 /// Replacing the outer host retires residents of both lazy levels exactly once.
+#[test]
 pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
     let log = Rc::new(std::cell::RefCell::new(Vec::new()));
     let captured = Rc::clone(&log);
@@ -137,6 +138,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
 }
 
 /// Stateful rows initialise on entry and dispose once on band eviction or host replacement.
+#[test]
 pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_band() {
     const ITEM_COUNT: usize = 100;
     const ITEM_EXTENT: f64 = 48.0;
@@ -245,6 +247,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
 /// deferral path, and it must stay a deferral: no `BUG:` panic in a debug
 /// build, and the band completes over the following frames exactly as the
 /// old post-paint service path would have.
+#[test]
 pub(crate) fn lazy_list_view_builder_pathological_extents_defer_instead_of_panicking() {
     pathological_extents_defer(0);
 }
@@ -252,6 +255,7 @@ pub(crate) fn lazy_list_view_builder_pathological_extents_defer_instead_of_panic
 /// The same list under nine pass-through `LayoutBuilder`s: the nesting and
 /// the band share the frame's fixpoint, and neither the nine builder passes
 /// nor the band's passes count against its bound (ADR-0308).
+#[test]
 pub(crate) fn lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking()
  {
     if crate::common::is_not_for_recomputation("the list makes its scroll position at each build") {
@@ -337,6 +341,7 @@ fn pathological_extents_defer(nesting: usize) {
 /// laid out until the next frame — and that next frame completes it. The
 /// default budget settles the same scene in one frame (the test above), so
 /// the knob is what makes this path observable.
+#[test]
 pub(crate) fn lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_the_next_frame() {
     const ITEM_COUNT: usize = 1000;
     const SEED_ESTIMATE: f64 = 200.0;
@@ -471,6 +476,7 @@ fn born_ids(t: &mut Tester, ids: &[u32]) -> Vec<u32> {
 /// new place in the same frame keeps its state: the reconcile relocates it
 /// before the band eviction judges it by its NEW index. Evicting first
 /// destroyed it and mounted a fresh row at the destination.
+#[test]
 pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_state() {
     const EXTENT: f64 = 48.0;
     let data: Data = Rc::new(std::cell::RefCell::new((0..100).collect()));
@@ -506,6 +512,7 @@ pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_st
 /// A key finder or an item builder that panics with a payload whose own drop
 /// panics is contained: the payload is destroyed under containment, the
 /// frame completes, and the list still lays out.
+#[test]
 pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_payloads() {
     struct DropPanics;
     impl Drop for DropPanics {
@@ -623,6 +630,7 @@ impl ViewState<PinnedRow> for PinnedRowState {
 /// A pinned row scrolled far out of the band keeps its state and its place in
 /// the accessibility tree; releasing the pin evicts it on the next frame,
 /// with no scroll to prompt a relayout.
+#[test]
 pub(crate) fn a_pinned_row_stays_announced_until_its_pin_is_released() {
     use flui_widgets::{ScrollController, ScrollView};
 
@@ -773,6 +781,7 @@ impl ItemExtentDelegate for SixtyEach {
 /// the host's axis or across it: its cards are laid out at their size, painted and published to
 /// semantics, and what does not fit is there to scroll. A host that measures its items finds the
 /// scroll view as large as its cards.
+#[test]
 pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
     for host in ItemHost::ALL {
         for (host_axis, item_axis) in [
@@ -861,6 +870,7 @@ pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
 
 /// A `ListView` refuses an extent it can't lay out where it's created, so the
 /// panic names the caller's line, not a later frame.
+#[test]
 pub(crate) fn a_list_view_refuses_an_unusable_extent_where_it_is_created() {
     fn refusal(make: impl FnOnce()) -> Option<String> {
         Some(

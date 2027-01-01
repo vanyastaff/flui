@@ -25,6 +25,7 @@ fn undone(controller: &TextEditingController) -> Vec<String> {
 /// A word typed is one step with the spaces after it; a caret moved in between, a paste and a
 /// line break begin another, and so do a replacement and a deletion, whose characters go together
 /// either way.
+#[test]
 pub(crate) fn a_step_is_a_word_a_paste_or_a_run_of_deletions() {
     let controller = TextEditingController::new();
     typed(&controller, "two words");
@@ -81,6 +82,7 @@ pub(crate) fn a_step_is_a_word_a_paste_or_a_run_of_deletions() {
 /// -            grows: true,
 /// +            grows: false,
 /// ```
+#[test]
 pub(crate) fn a_word_typed_over_a_selection_is_one_step() {
     for (selected, word) in [
         ((0, 3), "two"),
@@ -107,6 +109,7 @@ pub(crate) fn a_word_typed_over_a_selection_is_one_step() {
 
 /// Undo puts back the selection that was replaced and redo the caret after it; an edit after an
 /// undo leaves nothing to redo, and typing on after one is a step of its own.
+#[test]
 pub(crate) fn undo_restores_the_selection_and_an_edit_ends_redo() {
     let controller = TextEditingController::with_text("one two");
     controller.set_selection(7, 4);
@@ -142,6 +145,7 @@ pub(crate) fn undo_restores_the_selection_and_an_edit_ends_redo() {
 
 /// Of two equal letters the one typed is taken back, and a letter of several code points whole:
 /// the step is found around the caret, not at the first difference.
+#[test]
 pub(crate) fn a_step_takes_back_the_letter_that_was_typed() {
     let family = "\u{1F468}\u{200D}\u{1F469}";
     for (text, caret, letter) in [("aaaa", 2, "a"), ("é", 0, "è"), (family, 0, "\u{1F468}")] {
@@ -170,6 +174,7 @@ pub(crate) fn a_step_takes_back_the_letter_that_was_typed() {
 
 /// An application that puts another text in the field begins another history, and one that writes
 /// the same text again changes nothing.
+#[test]
 pub(crate) fn a_replaced_text_begins_another_history() {
     let controller = TextEditingController::new();
     typed(&controller, "draft");
@@ -186,6 +191,7 @@ pub(crate) fn a_replaced_text_begins_another_history() {
 
 /// The history keeps the newest thousand steps, and of long texts about a mebibyte: the newest
 /// step always.
+#[test]
 pub(crate) fn the_history_is_bounded() {
     let controller = TextEditingController::new();
     for _ in 0..1100 {
@@ -214,6 +220,7 @@ pub(crate) fn the_history_is_bounded() {
 
 /// What an input method composes is one step once it is committed; until then the controller has
 /// nothing to undo, and a composition given up leaves no step.
+#[test]
 pub(crate) fn a_composition_is_one_step() {
     let mut scene = Scene::new("ab", FieldLines::ONE).focused().caret_at(1);
     scene.t.compose("n", None);
@@ -240,6 +247,7 @@ pub(crate) fn a_composition_is_one_step() {
 
 /// The chord pressed while an input method composes commits the composition and takes it back
 /// whole, and the owner hears of both; what was typed before it is the next step.
+#[test]
 pub(crate) fn an_undo_ends_a_composition_and_takes_it_back() {
     let mut scene = Scene::new("", FieldLines::ONE).focused();
     scene.t.press_keys(&["a"]);
@@ -258,6 +266,7 @@ pub(crate) fn an_undo_ends_a_composition_and_takes_it_back() {
 /// Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo, with Command on Apple platforms, where Ctrl+Y is
 /// not a redo. The owner hears of each as of an edit, and a chord with nothing left to do is
 /// heard as none.
+#[test]
 pub(crate) fn the_chords_undo_and_redo_by_platform() {
     for (platform, undo, redo) in [
         (
@@ -288,6 +297,7 @@ pub(crate) fn the_chords_undo_and_redo_by_platform() {
 
 /// An undo commits the composition before it takes it back, and an owner that disables the field
 /// as it hears of the commit has the last word: the text stays, and the key goes no further.
+#[test]
 pub(crate) fn a_field_disabled_by_the_commit_keeps_it() {
     let field_node: Rc<RefCell<Option<Rc<FocusNode>>>> = Rc::default();
     let node = Rc::clone(&field_node);

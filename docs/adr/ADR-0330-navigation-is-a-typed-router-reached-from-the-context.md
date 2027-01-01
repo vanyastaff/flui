@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-11-13
+- **Revised:** 2026-12-31: §2 and §5 confirmation scenarios run directly in `crates/flui-widgets/tests/{router,url_owner}.rs`.
 - **Revised:** 2026-11-16 — the runner row of §5's confirmation that checked the window focused last is named for the rule ADR-0339 §2 put in its place (a URL for the application goes to the main window).
 - **Supersedes:** [ADR-0093](ADR-0093-router-is-the-primary-navigation-api.md) in full (it stated
   the Router as the one navigation API, with its handle acquired only in a lifecycle hook and
@@ -427,8 +428,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   pattern parser, specificity order and shape comparison in
   `crates/flui-macros/src/derive/routable/pattern.rs`, and the search for two patterns of one
   shape in `routes` of `crates/flui-macros/src/derive/routable.rs`.
-- §2: in `crates/flui-widgets/tests/router.rs`, rows of the `router_and_widgets_app` table of
-  `tests/contracts.rs`: `router_opens_at_a_location_with_its_back_stack`,
+- §2: in `crates/flui-widgets/tests/router.rs`: `router_opens_at_a_location_with_its_back_stack`,
   `a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles`,
   `popup_routes_are_admitted_and_leave_the_location_alone`, `stack_leaves_out_popups`,
   `router_never_pops_its_last_page`, and the restoration rows of ADR-0262 §6
@@ -457,7 +457,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `it_opens_under_a_router` run on `MaterialApp::router`; `api/flui.txt` (ADR-0324) lists no
   `Navigator`, `NavigatorHandle` or
   named-route item, and `cargo xtask send-positions` holds the navigator's rows at zero.
-- §5: in `crates/flui-widgets/tests/url_owner.rs`, rows of the `router_and_widgets_app` table
+- §5: in `crates/flui-widgets/tests/url_owner.rs`,
   driven through `flui_testing::host::HeadlessHost::navigate`:
   `an_intent_reaches_only_the_router_of_its_window` (two presentations of one UI runtime, a push,
   a `go` and a `Pop` to `NothingToPop`), `a_window_without_a_router_has_no_url_owner`

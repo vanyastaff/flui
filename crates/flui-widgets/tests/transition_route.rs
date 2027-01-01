@@ -104,6 +104,7 @@ fn dismiss(handle: &TransitionHandle) {
 /// +        let _ = future;
 /// +        PushCompletion::Immediate
 /// ```
+#[test]
 pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_completes() {
     let (navigator_handle, mut harness) = navigator();
     let (route, animation) = transition("second");
@@ -155,6 +156,7 @@ pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_co
 /// src/navigator/history.rs
 /// -                        && entry.state == RouteLifecycle::Pushing
 /// ```
+#[test]
 pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_popping() {
     let vsync = Vsync::new();
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -196,6 +198,7 @@ pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_pop
     );
 }
 
+#[test]
 pub(crate) fn scope_replacement_moves_an_existing_route_without_restarting_it() {
     let old = Vsync::new();
     let new = Vsync::new();
@@ -255,6 +258,7 @@ pub(crate) fn scope_replacement_moves_an_existing_route_without_restarting_it() 
 ///
 /// This is a smoke test rather than an assertion — it completes, or nextest's
 /// timeout catches it.
+#[test]
 pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
     let (navigator_handle, mut harness) = navigator();
     let (route, animation) = transition("second");
@@ -289,6 +293,7 @@ pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
 /// -                    if let Some(proxy) = proxy.upgrade() {
 /// +                    if let Some(proxy) = Some(Rc::clone(&proxy)) {
 /// ```
+#[test]
 pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
     let (bottom, bottom_handle) = transition("bottom");
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -326,6 +331,7 @@ pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
     );
 }
 
+#[test]
 pub(crate) fn replacement_retains_near_zero_secondary_progress_until_crossing() {
     for progress in [0.5e-6, f64::EPSILON / 4.0] {
         let (bottom, bottom_handle) = transition("bottom");
@@ -418,6 +424,7 @@ impl Drop for ReadsControllerOnDrop {
 /// +            drop(held);
 /// +        });
 /// ```
+#[test]
 pub(crate) fn dispose_releases_the_controller_slot_before_disposing_it() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

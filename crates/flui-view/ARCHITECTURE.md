@@ -652,8 +652,8 @@ mode. **Tests:** `haptics_preference_and_subtree_switch_suppress_both_tiers`.
 and cursor, held weakly. It is installed on the build owner when the
 presentation is assembled and reaches every build context the way haptics do;
 `build` cannot acquire it, so a drag starts only from a widget's own gesture
-or action, never as a side effect of building. **Tests:** the `drag_and_drop`
-table in `crates/flui-widgets/tests/contracts.rs`.
+or action, never as a side effect of building. **Tests:**
+`crates/flui-widgets/tests/drag_and_drop.rs`.
 
 ### Build contexts are live during build; there is no detached fallback context
 

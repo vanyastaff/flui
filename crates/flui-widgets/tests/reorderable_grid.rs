@@ -376,6 +376,7 @@ fn names(items: &[&str]) -> Vec<String> {
 /// down, the drag beats the grid's own scroll; the drop reports one move with
 /// `to` counted after the item left `from`. A touch long press on the tile's
 /// content drags it too, and a mouse there does not.
+#[test]
 pub(crate) fn a_tile_dragged_by_its_handle_moves_onto_another_tile() {
     // Four rows of four tiles: the 300-high grid scrolls.
     let board = Board::numbered(16);
@@ -414,6 +415,7 @@ pub(crate) fn a_tile_dragged_by_its_handle_moves_onto_another_tile() {
 /// onto a short last row lands on the last tile. A tile offers
 /// only the moves that apply to it, each move starts from where the model has
 /// the tile now, and each is announced with the tile's new position.
+#[test]
 pub(crate) fn the_grid_moves_go_along_a_row_and_by_a_row() {
     // Four tiles a row: 0 1 2 3 / 4 5 6.
     let board = Board::numbered(7);
@@ -481,6 +483,7 @@ pub(crate) fn the_grid_moves_go_along_a_row_and_by_a_row() {
 /// run down the screen, so Left and Right move a tile by a row and Up and Down
 /// along it; in a right-to-left locale its rows run from the right, and Left
 /// moves a tile forward.
+#[test]
 pub(crate) fn the_row_moves_follow_the_rows_the_grid_lays_out() {
     let board = Board::numbered(8);
     let mut t = board.mount();
@@ -555,6 +558,7 @@ fn drag_the_second_tile_to_the_start() -> ActionSequence {
 /// handle drag, assistive technology's action, its Alt key, and the tile's
 /// menu opened by every path a menu has, each leaving the same model and
 /// announcement.
+#[test]
 pub(crate) fn reorderable_grid() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ReorderableGrid",
@@ -572,6 +576,7 @@ pub(crate) fn reorderable_grid() {
 /// A dragged tile's gap moves in reading order: the tiles between make room,
 /// the tile at a row's start sliding up to the end of the row above over
 /// 250 ms, and a drop puts the tile where its gap was.
+#[test]
 pub(crate) fn a_dragged_tile_makes_room_across_the_rows() {
     let board = Board::numbered(8);
     let mut t = board.mount();

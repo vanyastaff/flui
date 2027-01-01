@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-31: widget confirmation tests run directly in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`.
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §7 only (the
   convergence bound, its debug panic and the claim that nesting fits a pass count), and the §8
   sentence that a growing band "must not trip the fixpoint's `BUG:` bound"
@@ -129,8 +130,7 @@ The leftover work is not rescheduled by the fixpoint.
   node), `a_chain_of_marks_is_laid_out_in_one_frame` (more links than charged passes),
   `a_node_asked_again_after_a_build_gets_another_pass` and
   `a_node_asked_again_gets_no_second_pass`.
-- Public rows in `crates/flui-widgets/tests` (the `reactivity_and_dependencies` and `lazy_slivers`
-  tables): `nested_layout_builders_settle_on_their_first_frame` (16 levels, then a rebuild above
+- Public tests in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`: `nested_layout_builders_settle_on_their_first_frame` (16 levels, then a rebuild above
   them), `nested_constraint_dependent_layout_builders_settle_after_a_resize` (14 levels padding each
   side by an eighth of their width, each level's last constraints against the oracle),
   `a_layout_builder_feeding_its_own_constraints_paints_without_panicking`, and

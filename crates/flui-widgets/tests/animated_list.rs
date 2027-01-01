@@ -217,6 +217,7 @@ fn close(actual: f64, expected: f64, tolerance: f64, what: &str) {
 
 /// A removed item stays where it was and fades out; once its exit has run it
 /// is gone, its state disposed, and the item after it slides up.
+#[test]
 pub(crate) fn a_removed_item_plays_its_exit_and_then_drops() {
     let fixture = Fixture::new(400.0);
     let mut laid = fixture.mount(&[1, 2, 3]);
@@ -248,6 +249,7 @@ pub(crate) fn a_removed_item_plays_its_exit_and_then_drops() {
 
 /// A key that comes back mid-exit, at another index, takes back its element
 /// and turns back from the opacity its exit reached.
+#[test]
 pub(crate) fn a_key_returning_mid_exit_reclaims_its_element() {
     let fixture = Fixture::new(400.0);
     let mut laid = fixture.mount(&[1, 2, 3]);
@@ -286,6 +288,7 @@ pub(crate) fn a_key_returning_mid_exit_reclaims_its_element() {
 /// Swapped items slide past each other: mid-slide both sit strictly between
 /// their old and new places, and they land exactly. Without placement they
 /// jump.
+#[test]
 pub(crate) fn swapped_items_slide_between_their_places() {
     for (placement, sliding) in [(Some(slide()), true), (None, false)] {
         let mut fixture = Fixture::new(400.0);
@@ -313,6 +316,7 @@ pub(crate) fn swapped_items_slide_between_their_places() {
 }
 
 /// Two items with one key are a caller bug, named with the key.
+#[test]
 pub(crate) fn a_duplicate_key_panics_naming_it() {
     let failure = flui_foundation::panic::catch(|| {
         AnimatedList::new([7_u32, 3, 7], |id| *id, |_| SizedBox::new(1.0, 1.0))
@@ -328,6 +332,7 @@ pub(crate) fn a_duplicate_key_panics_naming_it() {
 /// Only an item laid out before and after a change slides: one brought back
 /// from beyond the cache band appears in its place, even though it was laid
 /// out somewhere else long ago, while the items it displaced slide.
+#[test]
 pub(crate) fn an_item_entering_the_band_takes_its_place_without_sliding() {
     let fixture = Fixture::new(100.0);
     let order = |head: &[u32], tail: &[u32]| -> Vec<u32> {
@@ -358,6 +363,7 @@ pub(crate) fn an_item_entering_the_band_takes_its_place_without_sliding() {
 
 /// Placement follows the roster, not every layout: an item that grows moves
 /// the items after it at once.
+#[test]
 pub(crate) fn a_resized_item_moves_its_followers_at_once() {
     let lives = Rc::new(Lives::default());
     let list = |first: f64| {
@@ -391,6 +397,7 @@ pub(crate) fn a_resized_item_moves_its_followers_at_once() {
 
 /// Under reduced motion an insertion shows, a removal drops and a move lands
 /// on the next frame; at full motion the same frame is mid-flight.
+#[test]
 pub(crate) fn reduced_motion_lands_every_change_on_the_next_frame() {
     for (policy, reduced) in [
         (MotionOverride::Full, false),
@@ -426,6 +433,7 @@ pub(crate) fn reduced_motion_lands_every_change_on_the_next_frame() {
 }
 
 /// A grid's tiles slide between cells across both axes.
+#[test]
 pub(crate) fn grid_tiles_slide_between_cells() {
     let lives = Rc::new(Lives::default());
     // Two 40 px columns: tiles are 40 × 40.
@@ -468,6 +476,7 @@ pub(crate) fn grid_tiles_slide_between_cells() {
 }
 
 /// The items a staggered list mounts with arrive one stagger step apart.
+#[test]
 pub(crate) fn a_staggered_list_mounts_its_items_one_after_another() {
     let registry = Vsync::new();
     let lives = Rc::new(Lives::default());
@@ -499,6 +508,7 @@ pub(crate) fn a_staggered_list_mounts_its_items_one_after_another() {
 
 /// An item whose destructor panics when its exit drops it: the failure
 /// propagates once the roster is committed, and the list keeps working.
+#[test]
 pub(crate) fn a_panicking_item_drop_leaves_the_list_working() {
     struct Item {
         id: u32,

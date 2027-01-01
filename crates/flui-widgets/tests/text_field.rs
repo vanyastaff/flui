@@ -121,6 +121,7 @@ fn make_editable_text_handler(controller: TextEditingController) -> KeyEventHand
 // Each test owns a fresh manager, node, and generation-checked attachment, so
 // these fixtures are naturally parallel-safe.
 
+#[test]
 pub(crate) fn focused_character_key_inserts_into_controller() {
     let manager = FocusManager::new();
     let controller = TextEditingController::new();
@@ -145,6 +146,7 @@ pub(crate) fn focused_character_key_inserts_into_controller() {
     );
 }
 
+#[test]
 pub(crate) fn unfocused_field_does_not_receive_key_events() {
     let manager = FocusManager::new();
     let controller = TextEditingController::new();

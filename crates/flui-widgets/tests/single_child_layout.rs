@@ -68,6 +68,7 @@ fn assert_rows(rows: Vec<Case>) {
 }
 
 /// `Align`, `Center` and `FractionallySizedBox`: the alignment and both factors.
+#[test]
 pub(crate) fn aligning_widgets_hand_their_options_to_the_render_object() {
     assert_rows(vec![
         // (100 − 40, 100 − 20)
@@ -138,6 +139,7 @@ pub(crate) fn aligning_widgets_hand_their_options_to_the_render_object() {
 
 /// `FittedBox`, `RotatedBox` and `UnconstrainedBox`: the fit, the alignment, the
 /// turns and the constrained axis.
+#[test]
 pub(crate) fn transforming_widgets_hand_their_options_to_the_render_object() {
     assert_rows(vec![
         // contain: 40×20 scaled ×2.5 to 100×50, centred at y 25
@@ -208,6 +210,7 @@ pub(crate) fn transforming_widgets_hand_their_options_to_the_render_object() {
 
 /// `ConstrainedBox`, `LimitedBox`, `AspectRatio` and `Padding`: the constraints,
 /// the limits, the ratio and each edge.
+#[test]
 pub(crate) fn sizing_widgets_hand_their_options_to_the_render_object() {
     let unbounded = |view| {
         Constrain::new(BoxConstraints::new(0.0, f64::INFINITY, 0.0, f64::INFINITY)).child(view)
@@ -255,6 +258,7 @@ pub(crate) fn sizing_widgets_hand_their_options_to_the_render_object() {
 
 /// `Transform` and `FractionalTranslation`: the matrix, its alignment and origin,
 /// and whether hit tests follow the paint.
+#[test]
 pub(crate) fn painting_transforms_hand_their_options_to_the_render_object() {
     assert_rows(vec![
         (

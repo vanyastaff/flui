@@ -10,6 +10,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_widgets::{Expanded, SizedBox, Stack};
 
+#[test]
 pub(crate) fn expanded_under_stack_panics_at_attach_with_ancestry_diagnostic() {
     let payload = flui_foundation::panic::catch(|| {
         let _tester = Tester::mount(

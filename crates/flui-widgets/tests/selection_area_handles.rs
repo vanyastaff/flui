@@ -257,6 +257,7 @@ fn width_of(words: &str) -> f64 {
 /// -            self.show_handles(&mut failure);
 /// +            *self.pointer.drag.borrow_mut() = Some(held);
 /// ```
+#[test]
 pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
     let marked = Marked::default();
     let mut scene = Scene::over(Some(marked.clone()));
@@ -292,6 +293,7 @@ pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
 /// -                | paragraph.set_leaders(&anchored.collect::<SmallVec<[TextLeader; 2]>>());
 /// +                | paragraph.set_selection(None);
 /// ```
+#[test]
 pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
     let heard = Heard::default();
     let key = GlobalKey::new();
@@ -335,6 +337,7 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
 /// -            let edge = |byte| text_boundaries::grapheme_floor(&text.text, byte);
 /// +            let edge = |byte| byte;
 /// ```
+#[test]
 pub(crate) fn a_handle_goes_to_the_text_the_selection_ends_in_after_new_words() {
     let page = |last: &'static str| {
         let texts = Column::new((Text::new(WORDS), Text::new(last)));
@@ -377,6 +380,7 @@ pub(crate) fn a_handle_goes_to_the_text_the_selection_ends_in_after_new_words() 
 /// src/text/selection_area/handles.rs
 /// -        .behavior(HitTestBehavior::Opaque)
 /// ```
+#[test]
 pub(crate) fn dragging_a_handle_moves_its_end() {
     let mut scene = Scene::over(Some(Marked::default()));
     let at = scene.along(width_of("alpha be"));
@@ -423,6 +427,7 @@ pub(crate) fn dragging_a_handle_moves_its_end() {
 /// -        failure.contain(|| self.drag_selects(pressed, unit));
 /// +        failure.contain(|| self.drag_selects(pressed, unit));
 /// ```
+#[test]
 pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
     let mut scene = Scene::over(None);
     let beta = scene.along(width_of("alpha be"));
@@ -478,6 +483,7 @@ pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
 /// -        if selected_any && cause != SelectionChangeCause::Programmatic {
 /// +        if selected_any {
 /// ```
+#[test]
 pub(crate) fn a_controller_selection_hides_the_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -537,6 +543,7 @@ pub(crate) fn a_controller_selection_hides_the_handles() {
 /// -        if still_the_word && self.focus.has_primary_focus() {
 /// +        if self.focus.has_primary_focus() {
 /// ```
+#[test]
 pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -601,6 +608,7 @@ pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
 /// +        let look = DefaultSelectionControls::handles_of(ctx)
 /// +            .or_else(|| view.handles.clone())
 /// ```
+#[test]
 pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() {
     let (own, default) = (Marked::default(), Marked::default());
     let app = |own: Option<Marked>, heard: &Heard| {
@@ -648,6 +656,7 @@ pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() 
 /// -        if !old.is_some_and(|old| old.same(&look)) {
 /// +        if !old.is_some_and(|old| old.same(&look)) && false {
 /// ```
+#[test]
 pub(crate) fn shown_handles_rebuild_with_new_handles() {
     let (first, second) = (Marked::default(), Marked::default());
     let heard: Heard = Rc::default();
@@ -688,6 +697,7 @@ pub(crate) fn shown_handles_rebuild_with_new_handles() {
 /// +        let rank = order.rank_of(&at)?;
 /// +        Some((order, rank, at))
 /// ```
+#[test]
 pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
     const NEXT: &str = "delta epsilon";
     let heard: Heard = Rc::default();
@@ -746,6 +756,7 @@ pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
 /// -        if self.model.direction.replace(direction) != direction {
 /// +        if self.model.direction.replace(direction) != direction && false {
 /// ```
+#[test]
 pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     let marked = Marked::default();
     let heard: Heard = Rc::default();
@@ -785,6 +796,7 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
 /// -                let changed = built.replace(now) != now;
 /// +                let changed = built.replace(now).0 != now.0;
 /// ```
+#[test]
 pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
     use flui_testing::widgets::SharedSignal;
     use flui_view::prelude::*;
@@ -857,6 +869,7 @@ pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
 /// -            .unwrap_or_else(|| model.text_direction()),
 /// +        direction: model.text_direction(),
 /// ```
+#[test]
 pub(crate) fn each_handle_takes_the_direction_of_the_run_at_its_end() {
     use TextDirection::{Ltr, Rtl};
     // The area's direction, its text, where across the line a long press
@@ -910,6 +923,7 @@ pub(crate) fn each_handle_takes_the_direction_of_the_run_at_its_end() {
 /// -                if changed || (moved && model.handles.menu.toolbar_shown()) {
 /// +                if false {
 /// ```
+#[test]
 pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
     let area = |handles: Marked, size: f64| {
         menuless(Column::new((
@@ -959,6 +973,7 @@ pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
 /// src/text/selection_area/mod.rs
 /// -        self.model.watch_handle_lines();
 /// ```
+#[test]
 pub(crate) fn shown_handles_follow_an_inherited_style() {
     let marked = Marked::default();
     let area = menuless(Column::new((Text::new(WORDS),))).handles(marked.clone());
@@ -997,6 +1012,7 @@ pub(crate) fn shown_handles_follow_an_inherited_style() {
 /// -                            .is_some_and(|(gripped, _)| gripped == side)
 /// +                            .is_some()
 /// ```
+#[test]
 pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
     use flui_protocol::input::PointerDevice;
 
@@ -1034,6 +1050,7 @@ pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
 /// -            self.hide_handles(&mut failure);
 /// +            self.drag_ended(SelectionInput::Touch);
 /// ```
+#[test]
 pub(crate) fn losing_the_focus_hides_the_handles() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -1062,6 +1079,7 @@ pub(crate) fn losing_the_focus_hides_the_handles() {
 /// -        if still_the_word && self.focus.has_primary_focus() {
 /// +        if still_the_word {
 /// ```
+#[test]
 pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -1099,6 +1117,7 @@ pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
 /// src/text/selection_area/handles.rs
 /// -            .with_leader_clip(LeaderClip::Hide)
 /// ```
+#[test]
 pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
     use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
 
@@ -1164,6 +1183,7 @@ pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
 /// -                    });
 /// +                    self.paint_leaders(ctx);
 /// ```
+#[test]
 pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
     use flui_painting::typography::{TextOverflow, TextWrap};
 
@@ -1218,6 +1238,7 @@ pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
 /// -        Rect::from_ltrb(x, top, x, bottom)
 /// +        whole
 /// ```
+#[test]
 pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
     use flui_painting::typography::TextOverflow;
 
@@ -1278,6 +1299,7 @@ pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
 /// -            self.hide_handles(&mut failure);
 /// +            self.hide_handles(&mut failure);
 /// ```
+#[test]
 pub(crate) fn losing_the_focus_ends_a_long_press_extension() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -1488,6 +1510,7 @@ fn publishes_both_handles(laid: &LaidOut, paragraph: flui_foundation::RenderId) 
 /// +        failure.resume();
 /// +        let mut failure = FirstPanic::new();
 /// ```
+#[test]
 pub(crate) fn a_panicking_listener_still_shows_the_handles() {
     let heard: Heard = Rc::default();
     let recorded = Rc::clone(&heard);
@@ -1547,6 +1570,7 @@ fn with_failing_wake() -> (HarnessScene, std::sync::Arc<std::sync::atomic::Atomi
 ///
 /// The frame request is contained where a rebuild is scheduled and again where the area updates
 /// its handles, so the drag is lost only when both let it unwind.
+#[test]
 pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
     use std::sync::atomic::Ordering;
 
@@ -1587,6 +1611,7 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
 /// -        failure.contain(|| primary.release());
 /// +        primary.release();
 /// ```
+#[test]
 pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
     let mut scene = HarnessScene::over(Some(Marked::default()));
     // The overlay's stacks with nothing selected: a handles entry left behind adds one, though an
@@ -1630,6 +1655,7 @@ enum Touch {
 /// -                        if details.reason == GestureEndReason::Completed {
 /// +                        if false {
 /// ```
+#[test]
 pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
     let mut scene = HarnessScene::over(Some(Marked::default()));
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1662,6 +1688,7 @@ pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
 /// -            let byte = text_boundaries::grapheme_floor(&laid.paragraph.plain_text(), at.byte());
 /// +            let byte = at.byte();
 /// ```
+#[test]
 pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
     const NEW: &str = "ae\u{301} cd";
     let heard: Heard = Rc::default();
@@ -1722,6 +1749,7 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
 /// The area holds the entry before it tells the overlay, so a failure that unwound from there
 /// would still leave an entry a hide removes. The request is also contained where the rebuild is
 /// scheduled, so this shows only when that containment is gone too.
+#[test]
 pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
     use std::sync::atomic::Ordering;
 
@@ -1751,6 +1779,7 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
 /// -            wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
 /// +            let _ = self.request_frame_if_needed(has_fresh_work, request_frame);
 /// ```
+#[test]
 pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1840,6 +1869,7 @@ impl flui_view::ViewState<Gap> for GapState {
 /// src/text/selection_area/mod.rs
 /// -        self.model.watch_handle_lines();
 /// ```
+#[test]
 pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::{Expanded, Row, Text};
@@ -1910,6 +1940,7 @@ pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
 /// +        self.select_from_input(Some(selection), caret, SelectionInput::Pointer);
 /// +    }
 /// ```
+#[test]
 pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
     let heard: Heard = Rc::default();
     let causes = Rc::new(RefCell::new(Vec::new()));

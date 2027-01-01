@@ -113,6 +113,7 @@ fn animated_size(mid_resize: bool) -> (LaidOut, RenderId) {
     (laid, id)
 }
 
+#[test]
 pub(crate) fn the_overflow_probe_reads_every_box_that_clips_at_its_overflow() {
     type Mount = fn() -> (LaidOut, RenderId);
     let cases: [(&str, Mount, Mount); 8] = [

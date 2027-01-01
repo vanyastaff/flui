@@ -131,6 +131,7 @@ fn fly(
 /// -            if existing.inner.ended.get() {
 /// +            if true {
 /// ```
+#[test]
 pub(crate) fn a_push_flight_interrupted_by_a_pop_diverts_in_place() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -207,6 +208,7 @@ impl flui_animation::Animatable for AsymmetricHeroPath {
     }
 }
 
+#[test]
 pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
     for source_bend in [None, Some(-120.0)] {
         let navigator = seeded_navigator();
@@ -317,6 +319,7 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
 /// stranded there with nothing left to land it.
 ///
 /// Characterization: this holds on the code as it is.
+#[test]
 pub(crate) fn removing_the_observer_mid_flight_ends_the_flight() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -415,6 +418,7 @@ fn assert_rect_close(actual: Rect, expected: Rect, what: &str) {
 /// -            FlightDirection::Push => (self.destination.primary_animation(), to_hero),
 /// +            FlightDirection::Push => (self.destination.primary_animation(), from_hero),
 /// ```
+#[test]
 pub(crate) fn a_push_eases_on_the_destination_hero_curve() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -472,6 +476,7 @@ impl Drop for LocalRectMapping {
     }
 }
 
+#[test]
 pub(crate) fn cancelling_a_hero_mapping_does_not_refreeze_the_previous_page() {
     struct PassiveHeroObserver;
     impl NavigatorObserver for PassiveHeroObserver {
@@ -744,6 +749,7 @@ fn hero_rect_mapping_failures_preserve_recovery() {
 /// A hero that shrinks to nothing along an overshooting curve: the curve passes 1
 /// near the end, which extrapolates the rect past its zero-size end. The shuttle's
 /// width and height stay non-negative on every sampled frame.
+#[test]
 pub(crate) fn a_shrinking_flight_with_overshoot_keeps_a_non_negative_size() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -897,6 +903,7 @@ fn underflowing_inverted_hero_extent() {
     );
 }
 
+#[test]
 pub(crate) fn hero_geometry_samples_preserve_the_last_finite_shuttle() {
     crate::common::cases::run_cases(
         "hero geometry samples",
@@ -1092,6 +1099,7 @@ fn cancelled_geometry_retirement() {
     exercise_hero_geometry_authority("drop", true);
 }
 
+#[test]
 pub(crate) fn hero_geometry_reentry_preserves_the_newer_authority() {
     crate::common::cases::run_cases(
         "hero geometry authority",
@@ -1427,6 +1435,7 @@ fn missing_destination_redirects_to_a_visible_hero() {
     missing_destination_fade_case(None, MissingDestinationPath::Push, true);
 }
 
+#[test]
 pub(crate) fn disappearing_hero_destination_keeps_a_finite_fade() {
     crate::common::cases::run_cases(
         "missing destination fade",

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2026-12-31: widget shortcut evidence tests run directly in `crates/flui-widgets/tests/focus.rs`.
 - **Supersedes:** [ADR-0026](ADR-0026-focus-traversal-seam.md) §2's scope-only
   resolver and §3's scope-only parent retry; its widget and scope-history contracts remain
 - **Supersedes:** [ADR-0160](ADR-0160-focus-reading-order.md)'s claim that the
@@ -76,7 +77,7 @@ ADR-0127's limits on aggregate destructors that double-panic before containment 
 
 ## Evidence
 
-The mounted `focus_actions_and_shortcuts` table covers the production shortcut path:
+The mounted tests in `crates/flui-widgets/tests/focus.rs` cover the production shortcut path:
 
 - `traversal_groups_order_blocks_without_creating_focus_scopes` pins contiguous policy
   blocks, forward/reverse navigation and the absence of a new enclosing scope.

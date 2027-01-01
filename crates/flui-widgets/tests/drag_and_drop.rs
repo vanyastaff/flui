@@ -506,6 +506,7 @@ flui_view::impl_render_view!(MenuPage);
 /// -            Positioned::new(OverPopups::new(IgnorePointer::new().child((view.view)())))
 /// +            Positioned::new(IgnorePointer::new().child((view.view)()))
 /// ```
+#[test]
 pub(crate) fn the_feedback_shows_over_a_popup() {
     let shared = shared();
     let popup = IdMint::new().next().expect("a fresh mint issues");
@@ -552,6 +553,7 @@ pub(crate) fn the_feedback_shows_over_a_popup() {
 /// the last move, before the source hears that it moved, and the lift and
 /// the drop play their haptics. Released over the target that declines, the
 /// drag drops nothing.
+#[test]
 pub(crate) fn a_drag_drops_on_the_target_that_accepted_its_last_move() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -629,6 +631,7 @@ pub(crate) fn a_drag_drops_on_the_target_that_accepted_its_last_move() {
 /// gives way to the OS's image, and the source hears how the OS ended it. A
 /// drag that may not reach outside stays in its window and drops nothing
 /// there.
+#[test]
 pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it() {
     let shared = shared();
     shared.allowed.set(AllowedActions::new(
@@ -708,6 +711,7 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
 /// -            feedback.show();
 /// +            let _ = feedback;
 /// ```
+#[test]
 pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
     let shared = shared();
     shared.allowed.set(AllowedActions::new(
@@ -745,6 +749,7 @@ pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
 /// -            feedback.hide();
 /// +            let _ = feedback;
 /// ```
+#[test]
 pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window() {
     let shared = shared();
     shared.trigger.set(DragTrigger::LongPress);
@@ -776,6 +781,7 @@ pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window()
 /// Escape cancels a drag in its window before focus sees the key: the target
 /// it was over is left, the source hears it was cancelled, and the release
 /// that follows drops nothing.
+#[test]
 pub(crate) fn escape_cancels_a_drag_in_its_window() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -803,6 +809,7 @@ pub(crate) fn escape_cancels_a_drag_in_its_window() {
 /// it, the paste key on the focused target drops it there as a move, and
 /// the board is the one a pointer drag leaves. A copy pastes as a copy and
 /// keeps the card; Escape cancels a held cut.
+#[test]
 pub(crate) fn cut_and_paste_by_keyboard_drop_like_a_drag() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -848,6 +855,7 @@ pub(crate) fn cut_and_paste_by_keyboard_drop_like_a_drag() {
 /// A target that leaves the tree while a drag is over it takes no drop: the
 /// release over the place it was drops nothing, and the source keeps its
 /// card.
+#[test]
 pub(crate) fn a_target_removed_mid_drag_takes_no_drop() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -883,6 +891,7 @@ pub(crate) fn a_target_removed_mid_drag_takes_no_drop() {
 /// A source that leaves the tree mid-drag cancels its drag: the target is
 /// left, the feedback goes, `on_drag_end` hears it, and the release drops
 /// nothing.
+#[test]
 pub(crate) fn unmounting_the_source_mid_drag_cancels_it() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -911,6 +920,7 @@ pub(crate) fn unmounting_the_source_mid_drag_cancels_it() {
 /// A drop callback that panics does not strand the drag: the panic reaches
 /// the dispatch, the source hears the drag cancelled and keeps its card, the
 /// feedback and the cursor are released, and the next drag drops.
+#[test]
 pub(crate) fn a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_drops() {
     let shared = shared();
     shared.panic_next_drop.set(true);
@@ -945,6 +955,7 @@ pub(crate) fn a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_dro
 
 /// A paste drops at the target's reading-start top corner: its top-left, or
 /// its top-right in a right-to-left locale.
+#[test]
 pub(crate) fn a_paste_drops_at_the_targets_reading_start_corner() {
     for (direction, x) in [(TextDirection::Ltr, 0.0), (TextDirection::Rtl, 400.0)] {
         let shared = shared();
@@ -976,6 +987,7 @@ pub(crate) fn a_paste_drops_at_the_targets_reading_start_corner() {
 /// target that would move it, the copy badge over one that would copy it, and
 /// refusal over one that declines; the release gives the cursor back. A
 /// finger's drag leaves the cursor alone.
+#[test]
 pub(crate) fn the_cursor_shows_what_a_drop_would_do() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -1043,6 +1055,7 @@ pub(crate) fn the_cursor_shows_what_a_drop_would_do() {
 /// A target spring-loads once per hover: a drag resting over it past the
 /// delay runs it once however long it stays, and again only after it leaves
 /// and comes back.
+#[test]
 pub(crate) fn spring_loading_fires_once_per_hover() {
     let shared = shared();
     shared.spring.set(Some(SpringLoading {
@@ -1072,6 +1085,7 @@ pub(crate) fn spring_loading_fires_once_per_hover() {
 /// A long-press trigger lifts the card only after the hold: a finger that
 /// moves at once starts no drag, one that holds past the long-press timeout
 /// starts it through the hold's hand-off and drops like any drag.
+#[test]
 pub(crate) fn a_long_press_trigger_lifts_after_the_hold() {
     let shared = shared();
     shared.trigger.set(DragTrigger::LongPress);
@@ -1111,6 +1125,7 @@ pub(crate) fn a_long_press_trigger_lifts_after_the_hold() {
 /// on the target, so no one subject's command reaches the drag's effect alone
 /// and `assert_gesture_alternatives` cannot take it; the row drives the same
 /// paths across the pair.
+#[test]
 pub(crate) fn draggable_and_drop_target_by_every_path() {
     let reference = {
         let shared = shared();
@@ -1234,6 +1249,7 @@ fn touch(t: &mut Tester, id: u64, (x, y): (f64, f64), phase: u8) {
     t.platform().pointer(event);
 }
 
+#[test]
 pub(crate) fn draggable_reads_admission_profiles_and_retires_authored_owners() {
     crate::common::cases::run_cases(
         "mounted draggable policy",
@@ -1348,6 +1364,7 @@ fn draggable_cancels_authored_replacement_before_stale_terminal() {
 /// copies and every command of a target pastes, whichever single-pointer
 /// alternative they use, so no path can perform another operation than the
 /// drag would. Labels are still checked.
+#[test]
 pub(crate) fn the_alternatives_perform_the_transfer_the_drag_would() {
     let performs = |alternatives: &flui_widgets::GestureAlternatives| -> Vec<(String, bool, bool)> {
         alternatives
@@ -1411,6 +1428,7 @@ pub(crate) fn the_alternatives_perform_the_transfer_the_drag_would() {
 /// Unmounting a target releases its receiver from the owner lane, so what its
 /// callbacks capture goes with the target rather than staying until the UI
 /// runtime closes.
+#[test]
 pub(crate) fn unmounting_a_target_releases_its_receiver() {
     let captured = Rc::new(());
     let witness = Rc::downgrade(&captured);
@@ -1441,6 +1459,7 @@ pub(crate) fn unmounting_a_target_releases_its_receiver() {
 /// rebuild hands another item mid-drag (an unkeyed list losing its first
 /// card) keeps the drag of the first item, and the first item's callback
 /// hears how it ended.
+#[test]
 pub(crate) fn a_drag_reports_to_the_callbacks_it_started_with() {
     let shared = shared();
     let mut t = mount(&shared);
@@ -1527,6 +1546,7 @@ impl ViewState<InsetDesk> for DeskState {
 /// overlay sits: grabbed 40 px from the card's left and 20 px from its top,
 /// `DragAnchor::Child` keeps that offset, and `DragAnchor::Pointer` puts the
 /// feedback's corner under the pointer.
+#[test]
 pub(crate) fn the_feedback_keeps_its_anchor_in_an_inset_overlay() {
     let (grab_x, grab_y) = (40.0, 20.0);
     let rows = [
@@ -1561,6 +1581,7 @@ pub(crate) fn the_feedback_keeps_its_anchor_in_an_inset_overlay() {
 /// scrolled away left, before the pointer moves again. The scrollable's
 /// receiver is found through the row's sliver and viewport, in a fixed-extent
 /// and in a lazily built list.
+#[test]
 pub(crate) fn autoscroll_finds_the_target_scrolled_under_a_resting_pointer() {
     autoscroll_through(true);
     autoscroll_through(false);
@@ -1662,6 +1683,7 @@ fn autoscroll_through(fixed_extent: bool) {
 /// scrolling it far out of its cache band under a resting pointer neither
 /// disposes it nor cancels the drag, which still drops on a target outside
 /// the list.
+#[test]
 pub(crate) fn a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag() {
     let outcomes: Rc<RefCell<Vec<DragOutcome>>> = Rc::default();
     let deepest = Rc::new(Cell::new(0_usize));

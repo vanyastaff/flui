@@ -9,6 +9,7 @@ use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
 use flui_widgets::{SizedBox, Table, TableRow};
 
+#[test]
 pub(crate) fn table_mounts_render_table_and_lays_out_a_grid_row_major() {
     // Column 0 fixed at 30; column 1 (default Flex(1.0)) fills the 70px
     // remainder under the tight 100px width.
@@ -55,6 +56,7 @@ pub(crate) fn table_mounts_render_table_and_lays_out_a_grid_row_major() {
 /// 40 and 10 tall: every column is the default `Fixed(30)`, the row is 40 tall, the first
 /// cell takes the default `Bottom` (40 − 10) and the third its own `Middle`
 /// ((40 − 10)/2).
+#[test]
 pub(crate) fn table_defaults_reach_the_render_table() {
     use flui_rendering::parent_data::TableCellVerticalAlignment;
     use flui_widgets::TableCell;

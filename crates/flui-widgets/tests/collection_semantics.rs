@@ -59,6 +59,7 @@ fn announced(tree: &A11yTree) -> Vec<(String, Option<usize>, Option<usize>)> {
 }
 
 /// "Item 3 of 5": the position is the item's and the size is its container's.
+#[test]
 pub(crate) fn a_lazy_list_item_reads_its_position_and_its_containers_size() {
     let tree = published(
         ListView::builder(5, 48.0, |i| (i < 5).then(|| labelled(format!("row{i}")))),
@@ -83,6 +84,7 @@ pub(crate) fn a_lazy_list_item_reads_its_position_and_its_containers_size() {
 
 /// A virtualized list publishes the whole set's size and the rows' true
 /// positions, not the number of rows it happened to build.
+#[test]
 pub(crate) fn a_virtualized_list_publishes_its_full_size_and_true_positions() {
     let tree = published(
         ListView::builder(100, 48.0, |i| {
@@ -131,6 +133,7 @@ pub(crate) fn a_virtualized_list_publishes_its_full_size_and_true_positions() {
 /// A list whose end has not been found has no size to give: the container
 /// publishes none, rather than the number of rows built, and the rows keep
 /// their positions ("item 12").
+#[test]
 pub(crate) fn an_unknown_length_publishes_no_size() {
     let tree = of_slivers(vec![
         SliverList::new(ItemCount::Unknown, 48.0, rows("row", 5)).boxed(),
@@ -143,6 +146,7 @@ pub(crate) fn an_unknown_length_publishes_no_size() {
 /// Separators occupy logical indices without being members: the set is the
 /// items alone, in a size that counts them alone, and a separator announces no
 /// position of its own.
+#[test]
 pub(crate) fn separators_are_not_members_of_the_set() {
     let tree = of_slivers(vec![
         SliverList::separated(3, 48.0, rows("item", 3), rows("sep", 2)).boxed(),
@@ -165,6 +169,7 @@ pub(crate) fn separators_are_not_members_of_the_set() {
 /// An unknown set inside a known one: the consumer would pair an inner
 /// position with the nearest size above it, "item 12 of 2", so the outer
 /// total is withheld and every row keeps its position ("item 12").
+#[test]
 pub(crate) fn an_unknown_set_inside_a_known_one_withholds_the_outer_size() {
     let outer = ListView::builder(2, 192.0, |outer| {
         (outer < 2).then(|| {
@@ -199,6 +204,7 @@ pub(crate) fn an_unknown_set_inside_a_known_one_withholds_the_outer_size() {
 
 /// A known set keeps its positions under any outer set: the inner size is the
 /// nearest the consumer finds.
+#[test]
 pub(crate) fn a_known_set_inside_a_known_one_reads_its_own_size() {
     let outer = ListView::builder(2, 192.0, |outer| {
         (outer < 2).then(|| {
@@ -232,6 +238,7 @@ pub(crate) fn a_known_set_inside_a_known_one_reads_its_own_size() {
 /// Two slivers one caller composes into a single set continue its positions
 /// and read the whole set's size. They are two containers: equal sizes do not
 /// make two lists one.
+#[test]
 pub(crate) fn slivers_composed_into_one_set_continue_its_positions() {
     let first = SliverList::new(2, 48.0, rows("a", 2)).semantics(
         SemanticSetMapping::one_to_one(ItemCount::Exact(2)).composed_at(0, SetSize::Known(5)),
@@ -259,6 +266,7 @@ pub(crate) fn slivers_composed_into_one_set_continue_its_positions() {
 /// Two slivers that are two sets are two containers, even when their sizes
 /// agree: two lists of three rows read positions 0 to 2 twice, which one
 /// container could not say.
+#[test]
 pub(crate) fn two_sets_in_one_scroll_view_do_not_share_a_container() {
     let tree = of_slivers(vec![
         SliverList::new(3, 48.0, rows("a", 3)).boxed(),
@@ -289,6 +297,7 @@ pub(crate) fn two_sets_in_one_scroll_view_do_not_share_a_container() {
 /// A row a caller numbers itself keeps its number: the stamped position is a
 /// fallback for rows that declare none. Its numbering is another set's than the
 /// delegate's, so the delegate's size is withheld rather than paired with it.
+#[test]
 pub(crate) fn an_explicitly_indexed_row_keeps_its_own_position() {
     let builder: Rc<dyn Fn(usize) -> Option<flui_view::BoxedView>> = Rc::new(|index| {
         (index < 3).then(|| {
@@ -339,6 +348,7 @@ fn find<'a>(tree: &'a A11yTree, label: &str) -> flui_testing::a11y::A11yNode<'a>
 /// its sort. A cell's row is its true place in the table, whatever rows are
 /// built: a virtualized table that built its 4000th row says so (AccessKit holds
 /// it zero-based, as 3999).
+#[test]
 pub(crate) fn a_table_publishes_its_shape_cells_and_sort() {
     use SemanticsRole as R;
     let table = Semantics::new()
@@ -397,6 +407,7 @@ pub(crate) fn a_table_publishes_its_shape_cells_and_sort() {
 
 /// A table that does not know its row count publishes none, rather than the
 /// number of rows built.
+#[test]
 pub(crate) fn a_table_of_unknown_length_publishes_no_row_count() {
     let table = Semantics::new()
         .container(true)
@@ -417,6 +428,7 @@ pub(crate) fn a_table_of_unknown_length_publishes_no_row_count() {
 
 /// A tree item publishes its depth, one-based as ARIA gives it, and a tree
 /// whether it selects many.
+#[test]
 pub(crate) fn a_tree_publishes_its_levels_and_selection_rule() {
     use SemanticsRole as R;
     let tree_view = Semantics::new()
@@ -450,6 +462,7 @@ pub(crate) fn a_tree_publishes_its_levels_and_selection_rule() {
 
 /// A caller that owns a set declares its size on the container and each
 /// member's place itself; the rows read "of 3" from the container.
+#[test]
 pub(crate) fn a_hand_built_list_declares_its_size_and_positions() {
     use SemanticsRole as R;
     let list = Semantics::new()
@@ -483,6 +496,7 @@ pub(crate) fn a_hand_built_list_declares_its_size_and_positions() {
 
 /// A position beyond the set it sits in would be announced as "item 8 of 3":
 /// plausible and false. It is not published; a member that fits keeps its own.
+#[test]
 pub(crate) fn a_position_beyond_its_set_is_not_announced() {
     let list = Semantics::new()
         .container(true)
@@ -515,6 +529,7 @@ pub(crate) fn a_position_beyond_its_set_is_not_announced() {
 /// A set a caller declares unknown inside one declared known is held to the
 /// same rule as a lazy one: the consumer would walk past it to the outer size,
 /// so that size is withheld and the member keeps its position.
+#[test]
 pub(crate) fn a_declared_unknown_set_inside_a_known_one_withholds_the_outer_size() {
     let inner = Semantics::new()
         .container(true)
@@ -546,6 +561,7 @@ pub(crate) fn a_declared_unknown_set_inside_a_known_one_withholds_the_outer_size
 /// A window of a virtualized list can hold no member at all, a long run of
 /// headers say. The set is still the size its mapping declares, and its
 /// container still exists.
+#[test]
 pub(crate) fn a_window_with_no_member_resident_keeps_the_sets_size() {
     let sliver = SliverList::new(10, 48.0, rows("header", 10))
         .semantics(SemanticSetMapping::interleaved(Rc::new(|_| None), 40));
@@ -565,6 +581,7 @@ pub(crate) fn a_window_with_no_member_resident_keeps_the_sets_size() {
 
 /// A row publishes its own index, one-based for the author and zero-based in
 /// AccessKit, without a column or a span.
+#[test]
 pub(crate) fn a_row_publishes_its_own_index() {
     let row = table_node(
         SemanticsRole::Row,
@@ -585,6 +602,7 @@ pub(crate) fn a_row_publishes_its_own_index() {
 /// A row that forms several nodes is still one member: its position goes to
 /// the first, not to every control in it, which would announce two buttons as
 /// "item 1".
+#[test]
 pub(crate) fn a_row_of_several_controls_is_one_member() {
     let tree = published(
         ListView::builder(2, 96.0, |index| {
@@ -625,6 +643,7 @@ pub(crate) fn a_row_of_several_controls_is_one_member() {
 /// A list's only member is a node of its own below the container, not folded
 /// into it: the consumer reads the size from the member's ancestors, so a
 /// member merged into its container would read no "of 1".
+#[test]
 pub(crate) fn a_lone_member_sits_below_its_container() {
     // A label and no boundary of its own, a plain `Text` say: only the
     // container's directive keeps it from being absorbed by the list.
@@ -656,6 +675,7 @@ pub(crate) fn a_lone_member_sits_below_its_container() {
 /// An explicit position anywhere in an item is that item's member, a
 /// descendant that forms its own node included: the row above it is not
 /// stamped as a second member of the same item.
+#[test]
 pub(crate) fn an_explicit_position_in_a_descendant_suppresses_the_stamp() {
     let builder: Rc<dyn Fn(usize) -> Option<flui_view::BoxedView>> = Rc::new(|index| {
         (index < 2).then(|| {
@@ -688,6 +708,7 @@ pub(crate) fn an_explicit_position_in_a_descendant_suppresses_the_stamp() {
 
 /// A cell, a span or a row outside the table it sits in would read "row 5 of
 /// 3": it is not published, and the cells inside keep theirs.
+#[test]
 pub(crate) fn a_cell_beyond_its_table_is_not_announced() {
     use SemanticsRole as R;
     let table = Semantics::new()
@@ -732,6 +753,7 @@ pub(crate) fn a_cell_beyond_its_table_is_not_announced() {
 /// A size the adapters cannot convert is not published, so the set it sizes
 /// is, to the consumer, one of no size: it is held to the rule of an unknown
 /// set, or its members would read the outer total.
+#[test]
 pub(crate) fn a_size_the_adapters_cannot_convert_counts_as_unknown() {
     let inner = Semantics::new()
         .container(true)
@@ -763,6 +785,7 @@ pub(crate) fn a_size_the_adapters_cannot_convert_counts_as_unknown() {
 /// A position the adapters cannot convert is never stored, so it neither
 /// reaches AccessKit nor counts as a member of another set: the list keeps
 /// its size, and the row falls back to the position its host stamped.
+#[test]
 pub(crate) fn an_unpublishable_position_withholds_no_total() {
     let builder: Rc<dyn Fn(usize) -> Option<flui_view::BoxedView>> = Rc::new(|index| {
         (index < 3).then(|| {
@@ -793,6 +816,7 @@ pub(crate) fn an_unpublishable_position_withholds_no_total() {
 /// A set declared by size alone, with no role and no `container`, is still a
 /// node of its own above its members: a lone member folded into it would read
 /// no "of 1".
+#[test]
 pub(crate) fn a_set_declared_by_size_keeps_its_lone_member() {
     let set = Semantics::new().size_of_set(SetSize::Known(1)).child(
         Semantics::new()
@@ -815,6 +839,7 @@ pub(crate) fn a_set_declared_by_size_keeps_its_lone_member() {
 /// A table that declares no shape is still its cells' table: an outer table's
 /// shape does not bound them, so a cell at row 50 of an unbounded inner table
 /// keeps its place under an outer table of three rows.
+#[test]
 pub(crate) fn a_shapeless_table_bounds_its_own_cells() {
     use SemanticsRole as R;
     let inner = Semantics::new()
@@ -845,6 +870,7 @@ pub(crate) fn a_shapeless_table_bounds_its_own_cells() {
 /// An unknown set with no positioned member below leaves the totals above it
 /// alone: a tree item that holds an empty nested list of unknown size is still
 /// "item 1 of 2" in its own set.
+#[test]
 pub(crate) fn an_empty_unknown_set_keeps_the_outer_size() {
     let item = |label: &str, index: usize, nested: bool| {
         let node = Semantics::new()
@@ -884,6 +910,7 @@ pub(crate) fn an_empty_unknown_set_keeps_the_outer_size() {
 /// Each lazy sliver names its own collection node: the list's or the grid's
 /// label is on the node that holds its members, and a second, unnamed sliver
 /// stays unnamed.
+#[test]
 pub(crate) fn a_lazy_sliver_names_its_collection() {
     use flui_widgets::{GridView, SliverFixedExtentList};
 

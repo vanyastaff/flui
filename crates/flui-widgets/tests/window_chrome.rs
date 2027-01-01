@@ -85,6 +85,7 @@ fn last_sent(laid: &LaidOut) -> Vec<DeviceInputRegion> {
         .unwrap_or_default()
 }
 
+#[test]
 pub(crate) fn a_title_bar_moves_the_window_except_where_its_widgets_take_presses() {
     let laid = with_frame(WindowFrame::AppTitleBar(AppTitleBar::new()));
     let sent = last_sent(&laid);
@@ -116,11 +117,13 @@ pub(crate) fn a_title_bar_moves_the_window_except_where_its_widgets_take_presses
     assert_eq!(hit(100, 2), ChromeHit::Resize(ResizeEdge::Top), "the band");
 }
 
+#[test]
 pub(crate) fn nothing_is_marked_while_the_system_draws_the_title_bar() {
     let laid = with_frame(WindowFrame::System);
     assert_eq!(last_sent(&laid), Vec::new());
 }
 
+#[test]
 pub(crate) fn a_frame_change_marks_and_unmarks_the_bar() {
     let mut laid = with_frame(WindowFrame::System);
     laid.window()
@@ -138,6 +141,7 @@ pub(crate) fn a_frame_change_marks_and_unmarks_the_bar() {
     assert_eq!(last_sent(&laid), Vec::new());
 }
 
+#[test]
 pub(crate) fn a_maximized_window_is_not_resized_from_its_border() {
     let mut laid = with_frame(WindowFrame::None);
     laid.window()
@@ -161,6 +165,7 @@ fn caption(button: impl IntoView) -> impl View {
     ))
 }
 
+#[test]
 pub(crate) fn the_maximize_button_maximizes_and_restores() {
     let mut laid = lay_out(
         caption(WindowCaptionButton::maximize(SizedBox::new(20.0, 20.0))),
@@ -174,6 +179,7 @@ pub(crate) fn the_maximize_button_maximizes_and_restores() {
     assert_eq!(laid.window().state().mode, WindowMode::Normal);
 }
 
+#[test]
 pub(crate) fn the_minimize_button_minimizes() {
     let mut laid = lay_out(
         caption(WindowCaptionButton::minimize(SizedBox::new(20.0, 20.0))),
@@ -184,6 +190,7 @@ pub(crate) fn the_minimize_button_minimizes() {
     assert_eq!(laid.window().state().mode, WindowMode::Minimized);
 }
 
+#[test]
 pub(crate) fn the_close_button_asks_to_close() {
     let mut laid = lay_out(
         caption(WindowCaptionButton::close(SizedBox::new(20.0, 20.0))),
@@ -234,6 +241,7 @@ impl ViewState<HeldClose> for HeldClose {
     }
 }
 
+#[test]
 pub(crate) fn the_close_button_asks_as_the_user() {
     let held = HeldClose {
         guard: Rc::default(),
@@ -251,6 +259,7 @@ pub(crate) fn the_close_button_asks_as_the_user() {
     );
 }
 
+#[test]
 pub(crate) fn caption_buttons_are_buttons_named_after_what_they_do() {
     let mut laid = lay_out(
         caption(WindowCaptionButton::maximize(SizedBox::new(20.0, 20.0))),

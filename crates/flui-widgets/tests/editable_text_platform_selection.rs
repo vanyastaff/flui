@@ -85,6 +85,7 @@ fn focused_field(ui: SelectionUi) -> (Harness, TextEditingController, Rc<FocusNo
 /// the platform's, and its pointer-down handler moves the caret under the
 /// platform's own gesture), and without the field taking its gestures back
 /// when it loses the input (the press on the unfocused field does nothing).
+#[test]
 pub(crate) fn a_field_leaves_its_selection_ui_to_a_platform_that_draws_it() {
     for (ui, draws_itself) in [(SelectionUi::Field, true), (SelectionUi::Platform, false)] {
         let (mut harness, controller, node) = focused_field(ui);
@@ -148,6 +149,7 @@ pub(crate) fn a_field_leaves_its_selection_ui_to_a_platform_that_draws_it() {
 ///
 /// Fails without taking the field's own handles down at the takeover: the
 /// press leaves two handles in the overlay under either host.
+#[test]
 pub(crate) fn the_fields_own_handles_go_when_the_platform_takes_the_selection_ui() {
     for (ui, handles) in [(SelectionUi::Field, 2), (SelectionUi::Platform, 0)] {
         let controller = TextEditingController::with_text("alpha beta gamma");
@@ -207,6 +209,7 @@ fn press_target_at(store: &Rc<dyn TextStore>, point: Point<f64>) -> PressTarget 
 ///
 /// Fails with the store answering from the field's box alone: the point over
 /// the button lies inside the box.
+#[test]
 pub(crate) fn a_control_over_the_field_keeps_its_press() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("covered field");
@@ -264,6 +267,7 @@ pub(crate) fn a_control_over_the_field_keeps_its_press() {
 ///
 /// Fails with the store answering for the editable alone: UIKit's gesture would begin on the
 /// button.
+#[test]
 pub(crate) fn a_button_of_a_chip_in_the_field_keeps_its_press() {
     struct Chip;
     impl PlaceholderContent for Chip {
@@ -308,6 +312,7 @@ pub(crate) fn a_button_of_a_chip_in_the_field_keeps_its_press() {
 ///
 /// Fails with ancestors' targets left out: the thumb and the row answer
 /// `Nothing`, and UIKit's gesture would take their press near a handle.
+#[test]
 pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("field under a scrollbar");
@@ -381,6 +386,7 @@ pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
 /// `Other`), with an admission overriding a drag's motion-only answer, and
 /// with a press recognizer counted whatever its Down gate (the secondary-tap
 /// detector is `Other`).
+#[test]
 pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("raw text field");
@@ -451,6 +457,7 @@ pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
 ///
 /// Fails with every pointer target on the path counted as another target:
 /// the scroll view's own detector makes the bare spot beside the field one.
+#[test]
 pub(crate) fn a_scroll_view_around_the_field_leaves_the_handles_their_reach() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("scrolled field");
@@ -512,6 +519,7 @@ pub(crate) fn a_scroll_view_around_the_field_leaves_the_handles_their_reach() {
 ///
 /// Fails with only the shown part compared: it is the whole viewport before
 /// and after the scroll.
+#[test]
 pub(crate) fn a_field_scrolled_inside_a_viewport_it_overflows_says_it_moved() {
     let controller = TextEditingController::with_text("hello");
     let node = FocusNode::with_debug_label("tall field");
@@ -554,6 +562,7 @@ pub(crate) fn a_field_scrolled_inside_a_viewport_it_overflows_says_it_moved() {
 ///
 /// Fails with the ancestors' clips walked alone: an offstage parent clips
 /// nothing, and the field's box was reported.
+#[test]
 pub(crate) fn an_offstage_field_shows_nothing() {
     let controller = TextEditingController::with_text("hello");
     let node = FocusNode::with_debug_label("offstage field");
@@ -585,6 +594,7 @@ pub(crate) fn an_offstage_field_shows_nothing() {
 /// the half inside, which is where a platform draws its selection.
 ///
 /// Fails with the store answering its own box: the hidden half is included.
+#[test]
 pub(crate) fn a_field_shows_only_what_its_ancestors_clip_leaves() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("clipped field");
@@ -640,6 +650,7 @@ impl flui_platform::text::store::TextStoreObserver for CountedNotices {
 ///
 /// Fails with every caret move reported as a move of the field, and with a
 /// move of the field not reported.
+#[test]
 pub(crate) fn typing_moves_the_caret_and_only_a_moved_field_says_it_moved() {
     let controller = TextEditingController::with_text("");
     let node = FocusNode::with_debug_label("moving field");
@@ -688,6 +699,7 @@ pub(crate) fn typing_moves_the_caret_and_only_a_moved_field_says_it_moved() {
 ///
 /// Fails without the command path: the store performs no command and enables
 /// none.
+#[test]
 pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
     let (mut harness, controller, node) = focused_field(SelectionUi::Platform);
     let store = harness
@@ -771,6 +783,7 @@ pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
 /// An obscured field's menu offers no Copy, Cut or Select, as a password
 /// field's does not, and a command it is asked for anyway leaves the
 /// clipboard and the selection alone; Select All is still offered.
+#[test]
 pub(crate) fn an_obscured_field_offers_the_platform_no_copy_or_cut() {
     let controller = TextEditingController::with_text("secret");
     let node = FocusNode::with_debug_label("password field");

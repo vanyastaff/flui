@@ -29,6 +29,7 @@ fn finger() -> HeldPointer {
     HeldPointer::touch()
 }
 
+#[test]
 pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
     use flui_platform::input::pointer::{
         PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
@@ -160,6 +161,7 @@ pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
 /// A press on a scrolled list row reaches the row and every listener above
 /// the list: the hit path runs from the row through its sliver and viewport
 /// up to the root, for the fixed-extent and the lazily built list alike.
+#[test]
 pub(crate) fn a_press_on_a_list_row_reaches_the_listeners_above_the_list() {
     use flui_view::{BoxedView, ViewExt};
     use flui_widgets::ListView;
@@ -224,6 +226,7 @@ fn counter() -> (
     )
 }
 
+#[test]
 pub(crate) fn listener_routes_down_and_up_to_their_own_callbacks() {
     let (downs, on_down) = counter();
     let (ups, on_up) = counter();
@@ -247,6 +250,7 @@ pub(crate) fn listener_routes_down_and_up_to_their_own_callbacks() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
     use flui_interaction::pointer::PointerCapture;
     use flui_platform::input::pointer::{CancelReason, PointerEvent};
@@ -320,6 +324,7 @@ pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
     use flui_interaction::pointer::PointerCapture;
     use flui_platform::input::pointer::{CancelReason, PointerEvent};
@@ -431,6 +436,7 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
     use flui_interaction::gesture::{
         CancelOutcome, GestureArenaMember, GestureContest, GestureRecognizer,
@@ -498,6 +504,7 @@ pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() {
     use flui_interaction::gesture::{
         CancelOutcome, GestureArenaMember, GestureContest, GestureRecognizer,
@@ -559,6 +566,7 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
     t.finish_unchecked("the contained panic poisoned the tester");
 }
 
+#[test]
 pub(crate) fn custom_recognizer_competes_through_a_listener() {
     use flui_interaction::events::PointerEvent;
     use flui_interaction::gesture::{
@@ -690,6 +698,7 @@ pub(crate) mod event_context {
         ColoredBox::new(Color::rgb(10, 20, 30))
     }
 
+    #[test]
     pub(crate) fn a_refused_write_in_a_pointer_callback_is_reported_not_panicked() {
         let probe = SignalProbe::new(|ProbeSignals { released, .. }| {
             Listener::new()
@@ -715,6 +724,7 @@ pub(crate) mod event_context {
 /// A rebuild that takes the claims away fails on the captures of the scroll claim, so the error
 /// view stands in and the element unmounts. The captures of the pan-zoom claim panic there too,
 /// and the smart zoom claim is released all the same.
+#[test]
 pub(crate) fn a_capture_that_panics_when_dropped_leaves_no_other_claim_registered() {
     use flui_interaction::pointer::EventPropagation;
 

@@ -117,6 +117,7 @@ fn mounted(view: impl flui_view::View) -> LaidOut {
 /// Several paragraphs each publish runs under a document node that reads
 /// text ranges; an RTL line publishes RTL runs; a line longer than 256
 /// characters is cut into runs linked as one line.
+#[test]
 pub(crate) fn selection_area_text_publishes_runs() {
     let long = "a".repeat(300);
     let laid = mounted(SelectionArea::new(Column::new((
@@ -167,6 +168,7 @@ pub(crate) fn selection_area_text_publishes_runs() {
 
 /// A screen reader's selection inside one paragraph and across two reaches
 /// the area's model, is reported, and is published back on the document.
+#[test]
 pub(crate) fn selection_area_accepts_assistive_selection() {
     let (area, seen) = recorded_area(Column::new((
         Text::new("Alpha beta"),
@@ -224,6 +226,7 @@ pub(crate) fn selection_area_accepts_assistive_selection() {
 
 /// An end in another area's runs, or in a run an edit retired, refuses the
 /// whole request before the area sees it.
+#[test]
 pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
     let view = |text: &str| {
         Row::new((
@@ -295,6 +298,7 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
 
 /// Under a merging ancestor the texts keep their runs and still take a
 /// selection.
+#[test]
 pub(crate) fn selectable_text_under_a_merging_ancestor_keeps_its_runs() {
     let (area, seen) = recorded_area(Column::new((Text::new("Alpha"), Text::new("Beta"))));
     let laid = mounted(MergeSemantics::new().child(area));
@@ -306,6 +310,7 @@ pub(crate) fn selectable_text_under_a_merging_ancestor_keeps_its_runs() {
 }
 
 /// Text outside an area, or opted out of one, is a label with no runs.
+#[test]
 pub(crate) fn static_text_outside_selection_area_publishes_no_runs() {
     let laid = mounted(Column::new((
         Text::new("Plain"),
@@ -329,6 +334,7 @@ pub(crate) fn static_text_outside_selection_area_publishes_no_runs() {
 
 /// A text inside a merge inside the area is a nested merger: it keeps its
 /// own node and its run nodes rather than joining the merged label.
+#[test]
 pub(crate) fn nested_merger_paragraph_keeps_its_run_nodes() {
     let laid = mounted(SelectionArea::new(
         MergeSemantics::new().child(Row::new((Text::new("Alpha"), Text::new("Beta")))),
@@ -345,6 +351,7 @@ pub(crate) fn nested_merger_paragraph_keeps_its_run_nodes() {
 
 /// A control inside an area that an outer merger holds keeps its own node:
 /// the area stops the merge without merging its descendants.
+#[test]
 pub(crate) fn a_control_inside_a_selection_area_under_an_outer_merger_keeps_its_node() {
     let laid = mounted(
         MergeSemantics::new().child(Column::new((
@@ -374,6 +381,7 @@ pub(crate) fn a_control_inside_a_selection_area_under_an_outer_merger_keeps_its_
 /// character, or a text that is not beneath the document is published
 /// snapped into the text, or withheld, and is never handed to an adapter as
 /// a position its runs lack.
+#[test]
 pub(crate) fn a_document_selection_snaps_into_its_texts_or_is_withheld() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
@@ -487,6 +495,7 @@ pub(crate) fn a_document_selection_snaps_into_its_texts_or_is_withheld() {
 /// -                    config.set_merge_boundary(true);
 /// +                    config.set_merging_semantics_of_descendants(true);
 /// ```
+#[test]
 pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -544,6 +553,7 @@ pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
 /// -            let byte = text_boundaries::grapheme_floor(&text, at.byte());
 /// +            let byte = text.floor_char_boundary(at.byte());
 /// ```
+#[test]
 pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
     let grapheme = format!("e{}", "\u{301}".repeat(130));
     let text = format!("ab{grapheme}c");
@@ -589,6 +599,7 @@ pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
 /// -            None => (is_empty() || is_document_text(self.owner, &entry.subtree)) && shown(),
 /// +            None => true,
 /// ```
+#[test]
 pub(crate) fn offstage_text_is_left_out_of_the_selection() {
     use flui_objects::CrossAxisAlignment;
     use flui_widgets::Offstage;
@@ -632,6 +643,7 @@ pub(crate) fn offstage_text_is_left_out_of_the_selection() {
 /// -        wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
 /// +        let _ = self.request_frame_if_needed(has_fresh_work, request_frame);
 /// ```
+#[test]
 pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -682,6 +694,7 @@ pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
 /// -    children.extend(order.into_iter().filter_map(|index| slots[index].take()));
 /// +    children.extend(slots.into_iter().flatten());
 /// ```
+#[test]
 pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
     use flui_objects::CrossAxisAlignment;
     use flui_objects::VerticalDirection;
@@ -779,6 +792,7 @@ pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
 /// -                range: shown..end.min(text.shown).max(shown),
 /// +                range: start..end,
 /// ```
+#[test]
 pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -818,6 +832,7 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
 
 /// A text cut by its overflow publishes the runs of all of it, those an ellipsis stands for
 /// among them, and a selection from the first to the last reports the whole text.
+#[test]
 pub(crate) fn a_cut_text_is_read_and_reported_whole() {
     use flui_painting::typography::{TextOverflow, TextWrap};
     use flui_widgets::SizedBox;
@@ -862,6 +877,7 @@ pub(crate) fn a_cut_text_is_read_and_reported_whole() {
 /// -                return None;
 /// -            }
 /// ```
+#[test]
 pub(crate) fn blocked_text_refuses_assistive_selection() {
     let (area, seen) = recorded_area(Column::new((
         Text::new("Alpha"),
@@ -905,6 +921,7 @@ pub(crate) fn blocked_text_refuses_assistive_selection() {
 /// -            Some(published) => published.contains_key(&entry.anchor) || (is_empty() && shown()),
 /// +            Some(_) => true,
 /// ```
+#[test]
 pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -955,6 +972,7 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
 /// -            if silenced && !hosting {
 /// +            if silenced {
 /// ```
+#[test]
 pub(crate) fn span_overrides_read_their_override_and_hold_their_runs() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -1041,6 +1059,7 @@ fn painted_selections(laid: &LaidOut) -> Vec<Option<std::ops::Range<usize>>> {
 /// -            *entry.part.borrow_mut() = part;
 /// +            drop(part);
 /// ```
+#[test]
 pub(crate) fn a_selection_highlights_the_parts_it_covers() {
     let (area, _seen) = recorded_area(Column::new((
         Text::new("Alpha beta"),
@@ -1085,6 +1104,7 @@ pub(crate) fn a_selection_highlights_the_parts_it_covers() {
 /// -                None => (text.text.len(), Bound::Edge),
 /// +                None => (text.text.len(), Bound::At(text.text.len())),
 /// ```
+#[test]
 pub(crate) fn an_edited_text_keeps_its_highlight_current() {
     let view = |first: &str, middle: &str| {
         SelectionArea::new(Column::new((
@@ -1130,6 +1150,7 @@ pub(crate) fn an_edited_text_keeps_its_highlight_current() {
 /// +            .filter(|_| false)
 /// +            .or_else(|| DefaultSelectionStyle::maybe_of(ctx))
 /// ```
+#[test]
 pub(crate) fn the_highlight_colour_follows_the_area_style() {
     use flui_painting::styling::Color;
     use flui_widgets::{DefaultSelectionStyle, SelectionStyle};
@@ -1170,6 +1191,7 @@ pub(crate) fn the_highlight_colour_follows_the_area_style() {
 /// collapsed selection lets go.
 ///
 /// Fails without the change: nothing claimed the primary selection.
+#[test]
 pub(crate) fn selection_area_offers_its_selection_as_the_primary_selection() {
     let mut laid = mounted(SelectionArea::new(Column::new((
         Text::new("Alpha beta"),
@@ -1211,6 +1233,7 @@ pub(crate) fn selection_area_offers_its_selection_as_the_primary_selection() {
 /// A paragraph rebuilt with other text keeps the selection's stored ends,
 /// which may now split a character: the primary selection answers with the
 /// ends snapped against the text as it is, as the highlight paints it.
+#[test]
 pub(crate) fn the_primary_selection_snaps_to_a_paragraph_rebuilt_since() {
     let mut laid = mounted(SelectionArea::new(Column::new((Text::new("Hello"),))));
     let first = runs_of(&paragraph(consumer(&laid).state(), "Hello"));
@@ -1279,6 +1302,7 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// -            host_runs(&mut regions, &spans, run_ranges);
 /// +            drop(spans);
 /// ```
+#[test]
 pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
     let (mut laid, seen) = linked_area(4000.0);
     let (document, before, privacy) = {
@@ -1321,6 +1345,7 @@ pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
 /// -            host_runs(&mut regions, &spans, run_ranges);
 /// +            drop(spans);
 /// ```
+#[test]
 pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
     let (mut laid, seen) = linked_area(60.0);
     let (document, runs) = {
@@ -1359,6 +1384,7 @@ pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
 /// +        let origin = if own { Offset::new(0.0, 5.0) } else { origin };
 /// +        let window = above.unwrap_or(Offset::ZERO) + origin;
 /// ```
+#[test]
 pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Transform;
@@ -1417,6 +1443,7 @@ fn linked_text() -> flui_widgets::LinkedText {
 /// -        !ranges.is_empty() && next == runs
 /// +        !ranges.is_empty()
 /// ```
+#[test]
 pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
     use flui_foundation::geometry::Rect;
     use flui_widgets::ClipRect;
@@ -1480,6 +1507,7 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
 /// -            .position(|span| span.contains(&run.start) && run.end <= span.end)
 /// +            .position(|span| span.contains(&run.start))
 /// ```
+#[test]
 pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
     use flui_painting::typography::TextSpan;
 
@@ -1508,6 +1536,7 @@ pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
 /// /crates/flui-objects/src/text/paragraph.rs
 /// -                    config.set_merge_boundary(true);
 /// ```
+#[test]
 pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
     let laid = mounted(SelectionArea::new(
         MergeSemantics::new().child(linked_text()),
@@ -1531,6 +1560,7 @@ pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
 /// +    let published = config.text_content().map(|content| content.run_count());
 /// +    debug_assert_hosted_runs(published, &authored);
 /// ```
+#[test]
 pub(crate) fn linked_text_too_large_to_place_withholds_its_runs() {
     use flui_widgets::Transform;
 

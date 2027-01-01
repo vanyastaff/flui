@@ -75,6 +75,7 @@ fn settle(host: &mut HeadlessHost) {
     }
 }
 
+#[test]
 pub(crate) fn an_intent_reaches_only_the_router_of_its_window() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let first = host.primary_window();
@@ -119,6 +120,7 @@ pub(crate) fn an_intent_reaches_only_the_router_of_its_window() {
     settle(&mut host);
 }
 
+#[test]
 pub(crate) fn a_window_without_a_router_has_no_url_owner() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let second = host.open_window(HeadlessWindow::new(400, 400));
@@ -140,6 +142,7 @@ pub(crate) fn a_window_without_a_router_has_no_url_owner() {
     );
 }
 
+#[test]
 pub(crate) fn an_unmatched_path_reaches_on_unknown_and_leaves_the_stack() {
     let host = Rc::new(RefCell::new(HeadlessHost::new(HeadlessWindow::new(
         400, 400,
@@ -244,6 +247,7 @@ impl Routable for EqRoute {
     }
 }
 
+#[test]
 pub(crate) fn an_intent_inside_another_edit_is_refused_as_busy() {
     let host = Rc::new(RefCell::new(HeadlessHost::new(HeadlessWindow::new(
         400, 400,
@@ -279,6 +283,7 @@ pub(crate) fn an_intent_inside_another_edit_is_refused_as_busy() {
     settle(&mut host.borrow_mut());
 }
 
+#[test]
 pub(crate) fn a_sibling_router_takes_the_url_over_when_the_owner_leaves() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
@@ -335,6 +340,7 @@ pub(crate) fn a_sibling_router_takes_the_url_over_when_the_owner_leaves() {
     settle(&mut host);
 }
 
+#[test]
 pub(crate) fn a_router_inside_a_page_does_not_own_the_url() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum Tab {
@@ -379,6 +385,7 @@ pub(crate) fn a_router_inside_a_page_does_not_own_the_url() {
     settle(&mut host);
 }
 
+#[test]
 pub(crate) fn a_parser_that_navigates_again_is_refused_as_busy() {
     let host = Rc::new(RefCell::new(HeadlessHost::new(HeadlessWindow::new(
         400, 400,
@@ -409,6 +416,7 @@ pub(crate) fn a_parser_that_navigates_again_is_refused_as_busy() {
     settle(&mut host.borrow_mut());
 }
 
+#[test]
 pub(crate) fn an_intent_during_a_build_is_busy_before_it_is_parsed() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let captured = Captured::default();
@@ -440,6 +448,7 @@ pub(crate) fn an_intent_during_a_build_is_busy_before_it_is_parsed() {
     assert_eq!(stack(&captured), [AppRoute::Home]);
 }
 
+#[test]
 pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
@@ -487,6 +496,7 @@ pub(crate) fn a_pop_intent_honours_the_pages_pop_scope() {
     );
 }
 
+#[test]
 pub(crate) fn an_unmounted_router_lets_go_of_its_unknown_hook() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let captured = Captured::<AppRoute>::default();
@@ -766,6 +776,7 @@ fn opened_urls_split_into_scheme_host_and_route_location() {
     );
 }
 
+#[test]
 pub(crate) fn an_opened_url_navigates_only_when_declared() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
@@ -848,6 +859,7 @@ pub(crate) fn an_opened_url_navigates_only_when_declared() {
 /// A page opens the URLs of its own origin, as a web application is opened
 /// by its address, without declaring its domain; another scheme, port,
 /// subdomain or domain is still admitted by the declarations alone.
+#[test]
 pub(crate) fn a_page_opens_the_urls_of_its_own_origin() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();
@@ -925,6 +937,7 @@ fn declaring_host() -> HeadlessHost {
 /// What the cold start warns when no Router took the URL.
 const DROPPED_WARNING: &str = "found no Router to open it";
 
+#[test]
 pub(crate) fn a_url_opened_before_the_first_frame_opens_the_router_on_it() {
     let mut host = declaring_host();
     let window = host.primary_window();
@@ -956,6 +969,7 @@ pub(crate) fn a_url_opened_before_the_first_frame_opens_the_router_on_it() {
     );
 }
 
+#[test]
 pub(crate) fn a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame() {
     let mut host = declaring_host();
     let window = host.primary_window();
@@ -995,6 +1009,7 @@ pub(crate) fn a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame() {
 
 /// A link that launches the application replaces a restored stack; one no
 /// route matches is reported, and the restored stack opens.
+#[test]
 pub(crate) fn a_cold_url_replaces_a_restored_stack() {
     let restored = [AppRoute::Home, AppRoute::Note { id: 9 }];
     for (url, opened, reported) in [
@@ -1030,6 +1045,7 @@ pub(crate) fn a_cold_url_replaces_a_restored_stack() {
     }
 }
 
+#[test]
 pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     let mut host = declaring_host();
     let window = host.primary_window();
@@ -1086,6 +1102,7 @@ pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     assert_eq!(log.count_containing(DROPPED_WARNING), 1, "{log}");
 }
 
+#[test]
 pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
     use flui_platform::SystemNavigationState;
 
@@ -1187,6 +1204,7 @@ pub(crate) fn system_back_updates_window_state_and_honours_root_pop_scope() {
 /// the full flat `stack`, `simulate_system_location` applies `Go` and notifies
 /// `RouterHandle` listeners (`Dioxus#1657`), and a guard refusal still resyncs
 /// `SystemNavigationState` so the browser rolls back.
+#[test]
 pub(crate) fn system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal() {
     use flui_foundation::Listenable;
     use flui_widgets::Guard;
@@ -1278,6 +1296,7 @@ pub(crate) fn system_location_request_applies_go_notifies_listeners_and_resyncs_
 /// the top `TransitionRoute`'s animation to `1.0 - p`, `Cancelled` restores it
 /// to `1.0` without popping, `Committed` pops cleanly, and a `PopScope(can_pop: false)`
 /// refuses scrubbing and still hears `PopOutcome::Refused` on commit.
+#[test]
 pub(crate) fn predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope()
 {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
@@ -1429,6 +1448,7 @@ pub(crate) fn predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_
 ///   restores the previous route's animation without popping the newer route;
 /// - An inner nested `Outlet` whose top route has `PopScope(can_pop: false)`
 ///   stops the search instead of falling through and scrubbing the outer shell.
+#[test]
 pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events() {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
     use flui_widgets::{Nested, Outlet, PopScope};
@@ -1646,6 +1666,7 @@ pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unb
 /// Predictive-back blockers, mid-gesture vetoes, local history, panicking
 /// blockers (`PopPacing` cleanup), and direct supersession without intermediate
 /// `Progressed` events.
+#[test]
 pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes() {
     use crate::navigator::local_history::HandleProbe;
     use flui_platform::{BackGestureEdge, BackGestureEvent};
@@ -1972,6 +1993,7 @@ pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes
 /// on `Committed`: mid-gesture inner `PopScope` vetoes notify the inner scope
 /// without force-popping the shell, and mid-gesture inner child pushes settle
 /// the shell back to `1.0` without popping multiple entries.
+#[test]
 pub(crate) fn predictive_back_rechecks_nested_outlet_shell_veto_and_child_push_on_commit() {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
     use flui_widgets::{Nested, Outlet, PopOutcome, PopScope, RouterHandle};
@@ -2149,6 +2171,7 @@ pub(crate) fn predictive_back_rechecks_nested_outlet_shell_veto_and_child_push_o
 ///    `OverlayEntry::opaque` so the route underneath renders immediately.
 /// 3. Unmounting `BackRoot` A mid-gesture and mounting `BackRoot` B never falls
 ///    back to popping `BackRoot` B on `Committed`.
+#[test]
 pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_full_scrub_and_binds_owner()
  {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
@@ -2390,6 +2413,7 @@ pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_f
 
 /// Frames that go nowhere ask no route for its location; the window is told of the next edit all
 /// the same.
+#[test]
 pub(crate) fn a_frame_that_goes_nowhere_prints_no_location() {
     let asked = || PATHS_ASKED.with(Cell::get);
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
@@ -2442,6 +2466,7 @@ enum SearchRoute {
 
 /// A query updated in place keeps its entry, and the window is told of the new location all the
 /// same.
+#[test]
 pub(crate) fn a_query_updated_in_place_is_published() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
     let window = host.primary_window();

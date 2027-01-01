@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-09-23)
 - **Date:** 2026-09-24
+- **Revised:** 2026-12-31: link confirmation tests run directly in `crates/flui-widgets/tests/text.rs`.
 - **Superseded-by:** [ADR-0203](ADR-0203-semantics-vocabulary.md), in part: the semantics focus
   action. `Focus` and `Blur` are published and routed through the widget's owner-local action
   lane (ADR-0086 §3), so the focus node never crosses the `Send + Sync` handler seam; and
@@ -143,9 +144,9 @@ answers it with the paragraph's handler. Each link also declares `ActivateIntent
 binding `ActivateLinkIntent`.
 
 Each link is a focus node of its own, measured by its glyphs; a link that `max_lines` or an
-ellipsis cut takes no focus, since it shows nothing to focus or announce (§4). The rows are
+ellipsis cut takes no focus, since it shows nothing to focus or announce (§4). The tests are
 `tab_stops_on_each_link_and_enter_opens_it` and `select_opens_a_link_and_space_activates_nothing_around_it`
-(`text_editing` in `flui-widgets`).
+(`crates/flui-widgets/tests/text.rs`).
 
 ## Consequences
 

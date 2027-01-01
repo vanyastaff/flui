@@ -34,6 +34,7 @@ fn assert_selects(lines: FieldLines, text: &str, rows: &[Row]) {
 
 /// In a field of one line the arrows with Command go to its ends, Up and Down too, with and
 /// without it. Home and End scroll and leave the caret; with Shift they select.
+#[test]
 pub(crate) fn a_field_of_one_line_goes_to_its_ends() {
     assert_selects(
         FieldLines::ONE,
@@ -68,6 +69,7 @@ pub(crate) fn a_field_of_one_line_goes_to_its_ends() {
 /// -    move_by_unit(controller, TextPosition::downstream(to), extend, true);
 /// +    move_by_unit(controller, TextPosition::downstream(to), extend, false);
 /// ```
+#[test]
 pub(crate) fn option_and_an_arrow_pass_over_punctuation() {
     assert_selects(
         FieldLines::ONE,
@@ -92,6 +94,7 @@ pub(crate) fn option_and_an_arrow_pass_over_punctuation() {
 
 /// Option with Up and Down goes by paragraph, over the break once it stands at an end.
 /// With Shift a selection the key takes back stops where it began.
+#[test]
 pub(crate) fn option_up_and_down_go_by_paragraph() {
     assert_selects(
         FieldLines::many(..),
@@ -115,6 +118,7 @@ pub(crate) fn option_up_and_down_go_by_paragraph() {
 
 /// Up past the first line and Down past the last go to the text's ends, and the next step starts
 /// from the column there, not from the one the run began in.
+#[test]
 pub(crate) fn a_step_past_the_last_line_begins_a_column() {
     assert_selects(
         FieldLines::many(..),
@@ -138,6 +142,7 @@ pub(crate) fn a_step_past_the_last_line_begins_a_column() {
 
 /// Control with a letter moves the caret as in every text field of the system, and with Shift
 /// selects. In a right-to-left text forward is still on in the text.
+#[test]
 pub(crate) fn control_and_a_letter_move_the_caret() {
     assert_selects(
         FieldLines::many(..),
@@ -182,6 +187,7 @@ fn after(
 /// src/text/editable_text/key_handler.rs
 /// -                self.line_keys.delete_to_line_end(controller);
 /// ```
+#[test]
 pub(crate) fn the_editing_chords_of_an_apple_field() {
     let many = FieldLines::many(..);
     for (text, selected, keys, expected, caret) in [
@@ -248,6 +254,7 @@ pub(crate) fn the_editing_chords_of_an_apple_field() {
 }
 
 /// A protected field deletes on Ctrl+K and keeps nothing of it.
+#[test]
 pub(crate) fn a_protected_field_keeps_nothing_it_takes_out() {
     let mut scene = Scene::with(
         "secret",
@@ -264,6 +271,7 @@ pub(crate) fn a_protected_field_keeps_nothing_it_takes_out() {
 
 /// Up and Down at the end they go to are left to what is around the field, and a shortcut nearer
 /// than the application's root keeps its Control chord.
+#[test]
 pub(crate) fn what_encloses_the_field_gets_the_keys_it_has_no_use_for() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -301,6 +309,7 @@ pub(crate) fn what_encloses_the_field_gets_the_keys_it_has_no_use_for() {
 
 /// Elsewhere Up and Down in a field of one line, and Control with these letters, do nothing.
 /// Control with Home and End goes to the ends of a field of one line too.
+#[test]
 pub(crate) fn a_field_elsewhere_keeps_its_own_keys() {
     let mut scene = Scene::on(TargetPlatform::Linux, "one two", FieldLines::ONE)
         .focused()
@@ -327,6 +336,7 @@ pub(crate) fn a_field_elsewhere_keeps_its_own_keys() {
 
 /// A read-only field takes none of the editing chords: Ctrl+K, Ctrl+Y, Ctrl+T, Ctrl+O, Ctrl+H
 /// and Ctrl+D leave its text as it was, while Ctrl+E still moves the caret.
+#[test]
 pub(crate) fn a_read_only_field_takes_no_editing_chord() {
     let mut scene = Scene::with(
         "ab\ncd",
@@ -356,6 +366,7 @@ pub(crate) fn a_read_only_field_takes_no_editing_chord() {
 
 /// Ctrl+T moves a placeholder past a character with its id, and leaves two placeholders side by
 /// side as they are, the caret between them: they read the same, so a swap would show nothing.
+#[test]
 pub(crate) fn control_t_beside_a_placeholder() {
     struct Chip;
     impl PlaceholderContent for Chip {

@@ -49,6 +49,7 @@ fn directionality_dependents(cross: CrossAxisAlignment) -> usize {
 ///
 /// This is the control that keeps its sibling honest: without it, a zero there
 /// could mean the lookup is gated correctly OR that nothing ever registers.
+#[test]
 pub(crate) fn a_start_aligned_column_depends_on_directionality() {
     assert_eq!(
         directionality_dependents(CrossAxisAlignment::Start),
@@ -73,6 +74,7 @@ fn render_dependents(view: impl flui_view::View) -> usize {
 /// `Stack` always registers one — it resolves the reading direction for its
 /// directional `Positioned` children's `start`/`end` edges, which it cannot see
 /// statically.
+#[test]
 pub(crate) fn directional_geometry_registers_a_direction_dependency_only_when_directional() {
     let absolute_align =
         render_dependents(Align::new(Alignment::CENTER).child(SizedBox::square(10.0)));
@@ -105,6 +107,7 @@ pub(crate) fn directional_geometry_registers_a_direction_dependency_only_when_di
 /// A vertical viewport lays its horizontal cross axis against the reading
 /// direction, so it must depend on it; a horizontal one lays a fixed
 /// top-to-bottom cross axis and must not.
+#[test]
 pub(crate) fn a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not() {
     let vertical = render_dependents(Viewport::new(
         flui_rendering::view::ScrollPosition::fixed(0.0),
@@ -201,6 +204,7 @@ fn probe() -> (
 /// resolved: the creation in its first build, with no update after it, and the
 /// update when its parent hands it a new view. Neither reads the direction
 /// without the tree (`None`, which a widget turns into `Ltr`) first.
+#[test]
 pub(crate) fn a_render_object_is_configured_once_with_its_inherited_data() {
     let (view, log, _fail) = probe();
     let mut t = Tester::mount(in_space(Directionality::new(
@@ -238,6 +242,7 @@ fn shows_an_error_view(t: &mut Tester) -> bool {
 /// A render view whose `update_render_object` panics on a dependency rebuild is
 /// replaced by the error view and the next frame
 /// runs: the failing element is not requeued.
+#[test]
 pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view() {
     use crate::media_query_fields::StaticChild;
     use flui_view::ViewExt;
@@ -284,6 +289,7 @@ pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view
 /// Flipping the ambient direction above a preserved `Row`, `Align` and `Table` reaches
 /// their render objects as a dependency rebuild: the same render objects (no
 /// remount) lay their children out from the other edge.
+#[test]
 pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() {
     use crate::media_query_fields::StaticChild;
     use flui_view::ViewExt;
@@ -376,6 +382,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
 /// corner in LTR and the top-right one in RTL, and only a directional one
 /// takes a `Directionality` dependency. Built with no alignment, each keeps
 /// its default and takes none.
+#[test]
 pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction() {
     use crate::common::{LaidOut, loose};
     use flui_foundation::geometry::{Matrix4, Size};
@@ -564,6 +571,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
 /// child's published semantics with its pixels: the fitted transform places
 /// both, so the flip moves the child's node from the left edge to the
 /// right one.
+#[test]
 pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     use crate::media_query_fields::StaticChild;
     use flui_painting::BoxFit;
@@ -619,6 +627,7 @@ impl StatelessView for Held {
 
 /// An image and a container placed from the side the text starts at draw in either direction what
 /// an alignment of that side draws, and only such an alignment takes the dependency.
+#[test]
 pub(crate) fn an_image_and_a_container_align_by_the_direction() {
     use flui_painting::paint::Image as Pixels;
     use flui_painting::styling::Color;

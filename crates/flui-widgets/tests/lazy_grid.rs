@@ -40,6 +40,7 @@ fn two_column_delegate() -> SliverGridDelegateWithFixedCrossAxisCount {
 /// -        let column = index % self.columns();
 /// +        let column = 0_usize;
 /// ```
+#[test]
 pub(crate) fn lazy_grid_view_builder_places_tiles_at_oracle_positions() {
     let mut t = Tester::mount(
         Constrain::tight(Size::new(200.0, 200.0)).child(GridView::builder(

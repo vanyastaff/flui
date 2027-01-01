@@ -36,7 +36,8 @@ a defect rather than hold one, start from [instruments](instruments.md).
 - **The regression test belongs to the crate that owns the fixed line** and reaches it with no layer
   above it mounted. Where nothing pinned what the application saw, a scenario of the widget is added
   beside it, not instead (ADR-0406 §6).
-- **Cases that differ only in input are rows of a table test.** A crate's integration tests are
+- **A behavioural scenario is a `#[test]`; cases that differ only in input data (or share one
+  expensive display server) are rows of a table test.** A crate's integration tests are
   modules of one `tests/main.rs`, one module per topic; the targets that stay apart are listed in
   [testing](../testing.md#test-conventions).
 - **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,

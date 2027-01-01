@@ -65,6 +65,7 @@ fn mount_probed(form: Form) -> (LaidOut, SignalProbe) {
 ///
 /// Also fails if the error is stored but the field never schedules its
 /// rebuild: `tick` would then keep painting the old frame.
+#[test]
 pub(crate) fn validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it() {
     let form = FormHandle::new();
     let node = FocusNode::with_debug_label("name");
@@ -120,6 +121,7 @@ pub(crate) fn validate_shows_the_validator_error_and_revalidating_a_valid_value_
 ///
 /// Also fails if writing the initial text back into the controller counted
 /// as the user's edit: the field would stay interacted and show the error.
+#[test]
 pub(crate) fn reset_restores_initial_values_and_clears_errors_and_interaction() {
     let form = FormHandle::new();
     let field = FormFieldHandle::new();
@@ -193,6 +195,7 @@ pub(crate) fn reset_restores_initial_values_and_clears_errors_and_interaction() 
 /// +                let _ = write;
 /// +                sink.set_text(value.clone());
 /// ```
+#[test]
 pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
     use std::cell::RefCell;
 
@@ -274,6 +277,7 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
 /// -                    TextEditingController::with_text(self.controller.committed_text());
 /// +                    TextEditingController::with_text(self.controller.text());
 /// ```
+#[test]
 pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value() {
     use std::cell::RefCell;
 
@@ -354,6 +358,7 @@ pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value
 /// -                    sink.end_composition();
 /// +                    sink.set_text(value.clone());
 /// ```
+#[test]
 pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,
@@ -413,6 +418,7 @@ pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
 /// -                    sink.end_composition();
 /// +                    sink.set_text(value.clone());
 /// ```
+#[test]
 pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,
@@ -468,6 +474,7 @@ pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
 /// +                let _ = write;
 /// +                if sink.committed_text() == *value {
 /// ```
+#[test]
 pub(crate) fn a_reset_mid_composition_removes_the_preedit() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,
@@ -527,6 +534,7 @@ pub(crate) fn a_reset_mid_composition_removes_the_preedit() {
     assert_eq!(field.value(), "ab");
 }
 
+#[test]
 pub(crate) fn a_panicking_reset_callback_does_not_disable_later_form_validation() {
     let form = FormHandle::new();
     let field = FormFieldHandle::new();
@@ -575,6 +583,7 @@ pub(crate) fn a_panicking_reset_callback_does_not_disable_later_form_validation(
 ///
 /// Fails without an attachment lease because `Form::create_state` configures
 /// the shared handle and the second `init_state` replaces its writer.
+#[test]
 pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_the_first() {
     let form = FormHandle::new();
     let field = FormFieldHandle::new();
@@ -633,6 +642,7 @@ pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_
 /// A disabled field skips form-level autovalidation on mount, on sibling edits,
 /// on form reconfiguration, and on focus loss, while an explicit `validate()`
 /// still runs on it.
+#[test]
 pub(crate) fn disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds() {
     use flui_testing::scenario::Tester;
     use flui_view::prelude::*;
@@ -861,6 +871,7 @@ pub(crate) fn disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds
 /// that validates on its own sees the new verdict at once. The form is updated before its
 /// fields, so its own pass still asks the old configuration. A form that does not validate on
 /// its own leaves the shown error alone.
+#[test]
 pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
     use flui_testing::scenario::Tester;
     use flui_view::WriterSource;

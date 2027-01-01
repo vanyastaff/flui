@@ -292,6 +292,7 @@ fn observe_once(navigator: &NavigatorHandle, action: impl Fn() + 'static) {
     navigator.add_observer(observer);
 }
 
+#[test]
 pub(crate) fn router_push_commits_before_a_reentrant_observer_pop() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -319,6 +320,7 @@ pub(crate) fn router_push_commits_before_a_reentrant_observer_pop() {
     assert_active_scene(&laid, "Note 2");
 }
 
+#[test]
 pub(crate) fn router_replace_commits_before_a_reentrant_observer_pop() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -344,6 +346,7 @@ pub(crate) fn router_replace_commits_before_a_reentrant_observer_pop() {
     assert_active_scene(&laid, "Home page");
 }
 
+#[test]
 pub(crate) fn router_go_commits_before_a_reentrant_observer_pop() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -386,6 +389,7 @@ impl NavigatorObserver for PopupRemovalObserver {
     }
 }
 
+#[test]
 pub(crate) fn router_go_recomputes_its_prefix_after_popup_observer_navigation() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -460,6 +464,7 @@ fn observer_panic_recovery(edit: fn(&RouterHandle<AppRoute>), expected: AppRoute
     assert_active_scene(&laid, "Note 3");
 }
 
+#[test]
 pub(crate) fn router_push_preserves_its_commit_after_an_observer_panic() {
     observer_panic_recovery(
         |router| router.push(AppRoute::Note { id: 1 }).expect("mounted"),
@@ -467,6 +472,7 @@ pub(crate) fn router_push_preserves_its_commit_after_an_observer_panic() {
     );
 }
 
+#[test]
 pub(crate) fn router_go_preserves_its_commit_after_an_observer_panic() {
     observer_panic_recovery(
         |router| router.go("/note/1").expect("known location"),
@@ -630,6 +636,7 @@ fn drop_route_app() -> (LaidOut, RouterHandle<DropRoute>, NavigatorHandle) {
     (laid, router, navigator)
 }
 
+#[test]
 pub(crate) fn removing_a_router_value_retires_it_after_releasing_the_stack_borrow() {
     let (mut laid, router, navigator) = drop_route_app();
     let home_id = navigator.current().expect("initial page");
@@ -1358,6 +1365,7 @@ fn terminal_mounted_router_retires_accepted_values() {
 /// Divergence (`ARCHITECTURE.md`, "A Router never pops or removes its last
 /// page"): a Router never pops its last page, through its own handle or through
 /// the navigator facade.
+#[test]
 pub(crate) fn router_never_pops_its_last_page() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -1372,6 +1380,7 @@ pub(crate) fn router_never_pops_its_last_page() {
     assert!(!router.can_pop());
 }
 
+#[test]
 pub(crate) fn router_opens_at_a_location_with_its_back_stack() {
     let home = Probe::default();
     let router = Router::from_location("/note/5", pages(&home)).expect("a known location");
@@ -1412,6 +1421,7 @@ fn recording_pages(probe: &Probe) -> impl Fn(&AppRoute, &dyn BuildContext) -> Bo
 
 /// A stack saved as `Home → Note 5 → Tag x` reopens on `Tag x`, and two
 /// Backs lead to `Note 5` and then `Home`.
+#[test]
 pub(crate) fn a_restored_stack_keeps_its_back_order() {
     let probe = Probe::default();
     let stack = vec![
@@ -1436,6 +1446,7 @@ pub(crate) fn a_restored_stack_keeps_its_back_order() {
 }
 
 /// `stack()` reads the whole stack after each push, replace and pop.
+#[test]
 pub(crate) fn stack_reads_every_committed_edit() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -1472,6 +1483,7 @@ pub(crate) fn stack_reads_every_committed_edit() {
 
 /// An empty saved stack restores nothing: the router opens on its floor, with
 /// the pages below it that its path derives.
+#[test]
 pub(crate) fn an_empty_restore_changes_nothing() {
     let probe = Probe::default();
     let router = Router::new(AppRoute::Note { id: 5 }, recording_pages(&probe))
@@ -1499,6 +1511,7 @@ pub(crate) fn an_empty_restore_changes_nothing() {
 
 /// A restored stack opens on its top with no entrance transition, and the
 /// first frame builds every page on it.
+#[test]
 pub(crate) fn a_restored_stack_opens_without_a_transition() {
     let stack = vec![
         AppRoute::Home,
@@ -1573,6 +1586,7 @@ pub(crate) fn a_restored_stack_opens_without_a_transition() {
 }
 
 /// `stack()` lists pages only: a popup above the top page is not a route.
+#[test]
 pub(crate) fn stack_leaves_out_popups() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -1593,6 +1607,7 @@ pub(crate) fn stack_leaves_out_popups() {
 }
 
 /// `Debug` on a router and on its handle prints every route on the stack.
+#[test]
 pub(crate) fn debug_prints_the_whole_stack() {
     let probe = Probe::default();
     let stack = vec![
@@ -1761,6 +1776,7 @@ fn popping_router() -> PoppingRouter {
 /// `go` compares routes after releasing the router's stack, so a route's
 /// `==` may drive the router; `go` then reconciles against the pages still
 /// in place.
+#[test]
 pub(crate) fn a_route_eq_may_drive_its_router_during_go() {
     let PoppingRouter {
         mut laid,
@@ -1780,6 +1796,7 @@ pub(crate) fn a_route_eq_may_drive_its_router_during_go() {
 /// `stack()` and `current()` clone routes after releasing the router's
 /// stack, so a route's `Clone` may drive the router; each reads the stack as
 /// it was when called.
+#[test]
 pub(crate) fn a_route_clone_may_drive_its_router() {
     let PoppingRouter {
         mut laid,
@@ -1809,6 +1826,7 @@ pub(crate) fn a_route_clone_may_drive_its_router() {
 // The facade under a Router
 // ============================================================================
 
+#[test]
 pub(crate) fn popup_routes_are_admitted_and_leave_the_location_alone() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -1893,6 +1911,7 @@ fn build_probe(seen: &Seen, child: impl Fn() -> BoxedView + 'static) -> BoxedVie
 /// `Router::of` and `PageHandle::of` resolve from a plain `build`: the
 /// nearest `Router<R>` wins over an outer one, each page sees its own route,
 /// and outside every Router the answer is `NoRouter` and no page.
+#[test]
 pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
     let (outer, inner, outside) = (Seen::default(), Seen::default(), Seen::default());
     let inner_pages = {
@@ -1954,6 +1973,7 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
 
 /// An edit made while the UI runtime builds is refused, typed, and changes
 /// nothing: `build` describes the tree (ADR-0330 §3).
+#[test]
 pub(crate) fn a_mutation_from_build_is_refused() {
     let seen = Seen::default();
     let pages = {
@@ -2023,6 +2043,7 @@ fn recording_popup<T: 'static>(
 /// A page's handle pops only its own route: once a popup covers the page, the
 /// page's `pop`, `pop_with` and `maybe_pop` leave the popup alone, and the
 /// popup's own handle pops it. A handle whose route has gone answers `Gone`.
+#[test]
 pub(crate) fn page_handle_pops_only_its_own_route() {
     let (mut laid, home) = two_screen_app();
     let home_page = home.page();
@@ -2058,6 +2079,7 @@ pub(crate) fn page_handle_pops_only_its_own_route() {
 
 /// `can_pop` follows the route below: the Router's only page has nothing to
 /// return to, a popup over it does, and a second page does.
+#[test]
 pub(crate) fn page_handle_can_pop_follows_the_route_below() {
     let (mut laid, home) = two_screen_app();
     let home_page = home.page();
@@ -2085,6 +2107,7 @@ pub(crate) fn page_handle_can_pop_follows_the_route_below() {
 
 /// A popup a page pushes resolves to the value its own handle pops it with,
 /// and stays out of the Router's stack and location.
+#[test]
 pub(crate) fn a_popup_pushed_from_a_page_resolves_to_its_value() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2115,6 +2138,7 @@ pub(crate) fn a_popup_pushed_from_a_page_resolves_to_its_value() {
 /// The add lands in the very frame the entrance settles in: the navigator
 /// settles the push in that frame's animation tick, not in a later `build`,
 /// where ADR-0074 §5.2 refuses controller mutation.
+#[test]
 pub(crate) fn a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles() {
     const TICK: Duration = Duration::from_millis(16);
     let frame = Rc::new(Cell::new(0_usize));
@@ -2171,6 +2195,7 @@ pub(crate) fn a_deep_link_adds_its_lower_page_in_the_frame_its_top_settles() {
 /// before, and the page it uncovers when it pops (ADR-0204 §5): the
 /// presentation's announcer speaks the route's name where the platform has
 /// no notice of a new screen.
+#[test]
 pub(crate) fn a_named_page_is_announced_when_pushed_and_when_uncovered() {
     let (mut laid, home) = two_screen_app();
     laid.pipeline_owner()
@@ -2202,6 +2227,7 @@ pub(crate) fn a_named_page_is_announced_when_pushed_and_when_uncovered() {
 /// A listener that holds its router's handle keeps nothing alive once the
 /// router unmounts: the router lets go of its listeners then, and refuses a
 /// listener added afterwards, even by a capture's `Drop` while it lets go.
+#[test]
 pub(crate) fn an_unmounted_router_lets_go_of_its_listeners() {
     /// Adds a listener holding the handle when it is dropped.
     struct AddsOnDrop(RouterHandle<AppRoute>, Rc<()>);
@@ -2240,6 +2266,7 @@ pub(crate) fn an_unmounted_router_lets_go_of_its_listeners() {
 
 /// A frame hook that panics while a stack change is being queued leaves
 /// nothing stuck: the committed edit stands and is told with the next one.
+#[test]
 pub(crate) fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2284,6 +2311,7 @@ fn listen(
 /// A router's listeners hear each committed stack change once, on the next
 /// turn and before any transition ends: never from inside the navigation,
 /// once for the edits of one turn, and not at all for a stack that stands.
+#[test]
 pub(crate) fn stack_listeners_hear_each_committed_change_once() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2367,6 +2395,7 @@ pub(crate) fn stack_listeners_hear_each_committed_change_once() {
 
 /// A listener may navigate: what it does is told in the next delivery, and
 /// nothing recurses.
+#[test]
 pub(crate) fn a_stack_listener_may_navigate() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2404,6 +2433,7 @@ pub(crate) fn a_stack_listener_may_navigate() {
 /// A page pushed for a result resolves to the value it is popped with. The
 /// value is owner-local (`Rc` is not `Send`), and a `pop_with` that would take
 /// the last page changes nothing.
+#[test]
 pub(crate) fn push_for_result_resolves_to_the_value_the_page_is_popped_with() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2427,6 +2457,7 @@ pub(crate) fn push_for_result_resolves_to_the_value_the_page_is_popped_with() {
 
 /// A push that asks for another type than its route declares is refused, and
 /// nothing is pushed.
+#[test]
 pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2452,6 +2483,7 @@ pub(crate) fn push_for_result_of_another_type_is_refused_before_the_push() {
 /// A pop with a value of another type than the top page or popup returns is
 /// refused through either handle: the page stays, its result still waits, and
 /// a value of the type then reaches it.
+#[test]
 pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2505,6 +2537,7 @@ pub(crate) fn pop_with_a_value_of_another_type_keeps_the_page() {
 
 /// A page nobody pushed for a result pops with a value of its type, and with
 /// no other.
+#[test]
 pub(crate) fn a_page_nobody_awaits_pops_with_its_own_type() {
     let (mut laid, home) = two_screen_app();
     let router = home.handle();
@@ -2521,6 +2554,7 @@ pub(crate) fn a_page_nobody_awaits_pops_with_its_own_type() {
 
 /// A page that leaves without a value resolves to `None`, whichever way
 /// it leaves: a plain pop, a replace, a `go` that drops it.
+#[test]
 pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
     type Leave = fn(&RouterHandle<AppRoute>);
     let leaves: [(&str, Leave); 3] = [
@@ -2551,6 +2585,7 @@ pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
 /// the sweep pops the entry, then the page, and the page's result arrives as
 /// `None`. Flutter 3.50.1's `popUntilWithResult` handles the same case by
 /// keeping its result from a route that handles a pop internally.
+#[test]
 pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() {
     use crate::navigator::local_history::HandleProbe;
     use flui_widgets::__test_access::LocalHistoryEntry;
@@ -2591,6 +2626,7 @@ pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() 
 
 /// A result still awaited when its router unmounts resolves to `None` and
 /// wakes its task, so no caller waits for a page that can no longer leave.
+#[test]
 pub(crate) fn an_unmounted_router_resolves_its_pending_results_to_none() {
     use flui_foundation::testing::CountingWaker;
     use std::future::Future;
@@ -2659,6 +2695,7 @@ type PageAndRouter = (PageHandle, RouterHandle<AppRoute>);
 /// whichever handle it captured: a handle names its navigator or router
 /// without keeping it, so the builder, held by the route the navigator's
 /// history holds, closes no cycle through it.
+#[test]
 pub(crate) fn an_app_dropped_with_a_popup_open_frees_its_builder() {
     let mut leaked = Vec::new();
     for captures_router in [false, true] {
@@ -2721,6 +2758,7 @@ pub(crate) fn an_app_dropped_with_a_popup_open_frees_its_builder() {
 /// page builder of the route going out and of the route coming in runs a
 /// fixed number of times however many frames the transition takes (Flutter's
 /// `_ModalScopeState._page`). A new router view still rebuilds every page.
+#[test]
 pub(crate) fn a_transition_tick_rebuilds_neither_page() {
     // Calls of the home page builder, the note page builder and the
     // transitions builder.
@@ -2807,6 +2845,7 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
 
 /// The floor opens with the pages below it that its path derives, and a
 /// restored stack stands in place of all of them.
+#[test]
 pub(crate) fn a_floor_opens_with_the_pages_its_path_derives() {
     let floor = || AppRoute::NoteEdit { id: 5 };
     let restored = vec![AppRoute::Tag { name: "x".into() }];
@@ -2878,6 +2917,7 @@ fn names_opened_over(path: &'static str) -> Vec<&'static str> {
 
 /// A floor opens as the application's own value, and alone when its path
 /// parses to another route or to none.
+#[test]
 pub(crate) fn a_floor_its_path_does_not_parse_back_to_opens_alone() {
     assert_eq!(names_opened_over("/detail"), ["parsed", "own"]);
     assert_eq!(names_opened_over("/moved"), ["own"], "parses to another");

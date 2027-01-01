@@ -171,6 +171,7 @@ fn gesture_fixture(
 // 3. Non-opted hero un-hidden (the endFlight else-branch)
 // ============================================================================
 
+#[test]
 pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(hero_page(false, 40.0, 24.0));
@@ -255,6 +256,7 @@ pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() 
 /// replays and the flight lands. The source stays frozen until its route
 /// unmounts; disposal withdraws that placeholder from any retained handle.
 /// The destination's real child returns at its committed size.
+#[test]
 pub(crate) fn complete_release_pops_to_the_destination_route_and_the_flight_lands() {
     let (navigator, mut harness, controller, to, from, from_controller) =
         gesture_fixture(true, true);

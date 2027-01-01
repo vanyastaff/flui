@@ -73,6 +73,7 @@ fn collection_consumer(
     consumer
 }
 
+#[test]
 pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_updates() {
     use accesskit_consumer::common_filter;
     use flui_view::ViewExt;
@@ -130,6 +131,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
     }
 }
 
+#[test]
 pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
     use accesskit_consumer::common_filter;
     use flui_view::{ViewExt, element::ItemCount};
@@ -267,6 +269,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
     );
 }
 
+#[test]
 pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_delegates() {
     use accesskit_consumer::common_filter;
     use flui_view::{
@@ -361,6 +364,7 @@ pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_
     }
 }
 
+#[test]
 pub(crate) fn rich_text_accessible_labels_follow_span_overrides_and_replacement() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -397,6 +401,7 @@ pub(crate) fn rich_text_accessible_labels_follow_span_overrides_and_replacement(
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
     use flui_widgets::Column;
 
@@ -464,6 +469,7 @@ pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn reading_ranks_reorder_published_siblings_after_local_updates() {
     use flui_widgets::Row;
 
@@ -495,6 +501,7 @@ pub(crate) fn reading_ranks_reorder_published_siblings_after_local_updates() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
     use flui_animation::{Animation, AnimationController};
     use flui_widgets::{SliverFadeTransition, SliverToBoxAdapter, Viewport};
@@ -581,6 +588,7 @@ pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
     );
 }
 
+#[test]
 pub(crate) fn sliver_annotations_update_and_exclude_without_adapting_geometry() {
     use flui_widgets::{SliverSemantics, SliverToBoxAdapter, Viewport};
     let content = |label: &str, excluding| {
@@ -625,6 +633,7 @@ pub(crate) fn sliver_annotations_update_and_exclude_without_adapting_geometry() 
     t.finish();
 }
 
+#[test]
 pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children() {
     use flui_foundation::{
         ChangeNotifier, Listenable,
@@ -747,6 +756,7 @@ pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children()
 /// -                    transformed_rect(to_root, hit_rect)?
 /// +                    hit_rect
 /// ```
+#[test]
 pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -822,6 +832,7 @@ pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves()
     t.finish();
 }
 
+#[test]
 pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_size() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
@@ -894,6 +905,7 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
 /// new one, and, once the identity space is exhausted, the
 /// field is published without runs or selection rather than with runs it
 /// cannot name.
+#[test]
 pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
@@ -1004,6 +1016,7 @@ pub(crate) fn a_fields_runs_keep_their_identities_through_an_edit() {
     );
 }
 
+#[test]
 pub(crate) fn retained_visibility_hides_child_semantics_by_default() {
     use flui_widgets::Visibility;
 
@@ -1043,6 +1056,7 @@ pub(crate) fn retained_visibility_hides_child_semantics_by_default() {
 /// semantics unless `always_include_semantics` keeps them; any positive
 /// opacity publishes them. The first row mounts with the flag set at `0.0`,
 /// and every later row is a rebuild of the same widget.
+#[test]
 pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
     use flui_widgets::{Opacity, SliverOpacity, SliverToBoxAdapter, Viewport};
 
@@ -1119,6 +1133,7 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn retained_visibility_updates_semantics_without_changing_layout() {
     use flui_widgets::Visibility;
 
@@ -1178,6 +1193,7 @@ pub(crate) fn retained_visibility_updates_semantics_without_changing_layout() {
 /// findable" would pass just as well against a tree where they never
 /// contributed semantics at all — which is the ordinary state of affairs for a
 /// bare `SizedBox`, and why the children here carry real `Semantics`.
+#[test]
 pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
     use flui_view::ViewExt as _;
     use flui_widgets::Column;
@@ -1243,6 +1259,7 @@ pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
 /// A fit change, which relayouts the box, moves the child's published
 /// semantics with its pixels: `Contain` scales the 40×40 child to fill the
 /// 200×200 box, `None` leaves it at its size, centred.
+#[test]
 pub(crate) fn a_fitted_child_moved_by_a_fit_change_moves_its_semantics() {
     use flui_painting::BoxFit;
     use flui_widgets::{FittedBox, Semantics};
@@ -1284,6 +1301,7 @@ pub(crate) fn a_fitted_child_moved_by_a_fit_change_moves_its_semantics() {
 /// node, an unannotated wrapper, a link region), and merged into a node in view
 /// it leaves that node visible. A container and its child both past the clip
 /// merge into one hidden node, as they merge in view.
+#[test]
 pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() {
     use flui_rendering::view::ScrollPosition;
     use flui_view::{BoxedView, ViewExt as _};
@@ -1451,6 +1469,7 @@ use crate::common::{ProbeSignals, SignalProbe};
 
 /// Retained overlay state remains live while its page is structurally absent
 /// from both assembled semantics and the actual delivered update stream.
+#[test]
 pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_update() {
     use flui_interaction::focus::FocusNode;
     use flui_testing::a11y::A11yTree;
@@ -1690,6 +1709,7 @@ fn request(action: Action, node_id: NodeId, data: Option<ActionData>) -> ActionR
 /// action exists, and pressing it must *do* something. A node that passes only
 /// the first is the dead control this whole surface exists to rule out — an
 /// action advertised outbound that nothing routes inbound.
+#[test]
 pub(crate) fn a_tap_handler_round_trips_from_a_platform_click_to_the_callback() {
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
@@ -1724,6 +1744,7 @@ pub(crate) fn a_tap_handler_round_trips_from_a_platform_click_to_the_callback() 
 /// The screen reader's cursor, moved by the platform, tells the subtrees it
 /// enters `true` and those it leaves `false`, once each, at the next frame;
 /// moving within a subtree tells it nothing.
+#[test]
 pub(crate) fn the_assistive_cursor_entering_and_leaving_a_subtree_reaches_its_handler() {
     use flui_widgets::Row;
 
@@ -1775,6 +1796,7 @@ pub(crate) fn the_assistive_cursor_entering_and_leaving_a_subtree_reaches_its_ha
 
 /// An action handler receives the dispatch's `EventContext`: its signal write
 /// lands, and the signal's reader rebuilds on the next frame.
+#[test]
 pub(crate) fn an_action_handler_writes_a_signal_and_rebuilds_its_reader() {
     let probe = SignalProbe::new(|ProbeSignals { count, .. }| {
         host()
@@ -1799,6 +1821,7 @@ pub(crate) fn an_action_handler_writes_a_signal_and_rebuilds_its_reader() {
 
 /// A handler whose write is refused (its signal's slot is released) is
 /// reported at the dispatch boundary, and the next action still runs.
+#[test]
 pub(crate) fn a_refused_write_in_an_action_handler_is_reported_not_panicked() {
     let probe = SignalProbe::new(|ProbeSignals { count, released }| {
         host()
@@ -1829,6 +1852,7 @@ pub(crate) fn a_refused_write_in_an_action_handler_is_reported_not_panicked() {
 /// caller holding a `SemanticsActionInvocation` outside the owner's
 /// dispatch — has nowhere to run it: the action is dropped with a warning,
 /// and nothing panics.
+#[test]
 pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning() {
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
@@ -1866,6 +1890,7 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
 /// closure literal in `build` — leaves the mounted configuration equal, so it
 /// raises no semantics update, and the action runs the rebuilt closure rather
 /// than the first one.
+#[test]
 pub(crate) fn rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one() {
     let ran = Rc::new(Cell::new(0_u32));
     let tree_for = |version: u32| {
@@ -1895,6 +1920,7 @@ pub(crate) fn rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_th
 /// Unmounting a node releases its action table from the owner lane, so the
 /// state a handler captures is dropped with the node rather than kept until
 /// the UI runtime closes.
+#[test]
 pub(crate) fn unmounting_a_node_releases_its_action_table() {
     let captured = Rc::new(());
     let witness = Rc::downgrade(&captured);
@@ -1929,6 +1955,7 @@ pub(crate) fn unmounting_a_node_releases_its_action_table() {
 
 /// A node mounted with no owner advertises none of its actions: nothing
 /// could run them, and an advertised action nothing runs is a dead control.
+#[test]
 pub(crate) fn a_detached_mount_advertises_no_actions() {
     use flui_view::RenderView as _;
 
@@ -1966,6 +1993,7 @@ fn mounted_configuration(t: &mut Tester) -> flui_semantics::SemanticsConfigurati
 /// synthesizing one for a request that lost its payload would turn a failure to
 /// route into a silent erasure of whatever the field held. The request is
 /// refused while it is decoded, before it reaches the node.
+#[test]
 pub(crate) fn a_set_value_request_without_its_text_is_refused_rather_than_emptied() {
     let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
@@ -1998,6 +2026,7 @@ pub(crate) fn a_set_value_request_without_its_text_is_refused_rather_than_emptie
 
 /// Platform actions preserve direction and exact values across queued delivery.
 /// The signal write forces the real frame producer to republish the result.
+#[test]
 pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_producer() {
     use flui_semantics::NumericRange;
 
@@ -2120,6 +2149,7 @@ pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_prod
 }
 
 /// Native range metadata cannot admit non-finite values or reversed bounds.
+#[test]
 pub(crate) fn numeric_range_admission_and_owner_payload_validation() {
     use flui_semantics::{NumericRange, NumericRangeError};
     for (value, min, max, step, error) in [
@@ -2178,6 +2208,7 @@ pub(crate) fn numeric_range_admission_and_owner_payload_validation() {
 
 /// A horizontal scrollable's item step is a character, as AccessKit defines
 /// it for horizontal scrolling: 16 by default, not the vertical line.
+#[test]
 pub(crate) fn a_horizontal_item_scroll_moves_one_character() {
     use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
 
@@ -2219,6 +2250,7 @@ pub(crate) fn a_horizontal_item_scroll_moves_one_character() {
 /// it is outside a merge: a `ScrollView` publishes no numeric range (the
 /// harness fails a frame that publishes an inapplicable attribute), and a
 /// screen reader still scrolls the merged node.
+#[test]
 pub(crate) fn merge_semantics_over_a_scroll_view_keeps_its_position_slider() {
     use flui_view::{BoxedView, ViewExt as _};
     use flui_widgets::{ListView, ScrollController, SingleChildScrollView};
@@ -2281,6 +2313,7 @@ pub(crate) fn merge_semantics_over_a_scroll_view_keeps_its_position_slider() {
 /// the scrollable advertises scroll-down/up, and each page request moves the
 /// offset by most of a viewport and each item request by one line, clamped to
 /// the extents.
+#[test]
 pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
     use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
 
@@ -2389,6 +2422,7 @@ pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
 
 /// Running slides publish their current bounds, including unchanged
 /// transformed ancestors reconstructed for a partial semantics pass.
+#[test]
 pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
     use flui_animation::Animatable;
     use flui_animation::{Animation, AnimationController, Tween};
@@ -2479,6 +2513,7 @@ pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
     }
 }
 
+#[test]
 pub(crate) fn animated_scale_and_rotation_publish_clipped_bounds() {
     use flui_animation::Animatable;
     use flui_animation::{Animation, AnimationController, Tween};
@@ -2536,6 +2571,7 @@ pub(crate) fn animated_scale_and_rotation_publish_clipped_bounds() {
     }
 }
 
+#[test]
 pub(crate) fn unrepresentable_projected_bounds_are_withdrawn_and_recover() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::Alignment;
@@ -2633,6 +2669,7 @@ fn assert_rect_near(
 /// window's scale multiplies it. Assistive technology hit-tests and draws its
 /// highlight from these numbers; at the logical size it lands on two thirds
 /// of the control.
+#[test]
 pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     use flui_view::ViewExt as _;
     use flui_widgets::{Column, ScrollController, ScrollView, SingleChildScrollView};
@@ -2719,6 +2756,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
 /// inner one's after the outer one's, and each request runs the handler its
 /// own widget registered, though the merge published the inner action under
 /// another id than the one its widget gave it.
+#[test]
 pub(crate) fn merged_custom_actions_each_reach_their_own_handler() {
     let ran = Rc::new(RefCell::new(Vec::new()));
     let (outer, inner) = (Rc::clone(&ran), Rc::clone(&ran));
@@ -2766,6 +2804,7 @@ pub(crate) fn merged_custom_actions_each_reach_their_own_handler() {
 /// A `MergeSemantics` node runs the handler of the control whose state it
 /// announces, whichever comes first in reading order, and a plain activation
 /// runs the first handler (ADR-0392).
+#[test]
 pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
     use flui_widgets::Column;
 
@@ -2959,6 +2998,7 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
 /// A label names one action of a widget: a second `custom_action` with the
 /// same label replaces the first, so the platform is offered one "Delete"
 /// and a request for it runs the latest handler.
+#[test]
 pub(crate) fn a_repeated_custom_action_label_replaces_the_action() {
     let ran = Rc::new(RefCell::new(Vec::new()));
     let (first, second) = (Rc::clone(&ran), Rc::clone(&ran));
@@ -2990,6 +3030,7 @@ pub(crate) fn a_repeated_custom_action_label_replaces_the_action() {
 /// the gate closes, each on the refresh signal alone: the widget is never
 /// rebuilt. A request that names it after the gate closed, before the
 /// platform heard, runs nothing.
+#[test]
 pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
     use std::cell::Cell;
 
@@ -3063,6 +3104,7 @@ pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
 /// it handles one, even disable semantics. A subscriber that panics does not
 /// fail the frame, whose layout stays published; it leaves the diagnostic
 /// pending, past the owner it disposed, and the next frame reports it again.
+#[test]
 pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -3188,6 +3230,7 @@ fn identifier_tree(root: impl View) -> flui_testing::a11y::A11yTree {
 /// author gave it on the node it forms, under the role it announces, and never
 /// in what it announces; a wrapper that forms no node, and a node a merge
 /// absorbs, publish none.
+#[test]
 pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
     use flui_view::{BoxedView, ViewExt as _};
     use flui_widgets::{
@@ -3362,6 +3405,7 @@ pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
 /// the platform is handed: a navigation link's current page, keys, language
 /// and address, a field's popup, completion, error message and description,
 /// a slider's axis and large step, and the role words a screen reader says.
+#[test]
 pub(crate) fn authored_properties_and_relations_reach_the_published_node() {
     use flui_foundation::geometry::Axis;
     use flui_semantics::{AutoComplete, Current, HasPopup, Invalid, NumericRange, SemanticsAnchor};
@@ -3462,6 +3506,7 @@ pub(crate) fn authored_properties_and_relations_reach_the_published_node() {
 /// +                return None;
 /// +            }
 /// ```
+#[test]
 pub(crate) fn semantics_turned_on_later_publish_the_tree_of_semantics_on_from_the_start() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_widgets::{Column, RawButton, Text};
@@ -3896,6 +3941,7 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 /// +    let _ = transform;
 /// +    let mut linear = [0.0_f64; 16];
 /// ```
+#[test]
 pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
     crate::common::cases::run_cases(
         "moved semantics",
@@ -4156,6 +4202,7 @@ fn a_button_over_a_labelled_image_is_pressed_by_its_name() {
 /// -        let clips_semantics = (self.clip_behavior == Clip::None) != (clip_behavior == Clip::None);
 /// +        let clips_semantics = false;
 /// ```
+#[test]
 pub(crate) fn a_clip_behavior_switch_republishes_what_the_clip_hides() {
     use flui_painting::paint::Clip;
     use flui_rendering::view::ScrollPosition;
@@ -4222,6 +4269,7 @@ pub(crate) fn a_clip_behavior_switch_republishes_what_the_clip_hides() {
 /// children: everything painted under a node counts, not its children's
 /// rects alone. A reader and the agent's `visible` check reach the moved
 /// content.
+#[test]
 pub(crate) fn a_descendant_painted_past_its_holder_keeps_the_holder_unclipped() {
     use flui_rendering::view::ScrollPosition;
     use flui_widgets::{SliverToBoxAdapter, Transform, Viewport};
