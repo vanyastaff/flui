@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, discard_payload};
+use flui_foundation::panic::{FirstPanic, catch, discard_payload};
 use flui_foundation::read_scope::{
     FieldSet, ReadScope, ReadSignal, ReaderSink, ScopeRef, Signal, SignalError, SignalSlot,
 };
@@ -574,7 +574,7 @@ impl Reactive {
                         self.inner.borrow_mut().computed.set_outdated(index);
                     }
                     if let Err(caught) = verified {
-                        self.leave_to_readers(source, caught);
+                        discard_payload(caught.into_payload());
                     }
                 }
             }
@@ -662,28 +662,22 @@ impl Reactive {
         // The held cell goes before the retired one, so that the value's destructor runs in one
         // place. Writes are still refused here: one from a destructor would make the value run
         // again for as long as it writes.
+        let has_failed = first.is_held();
         first.contain(|| drop(held));
         first.contain(|| drop(retired));
         first.contain(|| drop(unused));
         first.contain(|| drop(compute));
-        raise_held(first);
-    }
-
-    /// Lets go of a panic the drain or a verification met. A value that failed raises it again in
-    /// each build or run that reads it. A value that is current holds its new result, and it was
-    /// the old one whose destructor panicked: nobody meets that again, so it is reported.
-    fn leave_to_readers(&self, index: u32, caught: CaughtPanic) {
-        if !self.inner.borrow().computed.is_behind(index) {
+        if !has_failed && first.is_held() {
+            // The value is in place, so nobody meets this panic again once it is let go of.
             drop(catch(|| {
                 tracing::error!(
                     target: "flui.signals",
                     slot = index,
-                    panic = caught.text(),
-                    "a computed value was replaced, and the destructor of the old one panicked"
+                    "the destructor of what a computed value replaced panicked"
                 );
             }));
         }
-        discard_payload(caught.into_payload());
+        raise_held(first);
     }
 
     /// Brings every computed value an element reads up to date, so that the fan-out that follows
@@ -699,7 +693,9 @@ impl Reactive {
                 return;
             };
             if let Err(caught) = catch(|| self.bring_up_to_date(index)) {
-                self.leave_to_readers(index, caught);
+                // A value that failed raises this again in each build or run that reads it, and a
+                // destructor's panic was reported where it was caught.
+                discard_payload(caught.into_payload());
             }
         }
     }

@@ -81,7 +81,7 @@ A run that panics keeps the edges of the last run and joins to them those it rea
 readers once, so each meets the panic in its own build, where an `ErrorView` stands in for it. A
 read of a failed value runs it again. The next result after a failure reaches the readers even when
 it equals the one before the failure. A graph read that panicked subscribes its reader
-(`read_typed`). A panic of the old value's destructor in the drain is logged, since the new value is
+(`read_typed`). A panic of the old value's destructor is logged and raised, since the new value is
 in place and nobody meets it again.
 
 ### §4 One selected key
