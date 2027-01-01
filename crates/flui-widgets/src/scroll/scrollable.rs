@@ -438,6 +438,9 @@ pub struct ScrollableState {
     /// Registry identity for the scroll-specific cancel-on-clock-change policy.
     /// The driven controller alone owns its registration.
     fling_clock: Option<Vsync>,
+    /// Withdraws the path of a run that `fling_clock` no longer moves in real time: nothing else would
+    /// stop the screen from going on along it.
+    pace_subscription: Option<Subscription>,
     /// Owner-local accepted wheel work, independent of the displayed pixels.
     wheel_motion: Rc<RefCell<Option<Rc<WheelMotion>>>>,
     /// The part of a detent turned since the last whole one, under a snap
@@ -590,6 +593,7 @@ impl StatefulView for Scrollable {
             build_phase: flui_foundation::BuildPhase::new(),
             fling_controller,
             fling_clock: None,
+            pace_subscription: None,
             wheel_motion: Rc::new(RefCell::new(None)),
             carried_detents: Rc::default(),
             autoscroll: Rc::new(DragAutoscroll::new(Rc::clone(&owner))),
@@ -623,6 +627,20 @@ impl ScrollableState {
         if let Err(error) = self.fling_controller.rebind(self.fling_clock.as_ref()) {
             tracing::error!(%error, "Scrollable lost its frame registry");
         }
+        self.pace_subscription = self.fling_clock.as_ref().map(|clock| {
+            let (owner, fling) = (
+                Rc::clone(&self.owner),
+                self.fling_controller.controller().clone(),
+            );
+            clock.listen_pace(Rc::new(move || {
+                let owner = owner.borrow().clone();
+                if fling.screen_time().is_none()
+                    && let Some(owner) = owner
+                {
+                    owner.writer().withdraw_path();
+                }
+            }))
+        });
     }
 
     /// The owner serving `view`'s configuration under the chain above
@@ -752,7 +770,7 @@ impl ScrollableState {
         let fling = self.fling_controller.controller().clone();
         // A jump is a programmatic step through the owner's chain, and
         // waits while a pass of that chain runs.
-        let [jump_owner, pass_owner, heading_owner] =
+        let [jump_owner, pass_owner, heading_owner, screen_owner] =
             std::array::from_fn(|_| Rc::clone(&self.owner));
         let hooks = Rc::new(ScrollableHooks {
             stop: Box::new(move || {
@@ -763,6 +781,10 @@ impl ScrollableState {
                 owner.is_some_and(|owner| owner.jump(target))
             }),
             heading: Box::new(move || heading_owner.borrow().as_ref()?.heading()),
+            on_screen: Box::new(move || {
+                let owner = screen_owner.borrow().clone();
+                owner.map(|owner| owner.offset_on_screen())
+            }),
             build_phase: self.build_phase.clone(),
             wheel: Rc::clone(&self.wheel_port),
             in_pass: Box::new(move || {
@@ -1158,6 +1180,7 @@ impl ViewState<Scrollable> for ScrollableState {
         drop(self.fling_listener_id.take());
         drop(self.fling_status_subscription.take());
         self.remove_command_listener();
+        drop(self.pace_subscription.take());
         // Release the vsync registration so the binding does not hold a
         // reference to the disposed controller.
         // Detach the ADR-0037 stop hook and drop any not-yet-serviced
@@ -1399,6 +1422,9 @@ impl ScrollableState {
             // None once a snap policy failed to say: the leaf keeps what it owes.
             let mut rest = Some(WheelRest::WhereItIs);
             let mut failure = FirstPanic::new();
+            if !anchored {
+                let _ = owner_wheel.catch_up(&mut failure);
+            }
             let handled = failure.contain(|| {
                 // A wheel does not drag to an anchor: it scrolls what
                 // encloses the anchored drag.
@@ -1698,39 +1724,42 @@ impl ScrollableState {
             if event.composition == ImeComposition::Active {
                 return KeyEventResult::Ignored;
             }
-            let position = key_owner.controller().position();
-            let target = if anchored {
-                anchored_key_target(
-                    event,
-                    scroll_direction,
-                    axis_direction.is_reversed(),
-                    &position,
-                    key_snap.as_deref(),
-                )
-            } else {
-                key_target(
-                    event,
-                    scroll_direction,
-                    axis_direction.is_reversed(),
-                    key_item_step,
-                    &key_owner,
-                    key_snap.as_deref(),
-                    key_items.as_deref(),
-                )
-            };
-            let Some(target) = target else {
-                return KeyEventResult::Ignored;
-            };
-            let outcome = key_owner.key_scroll(
-                event.code,
-                event.state == KeyState::Down(KeyPress::AutoRepeat),
-                target,
-                presentation_device_pixel_ratio(pipeline),
-            );
-            match outcome {
-                MoveOutcome::Unmoved => KeyEventResult::Ignored,
-                MoveOutcome::Moved | MoveOutcome::Settling => KeyEventResult::Handled,
-            }
+            FirstPanic::scope(|failure| {
+                let _ = key_owner.catch_up(failure);
+                let position = key_owner.controller().position();
+                let target = if anchored {
+                    anchored_key_target(
+                        event,
+                        scroll_direction,
+                        axis_direction.is_reversed(),
+                        &position,
+                        key_snap.as_deref(),
+                    )
+                } else {
+                    key_target(
+                        event,
+                        scroll_direction,
+                        axis_direction.is_reversed(),
+                        key_item_step,
+                        &key_owner,
+                        key_snap.as_deref(),
+                        key_items.as_deref(),
+                    )
+                };
+                let Some(target) = target else {
+                    return KeyEventResult::Ignored;
+                };
+                let outcome = key_owner.key_scroll(
+                    event.code,
+                    event.state == KeyState::Down(KeyPress::AutoRepeat),
+                    target,
+                    presentation_device_pixel_ratio(pipeline),
+                );
+                match outcome {
+                    MoveOutcome::Unmoved => KeyEventResult::Ignored,
+                    MoveOutcome::Moved | MoveOutcome::Settling => KeyEventResult::Handled,
+                }
+            })
         }
     }
 }
@@ -1770,24 +1799,28 @@ fn semantic_scroll_mover(
     pipeline: Option<WeakPipelineCell>,
 ) -> SemanticMove {
     Rc::new(move |target, cause| {
-        let device_pixel_ratio = presentation_device_pixel_ratio(pipeline.as_ref());
-        let target = match target {
-            SemanticTarget::Offset(offset) if !offset.is_finite() => {
-                return ActionOutcome::NotPerformed;
-            }
-            SemanticTarget::Offset(offset) => {
-                let position = owner.controller().position();
-                offset.clamp(position.min_scroll_extent(), position.max_scroll_extent())
-            }
-            SemanticTarget::Reveal(distance) => owner.controller().pixels() + distance,
-            SemanticTarget::Step { distance, unit } => {
-                let Some(target) = step_target(&owner, distance, unit, device_pixel_ratio) else {
+        FirstPanic::scope(|failure| {
+            let _ = owner.catch_up(failure);
+            let device_pixel_ratio = presentation_device_pixel_ratio(pipeline.as_ref());
+            let target = match target {
+                SemanticTarget::Offset(offset) if !offset.is_finite() => {
                     return ActionOutcome::NotPerformed;
-                };
-                target
-            }
-        };
-        owner.move_to(target, cause, device_pixel_ratio)
+                }
+                SemanticTarget::Offset(offset) => {
+                    let position = owner.controller().position();
+                    offset.clamp(position.min_scroll_extent(), position.max_scroll_extent())
+                }
+                SemanticTarget::Reveal(distance) => owner.controller().pixels() + distance,
+                SemanticTarget::Step { distance, unit } => {
+                    let Some(target) = step_target(&owner, distance, unit, device_pixel_ratio)
+                    else {
+                        return ActionOutcome::NotPerformed;
+                    };
+                    target
+                }
+            };
+            owner.move_to(target, cause, device_pixel_ratio)
+        })
     })
 }
 

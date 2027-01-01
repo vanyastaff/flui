@@ -9,10 +9,13 @@
 //! to the offset stay with `RenderViewport` and `RenderShrinkWrappingViewport`;
 //! what one pass accumulates is a [`PassRecord`] each of them defines.
 
+use std::sync::Arc;
+
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, snap_device};
+use flui_foundation::geometry::{Axis, DevicePixelRatio};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Unit};
+use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TrackTime, TransformTrack};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -27,7 +30,9 @@ use flui_rendering::{
     view::{CacheExtentStyle, ScrollDirection, SliverPaintOrder, ViewportOffset},
 };
 
+use super::super::kept_place::FloatsBefore;
 use super::subscribed_offset::SubscribedOffset;
+use super::way::{CacheExtents, WayAhead};
 
 /// How many correction passes a viewport tries per child before it commits
 /// the last one.
@@ -50,6 +55,8 @@ pub(super) const fn default_cross_axis_direction(axis_direction: AxisDirection) 
 /// [`ViewportCore::layout_child_sequence`].
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LayoutChildSequenceParams {
+    /// Whether no sliver precedes the first of these in the viewport.
+    pub(super) starts_viewport: bool,
     pub(super) scroll_offset: f64,
     pub(super) overlap: f64,
     pub(super) layout_offset: f64,
@@ -158,6 +165,15 @@ pub(super) fn scrolled_by(axis_direction: AxisDirection, scroll_offset: f64) -> 
     }
 }
 
+/// The track that moves content scrolled along `axis_direction` by `track`, if one does.
+pub(super) fn scrolled_track(
+    axis_direction: AxisDirection,
+    track: Option<&Arc<ScrollTrack>>,
+) -> Option<Arc<TransformTrack>> {
+    let along = scrolled_by(axis_direction, 1.0);
+    track.map(|track| Arc::new(TransformTrack::scrolled(Arc::clone(track), along)))
+}
+
 /// Per-child sliver constraint fields that vary during a viewport walk.
 #[derive(Debug, Clone, Copy)]
 struct ChildSliverLayoutFields {
@@ -226,52 +242,6 @@ pub(super) fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<
     }
 }
 
-/// The ends of the scroll range a viewport published last. The end of the content is the one
-/// position laid out off the device grid.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ScrollRange {
-    min: f64,
-    max: f64,
-}
-
-impl ScrollRange {
-    /// The range of a viewport that has published none: every position is within it.
-    pub(super) const UNKNOWN: Self = Self {
-        min: f64::NEG_INFINITY,
-        max: f64::INFINITY,
-    };
-
-    pub(super) const fn new(min: f64, max: f64) -> Self {
-        Self { min, max }
-    }
-
-    pub(super) const fn min(self) -> f64 {
-        self.min
-    }
-
-    pub(super) const fn max(self) -> f64 {
-        self.max
-    }
-
-    /// Where a viewport lays out its content for an offset of `pixels`: at the nearest whole
-    /// device pixel of `ratio`, so that content moves by whole device pixels while it scrolls
-    /// (ADR-0425 §6). An offset at an end stays there, so that the last row meets the viewport's
-    /// end, and no other crosses an end the snap would carry it over, from within or from past it.
-    pub(super) fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64 {
-        if pixels == self.min || pixels == self.max {
-            return pixels;
-        }
-        let snapped = ratio.from_device_px(snap_device(ratio.to_device_px(pixels)));
-        if pixels < self.min {
-            snapped.min(self.min)
-        } else if pixels > self.max {
-            snapped.max(self.max)
-        } else {
-            snapped.max(self.min).min(self.max)
-        }
-    }
-}
-
 /// The state both viewports of slivers hold and the operations that read it the same way
 /// in each; `L` is the viewport's [`PassRecord`].
 #[derive(Debug)]
@@ -303,6 +273,8 @@ pub(super) struct ViewportCore<O, L> {
     committed_clips: CommittedClipGeometry,
     /// The scroll range the last attempt published, which the next one is laid out within.
     pub(super) range: ScrollRange,
+    /// The rows laid out along the path of the run that scrolls it.
+    pub(super) way: WayAhead,
 }
 
 impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
@@ -325,6 +297,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
             range: ScrollRange::UNKNOWN,
+            way: WayAhead::new(),
         }
     }
 
@@ -403,6 +376,26 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         }
     }
 
+    /// Hands the offset the track its content follows, now that the pass over `path` is accepted with
+    /// rows `laid_out` past the edges.
+    pub(super) fn follow_path(
+        &mut self,
+        path: Option<PathTrack>,
+        laid_out: CacheExtents,
+        ratio: DevicePixelRatio,
+    ) {
+        let pixels = self.scroll.offset.pixels();
+        let track = self.way.commit(path, pixels, laid_out, self.range, ratio);
+        self.scroll.offset.commit_track(track);
+        self.scroll.offset.set_posed_by_offset(self.way.is_posed());
+    }
+
+    /// Has the content stand where a pass that was not accepted left it.
+    pub(super) fn follow_no_path(&mut self) {
+        self.way.stand();
+        self.scroll.offset.commit_track(None);
+    }
+
     /// Makes the spare record the one a new pass writes, keeping the last
     /// pass's record aside until the pass succeeds.
     pub(super) fn begin_pass(&mut self) {
@@ -459,6 +452,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         params: LayoutChildSequenceParams,
     ) -> RenderResult<f64> {
         let LayoutChildSequenceParams {
+            starts_viewport,
             mut scroll_offset,
             overlap,
             mut layout_offset,
@@ -480,6 +474,10 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             );
         let mut max_paint_offset = layout_offset + overlap;
         let mut preceding_scroll_extent = 0.0;
+        let mut preceding_obstruction = 0.0;
+        // Content pulled past its start leaves pinned headers, and what they stand before, where they are.
+        let mut starts_viewport = starts_viewport;
+        let mut floats = FloatsBefore::default();
 
         for index in ChildIndexWalk::new(child_start, child_end, reversed) {
             let sliver_scroll_offset = if scroll_offset <= 0.0 {
@@ -507,6 +505,14 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
                     cache_origin: corrected_cache_origin,
                 },
             );
+            // One past the cache is the same wherever it lies, so it is laid out once.
+            let edge_distance = if child_remaining_cache_extent > 0.0 {
+                initial_layout_offset - scroll_offset
+            } else {
+                f64::INFINITY
+            };
+            let mut constraints = constraints.with_edge(edge_distance, preceding_obstruction);
+            constraints.starts_viewport = starts_viewport;
 
             let geometry = if let Some(geometry) = settled_geometry(ctx, index, constraints) {
                 geometry
@@ -544,8 +550,11 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
 
             max_paint_offset =
                 max_paint_offset.max(effective_layout_offset + geometry.paint_extent);
+            let carried = floats.carry(&constraints, &geometry);
             scroll_offset -= geometry.scroll_extent;
             preceding_scroll_extent += geometry.scroll_extent;
+            preceding_obstruction += geometry.pinned_extent;
+            starts_viewport &= geometry.pinned_extent > 0.0 || geometry.scroll_extent == 0.0;
             layout_offset += geometry.layout_extent;
 
             if geometry.cache_extent != 0.0 {
@@ -554,6 +563,8 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             }
 
             self.layout.record_child(growth_direction, &geometry);
+            self.way
+                .meet(geometry.moves_along.and(carried), growth_direction);
         }
 
         Ok(0.0)
@@ -635,18 +646,30 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         out.field("paint_order", &self.paint_order);
     }
 
+    /// Whether what it shows is cut to its box: where its clip behaviour clips, and the last pass
+    /// overflowed or a track may move what did not.
+    fn clips(&self) -> bool {
+        self.clip_behavior != Clip::None
+            && (self.layout.has_visual_overflow() || self.way.track().is_some())
+    }
+
     /// Paints the children in paint order, clipped to the viewport's bounds
-    /// when the last pass overflowed and the clip behaviour clips.
+    /// where it [clips](Self::clips).
     pub(super) fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let by = scrolled_by(self.axis_direction, self.layout.scroll_offset());
         let in_order = |ctx: &mut PaintContext<'_, Variable>| match self.paint_order {
             SliverPaintOrder::FirstIsTop => ctx.paint_children_reverse(),
             SliverPaintOrder::LastIsTop => ctx.paint_children(),
         };
-        let paint_children =
-            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
+        let paint_children = |ctx: &mut PaintContext<'_, Variable>| match scrolled_track(
+            self.axis_direction,
+            self.way.track(),
+        ) {
+            Some(track) => ctx.in_scrolled_space(by, track, in_order),
+            None => ctx.in_moved_space(by, in_order),
+        };
 
-        if self.layout.has_visual_overflow() && self.clip_behavior != Clip::None {
+        if self.clips() {
             let clip_rect = Rect::from_origin_size(Point::ZERO, ctx.size());
             ctx.with_clip_rect(clip_rect, self.clip_behavior, paint_children);
         } else {
@@ -668,7 +691,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         child_slot: usize,
         size: Size,
     ) -> Option<Rect<f64>> {
-        if self.clip_behavior == Clip::None || !self.layout.has_visual_overflow() {
+        if !self.clips() {
             return None;
         }
         let clip = Rect::from_origin_size(Point::ZERO, size);
@@ -704,6 +727,11 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             grow_along_axis(bounds, along, cache)
         };
         SemanticsClip::ScrollCache { bounds, along }
+    }
+
+    /// Whether the content is shown elsewhere than it was laid out, for want of a frame.
+    pub(super) fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.way.track().is_some_and(|track| track.strays_at(at))
     }
 
     /// Hit tests the children in the reverse of paint order, the topmost

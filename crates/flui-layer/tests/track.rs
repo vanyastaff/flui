@@ -595,7 +595,7 @@ fn slide(to: Offset<f64>) -> TransformTrack {
 fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let track = slide(Offset::new(300.0, 40.0));
     let base = Matrix4::scaling(2.0, 2.0, 1.0);
-    let layer = TransformLayer::tracked(base, track);
+    let layer = TransformLayer::tracked(base, track.clone());
     assert_eq!(layer.motion(), TransformMotion::Moving);
     assert_eq!(layer.track(), Some(&track));
     assert_eq!(
@@ -709,7 +709,7 @@ fn a_scene_reports_when_its_last_track_settles() {
     let tracked = build(
         &[EffectLayer::from(TransformLayer::tracked(
             Matrix4::IDENTITY,
-            moved,
+            moved.clone(),
         ))],
         version,
     );
@@ -726,7 +726,7 @@ fn a_scene_reports_when_its_last_track_settles() {
     let version = writer.next_content_version().expect("a version");
     let both = build(
         &[
-            EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, moved)),
+            EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, moved.clone())),
             EffectLayer::from(OpacityLayer::tracked(fade, Offset::ZERO)),
         ],
         version,
@@ -906,7 +906,7 @@ fn a_scale_and_a_turn_go_about_their_point() {
     near(half.transform_point(35.0, 30.0), (30.0, 20.0));
     near(shrink.transform().transform_point(35.0, 30.0), (20.0, 10.0));
     let aside = Matrix4::translation(100.0, 0.0, 0.0);
-    let elsewhere = TransformLayer::tracked(aside, *shrink.track().expect("a track"));
+    let elsewhere = TransformLayer::tracked(aside, shrink.track().expect("a track").clone());
     assert_eq!(shrink.transform(), elsewhere.transform());
     assert_ne!(shrink, elsewhere, "one place at rest, another on the way");
 
@@ -932,7 +932,7 @@ fn a_scale_and_a_turn_go_about_their_point() {
         TransformTrack::scale(linear(2.0, 0.0), about),
         TransformTrack::translation(linear(0.0, 9.0), linear(3.0, 0.0)),
     ] {
-        let placed = Arc::new(track).placed_at(origin);
+        let placed = Arc::new(track.clone()).placed_at(origin);
         let (x, y) = track.matrix_at(after(30.0)).transform_point(7.0, 8.0);
         near(
             placed.matrix_at(after(30.0)).transform_point(107.0, 208.0),

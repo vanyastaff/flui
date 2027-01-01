@@ -3,9 +3,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset, Point, Rect, Size};
 use flui_foundation::{Single, Variable};
+use flui_layer::{ScrollTrack, StaysWithin, TrackTime, TransformTrack};
 use flui_objects::RenderColoredBox;
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
@@ -25,24 +27,27 @@ use crate::paint_reach::{STRIPS, Stage, Strip, Strips, Window, strip_at};
 /// A window that shows its children `scroll` further up, row `i` at `20 * i`, each at `pinned`
 /// in its own space where that is set for it, between two lines of its own.
 #[derive(Clone, Debug)]
-struct Scrolls {
-    scroll: f64,
+pub(crate) struct Scrolls {
+    pub(crate) scroll: f64,
     /// Whether the scroll is held by a moved space, or by the places of the children alone.
-    in_a_space: bool,
-    clip: Clip,
-    pinned: Option<(usize, f64)>,
+    pub(crate) in_a_space: bool,
+    pub(crate) clip: Clip,
+    pub(crate) pinned: Option<(usize, f64)>,
     /// Whether each child is painted in a space of its own.
-    children_apart: bool,
+    pub(crate) children_apart: bool,
+    /// Where the raster side takes the scroll from here by itself.
+    pub(crate) way: Option<ScrollTrack>,
 }
 
 impl Scrolls {
-    const fn to(scroll: f64) -> Self {
+    pub(crate) const fn to(scroll: f64) -> Self {
         Self {
             scroll,
             in_a_space: true,
             clip: Clip::HardEdge,
             pinned: None,
             children_apart: false,
+            way: None,
         }
     }
 }
@@ -75,6 +80,10 @@ impl RenderBox for Scrolls {
         Ok(ctx.constrain(Size::new(100.0, 50.0)))
     }
 
+    fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.way.as_ref().is_some_and(|way| way.strays_at(at))
+    }
+
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let line = |ctx: &mut PaintContext<'_, Variable>, top: f64| {
             let line = Rect::from_ltwh(0.0, top, 100.0, 1.0);
@@ -83,8 +92,9 @@ impl RenderBox for Scrolls {
         let rows = |ctx: &mut PaintContext<'_, Variable>| {
             line(ctx, 3.0);
             for row in 0..ctx.child_count() {
-                if self.children_apart {
-                    ctx.paint_child_in_own_space(row);
+                let is_pinned = self.pinned.is_some_and(|(pinned, _)| pinned == row);
+                if self.children_apart || self.way.is_some() && is_pinned {
+                    ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS);
                 } else {
                     ctx.paint_child(row);
                 }
@@ -93,7 +103,14 @@ impl RenderBox for Scrolls {
         };
         let by = Offset::new(0.0, if self.in_a_space { -self.scroll } else { 0.0 });
         let window = Rect::from_origin_size(Point::ZERO, ctx.size());
-        ctx.with_clip_rect(window, self.clip, |ctx| ctx.in_moved_space(by, rows));
+        ctx.with_clip_rect(window, self.clip, |ctx| match &self.way {
+            Some(way) => {
+                let along = Offset::new(0.0, -1.0);
+                let track = TransformTrack::scrolled(Arc::new(way.clone()), along);
+                ctx.in_scrolled_space(by, Arc::new(track), rows);
+            }
+            None => ctx.in_moved_space(by, rows),
+        });
         line(ctx, 9.0);
     }
 }
@@ -162,7 +179,7 @@ fn a_moved_space_shows_what_stands_in_it_where_it_would_stand_without_it() {
 }
 
 /// Mounts [`STRIPS`] strips in `window`, strip `i` in what `row` makes of it.
-fn stage(window: Scrolls, row: impl Fn(TreeNode) -> TreeNode) -> Stage {
+pub(crate) fn stage(window: Scrolls, row: impl Fn(TreeNode) -> TreeNode) -> Stage {
     let mut strips = Strips::default();
     let mut root = box_node(window).label("window");
     for _ in 0..STRIPS {
@@ -179,7 +196,7 @@ fn scroll(stage: &mut Stage, change: impl FnOnce(&mut Scrolls)) {
 }
 
 /// [`stage`] at a place no float holds, so that a sum with the place of a row is rounded.
-fn stage_between(window: Scrolls, mut row: impl FnMut(TreeNode) -> TreeNode) -> Stage {
+pub(crate) fn stage_between(window: Scrolls, mut row: impl FnMut(TreeNode) -> TreeNode) -> Stage {
     let mut strips = Strips::default();
     let mut rows = box_node(window).label("window");
     for _ in 0..STRIPS {
@@ -191,7 +208,7 @@ fn stage_between(window: Scrolls, mut row: impl FnMut(TreeNode) -> TreeNode) -> 
 }
 
 /// How often each strip was painted by the frame that follows `change`.
-fn paints_of(stage: &mut Stage, change: impl FnOnce(&mut Scrolls)) -> Vec<usize> {
+pub(crate) fn paints_of(stage: &mut Stage, change: impl FnOnce(&mut Scrolls)) -> Vec<usize> {
     let before = stage.paints();
     scroll(stage, change);
     let _ = stage.frame();
@@ -346,8 +363,8 @@ fn a_pinned_child_stays_where_the_window_has_it() {
 /// Red-check: paint it in the space of the rows.
 /// ```diff
 /// src/pipeline/owner/paint.rs
-/// -                let own_space = (spliced == SplicedAt::OwnSpace
-/// +                let own_space = (spliced != SplicedAt::OwnSpace
+/// -                let own_space = is_apart
+/// +                let own_space = (is_apart && false)
 /// ```
 #[test]
 fn a_child_in_a_space_of_its_own_is_painted_once_wherever_it_moves() {
@@ -497,8 +514,8 @@ fn a_boundary_inside_a_row_knows_the_space_it_stands_in_after_a_scroll() {
 /// Red-check: measure the child at the origin of its space.
 /// ```diff
 /// src/pipeline/owner/paint/measure.rs
-/// -                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
-/// +                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, Some(Default::default())),
+/// -                    FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, None),
+/// +                    FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, Some(Default::default())),
 /// ```
 #[test]
 fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
@@ -507,7 +524,7 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
             let draw = move |ctx: &mut PaintContext<'_, Variable>| {
                 for child in 0..ctx.child_count() {
                     if apart {
-                        ctx.paint_child_in_own_space(child);
+                        ctx.paint_child_in_own_space(child, StaysWithin::ALWAYS);
                     } else {
                         ctx.paint_child(child);
                     }

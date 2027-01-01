@@ -481,7 +481,7 @@ fn drawn(run: &FrameRun) -> TransformTrack {
     let [layer] = layers.as_slice() else {
         panic!("one transform layer expected, found {}", layers.len());
     };
-    *layer.track().expect("the layer carries a track")
+    layer.track().expect("the layer carries a track").clone()
 }
 
 fn layers(run: &FrameRun) -> Vec<TransformLayer> {

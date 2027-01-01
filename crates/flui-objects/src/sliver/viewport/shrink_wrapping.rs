@@ -9,6 +9,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_layer::{ScrollRange, TrackTime};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -25,9 +26,10 @@ use flui_rendering::{
 };
 
 use super::core::{
-    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, ScrollRange,
-    StagedPosition, ViewportCore, default_cross_axis_direction,
+    LayoutChildSequenceParams, MAX_LAYOUT_CYCLES_PER_CHILD, PassRecord, StagedPosition,
+    ViewportCore, default_cross_axis_direction,
 };
+use super::way::CacheExtents;
 
 /// A Box-protocol viewport that shrink-wraps its sliver children in the main axis.
 ///
@@ -274,27 +276,29 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         main_axis_extent: f64,
         cross_axis_extent: f64,
         corrected_offset: f64,
+        cache: CacheExtents,
     ) -> RenderResult<f64> {
+        self.core.way.start_over();
         let layout = &mut self.core.layout;
         layout.staged_positions.clear();
         layout.max_scroll_extent = 0.0;
         layout.shrink_wrap_extent = 0.0;
         layout.has_visual_overflow = corrected_offset < 0.0;
 
-        let cache_extent = self.calculated_cache_extent(main_axis_extent);
         let remaining_paint_extent = (main_axis_extent + corrected_offset.min(0.0)).max(0.0);
         self.core.layout_child_sequence(
             ctx,
             LayoutChildSequenceParams {
                 scroll_offset: corrected_offset.max(0.0),
                 overlap: corrected_offset.min(0.0),
+                starts_viewport: true,
                 layout_offset: (-corrected_offset).max(0.0),
                 remaining_paint_extent,
                 main_axis_extent,
                 cross_axis_extent,
                 growth_direction: GrowthDirection::Forward,
-                remaining_cache_extent: main_axis_extent + 2.0 * cache_extent,
-                cache_origin: -cache_extent,
+                remaining_cache_extent: cache.before + main_axis_extent + cache.after,
+                cache_origin: -cache.before,
                 child_start: 0,
                 child_end: ctx.child_count(),
                 reversed: false,
@@ -323,6 +327,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
             let _ = layout_offset.apply_viewport_dimension(0.0);
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
             self.core.scroll.offset.accept_layout(layout_offset)?;
+            self.core.follow_no_path();
             return Ok(size);
         }
 
@@ -338,17 +343,26 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         // later and kept on every exit below (see `RenderViewport`'s pass).
         let mut corrected = 0.0;
         let ratio = ctx.device_pixel_ratio();
+        let cache_extent = self.calculated_cache_extent(main_axis_extent);
+        // A main axis without an end shows all there is, and nothing scrolls it.
+        let path = (self.core.scroll.offset.path_ahead()).filter(|_| main_axis_extent.is_finite());
+        let cache = (self.core.way).begin(path.as_ref(), layout_offset.pixels(), cache_extent);
         for _ in 0..max_layout_cycles {
             let laid_out_at = self.core.range.layout_pixels(layout_offset.pixels(), ratio);
             self.core.layout.scroll_offset = laid_out_at;
-            let correction =
-                match self.attempt_layout(ctx, main_axis_extent, cross_axis_extent, laid_out_at) {
-                    Ok(correction) => correction,
-                    Err(error) => {
-                        self.core.keep_corrections(corrected);
-                        return Err(error);
-                    }
-                };
+            let correction = match self.attempt_layout(
+                ctx,
+                main_axis_extent,
+                cross_axis_extent,
+                laid_out_at,
+                cache,
+            ) {
+                Ok(correction) => correction,
+                Err(error) => {
+                    self.core.keep_corrections(corrected);
+                    return Err(error);
+                }
+            };
             effective_extent =
                 self.constrain_main_axis_extent(&constraints, self.core.layout.shrink_wrap_extent);
             if correction != 0.0 {
@@ -419,7 +433,11 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
             self.core.keep_corrections(corrected);
             return Err(error);
         }
-        let cache_extent = self.calculated_cache_extent(main_axis_extent);
+        if accepted && !degraded && !provisional {
+            self.core.follow_path(path, cache, ratio);
+        } else {
+            self.core.follow_no_path();
+        }
         self.core.commit_positions(ctx, size, cache_extent);
         Ok(size)
     }
@@ -493,6 +511,7 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
         let result = self.layout_pass(ctx);
         if result.is_err() {
             self.core.discard_pass();
+            self.core.follow_no_path();
         }
         result
     }
@@ -507,6 +526,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
 
     fn describe_semantics_clip(&self, _child_slot: usize, size: Size) -> Option<SemanticsClip> {
         Some(self.core.semantics_clip(size))
+    }
+
+    fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.core.keeps_hits_at(at)
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, Self::ParentData>) -> bool {

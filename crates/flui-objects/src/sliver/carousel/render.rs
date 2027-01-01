@@ -14,7 +14,7 @@ use flui_foundation::geometry::{Axis, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::{ChangeNotifier, Subscription, Variable};
 use flui_rendering::{
-    constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
+    constraints::{MovesAlong, SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
@@ -438,7 +438,8 @@ impl RenderSliverCarousel {
         let sliver = SliverGeometry::new(scroll_extent, paint_extent, 0.0)
             .with_max_paint_extent(scroll_extent)
             .with_cache_extent(cache_extent)
-            .with_visual_overflow(true);
+            .with_visual_overflow(true)
+            .with_moves_along(MovesAlong::NOT);
 
         let cross = constraints.cross_axis_extent;
         let horizontal = self.axis == Axis::Horizontal;

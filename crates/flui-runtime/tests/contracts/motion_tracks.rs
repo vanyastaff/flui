@@ -368,15 +368,15 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 /// the box.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
-/// -            self.tracks_shown.set(TracksShown::At(at));
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
+/// -            self.track_times.shown.set(TracksShown::At(at));
 /// -        }
 /// ```
 /// Red-check: take the tracks to stand at the time of a frame that could not draw them again,
 /// and the fourth row misses.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// -        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
 /// +        if true {
 /// ```
 /// Red-check: answer `Unchanged` as a present, and the third row says so.

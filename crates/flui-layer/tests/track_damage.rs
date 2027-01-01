@@ -1003,7 +1003,7 @@ fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                     let mut content = BoundaryContent::builder();
                     let still = EffectLayer::from(TransformLayer::at_rest(outside));
                     content.push_effect(still, RenderId::new(1), 0);
-                    let moving = TransformLayer::tracked(inside, *track);
+                    let moving = TransformLayer::tracked(inside, track.clone());
                     content.push_effect(EffectLayer::from(moving), RenderId::new(2), 0);
                     if let Some(clip) = clip {
                         let clip = ClipRectLayer::hard_edge(clip);
@@ -1018,7 +1018,7 @@ fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                 write(&mut owner);
                 let stored = bounds(owner.current(), root);
                 let patch = owner.patch_damage();
-                let layer = TransformLayer::tracked(inside, *track);
+                let layer = TransformLayer::tracked(inside, track.clone());
                 for step in 0..=100 {
                     let matrix = outside * layer.sample(after(step)).0;
                     let drawn = matrix.transform_rect(&ink);

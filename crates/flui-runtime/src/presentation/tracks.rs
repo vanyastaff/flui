@@ -10,16 +10,22 @@
 //! hit tests read every
 //! track at rest, as a frame without a cadence is drawn.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::ScreenTime;
 use flui_foundation::{FrameEpoch, MonotonicClock};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitRevision;
 use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 use flui_rendering::pipeline::HitQuery;
+use flui_scheduler::ClockSource;
 use web_time::Instant;
 
 use super::PresentationState;
+use super::window_pace::WindowPace;
+use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
 
 /// Where the raster side shows the tracks of a presentation's scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,6 +38,50 @@ pub(super) enum TracksShown {
     /// At this time, until the next frame moves them: one of the window's that the host draws them in,
     /// or, where frames alone move them, one that was drawn.
     At(TrackTime),
+}
+
+/// The times of a presentation's frames and tracks, which its registry of animations reads
+/// (ADR-0639 §1, §6).
+pub(super) struct TrackTimes {
+    clock: ClockSource,
+    pace: Rc<WindowPace>,
+    /// The time of the frame that samples the animations, or sampled them last.
+    frame: Cell<Option<TrackTime>>,
+    /// Where the raster side shows the tracks of the presentation's scene, which a pointer event's
+    /// time is mapped through (ADR-0439 §4).
+    shown: Cell<TracksShown>,
+}
+
+impl TrackTimes {
+    pub(super) fn new(clock: ClockSource, pace: Rc<WindowPace>) -> Rc<Self> {
+        Rc::new(Self {
+            clock,
+            pace,
+            frame: Cell::default(),
+            shown: Cell::default(),
+        })
+    }
+}
+
+impl ScreenTime for TrackTimes {
+    fn frame(&self) -> Option<Duration> {
+        if let TracksShown::At(_) = self.shown.get() {
+            return None;
+        }
+        (self.frame.get()).map(|at| Duration::from_nanos(at.as_nanos()))
+    }
+
+    fn interval(&self) -> Duration {
+        (self.pace.track_interval()).unwrap_or(DEFAULT_REFRESH_PERIOD)
+    }
+
+    fn shown(&self) -> Option<Duration> {
+        let TracksShown::On(cadence) = self.shown.get() else {
+            return None;
+        };
+        let at = cadence.tick_drawn_at(TrackTime::now(&self.clock));
+        Some(Duration::from_nanos(at.as_nanos()))
+    }
 }
 
 /// When the tracks on their way in a presentation's window come to rest.
@@ -57,6 +107,11 @@ pub(super) struct TracksStated {
 }
 
 impl PresentationState {
+    /// The frame at `at` samples this presentation's animations.
+    pub(crate) fn samples_at(&self, at: TrackTime) {
+        self.track_times.frame.set(Some(at));
+    }
+
     /// The cadence the raster side samples `scene`'s tracks on from this frame on: its time
     /// `frame_time`, then every `interval`, with when the frame is seen where the host names it
     /// (ADR-0439 §3). An interval of no time states none.
@@ -77,7 +132,8 @@ impl PresentationState {
         // Where frames move them they stand where the last one drawn left them until this one is
         // (`tracks_drawn_at`).
         if !in_frames {
-            self.tracks_shown
+            self.track_times
+                .shown
                 .set(cadence.map_or(TracksShown::AtRest, TracksShown::On));
         }
         let stated = cadence.zip(scene.tracks_settle_at());
@@ -156,7 +212,7 @@ impl PresentationState {
     /// until the next one is. Answers whether the scene submitted last has a track, which may rest
     /// there.
     pub(crate) fn tracks_drawn_at(&self, at: TrackTime) -> bool {
-        self.tracks_shown.set(TracksShown::At(at));
+        self.track_times.shown.set(TracksShown::At(at));
         self.tracks_stated
             .get()
             .is_some_and(|stated| stated.in_frames)
@@ -166,8 +222,8 @@ impl PresentationState {
     /// until the next one if the frame submitted a scene or the one before was `redrawn`, and
     /// where they stood otherwise.
     pub(crate) fn hold_tracks_at(&self, at: TrackTime, redrawn: bool) {
-        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
-            self.tracks_shown.set(TracksShown::At(at));
+        if redrawn || matches!(self.track_times.shown.get(), TracksShown::On(_)) {
+            self.track_times.shown.set(TracksShown::At(at));
         }
     }
 
@@ -185,7 +241,7 @@ impl PresentationState {
     /// The time a hit test of an event that happened at `event_time`, or now, reads tracks
     /// at: the time of [`Self::pointer_hit_query`].
     pub(crate) fn hit_time(&self, event_time: Option<flui_platform::EventTime>) -> TrackTime {
-        match self.tracks_shown.get() {
+        match self.track_times.shown.get() {
             TracksShown::AtRest => TrackTime::REST,
             TracksShown::On(cadence) => cadence.tick_drawn_at(event_time.map_or_else(
                 || TrackTime::now(self.clock().source()),

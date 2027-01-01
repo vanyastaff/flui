@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
-use flui_layer::{Layer, ResyncReason};
+use flui_layer::{Layer, ResyncReason, StaysWithin};
 use flui_objects::{
     RenderBlendGroup, RenderColorFiltered, RenderImageFiltered, RenderOpacity,
     RenderRepaintBoundary, RenderTransform,
@@ -176,9 +176,11 @@ fn column(pitch: f64, paints: Paints) -> Column {
                 ctx.with_clip_rect(half, Clip::HardEdge, |ctx| paint(ctx, 20..count));
             }
             Paints::Some => paint(ctx, 8..30),
-            Paints::Apart => (0..count).for_each(|row| ctx.paint_child_in_own_space(row)),
+            Paints::Apart => {
+                (0..count).for_each(|row| ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS));
+            }
             Paints::SomeApart => (0..count).for_each(|row| match row % 2 {
-                0 => ctx.paint_child_in_own_space(row),
+                0 => ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS),
                 _ => ctx.paint_child(row),
             }),
             Paints::Reversed => ctx.paint_children_reverse(),

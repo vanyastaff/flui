@@ -12,6 +12,8 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::kept_place;
+
 /// Lays out content-sized tracks first, then shares the remainder by weight.
 ///
 /// Children scroll together; the longest child determines scrollable extent.
@@ -130,7 +132,13 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
             geometry.cache_extent = geometry.cache_extent.max(child.cache_extent);
             geometry.visible |= child.visible;
             geometry.has_visual_overflow |= child.has_visual_overflow;
+            geometry.moves_along = geometry.moves_along.and(child.moves_along);
         }
+        geometry.moves_along = geometry.moves_along.and(kept_place::moves_until_pushed(
+            &constraints,
+            geometry.scroll_extent,
+            geometry.max_scroll_obstruction_extent,
+        ));
         let remaining_scroll = (geometry.scroll_extent - constraints.scroll_offset).max(0.0);
         // A track painting past the group's remaining scroll is pulled back
         // to end there; the group paints from the earliest track origin.

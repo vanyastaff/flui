@@ -1,11 +1,12 @@
 //! Paint phase implementation: the body of `FramePass<PaintPhase>::run_paint`.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::work_track::WorkKind;
-use flui_layer::{EffectLayer, OffsetLayer, SceneWriter, TransformLayer};
+use flui_layer::{EffectLayer, OffsetLayer, SceneWriter, StaysWithin, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -883,9 +884,7 @@ impl PipelineOwner {
         let leaves_out = children > 1;
         for at in start..end {
             let Standing {
-                origin,
-                space,
-                anchor,
+                origin, scrolled, ..
             } = standing;
             let Some((slots, spliced)) = composer.children_at(at) else {
                 let held = composer
@@ -895,16 +894,21 @@ impl PipelineOwner {
                     break;
                 };
                 match op {
-                    FragmentOp::PushMove(by) => {
-                        reach.open_move(by);
+                    FragmentOp::PushMove(by, track) => {
+                        reach.open_scroll(by, track.as_deref());
                         painted_children.open_transform();
                         let by_layer = Matrix4::translation(by.dx, by.dy, 0.0);
-                        composer.push_layer(
-                            node_id,
-                            EffectLayer::from(TransformLayer::at_rest(by_layer)),
-                        );
+                        let scrolled = track.as_ref().map(|track| composer.scrolls(track));
+                        let layer = match track {
+                            Some(track) => TransformLayer::tracked(by_layer, track),
+                            None => TransformLayer::at_rest(by_layer),
+                        };
+                        composer.push_layer(node_id, EffectLayer::from(layer));
                         stood.push(standing);
-                        standing = standing.in_moved_space(by);
+                        standing = Standing {
+                            scrolled,
+                            ..standing.in_moved_space(by)
+                        };
                         continue;
                     }
                     FragmentOp::Pop if reach.is_in_move() => {
@@ -925,7 +929,7 @@ impl PipelineOwner {
             };
             let offset_override = match spliced {
                 SplicedAt::Offset(offset) => Some(offset),
-                SplicedAt::LaidOut | SplicedAt::OwnSpace => None,
+                SplicedAt::LaidOut | SplicedAt::OwnSpace(_) => None,
             };
             let mut next = slots.start;
             while next < slots.end {
@@ -971,8 +975,10 @@ impl PipelineOwner {
                 if repeated {
                     composer.file_taken_over();
                 }
-                let Some((child_id, child_node)) = self.shown_child(node_id, render_node, index)
-                else {
+                let Some((child_id, child_node)) = reach.in_sight(
+                    self.sight_of_child(node_id, render_node, index),
+                    scrolled.is_some(),
+                ) else {
                     continue;
                 };
                 // Authoritative child position: RenderState.offset,
@@ -983,40 +989,65 @@ impl PipelineOwner {
                 let transform = self.render_tree.child_transform(child_id, child_node);
                 // A repaint boundary is placed as a whole without one, and at the origin there is
                 // nothing to hold.
-                let own_space = (spliced == SplicedAt::OwnSpace
-                    && transform.is_none()
-                    && !child_node.is_repaint_boundary())
-                .then(|| origin + child_node.offset())
-                .filter(|&place| place != Offset::ZERO && place.is_finite());
+                //
+                // While a track scrolls the space it needs a layer of its own all the same: that one
+                // has the track that holds its place in the window.
+                let (within, stays) = match spliced {
+                    SplicedAt::OwnSpace(within) => {
+                        reach.depends_on_scroll();
+                        let track = scrolled.and_then(|at| composer.work.scrolls.get(at.get() - 1));
+                        (Some(within), track.and_then(|track| track.staying(within)))
+                    }
+                    SplicedAt::LaidOut | SplicedAt::Offset(_) => (None, None),
+                };
+                let is_apart = stays.is_some()
+                    || within.is_some_and(StaysWithin::has_begun)
+                        && transform.is_none()
+                        && !child_node.is_repaint_boundary();
+                let own_space = is_apart
+                    .then(|| origin + child_node.offset())
+                    .filter(|&place| {
+                        (stays.is_some() || place != Offset::ZERO) && place.is_finite()
+                    });
+                if let Some(place) = own_space {
+                    reach.open_move(place);
+                    let by_layer = Matrix4::translation(place.dx, place.dy, 0.0);
+                    let layer = match stays {
+                        Some(track) => TransformLayer::tracked(by_layer, track),
+                        None => TransformLayer::at_rest(by_layer),
+                    };
+                    composer.push_layer(node_id, EffectLayer::from(layer));
+                }
+                let Standing {
+                    origin,
+                    space,
+                    anchor,
+                    scrolled,
+                } = own_space.map_or(standing, |place| Standing {
+                    scrolled: None,
+                    ..standing.in_moved_space(place)
+                });
+                let offset_override = own_space.map_or(offset_override, |_| Some(Offset::ZERO));
                 let slot = match transform {
                     None => {
-                        if let Some(place) = own_space {
-                            reach.open_move(place);
-                            let by_layer = Matrix4::translation(place.dx, place.dy, 0.0);
-                            composer.push_layer(
-                                node_id,
-                                EffectLayer::from(TransformLayer::at_rest(by_layer)),
-                            );
-                        }
-                        let Standing {
-                            origin,
-                            space,
-                            anchor,
-                        } = own_space.map_or(standing, |place| standing.in_moved_space(place));
                         ChildSlot {
                             // Exactly the origin of the space, whatever the sum was rounded to.
                             origin: own_space.map_or(origin, |_| Offset::ZERO),
-                            offset_override: own_space
-                                .map_or(offset_override, |_| Some(Offset::ZERO)),
+                            offset_override,
                             space,
                             anchor,
                         }
                     }
                     Some(transform) => {
+                        let origin = own_space.map_or(origin, |_| Offset::ZERO);
                         let place = origin + offset_override.unwrap_or_else(|| child_node.offset());
                         let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
                         // Non-finite geometry is never published (ADR-0054).
                         if !matrix.m.iter().all(|entry| entry.is_finite()) {
+                            if own_space.is_some() {
+                                composer.pop_layer();
+                                reach.close();
+                            }
                             continue;
                         }
                         reach.open_transform();
@@ -1045,6 +1076,7 @@ impl PipelineOwner {
                         anchor: slot.anchor,
                         placed_as_before: children_placed_as_before && !repeated,
                         cull,
+                        scrolled,
                         // What it left before is looked up once: the paint before this one spent its flags.
                         around: Around {
                             before: around.before.filter(|_| !repeated),
@@ -1063,7 +1095,7 @@ impl PipelineOwner {
                         // A child painted again leaves a stretch of its own for its own children to lie
                         // in, forgotten below with it: else they would be taken for the ones of the
                         // paint before.
-                        if leaves_out || repeated || spliced == SplicedAt::OwnSpace {
+                        if leaves_out || repeated || within.is_some() {
                             self.paint_or_take_over(composer, child_id, child_node, site, inputs)
                         } else {
                             self.paint_subtree(composer, child_id, site, inputs)
@@ -1091,7 +1123,8 @@ impl PipelineOwner {
                     reach.close();
                     // A measure stops at it.
                     reach.only_a_paint_answers();
-                } else if own_space.is_some() {
+                }
+                if own_space.is_some() {
                     composer.pop_layer();
                     reach.close();
                 }
@@ -1205,6 +1238,7 @@ impl PipelineOwner {
         if let Some((before, left, Some(stood))) = &left
             && stood.records_alike(&spot, left.walked.reach, left.len.children > 0)
             && !child_node.owes_paint_work()
+            && !(left.walked.follows_scroll && stood.is_scrolled(&spot))
             && composer.take_over(self, child_id, left, before.at, around.now)
         {
             return left.walked;
@@ -1417,6 +1451,7 @@ impl PipelineOwner {
             reach,
             shown: None,
             measurable: false,
+            follows_scroll: false,
         };
         if reach.hidden_by(cull) {
             composer.take_back(self, served);
@@ -1598,7 +1633,7 @@ enum SplicedAt {
     /// The one child at this offset in place of its own.
     Offset(Offset),
     /// The one child at its laid-out place, in a space of its own ([`FragmentOp::ChildInOwnSpace`]).
-    OwnSpace,
+    OwnSpace(StaysWithin),
 }
 
 /// Where a parent splices one child into its content.
@@ -1674,10 +1709,10 @@ fn replay_own(
             painted_children.close_scope();
             composer.pop_layer();
         }
-        FragmentOp::PushMove(_) => {
+        FragmentOp::PushMove(..) => {
             debug_assert!(false, "BUG: the walk moves the place it stands at itself");
         }
-        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } | FragmentOp::ChildInOwnSpace(_) => {
+        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } | FragmentOp::ChildInOwnSpace(..) => {
             debug_assert!(
                 false,
                 "BUG: the walk reads the children of a fragment in place"
@@ -1705,6 +1740,8 @@ struct PaintSite {
     placed_as_before: bool,
     /// What the clips open around the node leave visible (ADR-0490).
     cull: Cull,
+    /// Which track of `ComposerScratch::scrolls` moves the space, counted from one.
+    scrolled: Option<NonZeroUsize>,
     /// Where the stretch the node is painted in begins.
     around: Around,
 }
@@ -1719,6 +1756,7 @@ impl PaintSite {
             anchor,
             placed_as_before: true,
             cull: Cull::Open,
+            scrolled: None,
             around,
         }
     }
@@ -1755,6 +1793,8 @@ struct Standing {
     space: Offset,
     /// The paint-anchor frame of the space.
     anchor: Option<AnchorFrame>,
+    /// See [`PaintSite::scrolled`].
+    scrolled: Option<NonZeroUsize>,
 }
 
 impl From<PaintSite> for Standing {
@@ -1763,12 +1803,14 @@ impl From<PaintSite> for Standing {
             origin,
             space,
             anchor,
+            scrolled,
             ..
         } = site;
         Self {
             origin,
             space,
             anchor,
+            scrolled,
         }
     }
 }
@@ -1780,6 +1822,7 @@ impl Standing {
             origin: self.origin - by,
             space: self.space + by,
             anchor: self.anchor.map(|frame| frame.moved(by)),
+            scrolled: self.scrolled,
         }
     }
 }

@@ -13,6 +13,7 @@ use super::effect_layers::own_effect_layers;
 use super::own_reach::OwnReach;
 use super::reach::Reach;
 use super::{PaintInputs, PaintSite};
+use crate::constraints::SliverGeometry;
 use crate::storage::RenderNode;
 
 /// What a walk does with a node it reached.
@@ -153,8 +154,9 @@ impl PipelineOwner {
             return Entered::Passed(Reach::Pinned);
         }
 
-        // Sliver visibility cull: a sliver with zero paint extent
-        // (`!visible`) paints nothing and splices no children. The gate lives here, in
+        // Sliver visibility cull: a sliver with zero paint extent and none in the cache
+        // paints nothing and splices no children. One laid out past the edge is reached only where it
+        // may come into view ([`Sight::PastTheEdge`]). The gate lives here, in
         // the driver, next to the sliver hit-test extent gate, so sliver
         // objects no longer cache `geometry` just to short-circuit their
         // own `paint`. Box nodes (`geometry_sliver() == None`) are never
@@ -162,7 +164,10 @@ impl PipelineOwner {
         // skip above.
         // A sliver becomes visible only through a layout, which the walk
         // reads from its flags.
-        if render_node.geometry_sliver().is_some_and(|g| !g.visible) {
+        if render_node
+            .geometry_sliver()
+            .is_some_and(|geometry| !geometry.visible && !is_past_the_edge(&geometry))
+        {
             return Entered::Passed(Reach::Nothing);
         }
 
@@ -382,21 +387,22 @@ impl PipelineOwner {
         parent: &RenderNode,
         (slot, offset): (usize, Option<Offset>),
     ) -> Option<Rect> {
-        let (_, child) = self.shown_child(parent_id, parent, slot)?;
+        let Sight::InView(_, child) = self.sight_of_child(parent_id, parent, slot) else {
+            return None;
+        };
         let at = offset.unwrap_or_else(|| child.offset());
         let there = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
         Some(there.translate_offset(at))
     }
 
-    /// The child in `slot` of `parent` as a paint of it shows it, or `None` when there is
-    /// none to show: the child left the tree, stands where the parent's last layout did
-    /// not put it, or is a sliver out of view.
-    pub(super) fn shown_child(
+    /// Where the child in `slot` of `parent` is for a paint of it: out of sight when it left the
+    /// tree, stands where the parent's last layout did not put it, or is a sliver out of view.
+    pub(super) fn sight_of_child(
         &self,
         parent_id: RenderId,
         parent: &RenderNode,
         slot: usize,
-    ) -> Option<(RenderId, &RenderNode)> {
+    ) -> Sight<'_> {
         let children = parent.children();
         let Some(&child_id) = children.get(slot) else {
             debug_assert!(
@@ -406,9 +412,11 @@ impl PipelineOwner {
                  tree changed during paint",
                 children.len(),
             );
-            return None;
+            return Sight::Nowhere;
         };
-        let child = self.render_tree.get(child_id)?;
+        let Some(child) = self.render_tree.get(child_id) else {
+            return Sight::Nowhere;
+        };
         // A child this pass did not lay out is skipped. Its committed
         // offset describes a pass that no longer holds (a lazy
         // sliver's out-of-band resident is the case that makes it
@@ -419,12 +427,26 @@ impl PipelineOwner {
         // Hit-test and semantics read the same stamp: see
         // `RenderState::placed_generation`.
         if !child.was_placed_by(parent_id, parent.layout_generation()) {
-            return None;
+            return Sight::Nowhere;
         }
-        let out_of_view = child
-            .as_sliver()
-            .and_then(|entry| entry.state().geometry())
-            .is_some_and(|geometry| !geometry.visible);
-        (!out_of_view).then_some((child_id, child))
+        match child.as_sliver().and_then(|entry| entry.state().geometry()) {
+            Some(geometry) if is_past_the_edge(&geometry) => Sight::PastTheEdge(child_id, child),
+            Some(geometry) if !geometry.visible => Sight::Nowhere,
+            _ => Sight::InView(child_id, child),
+        }
     }
+}
+
+/// Whether a sliver is laid out where its viewport does not show it, in the cache past an edge.
+fn is_past_the_edge(geometry: &SliverGeometry) -> bool {
+    !geometry.visible && geometry.paint_extent == 0.0 && geometry.cache_extent > 0.0
+}
+
+/// Where a child is for the paint of its parent.
+pub(super) enum Sight<'a> {
+    InView(RenderId, &'a RenderNode),
+    /// A sliver laid out past the edge of its viewport: a track that scrolls the space may bring it
+    /// into view, and the clips say how far.
+    PastTheEdge(RenderId, &'a RenderNode),
+    Nowhere,
 }

@@ -22,7 +22,7 @@ use flui_objects::{
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
-use flui_rendering::constraints::{AxisDirection, SliverGeometry};
+use flui_rendering::constraints::{AxisDirection, MovesAlong, SliverGeometry};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::input_regions::InputRegion;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
@@ -493,7 +493,8 @@ fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
         for axis in AXES {
             assert_eq!(
                 geometry(kind, axis, Some(&effect)),
-                geometry(kind, axis, None),
+                // What it does to an item changes with the offset.
+                geometry(kind, axis, None).with_moves_along(MovesAlong::NOT),
                 "{kind:?} {axis:?}"
             );
         }

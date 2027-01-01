@@ -79,12 +79,12 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
             RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
                 .and_then(|effects| effects.track)
                 .as_deref()
-                .copied()
+                .cloned()
         });
     let [(_, track)] = tracks.as_slice() else {
         panic!("one slide expected, found {}", tracks.len());
     };
-    (*track, frame.shown_at())
+    (track.clone(), frame.shown_at())
 }
 
 /// How far across `track` draws the button at `at` from where it is laid out.
