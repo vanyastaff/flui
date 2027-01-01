@@ -1303,7 +1303,7 @@ trackpad step of one source while another source's gesture is under way fails at
 (`invalid_argument`), and a pointer's cancel, which withdraws the device's streams in the window,
 takes the gesture back ahead of itself (`AgentDevice::take_back`). A release takes it back when a
 source of its lease began it and
-counts it in `Released::gestures`. The gesture is the device's side of it: a window that ends
+counts it in `ReleasedInput::gestures`. The gesture is the device's side of it: a window that ends
 its own record first (a latch idle past its time, focus lost, a pause) leaves it under way.
 The other player of the held input beside the agent,
 `input_lowering::host_input`, plays a sequence whole,
@@ -1333,7 +1333,7 @@ keys pressed) is kept under its `LeaseId`, and the scroll or trackpad gesture un
 window's one `AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest
 to go down first, and ahead of them takes the device's gesture back, each stream the window was
 told of cancelled, in two cases: a source of this lease began it, which the release counts in
-`Released::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
+`ReleasedInput::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
 `pointers: 0, gestures: 1`), or the release cancels a contact, since that cancel withdraws the
 gesture in the window, and then a gesture `host_input` began is taken back and counted by neither.
 A lease's end is served in the order the inbox gives (above): a call asked through the lease was

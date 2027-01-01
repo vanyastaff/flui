@@ -172,8 +172,6 @@ impl fmt::Display for ActionName {
 /// enum is exhaustive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "the three states are complete")]
-// The name in the published schema, which a client may have read already.
-#[cfg_attr(feature = "schemars", schemars(rename = "Checked"))]
 pub enum CheckedState {
     /// Checked.
     True,
