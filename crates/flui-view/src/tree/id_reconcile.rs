@@ -177,10 +177,10 @@ pub(crate) fn reconcile_children_by_id(
     // needed; closing a trailing gap after a GlobalKey retake still calls
     // `set_child_ids` to compact `child_slots` without marking a reorder.
     let ids_changed = old_ids != pass.placed;
-    if ids_changed || pass.unclaimed.len() != pass.placed.len() {
-        if let Some(parent_node) = tree.get_mut(parent_id) {
-            parent_node.set_child_ids(&pass.placed);
-        }
+    if (ids_changed || pass.unclaimed.len() != pass.placed.len())
+        && let Some(parent_node) = tree.get_mut(parent_id)
+    {
+        parent_node.set_child_ids(&pass.placed);
     }
     if ids_changed {
         // A retake installs its destination-local provisional order before
