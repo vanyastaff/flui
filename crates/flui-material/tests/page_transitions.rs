@@ -779,7 +779,8 @@ fn horizontal_shared_axis_and_fade_forwards_mirror_under_rtl() {
         PageTransition::SharedAxis(SharedAxis::Horizontal),
         PageTransition::FadeForwards,
     ] {
-        let mut mid_x = [0.0_f64; 2];
+        let mut entering_x = [0.0_f64; 2];
+        let mut covered_x = [0.0_f64; 2];
         for (slot, tag) in ["en", "ar"].into_iter().enumerate() {
             let (platform, theme) = running(transition.clone());
             let nav = Nav::default();
@@ -812,17 +813,28 @@ fn horizontal_shared_axis_and_fade_forwards_mirror_under_rtl() {
             t.settle();
             nav.push(Screen::Page);
             t.pump_for(Duration::ZERO);
-            t.pump_for(ms(120));
-            let sample = painted(&mut t);
-            mid_x[slot] = sample.left;
+            // Sample covered page at 45 ms (before SharedAxis finishes fading it out at 90 ms).
+            t.pump_for(ms(45));
+            covered_x[slot] = sample_of(&mut t, COVERED)
+                .expect("covered page is painted at 45 ms")
+                .left;
+            // Sample entering page at 120 ms (45 ms + 75 ms).
+            t.pump_for(ms(75));
+            entering_x[slot] = painted(&mut t).left;
             t.settle();
             t.finish();
         }
         assert!(
-            mid_x[0] > 0.0 && mid_x[1] < 0.0,
+            entering_x[0] > 0.0 && entering_x[1] < 0.0,
             "{transition:?}: LTR must enter from right (x > 0) and RTL from left (x < 0), got LTR={}, RTL={}",
-            mid_x[0],
-            mid_x[1]
+            entering_x[0],
+            entering_x[1]
+        );
+        assert!(
+            covered_x[0] < 0.0 && covered_x[1] > 0.0,
+            "{transition:?}: LTR covered page must leave left (x < 0) and RTL right (x > 0), got LTR={}, RTL={}",
+            covered_x[0],
+            covered_x[1]
         );
     }
 }

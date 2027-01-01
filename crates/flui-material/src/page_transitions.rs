@@ -39,7 +39,8 @@ const FADE_THROUGH_IN: Cubic = Cubic::new(0.0, 0.0, 0.2, 1.0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum SharedAxis {
-    /// Pages move along x: forward navigation enters from the right.
+    /// Pages move along x: forward navigation enters from the trailing edge
+    /// (right in LTR, left in RTL).
     #[default]
     Horizontal,
     /// Pages move along y: forward navigation enters from below.
