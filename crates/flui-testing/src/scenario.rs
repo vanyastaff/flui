@@ -79,12 +79,16 @@ pub use flui_protocol::audit::AuditRule;
 pub use flui_protocol::client::{Advanced, Connection, FRAME, VirtualClock};
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
 /// the text a field holds.
+pub use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 pub use flui_protocol::input::{Direction, TypeMode};
-pub use flui_protocol::inspect::{InspectLevel, InspectNode, InspectReading, InspectValue};
+pub use flui_protocol::inspect::{
+    InspectField, InspectHandle, InspectLevel, InspectNode, InspectReading, InspectValue,
+};
 /// What a [`Find`] is made of where no function of [`find`] says it.
-pub use flui_protocol::locator::{Locator, Pick, TextMatch};
+pub use flui_protocol::locator::{Locator, Match, Pick, StateFilter, TextMatch};
 /// The motion preference [`Emulated::motion`] takes.
 pub use flui_protocol::native_recording::Motion;
+pub use flui_protocol::tree::{Node, Preorder, Tree};
 /// What [`find::role`] looks for, and what [`Tester::semantics_action`] asks an element for.
 pub use flui_protocol::wire::{ActionName, Role};
 pub use gesture::Gesture;

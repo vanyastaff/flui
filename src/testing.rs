@@ -39,10 +39,11 @@ pub use flui_testing::scenario;
 pub use flui_testing::scenario::{
     ActionName, Advanced, ArgumentValue, ArgumentValues, AuditRule, Checks, CommandCall,
     Connection, DevicePixelRatio, Diagnosis, Direction, Emulated, FRAME, Find, Gesture, Headless,
-    HeldPointer, InspectLevel, InspectNode, InspectReading, InspectValue, Locator, Matcher,
-    MissingName, Motion, Observed, Pick, Role, ScriptedActivity, ScriptedAnswer, Settled,
-    SettledAt, StepCapture, Target, TestError, TestPlatform, TestReport, TestWindow, Tester,
-    TextMatch, TypeMode, Unobserved, VirtualClock, WindowSpec, find, gesture, matcher, tree,
+    HeldPointer, InspectField, InspectHandle, InspectLevel, InspectNode, InspectReading,
+    InspectValue, Locator, LogicalPoint, LogicalRect, Match, Matcher, MissingName, Motion, Node,
+    Observed, Pick, Preorder, Role, ScriptedActivity, ScriptedAnswer, Settled, SettledAt,
+    StateFilter, StepCapture, Target, TestError, TestPlatform, TestReport, TestWindow, Tester,
+    TextMatch, Tree, TypeMode, Unobserved, VirtualClock, WindowSpec, find, gesture, matcher, tree,
 };
 pub use flui_testing::scenarios;
 
