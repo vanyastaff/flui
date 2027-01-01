@@ -136,11 +136,11 @@ pub(crate) struct LiveBuildContext<'b> {
     element_id: ElementId,
     depth: usize,
     tree: &'b ElementTree,
-    /// Owned rebuild capability for `element_id`, minted by `make_build_ctx`
-    /// from the element's own core. Cloned out by
-    /// [`LifecycleContext::rebuild_handle`]; the build itself never schedules —
-    /// `build` sees this context as a `BuildContext`, which cannot hand it out.
-    rebuild: crate::RebuildHandle,
+    /// Borrowed scheduler for minting a [`crate::RebuildHandle`] on demand in
+    /// [`LifecycleContext::rebuild_handle`]. `build` sees this context as a
+    /// `BuildContext`, which cannot acquire one, so borrowing avoids an atomic
+    /// `Arc` clone/drop on every element build.
+    external_scheduler: &'b crate::owner::ExternalBuildScheduler,
     /// What the binding and the element's core handed this context.
     capabilities: BuildCapabilities<'b>,
 }
@@ -152,14 +152,14 @@ impl<'b> LiveBuildContext<'b> {
         element_id: ElementId,
         depth: usize,
         tree: &'b ElementTree,
-        rebuild: crate::RebuildHandle,
+        external_scheduler: &'b crate::owner::ExternalBuildScheduler,
         capabilities: BuildCapabilities<'b>,
     ) -> Self {
         Self {
             element_id,
             depth,
             tree,
-            rebuild,
+            external_scheduler,
             capabilities,
         }
     }
@@ -416,7 +416,7 @@ impl BuildContext for LiveBuildContext<'_> {
 
 impl LifecycleContext for LiveBuildContext<'_> {
     fn rebuild_handle(&self) -> crate::RebuildHandle {
-        self.rebuild.clone()
+        crate::RebuildHandle::new(self.external_scheduler.clone(), self.element_id)
     }
     fn writer_source(&self) -> crate::WriterSource {
         crate::WriterSource::new(self.capabilities.reads.graph().clone())
