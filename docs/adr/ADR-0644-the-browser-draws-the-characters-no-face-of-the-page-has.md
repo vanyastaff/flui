@@ -101,7 +101,8 @@ never outlives its face; this keeps its reason, and the collection still offers 
 
 Letters about a sign that takes a vowel away (a virama) are one cluster here where the sign joins them, since a face
 of the browser may draw them as one; Unicode's clusters say so of some scripts alone. A sign that is only seen, as the
-asat of Burmese, joins nothing. What a cluster falls apart into where a line ends in it is written beside it.
+asat of Burmese, joins nothing; a vowel sign after its letter is one cluster with it, in Burmese too.
+What a cluster falls apart into where a line ends in it is written beside it.
 
 **What it costs.** A browser takes about 133 µs to measure a cluster it has not met and 41 µs to draw one. The file of
 a script is written anew for each text that brings something new to it: 84 µs at a hundred clusters of Devanagari,

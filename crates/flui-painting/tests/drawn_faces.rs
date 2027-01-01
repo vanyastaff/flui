@@ -335,7 +335,9 @@ fn an_emoji_is_in_colour_where_the_host_draws_it_so() {
 fn a_line_ends_between_the_syllables_of_a_word() {
     let mut page = Page::new();
     let (_, drawn) = page.glyphs("မြန်မာ", TextStyle::new());
-    assert_eq!(drawn, ["မြ", "န်", "မ", "ာ"]);
+    assert_eq!(drawn, ["မြ", "န်", "မာ"]);
+    let (_, drawn) = page.glyphs("မား ကာ", TextStyle::new());
+    assert_eq!(drawn, ["မား", "ကာ"]);
     // One that joins has its parts too.
     let (_, drawn) = page.glyphs("က္", TextStyle::new());
     assert_eq!(drawn, ["က္"]);
@@ -362,9 +364,8 @@ fn contexts_of_one_collection_share_a_face() {
 fn a_host_that_fails_is_asked_again() {
     let mut page = Page::new();
     page.host.fails.store(true, Ordering::Relaxed);
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        page.laid_out("か", TextStyle::new(), f64::INFINITY)
-    }));
+    let failed =
+        flui_foundation::panic::catch(|| page.laid_out("か", TextStyle::new(), f64::INFINITY));
     assert!(failed.is_err());
     let (_, drawn) = page.glyphs("か", TextStyle::new());
     assert_eq!(drawn, ["か"]);

@@ -430,6 +430,9 @@ const JOINING_VIRAMAS: &[char] = &[
     '\u{11839}',
     '\u{1193e}',
     '\u{119e0}',
+    '\u{10a3f}',
+    '\u{116b6}',
+    '\u{11f42}',
     '\u{11a47}',
     '\u{11a99}',
     '\u{11c3f}',
@@ -439,8 +442,16 @@ const JOINING_VIRAMAS: &[char] = &[
 const TAMIL_VIRAMA: char = '\u{bcd}';
 const SINHALA_VIRAMA: char = '\u{dca}';
 
-/// Whether the letter `last` ends with and the one `next` starts with make a conjunct.
+/// Whether the letter `last` ends with and what `next` starts with are drawn as one: two letters of a conjunct, or a
+/// letter and a vowel sign after it, which Unicode keeps apart in Burmese and which alone is a broken syllable.
 fn joins_the_next(last: &str, next: &str) -> bool {
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let scripts = CodePointMapData::<Script>::new();
+    if let (Some(before), Some(sign)) = (last.chars().next_back(), next.chars().next())
+        && categories.get(sign) == GeneralCategory::SpacingMark
+    {
+        return last.len() + next.len() <= MAX_CLUSTER && scripts.get(before) == scripts.get(sign);
+    }
     let mut from_the_end = last.chars().rev().filter(|c| *c != '\u{200d}');
     let (Some(virama), Some(next_letter)) = (from_the_end.next(), next.chars().next()) else {
         return false;
@@ -461,9 +472,7 @@ fn joins_the_next(last: &str, next: &str) -> bool {
             (Some('\u{b95}'), '\u{bb7}') | (Some('\u{bb6}' | '\u{bb8}'), '\u{bb0}')
         );
     }
-    let scripts = CodePointMapData::<Script>::new();
-    let is_letter =
-        CodePointMapData::<GeneralCategory>::new().get(next_letter) == GeneralCategory::OtherLetter;
+    let is_letter = categories.get(next_letter) == GeneralCategory::OtherLetter;
     is_letter && scripts.get(virama) == scripts.get(next_letter)
 }
 
