@@ -157,6 +157,12 @@ impl ElementTree {
         self.nodes.resolve(id)
     }
 
+    /// The `GlobalKey` the element `id` is registered under. `None` without one, and for an element
+    /// that left the tree.
+    pub fn registered_global_key(&self, id: ElementId) -> Option<&dyn flui_foundation::ViewKey> {
+        self.nodes.global_key(self.resolve_index(id)?)
+    }
+
     /// Get the root element ID.
     pub fn root(&self) -> Option<ElementId> {
         self.root
@@ -530,10 +536,7 @@ mod tests {
             .set_child_ids(&[keyed]);
 
         assert!(
-            tree.get(keyed)
-                .expect("keyed child mounted")
-                .registered_global_key()
-                .is_some(),
+            tree.registered_global_key(keyed).is_some(),
             "precondition: the fixture's key must actually register",
         );
 

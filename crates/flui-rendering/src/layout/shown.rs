@@ -50,13 +50,6 @@ impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
         self.child.rect
     }
 
-    /// The area that layout aligned the child in ([`Laid::place_in`](super::Laid::place_in)), in the
-    /// coordinates of the box. `None` where it was [placed](super::Laid::place) in none.
-    #[must_use]
-    pub const fn child_area(&self) -> Option<Rect> {
-        self.child.area
-    }
-
     /// Whether [`child_rect`](Self::child_rect) is what the box shows: `false` before the first
     /// layout, and from a layout that failed, or rests on a stand-in for a failed descendant,
     /// until one that does not. The child may then lie elsewhere.
@@ -147,8 +140,6 @@ fn leaves(size: Size, child: Rect) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChildPlace {
     pub(super) rect: Option<Rect>,
-    /// The area the child was aligned in, where the body said so.
-    pub(super) area: Option<Rect>,
     pub(super) is_sound: bool,
 }
 
@@ -156,7 +147,6 @@ impl ChildPlace {
     /// Of a node no layout has reached.
     pub(super) const UNKNOWN: Self = Self {
         rect: None,
-        area: None,
         is_sound: false,
     };
 

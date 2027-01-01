@@ -198,7 +198,7 @@ impl ElementTree {
         // that declared the key, and a root has none.
         if let Some(key) = global_key_of(view) {
             register_global_key_with_collision_check(self, owner, key, id);
-            self.nodes[slab_index].registered_global_key = Some(Box::new(key.clone_key()));
+            self.nodes.set_global_key(slab_index, key.clone_key());
         }
 
         // ADR-0040: a fresh root was minted and mounted.
@@ -653,11 +653,11 @@ impl ElementTree {
         owner: &mut crate::ElementOwner<'_>,
     ) {
         // Register the GlobalKey → id mapping, and record the declaration
-        // for the frame boundary's duplicate check. The node holds its key
+        // for the frame boundary's duplicate check. The tree notes the key
         // first, so that its removal unregisters whatever was registered.
         if let Some(key) = global_key_of(view) {
-            if let Some(node) = self.get_mut(id) {
-                node.registered_global_key = Some(Box::new(key.clone_key()));
+            if let Some(index) = self.resolve_index(id) {
+                self.nodes.set_global_key(index, key.clone_key());
             }
             register_global_key_with_collision_check(self, owner, key, id);
             owner.reserve_global_key(parent, id, key);

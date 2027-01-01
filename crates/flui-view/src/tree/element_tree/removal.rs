@@ -181,7 +181,7 @@ impl ElementTree {
     /// # Soft vs eager removal
     ///
     /// - **Soft (keyed):** If the element carries a `GlobalKey` (i.e.
-    ///   `ElementNode::registered_global_key` is `Some`), the
+    ///   [`ElementTree::registered_global_key`] is `Some`), the
     ///   element is deactivated and pushed onto
     ///   `BuildOwner::inactive_elements` — the slab entry stays alive.
     ///   This enables same-frame state migration: a subsequent
@@ -219,7 +219,7 @@ impl ElementTree {
         // Soft-remove for keyed elements: push to inactive queue
         // without slab-removing. State stays intact for same-frame
         // remount.
-        if self.nodes[index].registered_global_key.is_some() {
+        if self.nodes.global_key(index).is_some() {
             let depth = self.nodes[index].depth();
             let former_parent = self.nodes[index].parent;
             let mut relocation = RenderRelocation {
@@ -252,7 +252,7 @@ impl ElementTree {
 
             tracing::debug!(
                 element_id = ?id,
-                key = ?self.nodes[index].registered_global_key,
+                key = ?self.nodes.global_key(index),
                 "ElementTree::remove soft-removed keyed element into inactive queue"
             );
             if let Err(caught) = detached {
@@ -380,10 +380,8 @@ impl ElementTree {
         // this FIRST: it needs no subtree walk, and a keyed root never uses
         // the snapshot below, so paying for that walk before checking would
         // be wasted work for every keyed-root removal.
-        let root_is_keyed = mode == SubtreeRemoval::DeactivateKeyed
-            && self
-                .get(id)
-                .is_some_and(|node| node.registered_global_key().is_some());
+        let root_is_keyed =
+            mode == SubtreeRemoval::DeactivateKeyed && self.registered_global_key(id).is_some();
 
         if root_is_keyed {
             self.remove(id, owner);
@@ -413,9 +411,7 @@ impl ElementTree {
             while let Some(node_id) = work_stack.pop() {
                 if mode == SubtreeRemoval::DeactivateKeyed
                     && node_id != id
-                    && self
-                        .get(node_id)
-                        .is_some_and(|node| node.registered_global_key().is_some())
+                    && self.registered_global_key(node_id).is_some()
                 {
                     keyed_descendants.push(node_id);
                     continue;
@@ -616,9 +612,9 @@ impl ElementTree {
         // waited in the inactive queue) stays with that element, and one this
         // element took from another that still stands goes back to it.
         let mut failure = FirstPanic::new();
-        if let Some(key) = self.nodes[index].registered_global_key.take() {
+        if let Some(key) = self.nodes.take_global_key(index) {
             failure.contain(|| {
-                owner.unregister_global_key(&**key, id);
+                owner.unregister_global_key(&*key, id);
                 drop(key);
             });
         }
