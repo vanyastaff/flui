@@ -219,6 +219,25 @@ impl Ctm {
         }
     }
 
+    /// [`Self::concat`] of a translation in the plane at rest, which every boundary of a scene is
+    /// placed by: the same numbers, without the product of two matrices.
+    pub(crate) fn translate(&mut self, offset: [f64; 2]) {
+        let [x, y] = offset;
+        if !(x.is_finite() && y.is_finite()) {
+            let matrix = glam::DMat4::from_translation(glam::dvec3(x, y, 0.0));
+            self.concat(&matrix, TransformMotion::AtRest);
+            return;
+        }
+        let m = &mut self.draw;
+        m.w_axis = m.x_axis * x + m.y_axis * y + m.w_axis;
+        if let Grid::Direct { rest, .. } = &mut self.grid {
+            *rest = rest.then(ScaleOffset {
+                offset,
+                ..ScaleOffset::IDENTITY
+            });
+        }
+    }
+
     /// Post-multiplies `to_texels`, which takes a picture to an offscreen that is resampled on its
     /// way to the screen: no texel of it is a pixel, so the grid is off whatever the matrix, a pure
     /// translation included.
@@ -236,7 +255,7 @@ impl Ctm {
     /// offset has no finite binary form. An offset at [`ON_THE_LATTICE`] or past it stays as it is.
     pub(crate) fn settled(self) -> Self {
         let m = self.draw.to_cols_array();
-        if [m[3], m[7], m[11]] != [0.0; 3] || m[15] != 1.0 {
+        if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
             return self;
         }
         let settle = |x: f64| {
@@ -248,7 +267,7 @@ impl Ctm {
         };
         let mut settled = self;
         let offset = if let Grid::Direct { rest, carry } = &mut settled.grid {
-            rest.offset = rest.offset.map(settle);
+            rest.offset = [settle(rest.offset[0]), settle(rest.offset[1])];
             [rest.offset[0] + carry[0], rest.offset[1] + carry[1]]
         } else {
             [settle(m[12]), settle(m[13])]
@@ -288,13 +307,9 @@ impl Ctm {
             whole: [carry[0] + x.0, carry[1] + y.0],
             fraction: [x.1, y.1],
         };
-        frame
-            .scale
-            .into_iter()
-            .chain(frame.whole)
-            .chain(frame.fraction)
-            .all(f64::is_finite)
-            .then_some(frame)
+        let [[sx, sy], [wx, wy], [fx, fy]] = [frame.scale, frame.whole, frame.fraction];
+        let finite = [sx, sy, wx, wy, fx, fy].iter().all(|x| x.is_finite());
+        finite.then_some(frame)
     }
 }
 
@@ -312,6 +327,49 @@ mod tests {
 
     fn frame(ctm: &Ctm) -> PixelFrame {
         ctm.pixel_frame().expect("a Direct grid splits")
+    }
+
+    /// A translation at rest leaves the numbers [`Ctm::concat`] of its matrix leaves, under every
+    /// grid and where the offset is not finite.
+    ///
+    /// Red-check: leave the scale above out of the offset.
+    /// ```diff
+    /// src/record/ctm.rs
+    /// -        m.w_axis = m.x_axis * x + m.y_axis * y + m.w_axis;
+    /// +        m.w_axis += glam::dvec4(x, y, 0.0, 0.0);
+    /// ```
+    #[test]
+    fn a_translation_is_the_concat_of_its_matrix() {
+        let mut perspective = scale(2.0, 2.0);
+        perspective.x_axis.w = 0.001;
+        let mut moving = Ctm::IDENTITY;
+        moving.concat(&translation(0.4, -1.1), TransformMotion::Moving);
+        let mut above = vec![Ctm::IDENTITY, moving];
+        for matrix in [
+            scale(1.5, 1.1),
+            glam::DMat4::from_rotation_z(0.3),
+            perspective,
+        ] {
+            let mut ctm = moving;
+            ctm.concat(&matrix, TransformMotion::AtRest);
+            above.push(ctm);
+        }
+        for (case, ctm) in above.into_iter().enumerate() {
+            for [x, y] in [
+                [0.1, 3.7],
+                [-250.3, 1e6],
+                [f64::NAN, 0.0],
+                [0.0, f64::INFINITY],
+            ] {
+                let (mut placed, mut product) = (ctm, ctm);
+                placed.translate([x, y]);
+                product.concat(&translation(x, y), TransformMotion::AtRest);
+                let name = format!("case {case} by {x}, {y}");
+                assert_eq!(placed.grid, product.grid, "{name}");
+                let numbers = |ctm: &Ctm| ctm.draw.to_cols_array().map(|n| n.to_string());
+                assert_eq!(numbers(&placed), numbers(&product), "{name}");
+            }
+        }
     }
 
     /// One row per cell of ADR-0425 §3's table that names no `Carried` grid, and a save and a

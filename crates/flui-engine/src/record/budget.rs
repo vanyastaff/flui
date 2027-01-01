@@ -420,15 +420,17 @@ impl<T> BudgetVec<T> {
         self.values.truncate(len);
     }
 
+    #[inline]
     pub(crate) fn extend_from_slice(&mut self, budget: &mut RecordingBudget, values: &[T])
     where
         T: Clone,
     {
-        if self.admit(budget, values.len()) {
+        if !values.is_empty() && self.admit(budget, values.len()) {
             self.values.extend_from_slice(values);
         }
     }
 
+    #[inline]
     pub(crate) fn extend<I: IntoIterator<Item = T>>(
         &mut self,
         budget: &mut RecordingBudget,
@@ -437,6 +439,10 @@ impl<T> BudgetVec<T> {
         let values = values.into_iter();
         let (lower, upper) = values.size_hint();
         if upper == Some(lower) {
+            // A chunk spliced from the cache offers every arena what it holds of it, mostly nothing.
+            if lower == 0 {
+                return;
+            }
             if !self.admit(budget, lower) {
                 return;
             }

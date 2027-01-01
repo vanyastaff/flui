@@ -12,7 +12,7 @@ use flui_foundation::panic::FirstPanic;
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::RedrawScratch;
-use super::geometry::{Geometry, Scope};
+use super::geometry::{Geometry, Reach, Scope};
 use super::holders::{Feature, Holders};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
@@ -181,6 +181,12 @@ impl<'a> SceneNode<'a> {
     #[must_use]
     pub fn content(self) -> &'a Arc<BoundaryContent> {
         &self.record.content
+    }
+
+    /// Whether the node and its subtree change no pixel, wherever they land.
+    #[must_use]
+    pub fn draws_nothing(self) -> bool {
+        self.record.scope().local == Reach::Nothing
     }
 
     /// What the node and its subtree draw in its own space, as the version

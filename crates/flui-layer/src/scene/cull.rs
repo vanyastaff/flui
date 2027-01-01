@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::content::{BoundaryContent, Entry, EntryIndex};
 use super::geometry::{Chain, Geometry, Link, Links, Reach, Scope, Steps};
-use super::id::NodeKey;
+use super::id::{NodeKey, SceneNodeId};
 use super::version::{Address, EntryAddress, NodeRecord, SceneVersion};
 use crate::damage::Region;
 
@@ -106,6 +106,9 @@ pub struct SubtreeCull<'v> {
     /// The entry a run of [`Self::missed`] stopped at: asked about next, it
     /// is answered without a test.
     met: Option<EntryAddress>,
+    /// The child boundary of the last slot that met the rect, where nothing cuts what its subtree
+    /// draws and all of it lands in the rect ([`Self::holds`]).
+    held: Option<NodeKey>,
 }
 
 impl std::fmt::Debug for SubtreeCull<'_> {
@@ -136,6 +139,7 @@ impl<'v> SubtreeCull<'v> {
             links: Links::new(),
             tests: 0,
             met: None,
+            held: None,
         }
     }
 
@@ -159,6 +163,7 @@ impl<'v> SubtreeCull<'v> {
         if self.met.take() == Some(at) {
             return 0;
         }
+        self.held = None;
         let Some(record) = self.record(at) else {
             return 0;
         };
@@ -201,6 +206,14 @@ impl<'v> SubtreeCull<'v> {
         position - start
     }
 
+    /// Whether all the subtree of `child` draws lands in the rect, asked after [`Self::missed`]
+    /// stopped at its slot. Each chunk and each child boundary of `child` that no effect holds then
+    /// lands there too, unless it draws nothing, so a walk asks about none of them.
+    #[must_use]
+    pub fn holds(&self, child: SceneNodeId) -> bool {
+        self.held == Some(child.key())
+    }
+
     /// Whether nothing the entry at `position` of `content`, in the innermost
     /// space, draws can land in the rect.
     fn misses_entry(&mut self, content: &BoundaryContent, position: usize) -> bool {
@@ -213,7 +226,14 @@ impl<'v> SubtreeCull<'v> {
                 .is_some_and(|draws| self.misses(chain, draws)),
             Entry::Slot { node, .. } => {
                 let child = self.geometry().record(node.key());
-                self.misses(chain.placed(child.placement()), child.scope())
+                let chain = chain.placed(child.placement());
+                self.tests = self.tests.saturating_add(1);
+                let drawn = chain.draws(child.scope());
+                let reach = chain.outward(self.geometry(), &self.path.steps, drawn);
+                // A step that leaves the whole reach as it is leaves each part of it, too.
+                let held = reach == drawn && self.any_rect(|rect| contains(rect, reach));
+                self.held = held.then_some(node.key());
+                !held && !self.meets_rects(reach)
             }
         }
     }
@@ -223,9 +243,21 @@ impl<'v> SubtreeCull<'v> {
     fn misses(&mut self, chain: Chain, draws: Scope) -> bool {
         self.tests = self.tests.saturating_add(1);
         let reach = chain.lands(self.geometry(), &self.path.steps, draws);
-        let lands = meets(reach, self.rect)
-            && (self.rects.is_empty() || self.rects.iter().any(|&rect| meets(reach, rect)));
-        !lands
+        !self.meets_rects(reach)
+    }
+
+    /// Whether `reach` meets a rect the cull asks about.
+    fn meets_rects(&self, reach: Reach) -> bool {
+        meets(reach, self.rect) && self.any_rect(|rect| meets(reach, rect))
+    }
+
+    /// Whether `asked` holds of a rect the cull asks about.
+    fn any_rect(&self, asked: impl Fn(Rect<f64>) -> bool) -> bool {
+        if self.rects.is_empty() {
+            asked(self.rect)
+        } else {
+            self.rects.iter().any(|&rect| asked(rect))
+        }
     }
 
     /// Gives back the storage passed to
@@ -291,6 +323,12 @@ impl<'v> SubtreeCull<'v> {
     /// Makes the space of `node` under `parent`, `None` for the node's own,
     /// the innermost; `false` where `node` is not attached.
     fn stand(&mut self, node: NodeKey, parent: Option<EntryIndex>) -> bool {
+        if let Some(space) = self.path.spaces.last()
+            && space.node == node
+            && space.under == parent
+        {
+            return true;
+        }
         let above = self.geometry().parent(node);
         while let Some(space) = self.path.spaces.last() {
             if space.node == node {
@@ -393,4 +431,13 @@ fn meets(reach: Reach, rect: Rect<f64>) -> bool {
         }
         Reach::Unbounded | Reach::NonFinite => true,
     }
+}
+
+/// Whether `reach` lies in `rect`, edges included, and holds something.
+fn contains(rect: Rect<f64>, reach: Reach) -> bool {
+    matches!(reach, Reach::Rect(reach)
+        if rect.left() <= reach.left()
+            && reach.right() <= rect.right()
+            && rect.top() <= reach.top()
+            && reach.bottom() <= rect.bottom())
 }

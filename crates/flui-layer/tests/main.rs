@@ -152,6 +152,16 @@ fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
 /// A cull asked in walk order answers each entry as one asked about that entry
 /// alone (ADR-0304 §9).
 #[test]
+fn a_boundary_a_cull_holds_lands_whole() {
+    scene_cull::a_boundary_a_cull_holds_lands_whole();
+}
+
+#[test]
+fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
+    scene_cull::a_clip_that_cuts_a_list_keeps_it_from_being_held();
+}
+
+#[test]
 fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     scene_cull::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
 }

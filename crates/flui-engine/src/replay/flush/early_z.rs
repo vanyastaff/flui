@@ -31,6 +31,7 @@ use super::{
     scissor_texels,
 };
 
+use crate::record::pixel_shift::is_identity;
 use crate::{
     device::samples::{OCCLUDER_DEPTH, Samples},
     pipelines::runs::EarlyZPipeline,
@@ -178,8 +179,8 @@ impl EarlyZState {
 fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
     inst.color[3] >= 1.0
         && inst.stroke_width == 0.0
-        && inst.corner_radii == [0.0; 4]
-        && inst.transform == [1.0, 0.0, 0.0, 1.0]
+        && inst.corner_radii.iter().all(|&radius| radius == 0.0)
+        && is_identity(inst.transform)
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.clip_id == 0
@@ -194,7 +195,7 @@ fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
 /// Whether the compact rounded shader draws `inst`: axis-aligned, its
 /// bounds and band in device pixels, anti-aliased, a rounded box.
 fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
-    inst.transform == [1.0, 0.0, 0.0, 1.0]
+    is_identity(inst.transform)
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.shape_flags == 0

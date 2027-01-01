@@ -97,7 +97,7 @@ The question: who owns the engine's memory, what bounds it, and what does pressu
 ## Decision
 
 Chosen option: 3, because a count changed where the bytes are made or dropped is counted once and
-is current at every chunk boundary, and one clock gives eviction a meaning across windows and
+is current before every chunk is recorded, and one clock gives eviction a meaning across windows and
 runtimes.
 
 ### §1. The ledger and its classes
@@ -242,10 +242,10 @@ cost is on a discrete GPU: when video memory is what runs short, the order can e
 recording that frees none of it.
 
 A count never evicts. Eviction is run by the painter, which owns every holder, where no holder is
-mid-change: in the turn's pass (§4), and at each chunk boundary of a frame's recording
-(`FramePainter::hold_budget`), where the paths and the recordings a frame makes grow. Eviction
-takes one order, `memory::evict_to`, across every holder: transient before cache, oldest tick
-first, never an entry used at the current tick, so a chunk boundary takes what earlier draws
+mid-change: in the turn's pass (§4), and before each chunk a frame records
+(`FramePainter::hold_budget`), since recording is where its paths and recordings grow; a chunk
+replayed from the recording cache makes no entry and reads no holder. Eviction takes one order, `memory::evict_to`, across every holder: transient before cache, oldest tick
+first, never an entry used at the current tick, so a chunk takes what earlier draws
 left, from whichever holder holds it, and never what the open frame drew or will reuse. It asks
 each holder, through `MemoryHolder`, for its oldest entry and to `evict_oldest(class, before,
 need)`, which answers `Evicted { bytes }`; a holder that answers no bytes is skipped
@@ -413,7 +413,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
 - Bad, because a window that draws under `Critical` holds its spare again from the frame after
   the notice: the notice frees the spare's bytes only while the window is idle.
 - Neutral, because a count is an add where an entry is made and a subtract where it goes, and the
-  ledger reads the holders' counts at each chunk boundary and pass.
+  ledger reads the holders' counts before each chunk recorded and in each pass.
 
 ### Confirmation
 

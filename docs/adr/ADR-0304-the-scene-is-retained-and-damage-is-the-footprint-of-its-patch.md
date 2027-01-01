@@ -711,7 +711,9 @@ everything under it by what they draw together, each through the chain above it.
 entries of one parent (the boundary itself or one effect), are stepped over a block at a time, by
 the union of what each block draws. An effect that holds a child boundary or a follower is entered,
 since what they draw is its version's to know and not its content's, and slots are asked about one
-by one for the same reason. What an effect draws is kept in the space around it, whatever maps that
+by one for the same reason. Where all a child boundary draws lands in the damage and no clip around
+it cuts that (`SubtreeCull::holds`), so does each of its chunks and child boundaries outside an
+effect, and the walk asks about none of them. What an effect draws is kept in the space around it, whatever maps that
 space, so a clip that cuts any of its content counts there whole. A partial
 frame redraws its `Region` in one pass per rect, at most `Region::MAX`, or in one pass under the
 region's bounding box, counted as `region_passes`: each pass clears its rect under that rect's

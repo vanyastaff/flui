@@ -198,7 +198,7 @@ impl DrawSegment {
             recording.stands_under(ambient.chain),
             "a chunk is recorded again under a clip its strokes do not stand under"
         );
-        if self.budget.error().is_some() {
+        if self.budget.has_failed() {
             return;
         }
         let Some(offsets) = self.offsets_for(recording) else {
@@ -705,6 +705,7 @@ fn holds(scissor: RootRect, extent: GridExtent) -> bool {
 
 /// Appends `items`, each through `place`; a copy of them where they are the
 /// `same` here as in the recording.
+#[inline]
 fn extend_placed<T: Copy>(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<T>,
@@ -720,6 +721,7 @@ fn extend_placed<T: Copy>(
 }
 
 /// [`extend_placed`] with the items that `kept`, counted as [`Kept`] counts them, keeps.
+#[inline]
 fn extend_kept<T: Copy>(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<T>,
@@ -738,6 +740,7 @@ fn extend_kept<T: Copy>(
 }
 
 /// Appends the vertex indices `items`, whose vertices begin at `first`.
+#[inline]
 fn extend_offset(
     budget: &mut RecordingBudget,
     arena: &mut BudgetVec<u32>,

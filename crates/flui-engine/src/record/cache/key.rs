@@ -95,11 +95,11 @@ impl RasterKey {
             if x.abs() >= TRANSLATION_LIMIT || y.abs() >= TRANSLATION_LIMIT {
                 return None;
             }
-            let [sx, sy] = frame.scale();
+            let ([sx, sy], [fx, fy]) = (frame.scale(), frame.fraction());
             let key = Self {
                 grid: GridKind::Direct,
-                linear: [sx, 0.0, 0.0, sy].map(canonical_bits_f64),
-                fraction: frame.fraction().map(canonical_bits_f64),
+                linear: [canonical_bits_f64(sx), 0, 0, canonical_bits_f64(sy)],
+                fraction: [canonical_bits_f64(fx), canonical_bits_f64(fy)],
             };
             return Some((key, PixelOrigin::from_bounded(x, y)));
         }

@@ -392,10 +392,7 @@ impl GpuStateStack {
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::translate: offset={:?}", offset);
 
-        self.ctm.concat(
-            &glam::DMat4::from_translation(glam::dvec3(offset.dx, offset.dy, 0.0)),
-            flui_layer::TransformMotion::AtRest,
-        );
+        self.ctm.translate([offset.dx, offset.dy]);
     }
 
     /// Post-multiply the CTM by a Z-axis rotation at rest.

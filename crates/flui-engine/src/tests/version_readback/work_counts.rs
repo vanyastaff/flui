@@ -4,9 +4,9 @@ use super::*;
 
 /// A frame counts what its walk and recording did (ADR-0304 §9): a full
 /// frame whose surface holds every box enters every boundary and records
-/// every chunk, asking the cull once for each, a partial frame over one box
-/// enters the root and that box, asks the
-/// cull about the root's four slots and the box's chunk, and records that
+/// every chunk, asking the cull once for each box and never for the chunk of one, which
+/// lands whole, a partial frame over one box enters the root and that box, asks the
+/// cull about the root's four slots alone, since the box lies in its damage, and records its
 /// chunk alone in one pass, and a frame with nothing to draw counts nothing.
 #[test]
 fn a_frame_counts_the_chunks_it_records() {
@@ -34,8 +34,8 @@ fn a_frame_counts_the_chunks_it_records() {
     let mut expected_full = RasterCounters::default();
     expected_full.nodes_entered = 5;
     // A full frame is culled by the surface: each of the four boxes' slots
-    // and each of their chunks is tested once, and every one lands on it.
-    expected_full.cull_tests = 8;
+    // is tested once, and lands on it whole, so no chunk is.
+    expected_full.cull_tests = 4;
     expected_full.chunks_recorded = 4;
     expected_full.memory = counters.memory;
     expected_full.pipeline_builds = counters.pipeline_builds;
@@ -65,7 +65,7 @@ fn a_frame_counts_the_chunks_it_records() {
     let counters = capture.counters();
     let mut expected_partial = RasterCounters::default();
     expected_partial.nodes_entered = 2;
-    expected_partial.cull_tests = 5;
+    expected_partial.cull_tests = 4;
     expected_partial.chunks_recorded = 1;
     expected_partial.region_passes = 1;
     expected_partial.memory = counters.memory;

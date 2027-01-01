@@ -17,9 +17,12 @@
 //! which can reach it is stepped over: a chunk, a slot with its child's
 //! subtree, and an effect with everything under it. Many siblings are stepped
 //! over a block at a time, so the walk tests on the order of the logarithm of
-//! their number per one it enters ([`SubtreeCull::missed`]).
+//! their number per one it enters ([`SubtreeCull::missed`]), and a child node
+//! that lands whole in the damage is entered without a test of what it holds
+//! ([`SubtreeCull::holds`]).
 //!
 //! [`SubtreeCull::missed`]: flui_layer::SubtreeCull::missed
+//! [`SubtreeCull::holds`]: flui_layer::SubtreeCull::holds
 //!
 //! The explicit stack owns traversal order; [`recorder`](super::recorder) holds the shared
 //! window/capture visitor. Shader masks and backdrops lower into ordered IR;
@@ -31,7 +34,8 @@ use std::ops::ControlFlow;
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
-    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, SubtreeCull,
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNode, SceneNodeId, SceneVersion,
+    SubtreeCull,
 };
 use smallvec::SmallVec;
 
@@ -64,7 +68,7 @@ pub(crate) enum Site<'a> {
     /// An entry of a version's node.
     Entry(&'a SceneVersion, EntryAddress),
     /// A version's node itself.
-    Node(&'a SceneVersion, SceneNodeId),
+    Node(SceneNode<'a>),
 }
 
 impl Site<'_> {
@@ -73,7 +77,7 @@ impl Site<'_> {
     pub(crate) fn follower_transform(self) -> Option<Matrix4> {
         match self {
             Self::Entry(version, at) => version.follower_transform(at),
-            Self::Node(..) => None,
+            Self::Node(_) => None,
         }
     }
 
@@ -81,7 +85,7 @@ impl Site<'_> {
     pub(crate) fn key(self) -> Option<EntryAddress> {
         match self {
             Self::Entry(_, at) => Some(at),
-            Self::Node(..) => None,
+            Self::Node(_) => None,
         }
     }
 }
@@ -181,44 +185,34 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
         cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
     let stack = &mut scratch.stack;
     stack.clear();
-    let content_of = |node| version.node(node).map(flui_layer::SceneNode::content);
+    let content_of = |node| version.node(node).map(SceneNode::content);
     stack.push(match under {
         None => Visit::Node(version.root()),
         Some(at) => Visit::Entries {
             node: at.node,
             next: at.entry.get() + 1,
             end: content_of(at.node).map_or(0, |content| content.scope_end(at.entry.get())),
+            held: false,
             open: SmallVec::new(),
         },
     });
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Node(id) => {
-                let Some(node) = version.node(id) else {
-                    continue;
-                };
-                let placed = Item::Placed(OffsetLayer::new(node.placement().offset()));
-                if visitor.enter(Site::Node(version, id), &placed) == Step::SkipSubtree {
-                    continue;
+                if let Some(node) = version.node(id) {
+                    enter_node(node, false, stack, visitor);
                 }
-                stack.push(Visit::Leave(id));
-                stack.push(Visit::Entries {
-                    node: id,
-                    next: 0,
-                    end: node.content().entries().len(),
-                    open: SmallVec::new(),
-                });
             }
             Visit::Leave(id) => {
                 if let Some(node) = version.node(id) {
-                    let placed = Item::Placed(OffsetLayer::new(node.placement().offset()));
-                    visitor.exit(Site::Node(version, id), &placed);
+                    visitor.exit(Site::Node(node), &placed(node));
                 }
             }
             Visit::Entries {
                 node: id,
                 next,
                 end,
+                held: outer_held,
                 mut open,
             } => {
                 let Some(node) = version.node(id) else {
@@ -234,10 +228,16 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                     // contiguous: an entry whose parent is not the innermost
                     // open effect closes the effects above its parent.
                     close_until(version, id, &mut open, entry.parent(), visitor);
+                    // All of a held node lands in the damage, but an effect may clip what it
+                    // holds.
+                    let held =
+                        outer_held && open.is_empty() && !matches!(entry, Entry::Effect { .. });
                     // What cannot land in the damage is stepped over whole, an
                     // effect with its scope, up to a sibling that can or the
                     // end of the parent: no effect opens or closes among it.
-                    if let Some(cull) = cull.as_mut() {
+                    if let Some(cull) = cull.as_mut()
+                        && !held
+                    {
                         let missed = cull.missed(at);
                         if missed > 0 {
                             position += missed;
@@ -259,19 +259,34 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                         }
                         Entry::Chunk { chunk, .. } => {
                             position += 1;
-                            let item = Item::Chunk(chunk);
-                            if visitor.enter(Site::Entry(version, at), &item) == Step::Descend {
-                                visitor.exit(Site::Entry(version, at), &item);
+                            if !held || !chunk.draws_nothing() {
+                                visit_chunk(version, at, chunk, visitor);
                             }
                         }
                         Entry::Slot { node: child, .. } => {
+                            position += 1;
+                            let Some(child) = version.node(*child) else {
+                                continue;
+                            };
+                            if held && child.draws_nothing() {
+                                continue;
+                            }
+                            let held =
+                                held || cull.as_ref().is_some_and(|cull| cull.holds(child.id()));
+                            // Most boundaries of a page are a run of chunks: nothing waits on
+                            // the stack for those.
+                            if held && child.content().is_chunks_alone() {
+                                visit_chunks(version, child, visitor);
+                                continue;
+                            }
                             stack.push(Visit::Entries {
                                 node: id,
-                                next: position + 1,
+                                next: position,
                                 end,
+                                held: outer_held,
                                 open: std::mem::take(&mut open),
                             });
-                            stack.push(Visit::Node(*child));
+                            enter_node(child, held, stack, visitor);
                             descended = true;
                             break;
                         }
@@ -290,6 +305,60 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
             tested
         }
         None => 0,
+    }
+}
+
+/// `node` as the walk visits it.
+fn placed(node: SceneNode<'_>) -> Item<'static> {
+    Item::Placed(OffsetLayer::new(node.placement().offset()))
+}
+
+/// Enters `node` and leaves its entries on `stack`; `held` is as [`Visit::Entries`] has it.
+fn enter_node<V: SceneVisitor>(
+    node: SceneNode<'_>,
+    held: bool,
+    stack: &mut Vec<Visit>,
+    visitor: &mut V,
+) {
+    if visitor.enter(Site::Node(node), &placed(node)) == Step::SkipSubtree {
+        return;
+    }
+    stack.push(Visit::Leave(node.id()));
+    stack.push(Visit::Entries {
+        node: node.id(),
+        next: 0,
+        end: node.content().entries().len(),
+        held,
+        open: SmallVec::new(),
+    });
+}
+
+/// Visits `node`, which holds chunks alone and all in the rect the walk asks about.
+fn visit_chunks<V: SceneVisitor>(version: &SceneVersion, node: SceneNode<'_>, visitor: &mut V) {
+    let (id, item) = (node.id(), placed(node));
+    if visitor.enter(Site::Node(node), &item) == Step::SkipSubtree {
+        return;
+    }
+    for (position, entry) in node.content().entries().iter().enumerate() {
+        if let Entry::Chunk { chunk, .. } = entry
+            && !chunk.draws_nothing()
+        {
+            visit_chunk(version, address(id, position), chunk, visitor);
+        }
+    }
+    visitor.exit(Site::Node(node), &item);
+}
+
+/// Visits `chunk`, the entry at `at`.
+fn visit_chunk<V: SceneVisitor>(
+    version: &SceneVersion,
+    at: EntryAddress,
+    chunk: &flui_layer::Chunk,
+    visitor: &mut V,
+) {
+    let (site, item) = (Site::Entry(version, at), Item::Chunk(chunk));
+    if visitor.enter(site, &item) == Step::Descend {
+        visitor.exit(site, &item);
     }
 }
 
@@ -348,7 +417,7 @@ mod tests {
     fn label(site: Site<'_>) -> String {
         match site {
             Site::Entry(_, at) => format!("@{}", at.entry.get()),
-            Site::Node(..) => String::new(),
+            Site::Node(_) => String::new(),
         }
     }
 
@@ -741,6 +810,59 @@ mod tests {
                 }
                 skipped.reach_if(!entered);
             }
+        }
+    }
+
+    /// The chunks a walk enters, each by where it stands.
+    #[derive(Default)]
+    struct EnteredChunks(Vec<EntryAddress>);
+
+    impl SceneVisitor for EnteredChunks {
+        fn enter(&mut self, site: Site<'_>, item: &Item<'_>) -> Step {
+            if let (Site::Entry(_, at), Item::Chunk(_)) = (site, item) {
+                self.0.push(at);
+            }
+            Step::Descend
+        }
+
+        fn exit(&mut self, _site: Site<'_>, _item: &Item<'_>) {}
+    }
+
+    /// The walk asks about no part of a boundary that lands whole in the damage, and enters the
+    /// chunks that a walk which asks about every entry enters, in the same order.
+    ///
+    /// Red-check: trust a held boundary for what lies under its effects, too.
+    /// ```diff
+    /// src/layers/walk.rs
+    /// -    let held = outer_held && open.is_empty() && !matches!(entry, Entry::Effect { .. });
+    /// +    let held = outer_held && !matches!(entry, Entry::Effect { .. });
+    /// ```
+    #[test]
+    fn a_walk_of_whole_boundaries_enters_what_asking_about_each_entry_does() {
+        let goals = Goals::new();
+        let fewer = goals.must("the walk asked about fewer entries");
+        for case in 0..2_000_u64 {
+            let mut rng =
+                Rng(0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let count = 1 + rng.below(8);
+            let version = random_version(&mut rng, count);
+            let rect = Rect::from_xywh(
+                rng.signed(60.0),
+                rng.signed(60.0),
+                230.0 + rng.signed(170.0),
+                230.0 + rng.signed(170.0),
+            );
+            let mut asked = Vec::new();
+            let mut tested = 0;
+            walk_culled_chunks(&version, version.subtree_cull(rect), |at, _, cull| {
+                asked.push(at);
+                tested = cull.reaches_tested();
+                ControlFlow::Continue(())
+            });
+            let mut entered = EnteredChunks::default();
+            let tests = walk_scene(&version, Some(rect), &mut entered);
+            assert_eq!(entered.0, asked, "case {case}");
+            fewer.reach_if(tests < tested);
         }
     }
 

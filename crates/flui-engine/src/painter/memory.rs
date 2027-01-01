@@ -136,7 +136,8 @@ impl FramePainter {
         self.fit_glyph_pages();
     }
 
-    /// Holds the budget at a chunk boundary of the frame being recorded.
+    /// Holds the budget before a chunk of the frame is recorded: recording makes the entries that
+    /// grow, and a chunk replayed from the cache makes none.
     ///
     /// The one order runs across every holder and takes no entry the current
     /// draw used: what the frame has drawn stays, and what it reuses is not
@@ -159,11 +160,7 @@ impl FramePainter {
         if evicted.bytes > 0 {
             self.follow_eviction();
         }
-    }
-
-    /// Notes what a chunk boundary left of the whole, for a test to read.
-    #[cfg(test)]
-    pub(crate) fn note_chunk_boundary(&mut self) {
+        #[cfg(test)]
         self.with_holders(|ledger, holders| {
             let held = ledger.read(holders);
             ledger.note_held(held);

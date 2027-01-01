@@ -1177,10 +1177,12 @@ impl DrawSegment {
         self.budget.reset_for_new_frame(retained);
     }
     pub(crate) fn recording_result(&self) -> crate::error::Result<()> {
-        match self.record_error.clone().or_else(|| self.budget.error()) {
-            Some(error) => Err(error.into_error()),
-            None => Ok(()),
+        // Asked around every entry of the walk, and almost never refused.
+        if self.record_error.is_none() && !self.budget.has_failed() {
+            return Ok(());
         }
+        let error = self.record_error.clone().or_else(|| self.budget.error());
+        error.map_or(Ok(()), |error| Err(error.into_error()))
     }
     pub(crate) fn record_external_error(&mut self, error: crate::error::ExternalTextureError) {
         self.budget.record_error(RecordError::External(error));
@@ -1404,7 +1406,7 @@ impl DrawSegment {
         clip: &crate::record::clip_chain::ClipChain,
         ink: Option<PixelBox>,
     ) {
-        if self.budget.error().is_some() {
+        if self.budget.has_failed() {
             return;
         }
         use crate::device::samples::SingleCoverage;

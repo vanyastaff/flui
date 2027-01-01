@@ -179,7 +179,7 @@ old one from the cell it was in to the cell it is in, and submits those copies; 
 texels new since the last call, wherever their tiles are now. A page that grew several times in one
 frame is copied once. A frame sends before its passes are encoded. A shrink is decided and sent between
 frames, by the memory pass or by the host's notice, before that call returns, since no frame may follow
-it; the budget held at a chunk's boundary leaves the textures to the frame.
+it; the budget held before a chunk leaves the textures to the frame.
 
 The copies are a submission of their own through the device domain. wgpu runs a texture write ahead of
 the command buffers of the submission it goes with, so in the frame's own encoder a write of a later
