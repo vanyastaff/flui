@@ -47,6 +47,13 @@ changed itself, and from there the innermost one that has a settled `Stretch` of
 content. That part alone is walked, at the spot it was last painted at, into a content of its own
 (`pipeline/owner/paint/in_place.rs`).
 
+A root that is no boundary paints into the frame's content, past the one layer the frame adds of its
+own. That content is patched the same way: every window has one.
+
+An update of an effect layer is settled before the paint. A render object that already owes a paint
+when it asks for one is therefore marked as changed itself, so the part starts at it and not at the
+mark below it.
+
 ### §2 When it takes the place of what stood there
 
 `ContentBuilder::redraws_run` compares the fresh entries with the ones of the stretch: the same
@@ -56,8 +63,11 @@ chunks that differ are the whole change, and the marks above the part are cleare
 
 A boundary is painted by a walk as before when that does not hold, and when: the boundary changed
 itself; the part holds a slotted boundary or a follower; the pass before unwound; or there are more
-parts than 16 and than one in eight of the content's entries. A part that was painted and not used
-is marked again, so the walk paints it.
+parts than 16 and than one in eight of the content's entries. The
+parts painted until then are kept for that walk (`DrawnPart`): where it comes to one at the same spot
+it takes it over, so no render object paints twice for a frame. Their marks stand until it does, so a
+walk that comes by another way paints them. A part that slotted a boundary or a follower in its new
+paint is not kept, and is painted again.
 
 ### §3 A content holds redrawn chunks beside its stream
 
@@ -74,7 +84,8 @@ one stream by the redrawn entries alone.
   80 and 1131 µs, and paints the changed render object alone.
 - Good, because nothing is asked of a render object: a mark and the two contents decide.
 - Good, because nothing new is kept per node.
-- Bad, because a part that fails the comparison is painted twice in that frame.
+- Neutral, because a part that reaches farther than it did, as a shadow that grows, still walks its
+  boundary.
 - Bad, because `BoundaryContent::entries` no longer gives `&[Entry]`, and a read of an entry by
   position searches the redrawn ones.
 - Neutral, because a change that lays out marks up to its relayout boundary, and its paint is still a

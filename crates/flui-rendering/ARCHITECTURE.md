@@ -1210,7 +1210,9 @@ before a queued boundary is walked, `PipelineOwner::paint_in_place` (`pipeline/o
 render objects marked in it. For each it walks the innermost settled stretch over the highest one that changed itself,
 at the spot the stretch names, into a content of its own. Where that holds what stood there but for its chunks, and
 the walk reports the same reach, the boundary is published with those chunks replaced (`SceneWriter::with_chunks`)
-and the marks above are cleared. Otherwise every part of the boundary is marked again and the boundary is walked.
+and the marks above are cleared. Otherwise the boundary is walked, and the walk takes over each part painted until
+then (`adopt_part`), whose marks stand until it does. The content of a frame whose root is no boundary is patched as a
+boundary's.
 
 **What breaks it:** a mark that is set and not listed (`PaintQueue::list_mark`; `RenderScheduler` is the only caller),
 which leaves a change out of a boundary another change was painted in place for. And a fact a paint depends on that
