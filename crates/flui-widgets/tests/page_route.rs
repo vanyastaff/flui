@@ -125,7 +125,7 @@ pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
         navigator.seed_initial(plain_page());
         let mut app = in_window(Navigator::new(navigator.clone()), 200, 100);
         app.pump_for(TICK_DUE);
-        let registry = app.platform().vsync();
+        let registry = app.platform().animation_registry();
         let _result = navigator.push(
             PageRoute::<i32>::new(|_, _, _| {
                 ColoredBox::new(Color::RED)

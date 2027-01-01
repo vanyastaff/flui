@@ -22,7 +22,7 @@
 // Benchmark harness functions are internal measurement scaffolding, not a
 // public API surface, so they are exempt from the crate's missing-docs lint.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -126,12 +126,12 @@ fn spring_step(c: &mut Criterion) {
     group.bench_function("animated_value_color_frame", |b| {
         b.iter_batched(
             || {
-                let driver = VsyncDriver::new();
+                let driver = AnimationRegistryDriver::new();
                 let mut clock = MotionClock::new();
                 let mut value = AnimatedValue::try_new(
                     Color::rgba(0, 0, 0, 255),
                     MotionSpec::Spring(smooth),
-                    Some(driver.vsync()),
+                    Some(driver.animation_registry()),
                 )
                 .unwrap();
                 value.animate_to(Color::rgba(255, 128, 0, 255)).unwrap();

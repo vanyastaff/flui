@@ -150,7 +150,7 @@ mod ending {
     impl ViewState<Spinner> for SpinnerState {
         fn init_state(&mut self, ctx: &dyn LifecycleContext) {
             self.controller
-                .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+                .rebind(flui_view::environment::AnimationRegistryScope::maybe_of(ctx).as_ref())
                 .expect("the window's frame registry takes the controller");
             let _ = self
                 .controller

@@ -223,7 +223,8 @@ fn many_frame_requests_before_a_frame_poke_the_window_once() {
     let before = window.redraw_requests();
     let owners: Vec<_> = (0..100)
         .map(|_| {
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()))
+            AnimationController::builder(Duration::from_secs(1))
+                .build_on(Some(&ui_runtime.animation_registry()))
         })
         .collect();
     for owner in &owners {
@@ -237,8 +238,8 @@ fn many_frame_requests_before_a_frame_poke_the_window_once() {
 
     let mut sink = ScriptedSink::always_presents();
     let _ = ui_runtime.render_frame(&mut sink);
-    let late =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
+    let late = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&ui_runtime.animation_registry()));
     late.controller().forward().expect("run admission");
     assert_eq!(
         window.redraw_requests() - before,

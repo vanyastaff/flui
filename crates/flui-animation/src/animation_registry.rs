@@ -1,11 +1,11 @@
-//! [`Vsync`] — a shared, restart-aware registry that drives
+//! [`AnimationRegistry`] — a shared, restart-aware registry that drives
 //! [`AnimationController`]s off a single virtual timeline.
 //!
 //! A frame driver (each presentation of a UI runtime, deterministic under
-//! `flui_testing::host::HeadlessHost`) owns one [`VsyncDriver`] and calls its
-//! [`tick_all`](VsyncDriver::tick_all) once per frame with the presentation's
+//! `flui_testing::host::HeadlessHost`) owns one [`AnimationRegistryDriver`] and calls its
+//! [`tick_all`](AnimationRegistryDriver::tick_all) once per frame with the presentation's
 //! typed [`FrameTick`]. Controllers reach the registry through the driver's
-//! [`Vsync`] handle, ambiently: in the widget layer a `VsyncScope`
+//! [`AnimationRegistry`] handle, ambiently: in the widget layer an `AnimationRegistryScope`
 //! inherited-view hands a clone down a subtree, and an implicitly-animated
 //! widget registers its controller in `init_state`. A handle registers, nests
 //! and mutes; only the driver ticks, binds and closes (ADR-0382). The registry
@@ -16,7 +16,7 @@
 //!
 //! A controller re-zeros its run epoch on every fresh
 //! `forward`/`reverse`/`animate_to`/… (it bumps
-//! [`AnimationController::run_generation`]). `Vsync` watches that counter and
+//! [`AnimationController::run_generation`]). `AnimationRegistry` watches that counter and
 //! re-anchors each controller's per-run `t = 0` whenever it advances — so a
 //! controller run twice (forward to completion, then reverse) is ticked from the
 //! second run's own start instead of snapping to its target on the first frame.
@@ -40,30 +40,30 @@ mod driver;
 mod next_tick;
 mod retirement;
 mod screen_time;
-pub use driver::VsyncDriver;
+pub use driver::AnimationRegistryDriver;
 pub use next_tick::NextTick;
-pub use retirement::VsyncRetirement;
+pub use retirement::AnimationRegistryRetirement;
 pub use screen_time::ScreenTime;
 
-/// Opaque identity for one admission to a [`Vsync`] registry.
+/// Opaque identity for one admission to an [`AnimationRegistry`].
 ///
-/// [`Vsync::attach_child`] returns a token for [`Vsync::detach_child`]. Controller
-/// admissions belong to [`crate::DrivenController`] and expose no removal token.
+/// [`AnimationRegistry::attach_child`] returns a token for [`AnimationRegistry::detach_child`].
+/// Controller admissions belong to [`crate::DrivenController`] and expose no removal token.
 #[derive(Debug, Clone)]
-pub struct VsyncRegistration {
-    owner: Weak<RefCell<VsyncInner>>,
+pub struct AnimationRegistration {
+    owner: Weak<RefCell<AnimationRegistryInner>>,
     slot: u64,
 }
 
-impl PartialEq for VsyncRegistration {
+impl PartialEq for AnimationRegistration {
     fn eq(&self, other: &Self) -> bool {
         self.slot == other.slot && Weak::ptr_eq(&self.owner, &other.owner)
     }
 }
 
-impl Eq for VsyncRegistration {}
+impl Eq for AnimationRegistration {}
 
-impl VsyncRegistration {
+impl AnimationRegistration {
     pub(crate) fn is_registered(&self) -> bool {
         self.owner
             .upgrade()
@@ -78,16 +78,18 @@ impl VsyncRegistration {
     }
 
     /// Whether the registry this admission belongs to is building (see
-    /// [`Vsync::is_building`]).
+    /// [`AnimationRegistry::is_building`]).
     pub(crate) fn is_building(&self) -> bool {
         self.owner
             .upgrade()
-            .is_some_and(|inner| Vsync { inner }.is_building())
+            .is_some_and(|inner| AnimationRegistry { inner }.is_building())
     }
 
     /// The registry this admission belongs to, while it lives.
-    pub(crate) fn registry(&self) -> Option<Vsync> {
-        self.owner.upgrade().map(|inner| Vsync { inner })
+    pub(crate) fn registry(&self) -> Option<AnimationRegistry> {
+        self.owner
+            .upgrade()
+            .map(|inner| AnimationRegistry { inner })
     }
 
     pub(crate) fn owner_is_alive(&self) -> bool {
@@ -133,13 +135,13 @@ impl VsyncRegistration {
             }
         };
         if live {
-            Vsync::request_frame_from(&owner, retirement);
+            AnimationRegistry::request_frame_from(&owner, retirement);
         }
         retirement.retire(owner);
     }
 }
 
-impl Hash for VsyncRegistration {
+impl Hash for AnimationRegistration {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.owner.as_ptr().hash(state);
         self.slot.hash(state);
@@ -149,18 +151,18 @@ impl Hash for VsyncRegistration {
 /// A controller or child could not be admitted to a virtual frame registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum VsyncRegistrationError {
+pub enum AnimationRegistrationError {
     /// The registry permanently consumed its available registration identities.
-    #[error("Vsync registration capacity exhausted")]
+    #[error("AnimationRegistry registration capacity exhausted")]
     Exhausted,
     /// The owning presentation permanently closed this registry.
-    #[error("Vsync registry is closed")]
+    #[error("the animation registry is closed")]
     Closed,
     /// The child already belongs to a live parent, including this parent.
-    #[error("Vsync child already has a parent")]
+    #[error("AnimationRegistry child already has a parent")]
     AlreadyAttached,
     /// Attaching the child would make an ancestor its own descendant.
-    #[error("Vsync attachment would create a cycle")]
+    #[error("AnimationRegistry attachment would create a cycle")]
     WouldCycle,
 }
 
@@ -171,8 +173,8 @@ pub enum VsyncRegistrationError {
 /// Elapsed arithmetic stays on the clock's integer nanosecond grid, so a run
 /// reaches its exact deadline without subtracting rounded floating-point times.
 ///
-/// Keyed by the registration id (the `u64` inside [`VsyncRegistration`]) in
-/// [`VsyncInner::controllers`] rather than carrying its own id — the map key
+/// Keyed by the registration id (the `u64` inside [`AnimationRegistration`]) in
+/// [`AnimationRegistryInner::controllers`] rather than carrying its own id — the map key
 /// *is* the identity.
 struct RegisteredController {
     controller: AnimationController,
@@ -306,11 +308,11 @@ impl RunAnchor {
 /// parent unless the parent is muted.
 struct RegisteredChild {
     slot: u64,
-    child: Vsync,
+    child: AnimationRegistry,
 }
 
 #[derive(Default)]
-struct VsyncInner {
+struct AnimationRegistryInner {
     frame: u64,
     /// Keyed by the registration id, which is also the registration
     /// *order*: ids are `next_id` post-increments and are never reused, so
@@ -318,7 +320,7 @@ struct VsyncInner {
     /// cursor walk relies on that order to replace a per-frame id snapshot.
     controllers: BTreeMap<u64, RegisteredController>,
     /// Nested registries — muting applies to a whole *subtree*'s controllers.
-    /// Widgets take their `Vsync` from the ambient `VsyncScope`, so a
+    /// Widgets take their `AnimationRegistry` from the ambient `AnimationRegistryScope`, so a
     /// subtree's registry is a child of the one above it and muting is
     /// structural: a muted registry ticks neither its own controllers nor its
     /// children's. A nested unmuted registry cannot re-enable a muted
@@ -326,23 +328,23 @@ struct VsyncInner {
     children: Vec<RegisteredChild>,
     /// Reusable allocation for an entry snapshot. Stored empty: only the active
     /// walk owns child handles, so a detached child is never retained by a cache.
-    child_snapshot: Vec<(u64, Terminal<Vsync>)>,
-    parent: Option<VsyncRegistration>,
+    child_snapshot: Vec<(u64, Terminal<AnimationRegistry>)>,
+    parent: Option<AnimationRegistration>,
     /// The build phase of the presentation this registry ticks for, set on
     /// the root; nested registries read their root's.
     build_phase: Option<BuildPhase>,
     /// The device pixel ratio of the presentation this registry ticks for:
-    /// the cell its [`VsyncDriver`] shares with the presentation (ADR-0415
+    /// the cell its [`AnimationRegistryDriver`] shares with the presentation (ADR-0415
     /// §3), read at each use; a registry without one reads its parent's.
     device_pixel_ratio: Option<Rc<Cell<DevicePixelRatio>>>,
     /// Whether runs on the presentation this registry ticks for move with the frame clock, as
-    /// its [`VsyncDriver`] says; a registry without a word reads its parent's.
+    /// its [`AnimationRegistryDriver`] says; a registry without a word reads its parent's.
     real_time: Option<bool>,
     /// The times of the presentation this registry ticks for; a registry without them reads its
     /// parent's.
     screen_time: Option<Rc<dyn ScreenTime>>,
-    /// Told when [`Vsync::runs_in_real_time`] may answer otherwise than before; made by the first
-    /// that listens.
+    /// Told when [`AnimationRegistry::runs_in_real_time`] may answer otherwise than before; made by
+    /// the first that listens.
     pace: Option<Rc<ChangeNotifier>>,
     /// Whether `real_time` changed since those that listen were told.
     pace_due: bool,
@@ -358,15 +360,15 @@ struct VsyncInner {
     active_tick: Option<(FrameTick, u64)>,
     /// Backend identity of the ultimate live parent at the last frame. Weak custody
     /// neither retains the old presentation nor permits address reuse to alias it.
-    frame_authority: Option<Weak<RefCell<VsyncInner>>>,
+    frame_authority: Option<Weak<RefCell<AnimationRegistryInner>>>,
     /// Admission and gate mutations invalidate cached ancestry for active walks.
     /// Saturation disables caching instead of reusing an earlier revision.
     walk_revision: u64,
-    /// Set when [`Vsync::has_running`] found nothing running here or below;
+    /// Set when [`AnimationRegistry::has_running`] found nothing running here or below;
     /// cleared by everything that can start a run: a run's frame request, an
     /// admission, an attach, an unmute and a tick (which resumes parked runs).
     quiet: Cell<bool>,
-    /// Controllers [`Vsync::has_running`] has probed, for the test that pins
+    /// Controllers [`AnimationRegistry::has_running`] has probed, for the test that pins
     /// the cache.
     #[cfg(test)]
     running_probes: Cell<usize>,
@@ -378,9 +380,9 @@ struct VsyncInner {
 /// `saturated_walk_revisions_revalidate_ancestor_admission` pins the uncached
 /// fallback when no fresh revision can be issued.
 struct FrameWalk<'a> {
-    registry: &'a Vsync,
+    registry: &'a AnimationRegistry,
     parent: Option<(&'a Self, u64)>,
-    authority: &'a Weak<RefCell<VsyncInner>>,
+    authority: &'a Weak<RefCell<AnimationRegistryInner>>,
     validated_revision: Cell<Option<u64>>,
 }
 
@@ -423,7 +425,7 @@ impl FrameWalk<'_> {
     }
 }
 
-impl VsyncInner {
+impl AnimationRegistryInner {
     fn reserve_slot(&mut self) -> Option<u64> {
         let next = self.next_id.checked_add(1)?;
         Some(std::mem::replace(&mut self.next_id, next))
@@ -432,23 +434,23 @@ impl VsyncInner {
 
 /// A shared, restart-aware controller registry driven once per frame.
 ///
-/// Cloning a `Vsync` clones an `Rc`-backed handle: every clone observes the
-/// same registry, so the handle a `VsyncScope` hands to a subtree is the
-/// registry its [`VsyncDriver`] ticks. A handle registers controllers, nests
+/// Cloning an `AnimationRegistry` clones an `Rc`-backed handle: every clone observes the
+/// same registry, so the handle an `AnimationRegistryScope` hands to a subtree is the
+/// registry its [`AnimationRegistryDriver`] ticks. A handle registers controllers, nests
 /// registries and mutes them; it cannot tick, rebind or close a registry.
 #[derive(Clone, Default)]
-pub struct Vsync {
-    inner: Rc<RefCell<VsyncInner>>,
+pub struct AnimationRegistry {
+    inner: Rc<RefCell<AnimationRegistryInner>>,
 }
 
-impl Vsync {
+impl AnimationRegistry {
     /// Create an empty registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// See [`VsyncDriver::set_frame_requester`].
+    /// See [`AnimationRegistryDriver::set_frame_requester`].
     pub(crate) fn set_frame_requester(&self, request_frame: Option<Rc<dyn Fn()>>) {
         let outgoing = {
             let mut inner = self.inner.borrow_mut();
@@ -466,7 +468,10 @@ impl Vsync {
         retirement.finish();
     }
 
-    fn request_frame_from(owner: &Rc<RefCell<VsyncInner>>, retirement: &mut RecoveryScope<'_>) {
+    fn request_frame_from(
+        owner: &Rc<RefCell<AnimationRegistryInner>>,
+        retirement: &mut RecoveryScope<'_>,
+    ) {
         let (request, parent) = {
             let mut inner = owner.borrow_mut();
             // Every run start reaches here; an unmuted owner forwards to its
@@ -497,7 +502,7 @@ impl Vsync {
         &self,
         controller: &AnimationController,
         elapsed: Duration,
-    ) -> Result<VsyncRegistration, VsyncRegistrationError> {
+    ) -> Result<AnimationRegistration, AnimationRegistrationError> {
         self.try_register_with_anchor(controller, RunAnchor::resume(controller, elapsed))
     }
 
@@ -505,15 +510,15 @@ impl Vsync {
         &self,
         controller: &AnimationController,
         anchor: RunAnchor,
-    ) -> Result<VsyncRegistration, VsyncRegistrationError> {
+    ) -> Result<AnimationRegistration, AnimationRegistrationError> {
         let last_gen = controller.run_generation();
         let mut inner = self.inner.borrow_mut();
         if inner.closed {
-            return Err(VsyncRegistrationError::Closed);
+            return Err(AnimationRegistrationError::Closed);
         }
         let id = inner
             .reserve_slot()
-            .ok_or(VsyncRegistrationError::Exhausted)?;
+            .ok_or(AnimationRegistrationError::Exhausted)?;
         inner.controllers.insert(
             id,
             RegisteredController {
@@ -523,7 +528,7 @@ impl Vsync {
                 last_tick: None,
             },
         );
-        let registration = VsyncRegistration {
+        let registration = AnimationRegistration {
             owner: Rc::downgrade(&self.inner),
             slot: id,
         };
@@ -546,7 +551,7 @@ impl Vsync {
 
     /// Remove the controller previously registered under `id`. Idempotent: an
     /// unknown or already-removed id is a no-op.
-    pub(crate) fn unregister(&self, id: &VsyncRegistration) {
+    pub(crate) fn unregister(&self, id: &AnimationRegistration) {
         if !Weak::ptr_eq(&id.owner, &Rc::downgrade(&self.inner)) {
             return;
         }
@@ -562,7 +567,7 @@ impl Vsync {
         }
     }
 
-    /// Nest `child` under this registry: [`VsyncDriver::tick_all`] forwards
+    /// Nest `child` under this registry: [`AnimationRegistryDriver::tick_all`] forwards
     /// to it — unless this registry is [`muted`](Self::set_muted).
     ///
     /// A registry has at most one live parent. A returned admission refusal
@@ -572,35 +577,38 @@ impl Vsync {
     /// A released parent does not prevent a surviving child from attaching again.
     ///
     /// # Errors
-    /// Returns [`VsyncRegistrationError::Closed`] if either registry is closed,
-    /// [`VsyncRegistrationError::WouldCycle`] for self or ancestor attachment,
-    /// [`VsyncRegistrationError::AlreadyAttached`] for a live existing parent,
-    /// or [`VsyncRegistrationError::Exhausted`] for permanent identity exhaustion.
-    pub fn attach_child(&self, child: &Vsync) -> Result<VsyncRegistration, VsyncRegistrationError> {
+    /// Returns [`AnimationRegistrationError::Closed`] if either registry is closed,
+    /// [`AnimationRegistrationError::WouldCycle`] for self or ancestor attachment,
+    /// [`AnimationRegistrationError::AlreadyAttached`] for a live existing parent,
+    /// or [`AnimationRegistrationError::Exhausted`] for permanent identity exhaustion.
+    pub fn attach_child(
+        &self,
+        child: &AnimationRegistry,
+    ) -> Result<AnimationRegistration, AnimationRegistrationError> {
         if self.inner.borrow().closed || child.inner.borrow().closed {
-            return Err(VsyncRegistrationError::Closed);
+            return Err(AnimationRegistrationError::Closed);
         }
         if self.has_ancestor(child) {
-            return Err(VsyncRegistrationError::WouldCycle);
+            return Err(AnimationRegistrationError::WouldCycle);
         }
         if child
             .inner
             .borrow()
             .parent
             .as_ref()
-            .is_some_and(VsyncRegistration::owner_is_alive)
+            .is_some_and(AnimationRegistration::owner_is_alive)
         {
-            return Err(VsyncRegistrationError::AlreadyAttached);
+            return Err(AnimationRegistrationError::AlreadyAttached);
         }
         let mut inner = self.inner.borrow_mut();
         let slot = inner
             .reserve_slot()
-            .ok_or(VsyncRegistrationError::Exhausted)?;
+            .ok_or(AnimationRegistrationError::Exhausted)?;
         inner.children.push(RegisteredChild {
             slot,
             child: child.clone(),
         });
-        let registration = VsyncRegistration {
+        let registration = AnimationRegistration {
             owner: Rc::downgrade(&self.inner),
             slot,
         };
@@ -630,7 +638,7 @@ impl Vsync {
     }
 
     /// Detach the child registry previously attached under `id`. Idempotent.
-    pub fn detach_child(&self, id: &VsyncRegistration) {
+    pub fn detach_child(&self, id: &AnimationRegistration) {
         if !Weak::ptr_eq(&id.owner, &Rc::downgrade(&self.inner)) {
             return;
         }
@@ -659,16 +667,16 @@ impl Vsync {
     /// consumer tells "the ambient registry changed" from "same registry, fresh
     /// clone".
     #[must_use]
-    pub fn is_same(&self, other: &Vsync) -> bool {
+    pub fn is_same(&self, other: &AnimationRegistry) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// See [`VsyncDriver::set_build_phase`].
+    /// See [`AnimationRegistryDriver::set_build_phase`].
     pub(crate) fn set_build_phase(&self, phase: Option<BuildPhase>) {
         self.inner.borrow_mut().build_phase = phase;
     }
 
-    /// See [`VsyncDriver::set_device_pixel_ratio`].
+    /// See [`AnimationRegistryDriver::set_device_pixel_ratio`].
     pub(crate) fn set_device_pixel_ratio(&self, ratio: DevicePixelRatio) {
         let mut inner = self.inner.borrow_mut();
         match &inner.device_pixel_ratio {
@@ -677,12 +685,12 @@ impl Vsync {
         }
     }
 
-    /// See [`VsyncDriver::share_device_pixel_ratio`].
+    /// See [`AnimationRegistryDriver::share_device_pixel_ratio`].
     pub(crate) fn share_device_pixel_ratio(&self, ratio: Rc<Cell<DevicePixelRatio>>) {
         self.inner.borrow_mut().device_pixel_ratio = Some(ratio);
     }
 
-    /// See [`VsyncDriver::set_real_time`].
+    /// See [`AnimationRegistryDriver::set_real_time`].
     pub(crate) fn set_real_time(&self, real_time: bool) -> bool {
         let changed = {
             let mut inner = self.inner.borrow_mut();
@@ -697,7 +705,7 @@ impl Vsync {
         !told.is_empty()
     }
 
-    /// See [`VsyncDriver::tell_pace_with_recovery`].
+    /// See [`AnimationRegistryDriver::tell_pace_with_recovery`].
     pub(crate) fn tell_pace_due(&self, retirement: &mut RecoveryScope<'_>) {
         let due = std::mem::take(&mut self.inner.borrow_mut().pace_due);
         if due {
@@ -794,7 +802,7 @@ impl Vsync {
     /// - [`DevicePixelRatio::ONE`] when the registry, or the attached
     ///   ancestor it would read from, is closed, whatever its driver set,
     ///   since nothing ticks on it;
-    /// - else the ratio its own [`VsyncDriver`] set;
+    /// - else the ratio its own [`AnimationRegistryDriver`] set;
     /// - else its parent's, while it is attached to that parent, muted or not
     ///   (a mute stops ticks, not the display);
     /// - else [`DevicePixelRatio::ONE`], for a registry never attached or
@@ -850,7 +858,7 @@ impl Vsync {
 
     /// Upward traversal needs no descendant snapshot or frame-path cycle stack:
     /// the owner-local tree admits every edge only after this check.
-    fn has_ancestor(&self, other: &Vsync) -> bool {
+    fn has_ancestor(&self, other: &AnimationRegistry) -> bool {
         let mut ancestor = Some(self.clone());
         while let Some(current) = ancestor {
             if current.is_same(other) {
@@ -862,7 +870,7 @@ impl Vsync {
                 .parent
                 .as_ref()
                 .and_then(|parent| parent.owner.upgrade())
-                .map(|inner| Vsync { inner });
+                .map(|inner| AnimationRegistry { inner });
             debug_assert!(
                 ancestor
                     .as_ref()
@@ -920,7 +928,7 @@ impl Vsync {
             .parent
             .as_ref()
             .and_then(|parent| parent.owner.upgrade())
-            .map(|inner| Vsync { inner });
+            .map(|inner| AnimationRegistry { inner });
         while let Some(ancestor) = current {
             let inner = ancestor.inner.borrow();
             if let Some(tick) = inner.last_tick {
@@ -930,7 +938,7 @@ impl Vsync {
                 .parent
                 .as_ref()
                 .and_then(|parent| parent.owner.upgrade())
-                .map(|inner| Vsync { inner });
+                .map(|inner| AnimationRegistry { inner });
         }
         ticks.into_iter().rev().reduce(FrameTick::hold_after)
     }
@@ -986,7 +994,7 @@ impl Vsync {
     /// Whether at least one registered controller is currently running.
     ///
     /// A presentation's frame driver uses it to decide whether
-    /// to request the next frame: it calls this after [`VsyncDriver::tick_all`]
+    /// to request the next frame: it calls this after [`AnimationRegistryDriver::tick_all`]
     /// and, if `true`, schedule a wake so the frame loop keeps going. Once the
     /// last running controller completes, `has_running()` returns `false` and
     /// the driver does NOT re-request, so the window quiesces cleanly — no
@@ -1029,14 +1037,14 @@ impl Vsync {
         running
     }
 
-    /// See [`VsyncDriver::tick_all`].
+    /// See [`AnimationRegistryDriver::tick_all`].
     pub(crate) fn tick_all(&self, tick: &FrameTick) {
         let mut retirement = Retirement::new();
         self.tick_all_with_recovery(tick, &mut retirement.scope());
-        crate::refusal::finish_reporting(retirement, "vsync tick", None);
+        crate::refusal::finish_reporting(retirement, "registry tick", None);
     }
 
-    /// See [`VsyncDriver::tick_all_with_recovery`].
+    /// See [`AnimationRegistryDriver::tick_all_with_recovery`].
     pub(crate) fn tick_all_with_recovery(
         &self,
         tick: &FrameTick,
@@ -1053,7 +1061,7 @@ impl Vsync {
 
     /// A directly ticked subtree retains the clock authority of its live parent
     /// chain. Single-parent acyclic admission bounds this upward traversal.
-    fn frame_authority(&self) -> Weak<RefCell<VsyncInner>> {
+    fn frame_authority(&self) -> Weak<RefCell<AnimationRegistryInner>> {
         let mut registry = Rc::clone(&self.inner);
         loop {
             let parent = {
@@ -1081,7 +1089,7 @@ impl Vsync {
     fn tick_all_with_retirement<'a>(
         &'a self,
         tick: FrameTick,
-        authority: &Weak<RefCell<VsyncInner>>,
+        authority: &Weak<RefCell<AnimationRegistryInner>>,
         parent: Option<(&'a FrameWalk<'a>, u64)>,
         retirement: &mut RecoveryScope<'_>,
     ) {
@@ -1138,7 +1146,7 @@ impl Vsync {
             (inner.next_id, children, previous_active)
         };
         struct RestoreActiveTick<'a> {
-            inner: &'a RefCell<VsyncInner>,
+            inner: &'a RefCell<AnimationRegistryInner>,
             previous: Option<(FrameTick, u64)>,
         }
         impl Drop for RestoreActiveTick<'_> {
@@ -1246,7 +1254,7 @@ impl Vsync {
     }
 }
 
-/// One step of [`Vsync::tick_all`]'s cursor walk over `controllers`.
+/// One step of [`AnimationRegistry::tick_all`]'s cursor walk over `controllers`.
 enum RegistryWalkStep {
     /// The walk's range is exhausted, or the registry was muted mid-walk:
     /// either way the walk ends here.
@@ -1259,9 +1267,9 @@ enum RegistryWalkStep {
     Settling(AnimationController, u64, crate::controller::SettleReason),
 }
 
-impl std::fmt::Debug for Vsync {
+impl std::fmt::Debug for AnimationRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Vsync")
+        f.debug_struct("AnimationRegistry")
             .field("registered", &self.len())
             .finish_non_exhaustive()
     }
@@ -1281,9 +1289,9 @@ mod tests {
     fn saturated_walk_revisions_revalidate_ancestor_admission() {
         for revision in [u64::MAX - 1, u64::MAX] {
             for mute in [false, true] {
-                let root = Vsync::new();
-                let middle = Vsync::new();
-                let leaf = Vsync::new();
+                let root = AnimationRegistry::new();
+                let middle = AnimationRegistry::new();
+                let leaf = AnimationRegistry::new();
                 let seat = root.attach_child(&middle).expect("middle admission");
                 middle.attach_child(&leaf).expect("leaf admission");
                 let trigger =
@@ -1328,12 +1336,12 @@ mod tests {
     #[test]
     fn registration_exhaustion_preserves_admitted_work() {
         for (remaining, child_last) in [(1, false), (1, true), (2, false), (2, true)] {
-            let registry = Vsync::new();
+            let registry = AnimationRegistry::new();
             // Seed the private counter boundary, then use the production admission
             // seam and public owning-handle refusal and retirement.
             registry.inner.borrow_mut().next_id = u64::MAX - remaining;
             let preceding = AnimationController::builder(Duration::from_secs(1)).build();
-            let preceding_child = Vsync::new();
+            let preceding_child = AnimationRegistry::new();
             let preceding_id = if remaining == 2 {
                 let id = if child_last {
                     registry
@@ -1354,7 +1362,7 @@ mod tests {
             } else {
                 None
             };
-            let child = Vsync::new();
+            let child = AnimationRegistry::new();
             let animation = AnimationController::builder(Duration::from_secs(1)).build();
             let last = if child_last {
                 child
@@ -1373,11 +1381,11 @@ mod tests {
             for handle in [&registry, &registry.clone()] {
                 assert_eq!(
                     handle.try_register_resuming(&refused, Duration::ZERO),
-                    Err(VsyncRegistrationError::Exhausted)
+                    Err(AnimationRegistrationError::Exhausted)
                 );
                 assert_eq!(
-                    handle.attach_child(&Vsync::new()),
-                    Err(VsyncRegistrationError::Exhausted)
+                    handle.attach_child(&AnimationRegistry::new()),
+                    Err(AnimationRegistrationError::Exhausted)
                 );
             }
             registry.tick_all(
@@ -1416,10 +1424,10 @@ mod tests {
             registry.detach_child(&last);
             assert_eq!(
                 registry.try_register_resuming(&refused, Duration::ZERO),
-                Err(VsyncRegistrationError::Exhausted)
+                Err(AnimationRegistrationError::Exhausted)
             );
             assert!(
-                registry.attach_child(&child) == Err(VsyncRegistrationError::Exhausted),
+                registry.attach_child(&child) == Err(AnimationRegistrationError::Exhausted),
                 "removal cannot reset exhaustion"
             );
 
@@ -1441,7 +1449,7 @@ mod tests {
                 .forget();
             assert_eq!(
                 rejected.rebind(Some(&registry)),
-                Err(VsyncRegistrationError::Exhausted)
+                Err(AnimationRegistrationError::Exhausted)
             );
             assert!(!rejected.is_bound());
             assert_eq!(
@@ -1457,9 +1465,9 @@ mod tests {
             rejected.dispose();
             assert_eq!(
                 registry.try_register_resuming(&refused, Duration::ZERO),
-                Err(VsyncRegistrationError::Exhausted)
+                Err(AnimationRegistrationError::Exhausted)
             );
-            let fresh = Vsync::new();
+            let fresh = AnimationRegistry::new();
             let fresh_id = fresh
                 .try_register_resuming(&refused, Duration::ZERO)
                 .expect("independent registry still admits");
@@ -1482,9 +1490,9 @@ mod tests {
     #[test]
     fn rebind_refused_by_an_exhausted_registry_settles_unbound() {
         for fails in [false, true] {
-            let old = Vsync::new();
-            let exhausted = Vsync::new();
-            let healthy = Vsync::new();
+            let old = AnimationRegistry::new();
+            let exhausted = AnimationRegistry::new();
+            let healthy = AnimationRegistry::new();
             exhausted.inner.borrow_mut().next_id = u64::MAX;
             let motion = crate::MotionSpec::Curve {
                 duration: Duration::from_secs(1),
@@ -1510,7 +1518,7 @@ mod tests {
                 }
             });
             let result = flui_foundation::panic::catch(|| {
-                crate::VsyncUpdate::run(|update| {
+                crate::AnimationRegistryUpdate::run(|update| {
                     update.rebind(&mut refused, Some(&exhausted));
                     update.rebind(&mut accepted, Some(&healthy));
                 })
@@ -1521,7 +1529,7 @@ mod tests {
                     Some("refused migration delivery failure")
                 );
             } else {
-                assert_eq!(result.unwrap(), Err(VsyncRegistrationError::Exhausted));
+                assert_eq!(result.unwrap(), Err(AnimationRegistrationError::Exhausted));
             }
             assert!(old.is_empty() && exhausted.is_empty());
             assert_eq!(refused.value(), 1.0);
@@ -1535,8 +1543,8 @@ mod tests {
             assert!(healthy.is_empty());
         }
         for repeat in [false, true] {
-            let old = Vsync::new();
-            let exhausted = Vsync::new();
+            let old = AnimationRegistry::new();
+            let exhausted = AnimationRegistry::new();
             exhausted.inner.borrow_mut().next_id = u64::MAX;
             let mut owner =
                 AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
@@ -1553,14 +1561,14 @@ mod tests {
             assert_eq!(observer.value(), 0.4);
             assert_eq!(
                 owner.rebind(Some(&exhausted)),
-                Err(VsyncRegistrationError::Exhausted)
+                Err(AnimationRegistrationError::Exhausted)
             );
             assert!(old.is_empty(), "refusal withdraws the preceding seat");
             assert!(exhausted.is_empty());
             assert!(!owner.is_bound());
             assert_eq!(
                 owner.rebind(Some(&exhausted)),
-                Err(VsyncRegistrationError::Exhausted)
+                Err(AnimationRegistrationError::Exhausted)
             );
             if repeat {
                 assert_eq!(observer.value(), 0.0);
@@ -1584,7 +1592,7 @@ mod tests {
     #[test]
     fn a_terminal_frame_counter_still_delivers_fresh_runs() {
         use crate::{Animation, MotionClock, MotionSpec, SharedCurve, curves};
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         registry.inner.borrow_mut().frame = u64::MAX - 2;
         let mut clock = MotionClock::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -1622,8 +1630,8 @@ mod tests {
     #[test]
     fn an_idle_registry_is_scanned_once_between_run_starts() {
         use crate::MotionClock;
-        let root = Vsync::new();
-        let child = Vsync::new();
+        let root = AnimationRegistry::new();
+        let child = AnimationRegistry::new();
         let _seat = root.attach_child(&child).expect("child admission");
         let idle: [_; 3] = std::array::from_fn(|_| {
             AnimationController::builder(Duration::from_secs(1)).build_on(Some(&root))

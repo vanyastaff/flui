@@ -1,4 +1,4 @@
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_foundation::Subscription;
 use flui_foundation::testing::child;
 use std::cell::{Cell, RefCell};
@@ -6,14 +6,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, AnimationSwitch, CurvedAnimation, MotionClock,
-    ProxyAnimation, ReverseAnimation, StatusCallback, Tween, TweenAnimation, Vsync, curves,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, AnimationSwitch,
+    CurvedAnimation, MotionClock, ProxyAnimation, ReverseAnimation, StatusCallback, Tween,
+    TweenAnimation, curves,
 };
 use flui_foundation::{Listenable, ListenerCallback, ListenerId, Notifier};
 
 fn dropping_one_subscription_preserves_independent_sources_and_channels() {
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     let a = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let b = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let a_calls = Rc::new(Cell::new(0));
@@ -73,7 +74,7 @@ impl Drop for Capture {
 }
 
 fn forget_keeps_the_callback_until_owner_teardown() {
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let calls = Rc::new(Cell::new(0));
     let drops = Rc::new(Cell::new(0));
@@ -100,7 +101,7 @@ fn forget_keeps_the_callback_until_owner_teardown() {
 /// leaves the source now and its captures are destroyed, while the source
 /// keeps running.
 fn detach_removes_the_callback_at_once() {
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let calls = Rc::new(Cell::new(0));
     let drops = Rc::new(Cell::new(0));
@@ -119,7 +120,7 @@ fn detach_removes_the_callback_at_once() {
 }
 
 fn a_surviving_guard_does_not_keep_the_source_alive() {
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let drops = Rc::new(Cell::new(0));
     let subscription = owner.controller().listen_status({
@@ -355,7 +356,7 @@ fn a_subscription_can_withdraw_itself_during_delivery() {
 }
 
 fn a_closed_sources_guard_cannot_remove_a_new_owners_callback() {
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let mut old = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let old_subscription = old.controller().listen_status(Rc::new(|_| {}));
     old.dispose();
@@ -371,7 +372,7 @@ fn a_closed_sources_guard_cannot_remove_a_new_owners_callback() {
 }
 
 fn admission_after_disposal_retires_captures_outside_the_state_borrow() {
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     owner.dispose();
     let drops = Rc::new(Cell::new(0));
@@ -598,8 +599,8 @@ fn owners_deliver_through_both_subscription_forms() {
         let _run = controller.reverse().unwrap();
         assert_eq!(calls.get(), 1, "controller withdraws");
 
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let mut clock = MotionClock::new();
         let mut value = flui_animation::AnimatedValue::try_new(
             0.0_f64,

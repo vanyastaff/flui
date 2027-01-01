@@ -58,13 +58,13 @@ mod measured {
     use flui_sdk::animation::{
         Animatable as _, AnimatedValue as _, AnimatedValueView as _, Animation as _,
         AnimationBehavior as _, AnimationController as _, AnimationError as _, AnimationInput as _,
-        AnimationRunFuture as _, AnimationStatus as _, AnimationVector as _,
-        ConstantAnimation as _, Cubic as _, Curve as _, CurvedAnimation as _,
-        DrivenController as _, Interval as _, JumpAt as _, Keyframes as _, MotionPolicy as _,
-        MotionSpec as _, MotionUpdate as _, MotionValue as _, PlaybackRate as _, RangeDefect as _,
-        RepeatMode as _, RunCanceled as _, SharedCurve as _, Stagger as _, StaggerOrigin as _,
-        Steps as _, Tween as _, ValueRange as _, Vsync as _, VsyncPublication as _,
-        VsyncRegistration as _, VsyncRegistrationError as _, VsyncUpdate as _, curves as _,
+        AnimationRegistration as _, AnimationRegistrationError as _, AnimationRegistry as _,
+        AnimationRegistryPublication as _, AnimationRegistryUpdate as _, AnimationRunFuture as _,
+        AnimationStatus as _, AnimationVector as _, ConstantAnimation as _, Cubic as _, Curve as _,
+        CurvedAnimation as _, DrivenController as _, Interval as _, JumpAt as _, Keyframes as _,
+        MotionPolicy as _, MotionSpec as _, MotionUpdate as _, MotionValue as _, PlaybackRate as _,
+        RangeDefect as _, RepeatMode as _, RunCanceled as _, SharedCurve as _, Stagger as _,
+        StaggerOrigin as _, Steps as _, Tween as _, ValueRange as _, curves as _,
     };
     // The spring a loading indicator's morph follows.
     use flui_sdk::animation::{
@@ -245,7 +245,7 @@ mod measured {
     use flui_sdk::view::dev_reload::{DevReloadHook as _, ReloadEvent as _, ReloadWake as _};
     use flui_sdk::view::element::ElementKind as _;
     use flui_sdk::view::element::SliverPersistentHeaderDelegate as _;
-    use flui_sdk::view::environment::{GestureArenaScope as _, VsyncScope as _};
+    use flui_sdk::view::environment::{AnimationRegistryScope as _, GestureArenaScope as _};
     use flui_sdk::view::environment::{MediaQuery as _, MediaQueryData as _};
     use flui_sdk::view::prelude::{BuildContext as _, Observable as _, StatelessView as _};
     use flui_sdk::view::{

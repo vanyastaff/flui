@@ -429,9 +429,12 @@ fn the_registry_knows_whether_runs_move_with_the_clock() {
     let (ui_runtime, window) = shown();
     let id = ui_runtime.presentation_id();
     let state = ui_runtime.presentations.get(id).expect("open");
-    let below = flui_animation::Vsync::new();
+    let below = flui_animation::AnimationRegistry::new();
     assert!(!below.runs_in_real_time(), "driven by nobody");
-    let _seat = state.vsync().attach_child(&below).expect("a child");
+    let _seat = state
+        .animation_registry()
+        .attach_child(&below)
+        .expect("a child");
     let real = || below.runs_in_real_time();
     assert!(real(), "as the window begins");
 
@@ -459,7 +462,7 @@ fn the_registry_knows_whether_runs_move_with_the_clock() {
     assert!(!real(), "reduced by the system");
     state.set_system_motion(flui_platform::MotionPreference::NoPreference);
 
-    state.vsync().set_muted(true);
+    state.animation_registry().set_muted(true);
     assert!(!real(), "below a muted registry");
 }
 
@@ -474,13 +477,13 @@ fn a_change_of_pace_is_told_in_a_frame_of_its_own() {
     let id = ui_runtime.presentation_id();
     let state = ui_runtime.presentations.get(id).expect("open");
     let told = Rc::new(Cell::new(0));
-    let _listens = state.vsync().listen_pace({
+    let _listens = state.animation_registry().listen_pace({
         let told = Rc::clone(&told);
         Rc::new(move || told.set(told.get() + 1))
     });
     let frame = || {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
-        (state.vsync_driver()).tell_pace_with_recovery(&mut recovery.scope());
+        (state.animation_registry_driver()).tell_pace_with_recovery(&mut recovery.scope());
         recovery.finish();
         state.clock().clear_demand(DemandKind::Host);
     };

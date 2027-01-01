@@ -13,7 +13,7 @@ use flui_view::prelude::{StatefulView, StatelessView, ViewState};
 use flui_view::{BuildContext, IntoView, LifecycleContext, ViewExt};
 
 use super::snap_trigger::SnapTrigger;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// A sliver that keeps a header of delegate-controlled extent at the leading
 /// edge, rebuilding its content as the header collapses from
@@ -119,7 +119,7 @@ impl StatelessView for SliverPersistentHeader {
 // ---------------------------------------------------------------------------
 
 /// Hosts a floating header's snap machinery: the animation controller (built
-/// here, where the ambient [`VsyncScope`] lives) and the [`SnapTrigger`] that
+/// here, where the ambient [`AnimationRegistryScope`] lives) and the [`SnapTrigger`] that
 /// follows the enclosing scrollable's activity and stamps the command each
 /// rebuild carries to `update_render_object`, which the floating render
 /// object applies once per epoch.
@@ -154,12 +154,12 @@ impl StatefulView for FloatingHeaderHost {
     type State = FloatingHeaderHostState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        // The controller is built where the vsync lives. Its duration is a
+        // The controller is built where the registry lives. Its duration is a
         // placeholder: `maybe_start_snap_animation` applies the snap
         // configuration's own duration on every start.
         let snap = AnimationController::builder(std::time::Duration::from_millis(200))
             .debug_label("SliverPersistentHeader.snap")
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+            .build_on(AnimationRegistryScope::maybe_of(ctx).as_ref());
         let mut trigger = SnapTrigger::new();
         trigger.follow(ctx);
         FloatingHeaderHostState { snap, trigger }
@@ -170,7 +170,10 @@ impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
     /// Moves the controller to the subtree's frame registry (a no-op on the
     /// same one) and the trigger to the enclosing scrollable's position.
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.snap.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .snap
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "FloatingHeader lost its frame registry");
         }
         self.trigger.follow(ctx);
@@ -213,12 +216,12 @@ mod tests {
         use std::task::{Context, Poll, Waker};
         use std::time::Duration;
 
-        use flui_animation::__runtime::VsyncDriver;
+        use flui_animation::__runtime::AnimationRegistryDriver;
         use flui_animation::{Animation, AnimationController, MotionClock};
         use flui_view::prelude::ViewState;
 
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let owner =
             AnimationController::builder(Duration::from_millis(200)).build_on(Some(&registry));
         let observer = owner.controller().clone();

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use flui_animation::{DrivenController, Vsync};
+use flui_animation::{AnimationRegistry, DrivenController};
 use flui_foundation::geometry::{Axis, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration};
@@ -41,7 +41,7 @@ use crate::{
     Actions, AnimatedBuilder, Focus, GestureDetector, Listener, Positioned, Shortcuts,
     SingleActivator, Stack, TransformSlot,
 };
-use flui_view::environment::{GestureArenaScope, VsyncScope};
+use flui_view::environment::{AnimationRegistryScope, GestureArenaScope};
 
 /// Persistent state for [`SceneGestures`].
 pub struct SceneGesturesState<R: SceneRules> {
@@ -55,7 +55,7 @@ pub struct SceneGesturesState<R: SceneRules> {
     pub(super) writer: WriterSource,
     pub(super) controller: DrivenController,
     /// Identity only: the driven controller owns the registry seat.
-    pub(super) clock: Option<Vsync>,
+    pub(super) clock: Option<AnimationRegistry>,
     pub(super) wheel_preferences: Option<WheelPreferencesProvider>,
     /// Brings what takes the focus in the scene into the view of it.
     pub(super) reveal: Rc<SceneReveal<R>>,
@@ -101,7 +101,7 @@ impl<R: SceneRules> ViewState<SceneGestures<R>> for SceneGesturesState<R> {
         leaf.sequences.bind(GestureArenaScope::of(ctx));
         *leaf.settings.borrow_mut() = GestureArenaScope::settings_or_default_of(ctx);
         self.wheel_preferences = Some(GestureArenaScope::wheel_preferences_of(ctx));
-        self.bind_vsync(ctx);
+        self.bind_animation_registry(ctx);
     }
 
     fn did_update_view(&mut self, old: &SceneGestures<R>, view: &SceneGestures<R>) {
@@ -530,9 +530,9 @@ impl<R: SceneRules> SceneGesturesState<R> {
         AnchoredBox::new(core.leaf.plane.anchor(), listener).boxed()
     }
 
-    pub(super) fn bind_vsync(&mut self, ctx: &dyn LifecycleContext) {
-        let incoming = VsyncScope::maybe_of(ctx);
-        if VsyncScope::same_registry(self.clock.as_ref(), incoming.as_ref()) {
+    pub(super) fn bind_animation_registry(&mut self, ctx: &dyn LifecycleContext) {
+        let incoming = AnimationRegistryScope::maybe_of(ctx);
+        if AnimationRegistryScope::same_registry(self.clock.as_ref(), incoming.as_ref()) {
             return;
         }
         self.clock.clone_from(&incoming);

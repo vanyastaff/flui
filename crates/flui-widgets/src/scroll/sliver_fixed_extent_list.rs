@@ -191,15 +191,15 @@ impl fmt::Debug for SliverFixedExtentList {
 
 impl SliverFixedExtentList {
     /// The lazy adaptor this list mounts.
-    pub(crate) fn adaptor(&self) -> flui_view::element::SliverFixedExtentList {
+    pub(crate) fn adaptor(&self) -> flui_view::element::LazyFixedExtentList {
         let adaptor = match &self.source {
             Source::Static(children) => {
-                flui_view::element::SliverFixedExtentList::over(self.item_extent, children)
+                flui_view::element::LazyFixedExtentList::over(self.item_extent, children)
             }
             Source::Builder {
                 item_count,
                 builder,
-            } => flui_view::element::SliverFixedExtentList::new(
+            } => flui_view::element::LazyFixedExtentList::new(
                 self.item_extent,
                 *item_count,
                 Rc::clone(builder),

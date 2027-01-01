@@ -9,8 +9,8 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
-    CurvedAnimation, DrivenController, Vsync,
+    Animation, AnimationController, AnimationError, AnimationRegistry, AnimationRunFuture,
+    AnimationStatus, CurvedAnimation, DrivenController,
 };
 use flui_foundation::RebuildReason;
 use flui_objects::PlacementSlot;
@@ -194,11 +194,11 @@ impl<T, K> Entry<T, K> {
         transition: &Transition,
         entering: bool,
         entrance: Option<(usize, usize)>,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Self {
         let driver = AnimationController::builder(transition.run_duration())
             .debug_label("AnimatedList.item")
-            .build_on(vsync);
+            .build_on(animation_registry);
         if !entering {
             let _ = driver.controller().set_value(1.0);
         }

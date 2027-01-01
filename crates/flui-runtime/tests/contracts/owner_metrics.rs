@@ -17,7 +17,7 @@ use flui_view::prelude::*;
 use flui_widgets::MotionBuilder;
 use flui_widgets::ScrollView;
 
-/// A straight run no track states, so it stays an animation of the vsync.
+/// A straight run no track states, so it stays an animation of the registry.
 #[derive(Debug)]
 struct Straight;
 
@@ -111,11 +111,11 @@ fn implicit_opacity_settles_under_reduce() {
                 Some(0.8),
                 "the next painted scene reaches the authored endpoint"
             );
-            assert!(!runtime.vsync().has_running());
+            assert!(!runtime.animation_registry().has_running());
         } else {
             assert!(painted_alpha(&sink).expect("moving opacity") > moving);
             assert!(painted_alpha(&sink).expect("moving opacity") < 0.8);
-            assert!(runtime.vsync().has_running());
+            assert!(runtime.animation_registry().has_running());
         }
     }
 }
@@ -165,11 +165,11 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
     runtime
         .attach_root_widget(&MotionReader(Rc::clone(&observed)))
         .expect("motion reader");
-    let normal =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let normal = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let preserve = AnimationController::builder(Duration::from_secs(1))
         .behavior(AnimationBehavior::Preserve)
-        .build_on(Some(&runtime.vsync()));
+        .build_on(Some(&runtime.animation_registry()));
     normal.controller().forward().expect("normal run");
     preserve.controller().forward().expect("preserved run");
     let address = owner

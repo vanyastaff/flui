@@ -2,13 +2,13 @@
 
 - **`flui-animation`**: `RestDistance` states the unit of a spring component's rest distance:
   `DevicePixels(n)` for a length in logical pixels, resolved against the device pixel ratio of
-  the `Vsync` the value ticks on, or `Units(d)` in the component's own units.
+  the `AnimationRegistry` the value ticks on, or `Units(d)` in the component's own units.
   `REST_DEVICE_PIXELS` is `0.5`, and `AnimationVector::Each<E>` holds one `E` per component
   ([ADR-0415](/docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md)).
-- **`flui-animation`**: `Vsync::device_pixel_ratio` answers `DevicePixelRatio::ONE` for a closed
-  registry, else the value of its own `VsyncDriver`'s store, which the driver shares with its
-  presentation's pipeline (`VsyncDriver::share_device_pixel_ratio`) or writes itself
-  (`VsyncDriver::set_device_pixel_ratio`), else its parent's while attached, else
+- **`flui-animation`**: `AnimationRegistry::device_pixel_ratio` answers `DevicePixelRatio::ONE` for a closed
+  registry, else the value of its own `AnimationRegistryDriver`'s store, which the driver shares with its
+  presentation's pipeline (`AnimationRegistryDriver::share_device_pixel_ratio`) or writes itself
+  (`AnimationRegistryDriver::set_device_pixel_ratio`), else its parent's while attached, else
   `DevicePixelRatio::ONE`.
 - **`flui-rendering`**: `PipelineCell::device_pixel_ratio` and
   `WeakPipelineCell::device_pixel_ratio` read the presentation's ratio without borrowing the
@@ -24,7 +24,7 @@
   overflows at `DevicePixelRatio::MIN` or resolves to zero at `DevicePixelRatio::MAX` with
   `AnimationError::ComponentSimulation`.
 - **`flui-animation`**: a spring run re-plans its rest at the first tick that reads a new device
-  pixel ratio from its `Vsync`, before its rest start, with no jump in value or velocity.
+  pixel ratio from its `AnimationRegistry`, before its rest start, with no jump in value or velocity.
 - **`flui-animation`**: `Tolerance::for_device_pixel_ratio` takes a `DevicePixelRatio` and
   returns a `Tolerance`, since every ratio in range gives a finite, positive distance.
 - **`flui-macros`**: `#[derive(MotionValue)]` requires `#[motion(length)]` or

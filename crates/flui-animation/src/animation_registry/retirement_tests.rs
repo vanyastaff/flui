@@ -1,7 +1,7 @@
 //! Private registration identity and final registry custody need token access
 //! that public controller owners deliberately do not expose.
 
-use super::{AnimationController, Vsync, VsyncRegistration};
+use super::{AnimationController, AnimationRegistration, AnimationRegistry};
 use crate::{Animation, AnimationStatus};
 use std::{
     cell::{Cell, RefCell},
@@ -10,21 +10,21 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-enum VsyncRemoval {
+enum RegistryRemoval {
     Controller,
     Child,
 }
 
-struct VsyncRetirementProbe {
-    registry: Vsync,
-    registration: Rc<RefCell<Option<VsyncRegistration>>>,
-    replacement: Rc<RefCell<Option<(AnimationController, VsyncRegistration)>>>,
+struct RegistryRetirementProbe {
+    registry: AnimationRegistry,
+    registration: Rc<RefCell<Option<AnimationRegistration>>>,
+    replacement: Rc<RefCell<Option<(AnimationController, AnimationRegistration)>>>,
     drops: Rc<Cell<usize>>,
-    removal: VsyncRemoval,
+    removal: RegistryRemoval,
     panics: bool,
 }
 
-impl Drop for VsyncRetirementProbe {
+impl Drop for RegistryRetirementProbe {
     fn drop(&mut self) {
         self.drops.set(self.drops.get() + 1);
         assert_eq!(
@@ -39,8 +39,8 @@ impl Drop for VsyncRetirementProbe {
             .expect("admitted owner")
             .clone();
         match self.removal {
-            VsyncRemoval::Controller => self.registry.unregister(&id),
-            VsyncRemoval::Child => self.registry.detach_child(&id),
+            RegistryRemoval::Controller => self.registry.unregister(&id),
+            RegistryRemoval::Child => self.registry.detach_child(&id),
         }
         let fresh = AnimationController::builder(Duration::from_secs(1)).build();
         fresh.forward().expect("retirement registers a fresh run");
@@ -54,13 +54,13 @@ impl Drop for VsyncRetirementProbe {
             2,
             "fresh work admitted during retirement"
         );
-        assert!(!self.panics, "vsync retirement first");
+        assert!(!self.panics, "registry retirement first");
     }
 }
 
-fn vsync_retirement_reentry(removal: VsyncRemoval) {
+fn registry_retirement_reentry(removal: RegistryRemoval) {
     for panics in [false, true] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let sibling = AnimationController::builder(Duration::from_secs(1)).build();
         let sibling_id = registry
             .try_register_resuming(&sibling, Duration::ZERO)
@@ -70,7 +70,7 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
         let replacement = Rc::new(RefCell::new(None));
         let drops = Rc::new(Cell::new(0));
         let owner = AnimationController::builder(Duration::from_secs(1)).build();
-        let probe = VsyncRetirementProbe {
+        let probe = RegistryRetirementProbe {
             registry: registry.clone(),
             registration: Rc::clone(&registration),
             replacement: Rc::clone(&replacement),
@@ -89,7 +89,7 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
         // Put the removed child between surviving siblings, with two trailing
         // children so an order-changing swap removal would be observable.
         let make_child = |label| {
-            let child = Vsync::new();
+            let child = AnimationRegistry::new();
             let animation = AnimationController::builder(Duration::from_secs(1)).build();
             let order = Rc::clone(&child_order);
             animation
@@ -106,16 +106,16 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
             child
         };
         let id = match removal {
-            VsyncRemoval::Controller => registry
+            RegistryRemoval::Controller => registry
                 .try_register_resuming(&owner, Duration::ZERO)
                 .expect("private token admission"),
-            VsyncRemoval::Child => {
+            RegistryRemoval::Child => {
                 let before = make_child("before");
                 registry
                     .attach_child(&before)
                     .expect("before child admitted");
                 sibling_children.push(before);
-                let child = Vsync::new();
+                let child = AnimationRegistry::new();
                 child
                     .try_register_resuming(&owner, Duration::ZERO)
                     .expect("private token admission");
@@ -133,20 +133,20 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
         *registration.borrow_mut() = Some(id.clone());
         assert_eq!(drops.get(), 0, "registry owns the last controller");
         let result = flui_foundation::panic::catch(|| match removal {
-            VsyncRemoval::Controller => registry.unregister(&id),
-            VsyncRemoval::Child => registry.detach_child(&id),
+            RegistryRemoval::Controller => registry.unregister(&id),
+            RegistryRemoval::Child => registry.detach_child(&id),
         });
         if panics {
             let failure = result.expect_err("ordinary retirement failure propagates");
-            assert_eq!(failure.text(), Some("vsync retirement first"));
+            assert_eq!(failure.text(), Some("registry retirement first"));
             drop(failure);
         } else {
             assert!(result.is_ok());
         }
         assert_eq!(drops.get(), 1, "actual last owner retired once");
         match removal {
-            VsyncRemoval::Controller => registry.unregister(&id),
-            VsyncRemoval::Child => registry.detach_child(&id),
+            RegistryRemoval::Controller => registry.unregister(&id),
+            RegistryRemoval::Child => registry.detach_child(&id),
         }
         assert_eq!(drops.get(), 1, "removal is idempotent");
         let (fresh, fresh_id) = replacement
@@ -171,7 +171,7 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
         );
         assert_eq!(fresh.value(), 1.0, "reentrantly registered run ticks next");
         assert!(!registry.has_running(), "completed runs quiesce");
-        if let VsyncRemoval::Child = removal {
+        if let RegistryRemoval::Child = removal {
             assert_eq!(
                 *child_order.borrow(),
                 vec!["before", "after first", "after second"]
@@ -185,8 +185,8 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
 }
 
 #[test]
-fn vsync_unregister_retires_last_owner_outside_registry_guard() {
-    vsync_retirement_reentry(VsyncRemoval::Controller);
+fn registry_unregister_retires_last_owner_outside_registry_guard() {
+    registry_retirement_reentry(RegistryRemoval::Controller);
 }
 
 #[test]
@@ -194,9 +194,9 @@ fn vsync_unregister_retires_last_owner_outside_registry_guard() {
     clippy::redundant_clone,
     reason = "owning registry and token clones must authorize the same removal"
 )]
-fn vsync_tokens_only_remove_their_own_admission() {
-    let a = Vsync::new();
-    let b = Vsync::new();
+fn registry_tokens_only_remove_their_own_admission() {
+    let a = AnimationRegistry::new();
+    let b = AnimationRegistry::new();
     let first = AnimationController::builder(Duration::from_secs(1)).build();
     let second = AnimationController::builder(Duration::from_secs(1)).build();
     let a_id = a
@@ -250,7 +250,7 @@ fn vsync_tokens_only_remove_their_own_admission() {
     b.unregister(&b_id);
 
     let expired = {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         registry
             .try_register_resuming(
                 &AnimationController::builder(Duration::from_secs(1)).build(),
@@ -258,7 +258,7 @@ fn vsync_tokens_only_remove_their_own_admission() {
             )
             .expect("private token admission")
     };
-    let unrelated = Vsync::new();
+    let unrelated = AnimationRegistry::new();
     let resident = AnimationController::builder(Duration::from_secs(1)).build();
     let resident_id = unrelated
         .try_register_resuming(&resident, Duration::ZERO)
@@ -271,14 +271,14 @@ fn vsync_tokens_only_remove_their_own_admission() {
     );
     unrelated.unregister(&resident_id);
 
-    let parents = [Vsync::new(), Vsync::new()];
+    let parents = [AnimationRegistry::new(), AnimationRegistry::new()];
     let expired_child = {
-        let parent = Vsync::new();
+        let parent = AnimationRegistry::new();
         parent
-            .attach_child(&Vsync::new())
+            .attach_child(&AnimationRegistry::new())
             .expect("temporary child admission")
     };
-    let children = [Vsync::new(), Vsync::new()];
+    let children = [AnimationRegistry::new(), AnimationRegistry::new()];
     let animations = [
         AnimationController::builder(Duration::from_secs(1)).build(),
         AnimationController::builder(Duration::from_secs(1)).build(),
@@ -372,6 +372,6 @@ fn vsync_tokens_only_remove_their_own_admission() {
 }
 
 #[test]
-fn vsync_detach_retires_last_child_outside_parent_guard() {
-    vsync_retirement_reentry(VsyncRemoval::Child);
+fn registry_detach_retires_last_child_outside_parent_guard() {
+    registry_retirement_reentry(RegistryRemoval::Child);
 }

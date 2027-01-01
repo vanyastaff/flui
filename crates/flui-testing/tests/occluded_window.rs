@@ -686,10 +686,13 @@ impl ViewState<SignalAnimator> for SignalAnimatorState {
         use flui_animation::Animation as _;
         use flui_foundation::Listenable as _;
 
-        let vsync = flui_view::environment::VsyncScope::maybe_of(ctx);
-        assert!(vsync.is_some(), "the runtime installs a frame registry");
+        let animation_registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx);
+        assert!(
+            animation_registry.is_some(),
+            "the runtime installs a frame registry"
+        );
         let driven = flui_animation::AnimationController::builder(Duration::from_millis(1500))
-            .build_on(vsync.as_ref());
+            .build_on(animation_registry.as_ref());
         let started = driven.controller().clone();
         let on_start = self.start.listen(std::rc::Rc::new(move || {
             let _ = started.forward();

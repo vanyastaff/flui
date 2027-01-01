@@ -22,14 +22,14 @@ use super::transition::{Phase, Transition};
 use crate::transitions::{
     FadeTransition, RotationTransition, ScaleTransition, ShimmerMaskTransition, SlideTransition,
 };
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// What moves an [`Animate`]'s progress.
 ///
 /// Progress is a position on the choreography: for [`Effects`], `0` is the
 /// start of the timeline and `1` its end; for a [`Transition`], `0` is absent
 /// and `1` present. Every trigger but [`Controller`](Self::Controller) moves
-/// the widget's own progress on the ambient [`VsyncScope`]'s
+/// the widget's own progress on the ambient [`AnimationRegistryScope`]'s
 /// clock, linearly in time: a full run takes [`Effects::total`] (each entry
 /// easing itself) or the transition's duration (read through its curve), and
 /// a partial run its share of that. A reduced-motion presentation settles
@@ -422,7 +422,10 @@ impl AnimateState {
     }
 
     fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.driver.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .driver
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "Animate has no clock");
         }
     }

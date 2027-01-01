@@ -401,7 +401,7 @@ mod reduced_motion_lands_on_the_end_value {
         let mut t = mount(SizedBox::shrink());
         t.platform().set_motion(MotionOverride::Reduce);
         let owner = AnimationController::builder(Duration::from_millis(300))
-            .build_on(Some(&t.platform().vsync()));
+            .build_on(Some(&t.platform().animation_registry()));
         let controller = owner.controller();
         t.replace_root(at_the_corner(build(scalar(controller))));
         controller.forward().expect("a fresh controller forwards");
@@ -476,7 +476,7 @@ pub(crate) fn shared_controller_moves_both_transitions_on_one_tick() {
 pub(crate) fn virtual_time_ticks_follow_the_controller_value() {
     let mut t = mount(SizedBox::shrink());
     let owner = AnimationController::builder(Duration::from_millis(300))
-        .build_on(Some(&t.platform().vsync()));
+        .build_on(Some(&t.platform().animation_registry()));
     let c = owner.controller();
     t.replace_root(at_the_corner(
         ScaleTransition::new(scalar(c)).child(child_box()),
@@ -564,7 +564,7 @@ pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
         let mut t = Tester::mount(SizedBox::shrink());
         t.pump_for(TICK_DUE);
         let owner = AnimationController::builder(Duration::from_secs(1))
-            .build_on(Some(&t.platform().vsync()));
+            .build_on(Some(&t.platform().animation_registry()));
         let controller = owner.controller();
         let received = Rc::new(RefCell::new(Vec::new()));
         let delivered = Rc::clone(&received);

@@ -8,8 +8,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::{
-    Animation, AnimationController, AnimationStatus, Curve, DrivenController, MotionSpec, Vsync,
-    curves,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, Curve, DrivenController,
+    MotionSpec, curves,
 };
 use flui_sdk::foundation::{ChangeNotifier, CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::{Point, RRect, Size};
@@ -117,7 +117,7 @@ impl Default for StateLayerAlpha {
 /// While a wave runs it carries the pressed alpha, so the state layer leaves
 /// `Pressed` out; a press with no wave (a shared states controller, an
 /// assistive activation) shows on the state layer. Under reduced motion, or
-/// without a frame clock (no `VsyncScope` registry) to grow a wave, there is
+/// without a frame clock (no `AnimationRegistryScope` registry) to grow a wave, there is
 /// no expanding circle: the state layer shows `Pressed` from the contact's
 /// down to its up, and through the tap's pressed window after.
 ///
@@ -237,7 +237,7 @@ pub(crate) struct IndicationStyle {
     pub(crate) content_color: Option<Color>,
     /// Reduced motion: no waves, and the state layer shows `Pressed`.
     pub(crate) reduce_motion: bool,
-    /// Whether a frame clock (a `VsyncScope` registry) drives the runs.
+    /// Whether a frame clock (an `AnimationRegistryScope` registry) drives the runs.
     /// Without one a wave could not grow, so the well behaves as under
     /// reduced motion.
     pub(crate) has_clock: bool,
@@ -523,21 +523,21 @@ fn duration_ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// A unit run over `duration` on `vsync` from `progress`, repainting through `repaint`.
-/// When it settles forward, `settled` re-syncs the state layer. Returns the
+/// A unit run over `duration` on `animation_registry` from `progress`, repainting through
+/// `repaint`. When it settles forward, `settled` re-syncs the state layer. Returns the
 /// run and the repaint listener's subscription beside it: hold both, drop
 /// both.
 fn start_run(
     label: &'static str,
     duration: Duration,
-    vsync: Option<&Vsync>,
+    animation_registry: Option<&AnimationRegistry>,
     repaint: &Rc<ChangeNotifier>,
     settled: Option<Weak<Indication>>,
     progress: f64,
 ) -> (DrivenController, Subscription) {
     let owner = AnimationController::builder(duration)
         .debug_label(label)
-        .build_on(vsync);
+        .build_on(animation_registry);
     let notifier = Rc::clone(repaint);
     let listening = owner
         .controller()
@@ -748,9 +748,9 @@ impl Indication {
         self.scope.borrow().now().unwrap_or(TrackTime::REST)
     }
 
-    /// The clock the indication runs on, `None` without a `VsyncScope`.
-    pub(crate) fn vsync(&self) -> Option<Vsync> {
-        self.scope.borrow().vsync().cloned()
+    /// The clock the indication runs on, `None` without an `AnimationRegistryScope`.
+    pub(crate) fn animation_registry(&self) -> Option<AnimationRegistry> {
+        self.scope.borrow().animation_registry().cloned()
     }
 
     /// Move every run to `scope`.
@@ -764,7 +764,7 @@ impl Indication {
             };
             let exit = run.exit.as_mut().map(|exit| &mut exit.run);
             for run in std::iter::once(&mut run.enter).chain(exit) {
-                if let Err(error) = run.rebind(scope.vsync()) {
+                if let Err(error) = run.rebind(scope.animation_registry()) {
                     tracing::error!(%error, "InkWell ripple lost its frame registry");
                 }
             }
@@ -881,7 +881,7 @@ impl Indication {
         let (enter, listening) = start_run(
             "InkWell.ripple",
             WAVE_RADIUS,
-            self.vsync().as_ref(),
+            self.animation_registry().as_ref(),
             &self.repaint,
             None,
             progress,
@@ -943,7 +943,7 @@ impl Indication {
         self.contacts
             .borrow_mut()
             .retain(|&held| !matches(Some(held)));
-        let vsync = self.vsync();
+        let animation_registry = self.animation_registry();
         let now = self.now();
         if self.track_start().is_none() {
             self.animate_held(&matches, now);
@@ -974,7 +974,7 @@ impl Indication {
             let (run, listening) = start_run(
                 "InkWell.ripple_exit",
                 Duration::from_secs_f64(total_ms / 1000.0),
-                vsync.as_ref(),
+                animation_registry.as_ref(),
                 &self.repaint,
                 Some(Weak::clone(&self.this)),
                 0.0,

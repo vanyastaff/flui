@@ -59,7 +59,7 @@ frames alone move stated motion (`ScreenTime::frame` is `None`), nothing is samp
 
 §2 **The writer of a position states the path with the offset.** `ScrollOffsetWriter::set_pixels_along` is called by
 the owner of the run in each tick; every other write of the offset takes the path away, and so do the end of the run,
-its pause, a clock that no longer runs in real time (`Vsync::runs_in_real_time`) and the end of its scroll view. Only
+its pause, a clock that no longer runs in real time (`AnimationRegistry::runs_in_real_time`) and the end of its scroll view. Only
 a run that moves its own position alone states one: none does under a nested scroll connection of the application
 (ADR-0209), in a viewport of another length than the run started in, or where a participant took a part of the step.
 The first frame of a run shows no step of it and states the path of one that nothing encloses.

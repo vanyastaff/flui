@@ -17,7 +17,8 @@ const RUN: Duration = Duration::from_millis(100);
 #[test]
 fn a_run_started_in_an_idle_window_asks_for_its_own_frames() {
     let mut t = Tester::mount_unobserved(SizedBox::shrink(), TestWindow::default());
-    let owner = AnimationController::builder(RUN).build_on(Some(&t.platform().vsync()));
+    let owner =
+        AnimationController::builder(RUN).build_on(Some(&t.platform().animation_registry()));
     let controller = owner.controller();
     t.settle();
     assert_eq!(controller.value(), 0.0, "a controller at rest runs nothing");
@@ -37,7 +38,8 @@ fn a_run_started_in_an_idle_window_asks_for_its_own_frames() {
 #[test]
 fn a_second_run_is_ticked_from_its_own_start() {
     let mut t = Tester::mount_unobserved(SizedBox::shrink(), TestWindow::default());
-    let owner = AnimationController::builder(RUN).build_on(Some(&t.platform().vsync()));
+    let owner =
+        AnimationController::builder(RUN).build_on(Some(&t.platform().animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("a fresh controller forwards");
     t.settle();

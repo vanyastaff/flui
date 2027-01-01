@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::AnimatedValue;
-use crate::{AnimationError, MotionSpec, MotionValue, Vsync};
+use crate::{AnimationError, AnimationRegistry, MotionSpec, MotionValue};
 
 /// Configures an [`AnimatedValue`], the way
 /// [`AnimationControllerBuilder`](crate::AnimationControllerBuilder) configures
@@ -41,20 +41,23 @@ impl<T: MotionValue + 'static> AnimatedValueBuilder<T> {
         self
     }
 
-    /// Build a resting value on `vsync`, or unbound when it is `None`. An
+    /// Build a resting value on `animation_registry`, or unbound when it is `None`. An
     /// unbound value settles newly admitted motion synchronously. The caller
     /// is recorded as its controller's creation site.
     ///
     /// # Errors
     /// Refuses a non-finite initial component before constructing the owner.
     #[track_caller]
-    pub fn build_on(self, vsync: Option<&Vsync>) -> Result<AnimatedValue<T>, AnimationError> {
+    pub fn build_on(
+        self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<AnimatedValue<T>, AnimationError> {
         AnimatedValue::construct(
             "AnimatedValueBuilder::build_on",
             self.debug_label,
             self.initial,
             self.motion,
-            vsync,
+            animation_registry,
         )
     }
 }

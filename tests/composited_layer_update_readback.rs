@@ -488,8 +488,9 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
         flui_widgets::SizedBox::square(1.0),
         WindowSpec::new(200, 200),
     );
-    let vsync = t.platform().vsync();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = t.platform().animation_registry();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
     let position = Rc::new(
         Tween::new(
@@ -609,8 +610,9 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
 
     let mut t =
         Tester::mount_unobserved(flui_widgets::SizedBox::square(1.0), WindowSpec::new(16, 16));
-    let vsync = t.platform().vsync();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = t.platform().animation_registry();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
     let color = Rc::new(Tween::new(Color::rgba(255, 255, 255, 0), Color::WHITE).animate(scalar));
     let painted = Rc::new(std::cell::Cell::new(None));

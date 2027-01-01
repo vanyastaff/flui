@@ -672,7 +672,7 @@ impl HeadlessHost {
     /// window. Like a `flui-app` runner, the host first wraps it in
     /// [`flui_widgets::app_root`] (Tab, Shift+Tab, the clipboard chords), and
     /// the UI runtime then wraps that in its root scopes (`GestureArenaScope`,
-    /// `VsyncScope`, `FocusTreeRoot`, `MediaQuery`); the first
+    /// `AnimationRegistryScope`, `FocusTreeRoot`, `MediaQuery`); the first
     /// [`pump`](Self::pump) builds, lays out and paints it.
     ///
     /// # Errors

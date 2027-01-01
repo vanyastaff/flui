@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use flui_animation::__runtime::{Reversal, Turn, Underway, stage_turn};
 use flui_animation::{
-    AnimatedValueView, AnimationError, AnimationVector, MotionSpec, MotionUpdate, MotionValue,
-    SharedCurve, SpringDescription, Vsync, VsyncUpdate,
+    AnimatedValueView, AnimationError, AnimationRegistry, AnimationRegistryUpdate, AnimationVector,
+    MotionSpec, MotionUpdate, MotionValue, SharedCurve, SpringDescription,
 };
 use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
@@ -17,7 +17,7 @@ use flui_layer::{
 use flui_objects::{InsetClip, TranslationFraction};
 use flui_painting::styling::Color;
 use flui_scheduler::ClockSource;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::LifecycleContext;
 
 use super::implicitly_animated::ImplicitMotion;
@@ -114,16 +114,16 @@ impl TrackedValue for Color {
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)
 /// curve, [`Linear`](flui_animation::Linear)) and a run started now would move with the frame
-/// clock ([`Vsync::runs_in_real_time`]). Otherwise the animation runs, by the same formulas:
-/// reduced motion lands at once, a paused or slowed clock moves the value as it moves, and a
-/// muted subtree draws nothing new.
+/// clock ([`AnimationRegistry::runs_in_real_time`]). Otherwise the animation runs, by the same
+/// formulas: reduced motion lands at once, a paused or slowed clock moves the value as it moves,
+/// and a muted subtree draws nothing new.
 #[derive(Debug)]
 pub(crate) struct TrackedMotion<T: TrackedValue> {
     animation: ImplicitMotion<T>,
     /// The UI runtime's clock, whose epoch a track's times count from; `None` in a tree bound
     /// to no runtime.
     clock: Option<ClockSource>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     /// The run stated last, kept after it settles until the animation runs instead or
     /// [`settle`](Self::settle) lets go of it.
     run: Option<TrackedRun<T>>,
@@ -204,31 +204,31 @@ impl<T: TrackedValue> TrackedMotion<T> {
         Self {
             animation,
             clock,
-            vsync: None,
+            animation_registry: None,
             run: None,
         }
     }
 
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.bind_to(VsyncScope::maybe_of(ctx));
+        self.bind_to(AnimationRegistryScope::maybe_of(ctx));
     }
 
-    /// Follow `vsync`, the ambient clock of the widget.
-    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
-        self.animation.bind_to(vsync.as_ref());
-        self.vsync = vsync;
+    /// Follow `animation_registry`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, animation_registry: Option<AnimationRegistry>) {
+        self.animation.bind_to(animation_registry.as_ref());
+        self.animation_registry = animation_registry;
     }
 
     /// Stages what [`bind`](Self::bind) does in an `update` of several values, which all follow
-    /// `vsync` before the first of its callbacks runs.
+    /// `animation_registry` before the first of its callbacks runs.
     pub(crate) fn stage_binding<'owners>(
         &'owners mut self,
-        update: &mut VsyncUpdate<'owners>,
-        vsync: Option<Vsync>,
+        update: &mut AnimationRegistryUpdate<'owners>,
+        animation_registry: Option<AnimationRegistry>,
     ) {
-        update.rebind(self.animation.owner_mut(), vsync.as_ref());
-        self.vsync = vsync;
+        update.rebind(self.animation.owner_mut(), animation_registry.as_ref());
+        self.animation_registry = animation_registry;
     }
 
     /// State runs on `clock` from now on ([`clock_of`]).
@@ -347,9 +347,13 @@ impl<T: TrackedValue> TrackedMotion<T> {
         }
     }
 
-    /// Whether a run may be stated as a track now ([`Vsync::runs_in_real_time`]).
+    /// Whether a run may be stated as a track now ([`AnimationRegistry::runs_in_real_time`]).
     fn runs_in_real_time(&self) -> bool {
-        self.clock.is_some() && self.vsync.as_ref().is_some_and(Vsync::runs_in_real_time)
+        self.clock.is_some()
+            && self
+                .animation_registry
+                .as_ref()
+                .is_some_and(AnimationRegistry::runs_in_real_time)
     }
 
     /// The run from `turn` to `goal` as a track that starts at `now`; `None` where the

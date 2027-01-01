@@ -253,10 +253,10 @@ hairline, the layout, the blur and the obstruction.
 
 A state reads what it is driven by in `create_state`, which receives the same
 `LifecycleContext` as `init_state`: the button's ambient clock, the activity
-indicator's controller on the ambient `VsyncScope`, and the tab scaffold's
+indicator's controller on the ambient `AnimationRegistryScope`, and the tab scaffold's
 build phase, to which it binds the view's controller there. None of them
 implements `init_state`. The button keeps its clock as an `Option` because
-"no `VsyncScope` above" is a state it can be in, not a slot waiting for
+"no `AnimationRegistryScope` above" is a state it can be in, not a slot waiting for
 `init_state`. `did_change_dependencies` rebinds the clocks and
 `did_update_view` binds a controller a rebuild swaps in.
 

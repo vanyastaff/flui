@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{SharedCurve, Simulation, Vsync, curves};
+use flui_animation::{AnimationRegistry, SharedCurve, Simulation, curves};
 use flui_foundation::geometry::Size;
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
@@ -19,7 +19,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::element::SliverPersistentHeaderDelegate;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, RebuildReason, ViewExt};
 use flui_widgets::{
@@ -393,14 +393,14 @@ impl StatelessView for FrameReader {
 /// the header shown starts its snap on the new registry.
 #[test]
 fn a_floating_header_follows_a_replaced_controller_and_frame_registry() {
-    let (first, second) = (Vsync::new(), Vsync::new());
+    let (first, second) = (AnimationRegistry::new(), AnimationRegistry::new());
     let mounted = ScrollController::new();
-    let mut t = Tester::mount(VsyncScope::new(
+    let mut t = Tester::mount(AnimationRegistryScope::new(
         first.clone(),
         scroll_view(&mounted, SliverFloatingHeader::new(header_child())),
     ));
     let controller = ScrollController::new();
-    t.replace_root(VsyncScope::new(
+    t.replace_root(AnimationRegistryScope::new(
         second.clone(),
         scroll_view(&controller, SliverFloatingHeader::new(header_child())),
     ));

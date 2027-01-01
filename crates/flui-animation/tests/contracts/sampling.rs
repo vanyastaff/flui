@@ -1,9 +1,11 @@
 //! Required samples and committed notices share one addressed owner's custody.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::Curve;
 use flui_animation::Simulation;
-use flui_animation::{Animation, AnimationController, DrivenController, MotionClock, Vsync};
+use flui_animation::{
+    Animation, AnimationController, AnimationRegistry, DrivenController, MotionClock,
+};
 use flui_foundation::Listenable;
 use flui_foundation::panic::{FailureClass, PanicRecovery};
 use flui_foundation::testing::panicking_waker;
@@ -58,8 +60,13 @@ enum Fault {
     Done,
 }
 
-fn admit(vsync: &Vsync, fault: Fault, armed: Rc<Cell<bool>>) -> DrivenController {
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(vsync));
+fn admit(
+    animation_registry: &AnimationRegistry,
+    fault: Fault,
+    armed: Rc<Cell<bool>>,
+) -> DrivenController {
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(animation_registry));
     let controller = owner.controller();
     match fault {
         Fault::Delivery => {
@@ -97,16 +104,19 @@ fn admit(vsync: &Vsync, fault: Fault, armed: Rc<Cell<bool>>) -> DrivenController
 }
 
 fn sample(first: Fault, second: Option<Fault>) {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     // This healthy commit precedes either failure and must never be rolled back.
-    let healthy = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let healthy =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     healthy.controller().forward().expect("healthy run");
     let first_armed = Rc::new(Cell::new(false));
-    let first_owner = admit(&vsync, first, Rc::clone(&first_armed));
+    let first_owner = admit(&animation_registry, first, Rc::clone(&first_armed));
     let second_armed = Rc::new(Cell::new(false));
-    let second_owner = second.map(|fault| admit(&vsync, fault, Rc::clone(&second_armed)));
-    let tail = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let second_owner =
+        second.map(|fault| admit(&animation_registry, fault, Rc::clone(&second_armed)));
+    let tail =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     tail.controller().forward().expect("healthy tail run");
     let mut clock = MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
@@ -207,9 +217,10 @@ fn computation_then_delivery() {
 
 #[test]
 fn reduced_policy_source_failure_preserves_the_run_and_healthy_peer() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let source = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let source =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let armed = Rc::new(Cell::new(false));
     let run = source
         .controller()
@@ -220,7 +231,7 @@ fn reduced_policy_source_failure_preserves_the_run_and_healthy_peer() {
         .expect("custom source run");
     let healthy = AnimationController::builder(Duration::from_secs(1))
         .behavior(flui_animation::AnimationBehavior::Preserve)
-        .build_on(Some(&vsync));
+        .build_on(Some(&animation_registry));
     healthy.controller().forward().expect("preserved peer");
     let mut clock = MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
@@ -268,9 +279,10 @@ enum TerminalDelivery {
 }
 
 fn terminal_delivery(stage: TerminalDelivery) {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller();
     let mut run = controller.forward().expect("terminal run");
     let status_failure = matches!(stage, TerminalDelivery::Status).then(|| {
@@ -351,9 +363,10 @@ impl Drop for RetiredListenerCapture {
 
 #[test]
 fn withdrawn_value_listener_retirement_preserves_the_commit() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller();
     let run = controller.forward().expect("listener retirement run");
     let armed = Rc::new(Cell::new(false));

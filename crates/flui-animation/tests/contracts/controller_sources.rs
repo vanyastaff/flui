@@ -1,8 +1,8 @@
 //! Controller-owned user code runs without its state lock and cannot commit stale samples.
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, AnimationSwitch, ConstantAnimation, Curve,
-    CurvedAnimation, DrivenController, ProxyAnimation, Simulation, Split, Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, AnimationSwitch,
+    ConstantAnimation, Curve, CurvedAnimation, DrivenController, ProxyAnimation, Simulation, Split,
 };
 use flui_animation::{AnimationRunFuture, RunCanceled};
 use flui_foundation::testing::child;
@@ -118,8 +118,8 @@ fn poll(future: &mut AnimationRunFuture) -> Poll<Result<(), RunCanceled>> {
     Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 fn exercise(method: Method, action: Action) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let replacement = Rc::new(RefCell::new(None));
     let hook = Rc::new(Hook {
@@ -285,8 +285,8 @@ impl Simulation for SourceDrop {
     }
 }
 fn source_retirement(operation: fn(&mut DrivenController)) {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let _future = controller
@@ -353,8 +353,8 @@ impl Curve for HostileSlope {
 }
 
 fn failed_source_is_dropped(status_fails: bool, retarget: bool) {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let mut original = controller
@@ -447,8 +447,8 @@ impl Simulation for HostileSimulation {
     }
 }
 fn hostile_source_after_sample_failure(initial: bool) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let source = HostileSimulation {
@@ -506,8 +506,8 @@ impl Curve for CurveDrop {
     }
 }
 fn curve_retirement_may_reenter() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let _future = controller
@@ -542,8 +542,8 @@ fn a_trivial_curved_run_completes_before_its_curve_retires() {
             t
         }
     }
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let trivial: Rc<std::cell::RefCell<Option<AnimationRunFuture>>> = Rc::default();
     let listener = {
@@ -577,8 +577,8 @@ fn a_trivial_curved_run_completes_before_its_curve_retires() {
     lifecycle.dispose();
 }
 fn completed_curve_retirement_may_reenter() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let finished = controller
@@ -614,8 +614,8 @@ fn completed_curve_retirement_may_reenter() {
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 fn callback_retirement_may_reenter() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let probe = SourceDrop {
@@ -640,8 +640,8 @@ fn callback_retirement_may_reenter() {
     assert_eq!(drops.load(Ordering::SeqCst), 2);
 }
 fn status_failure_drops_retired_source_and_callback() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Rc::new(AtomicUsize::new(0));
     let source = HostileSimulation {
@@ -713,8 +713,8 @@ impl Simulation for FailingRetirement {
     }
 }
 fn ordinary_retirement_failure_preserves_new_run() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let mut old = controller
         .animate_with(FailingRetirement)
@@ -740,8 +740,8 @@ fn ordinary_retirement_failure_preserves_new_run() {
     lifecycle.dispose();
 }
 fn retirement_failure_drops_later_callback_envelope() {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     let _future = controller
         .animate_with(FailingRetirement)
@@ -976,14 +976,15 @@ fn shared_terminal_owners_keep_independent_aliases_live() {
 }
 
 fn driven_terminal_cancels_before_retiring_callback() {
-    let vsync = Vsync::new();
+    let animation_registry = AnimationRegistry::new();
     let drops = Rc::new(RefCell::new(Vec::new()));
     let probe = TerminalProbe {
         label: "driven first",
         drops: drops.clone(),
         panics: true,
     };
-    let driven = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driven =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     driven
         .controller()
         .listen_status(std::rc::Rc::new(move |_| {
@@ -1001,10 +1002,15 @@ fn driven_terminal_cancels_before_retiring_callback() {
         observer.forward(),
         Err(flui_animation::AnimationError::Disposed)
     ));
-    assert_eq!(vsync.len(), 0, "cancellation precedes capture retirement");
+    assert_eq!(
+        animation_registry.len(),
+        0,
+        "cancellation precedes capture retirement"
+    );
     assert_eq!(*drops.borrow_mut(), vec!["driven first"]);
 
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let observer = owner.controller().clone();
     let run = observer.forward().expect("run before continuation failure");
     run.when_complete_or_cancel(|outcome| {
@@ -1015,13 +1021,14 @@ fn driven_terminal_cancels_before_retiring_callback() {
         .expect_err("continuation failure is authoritative");
     assert_eq!(failure.text(), Some("primary driven continuation"));
     drop(failure);
-    assert!(vsync.is_empty());
+    assert!(animation_registry.is_empty());
     assert!(run.is_canceled());
     assert!(matches!(
         observer.forward(),
         Err(flui_animation::AnimationError::Disposed)
     ));
-    let next = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let next =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let future = next
         .controller()
         .forward()

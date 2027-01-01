@@ -15,7 +15,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, DrivenController, MotionSpec, Vsync, VsyncUpdate,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController,
+    MotionSpec,
 };
 
 use flui_foundation::TextDirection;
@@ -33,7 +34,7 @@ use crate::scroll::ScrollView;
 use crate::{AnimatedBuilder, PhysicalModel, Transform};
 use flui_platform::transfer::TransferActions;
 use flui_semantics::{Announcer, Urgency};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_view::{EventContext, RebuildHandle, WriterSource};
 
@@ -189,7 +190,7 @@ pub(super) struct Shared {
     pub(super) target: SubtreeAnchor,
     /// Each item's record, rebuilt from the keys by each build.
     pub(super) records: RefCell<Records>,
-    pub(super) vsync: RefCell<Option<Vsync>>,
+    pub(super) animation_registry: RefCell<Option<AnimationRegistry>>,
     pub(super) rebuild: RebuildHandle,
     pub(super) writer: WriterSource,
     pub(super) announcer: RefCell<Option<Announcer>>,
@@ -284,10 +285,10 @@ impl Shared {
     /// forgotten, and its lift begins.
     pub(super) fn started(&self, key: &Rc<dyn ViewKey>) {
         let lift = {
-            let vsync = self.vsync.borrow();
+            let animation_registry = self.animation_registry.borrow();
             AnimationController::builder(LIFT)
                 .debug_label("Reorderable.lift")
-                .build_on(vsync.as_ref())
+                .build_on(animation_registry.as_ref())
         };
         if let Err(error) = lift.controller().forward() {
             tracing::warn!(%error, "a reorderable item's lift did not start; it shows lifted");
@@ -548,7 +549,7 @@ impl Shared {
             band: Rc::new(PlacedBand::new()),
             target: SubtreeAnchor::new(),
             records: RefCell::new(Records::default()),
-            vsync: RefCell::new(None),
+            animation_registry: RefCell::new(None),
             rebuild: ctx.rebuild_handle(),
             writer: ctx.writer_source(),
             announcer: RefCell::new(None),
@@ -561,14 +562,14 @@ impl Shared {
     pub(super) fn acquire(&self, ctx: &dyn LifecycleContext) {
         *self.announcer.borrow_mut() = ctx.announcer();
         *self.pipeline.borrow_mut() = ctx.pipeline_owner().map(|owner| owner.downgrade());
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         let publication = {
             let mut clock = self.clock.borrow_mut();
             let mut drags = self.drags.borrow_mut();
-            VsyncUpdate::prepare(|update| {
-                update.rebind_controller(&mut clock, vsync.as_ref());
+            AnimationRegistryUpdate::prepare(|update| {
+                update.rebind_controller(&mut clock, animation_registry.as_ref());
                 for drag in drags.iter_mut() {
-                    update.rebind_controller(&mut drag.lift, vsync.as_ref());
+                    update.rebind_controller(&mut drag.lift, animation_registry.as_ref());
                 }
             })
         };
@@ -577,7 +578,7 @@ impl Shared {
         if let Err(error) = rebound {
             tracing::error!(%error, "a reorderable list lost its frame registry");
         }
-        *self.vsync.borrow_mut() = vsync;
+        *self.animation_registry.borrow_mut() = animation_registry;
     }
 
     /// Stop every clock: the list leaves the tree.

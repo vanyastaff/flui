@@ -6,19 +6,19 @@
 //! The second test guards what the box remembers across rebuilds: an unrelated
 //! rebuild in the middle of a resize brings a new configuration, and the resize
 //! goes on.
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{MotionSpec, SharedCurve, SpringDescription, Vsync, curves};
+use flui_animation::{AnimationRegistry, MotionSpec, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::Size;
 use flui_objects::RenderAnimatedSize;
 use flui_painting::Alignment;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{BoxedView, EventContext, IntoView, ViewExt, ViewState};
 use flui_widgets::{AnimatedSize, MotionBuilder, SizedBox};
@@ -92,10 +92,10 @@ fn width(t: &mut Tester) -> f64 {
 
 #[test]
 pub(crate) fn an_active_size_run_migrates_between_registries() {
-    let old = Vsync::new();
-    let next = Vsync::new();
+    let old = AnimationRegistry::new();
+    let next = AnimationRegistry::new();
     let tree = |registry, side| {
-        VsyncScope::new(
+        AnimationRegistryScope::new(
             registry,
             AnimatedSize::new()
                 .duration(RUN)
@@ -104,7 +104,7 @@ pub(crate) fn an_active_size_run_migrates_between_registries() {
         )
     };
     let mut t = mount(SizedBox::shrink());
-    let window = t.platform().vsync();
+    let window = t.platform().animation_registry();
     for scope in [&old, &next] {
         window.attach_child(scope).expect("a scope of the window");
     }
@@ -208,7 +208,7 @@ pub(crate) fn animated_size_rests_once_a_child_that_animates_itself_does() {
         }
         assert_eq!(width(&mut t), 100.0, "{frames} frames: it has followed");
         assert!(
-            !t.platform().vsync().has_running(),
+            !t.platform().animation_registry().has_running(),
             "{frames} frames: both are at rest"
         );
 
@@ -309,10 +309,10 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
                 .boxed()
             })
         };
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         // A new root view is how the scope hands its probe to build again.
-        let root = || VsyncScope::new(registry.clone(), probe.view());
+        let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
         let mut t = mount(SizedBox::shrink());
         show(&mut t, root());
         side.set(100.0);
@@ -482,7 +482,10 @@ pub(crate) fn an_underdamped_spring_overshoots_the_new_size_and_settles() {
         (width(&mut t) - 100.0).abs() < 1e-9,
         "settles on the new size"
     );
-    assert!(!t.platform().vsync().has_running(), "and stops");
+    assert!(
+        !t.platform().animation_registry().has_running(),
+        "and stops"
+    );
     t.finish();
 }
 
@@ -567,13 +570,13 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
                 .child(SizedBox::square(side.get()))
         })
     };
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     // A new root view is how the scope hands its probe to build again.
-    let root = || VsyncScope::new(registry.clone(), probe.view());
+    let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
     let mut t = mount(SizedBox::shrink());
     t.platform()
-        .vsync()
+        .animation_registry()
         .attach_child(&registry)
         .expect("a scope of the window");
     show(&mut t, root());

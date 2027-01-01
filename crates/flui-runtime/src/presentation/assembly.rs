@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::MotionClock;
 use flui_foundation::PresentationId;
 use flui_interaction::{
@@ -246,9 +246,9 @@ impl PresentationState {
                 redraw_window.request_redraw();
             }
         });
-        let vsync_driver = VsyncDriver::new();
+        let animation_registry_driver = AnimationRegistryDriver::new();
         // Controllers ticked here refuse mutation while this runtime builds.
-        vsync_driver.set_build_phase(Some(
+        animation_registry_driver.set_build_phase(Some(
             widgets.with_build_owner(flui_view::__runtime::BuildOwner::build_phase),
         ));
         let presentation_request_frame: Rc<dyn Fn()> = {
@@ -271,7 +271,7 @@ impl PresentationState {
         let animation_owner = Rc::downgrade(&alive);
         let sleeps_until = Rc::new(Cell::new(None));
         let awoken = Rc::clone(&sleeps_until);
-        vsync_driver.set_frame_requester(Some(Rc::new(move || {
+        animation_registry_driver.set_frame_requester(Some(Rc::new(move || {
             if animation_owner.upgrade().is_some() {
                 awoken.set(None);
                 request_animation_frame();
@@ -291,7 +291,8 @@ impl PresentationState {
         let pace = Rc::<WindowPace>::default();
         let track_times =
             super::tracks::TrackTimes::new(frame_clock.source().clone(), Rc::clone(&pace));
-        vsync_driver.set_screen_time(Rc::<super::tracks::TrackTimes>::clone(&track_times));
+        animation_registry_driver
+            .set_screen_time(Rc::<super::tracks::TrackTimes>::clone(&track_times));
         let haptics = Self::build_haptics(&window, &pace, &gestures, {
             let request_frame = Arc::clone(&request_frame);
             move || request_frame()
@@ -438,7 +439,7 @@ impl PresentationState {
             agent_frame_asked: Cell::new(false),
             redraw_requests: Cell::new(0),
             redraw_requests_watched: Cell::new(0),
-            vsync_driver,
+            animation_registry_driver,
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
             sleeps_until,
@@ -639,7 +640,7 @@ impl PresentationState {
             agent_frame_asked: Cell::new(false),
             redraw_requests: Cell::new(0),
             redraw_requests_watched: Cell::new(0),
-            vsync_driver: VsyncDriver::new(),
+            animation_registry_driver: AnimationRegistryDriver::new(),
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
             sleeps_until: Rc::default(),

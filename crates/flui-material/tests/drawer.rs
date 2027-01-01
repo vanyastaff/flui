@@ -23,13 +23,13 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::Locator;
 use flui_protocol::wire;
 use flui_rendering::layout::Mounted;
-use flui_sdk::animation::Vsync;
+use flui_sdk::animation::AnimationRegistry;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::view::BoxedView;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     ColoredBox, Column, Focus, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
@@ -1167,7 +1167,7 @@ fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
 /// Hands out the registry its window's drawer controllers register with.
 #[derive(Clone, StatefulView)]
 struct RegistryProbe {
-    registry: Rc<RefCell<Option<Vsync>>>,
+    registry: Rc<RefCell<Option<AnimationRegistry>>>,
     child: BoxedView,
 }
 
@@ -1177,7 +1177,7 @@ impl StatefulView for RegistryProbe {
     type State = RegistryProbeState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        *self.registry.borrow_mut() = VsyncScope::maybe_of(ctx);
+        *self.registry.borrow_mut() = AnimationRegistryScope::maybe_of(ctx);
         RegistryProbeState
     }
 }
@@ -1310,7 +1310,7 @@ fn grabbing_closing_drawer(
     };
     let mut t = mount(probe, 400, 400);
     let handle = slot.borrow().clone().expect("drawer handle captured");
-    let vsync = registry.borrow().clone().expect("the window's registry");
+    let animation_registry = registry.borrow().clone().expect("the window's registry");
     let is_open = || {
         if end {
             handle.is_end_drawer_open()
@@ -1323,7 +1323,7 @@ fn grabbing_closing_drawer(
     t.settle();
     assert_eq!(open_fraction(&mut t, marker, end), 1.0);
     assert!(
-        !vsync.is_empty(),
+        !animation_registry.is_empty(),
         "the drawer runs on the window's registry"
     );
 
@@ -1394,7 +1394,7 @@ fn grabbing_closing_drawer(
     );
     t.replace_root(SizedBox::shrink());
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "unmount releases the drawer's registration"
     );
     t.finish();

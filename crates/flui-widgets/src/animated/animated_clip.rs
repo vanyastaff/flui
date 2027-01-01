@@ -30,8 +30,8 @@ pub type AnimatedClipRSuperellipse = AnimatedClip<RSuperellipse>;
 ///
 /// The radii and the [`inset`](Self::inset) are in this widget's units. Radii that do not fit the
 /// sides between them shrink by one factor, and an inset below zero is none. A new shape starts
-/// from the one shown now, every side and corner at its speed. An ambient `VsyncScope` drives the
-/// motion; an unbound presentation settles at its target synchronously.
+/// from the one shown now, every side and corner at its speed. An ambient `AnimationRegistryScope`
+/// drives the motion; an unbound presentation settles at its target synchronously.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// motion is stated once as a motion track that the raster side draws with no frame from this

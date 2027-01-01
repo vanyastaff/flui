@@ -13,7 +13,7 @@
 //! Unlike `src/navigator/tests.rs` (the route stack's pure-data suite), these drive a
 //! real element tree.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -853,7 +853,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
 /// keeps its `NavigatorHandle`.
 ///
 /// Observable: the close ends the flight and takes the route's overlay entry out
-/// of the overlay; no controller stays registered with the scope's `Vsync`, none
+/// of the overlay; no controller stays registered with the scope's `AnimationRegistry`, none
 /// runs, and no frame is requested from the close on. Once the application drops
 /// its handle as well, the route — its page builder, its `TransitionInner`, its
 /// modal registry entry — is released.
@@ -866,7 +866,7 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     use flui_animation::Animation as _;
     use flui_foundation::ValueKey;
     use flui_view::CloseReason;
-    use flui_view::environment::VsyncScope;
+    use flui_view::environment::AnimationRegistryScope;
     use flui_widgets::__test_access::NavigatorObserver;
     use flui_widgets::__test_access::{
         HeroControllerProbe as _, OverlayEntryProbe as _, RouteProbe as _,
@@ -891,8 +891,8 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
         .transition_duration(TRANSITION)
     }
 
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     let frame_requests = Rc::new(Cell::new(0_usize));
     driver.set_frame_requester(Some(Rc::new({
         let frame_requests = Rc::clone(&frame_requests);
@@ -905,11 +905,11 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     let mut t = Tester::mount(SizedBox::shrink());
     let _clocked = t
         .platform()
-        .vsync()
-        .attach_child(&vsync)
+        .animation_registry()
+        .attach_child(&animation_registry)
         .expect("a scope of the window");
-    t.replace_root(VsyncScope::new(
-        vsync.clone(),
+    t.replace_root(AnimationRegistryScope::new(
+        animation_registry.clone(),
         Navigator::new(navigator.clone()),
     ));
 
@@ -942,7 +942,10 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
         navigator.route_modal(top).is_some(),
         "precondition: the page is in the modal registry"
     );
-    assert!(vsync.has_running(), "precondition: its transition ticks");
+    assert!(
+        animation_registry.has_running(),
+        "precondition: its transition ticks"
+    );
     drop(transition);
 
     assert!(
@@ -958,10 +961,13 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
         "the route's overlay entry left the overlay"
     );
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "no controller stays registered with the scope's ticker registry"
     );
-    assert!(!vsync.has_running(), "nothing runs after the close");
+    assert!(
+        !animation_registry.has_running(),
+        "nothing runs after the close"
+    );
     assert_eq!(
         frame_requests.get(),
         requests_at_close,

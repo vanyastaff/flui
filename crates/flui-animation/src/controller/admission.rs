@@ -65,7 +65,7 @@ impl AnimationController {
         if inner
             .frame_routes
             .iter()
-            .any(crate::VsyncRegistration::is_building)
+            .any(crate::AnimationRegistration::is_building)
         {
             Err(AnimationError::MutatedDuringBuild)
         } else {

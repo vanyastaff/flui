@@ -33,7 +33,7 @@ use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::MainAxisAlignment;
 use flui_sdk::semantics::SemanticsRole;
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
@@ -203,7 +203,7 @@ impl std::fmt::Debug for NavigationDestination {
 /// icon, whether or not the destination is selected (this is what keeps a
 /// selected destination's icon vertically aligned with its unselected
 /// siblings). Each destination's indicator owns one [`AnimatedValue<f64>`]
-/// — `1.0` selected, `0.0` not — bound to the ambient [`VsyncScope`], and
+/// — `1.0` selected, `0.0` not — bound to the ambient [`AnimationRegistryScope`], and
 /// paints a stadium of that fraction of the full width, centred, so a
 /// selection change expands the newly selected indicator from its centre
 /// while the previous one collapses into its own. Both follow the bar's
@@ -770,7 +770,10 @@ impl StatefulView for SelectionIndicator {
 impl SelectionIndicatorState {
     /// Follows the ambient frame clock.
     fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.fraction.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .fraction
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "NavigationBar indicator lost its frame registry");
         }
     }

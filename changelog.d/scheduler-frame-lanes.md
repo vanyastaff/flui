@@ -21,7 +21,7 @@
   `current_system_frame_time_stamp`, `current_vsync_time`, `transient_callback_count`,
   `debug_assert_no_transient_callbacks`, `UpdateScheduler::is_in_frame` (`phase().is_in_frame()`
   answers it), and `FrameClock::record_presentation` and `next_presentation_after`. Animation is a
-  `Vsync` controller of the runtime, deferred work an async task (`AsyncDriver::spawn_local`), and
+  `AnimationRegistry` controller of the runtime, deferred work an async task (`AsyncDriver::spawn_local`), and
   per-frame cost `FrameClock`'s `FrameSnapshot`.
 - **`flui-foundation`**: `TaskId`, which only the priority task queue minted.
 - **`flui-protocol`**: protocol 0.26 drops the unsettled reasons `transient_callbacks` and

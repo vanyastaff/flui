@@ -13,7 +13,7 @@ fn closed_presentation_animation_cannot_wake_a_surviving_window() {
         .presentations
         .get(closed)
         .expect("second presentation")
-        .vsync();
+        .animation_registry();
     assert!(runtime.close_presentation_entered(closed));
     let mut sink = ScriptedSink::always_presents();
     let _ = runtime.pump(&mut clock, &mut sink);
@@ -32,8 +32,8 @@ fn closed_presentation_animation_cannot_wake_a_surviving_window() {
         !runtime.scheduler().is_frame_scheduled(),
         "a closed presentation cannot request a sibling's frame"
     );
-    let live_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let live_owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     live_owner.controller().forward().expect("survivor run");
     assert!(
         runtime.scheduler().is_frame_scheduled(),
@@ -59,8 +59,8 @@ fn starting_an_idle_presentation_animation_requests_its_first_frame() {
         "presentation quiesces"
     );
 
-    let owner =
-        AnimationController::builder(Duration::from_millis(100)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&runtime.animation_registry()));
     assert!(
         !runtime.scheduler().is_frame_scheduled(),
         "an idle seat needs no frame"
@@ -85,7 +85,7 @@ fn starting_an_idle_presentation_animation_requests_its_first_frame() {
     let _ = runtime.pump(&mut clock, &mut sink);
     assert_eq!(owner.controller().value(), 1.0);
     assert!(
-        !runtime.vsync().has_running(),
+        !runtime.animation_registry().has_running(),
         "completed run releases frame demand"
     );
 }
@@ -113,10 +113,15 @@ fn agent_playback_drives_independent_windows_and_one_paused_step_frame() {
         assert_eq!(runtime.drain_commands().invoked, 1);
         answer.try_take().expect("answered").expect("valid request")
     };
-    let a_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
-    let b_owner = AnimationController::builder(Duration::from_secs(1))
-        .build_on(Some(&runtime.presentations.get(b).expect("B").vsync()));
+    let a_owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
+    let b_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
+        &runtime
+            .presentations
+            .get(b)
+            .expect("B")
+            .animation_registry(),
+    ));
     a_owner.controller().forward().expect("A run");
     b_owner.controller().forward().expect("B run");
     edit(&a_window, ClockRequest::new().rate(2.0));
@@ -258,8 +263,8 @@ fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
             .clock()
             .produced_count()
     };
-    let owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     owner.controller().forward().expect("run");
     let mut sink = ScriptedSink::always_presents();
     let _ = runtime.render_frame(&mut sink);
@@ -321,8 +326,8 @@ fn gated_presentations_hold_samples_then_catch_up_when_visible() {
     }) {
         let clock = ManualClock::new();
         let runtime = mount_root_on(&clock);
-        let owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&runtime.animation_registry()));
         let controller = owner.controller();
         let run = match kind {
             "repeat" | "finite repeat" => controller.repeat(
@@ -449,7 +454,7 @@ fn table_constraints() -> BoxConstraints {
 }
 
 /// A UI runtime with a minimal root widget already attached -- this
-/// module's own copy: `frame_pipeline_and_vsync::mount_root` is
+/// module's own copy: `frame_pipeline_and_registry::mount_root` is
 /// private to that sibling module.
 fn mount_root_here() -> UiRuntime {
     let ui_runtime = UiRuntime::for_test();
@@ -535,7 +540,7 @@ fn segment_runs_iff_woken_or_has_pending_work_over_the_full_table() {
 ///
 /// Drives `render_frame`, not the bare `draw_frame_entered`: the
 /// continuation-wake check runs AFTER `mark_rendered()`, inside
-/// `render_frame`, not inside `draw_frame_entered`'s vsync loop, because
+/// `render_frame`, not inside `draw_frame_entered`'s registry walk, because
 /// raising the wake before `mark_rendered()` would let the SAME callback
 /// silently clobber it. One consequence, pinned here: the callback that
 /// lifts the throttle and produces ALSO re-arms and wakes again in that
@@ -555,8 +560,8 @@ fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rearm() {
         flui_scheduler::ClockSource::Manual(manual_clock.clone()),
     )
     .expect("runtime");
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&ui_runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
 
@@ -819,8 +824,8 @@ fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
     let mut runtime = mount_root_on(&clock);
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued)
         .holding(std::num::NonZeroUsize::new(2).expect("BUG: two is not zero"));
-    let owner =
-        AnimationController::builder(Duration::from_secs(10)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(10))
+        .build_on(Some(&runtime.animation_registry()));
     owner.controller().forward().expect("fresh run");
     for _ in 1..=3_u64 {
         // Each frame of the animation has something to paint.

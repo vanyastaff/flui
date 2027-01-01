@@ -5,7 +5,7 @@
 //!
 //! The delivery and recovery rows run in the ordinary suite.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::panic::panic_any;
@@ -16,8 +16,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, AnimationSwitch, ConstantAnimation, Curve,
-    DrivenController, ProxyAnimation, StatusCallback, Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, AnimationSwitch,
+    ConstantAnimation, Curve, DrivenController, ProxyAnimation, StatusCallback,
 };
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::testing::child;
@@ -77,7 +77,7 @@ impl Curve for PanicsOnce {
 
 /// A controller running `0 → 1` over one second; with `panic`, its curve
 /// panics with that message on the first interior frame.
-fn running(registry: &Vsync, panic: Option<&'static str>) -> DrivenController {
+fn running(registry: &AnimationRegistry, panic: Option<&'static str>) -> DrivenController {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(registry));
     let controller = owner.controller();
     let _run = match panic {
@@ -211,8 +211,9 @@ fn competing_value_listener_panics_re_raise_the_first() {
 
 #[test]
 fn panicking_continuation_during_dispose_finishes_the_dispose() {
-    let vsync = Vsync::new();
-    let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = AnimationRegistry::new();
+    let mut owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller().clone();
     let run = controller.forward().expect("run starts");
     run.when_complete_or_cancel(|_| panic_any("first"));
@@ -236,7 +237,7 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
         "the controller stays disposed"
     );
     assert!(
-        !vsync.has_running(),
+        !animation_registry.has_running(),
         "a disposed controller holds no frame open"
     );
 }
@@ -271,14 +272,14 @@ fn panicking_status_listener_leaves_the_next_frame_ticking() {
     );
 }
 
-// --- the Vsync walk ------------------------------------------------------------
+// --- the AnimationRegistry walk ------------------------------------------------------------
 
-fn vsync_walk_ticks_siblings_after_a_panicking_controller() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let _first = running(&vsync, Some("first"));
-    let _second = running(&vsync, Some("second"));
-    let sibling = running(&vsync, None);
+fn registry_walk_ticks_siblings_after_a_panicking_controller() {
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let _first = running(&animation_registry, Some("first"));
+    let _second = running(&animation_registry, Some("second"));
+    let sibling = running(&animation_registry, None);
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
@@ -302,11 +303,11 @@ fn vsync_walk_ticks_siblings_after_a_panicking_controller() {
     );
 }
 
-fn vsync_walk_ticks_the_parent_after_a_panicking_child_registry() {
-    let driver = VsyncDriver::new();
-    let parent = driver.vsync().clone();
+fn registry_walk_ticks_the_parent_after_a_panicking_child_registry() {
+    let driver = AnimationRegistryDriver::new();
+    let parent = driver.animation_registry().clone();
     let own = running(&parent, None);
-    let child = Vsync::new();
+    let child = AnimationRegistry::new();
     let _child = parent.attach_child(&child).expect("child attaches");
     let _failing = running(&child, Some("child"));
     driver.tick_all(
@@ -329,11 +330,11 @@ fn vsync_walk_ticks_the_parent_after_a_panicking_child_registry() {
 }
 
 #[test]
-fn vsync_walk_after_a_panic_ticks_every_controller() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let failing = running(&vsync, Some("once"));
-    let sibling = running(&vsync, None);
+fn registry_walk_after_a_panic_ticks_every_controller() {
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let failing = running(&animation_registry, Some("once"));
+    let sibling = running(&animation_registry, None);
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
@@ -385,8 +386,9 @@ fn status_listener_removed_by_an_earlier_listener_is_skipped() {
 }
 
 fn controller_disposed_mid_fan_out_calls_no_further_listener() {
-    let vsync = Vsync::new();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = AnimationRegistry::new();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller().clone();
     let slot: Rc<RefCell<Option<DrivenController>>> = Rc::default();
     let pending = std::rc::Rc::clone(&slot);
@@ -410,7 +412,7 @@ fn controller_disposed_mid_fan_out_calls_no_further_listener() {
         "no listener of a disposed controller is called"
     );
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "callback disposal withdraws the owning seat"
     );
     assert!(matches!(
@@ -452,8 +454,8 @@ fn reversing_on_completed_keeps_commit_order() {
 
 #[test]
 fn reentrant_transitions_keep_the_return_to_the_original_status() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let slot = Rc::new(RefCell::new(Some(controller.clone())));
     let pending = std::rc::Rc::clone(&slot);
@@ -495,8 +497,8 @@ fn reentrant_transitions_keep_the_return_to_the_original_status() {
 
 #[test]
 fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let run = controller.forward().expect("original run");
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -571,8 +573,8 @@ struct Captures {
 }
 
 fn status_failure_drops_removed_captures_and_competing_payloads() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Arc::new(AtomicUsize::new(0));
     let armed = AtomicBool::new(true);
@@ -785,8 +787,8 @@ fn make_wrapper(source: Rc<dyn Animation<f64>>, kind: &str) -> Rc<dyn Animation<
 fn dropping_wrapper_silences_its_tail(kind: &str) {
     for status in [true, false] {
         for failed in [false, true] {
-            let mut lifecycle =
-                AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+            let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+                .build_on(Some(&AnimationRegistry::new()));
             let parent = lifecycle.controller().clone();
             let failure_id = failed.then(|| {
                 if status {
@@ -879,8 +881,8 @@ fn dropping_wrapper_silences_its_tail(kind: &str) {
 }
 
 fn wrapper_keeps_parent_failure_custody(status: bool, kind: &str) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let parent = lifecycle.controller().clone();
     let failure_id = if status {
         Subscription::Status(
@@ -984,7 +986,7 @@ fn relay_retirement_case(inside_child: bool, kind: &str, status: bool, competing
         }
     }
 
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let mut lifecycle =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let source = lifecycle.controller().clone();
@@ -1099,12 +1101,13 @@ fn peer_failure_drops_removed_value_captures() {
 }
 
 fn removed_value_capture_custody(mode: &str) {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     let mut peer_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let peer = peer_owner.controller().clone();
-    let mut driven = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let mut driven =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = driven.controller().clone();
     // Each listener that fails does so once the value has moved: the start of
     // a run notifies value listeners at the rest value (ADR-0425 §2), and the
@@ -1227,8 +1230,8 @@ fn removed_value_capture_custody(mode: &str) {
 }
 
 fn status_failure_drops_a_reentrantly_removed_new_subscription() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Arc::new(AtomicUsize::new(0));
     let armed = AtomicBool::new(true);
@@ -1304,8 +1307,8 @@ fn status_failure_drops_completed_run_captures() {
 }
 
 fn completed_run_capture_custody(explicit: bool) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let drops = Arc::new(AtomicUsize::new(0));
     fail_on_completion(&controller);
@@ -1336,8 +1339,8 @@ fn status_failure_drops_completed_run_waiter() {
 }
 
 fn completed_run_waiter_custody(explicit: bool) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     fail_on_completion(&controller);
     let drops = Arc::new(AtomicUsize::new(0));
@@ -1381,8 +1384,8 @@ fn status_failure_remains_authoritative_over_run_failure() {
 }
 
 fn completed_run_failure_custody(explicit: bool) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     fail_on_completion(&controller);
     let drops = Arc::new(AtomicUsize::new(0));
@@ -1427,9 +1430,9 @@ fn child_failure_drops_the_parents_run_captures() {
 }
 
 fn frame_failure_drops_run_captures(nested: bool) {
-    let driver = VsyncDriver::new();
-    let parent = driver.vsync().clone();
-    let child = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let parent = driver.animation_registry().clone();
+    let child = AnimationRegistry::new();
     let _child = nested.then(|| parent.attach_child(&child).expect("child registry"));
     let failing_owner = AnimationController::builder(Duration::from_secs(1))
         .build_on(Some(if nested { &child } else { &parent }));
@@ -1950,13 +1953,13 @@ fn value_listener_panics_compete() {
 }
 
 #[test]
-fn vsync_walk_contains_a_sibling_panic() {
-    vsync_walk_ticks_siblings_after_a_panicking_controller();
+fn registry_walk_contains_a_sibling_panic() {
+    registry_walk_ticks_siblings_after_a_panicking_controller();
 }
 
 #[test]
-fn vsync_walk_contains_a_child_registry_panic() {
-    vsync_walk_ticks_the_parent_after_a_panicking_child_registry();
+fn registry_walk_contains_a_child_registry_panic() {
+    registry_walk_ticks_the_parent_after_a_panicking_child_registry();
 }
 
 #[test]

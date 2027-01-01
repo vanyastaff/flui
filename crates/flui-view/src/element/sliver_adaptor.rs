@@ -1574,7 +1574,7 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
     }
     type Config = FixedExtentConfig;
 
-    const KIND: &'static str = "SliverFixedExtentList";
+    const KIND: &'static str = "LazyFixedExtentList";
 
     fn create(config: &Self::Config, item_count: usize) -> Self {
         RenderSliverFixedExtentList::new(config.item_extent, item_count)
@@ -1602,9 +1602,9 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
 
 /// A lazily built list whose children all share one main-axis extent: the
 /// index math needs no measurement, so any offset is a multiplication.
-pub type SliverFixedExtentList = SliverMultiBoxAdaptor<RenderSliverFixedExtentList>;
+pub type LazyFixedExtentList = SliverMultiBoxAdaptor<RenderSliverFixedExtentList>;
 
-impl SliverFixedExtentList {
+impl LazyFixedExtentList {
     /// A fixed-extent list of `item_count` children built on demand.
     ///
     /// # Panics
@@ -1624,7 +1624,7 @@ impl SliverFixedExtentList {
     ///
     /// # Panics
     ///
-    /// Panics under the same condition as [`SliverFixedExtentList::new`].
+    /// Panics under the same condition as [`LazyFixedExtentList::new`].
     #[must_use]
     pub fn list(item_extent: f64, children: Vec<BoxedView>) -> Self {
         Self::over(item_extent, &StaticChildren::new(children))
@@ -1634,7 +1634,7 @@ impl SliverFixedExtentList {
     ///
     /// # Panics
     ///
-    /// Panics under the same condition as [`SliverFixedExtentList::new`].
+    /// Panics under the same condition as [`LazyFixedExtentList::new`].
     #[must_use]
     pub fn over(item_extent: f64, children: &Rc<StaticChildren>) -> Self {
         Self::new(item_extent, 0, Rc::new(|_| None)).over_static_children(children)

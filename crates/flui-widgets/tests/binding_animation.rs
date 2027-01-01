@@ -104,7 +104,7 @@ pub(crate) fn a_fade_shows_a_source_whose_first_read_failed_at_the_next_update()
 pub(crate) fn registered_controller_advances_fade_opacity_frame_to_frame() {
     let mut t = in_window(SizedBox::shrink(), 100, 50);
     let owner = AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&t.platform().vsync()));
+        .build_on(Some(&t.platform().animation_registry()));
     let controller = owner.controller();
     // The `Arc<dyn Animation>` handed to the FadeTransition and the clone
     // registered with the binding share the same inner notifier, so a binding

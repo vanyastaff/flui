@@ -31,7 +31,7 @@
 //!
 //! A release starts a `ScrollPhysics` ballistic simulation (or a run to a
 //! [`SnapPolicy`] target) on the scrollable's one
-//! `AnimationController`, registered with the ambient [`VsyncScope`] so the
+//! `AnimationController`, registered with the ambient [`AnimationRegistryScope`] so the
 //! binding ticks it each frame. Each tick is a step of the sequence that
 //! released it. A run that reaches a hard extent with velocity to spare
 //! offers the residual to the chain above (`post_fling`), and an accepting
@@ -67,7 +67,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
+use flui_animation::{
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, DrivenController,
+};
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
@@ -124,8 +126,8 @@ use flui_platform::{
     input::pointer::{ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit},
 };
 use flui_semantics::{ActionOutcome, Reveal, ScrollUnit as SemanticsScrollUnit};
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::environment::GestureArenaScope;
-use flui_view::environment::VsyncScope;
 
 use super::anchored_drag::AnchoredLeaf;
 use super::item_step::{CarriedDetents, ItemStep, StepUnit, WheelSource, wheel_steps};
@@ -215,7 +217,7 @@ pub(crate) type ViewportBuilder = Rc<dyn Fn(ScrollPosition) -> BoxedView>;
 /// subscribes to it directly, marks itself needing layout; no element in
 /// the subtree is dirtied. See this module's docs.
 ///
-/// A `flui_view::environment::VsyncScope` must be above the `Scrollable` in the
+/// A `flui_view::environment::AnimationRegistryScope` must be above the `Scrollable` in the
 /// tree (or provided by the application's binding) for fling, `animate_to` and notched-wheel
 /// animations to advance. There is no wall-clock fallback: the animation
 /// controller is built with `AnimationController::unbounded_without_ticker`
@@ -225,15 +227,15 @@ pub(crate) type ViewportBuilder = Rc<dyn Fn(ScrollPosition) -> BoxedView>;
 /// # Example
 ///
 /// ```rust
-/// use flui_animation::Vsync;
+/// use flui_animation::AnimationRegistry;
 /// use flui_view::ViewExt;
-/// use flui_view::environment::VsyncScope;
+/// use flui_view::environment::AnimationRegistryScope;
 /// use flui_widgets::{ScrollController, ScrollView, Scrollable, SizedBox, SliverToBoxAdapter, Viewport};
 ///
 /// let controller = ScrollController::new();
 ///
-/// let view = VsyncScope::new(
-///     Vsync::new(),
+/// let view = AnimationRegistryScope::new(
+///     AnimationRegistry::new(),
 ///     Scrollable::new(|position| {
 ///         Viewport::new(position, (SliverToBoxAdapter::new().child(SizedBox::new(300.0, 1400.0)),))
 ///             .boxed()
@@ -401,7 +403,7 @@ struct WheelMotion {
 
 /// Persistent state for [`Scrollable`].
 ///
-/// Owns the ballistic fling [`AnimationController`] and its vsync
+/// Owns the ballistic fling [`AnimationController`] and its animation_registry
 /// registration. The fling controller has effectively unbounded value range
 /// (`f64::NEG_INFINITY` → `f64::INFINITY`) so pixel-space simulation values
 /// are never clamped. A value listener on the controller pushes the live pixel
@@ -435,11 +437,11 @@ pub struct ScrollableState {
     /// so pixel-space simulation positions are not clamped to `[0, 1]`.
     ///
     /// Created once in `create_state`; registered with the ambient
-    /// `VsyncScope` in `init_state`; disposed in `dispose`.
+    /// `AnimationRegistryScope` in `init_state`; disposed in `dispose`.
     fling_controller: DrivenController,
     /// Registry identity for the scroll-specific cancel-on-clock-change policy.
     /// The driven controller alone owns its registration.
-    fling_clock: Option<Vsync>,
+    fling_clock: Option<AnimationRegistry>,
     /// Withdraws the path of a run that `fling_clock` no longer moves in real time: nothing else would
     /// stop the screen from going on along it.
     pace_subscription: Option<Subscription>,
@@ -564,7 +566,7 @@ impl StatefulView for Scrollable {
         // clamped — the simulation's own `is_done` terminates the run.
         // Unboundedness is a constructor fact, not a bound value:
         // `without_ticker_bounds` rejects a wide-open pair. No ticker:
-        // `Vsync` drives this controller once registered below.
+        // `AnimationRegistry` drives this controller once registered below.
         let owner = Rc::new(RefCell::new(None));
         let env = Rc::new(OwnerEnv {
             serving: Rc::downgrade(&owner),
@@ -616,9 +618,9 @@ impl StatefulView for Scrollable {
 }
 
 impl ScrollableState {
-    fn bind_vsync(&mut self, ctx: &dyn LifecycleContext) {
-        let incoming = VsyncScope::maybe_of(ctx);
-        if VsyncScope::same_registry(self.fling_clock.as_ref(), incoming.as_ref()) {
+    fn bind_animation_registry(&mut self, ctx: &dyn LifecycleContext) {
+        let incoming = AnimationRegistryScope::maybe_of(ctx);
+        if AnimationRegistryScope::same_registry(self.fling_clock.as_ref(), incoming.as_ref()) {
             return;
         }
         self.fling_clock = incoming;
@@ -917,7 +919,7 @@ impl ViewState<Scrollable> for ScrollableState {
         self.pipeline = ctx.pipeline_owner().map(|cell| cell.downgrade());
         self.env.plane.set_pipeline(self.pipeline.clone());
         self.install_flush_handle(ctx);
-        self.bind_vsync(ctx);
+        self.bind_animation_registry(ctx);
         let arena = GestureArenaScope::of(ctx);
         self.env.sequences.bind(arena.clone());
         *self.env.settings.borrow_mut() = GestureArenaScope::settings_or_default_of(ctx);
@@ -1185,7 +1187,7 @@ impl ViewState<Scrollable> for ScrollableState {
         drop(self.fling_status_subscription.take());
         self.remove_command_listener();
         drop(self.pace_subscription.take());
-        // Release the vsync registration so the binding does not hold a
+        // Release the registration so the binding does not hold a
         // reference to the disposed controller.
         // Detach the ADR-0037 stop hook and drop any not-yet-serviced
         // pending command — without this, the user-held `ScrollController`

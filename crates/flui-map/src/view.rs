@@ -5,7 +5,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_sdk::animation::{Animation as _, AnimationController, DrivenController, Vsync};
+use flui_sdk::animation::{
+    Animation as _, AnimationController, AnimationRegistry, DrivenController,
+};
 use flui_sdk::foundation::{Listenable, Subscription};
 use flui_sdk::geometry::{Offset, Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -15,7 +17,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter, TextSizing};
 use flui_sdk::rendering::objects::StackFit;
 use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::view::BoxedView;
-use flui_sdk::view::environment::{MediaQuery, VsyncScope};
+use flui_sdk::view::environment::{AnimationRegistryScope, MediaQuery};
 use flui_sdk::view::handler::{RefCallback, ValueCallback, ref_callback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::scene::{SceneGestures, SceneInput};
@@ -231,7 +233,7 @@ pub struct MapViewState {
     services: Option<Services>,
     sheet: Rc<RefCell<Option<VisibleTiles>>>,
     comes_in: DrivenController,
-    clock: Option<Vsync>,
+    clock: Option<AnimationRegistry>,
     post_frame: Option<PostFrameHandle>,
 }
 
@@ -282,8 +284,8 @@ impl ViewState<MapView> for MapViewState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.post_frame = ctx.post_frame_handle();
-        let clock = VsyncScope::maybe_of(ctx);
-        if !VsyncScope::same_registry(self.clock.as_ref(), clock.as_ref()) {
+        let clock = AnimationRegistryScope::maybe_of(ctx);
+        if !AnimationRegistryScope::same_registry(self.clock.as_ref(), clock.as_ref()) {
             self.clock = clock;
             if let Err(error) = self.comes_in.rebind(self.clock.as_ref()) {
                 tracing::error!(%error, "the tiles of a map lost their frame registry");

@@ -370,7 +370,7 @@ fn authored_easing_flight(spring: bool) {
     assert_eq!(navigator.route_ids().len(), 1);
     t.replace_root(SizedBox::shrink());
     assert!(
-        t.platform().vsync().is_empty(),
+        t.platform().animation_registry().is_empty(),
         "unmount withdraws the route's owners"
     );
     let samples = (source_samples.get(), destination_samples.get());

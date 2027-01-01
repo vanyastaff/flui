@@ -1,10 +1,10 @@
 //! Controller commands, repeat sampling and delivery through public owning handles.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
-    Animation, AnimationController, AnimationError, AnimationInput, AnimationStatus, Curve,
-    DrivenController, Iterations, MotionClock, RangeDefect, RepeatMode, RepeatSpec, Simulation,
-    ValueRange, Vsync, curves,
+    Animation, AnimationController, AnimationError, AnimationInput, AnimationRegistry,
+    AnimationStatus, Curve, DrivenController, Iterations, MotionClock, RangeDefect, RepeatMode,
+    RepeatSpec, Simulation, ValueRange, curves,
 };
 use flui_foundation::Listenable;
 use std::cell::RefCell;
@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 fn controller(ms: u64) -> (DrivenController, AnimationController) {
-    let owner =
-        AnimationController::builder(Duration::from_millis(ms)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_millis(ms))
+        .build_on(Some(&AnimationRegistry::new()));
     let handle = owner.controller().clone();
     (owner, handle)
 }
@@ -172,7 +172,7 @@ fn bounded_ranges_refuse_infinity_and_unbounded_starts_at_zero() {
     );
     let owner = AnimationController::builder(Duration::from_millis(1))
         .unbounded()
-        .build_on(Some(&Vsync::new()));
+        .build_on(Some(&AnimationRegistry::new()));
     let c = owner.controller();
     assert_eq!(c.value(), 0.0);
     let run = c.animate_to(1.0, None).unwrap();
@@ -243,18 +243,18 @@ impl Simulation for GoesNanMidRun {
 
 #[test]
 fn a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_value() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     let owner = AnimationController::builder(Duration::from_millis(100))
         .unbounded()
-        .build_on(Some(&vsync));
+        .build_on(Some(&animation_registry));
     let c = owner.controller();
     let mut future = c.animate_with(GoesNanMidRun { nan_at: 1.0 }).unwrap();
     let mut clock = MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
     driver.tick_all(&clock.frame(Duration::from_millis(500)));
     assert_eq!(c.value(), 0.5);
-    assert!(vsync.has_running());
+    assert!(animation_registry.has_running());
     driver.tick_all(&clock.frame(Duration::from_secs(1)));
     assert_eq!(
         c.value(),
@@ -262,7 +262,7 @@ fn a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_va
         "a non-finite sample ends at the last finite value"
     );
     assert_eq!(c.status(), AnimationStatus::ForwardSettled);
-    assert!(!vsync.has_running());
+    assert!(!animation_registry.has_running());
     use std::future::Future;
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(
@@ -607,9 +607,11 @@ fn velocity_is_zero_once_set_value_ends_the_run() {
     for bounded in [true, false] {
         let builder = AnimationController::builder(Duration::from_secs(1));
         let owner = if bounded {
-            builder.build_on(Some(&Vsync::new()))
+            builder.build_on(Some(&AnimationRegistry::new()))
         } else {
-            builder.unbounded().build_on(Some(&Vsync::new()))
+            builder
+                .unbounded()
+                .build_on(Some(&AnimationRegistry::new()))
         };
         let c = owner.controller();
         let target = if bounded { None } else { Some(1.0) };
@@ -644,9 +646,9 @@ fn velocity_is_zero_once_set_value_ends_the_run() {
 /// registry nested under the bound one reads the root's phase.
 #[test]
 fn controller_mutation_during_build_is_refused() {
-    let driver = VsyncDriver::new();
-    let root = driver.vsync().clone();
-    let nested = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let root = driver.animation_registry().clone();
+    let nested = AnimationRegistry::new();
     let _seat = root.attach_child(&nested).expect("a fresh registry nests");
     let phase = flui_foundation::BuildPhase::new();
     driver.set_build_phase(Some(phase.clone()));

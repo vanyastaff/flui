@@ -312,7 +312,7 @@ focused editable, later sibling failure, deferred edit and replacement layout
 
 ### A presentation's ratio has one store
 
-`PipelineOwner`, its `PipelineCell` and the presentation's vsync driver share one
+`PipelineOwner`, its `PipelineCell` and the presentation's registry driver share one
 `Rc<Cell<DevicePixelRatio>>`. `PipelineCell::device_pixel_ratio` reads it without
 borrowing the owner, so a reader inside a frame sees the presentation's ratio;
 `PipelineOwner::set_device_pixel_ratio` writes it and republishes semantics, and

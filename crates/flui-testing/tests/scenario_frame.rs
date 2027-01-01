@@ -1179,7 +1179,7 @@ impl StatefulView for Animating {
 impl ViewState<Animating> for AnimatingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.controller
-            .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(flui_view::environment::AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let controller = self.controller.controller();
         *self.kept.borrow_mut() = Some(controller.clone());

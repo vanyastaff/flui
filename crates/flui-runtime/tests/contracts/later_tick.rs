@@ -55,8 +55,8 @@ impl Running {
         (runtime.attach_root_widget(&SizedBox::new(10.0, 10.0))).expect("the root attaches");
         let _ = runtime.pump(&mut host.clone(), &mut sink);
 
-        let owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&runtime.animation_registry()));
         let run = owner.controller().clone();
         let demand = Rc::new(Later(Cell::new(Duration::ZERO)));
         run.set_tick_demand(Some(Rc::clone(&demand) as _));
@@ -103,7 +103,7 @@ impl Running {
 /// Red-check: forget the time once it has come.
 /// ```diff
 /// src/presentation/motion.rs
-/// -        (!waits && self.vsync_driver.vsync().has_running()).then_some(until)
+/// -        (!waits && self.animation_registry_driver.animation_registry().has_running()).then_some(until)
 /// +        (!waits && self.clock.now() < until).then_some(until)
 /// ```
 #[test]

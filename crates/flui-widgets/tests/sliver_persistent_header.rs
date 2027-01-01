@@ -295,7 +295,7 @@ pub(crate) fn an_active_floating_snap_migrates_and_unmounts() {
 fn exercise_floating_snap_migration(pinned: bool) {
     use std::time::Duration;
 
-    use flui_view::environment::VsyncScope;
+    use flui_view::environment::AnimationRegistryScope;
 
     let builds = Rc::new(RefCell::new(Vec::new()));
     let builds_for_delegate = Rc::clone(&builds);
@@ -318,7 +318,11 @@ fn exercise_floating_snap_migration(pinned: bool) {
     })
     .controller(controller.clone());
 
-    let mut t = in_window(VsyncScope::new(old.vsync(), scrollable.clone()), 300, 300);
+    let mut t = in_window(
+        AnimationRegistryScope::new(old.animation_registry(), scrollable.clone()),
+        300,
+        300,
+    );
 
     // Scroll deep: the floating header scrolls away entirely.
     controller.jump_to(200.0).expect("no build is running");
@@ -375,11 +379,17 @@ fn exercise_floating_snap_migration(pinned: bool) {
         before > 0.0 && before < 120.0,
         "snap is in flight: {before}"
     );
-    assert!(old.vsync().has_running(), "a real snap owns frame delivery");
-
-    t.replace_root(VsyncScope::new(next.vsync(), scrollable));
     assert!(
-        old.vsync().is_empty(),
+        old.animation_registry().has_running(),
+        "a real snap owns frame delivery"
+    );
+
+    t.replace_root(AnimationRegistryScope::new(
+        next.animation_registry(),
+        scrollable,
+    ));
+    assert!(
+        old.animation_registry().is_empty(),
         "migration withdraws the preceding seats"
     );
     next.frame(&mut t, Duration::ZERO);
@@ -394,11 +404,11 @@ fn exercise_floating_snap_migration(pinned: bool) {
         advanced < migrated && advanced > 0.0,
         "new registry advances the same unfinished snap: {migrated} -> {advanced}"
     );
-    assert!(next.vsync().has_running());
+    assert!(next.animation_registry().has_running());
 
     t.replace_root(SizedBox::shrink());
     assert!(
-        next.vsync().is_empty(),
+        next.animation_registry().is_empty(),
         "unmount withdraws the active header and scroll owner"
     );
     let retired_builds = builds.borrow().len();
@@ -409,7 +419,7 @@ fn exercise_floating_snap_migration(pinned: bool) {
         "retired snap cannot rebuild its delegate"
     );
     t.finish();
-    assert!(!next.vsync().has_running());
+    assert!(!next.animation_registry().has_running());
 }
 
 // ============================================================================

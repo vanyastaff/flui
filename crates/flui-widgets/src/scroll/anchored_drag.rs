@@ -598,16 +598,16 @@ impl<K: Copy + Eq + 'static> AnchoredDragController<K> {
 /// [`semantics`](Self::semantics), the slider reads its label and the
 /// current anchor's description.
 ///
-/// An ambient `flui_view::environment::VsyncScope` runs the settle.
+/// An ambient `flui_view::environment::AnimationRegistryScope` runs the settle.
 ///
 /// ```
-/// use flui_animation::Vsync;
+/// use flui_animation::AnimationRegistry;
 /// use flui_foundation::geometry::Axis;
 /// use flui_widgets::{
 ///     Alternative, AnchorIntent, AnchoredDrag, AnchoredDragController, ControlSpec,
 ///     DraggableAnchors, GestureAlternatives, GestureCommand, SizedBox, Text,
 /// };
-/// use flui_view::environment::VsyncScope;
+/// use flui_view::environment::AnimationRegistryScope;
 ///
 /// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// enum Row {
@@ -626,8 +626,8 @@ impl<K: Copy + Eq + 'static> AnchoredDragController<K> {
 ///         .control(GestureCommand::new("Hide actions", AnchorIntent::Next), Text::new(">")),
 /// ))
 /// .expect("two distinct labels");
-/// let row = VsyncScope::new(
-///     Vsync::new(),
+/// let row = AnimationRegistryScope::new(
+///     AnimationRegistry::new(),
 ///     AnchoredDrag::new(
 ///         controller.clone(),
 ///         Axis::Horizontal,

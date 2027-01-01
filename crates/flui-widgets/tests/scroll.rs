@@ -34,7 +34,7 @@ use flui_semantics::SemanticsRole;
 use flui_testing::fixture::{Constrain, SharedSignal};
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::{IntoView, ViewExt};
 use flui_widgets::{
     BouncingScrollPhysics, ClampingScrollPhysics, Directionality, DragSlot, GestureDetector,
@@ -874,7 +874,7 @@ fn long_list(controller: &ScrollController) -> SingleChildScrollView {
 /// After a pan gesture ends with sufficient velocity the scroll offset must
 /// continue to advance beyond the release position when the binding pumps
 /// animation frames — confirming that the fling animation controller is wired
-/// to the scroll controller and the vsync is driving it.
+/// to the scroll controller and the registry is driving it.
 #[test]
 pub(crate) fn scrollable_fling_advances_offset_past_release() {
     let controller = ScrollController::new();
@@ -1026,8 +1026,10 @@ pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
 pub(crate) fn an_active_fling_migrates_between_registries() {
     let controller = ScrollController::new();
     let (mut old, mut next) = (Registry::new(), Registry::new());
-    let content = |vsync| VsyncScope::new(vsync, long_list(&controller));
-    let mut t = in_window(content(old.vsync()), 300, 300);
+    let content = |animation_registry| {
+        AnimationRegistryScope::new(animation_registry, long_list(&controller))
+    };
+    let mut t = in_window(content(old.animation_registry()), 300, 300);
     stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
 
     let pixels_at_release = controller.pixels();
@@ -1040,10 +1042,10 @@ pub(crate) fn an_active_fling_migrates_between_registries() {
     );
 
     let before = controller.pixels();
-    assert!(old.vsync().has_running());
-    t.replace_root(content(next.vsync()));
+    assert!(old.animation_registry().has_running());
+    t.replace_root(content(next.animation_registry()));
     assert!(
-        old.vsync().is_empty(),
+        old.animation_registry().is_empty(),
         "fling owner withdraws its old registry seat"
     );
     next.frame(&mut t, Duration::ZERO);
@@ -1053,9 +1055,9 @@ pub(crate) fn an_active_fling_migrates_between_registries() {
         controller.pixels() > before,
         "the transferred fling continues scrolling"
     );
-    assert!(next.vsync().has_running());
+    assert!(next.animation_registry().has_running());
     t.replace_root(SizedBox::shrink());
-    assert!(next.vsync().is_empty());
+    assert!(next.animation_registry().is_empty());
     let retired = controller.pixels();
     next.frame(&mut t, Duration::from_secs(1));
     assert_eq!(
@@ -1950,7 +1952,7 @@ fn even_fling(t: &mut Tester) {
 }
 
 #[test]
-pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
+pub(crate) fn replacing_the_registry_releases_old_seats_and_drives_fresh_contacts() {
     use flui_foundation::geometry::EdgeInsets;
     use flui_widgets::{InteractiveViewer, TransformationController};
 
@@ -1984,7 +1986,11 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
             }
         };
         let (mut first, mut second) = (Registry::new(), Registry::new());
-        let mut t = in_window(VsyncScope::new(first.vsync(), child.clone()), 300, 300);
+        let mut t = in_window(
+            AnimationRegistryScope::new(first.animation_registry(), child.clone()),
+            300,
+            300,
+        );
         even_fling(&mut t);
         let released = pixels();
         advance_scroll_run(&mut first, &mut t);
@@ -1993,7 +1999,10 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
             "{family}: initial owner drives real inertia"
         );
         let before_same = pixels();
-        t.replace_root(VsyncScope::new(first.vsync(), child.clone()));
+        t.replace_root(AnimationRegistryScope::new(
+            first.animation_registry(),
+            child.clone(),
+        ));
         first.frame(&mut t, FRAME);
         if pixels() <= before_same {
             failures.push(format!("{family}: same owner rebuild stopped real inertia"));
@@ -2013,7 +2022,10 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
             }
         }));
         let replacement = flui_foundation::panic::catch(|| {
-            t.replace_root(VsyncScope::new(second.vsync(), child.clone()));
+            t.replace_root(AnimationRegistryScope::new(
+                second.animation_registry(),
+                child.clone(),
+            ));
             if family == "scrollable" && fail_stop {
                 // Clock transfer preserves scrolling. Explicit cancellation
                 // still exercises the one-shot activity failure and recovery.
@@ -2036,7 +2048,10 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
         let replaced = pixels();
         // Repeating the accepted new registry cannot hide a seat left on the
         // old clock after cancellation notified a failing activity observer.
-        t.replace_root(VsyncScope::new(second.vsync(), child));
+        t.replace_root(AnimationRegistryScope::new(
+            second.animation_registry(),
+            child,
+        ));
         assert_eq!(
             pixels(),
             replaced,
@@ -2044,7 +2059,9 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
         );
         first.frame(&mut t, FRAME);
         if pixels() != replaced {
-            failures.push(format!("{family}: retired Vsync still advances content"));
+            failures.push(format!(
+                "{family}: retired AnimationRegistry still advances content"
+            ));
         }
         even_fling(&mut t);
         let fresh_release = pixels();
@@ -2052,7 +2069,7 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
         second.frame(&mut t, FRAME * 2);
         if pixels() <= fresh_release {
             failures.push(format!(
-                "{family}: replacement Vsync cannot drive fresh inertia"
+                "{family}: replacement AnimationRegistry cannot drive fresh inertia"
             ));
         }
         activity_listener.detach();
@@ -2070,8 +2087,8 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
     let controller = TransformationController::new();
     // A registry of the test's own, whose clock can answer the same time twice.
     let mut registry = Registry::new();
-    let content = VsyncScope::new(
-        registry.vsync(),
+    let content = AnimationRegistryScope::new(
+        registry.animation_registry(),
         InteractiveViewer::new(
             crate::common::viewer_alternatives(),
             SizedBox::new(300.0, 300.0),
@@ -2792,16 +2809,17 @@ pub(crate) fn resting_fingers_catch_a_fling_and_leave_wheel_easing() {
 pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
     let scroll = ScrollController::new();
     let (mut old, mut next) = (Registry::new(), Registry::new());
-    let content = |vsync| VsyncScope::new(vsync, long_list(&scroll));
-    let mut t = in_window(content(old.vsync()), 300, 300);
+    let content =
+        |animation_registry| AnimationRegistryScope::new(animation_registry, long_list(&scroll));
+    let mut t = in_window(content(old.animation_registry()), 300, 300);
     t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
     old.frame(&mut t, Duration::ZERO);
     old.frame(&mut t, Duration::from_millis(30));
     let before = scroll.pixels();
     assert!(before > 0.0 && before < 100.0);
-    assert!(old.vsync().has_running());
-    t.replace_root(content(next.vsync()));
-    assert!(old.vsync().is_empty());
+    assert!(old.animation_registry().has_running());
+    t.replace_root(content(next.animation_registry()));
+    assert!(old.animation_registry().is_empty());
     next.frame(&mut t, Duration::ZERO);
     assert!((scroll.pixels() - before).abs() < 1e-8);
     next.frame(&mut t, Duration::from_millis(16));
@@ -2814,7 +2832,7 @@ pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
     assert_eq!(scroll.pixels(), 150.0);
     assert!(!scroll.position().is_scrolling());
     t.replace_root(SizedBox::shrink());
-    assert!(next.vsync().is_empty());
+    assert!(next.animation_registry().is_empty());
     t.finish();
 }
 

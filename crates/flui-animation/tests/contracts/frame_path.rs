@@ -5,7 +5,7 @@
 //! The rows run in child processes: a regression here shows as a deadlock or
 //! an abort, not a failed assertion.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
@@ -97,12 +97,13 @@ fn nested_commit_is_not_overwritten() {
 }
 
 fn dispose_from_a_value_listener_mid_walk() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     let disposed_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let disposed = disposed_owner.controller().clone();
-    let sibling_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let sibling_owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let sibling = sibling_owner.controller();
     let mut run = disposed.forward().expect("run starts");
     let _sibling_run = sibling.forward().expect("run starts");
@@ -142,11 +143,12 @@ fn dispose_from_a_value_listener_mid_walk() {
 }
 
 fn last_owner_released_from_its_own_listener_mid_walk() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let first_owner =
-        AnimationController::builder(Duration::from_millis(500)).build_on(Some(&vsync));
-    let second_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let first_owner = AnimationController::builder(Duration::from_millis(500))
+        .build_on(Some(&animation_registry));
+    let second_owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let first = first_owner.controller().clone();
     let second = second_owner.controller();
     let _first_run = first.forward().expect("run starts");
@@ -178,8 +180,8 @@ fn last_owner_released_from_its_own_listener_mid_walk() {
         before,
         "a controller released earlier in the walk is not ticked"
     );
-    assert_eq!(vsync.len(), 0);
-    assert!(!vsync.has_running());
+    assert_eq!(animation_registry.len(), 0);
+    assert!(!animation_registry.has_running());
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.75)),
     );

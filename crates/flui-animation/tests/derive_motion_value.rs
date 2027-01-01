@@ -7,7 +7,7 @@
 // Scalar round-trip assertions use exactly representable f64 values.
 // Color conversion has its own representation and precision contract.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{Keyframes, Linear, MotionValue};
 use flui_foundation::geometry::Lerp;
 use flui_foundation::geometry::Offset;
@@ -94,8 +94,8 @@ fn nested_values_retarget_on_one_registered_motion() {
     use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SharedCurve};
     use std::time::Duration;
 
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
     let mut clock = MotionClock::new();
     let mut owner = AnimatedValue::try_new(
         NestedAppearance(
@@ -109,7 +109,7 @@ fn nested_values_retarget_on_one_registered_motion() {
             duration: Duration::from_secs(1),
             curve: SharedCurve::new(Linear),
         },
-        Some(&vsync),
+        Some(&animation_registry),
     )
     .expect("finite nested value");
     let first = owner
@@ -167,8 +167,8 @@ fn nested_springs_keep_each_fields_rest_units() {
     use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SpringDescription};
     use std::time::Duration;
 
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     let mut clock = MotionClock::new();
     let motion = MotionSpec::Spring(
         SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),

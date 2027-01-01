@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use flui_animation::{
-    AnimatedValue, Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate,
+    AnimatedValue, Animation, AnimationRegistry, AnimationRegistryUpdate, MotionSpec, MotionUpdate,
+    MotionValue,
 };
 use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_painting::Alignment;
@@ -13,7 +14,7 @@ use flui_view::{Child, IntoView, ViewState};
 use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::property_motion::{PropertyMotion, observed_property};
 use crate::{Align, AnimatedBuilder};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// Animates the [`Alignment`] of its child within itself whenever a new
 /// alignment is given.
@@ -21,7 +22,7 @@ use flui_view::environment::VsyncScope;
 /// The first build rests at its configured values. Later targets retain the
 /// displayed alignment and factor velocities, using curve or spring motion.
 /// Unchanged properties keep their existing trajectories and deadlines.
-/// Driven by a binding under a [`VsyncScope`].
+/// Driven by a binding under an [`AnimationRegistryScope`].
 #[derive(Clone, StatefulView)]
 pub struct AnimatedAlign {
     alignment: Alignment,
@@ -103,7 +104,7 @@ pub struct AnimatedAlignState {
     width_factor: PropertyMotion<f64>,
     height_factor: PropertyMotion<f64>,
     notifications: Rc<ChangeNotifier>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     child: Child,
 }
 
@@ -145,7 +146,7 @@ impl StatefulView for AnimatedAlign {
             )
             .expect("BUG: initial height factor was made finite"),
             notifications,
-            vsync: None,
+            animation_registry: None,
             child: self.child.clone(),
         }
     }
@@ -153,12 +154,13 @@ impl StatefulView for AnimatedAlign {
 
 impl ViewState<AnimatedAlign> for AnimatedAlignState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        if let Err(error) = VsyncUpdate::run(|update| {
-            update.rebind(&mut self.alignment, self.vsync.as_ref());
-            self.width_factor.stage_binding(update, self.vsync.as_ref());
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
+            update.rebind(&mut self.alignment, self.animation_registry.as_ref());
+            self.width_factor
+                .stage_binding(update, self.animation_registry.as_ref());
             self.height_factor
-                .stage_binding(update, self.vsync.as_ref());
+                .stage_binding(update, self.animation_registry.as_ref());
         }) {
             tracing::error!(%error, "alignment animation has no clock");
         }
@@ -209,14 +211,14 @@ impl ViewState<AnimatedAlign> for AnimatedAlignState {
                     new_view.width_factor,
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )?);
                 height_relay.set(self.height_factor.stage(
                     update,
                     new_view.height_factor,
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )?);
                 Ok(())
             },

@@ -2395,12 +2395,12 @@ fn harness_pinned_persistent_header_paints_the_room_it_takes_over_a_short_child(
 #[test]
 fn harness_floating_header_snaps_open_when_released_past_half() {
     use ScrollDirection::{Forward, Idle, Reverse};
-    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{Animation, MotionClock, SharedCurve, curves};
     use std::time::Duration;
 
     let axis = AxisDirection::TopToBottom;
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let mut elapsed = 0;
     let mut tick = |run: &mut FrameRun, millis: u64| {
@@ -2436,8 +2436,10 @@ fn harness_floating_header_snaps_open_when_released_past_half() {
         });
         run
     };
-    let controller =
-        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+    let controller = || {
+        AnimationController::builder(Duration::from_millis(1))
+            .build_on(Some(driver.animation_registry()))
+    };
 
     // 30 of 50 shows: past half, the header snaps open over 100 ms while the
     // offset stays.
@@ -2808,7 +2810,7 @@ fn harness_resizing_header_drops_a_poisoned_intrinsic() {
 /// - a `Stop` admitted before that layout drops the owed settle.
 #[test]
 fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout() {
-    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{Animation, MotionClock, SharedCurve, curves};
     use flui_objects::{
         RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
@@ -2816,7 +2818,7 @@ fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_lay
     use flui_rendering::view::ScrollDirection::{Forward, Reverse};
     use std::time::Duration;
 
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let mut elapsed = 0;
     let mut tick = |run: &mut FrameRun, millis: u64| {
@@ -2824,8 +2826,10 @@ fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_lay
         driver.tick_all(&clock.frame(Duration::from_millis(elapsed)));
         run.pump();
     };
-    let controller =
-        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+    let controller = || {
+        AnimationController::builder(Duration::from_millis(1))
+            .build_on(Some(driver.animation_registry()))
+    };
     let scrolled = |pixels: f64, direction: ScrollDirection| -> ScrollPosition {
         let (position, writer) = ScrollPosition::with_writer(pixels);
         writer.set_is_scrolling(direction != ScrollDirection::Idle);

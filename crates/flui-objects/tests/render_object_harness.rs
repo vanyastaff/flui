@@ -275,7 +275,7 @@ mod wrapper_impacts;
 
 use std::{any::Any, cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
@@ -7018,7 +7018,7 @@ fn harness_animated_transform_tick_dirty_marking() {
 /// completes a rest transition (`1/ω`) later on a ratio-3 presentation too.
 #[test]
 fn a_translation_fraction_rests_within_a_thousandth() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     driver.set_device_pixel_ratio(
         flui_foundation::geometry::DevicePixelRatio::try_new(3.0).expect("a ratio in range"),
     );
@@ -7028,7 +7028,7 @@ fn a_translation_fraction_rests_within_a_thousandth() {
     let mut value = flui_animation::AnimatedValue::try_new(
         TranslationFraction::ZERO,
         MotionSpec::Spring(spring),
-        Some(driver.vsync()),
+        Some(driver.animation_registry()),
     )
     .expect("finite value");
     let run = value
@@ -17205,17 +17205,17 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
 // ============================================================================
 //
 // Every test below owns the `SizeMotion` (as the `AnimatedSize` view would),
-// registered with its own `Vsync`, and drives it across frames with
-// `VsyncDriver::tick_all` at deterministic virtual times, with no `thread::sleep`.
+// registered with its own `AnimationRegistry`, and drives it across frames with
+// `AnimationRegistryDriver::tick_all` at deterministic virtual times, with no `thread::sleep`.
 // The first tick of a run anchors its epoch. `run.pump()` only re-runs the
 // render pipeline; it does not itself advance the run, so a
 // value-listener-driven `mark_needs_layout` (buffered by `attach`) is drained
 // on the very next `pump()`/`run_frame()` after a tick.
 
 /// A size owner and the driver and clock that drive it.
-fn animated_size_motion() -> (SizeMotion, VsyncDriver, MotionClock) {
-    let driver = VsyncDriver::new();
-    let size = SizeMotion::new(Some(driver.vsync()));
+fn animated_size_motion() -> (SizeMotion, AnimationRegistryDriver, MotionClock) {
+    let driver = AnimationRegistryDriver::new();
+    let size = SizeMotion::new(Some(driver.animation_registry()));
     (size, driver, MotionClock::new())
 }
 
@@ -17227,7 +17227,7 @@ fn linear_run() -> MotionSpec {
     }
 }
 
-fn tick_size(driver: &VsyncDriver, clock: &mut MotionClock, millis: u64) {
+fn tick_size(driver: &AnimationRegistryDriver, clock: &mut MotionClock, millis: u64) {
     driver.tick_all(&clock.frame(Duration::from_millis(millis)));
 }
 
@@ -17398,7 +17398,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
     assert_eq!(completions.get(), 1, "the run completed once");
     assert!(owner.borrow().is_none(), "the hook released the owner");
     assert!(
-        driver.vsync().is_empty(),
+        driver.animation_registry().is_empty(),
         "releasing the owner withdrew its seat"
     );
     run.pump();
@@ -17489,7 +17489,7 @@ fn armed_motion() -> (MotionSpec, Arc<std::sync::atomic::AtomicBool>) {
 }
 
 /// Mounts a box whose 10 -> 50 resize is a quarter through its linear run.
-fn animated_size_mid_flight() -> (SizeMotion, VsyncDriver, MotionClock, FrameRun) {
+fn animated_size_mid_flight() -> (SizeMotion, AnimationRegistryDriver, MotionClock, FrameRun) {
     let (size, driver, mut clock) = animated_size_motion();
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedSize::new(
@@ -17561,7 +17561,7 @@ fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
     // The size lands after the layout, and its tick is the last.
     run.pump();
     run.pump_idle_frames(2);
-    assert!(!driver.vsync().has_running(), "nothing runs");
+    assert!(!driver.animation_registry().has_running(), "nothing runs");
 
     give_motion(&mut run, &size, linear_run());
     run.pump();
@@ -17610,7 +17610,10 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
         };
 
         assert_eq!(grow(&mut run, 11.0), Size::new(10.0, 10.0));
-        assert!(driver.vsync().has_running(), "the first change is animated");
+        assert!(
+            driver.animation_registry().has_running(),
+            "the first change is animated"
+        );
         for frame in 1..frames {
             let extent = 11.0 + f64::from(frame);
             assert_eq!(
@@ -17618,7 +17621,10 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
                 Size::new(extent, extent),
                 "frame {frame} of {frames}"
             );
-            assert!(!driver.vsync().has_running(), "frame {frame} of {frames}");
+            assert!(
+                !driver.animation_registry().has_running(),
+                "frame {frame} of {frames}"
+            );
         }
 
         // The child rests.
@@ -17671,9 +17677,10 @@ fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
     };
     size.rebind(None).expect("nothing is registered");
     assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
-    size.rebind(Some(driver.vsync())).expect("a seat is free");
+    size.rebind(Some(driver.animation_registry()))
+        .expect("a seat is free");
     assert_eq!(resized(60.0), 30.0, "with one it is on its way");
-    assert!(driver.vsync().has_running());
+    assert!(driver.animation_registry().has_running());
 }
 
 /// A curve that panics while the owner is taken out for a motion change
@@ -17718,7 +17725,7 @@ fn harness_render_animated_size_retries_a_refused_motion() {
     run.pump();
     tick_size(&driver, &mut clock, 200);
     assert!(
-        driver.vsync().has_running(),
+        driver.animation_registry().has_running(),
         "the one-second motion replaced the 100 ms run"
     );
 }
@@ -17728,9 +17735,9 @@ fn harness_render_animated_size_retries_a_refused_motion() {
 #[test]
 fn harness_render_animated_size_retries_a_resize_whose_curve_panicked() {
     let (motion, armed) = armed_motion();
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(Some(driver.vsync()));
+    let size = SizeMotion::new(Some(driver.animation_registry()));
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedSize::new(size.handle(), motion)))
             .label("root")
@@ -18591,9 +18598,9 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
                 ),
             ];
             for (case, scrolls, direction, snaps) in cases {
-                let driver = VsyncDriver::new();
+                let driver = AnimationRegistryDriver::new();
                 let controller = AnimationController::builder(Duration::from_millis(100))
-                    .build_on(Some(driver.vsync()));
+                    .build_on(Some(driver.animation_registry()));
                 let header = <$header>::new(40.0, 120.0, Some(controller.controller().clone()))
                     .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
                         SharedCurve::new(curves::LINEAR),

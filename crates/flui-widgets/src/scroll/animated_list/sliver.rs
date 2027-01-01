@@ -12,7 +12,8 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use flui_animation::{
-    AnimationController, DrivenController, MotionSpec, Stagger, Vsync, VsyncUpdate,
+    AnimationController, AnimationRegistry, AnimationRegistryUpdate, DrivenController, MotionSpec,
+    Stagger,
 };
 use flui_foundation::{CreationSite, ValueKey, ViewKey};
 use flui_objects::{Placement, PlacementSlot};
@@ -24,7 +25,7 @@ use super::roster::{BuilderEntry, Entry, ItemBuilder, Items, Source, merge};
 use crate::motion::{Animate, Effects, Transition, Trigger};
 use crate::scroll::sliver_list::wrap_in_repaint_boundary;
 use crate::scroll::{SliverGrid, SliverList};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// The per-item extent a list estimates before it measures its items.
 const DEFAULT_ITEM_EXTENT_ESTIMATE: f64 = 48.0;
@@ -263,7 +264,7 @@ pub struct SliverAnimatedListState<T, K> {
     generation: Cell<u64>,
     /// The placement clock, restarted by the sliver's layout.
     clock: DrivenController,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     rebuild: RebuildHandle,
     /// Whether the mount frame's staggered entrance still plays for an item
     /// built now.
@@ -313,7 +314,7 @@ where
             roster: RefCell::new(roster),
             generation: Cell::new(0),
             clock,
-            vsync: None,
+            animation_registry: None,
             rebuild: ctx.rebuild_handle(),
             entrance_open: Rc::new(Cell::new(staggered)),
         }
@@ -325,16 +326,16 @@ where
     T: 'static,
     K: Clone + Eq + Hash + fmt::Debug + 'static,
 {
-    /// Bind every driver and the clock to `vsync` in one update.
+    /// Bind every driver and the clock to `animation_registry` in one update.
     fn rebind(&mut self) {
-        let vsync = self.vsync.clone();
+        let animation_registry = self.animation_registry.clone();
         let roster = self.roster.get_mut();
         let clock = &mut self.clock;
-        if let Err(error) = VsyncUpdate::run(|update| {
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for entry in roster.iter_mut() {
-                update.rebind_controller(entry.driver_mut(), vsync.as_ref());
+                update.rebind_controller(entry.driver_mut(), animation_registry.as_ref());
             }
-            update.rebind_controller(clock, vsync.as_ref());
+            update.rebind_controller(clock, animation_registry.as_ref());
         }) {
             tracing::error!(%error, "an animated list lost its frame registry");
         }
@@ -381,7 +382,7 @@ where
                         &view.motion.transition,
                         true,
                         None,
-                        self.vsync.as_ref(),
+                        self.animation_registry.as_ref(),
                     );
                     entry.watch(self.rebuild.clone());
                     entry
@@ -431,7 +432,7 @@ where
         for entry in self.roster.get_mut() {
             entry.watch(self.rebuild.clone());
         }
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
         if self.entrance_open.get() {
             // The mount frame's items play the entrance; anything built
@@ -449,7 +450,7 @@ where
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.rebind();
     }
 

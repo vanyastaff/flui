@@ -1,15 +1,15 @@
-error[E0432]: unresolved import `flui::animation::__runtime::VsyncDriver`
+error[E0432]: unresolved import `flui::animation::__runtime::AnimationRegistryDriver`
  --> tests/ui/thread_boundary/facade_animation_runtime_is_private.rs:4:9
   |
-4 |     use flui::animation::__runtime::VsyncDriver;
+4 |     use flui::animation::__runtime::AnimationRegistryDriver;
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------
   |                                     |
-  |                                     no `VsyncDriver` in `animation::__runtime`
+  |                                     no `AnimationRegistryDriver` in `animation::__runtime`
 
 error[E0603]: module `__runtime` is private
  --> tests/ui/thread_boundary/facade_animation_runtime_is_private.rs:4:26
   |
-4 |     use flui::animation::__runtime::VsyncDriver;
+4 |     use flui::animation::__runtime::AnimationRegistryDriver;
   |                          ^^^^^^^^^ private module
   |
 note: the module `__runtime` is defined here

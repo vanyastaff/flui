@@ -817,14 +817,14 @@ fn rejected_viewport_resize_preserves_the_fractional_page() {
 
 #[test]
 fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
-    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::__runtime::AnimationRegistryDriver;
     use flui_animation::{MotionClock, SharedCurve, curves};
     use flui_objects::{RenderAnimatedSize, SizeMotion};
     use std::time::Duration;
 
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(Some(driver.vsync()));
+    let size = SizeMotion::new(Some(driver.animation_registry()));
     let motion = flui_animation::MotionSpec::Curve {
         duration: Duration::from_secs(1),
         curve: SharedCurve::new(curves::LINEAR),
@@ -849,7 +849,10 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     let committed = inspect::box_geometry(&owner, root);
     driver.tick_all(&clock.frame(Duration::ZERO));
     driver.tick_all(&clock.frame(Duration::from_millis(20)));
-    assert!(driver.vsync().has_running(), "the resize run is in flight");
+    assert!(
+        driver.animation_registry().has_running(),
+        "the resize run is in flight"
+    );
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 400.0))));
     flui_rendering::testing::update_render_object::<RenderParagraph>(
         &mut owner,
@@ -864,7 +867,7 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     assert_eq!(inspect::box_geometry(&owner, root), committed);
     driver.tick_all(&clock.frame(Duration::from_millis(40)));
     assert!(
-        driver.vsync().has_running(),
+        driver.animation_registry().has_running(),
         "rejected child layout cannot stop accepted animation"
     );
     flui_rendering::testing::update_render_object::<RenderParagraph>(

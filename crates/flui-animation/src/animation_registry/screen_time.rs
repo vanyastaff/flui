@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::Vsync;
+use super::AnimationRegistry;
 
 /// The times of a presentation's frames and of what its window shows between them, each since the
 /// epoch of the presentation's clock, on which motion stated ahead of a frame is drawn
@@ -21,10 +21,10 @@ pub trait ScreenTime {
     fn shown(&self) -> Option<Duration>;
 }
 
-impl Vsync {
+impl AnimationRegistry {
     /// The times of the presentation this registry ticks for: those its
-    /// [`VsyncDriver`](super::VsyncDriver) was given, or its parent's. `None` on a closed registry and
-    /// where no presentation gave any.
+    /// [`AnimationRegistryDriver`](super::AnimationRegistryDriver) was given, or its parent's.
+    /// `None` on a closed registry and where no presentation gave any.
     #[must_use]
     pub fn screen_time(&self) -> Option<Rc<dyn ScreenTime>> {
         let mut registry = Rc::clone(&self.inner);
@@ -43,7 +43,8 @@ impl Vsync {
         }
     }
 
-    /// See [`VsyncDriver::set_screen_time`](super::VsyncDriver::set_screen_time).
+    /// See
+    /// [`AnimationRegistryDriver::set_screen_time`](super::AnimationRegistryDriver::set_screen_time).
     pub(crate) fn set_screen_time(&self, times: Rc<dyn ScreenTime>) {
         let outgoing = self.inner.borrow_mut().screen_time.replace(times);
         drop(outgoing);

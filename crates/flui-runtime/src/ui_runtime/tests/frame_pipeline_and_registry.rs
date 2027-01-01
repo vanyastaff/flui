@@ -115,7 +115,7 @@ fn the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipel
 
 // ---- Gesture-arena / pointer dispatch --------------------------------
 
-// ---- Vsync wiring (production frame continuation) -------------------
+// ---- AnimationRegistry wiring (production frame continuation) -------------------
 
 /// A frame timestamp earlier than the previous pump (or earlier than the UI
 /// runtime's own start) holds the presentation's animation time: the running
@@ -137,8 +137,8 @@ fn a_backwards_frame_time_holds_the_animation() {
         .expect("attach succeeds");
     let start = ui_runtime.start;
     let mut sink = ScriptedSink::always_presents();
-    let owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&ui_runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
 
@@ -166,7 +166,7 @@ fn a_backwards_frame_time_holds_the_animation() {
         );
         assert!(controller.is_animating(), "{case}: the run keeps running");
         assert!(
-            ui_runtime.vsync().has_running(),
+            ui_runtime.animation_registry().has_running(),
             "{case}: the run still demands frames"
         );
     }
@@ -282,7 +282,7 @@ fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() {
 /// sets all three, a metrics change sets all three, and a metrics change whose
 /// surface resize panics sets none.
 #[test]
-fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
+fn the_pipeline_and_the_registry_share_the_presentation_ratio() {
     use crate::owner::WindowObservation;
     use flui_foundation::PresentationAddress;
     use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
@@ -294,8 +294,8 @@ fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
             .renderer()
             .root_pipeline_owner()
             .device_pixel_ratio();
-        let vsync = presentation.vsync().device_pixel_ratio();
-        assert_eq!(pipeline, vsync, "the pipeline and the registry agree");
+        let registry = presentation.animation_registry().device_pixel_ratio();
+        assert_eq!(pipeline, registry, "the pipeline and the registry agree");
         let media = ui_runtime
             .media_query_for(id)
             .expect("installed")

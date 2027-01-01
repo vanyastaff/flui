@@ -216,13 +216,13 @@ paint again, so it runs at the start and at the end of the motion. A hit meets t
 clip carries nothing.
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of
-`MotionTrack`, and runs move with the frame clock now (`Vsync::runs_in_real_time`: no registry above
+`MotionTrack`, and runs move with the frame clock now (`AnimationRegistry::runs_in_real_time`: no registry above
 is muted, the motion clock is at its own rate, motion is not reduced and the host scales no
 duration). Any other run is an animation of the UI thread, by the same formula.
 
 A run that ends may keep the form it began in. One that never ends would keep it for good, so a widget
 states a motion that repeats through a `RepeatingMotion` (`flui-widgets`): it is a track while runs move
-with the frame clock and an `AnimationController` otherwise, and `Vsync::listen_pace`, which tells of
+with the frame clock and an `AnimationController` otherwise, and `AnimationRegistry::listen_pace`, which tells of
 each change that may alter that answer, has it go from one to the other at the phase shown. While it
 is a track the tree makes no frame of it, however long it runs, and a busy UI thread does not stop it.
 

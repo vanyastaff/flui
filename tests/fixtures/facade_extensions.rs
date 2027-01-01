@@ -128,7 +128,7 @@ impl StatefulView for MotionCard {
     type State = MotionCardState;
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         use flui::animation::{AnimatedValue, Linear, MotionSpec, SharedCurve};
-        let vsync = flui::view::environment::VsyncScope::maybe_of(ctx);
+        let animation_registry = flui::view::environment::AnimationRegistryScope::maybe_of(ctx);
         let owner = AnimatedValue::try_new(
             CardMotion(
                 Appearance {
@@ -141,7 +141,7 @@ impl StatefulView for MotionCard {
                 duration: Duration::from_secs(1),
                 curve: SharedCurve::new(Linear),
             },
-            vsync.as_ref(),
+            animation_registry.as_ref(),
         )
         .expect("finite custom motion");
         let animation = owner.animation();

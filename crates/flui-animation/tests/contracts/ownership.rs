@@ -6,7 +6,7 @@
 //! The contract rows run in the ordinary suite. Hook rows use child processes
 //! to contain a possible deadlock without hanging the parent runner.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,25 +15,25 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, AnimationSwitch, CurvedAnimation,
-    ProxyAnimation, RepeatMode, ReverseAnimation, Tween, TweenAnimation, Vsync, curves,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, AnimationSwitch,
+    CurvedAnimation, ProxyAnimation, RepeatMode, ReverseAnimation, Tween, TweenAnimation, curves,
 };
 use flui_foundation::testing::child;
 use flui_foundation::{ChangeNotifier, Listenable};
 
 static_assertions::assert_not_impl_any!(AnimationController: Send, Sync);
 static_assertions::assert_not_impl_any!(flui_animation::AnimationRunFuture: Send, Sync);
-static_assertions::assert_not_impl_any!(Vsync: Send, Sync);
+static_assertions::assert_not_impl_any!(AnimationRegistry: Send, Sync);
 static_assertions::assert_not_impl_any!(ChangeNotifier: Send, Sync);
 
 #[test]
 fn second_parent_cannot_apply_its_motion_policy_to_an_existing_owner() {
     use flui_animation::{AnimatedValue, MotionClock, MotionOverride, MotionSpec, SharedCurve};
-    let normal_driver = VsyncDriver::new();
-    let normal = normal_driver.vsync().clone();
-    let reduced_driver = VsyncDriver::new();
-    let reduced = reduced_driver.vsync().clone();
-    let child = Vsync::new();
+    let normal_driver = AnimationRegistryDriver::new();
+    let normal = normal_driver.animation_registry().clone();
+    let reduced_driver = AnimationRegistryDriver::new();
+    let reduced = reduced_driver.animation_registry().clone();
+    let child = AnimationRegistry::new();
     normal.attach_child(&child).expect("first parent");
     let admission = reduced.attach_child(&child);
     let mut normal_clock = MotionClock::new();
@@ -56,7 +56,7 @@ fn second_parent_cannot_apply_its_motion_policy_to_an_existing_owner() {
     reduced_driver.tick_all(&reduced_clock.frame(Duration::from_millis(250)));
     assert_eq!(
         (
-            admission == Err(flui_animation::VsyncRegistrationError::AlreadyAttached),
+            admission == Err(flui_animation::AnimationRegistrationError::AlreadyAttached),
             value.value(),
             run.is_pending()
         ),
@@ -72,7 +72,7 @@ fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
     use std::rc::Rc;
 
     struct Capture {
-        parent: Vsync,
+        parent: AnimationRegistry,
         events: Rc<RefCell<Vec<&'static str>>>,
         name: &'static str,
         fail: bool,
@@ -94,15 +94,15 @@ fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
         (false, true, true),
         (true, true, true),
     ] {
-        let parent_driver = Rc::new(VsyncDriver::new());
-        let parent = parent_driver.vsync().clone();
-        let first = Vsync::new();
+        let parent_driver = Rc::new(AnimationRegistryDriver::new());
+        let parent = parent_driver.animation_registry().clone();
+        let first = AnimationRegistry::new();
         parent.attach_child(&first).expect("first registry");
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut seats = Vec::new();
         for name in ["second", "third"] {
-            let child_driver = VsyncDriver::new();
-            let child = child_driver.vsync().clone();
+            let child_driver = AnimationRegistryDriver::new();
+            let child = child_driver.animation_registry().clone();
             let capture = Capture {
                 parent: parent.clone(),
                 events: events.clone(),
@@ -177,9 +177,9 @@ fn duplicate_child_is_refused() {
     use flui_animation::MotionClock;
     use std::cell::Cell;
     use std::rc::Rc;
-    let driver = VsyncDriver::new();
-    let parent = driver.vsync().clone();
-    let child = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let parent = driver.animation_registry().clone();
+    let child = AnimationRegistry::new();
     let first = parent.attach_child(&child).expect("first admission");
     let duplicate = parent.attach_child(&child);
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&child));
@@ -195,7 +195,7 @@ fn duplicate_child_is_refused() {
     driver.tick_all(&clock.frame(Duration::from_millis(250)));
     assert_eq!(
         (
-            duplicate == Err(flui_animation::VsyncRegistrationError::AlreadyAttached),
+            duplicate == Err(flui_animation::AnimationRegistrationError::AlreadyAttached),
             samples.get()
         ),
         (true, 1),
@@ -214,18 +214,18 @@ fn duplicate_child_is_refused() {
 
 #[test]
 fn cycles_are_refused_without_changing_the_tree() {
-    use flui_animation::{MotionClock, VsyncRegistrationError};
-    let root_driver = VsyncDriver::new();
-    let root = root_driver.vsync().clone();
-    let middle = Vsync::new();
-    let leaf_driver = VsyncDriver::new();
-    let leaf = leaf_driver.vsync().clone();
+    use flui_animation::{AnimationRegistrationError, MotionClock};
+    let root_driver = AnimationRegistryDriver::new();
+    let root = root_driver.animation_registry().clone();
+    let middle = AnimationRegistry::new();
+    let leaf_driver = AnimationRegistryDriver::new();
+    let leaf = leaf_driver.animation_registry().clone();
     root.attach_child(&middle).expect("middle");
     middle.attach_child(&leaf).expect("leaf");
     for (parent, child) in [(&root, &root), (&leaf, &root), (&leaf, &middle)] {
         assert_eq!(
             parent.attach_child(child),
-            Err(VsyncRegistrationError::WouldCycle)
+            Err(AnimationRegistrationError::WouldCycle)
         );
     }
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&leaf));
@@ -240,19 +240,19 @@ fn cycles_are_refused_without_changing_the_tree() {
     leaf_driver.prepare_close().finish();
     assert_eq!(
         root.attach_child(&leaf),
-        Err(VsyncRegistrationError::Closed)
+        Err(AnimationRegistrationError::Closed)
     );
 }
 
 #[test]
 fn a_surviving_child_can_move_after_parent_release() {
     use flui_animation::MotionClock;
-    let child = Vsync::new();
-    let old = Vsync::new();
+    let child = AnimationRegistry::new();
+    let old = AnimationRegistry::new();
     let old_seat = old.attach_child(&child).expect("first parent");
     drop(old);
-    let driver = VsyncDriver::new();
-    let new = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let new = driver.animation_registry().clone();
     let new_seat = new
         .attach_child(&child)
         .expect("expired parent is not an attachment");
@@ -268,11 +268,11 @@ fn a_surviving_child_can_move_after_parent_release() {
 
 #[test]
 fn a_failed_attachment_wake_rolls_back_before_recovery() {
-    use flui_animation::{MotionClock, VsyncRegistrationError};
+    use flui_animation::{AnimationRegistrationError, MotionClock};
     use std::rc::Rc;
-    let parent_driver = VsyncDriver::new();
-    let parent = parent_driver.vsync().clone();
-    let child = Vsync::new();
+    let parent_driver = AnimationRegistryDriver::new();
+    let parent = parent_driver.animation_registry().clone();
+    let child = AnimationRegistry::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&child));
     let run = owner
         .controller()
@@ -281,8 +281,8 @@ fn a_failed_attachment_wake_rolls_back_before_recovery() {
     let observed = child.clone();
     parent_driver.set_frame_requester(Some(Rc::new(move || {
         assert_eq!(
-            Vsync::new().attach_child(&observed),
-            Err(VsyncRegistrationError::AlreadyAttached),
+            AnimationRegistry::new().attach_child(&observed),
+            Err(AnimationRegistrationError::AlreadyAttached),
             "the first attachment commits before its wake"
         );
         panic!("attachment wake failure");
@@ -294,8 +294,8 @@ fn a_failed_attachment_wake_rolls_back_before_recovery() {
         Some(&"attachment wake failure")
     );
     parent_driver.set_frame_requester(None);
-    let replacement_driver = VsyncDriver::new();
-    let replacement = replacement_driver.vsync().clone();
+    let replacement_driver = AnimationRegistryDriver::new();
+    let replacement = replacement_driver.animation_registry().clone();
     replacement
         .attach_child(&child)
         .expect("failed attachment released the parent slot");
@@ -314,10 +314,10 @@ fn moving_a_subtree_preserves_its_last_sampled_motion() {
     for origin in [Duration::ZERO, Duration::from_secs(2000)] {
         for nested in [false, true] {
             for release_parent in [false, true] {
-                let old_driver = VsyncDriver::new();
-                let old = old_driver.vsync().clone();
-                let moving = Vsync::new();
-                let leaf = Vsync::new();
+                let old_driver = AnimationRegistryDriver::new();
+                let old = old_driver.animation_registry().clone();
+                let moving = AnimationRegistry::new();
+                let leaf = AnimationRegistry::new();
                 let old_seat = old.attach_child(&moving).expect("old parent");
                 let registry = if nested {
                     moving.attach_child(&leaf).expect("nested owner");
@@ -339,8 +339,8 @@ fn moving_a_subtree_preserves_its_last_sampled_motion() {
                 }
                 drop(old);
                 drop(old_driver);
-                let new_driver = VsyncDriver::new();
-                let new = new_driver.vsync().clone();
+                let new_driver = AnimationRegistryDriver::new();
+                let new = new_driver.animation_registry().clone();
                 new.attach_child(&moving).expect("new parent");
                 new.detach_child(&old_seat);
                 let mut new_clock = MotionClock::new();
@@ -372,15 +372,15 @@ fn moving_a_subtree_preserves_its_last_sampled_motion() {
 fn direct_child_frames_retain_their_parent_clock_authority() {
     use flui_animation::MotionClock;
     for depth in [1, 3] {
-        let driver = VsyncDriver::new();
-        let root = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let root = driver.animation_registry().clone();
         let mut child = root;
-        let child_driver = VsyncDriver::new();
+        let child_driver = AnimationRegistryDriver::new();
         for level in 0..depth {
             let next = if level + 1 == depth {
-                child_driver.vsync().clone()
+                child_driver.animation_registry().clone()
             } else {
-                Vsync::new()
+                AnimationRegistry::new()
             };
             child
                 .attach_child(&next)
@@ -410,12 +410,12 @@ fn direct_child_frames_retain_their_parent_clock_authority() {
 fn a_withdrawn_child_waits_for_its_new_parent() {
     use flui_animation::MotionClock;
     use std::rc::Rc;
-    let parent_driver = VsyncDriver::new();
-    let parent = parent_driver.vsync().clone();
-    let earlier = Vsync::new();
-    let child = Vsync::new();
-    let replacement_driver = VsyncDriver::new();
-    let replacement = replacement_driver.vsync().clone();
+    let parent_driver = AnimationRegistryDriver::new();
+    let parent = parent_driver.animation_registry().clone();
+    let earlier = AnimationRegistry::new();
+    let child = AnimationRegistry::new();
+    let replacement_driver = AnimationRegistryDriver::new();
+    let replacement = replacement_driver.animation_registry().clone();
     parent.attach_child(&earlier).expect("earlier child");
     let seat = parent.attach_child(&child).expect("later child");
     let trigger = AnimationController::builder(Duration::from_millis(400)).build_on(Some(&earlier));
@@ -457,12 +457,12 @@ fn a_muted_ancestor_stops_its_in_flight_descendants() {
 fn ancestor_changes_stop_descendants(mute: bool) {
     use flui_animation::MotionClock;
     use std::rc::Rc;
-    let parent_driver = VsyncDriver::new();
-    let parent = parent_driver.vsync().clone();
-    let middle = Vsync::new();
-    let leaf = Vsync::new();
-    let replacement_driver = VsyncDriver::new();
-    let replacement = replacement_driver.vsync().clone();
+    let parent_driver = AnimationRegistryDriver::new();
+    let parent = parent_driver.animation_registry().clone();
+    let middle = AnimationRegistry::new();
+    let leaf = AnimationRegistry::new();
+    let replacement_driver = AnimationRegistryDriver::new();
+    let replacement = replacement_driver.animation_registry().clone();
     let seat = parent.attach_child(&middle).expect("middle");
     middle.attach_child(&leaf).expect("leaf");
     let trigger = AnimationController::builder(Duration::from_millis(400)).build_on(Some(&leaf));
@@ -555,13 +555,14 @@ fn controller() -> AnimationController {
 
 #[test]
 fn dropping_a_driven_controller_unregisters_then_cancels_its_run() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.animation_registry().clone();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let mut run = owner.controller().forward().expect("bound owner");
     let observed = std::rc::Rc::new(std::cell::Cell::new(0));
     let observed_in_callback = observed.clone();
-    let registry = vsync.clone();
+    let registry = animation_registry.clone();
     run.when_complete_or_cancel(move |result| {
         assert!(result.is_err());
         assert!(
@@ -574,7 +575,7 @@ fn dropping_a_driven_controller_unregisters_then_cancels_its_run() {
         observed_in_callback.set(observed_in_callback.get() + 1);
     });
     drop(owner);
-    assert!(vsync.is_empty());
+    assert!(animation_registry.is_empty());
     assert!(matches!(
         Pin::new(&mut run).poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(Err(_))
@@ -584,8 +585,9 @@ fn dropping_a_driven_controller_unregisters_then_cancels_its_run() {
 
 #[test]
 fn dispose_then_drop_is_one_retirement() {
-    let vsync = Vsync::new();
-    let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = AnimationRegistry::new();
+    let mut owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let run = owner.controller().forward().expect("bound owner");
     let outcomes = std::rc::Rc::new(std::cell::Cell::new(0));
     let sink = outcomes.clone();
@@ -593,17 +595,17 @@ fn dispose_then_drop_is_one_retirement() {
     owner.dispose();
     owner.dispose();
     drop(owner);
-    assert!(vsync.is_empty());
+    assert!(animation_registry.is_empty());
     assert_eq!(outcomes.get(), 1);
 }
 
 #[test]
 fn rebinding_mid_run_keeps_the_value_continuous() {
     for new_origin in [0, 100_000] {
-        let old_driver = VsyncDriver::new();
-        let old = old_driver.vsync().clone();
-        let new_driver = VsyncDriver::new();
-        let new = new_driver.vsync().clone();
+        let old_driver = AnimationRegistryDriver::new();
+        let old = old_driver.animation_registry().clone();
+        let new_driver = AnimationRegistryDriver::new();
+        let new = new_driver.animation_registry().clone();
         let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
         let mut clock = flui_animation::MotionClock::new();
         let _run = owner.controller().forward().expect("bound owner");
@@ -654,8 +656,8 @@ fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
         }
     }
 
-    let old_driver = VsyncDriver::new();
-    let old = old_driver.vsync().clone();
+    let old_driver = AnimationRegistryDriver::new();
+    let old = old_driver.animation_registry().clone();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
     let seen = Rc::new(Cell::new(-1.0));
     let capture = Capture {
@@ -693,8 +695,8 @@ fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
         Poll::Ready(Ok(()))
     ));
 
-    let next_driver = VsyncDriver::new();
-    let next = next_driver.vsync().clone();
+    let next_driver = AnimationRegistryDriver::new();
+    let next = next_driver.animation_registry().clone();
     owner.rebind(Some(&next)).expect("recover with a new clock");
     let reverse = owner.controller().reverse().expect("next run");
     let mut clock = flui_animation::MotionClock::new();
@@ -718,8 +720,8 @@ fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
     }
 
     for binding in ["missing", "replacement"] {
-        let old_driver = VsyncDriver::new();
-        let old = old_driver.vsync().clone();
+        let old_driver = AnimationRegistryDriver::new();
+        let old = old_driver.animation_registry().clone();
         let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
         let retired = Rc::new(Cell::new(0));
         let capture = Capture(retired.clone());
@@ -730,8 +732,8 @@ fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
         drop(old);
         drop(old_driver);
 
-        let replacement_driver = VsyncDriver::new();
-        let replacement = replacement_driver.vsync().clone();
+        let replacement_driver = AnimationRegistryDriver::new();
+        let replacement = replacement_driver.animation_registry().clone();
         let healthy = Rc::new(Cell::new(0));
         // The delivery failure lives in these listeners; their subscriptions
         // are held until the recovery path withdraws them.
@@ -799,8 +801,8 @@ fn dropping_the_last_owner_from_its_own_listener_mid_frame() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     for channel in ["status", "value", "continuation"] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let first = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let peer = AnimationController::builder(Duration::from_secs(2)).build_on(Some(&registry));
         let survivor =
@@ -882,8 +884,8 @@ fn disposal_registry_custody(failure: &str) {
         }
     }
 
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller().clone();
     let drops = Rc::new(Cell::new(0));
@@ -965,8 +967,8 @@ fn an_unbound_infinite_repeat_parks_then_resumes_on_a_registry() {
         .expect("infinite repeat");
     assert_eq!(owner.controller().value(), 0.0);
     assert!(run.is_pending());
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     owner.rebind(Some(&registry)).expect("bind parked run");
     let mut clock = flui_animation::MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
@@ -1033,8 +1035,8 @@ fn reentrant_owner_retirement_joins_registry_custody() {
     }
     let mut observed = Vec::new();
     for earlier_failure in [false, true] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let drops = Rc::new(Cell::new(0));
         let capture = Capture(Rc::clone(&drops));
         driver.set_frame_requester(Some(Rc::new(move || {
@@ -1076,7 +1078,7 @@ fn reentrant_owner_retirement_joins_registry_custody() {
 
 #[test]
 fn closing_a_registry_withdraws_kernels_before_delivery() {
-    use flui_animation::{AnimationError, MotionClock, VsyncRegistrationError};
+    use flui_animation::{AnimationError, AnimationRegistrationError, MotionClock};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -1089,7 +1091,7 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
     }
 
     struct HookCapture {
-        driver: Rc<VsyncDriver>,
+        driver: Rc<AnimationRegistryDriver>,
         retired: Rc<Cell<usize>>,
         failure: bool,
     }
@@ -1098,8 +1100,8 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
             self.driver.prepare_close().finish();
             let mut fresh = AnimationController::builder(Duration::from_secs(1)).build_on(None);
             assert_eq!(
-                fresh.rebind(Some(self.driver.vsync())),
-                Err(VsyncRegistrationError::Closed)
+                fresh.rebind(Some(self.driver.animation_registry())),
+                Err(AnimationRegistrationError::Closed)
             );
             self.retired.set(self.retired.get() + 1);
             assert!(!self.failure, "requester retirement");
@@ -1119,10 +1121,10 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
                 // A capture that panics while the thread unwinds aborts, as in std.
                 continue;
             }
-            let driver = Rc::new(VsyncDriver::new());
-            let root = driver.vsync().clone();
-            let child = Vsync::new();
-            let independent = Vsync::new();
+            let driver = Rc::new(AnimationRegistryDriver::new());
+            let root = driver.animation_registry().clone();
+            let child = AnimationRegistry::new();
+            let independent = AnimationRegistry::new();
             root.attach_child(&child).expect("nested clock");
             independent
                 .attach_child(&child)
@@ -1186,11 +1188,11 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
             assert!(independent.has_running());
             assert_eq!(
                 root.attach_child(&independent),
-                Err(VsyncRegistrationError::Closed)
+                Err(AnimationRegistrationError::Closed)
             );
             assert_eq!(
                 independent.attach_child(&root),
-                Err(VsyncRegistrationError::Closed)
+                Err(AnimationRegistrationError::Closed)
             );
             let rejected_drops = Rc::new(Cell::new(0));
             let rejected = HookCapture {
@@ -1220,11 +1222,11 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
             let mut fresh = AnimationController::builder(Duration::from_secs(1)).build_on(None);
             assert_eq!(
                 fresh.rebind(Some(&root)),
-                Err(VsyncRegistrationError::Closed)
+                Err(AnimationRegistrationError::Closed)
             );
             assert_eq!(
                 fresh.rebind(Some(&child)),
-                Err(VsyncRegistrationError::Closed)
+                Err(AnimationRegistrationError::Closed)
             );
             first
                 .rebind(Some(&independent))
@@ -1276,8 +1278,8 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
     }
 }
 
-fn counted_registry() -> (VsyncDriver, std::rc::Rc<std::cell::Cell<usize>>) {
-    let driver = VsyncDriver::new();
+fn counted_registry() -> (AnimationRegistryDriver, std::rc::Rc<std::cell::Cell<usize>>) {
+    let driver = AnimationRegistryDriver::new();
     let wakes = std::rc::Rc::new(std::cell::Cell::new(0));
     let observed = wakes.clone();
     driver.set_frame_requester(Some(std::rc::Rc::new(move || {
@@ -1291,20 +1293,20 @@ fn wake_replacement_retires_captures_outside_borrows() {
     use std::cell::Cell;
     use std::rc::Rc;
     struct Capture {
-        driver: Rc<VsyncDriver>,
+        driver: Rc<AnimationRegistryDriver>,
         retired: Rc<Cell<usize>>,
     }
     impl Drop for Capture {
         fn drop(&mut self) {
             assert!(
-                self.driver.vsync().has_running(),
+                self.driver.animation_registry().has_running(),
                 "capture can reenter the registry during retirement"
             );
             self.retired.set(self.retired.get() + 1);
         }
     }
-    let driver = Rc::new(VsyncDriver::new());
-    let registry = driver.vsync().clone();
+    let driver = Rc::new(AnimationRegistryDriver::new());
+    let registry = driver.animation_registry().clone();
     let retired = Rc::new(Cell::new(0));
     let capture = Capture {
         driver: Rc::clone(&driver),
@@ -1348,7 +1350,7 @@ fn wake_replacement_retires_captures_outside_borrows() {
 fn runs_and_rate_changes_request_samples() {
     use flui_animation::{MotionClock, PlaybackRate};
     let (driver, wakes) = counted_registry();
-    let registry = driver.vsync().clone();
+    let registry = driver.animation_registry().clone();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     assert_eq!(wakes.get(), 0, "an idle registration does not wake");
     owner.controller().forward().unwrap();
@@ -1391,10 +1393,10 @@ fn runs_and_rate_changes_request_samples() {
 #[test]
 fn nested_mute_and_rebind_address_the_live_driver() {
     let (a_driver, a_wakes) = counted_registry();
-    let a = a_driver.vsync().clone();
+    let a = a_driver.animation_registry().clone();
     let (b_driver, b_wakes) = counted_registry();
-    let b = b_driver.vsync().clone();
-    let child = Vsync::new();
+    let b = b_driver.animation_registry().clone();
+    let child = AnimationRegistry::new();
     let seat = a.attach_child(&child).expect("child admitted");
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&child));
     a.set_muted(true);
@@ -1436,8 +1438,8 @@ fn last_driven_owner_release_revokes_its_driver() {
     use std::rc::Rc;
 
     for fail in [false, true] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let driven = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let controller = driven.controller().clone();
         let mut run = controller.forward().expect("run before wake installation");
@@ -1493,7 +1495,7 @@ fn last_driven_owner_release_revokes_its_driver() {
         );
 
         let (replacement_driver, replacement_wakes) = counted_registry();
-        let replacement = replacement_driver.vsync().clone();
+        let replacement = replacement_driver.animation_registry().clone();
         let replacement_owner =
             AnimationController::builder(Duration::from_secs(1)).build_on(Some(&replacement));
         let mut replacement_run = replacement_owner
@@ -1516,8 +1518,8 @@ fn wake_failure_preserves_delivery_and_recovery() {
     use std::cell::Cell;
     use std::rc::Rc;
     for competing in [false, true] {
-        let driver = VsyncDriver::new();
-        let registry = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let registry = driver.animation_registry().clone();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let inspected = owner.controller().clone();
         driver.set_frame_requester(Some(Rc::new(move || {
@@ -1589,8 +1591,8 @@ fn drop_probe() -> (Arc<AtomicUsize>, DropProbe) {
 
 #[test]
 fn dispose_releases_value_listeners() {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = lifecycle.controller().clone();
     let probe = Arc::new(());
     let capture = Arc::clone(&probe);
@@ -1678,8 +1680,8 @@ fn last_handle_drop_releases_a_running_controller() {
 type AnimationHandle = std::rc::Rc<dyn Animation<f64>>;
 
 fn wrapper_over_a_disposed_source(wrap: fn(AnimationHandle) -> AnimationHandle) {
-    let mut lifecycle =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut lifecycle = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let parent = lifecycle.controller().clone();
     parent.set_value(0.5).expect("no build is running");
     lifecycle.dispose();

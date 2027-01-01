@@ -296,7 +296,7 @@ position agree at every rest, which `the_tabs_and_their_pages_are_where_the_mode
 random steps. A tap on the selected tab brings back pages a finger sent elsewhere
 (`TabController::go_to`); `animate_to` and `set_index` of the selected index change nothing, since
 an application may repeat them during a drag. The owned value runs on
-the `VsyncScope` clock that a `TabBar` or `DefaultTabController` binds, so
+the `AnimationRegistryScope` clock that a `TabBar` or `DefaultTabController` binds, so
 reduced motion settles it on the next frame; a drag is direct manipulation and
 follows the finger under reduced motion too. A controller has one position
 source, so it drives at most one mounted `TabBarView`: a second view on it is

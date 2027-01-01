@@ -119,7 +119,7 @@ bitflags::bitflags! {
         /// A pending widget build or a dirty render node.
         const DIRTY = 1 << 0;
         /// A registered, running [`AnimationController`](https://docs.rs/flui-animation)
-        /// (or another vsync-ticked consumer) wants the next frame.
+        /// (or another registry-ticked consumer) wants the next frame.
         const ANIMATION = 1 << 1;
         /// The host platform asked for a frame directly (one its compositor
         /// paces, or an explicit embedder request) with no
@@ -142,7 +142,7 @@ bitflags::bitflags! {
 pub enum DemandKind {
     /// A pending widget build or a dirty render node.
     Dirty,
-    /// A running vsync-ticked consumer (an `AnimationController`), not a
+    /// A running registry-ticked consumer (an `AnimationController`), not a
     /// scheduler ticker.
     Animation,
     /// A direct host/platform request with no framework-side dirty state.

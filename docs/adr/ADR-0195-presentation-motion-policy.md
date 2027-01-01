@@ -37,7 +37,7 @@ This applies to the selected timeline: exhausting Normal leaves Preserve's
 independent clock available. `tiny_scale_saturates_and_completes_once` verifies
 both the original finite run and a later admission.
 
-Every `FrameTick` carries both timelines and resolved policy. The Vsync traversal
+Every `FrameTick` carries both timelines and resolved policy. The AnimationRegistry traversal
 forwards the same tick through nested registries. Under Reduce it settles Normal
 work outside the registry borrow: finite runs complete at their terminal value;
 finite repeats land at the last leg's endpoint; infinite repeats park at their

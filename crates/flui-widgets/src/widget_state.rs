@@ -393,7 +393,7 @@ impl WidgetStatesController {
     /// Whether `self` and `other` share the same underlying state cell —
     /// identity, not value equality (two independently-`new`'d controllers
     /// with the same current value are NOT `is_same`). Mirrors
-    /// [`flui_animation::Vsync::is_same`]'s precedent for the same "same
+    /// [`flui_animation::AnimationRegistry::is_same`]'s precedent for the same "same
     /// ambient registry vs. a fresh clone with equal value" question.
     ///
     /// Used to detect "the caller swapped in a different

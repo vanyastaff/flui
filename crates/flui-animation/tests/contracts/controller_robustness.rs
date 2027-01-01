@@ -5,16 +5,16 @@
 //!
 //! The contract rows run in the ordinary suite.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, AnimationSwitch, Curve, CurvedAnimation,
-    DrivenController, Linear, ProxyAnimation, RepeatMode, ReverseAnimation, Tween, TweenAnimation,
-    Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, AnimationSwitch, Curve,
+    CurvedAnimation, DrivenController, Linear, ProxyAnimation, RepeatMode, ReverseAnimation, Tween,
+    TweenAnimation,
 };
 use flui_foundation::Listenable;
 
@@ -132,7 +132,7 @@ fn a_constant_phase_does_not_install_a_run() {
 fn a_switch_tracks_activity_after_hopping_to_a_live_source() {
     use std::rc::Rc;
 
-    let registry = Vsync::new();
+    let registry = AnimationRegistry::new();
     let current = AnimationController::builder(Duration::from_secs(1))
         .initial_value(0.8)
         .build_on(Some(&registry));
@@ -336,8 +336,8 @@ fn max_duration_animate_to() {
 // --- dispose ----------------------------------------------------------------------------
 
 fn disposed_controller_ignores_set_value() {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     controller.set_value(0.3).expect("no build is running");
     let notified = Rc::new(RefCell::new(0_usize));
@@ -361,8 +361,8 @@ fn disposed_controller_ignores_set_value() {
 }
 
 fn disposed_controller_drops_a_late_status_listener() {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     owner.dispose();
     let probe = Arc::new(());
@@ -380,8 +380,8 @@ fn disposed_controller_drops_a_late_status_listener() {
 }
 
 fn disposed_controller_drops_a_late_value_listener() {
-    let mut owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
+    let mut owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&AnimationRegistry::new()));
     let controller = owner.controller().clone();
     owner.dispose();
     let probe = Arc::new(());
@@ -398,9 +398,10 @@ fn disposed_controller_drops_a_late_value_listener() {
 
 // --- frame time edges ------------------------------------------------------------------
 
-fn registered_run() -> (VsyncDriver, DrivenController) {
-    let driver = VsyncDriver::new();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(driver.vsync()));
+fn registered_run() -> (AnimationRegistryDriver, DrivenController) {
+    let driver = AnimationRegistryDriver::new();
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(driver.animation_registry()));
     let _run = owner.controller().forward().expect("run starts");
     (driver, owner)
 }
@@ -488,8 +489,8 @@ fn explicit_finish_completes_the_original_finite_run() {
 
     for (target, reverse) in [(1.0, false), (0.0, true), (0.25, false), (0.75, true)] {
         for paused in [false, true] {
-            let driver = VsyncDriver::new();
-            let registry = driver.vsync().clone();
+            let driver = AnimationRegistryDriver::new();
+            let registry = driver.animation_registry().clone();
             let owner = AnimationController::builder(Duration::from_secs(1))
                 .initial_value(0.4)
                 .build_on(Some(&registry));
@@ -683,8 +684,8 @@ fn explicit_finish_reaches_native_physical_endpoints() {
 #[test]
 fn explicit_finish_distinguishes_parked_owned_work_and_disposal() {
     use flui_animation::{AnimationError, MotionClock, MotionOverride};
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let registry = driver.animation_registry().clone();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller().clone();
     let run = controller.repeat(RepeatMode::Alternate).unwrap();
@@ -903,7 +904,7 @@ fn explicit_finish_allows_owner_release_during_delivery() {
     use std::rc::Rc;
 
     for channel in ["value", "status", "outcome"] {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let controller = owner.controller().clone();
         let run = controller.forward().unwrap();

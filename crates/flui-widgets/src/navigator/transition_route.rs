@@ -171,7 +171,7 @@ impl Drop for TransitionInner {
 }
 
 impl TransitionOwner for TransitionInner {
-    fn rebind_clock(&self, vsync: Option<&flui_animation::Vsync>) {
+    fn rebind_clock(&self, animation_registry: Option<&flui_animation::AnimationRegistry>) {
         if self.disposed.get() {
             return;
         }
@@ -181,7 +181,7 @@ impl TransitionOwner for TransitionInner {
         };
         let mut failure = flui_foundation::panic::FirstPanic::new();
         failure.contain(|| {
-            if let Err(error) = owner.rebind(vsync) {
+            if let Err(error) = owner.rebind(animation_registry) {
                 tracing::error!(%error, "route animation has no frame clock");
             }
         });
@@ -411,7 +411,7 @@ impl<T> TransitionRoute<T> {
     /// front; the handle resolves it lazily. Test-facing: a unit test drives
     /// the transition by hand through this handle (`set_value`) rather than
     /// awaiting the `AnimationRunFuture` `did_push` returns; awaiting it needs real
-    /// elapsed time driven through a `Vsync`.
+    /// elapsed time driven through an `AnimationRegistry`.
     #[must_use]
     pub fn handle(&self) -> TransitionHandle {
         TransitionHandle {
@@ -707,10 +707,14 @@ impl<T: 'static> Route for TransitionRoute<T> {
              `NavigatorHandle::push` fills its `RouteBindingSlot` first"
         );
 
-        let vsync = self.inner.binding.get().and_then(|binding| binding.vsync());
+        let animation_registry = self
+            .inner
+            .binding
+            .get()
+            .and_then(|binding| binding.animation_registry());
         let owner = AnimationController::builder(self.duration)
             .debug_label("TransitionRoute")
-            .build_on(vsync.as_ref());
+            .build_on(animation_registry.as_ref());
         let controller = owner.controller().clone();
         if let Some(reverse) = self.reverse_duration {
             controller.set_reverse_duration(reverse);

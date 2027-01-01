@@ -42,7 +42,7 @@ When does a run that the window shows by itself need a frame of the tree, and wh
 Chosen option: 1, because the answer follows from what the last layout left, and is taken back by whatever changes that.
 
 §1 **`TickDemand` tells when a run wants its tick.** An `AnimationController` may be given one; without it, and where it
-answers `None`, the run wants the next frame as before. `Vsync::next_tick` folds the answers of a registry into
+answers `None`, the run wants the next frame as before. `AnimationRegistry::next_tick` folds the answers of a registry into
 `NextTick`: never, at a time, with the next frame. The soonest wins, so an animation beside the run has its frames, and the
 run is ticked in each of them.
 

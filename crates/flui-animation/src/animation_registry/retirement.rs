@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{RegisteredChild, RegisteredController, Vsync, VsyncRegistration};
+use super::{AnimationRegistration, AnimationRegistry, RegisteredChild, RegisteredController};
 use crate::animation::{Retirement, Terminal};
 use crate::controller::ValuePublication;
 use flui_foundation::panic::RecoveryScope;
@@ -21,24 +21,25 @@ struct OutgoingRegistry {
 /// capabilities are withdrawn. Drop also completes accepted cancellation;
 /// during unwind the incoming failure stays first and captures are dropped (ADR-0281).
 #[must_use = "finish cancellation after withdrawing presentation authority"]
-pub struct VsyncRetirement {
+pub struct AnimationRegistryRetirement {
     recovery: Option<Retirement>,
     publications: Vec<Terminal<ValuePublication>>,
     outgoing: Vec<Terminal<OutgoingRegistry>>,
 }
 
-impl std::fmt::Debug for VsyncRetirement {
+impl std::fmt::Debug for AnimationRegistryRetirement {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VsyncRetirement")
+            .debug_struct("AnimationRegistryRetirement")
             .finish_non_exhaustive()
     }
 }
 
-impl Vsync {
-    /// See [`VsyncDriver::prepare_close`](super::VsyncDriver::prepare_close).
-    pub(crate) fn prepare_close(&self) -> VsyncRetirement {
-        let mut retirement = VsyncRetirement {
+impl AnimationRegistry {
+    /// See
+    /// [`AnimationRegistryDriver::prepare_close`](super::AnimationRegistryDriver::prepare_close).
+    pub(crate) fn prepare_close(&self) -> AnimationRegistryRetirement {
+        let mut retirement = AnimationRegistryRetirement {
             recovery: None,
             publications: Vec::new(),
             outgoing: Vec::new(),
@@ -49,7 +50,7 @@ impl Vsync {
         retirement
     }
 
-    fn withdraw(&self, retirement: &mut VsyncRetirement) {
+    fn withdraw(&self, retirement: &mut AnimationRegistryRetirement) {
         self.invalidate_walks();
         let (outgoing, parent) = {
             let mut inner = self.inner.borrow_mut();
@@ -71,12 +72,12 @@ impl Vsync {
         if let Some(parent) = parent
             && let Some(owner) = parent.owner.upgrade()
         {
-            Vsync { inner: owner }.detach_child(&parent);
+            AnimationRegistry { inner: owner }.detach_child(&parent);
         }
         for (slot, registered) in &outgoing.controllers {
             registered
                 .controller
-                .remove_frame_route(&VsyncRegistration {
+                .remove_frame_route(&AnimationRegistration {
                     owner: Rc::downgrade(&self.inner),
                     slot: *slot,
                 });
@@ -91,7 +92,7 @@ impl Vsync {
     }
 }
 
-impl VsyncRetirement {
+impl AnimationRegistryRetirement {
     /// Deliver accepted cancellations and retire outgoing ownership.
     ///
     /// # Panics
@@ -143,7 +144,7 @@ impl VsyncRetirement {
     }
 }
 
-impl Drop for VsyncRetirement {
+impl Drop for AnimationRegistryRetirement {
     fn drop(&mut self) {
         let Some(mut recovery) = self.recovery.take() else {
             return;

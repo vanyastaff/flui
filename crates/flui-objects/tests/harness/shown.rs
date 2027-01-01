@@ -44,7 +44,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{ConstantAnimation, MotionSpec, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
@@ -3227,8 +3227,8 @@ fn harness_a_child_that_fits_exactly_does_not_clip() {
     // An animated size whose motion refuses the resize keeps showing the first
     // child's size while the child shrinks; aligned bottom-right, the child
     // then sits at `edge - child`.
-    let driver = VsyncDriver::new();
-    let refusing = SizeMotion::new(Some(driver.vsync()));
+    let driver = AnimationRegistryDriver::new();
+    let refusing = SizeMotion::new(Some(driver.animation_registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3739,8 +3739,8 @@ fn harness_an_overflow_by_one_operand_alone_clips() {
 fn harness_an_animated_size_answers_from_where_its_child_lies() {
     // A motion that refuses every resize: the shown size stays at the first child's 100×100 while
     // the child grows.
-    let driver = VsyncDriver::new();
-    let refusing = SizeMotion::new(Some(driver.vsync()));
+    let driver = AnimationRegistryDriver::new();
+    let refusing = SizeMotion::new(Some(driver.animation_registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3778,7 +3778,10 @@ fn harness_an_animated_size_answers_from_where_its_child_lies() {
     );
     run.pump();
     assert_eq!(
-        (driver.vsync().has_running(), run.box_geometry(id)),
+        (
+            driver.animation_registry().has_running(),
+            run.box_geometry(id)
+        ),
         (false, BOX.size()),
         "precondition: the resize is refused, so no run starts and the size stays"
     );
@@ -4473,7 +4476,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     let _ = run.try_pump();
 
     assert!(
-        !driver.vsync().has_running(),
+        !driver.animation_registry().has_running(),
         "a failed child layout must not retarget the state machine"
     );
     assert_eq!(

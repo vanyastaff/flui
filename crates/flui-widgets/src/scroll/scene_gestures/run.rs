@@ -4,7 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_animation::{Animation, AnimationController, FrictionSimulation, Simulation, Vsync};
+use flui_animation::{
+    Animation, AnimationController, AnimationRegistry, FrictionSimulation, Simulation,
+};
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Offset, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
@@ -112,7 +114,7 @@ pub(super) struct SceneRun<R: SceneRules> {
     pub(super) controller: AnimationController,
     pub(super) run: RefCell<Option<Rc<LiveRun<R>>>>,
     /// The registry the motion ticks in; the driven controller owns the seat.
-    pub(super) clock: RefCell<Option<Vsync>>,
+    pub(super) clock: RefCell<Option<AnimationRegistry>>,
     pub(super) clock_bound: Cell<bool>,
     pub(super) closed: Cell<bool>,
 }
@@ -157,7 +159,7 @@ impl<R: SceneRules> SceneRun<R> {
                 .clock
                 .borrow()
                 .as_ref()
-                .is_some_and(Vsync::is_advancing)
+                .is_some_and(AnimationRegistry::is_advancing)
     }
 
     /// Whether a run can start.
@@ -451,7 +453,7 @@ fn no_run(sequence: Option<&Rc<ScrollSequence>>, mut failure: FirstPanic) {
 }
 
 /// Completed layout validates the immutable limits before the next motion tick.
-/// Publication remains on the Vsync listener, before build and paint.
+/// Publication remains on the AnimationRegistry listener, before build and paint.
 pub(super) struct LiveRun<R: SceneRules> {
     /// Detached with the run; `None` after. A cell because the run detaches
     /// through a shared reference.

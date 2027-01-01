@@ -10,7 +10,7 @@ use flui_objects::{HeaderFrameRecord, RenderSliverFloatingHeader, SnapCommand};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::element::ElementKind;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_view::{RenderObjectContext, impl_render_view};
 
@@ -132,7 +132,7 @@ impl StatefulView for SliverFloatingHeader {
         // never run.
         let snap = AnimationController::builder(Duration::from_millis(300))
             .debug_label("SliverFloatingHeader.snap")
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+            .build_on(AnimationRegistryScope::maybe_of(ctx).as_ref());
         let mut trigger = SnapTrigger::new();
         trigger.follow(ctx);
         SliverFloatingHeaderState {
@@ -146,7 +146,10 @@ impl StatefulView for SliverFloatingHeader {
 impl ViewState<SliverFloatingHeader> for SliverFloatingHeaderState {
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         // A rebind to the registry the controller is on is a no-op.
-        if let Err(error) = self.snap.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .snap
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "SliverFloatingHeader lost its frame registry");
         }
         self.trigger.follow(ctx);

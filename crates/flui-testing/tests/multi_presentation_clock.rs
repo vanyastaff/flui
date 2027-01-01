@@ -20,17 +20,17 @@ fn presentation() -> Tester<Headless<UnobservedWindow>> {
 #[test]
 fn two_presentations_at_independent_scripted_cadences_tick_and_advance_independently() {
     let mut a = presentation(); // 144 Hz -> ~6.94ms/frame
-    let a_vsync = a.platform().vsync();
+    let a_registry = a.platform().animation_registry();
     let mut b = presentation(); // 62.5 Hz -> 16ms/frame, the longest frame a pump runs whole
-    let b_vsync = b.platform().vsync();
+    let b_registry = b.platform().animation_registry();
 
     // Same nominal duration on both, long enough that NEITHER cadence
     // completes it within 100 pumps (B's slower tick covers 1.6s of
     // virtual time over 100 pumps -- 5s clears that with room to spare) --
     // any value difference below then traces purely to each presentation's
     // own advance cadence, not one of them settling early.
-    let a_owner = AnimationController::builder(Duration::from_secs(5)).build_on(Some(&a_vsync));
-    let b_owner = AnimationController::builder(Duration::from_secs(5)).build_on(Some(&b_vsync));
+    let a_owner = AnimationController::builder(Duration::from_secs(5)).build_on(Some(&a_registry));
+    let b_owner = AnimationController::builder(Duration::from_secs(5)).build_on(Some(&b_registry));
     let a_controller = a_owner.controller();
     let b_controller = b_owner.controller();
     a_controller.forward().expect("fresh controller forwards");

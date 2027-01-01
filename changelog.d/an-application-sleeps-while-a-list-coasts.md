@@ -1,7 +1,7 @@
 ### Added
 
 - **`flui-animation`**: `AnimationController::set_tick_demand` takes a `TickDemand`, which tells when a run wants its
-  next tick where that is later than the next frame, and `Vsync::next_tick` tells it for a registry (`NextTick`).
+  next tick where that is later than the next frame, and `AnimationRegistry::next_tick` tells it for a registry (`NextTick`).
 - **`flui-rendering`**: `ScrollPosition::listen_at_frames` hears the offset at the frames the tree makes, and
   `is_heard_at_each_step` tells whether somebody listens to each step of a run.
 - **`flui-interaction`**: `HitTestResult::await_frame` says that the next frame alone tells what is under a position, and

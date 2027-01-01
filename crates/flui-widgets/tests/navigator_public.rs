@@ -259,8 +259,9 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
     }
 
     let mut app = loosely(SizedBox::shrink(), 400.0);
-    let vsync = app.platform().vsync();
-    let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+    let animation_registry = app.platform().animation_registry();
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller().clone();
     let original = Rc::new(RefCell::new(None));
     let old_disposals = Rc::new(Cell::new(0));
@@ -336,9 +337,9 @@ pub(crate) fn explicit_finish_commits_an_authored_page_and_retires_the_old_route
     app.pump_for(Duration::ZERO);
     assert_eq!(new_disposals.get(), 1, "route releases its animation owner");
     assert_eq!(controller.finish(), Err(AnimationError::Disposed));
-    assert!(!vsync.has_running());
+    assert!(!animation_registry.has_running());
     assert!(
-        vsync.is_empty(),
+        animation_registry.is_empty(),
         "disposed route withdraws its registration"
     );
     let _next = handle.push(SimpleRoute::<()>::new(leaf).named("/next"));

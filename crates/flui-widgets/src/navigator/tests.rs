@@ -320,18 +320,18 @@ fn binding_for(
 ) -> (
     RouteBinding,
     Rc<super::binding::RouteRegistries>,
-    super::binding::RouteVsync,
+    super::binding::RouteAnimationRegistry,
 ) {
     let registries = Rc::new(super::binding::RouteRegistries::new());
-    let vsync = Rc::new(std::cell::RefCell::new(None));
+    let animation_registry = Rc::new(std::cell::RefCell::new(None));
     let binding = RouteBinding::new(
         id,
         history.command_queue(),
         inert_wake(),
-        Rc::clone(&vsync),
+        Rc::clone(&animation_registry),
         Rc::clone(&registries),
     );
-    (binding, registries, vsync)
+    (binding, registries, animation_registry)
 }
 
 /// A route raising `finalize()` from `did_pop` — i.e. **inside** the flush that
@@ -355,7 +355,7 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 
     let id = RouteId::next();
     let mut route = SeamRoute::new().finalizing_on_pop();
-    let (binding, _registries, _vsync) = binding_for(&history, id);
+    let (binding, _registries, _animation_registry) = binding_for(&history, id);
     route.binding = Some(binding);
     let (top, result) = history.push_with_id(id, route);
     assert_eq!(history.len(), 2);

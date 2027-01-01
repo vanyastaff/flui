@@ -680,7 +680,7 @@ impl fmt::Debug for NestedHeroSource {
 
 /// Provides a route's [`HeroRegistry`] to the heroes inside it.
 ///
-/// The ambient-lookup pattern `VsyncScope` already uses: an
+/// The ambient-lookup pattern `AnimationRegistryScope` already uses: an
 /// `InheritedView` a descendant tracks through lifecycle dependencies. Replacing
 /// the registry notifies mounted heroes, including subtrees retaken by a
 /// `GlobalKey`, so registration follows the current enclosing route.

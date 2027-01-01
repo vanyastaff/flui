@@ -77,8 +77,8 @@ impl Rig {
         );
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
         runtime.attach_root_widget(root).expect("root");
-        let controller =
-            AnimationController::builder(Duration::from_secs(10)).build_on(Some(&runtime.vsync()));
+        let controller = AnimationController::builder(Duration::from_secs(10))
+            .build_on(Some(&runtime.animation_registry()));
         let owner = OwnerHost::new();
         let address = owner
             .publication(owner.prepare_runtime(runtime))

@@ -31,7 +31,7 @@ impl AnimationController {
     /// round does not require allocating an erased cleanup closure.
     pub(crate) fn retire_registry_with_delivery(
         &self,
-        registry: Terminal<crate::Vsync>,
+        registry: Terminal<crate::AnimationRegistry>,
         recovery: &mut RecoveryScope<'_>,
     ) {
         self.enqueue_and_drain(ControllerDelivery::RetireRegistry(registry), recovery);

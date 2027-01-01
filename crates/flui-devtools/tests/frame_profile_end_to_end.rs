@@ -153,9 +153,9 @@ fn a_real_animation_reaches_the_profiler_with_its_work() {
         let subscriber = tracing_subscriber::registry().with(capture.layer());
         let t = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
             let mut t = leaf();
-            let vsync = t.platform().vsync();
-            let owner =
-                AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+            let animation_registry = t.platform().animation_registry();
+            let owner = AnimationController::builder(Duration::from_millis(100))
+                .build_on(Some(&animation_registry));
             let controller = owner.controller();
             let pipeline = t.platform().pipeline_owner();
             let root = pipeline.with(|owner| owner.root_id().expect("root"));
@@ -231,9 +231,9 @@ fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
     let (outer, inner) = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
         let mut outer = leaf();
         let mut inner = leaf();
-        let inner_vsync = inner.platform().vsync();
-        let owner =
-            AnimationController::builder(Duration::from_millis(100)).build_on(Some(&inner_vsync));
+        let inner_registry = inner.platform().animation_registry();
+        let owner = AnimationController::builder(Duration::from_millis(100))
+            .build_on(Some(&inner_registry));
         let controller = owner.controller().clone();
         let run = controller.forward().expect("inner run");
         inner.pump_for(Duration::ZERO);
@@ -294,7 +294,7 @@ fn a_runtime_driven_fade_reaches_the_profiler() {
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     let t = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
         let mut t = Tester::mount_in(SizedBox::shrink(), WindowSpec::new(64, 64));
-        let registry = t.platform().vsync();
+        let registry = t.platform().animation_registry();
         let owner =
             AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
         let controller = owner.controller();
@@ -511,10 +511,11 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     let t = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
         let mut t = leaf();
-        let vsync = t.platform().vsync();
+        let animation_registry = t.platform().animation_registry();
         let retained = Rc::new(RefCell::new(None));
         let source_time = Rc::new(Cell::new(Duration::ZERO));
-        let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+        let owner = AnimationController::builder(Duration::from_millis(100))
+            .build_on(Some(&animation_registry));
         let controller = owner.controller();
         let run = controller
             .animate_to_curved(
@@ -643,9 +644,10 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
         });
     let t = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
         let mut t = leaf();
-        let vsync = t.platform().vsync();
+        let animation_registry = t.platform().animation_registry();
         let retained = Rc::new(RefCell::new(None));
-        let owner = AnimationController::builder(Duration::from_millis(32)).build_on(Some(&vsync));
+        let owner = AnimationController::builder(Duration::from_millis(32))
+            .build_on(Some(&animation_registry));
         let controller = owner.controller();
         let run = controller
             .animate_to_curved(1.0, None, RetainingCurve(Rc::clone(&retained)))

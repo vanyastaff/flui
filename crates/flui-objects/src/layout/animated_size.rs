@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_animation::{
-    AnimatedValue, AnimatedValueView, AnimationError, AnimationRunFuture, MotionSpec, Vsync,
-    VsyncRegistrationError,
+    AnimatedValue, AnimatedValueView, AnimationError, AnimationRegistrationError,
+    AnimationRegistry, AnimationRunFuture, MotionSpec,
 };
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
@@ -85,9 +85,10 @@ enum Reach {
     Gone,
 }
 
-/// A registry move asked for while the value was out: to `vsync`, or to no registry at all.
+/// A registry move asked for while the value was out: to `animation_registry`, or to no registry at
+/// all.
 struct DeferredRebind {
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
 }
 
 /// The value is taken out of its slot for each call into it, so no `RefCell` borrow is held while it
@@ -127,7 +128,10 @@ impl Drop for ValueOut<'_> {
             }
             let moved = self.shared.rebind_to.borrow_mut().take();
             let Some(moved) = moved else { break };
-            if let Err(error) = self.shared.bind(&mut value, moved.vsync.as_ref()) {
+            if let Err(error) = self
+                .shared
+                .bind(&mut value, moved.animation_registry.as_ref())
+            {
                 refused.push(error);
             }
         }
@@ -165,10 +169,11 @@ impl SharedSize {
     fn bind(
         &self,
         value: &mut AnimatedValue<Size>,
-        vsync: Option<&Vsync>,
-    ) -> Result<(), VsyncRegistrationError> {
-        let bound = value.rebind(vsync);
-        self.is_registered.set(bound.is_ok() && vsync.is_some());
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
+        let bound = value.rebind(animation_registry);
+        self.is_registered
+            .set(bound.is_ok() && animation_registry.is_some());
         bound
     }
 
@@ -240,20 +245,20 @@ fn start(
 }
 
 impl SizeMotion {
-    /// A motion at rest, registered with `vsync` where one is given. Without a registry a resize
-    /// lands at once.
+    /// A motion at rest, registered with `animation_registry` where one is given. Without a
+    /// registry a resize lands at once.
     #[must_use]
-    pub fn new(vsync: Option<&Vsync>) -> Self {
+    pub fn new(animation_registry: Option<&AnimationRegistry>) -> Self {
         // Each resize brings its own motion.
         let value = AnimatedValue::builder(Size::ZERO, MotionSpec::default())
             .debug_label("AnimatedSize")
-            .build_on(vsync)
+            .build_on(animation_registry)
             .expect("BUG: a zero size is finite");
         let view = Rc::new(value.animation());
         let shared = Rc::new(SharedSize {
             value: RefCell::new(Some(value)),
             disposed: Cell::new(false),
-            is_registered: Cell::new(vsync.is_some()),
+            is_registered: Cell::new(animation_registry.is_some()),
             on_complete: RefCell::new(None),
             rebind_to: RefCell::new(None),
         });
@@ -276,21 +281,25 @@ impl SizeMotion {
         drop(previous);
     }
 
-    /// Moves the registration to `vsync`, keeping the run in flight. The next resize goes by it.
+    /// Moves the registration to `animation_registry`, keeping the run in flight. The next resize
+    /// goes by it.
     ///
     /// # Errors
     /// Returns registration exhaustion after releasing the old seat. Returns
-    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
-    pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
+    /// [`AnimationRegistrationError::Closed`] when `animation_registry`'s presentation has closed.
+    pub fn rebind(
+        &mut self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
         let shared = &self.shared;
-        if let Some(result) = shared.with_value(|value| shared.bind(value, vsync)) {
+        if let Some(result) = shared.with_value(|value| shared.bind(value, animation_registry)) {
             return result;
         }
         // The value is out for a call that is notifying: the move happens
         // when it returns, not never.
         if !self.shared.disposed.get() {
             *self.shared.rebind_to.borrow_mut() = Some(DeferredRebind {
-                vsync: vsync.cloned(),
+                animation_registry: animation_registry.cloned(),
             });
         }
         Ok(())

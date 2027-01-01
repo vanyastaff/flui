@@ -67,7 +67,7 @@ impl AnimationController {
     /// });
     ///
     /// // Or await it directly. `tick_at` is normally driven by a real
-    /// // Vsync; this drives it to completion by hand for the example.
+    /// // AnimationRegistry; this drives it to completion by hand for the example.
     /// controller.tick_at(Duration::from_millis(100));
     /// let waker = Waker::noop();
     /// let mut ctx = Context::from_waker(waker);

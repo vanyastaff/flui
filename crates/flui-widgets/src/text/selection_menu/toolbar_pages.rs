@@ -17,7 +17,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::SemanticsRole;
 use flui_view::ViewSeq;
 use flui_view::element::ElementKind;
-use flui_view::environment::{MediaQuery, VsyncScope};
+use flui_view::environment::{AnimationRegistryScope, MediaQuery};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
@@ -292,7 +292,10 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.fade.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .fade
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "ToolbarPages lost its frame registry");
         }
     }

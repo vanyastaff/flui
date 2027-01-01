@@ -35,7 +35,7 @@ const SHADOW_ROOM: f64 = 64.0;
 /// side where all of it fits, and nothing moves while it grows. What has not grown yet is not
 /// painted, not hit and not told to assistive technology. Closing shows the row at once, for the
 /// commands behind it are gone. The first build grows nothing, and under reduced motion or with
-/// no `VsyncScope` above it the toolbar is whole at once.
+/// no `AnimationRegistryScope` above it the toolbar is whole at once.
 ///
 /// A design package puts it around the card of its [`SelectionMenu`](super::SelectionMenu), with
 /// the controller of its [`ToolbarItems`](super::ToolbarItems):

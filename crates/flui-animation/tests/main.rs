@@ -27,8 +27,8 @@ mod controller_sources;
 #[path = "contracts/controller_commands.rs"]
 mod controller_commands;
 
-#[path = "contracts/vsync.rs"]
-mod vsync;
+#[path = "contracts/animation_registry.rs"]
+mod animation_registry;
 
 #[path = "contracts/samples_ahead.rs"]
 mod samples_ahead;

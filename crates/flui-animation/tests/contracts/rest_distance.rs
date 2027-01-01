@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
-    AnimatedValue, AnimationError, MotionClock, MotionSpec, MotionValue, REST_DEVICE_PIXELS,
-    RestDistance, Simulation, SimulationError, SimulationParameter, SpeedLimit, SpringDescription,
-    SpringSimulation, Tolerance, Vsync,
+    AnimatedValue, AnimationError, AnimationRegistry, MotionClock, MotionSpec, MotionValue,
+    REST_DEVICE_PIXELS, RestDistance, Simulation, SimulationError, SimulationParameter, SpeedLimit,
+    SpringDescription, SpringSimulation, Tolerance,
 };
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Lerp, Offset, Rect, Size};
 use flui_painting::Alignment;
@@ -100,13 +100,13 @@ fn trace<T: MotionValue + 'static>(
     initial: f64,
     change: Option<(u64, f64)>,
 ) -> Trace {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     driver.set_device_pixel_ratio(ratio(initial));
     let mut clock = MotionClock::new();
     let mut value = AnimatedValue::try_new(
         from.clone(),
         MotionSpec::Spring(spring()),
-        Some(driver.vsync()),
+        Some(driver.animation_registry()),
     )
     .expect("finite value");
     let run = value.animate_to(to.clone()).expect("admitted spring");
@@ -248,7 +248,7 @@ fn an_offset_spring_rests_within_half_a_device_pixel() {
 }
 
 #[test]
-fn a_spring_reads_the_ratio_of_its_vsync_at_admission() {
+fn a_spring_reads_the_ratio_of_its_registry_at_admission() {
     // Within half a logical pixel of its target, but not within half a
     // device pixel at a ratio of 3.
     let goal = Offset::new(0.3, -0.3);
@@ -409,12 +409,12 @@ fn a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused() {
 
     /// A spring retargeted from a curve run in flight on `driver`: the
     /// spring's error, after checking that a refusal keeps the curve run.
-    fn retarget<const DEVICE: u8>(driver: &VsyncDriver) -> Option<AnimationError> {
+    fn retarget<const DEVICE: u8>(driver: &AnimationRegistryDriver) -> Option<AnimationError> {
         let mut clock = MotionClock::new();
         let mut value = AnimatedValue::try_new(
             Far::<DEVICE>(0.0),
             MotionSpec::default(),
-            Some(driver.vsync()),
+            Some(driver.animation_registry()),
         )
         .expect("finite value");
         let accepted = value.animate_to(Far(1.0)).expect("curve motion");
@@ -431,7 +431,7 @@ fn a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused() {
 
     // At a ratio of 1, where every one of these distances is finite and
     // positive.
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     assert!(
         retarget::<0>(&driver).is_none(),
         "a distance finite at the smallest ratio is admitted"
@@ -460,29 +460,35 @@ fn a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused() {
 }
 
 #[test]
-fn a_vsync_reads_the_ratio_of_its_presentation() {
-    let presentation = VsyncDriver::new();
+fn a_registry_reads_the_ratio_of_its_presentation() {
+    let presentation = AnimationRegistryDriver::new();
     assert_eq!(
-        presentation.vsync().device_pixel_ratio(),
+        presentation.animation_registry().device_pixel_ratio(),
         DevicePixelRatio::ONE,
         "a driver whose ratio was never set"
     );
     presentation.set_device_pixel_ratio(ratio(2.0));
-    assert_eq!(presentation.vsync().device_pixel_ratio(), ratio(2.0));
+    assert_eq!(
+        presentation.animation_registry().device_pixel_ratio(),
+        ratio(2.0)
+    );
 
-    let subtree = Vsync::new();
-    let leaf = Vsync::new();
+    let subtree = AnimationRegistry::new();
+    let leaf = AnimationRegistry::new();
     assert_eq!(
         subtree.device_pixel_ratio(),
         DevicePixelRatio::ONE,
         "never attached"
     );
-    let seat = presentation.vsync().attach_child(&subtree).expect("attach");
+    let seat = presentation
+        .animation_registry()
+        .attach_child(&subtree)
+        .expect("attach");
     subtree.attach_child(&leaf).expect("attach");
     assert_eq!(subtree.device_pixel_ratio(), ratio(2.0), "attached");
     assert_eq!(leaf.device_pixel_ratio(), ratio(2.0), "attached below");
     subtree.set_muted(true);
-    presentation.vsync().set_muted(true);
+    presentation.animation_registry().set_muted(true);
     assert_eq!(leaf.device_pixel_ratio(), ratio(2.0), "muted");
     presentation.set_device_pixel_ratio(ratio(3.0));
     assert_eq!(
@@ -490,7 +496,7 @@ fn a_vsync_reads_the_ratio_of_its_presentation() {
         ratio(3.0),
         "a change reaches the subtree"
     );
-    presentation.vsync().detach_child(&seat);
+    presentation.animation_registry().detach_child(&seat);
     assert_eq!(
         subtree.device_pixel_ratio(),
         DevicePixelRatio::ONE,
@@ -503,39 +509,57 @@ fn a_vsync_reads_the_ratio_of_its_presentation() {
     );
 
     // A driver root under another registry answers its own presentation's.
-    let host = VsyncDriver::new();
+    let host = AnimationRegistryDriver::new();
     host.set_device_pixel_ratio(ratio(2.0));
-    let embedded = VsyncDriver::new();
-    let unset = VsyncDriver::new();
+    let embedded = AnimationRegistryDriver::new();
+    let unset = AnimationRegistryDriver::new();
     embedded.set_device_pixel_ratio(ratio(3.0));
-    host.vsync().attach_child(embedded.vsync()).expect("attach");
-    host.vsync().attach_child(unset.vsync()).expect("attach");
-    assert_eq!(embedded.vsync().device_pixel_ratio(), ratio(3.0));
-    assert_eq!(unset.vsync().device_pixel_ratio(), DevicePixelRatio::ONE);
+    host.animation_registry()
+        .attach_child(embedded.animation_registry())
+        .expect("attach");
+    host.animation_registry()
+        .attach_child(unset.animation_registry())
+        .expect("attach");
+    assert_eq!(
+        embedded.animation_registry().device_pixel_ratio(),
+        ratio(3.0)
+    );
+    assert_eq!(
+        unset.animation_registry().device_pixel_ratio(),
+        DevicePixelRatio::ONE
+    );
 
     // Closed: the registry and every attached descendant.
-    let attached = Vsync::new();
-    host.vsync().attach_child(&attached).expect("attach");
+    let attached = AnimationRegistry::new();
+    host.animation_registry()
+        .attach_child(&attached)
+        .expect("attach");
     assert_eq!(attached.device_pixel_ratio(), ratio(2.0));
     host.prepare_close().finish();
-    assert_eq!(host.vsync().device_pixel_ratio(), DevicePixelRatio::ONE);
+    assert_eq!(
+        host.animation_registry().device_pixel_ratio(),
+        DevicePixelRatio::ONE
+    );
     assert_eq!(attached.device_pixel_ratio(), DevicePixelRatio::ONE);
 }
 
 #[test]
 fn a_driver_reads_the_ratio_from_the_cell_it_shares() {
-    let presentation = VsyncDriver::new();
+    let presentation = AnimationRegistryDriver::new();
     presentation.set_device_pixel_ratio(ratio(2.0));
     let store = std::rc::Rc::new(std::cell::Cell::new(ratio(3.0)));
     presentation.share_device_pixel_ratio(std::rc::Rc::clone(&store));
     assert_eq!(
-        presentation.vsync().device_pixel_ratio(),
+        presentation.animation_registry().device_pixel_ratio(),
         ratio(3.0),
         "the shared cell's value, not the driver's own"
     );
 
-    let subtree = Vsync::new();
-    presentation.vsync().attach_child(&subtree).expect("attach");
+    let subtree = AnimationRegistry::new();
+    presentation
+        .animation_registry()
+        .attach_child(&subtree)
+        .expect("attach");
     store.set(ratio(1.5));
     assert_eq!(
         subtree.device_pixel_ratio(),

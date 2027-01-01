@@ -1,8 +1,8 @@
-//! Frame pacing a presentation reads: vsync, motion policy and clock, shown
+//! Frame pacing a presentation reads: the animation registry, motion policy and clock, shown
 //! state and the frame-rate hold.
 
-use flui_animation::__runtime::VsyncDriver;
-use flui_animation::{FrameTick, NextTick, Vsync};
+use flui_animation::__runtime::AnimationRegistryDriver;
+use flui_animation::{AnimationRegistry, FrameTick, NextTick};
 use flui_scheduler::FrameClock;
 use web_time::{Duration, Instant};
 
@@ -11,33 +11,33 @@ use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
 
 impl PresentationState {
     /// A handle on this presentation's controller registry, for its tree's
-    /// `VsyncScope`. Every clone observes the same registry; only
-    /// [`Self::vsync_driver`] ticks or closes it (ADR-0382).
+    /// `AnimationRegistryScope`. Every clone observes the same registry; only
+    /// [`Self::animation_registry_driver`] ticks or closes it (ADR-0382).
     #[must_use]
-    pub(crate) fn vsync(&self) -> Vsync {
-        self.vsync_driver.vsync().clone()
+    pub(crate) fn animation_registry(&self) -> AnimationRegistry {
+        self.animation_registry_driver.animation_registry().clone()
     }
 
     /// The driver of this presentation's controller registry: the frame path
     /// ticks it, and retirement closes it.
     #[must_use]
-    pub(crate) fn vsync_driver(&self) -> &VsyncDriver {
-        &self.vsync_driver
+    pub(crate) fn animation_registry_driver(&self) -> &AnimationRegistryDriver {
+        &self.animation_registry_driver
     }
 
-    /// Hand the pipeline's ratio store to this presentation's [`VsyncDriver`]
+    /// Hand the pipeline's ratio store to this presentation's [`AnimationRegistryDriver`]
     /// (ADR-0415 §3), so the registry a spring on a length rests against reads
     /// the one value paint and the scroll physics read. Assembly calls it once
     /// both exist; from then on every write of the pipeline owner's ratio
     /// reaches the registry.
     pub(super) fn share_device_pixel_ratio(&self) {
-        self.vsync_driver
+        self.animation_registry_driver
             .share_device_pixel_ratio(self.pipeline.shared_device_pixel_ratio());
     }
 
     /// Store this presentation's device pixel ratio (ADR-0415 §3) in its
     /// pipeline owner, which republishes semantics at it. The store is the one
-    /// its pipeline cell and its [`VsyncDriver`] share, so both read it.
+    /// its pipeline cell and its [`AnimationRegistryDriver`] share, so both read it.
     pub(crate) fn set_device_pixel_ratio(
         &self,
         ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -52,7 +52,7 @@ impl PresentationState {
     /// or repeated `raw` repeats the time of the previous tick, no interval after it.
     ///
     /// The clock's borrow ends inside this call, before the caller hands the
-    /// tick to [`VsyncDriver::tick_all`], which runs controller and listener code.
+    /// tick to [`AnimationRegistryDriver::tick_all`], which runs controller and listener code.
     ///
     /// The borrow ends before registry delivery invokes user code.
     pub(crate) fn motion_tick(&self, raw: Duration) -> FrameTick {
@@ -71,7 +71,10 @@ impl PresentationState {
     pub(crate) fn animation_running(&self, frames_enabled: bool) -> bool {
         frames_enabled
             && !self.clock.is_hidden()
-            && self.vsync_driver.vsync().has_running()
+            && self
+                .animation_registry_driver
+                .animation_registry()
+                .has_running()
             && !self.motion_is_paused()
     }
 
@@ -82,7 +85,11 @@ impl PresentationState {
     pub(crate) fn settle_next_tick(&self) {
         // What stands if one of them panics.
         self.sleeps_until.set(None);
-        let NextTick::At(at) = self.vsync_driver.vsync().next_tick() else {
+        let NextTick::At(at) = self
+            .animation_registry_driver
+            .animation_registry()
+            .next_tick()
+        else {
             return;
         };
         let at = flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at);
@@ -94,7 +101,10 @@ impl PresentationState {
     /// later time of its own, until which the window shows it by itself (ADR-0641).
     pub(crate) fn animation_asks_next_frame(&self) -> bool {
         !self.motion_is_paused()
-            && self.vsync_driver.vsync().has_running()
+            && self
+                .animation_registry_driver
+                .animation_registry()
+                .has_running()
             && (self.sleeps_until.get()).is_none_or(|until| self.clock.now() >= until)
     }
 
@@ -108,7 +118,12 @@ impl PresentationState {
             || self.frames_in_flight().is_saturated()
             || self.device_abandoned()
             || self.failure_retry_at().is_some();
-        (!waits && self.vsync_driver.vsync().has_running()).then_some(until)
+        (!waits
+            && self
+                .animation_registry_driver
+                .animation_registry()
+                .has_running())
+        .then_some(until)
     }
 
     /// Whether this presentation can draw: it is neither hidden nor closing.
@@ -170,12 +185,12 @@ impl PresentationState {
     }
 
     /// Tells the registry whether runs move with the frame clock now
-    /// ([`Vsync::runs_in_real_time`]): after every change of the motion clock's rate or
+    /// ([`AnimationRegistry::runs_in_real_time`]): after every change of the motion clock's rate or
     /// policy, before the next build reads it. Answers whether a motion waits to hear of it in a
     /// frame.
     pub(super) fn tell_real_time(&self) -> bool {
         let real_time = self.motion_clock.borrow().runs_in_real_time();
-        self.vsync_driver.set_real_time(real_time)
+        self.animation_registry_driver.set_real_time(real_time)
     }
 
     pub(crate) fn apply_motion(

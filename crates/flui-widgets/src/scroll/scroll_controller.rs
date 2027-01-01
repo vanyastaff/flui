@@ -32,7 +32,7 @@
 //! private, owner-local cell — rather than driving a ticker itself: the
 //! controller has no `AnimationController` of its own to animate with.
 //! `Scrollable`'s `ScrollableState` (`scrollable.rs`) already owns one (the
-//! vsync-registered fling controller its module docs describe) and services
+//! registry-driven fling controller its module docs describe) and services
 //! the queued command from a listener on this controller's notify. A user
 //! grab (the drag's `on_start`) cancels the run for free, since it `stop()`s that
 //! same controller; [`jump_to`](ScrollController::jump_to) cancels through a

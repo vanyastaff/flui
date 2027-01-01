@@ -142,14 +142,14 @@ fn a_stopping_realm_ticks_no_presentation() {
         .attach_root_widget_to(secondary, &flui_widgets::SizedBox::square(10.0))
         .expect("secondary root");
     let _ = runtime.pump(&mut clock, &mut sink);
-    let primary_owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let primary_owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
         &runtime
             .presentations
             .get(secondary)
             .expect("secondary")
-            .vsync(),
+            .animation_registry(),
     ));
     let samples = Rc::new(Cell::new(0));
     for owner in [&primary_owner, &secondary_owner] {
@@ -203,14 +203,14 @@ fn step_during_a_tick_applies_next_frame() {
         let _ = runtime.pump(&mut clock, &mut sink);
         let target = if address_primary { primary } else { secondary };
         let window = runtime.leased_window(target).expect("addressed agent");
-        let primary_owner =
-            AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+        let primary_owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&runtime.animation_registry()));
         let secondary_owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(
             &runtime
                 .presentations
                 .get(secondary)
                 .expect("secondary")
-                .vsync(),
+                .animation_registry(),
         ));
         primary_owner.controller().forward().expect("primary run");
         secondary_owner
@@ -560,18 +560,18 @@ fn a_manual_clock_ui_runtime_gates_its_min_produce_interval_on_that_clock() {
     );
 }
 
-/// A frame drawn outside a pump ticks the UI runtime's `Vsync` registry on the
+/// A frame drawn outside a pump ticks the UI runtime's `AnimationRegistry` on the
 /// UI runtime's clock source, not the wall clock: 50 ms of manual time into a
 /// 100 ms run is halfway.
 ///
 /// Fails against a UI runtime whose out-of-pump frame time reads the wall clock:
 /// microseconds pass, and the value stays near 0.
 #[test]
-fn a_frame_outside_a_pump_ticks_vsync_on_the_ui_runtimes_clock() {
+fn a_frame_outside_a_pump_ticks_the_registry_on_the_ui_runtimes_clock() {
     let clock = ManualClock::new();
     let ui_runtime = manual_clock_ui_runtime(&clock);
     let mut owner = AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&ui_runtime.vsync()));
+        .build_on(Some(&ui_runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
     let constraints = BoxConstraints::tight(Size::new(800.0, 600.0));

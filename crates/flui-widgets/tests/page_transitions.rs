@@ -130,12 +130,12 @@ pub(crate) fn a_page_route_adopts_the_ambient_builder_and_its_duration() {
     assert!(builds.get() > 0, "the hook's builder wraps the page");
     app.pump_for(ms(400));
     assert!(
-        app.platform().vsync().has_running(),
+        app.platform().animation_registry().has_running(),
         "still running past 300 ms and 900 ms"
     );
     app.pump_for(ms(100));
     assert_alpha(&mut app, 1.0, "settled at the hook's end");
-    assert!(!app.platform().vsync().has_running());
+    assert!(!app.platform().animation_registry().has_running());
     app.finish();
 }
 
@@ -332,7 +332,7 @@ pub(crate) fn an_adopted_transition_settles_on_the_first_reduced_motion_frame() 
     app.pump();
     assert!(builds.get() > 0, "the adopted builder still wraps the page");
     assert_alpha(&mut app, 1.0, "settled on the first frame");
-    assert!(!app.platform().vsync().has_running());
+    assert!(!app.platform().animation_registry().has_running());
     app.finish();
 }
 
