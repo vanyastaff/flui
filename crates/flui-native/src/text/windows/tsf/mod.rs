@@ -615,21 +615,26 @@ impl TextServices {
             Serving::Field(document) => Some(Rc::clone(&document.state.store)),
             Serving::Nothing | Serving::Shutdown => None,
         };
-        if let Some(old_store) = outgoing {
-            let ended = self.terminate_composition(&old_store);
-            self.close_document();
-            if !matches!(ended, Some(CompositionEnd::Committed) | None) {
-                self.commit_in_place(old_store);
-            }
-        } else {
-            self.close_document();
-        }
+        let needs_commit = outgoing.as_ref().is_some_and(|old_store| {
+            matches!(
+                self.terminate_composition_without_reopen(old_store),
+                Some(CompositionEnd::Abandoned)
+            )
+        });
+        self.close_document();
         if let Some(store) = store
             && let Err(error) = self.open_document(store)
         {
             self.diagnose(|| {
                 tracing::warn!(target: "flui_native::tsf", ?error, "could not open a TSF document");
             });
+        }
+        if needs_commit && let Some(old_store) = outgoing {
+            let mut commit_panic = flui_foundation::panic::FirstPanic::new();
+            commit_panic.contain(|| self.commit_in_place(old_store));
+            if let Some(payload) = commit_panic.into_caught() {
+                self.keep_failure(payload.into_payload());
+            }
         }
     }
 
@@ -787,6 +792,44 @@ impl TextServices {
         }
     }
 
+    /// End TSF's composition without reopening the document on refusal (for
+    /// callers about to close or shut down the document immediately).
+    fn terminate_composition_without_reopen(
+        &self,
+        store: &Rc<dyn TextStore>,
+    ) -> Option<CompositionEnd> {
+        let context = match &*self.serving.borrow() {
+            Serving::Field(document) if Rc::ptr_eq(&document.state.store, store) => {
+                document.context.clone()
+            }
+            _ => return None,
+        };
+        let services: windows_core::Result<ITfContextOwnerCompositionServices> = context.cast();
+        // SAFETY: a plain COM call; `None` asks TSF to end every composition.
+        let terminated = services.and_then(|services| unsafe {
+            services
+                .TerminateComposition(None::<&windows::Win32::UI::TextServices::ITfCompositionView>)
+        });
+        match terminated {
+            Ok(()) => {
+                self.diagnose(|| {
+                    tracing::debug!(target: "flui_native::tsf", "TerminateComposition committed");
+                });
+                Some(CompositionEnd::Committed)
+            }
+            Err(error) => {
+                self.diagnose(|| {
+                    tracing::debug!(
+                        target: "flui_native::tsf",
+                        ?error,
+                        "TerminateComposition refused during teardown"
+                    );
+                });
+                Some(CompositionEnd::Abandoned)
+            }
+        }
+    }
+
     /// Close the document, release the empty one and deactivate TSF for
     /// the window. Idempotent.
     pub(super) fn shutdown(&self) {
@@ -795,18 +838,16 @@ impl TextServices {
             Serving::Field(document) => Some(Rc::clone(&document.state.store)),
             Serving::Nothing => None,
         };
-        let ended = outgoing
-            .as_ref()
-            .and_then(|old_store| self.terminate_composition(old_store));
+        let needs_commit = outgoing.as_ref().is_some_and(|old_store| {
+            matches!(
+                self.terminate_composition_without_reopen(old_store),
+                Some(CompositionEnd::Abandoned)
+            )
+        });
         match self.serving.replace(Serving::Shutdown) {
             Serving::Shutdown => return,
             Serving::Field(document) => self.release_document(document),
             Serving::Nothing => {}
-        }
-        if let Some(old_store) = outgoing
-            && !matches!(ended, Some(CompositionEnd::Committed) | None)
-        {
-            self.commit_in_place(old_store);
         }
         #[cfg(test)]
         SHUTDOWN_IN_APARTMENT.set(Some(
@@ -821,6 +862,13 @@ impl TextServices {
             self.diagnose(|| {
                 tracing::debug!(target: "flui_native::tsf", ?error, "Deactivate failed");
             });
+        }
+        if needs_commit && let Some(old_store) = outgoing {
+            let mut commit_panic = flui_foundation::panic::FirstPanic::new();
+            commit_panic.contain(|| self.commit_in_place(old_store));
+            if let Some(payload) = commit_panic.into_caught() {
+                self.keep_failure(payload.into_payload());
+            }
         }
     }
 }

@@ -216,13 +216,23 @@ impl RawSensors {
                         y: y.clamp(-90.0, 90.0),
                     })
                 }
-                other => Some(other),
+                PenAngles::Spherical { altitude, azimuth } => {
+                    let altitude = altitude
+                        .filter(|v| v.is_finite())
+                        .map(|v| v.clamp(0.0, std::f64::consts::FRAC_PI_2));
+                    let azimuth = azimuth.filter(|v| v.is_finite());
+                    (altitude.is_some() || azimuth.is_some())
+                        .then_some(PenAngles::Spherical { altitude, azimuth })
+                }
             }),
-            twist_degrees: self
-                .twist_degrees
-                .filter(|v| v.is_finite())
-                .map(|v| v.rem_euclid(360.0)),
-            contact_size: self.contact_size,
+            twist_degrees: self.twist_degrees.filter(|v| v.is_finite()).map(|v| {
+                let wrapped = v.rem_euclid(360.0);
+                if wrapped >= 360.0 { 0.0 } else { wrapped }
+            }),
+            contact_size: self
+                .contact_size
+                .filter(|(w, h)| w.is_finite() && h.is_finite())
+                .map(|(w, h)| (w.max(0.0), h.max(0.0))),
         }
     }
 }

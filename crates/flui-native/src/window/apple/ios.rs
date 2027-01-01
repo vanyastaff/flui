@@ -1334,38 +1334,53 @@ impl FluiView {
             }
         }
         let events: Vec<PlatformInput> = if batch.len() > 1 {
-            let mut framed = crate::input::assembly::Assembled::new();
-            for item in batch {
-                framed.extend(item);
-            }
-            crate::input::assembly::framed(framed).into_iter().collect()
+            crate::input::assembly::framed(
+                batch
+                    .into_iter()
+                    .map(crate::input::assembly::Assembled::from_vec),
+            )
+            .into_iter()
+            .collect()
         } else {
             batch.into_iter().flatten().collect()
         };
         let mut any = false;
         for event in events {
-            match &event {
-                PlatformInput::Pointer(PointerEvent::Enter(signal))
+            let mut ups = Vec::new();
+            let mut inspect = |pointer_event: &PointerEvent| match pointer_event {
+                PointerEvent::Enter(signal)
                     if signal.pointer.kind == flui_platform::input::pointer::PointerKind::Mouse =>
                 {
                     self.delivery().report_hover(true);
                 }
-                PlatformInput::Pointer(PointerEvent::Leave(signal))
+                PointerEvent::Leave(signal)
                     if signal.pointer.kind == flui_platform::input::pointer::PointerKind::Mouse =>
                 {
                     self.delivery().report_hover(false);
                 }
+                PointerEvent::Up(up) => {
+                    if let Some(press) = up.press() {
+                        ups.push(press);
+                    }
+                }
+                _ => {}
+            };
+            match &event {
+                PlatformInput::Pointer(pointer_event) => inspect(pointer_event),
+                PlatformInput::PointerFrame(frame) => {
+                    for pointer_event in frame.events() {
+                        inspect(pointer_event);
+                    }
+                }
                 _ => {}
             }
-            let up = match &event {
-                PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
-                _ => None,
-            };
             let mut failure = flui_foundation::panic::FirstPanic::new();
             let result = failure.contain(|| self.delivery().dispatch_input(event));
             any |= result.is_some_and(|result| result.default_prevented);
-            if let (Some(press), Some(released)) = (up, self.ivars().released.get()) {
-                failure.contain(|| released(press));
+            if let Some(released) = self.ivars().released.get() {
+                for press in ups {
+                    failure.contain(|| released(press));
+                }
             }
             failure.resume();
         }

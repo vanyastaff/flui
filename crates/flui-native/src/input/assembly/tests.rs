@@ -1824,3 +1824,58 @@ fn a_device_holds_a_bounded_number_of_touches() {
     let next = decode(&mut contacts, &touch(20_000, PRESS, 4).from_device(screen));
     assert!(next.is_ok(), "a lift frees room: {next:?}");
 }
+
+#[test]
+fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist() {
+    use crate::input::assembly::{PenAngles, RawSensors};
+
+    let raw = RawSensors {
+        pressure: Some(1.5),
+        tangential_pressure: Some(-1.5),
+        angles: Some(PenAngles::TiltDegrees { x: 95.0, y: -95.0 }),
+        twist_degrees: Some(-1e-16),
+        contact_size: Some((-2.0, 5.0)),
+    };
+    let normalized = raw.normalize_driver_readings();
+    assert_eq!(normalized.pressure, Some(1.0));
+    assert_eq!(normalized.tangential_pressure, Some(-1.0));
+    assert_eq!(
+        normalized.angles,
+        Some(PenAngles::TiltDegrees { x: 90.0, y: -90.0 })
+    );
+    assert_eq!(normalized.twist_degrees, Some(0.0));
+    assert_eq!(normalized.contact_size, Some((0.0, 5.0)));
+
+    let spherical = RawSensors {
+        angles: Some(PenAngles::Spherical {
+            altitude: Some(2.0),
+            azimuth: Some(-0.5),
+        }),
+        ..RawSensors::default()
+    }
+    .normalize_driver_readings();
+    assert_eq!(
+        spherical.angles,
+        Some(PenAngles::Spherical {
+            altitude: Some(std::f64::consts::FRAC_PI_2),
+            azimuth: Some(-0.5),
+        })
+    );
+
+    let non_finite = RawSensors {
+        pressure: Some(f64::NAN),
+        tangential_pressure: Some(f64::INFINITY),
+        angles: Some(PenAngles::TiltDegrees {
+            x: f64::NAN,
+            y: 10.0,
+        }),
+        twist_degrees: Some(f64::NAN),
+        contact_size: Some((f64::NAN, 1.0)),
+    };
+    let normalized = non_finite.normalize_driver_readings();
+    assert_eq!(normalized.pressure, None);
+    assert_eq!(normalized.tangential_pressure, None);
+    assert_eq!(normalized.angles, None);
+    assert_eq!(normalized.twist_degrees, None);
+    assert_eq!(normalized.contact_size, None);
+}

@@ -714,26 +714,37 @@ impl TextClient {
     }
 
     /// Edit the focused store under an asynchronous lock: now when it is
-    /// free, else when its frame transaction lets it.
-    fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) {
+    /// free, else when its frame transaction lets it. Returns `false` if no
+    /// field was focused or the store refused the lock request.
+    fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) -> bool {
         let Some(Served { store, ranges }) = self.served() else {
             tracing::trace!("an input method edit with no focused field; dropped");
-            return;
+            return false;
         };
         let mut failure = FirstPanic::new();
-        failure.contain(|| {
-            let _entered = self.queue.enter();
-            let grant = LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
-                body(session);
-                ranges.set(Some(Ranges::of(session)));
-            });
-            if let Err(error) = store.request_lock(grant, LockTiming::Async) {
-                tracing::debug!(?error, "the focused store refused the input method's edit");
-            }
-        });
+        let accepted = failure
+            .contain(|| {
+                let _entered = self.queue.enter();
+                let grant = LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
+                    body(session);
+                    ranges.set(Some(Ranges::of(session)));
+                });
+                match store.request_lock(grant, LockTiming::Async) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::debug!(
+                            ?error,
+                            "the focused store refused the input method's edit"
+                        );
+                        false
+                    }
+                }
+            })
+            .unwrap_or(false);
         self.drain_after(&mut failure);
         failure.contain(|| drop(store));
         failure.resume();
+        accepted
     }
 
     // ------------------------------------------------------------------
@@ -790,11 +801,15 @@ impl TextClient {
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        const PENDING: u8 = 0;
+        const KEPT: u8 = 1;
+        const CLEARED: u8 = 2;
+
         let wants_marked = !text.is_empty();
         self.marked.set(wants_marked);
-        let kept_marked = std::rc::Rc::new(std::cell::Cell::new(false));
-        let marked_flag = std::rc::Rc::clone(&kept_marked);
-        self.edit(move |session| {
+        let outcome = std::rc::Rc::new(std::cell::Cell::new(PENDING));
+        let outcome_flag = std::rc::Rc::clone(&outcome);
+        let accepted = self.edit(move |session| {
             let target = edit_target(session, replacement);
             let change = match session.replace(target, &text) {
                 Ok(change) => change,
@@ -803,7 +818,11 @@ impl TextClient {
                         ?error,
                         "an input method composition did not fit the document"
                     );
-                    marked_flag.set(session.composition().is_some());
+                    outcome_flag.set(if session.composition().is_some() {
+                        KEPT
+                    } else {
+                        CLEARED
+                    });
                     return;
                 }
             };
@@ -816,12 +835,19 @@ impl TextClient {
             if let Err(error) = session.set_composition(composition) {
                 tracing::debug!(?error, "an input method composition could not be marked");
             }
-            marked_flag.set(session.composition().is_some());
+            outcome_flag.set(if session.composition().is_some() {
+                KEPT
+            } else {
+                CLEARED
+            });
             if let Err(error) = session.set_selection(selection_in(change, selected)) {
                 tracing::debug!(?error, "the selection inside a composition was refused");
             }
         });
-        if wants_marked && !kept_marked.get() {
+        // Clear `marked` only if the lock was refused or the edit ran
+        // synchronously and left no composition; a deferred lock keeps `marked`
+        // armed while the composition edit waits for its frame transaction.
+        if wants_marked && (!accepted || outcome.get() == CLEARED) {
             self.marked.set(false);
         }
         self.settle_owed_geometry();
