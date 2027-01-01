@@ -93,19 +93,14 @@ pub struct ElementNode {
     ///
     /// Built top-down at [`insert`](super::ElementTree::insert) /
     /// [`mount_root_with_pipeline_owner`](super::ElementTree::mount_root_with_pipeline_owner):
-    /// a non-provider aliases its parent's map by refcount (`Arc::clone`); a
-    /// provider stores
-    /// `parent_map + (view_type_id → self)` so nested same-type providers
-    /// shadow nearest-wins. Recomputed for a re-taken subtree on GlobalKey
-    /// reparent. Like `parent`/`depth`/`child_ids` it is a node field, so it
-    /// survives the `build_scope` take/put window and a building element can
-    /// read its own scope while its `element` slot is a hole.
-    ///
-    /// The map is keyed on the published `TypeId` and is a plain
-    /// `Arc<FxHashMap>` with copy-on-insert-at-providers rather than a persistent
-    /// HAMT — provider counts in a UI scope are tiny, so the per-provider
-    /// O(k) clone is effectively O(1) and avoids a new dependency. A node
-    /// outside every provider holds no map ([`InheritedScope::EMPTY`]).
+    /// a non-provider aliases its parent's scope (`Rc::clone`); a provider pushes
+    /// one [`Layer`](super::inherited_scope) with its own published types and a
+    /// shared pointer to the scope above, with lazy folded tables every `STRIDE`
+    /// provider layers. Recomputed for a re-taken subtree on GlobalKey reparent.
+    /// Like `parent`/`depth`/`child_ids` it is a node field, so it survives the
+    /// `build_scope` take/put window and a building element can read its own scope
+    /// while its `element` slot is a hole. A node outside every provider holds
+    /// no allocation ([`InheritedScope::EMPTY`]).
     pub(crate) inherited: InheritedScope,
 }
 

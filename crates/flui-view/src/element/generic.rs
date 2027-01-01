@@ -46,7 +46,6 @@ use flui_rendering::pipeline::PipelineCell;
 use super::arity::ElementArity;
 use crate::{
     element::{Lifecycle, dispatch::ViewUpdate},
-    owner::ExternalBuildScheduler,
     view::View,
 };
 
@@ -94,10 +93,6 @@ pub(crate) struct CoreState {
 
     /// This element's own `ElementId`, stamped at slab insertion.
     pub(super) self_id: Option<ElementId>,
-
-    /// Handle for scheduling THIS element's rebuild from a listener callback
-    /// fired outside a frame; captured at mount.
-    pub(super) external_scheduler: Option<ExternalBuildScheduler>,
 
     /// Where the view this element was mounted for was created, copied from
     /// [`View::creation_site`] at mount (zero-sized without sites).
@@ -155,7 +150,6 @@ impl CoreState {
             lookups_ended: false,
             pipeline_owner: None,
             self_id: None,
-            external_scheduler: None,
             site: flui_foundation::CreationSite::unknown(),
         }
     }
@@ -165,7 +159,7 @@ impl CoreState {
             u32::try_from(depth).expect("BUG: an element tree is never 2^32 elements deep");
     }
 
-    fn mount(&mut self, owner: &mut crate::ElementOwner<'_>, view_type: TypeId) {
+    fn mount(&mut self, view_type: TypeId) {
         debug_assert!(
             self.lifecycle.is_initial(),
             "BUG: mount from {:?} — mount runs once, \
@@ -173,13 +167,6 @@ impl CoreState {
             self.lifecycle
         );
         self.lifecycle = Lifecycle::Active;
-
-        // Capture the handle that lets an out-of-frame listener tick schedule
-        // THIS element's rebuild (see `create_mark_dirty_callback`). Stamped
-        // here — after `set_self_id` ran at slab insertion — so the callback
-        // built in a behavior's `on_mount` (e.g. `AnimatedBehavior`) already
-        // sees it.
-        self.external_scheduler = Some(owner.external_scheduler());
 
         // Children will be mounted during perform_build
         tracing::debug!(
@@ -240,15 +227,19 @@ impl CoreState {
         );
     }
 
-    pub(super) fn rebuild_handle(&self) -> crate::RebuildHandle {
-        match (self.external_scheduler.clone(), self.self_id) {
-            (Some(scheduler), Some(element)) => crate::RebuildHandle::new(scheduler, element),
-            _ => crate::RebuildHandle::inert(),
+    pub(super) fn rebuild_handle(&self, owner: &crate::ElementOwner<'_>) -> crate::RebuildHandle {
+        match self.self_id {
+            Some(element) => crate::RebuildHandle::new(owner.external_scheduler(), element),
+            None => crate::RebuildHandle::inert(),
         }
     }
 
-    fn create_mark_dirty_callback(&self, reason: crate::RebuildReason) -> ListenerCallback {
-        let handle = self.rebuild_handle();
+    fn create_mark_dirty_callback(
+        &self,
+        owner: &crate::ElementOwner<'_>,
+        reason: crate::RebuildReason,
+    ) -> ListenerCallback {
+        let handle = self.rebuild_handle(owner);
         std::rc::Rc::new(move || {
             handle.schedule(reason);
         })
@@ -408,9 +399,9 @@ where
         &mut self,
         _parent: Option<ElementId>,
         _slot: usize,
-        owner: &mut crate::ElementOwner<'_>,
+        _owner: &mut crate::ElementOwner<'_>,
     ) {
-        self.state.mount(owner, TypeId::of::<V>());
+        self.state.mount(TypeId::of::<V>());
     }
 
     /// Unmount this element (permanently removed).
@@ -631,27 +622,30 @@ where
     /// # Example
     ///
     /// ```rust,ignore
-    /// let mark_dirty = core.create_mark_dirty_callback(RebuildReason::AnimationTick);
+    /// let mark_dirty = core.create_mark_dirty_callback(owner, RebuildReason::AnimationTick);
     /// let _subscription = animation.listen(mark_dirty);
     /// ```
-    pub fn create_mark_dirty_callback(&self, reason: crate::RebuildReason) -> ListenerCallback {
-        self.state.create_mark_dirty_callback(reason)
+    pub fn create_mark_dirty_callback(
+        &self,
+        owner: &crate::ElementOwner<'_>,
+        reason: crate::RebuildReason,
+    ) -> ListenerCallback {
+        self.state.create_mark_dirty_callback(owner, reason)
     }
 
     /// An owned, `'static` [`crate::RebuildHandle`] for this element.
     ///
-    /// Inert until the element is mounted: before `ElementTree::insert` stamps
-    /// `self_id` and `on_mount` installs the scheduler there is nothing to
-    /// schedule. After mount the handle stays valid for the element's lifetime,
-    /// and remains a safe no-op after unmount.
+    /// Inert until `ElementTree::insert` stamps `self_id`. After mount the
+    /// handle stays valid for the element's lifetime, and remains a safe no-op
+    /// after unmount.
     ///
     /// This is the single source of the out-of-frame rebuild capability;
     /// [`create_mark_dirty_callback`](Self::create_mark_dirty_callback) is a thin
     /// `Listenable`-shaped wrapper over it, so `AnimatedView` and an async
     /// builder ride the same channel.
     #[must_use]
-    pub fn rebuild_handle(&self) -> crate::RebuildHandle {
-        self.state.rebuild_handle()
+    pub fn rebuild_handle(&self, owner: &crate::ElementOwner<'_>) -> crate::RebuildHandle {
+        self.state.rebuild_handle(owner)
     }
 
     /// Get the [`PipelineCell`], if set.

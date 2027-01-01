@@ -284,11 +284,9 @@ pub(super) fn make_build_ctx<'a>(
         Some(node) => node.depth(),
         None => usize::try_from(core.depth).expect("BUG: a 32-bit depth fits in usize"),
     };
-    // The rebuild capability is minted from the element's own core,
-    // which already holds the `ExternalBuildScheduler` installed at mount — the
-    // same channel `AnimatedView` rides. `build` must not call `schedule()`;
-    // it receives a `BuildContext`, which has no capability methods, so a
-    // handle cannot even be acquired there.
+    // The rebuild capability is minted on demand from the owner's borrowed
+    // `ExternalBuildScheduler` when `LifecycleContext::rebuild_handle` is
+    // called; `build` sees only `BuildContext` and never clones the scheduler.
     // The pipeline owner comes off the core, not off the tree node: `build_scope`
     // has the element *extracted* from its node for the duration of the build
     // (`ElementNode::element` panics in that window), so a `BuildContext` cannot
@@ -298,7 +296,7 @@ pub(super) fn make_build_ctx<'a>(
         element_id,
         tree_depth,
         handle.tree,
-        core.rebuild_handle(),
+        owner.external_scheduler,
         crate::context::BuildCapabilities {
             focus_manager: owner.focus_manager,
             tap_regions: owner.tap_regions,
@@ -1681,7 +1679,8 @@ where
         // owned subscription — `on_unmount` detaches through this cache and
         // never calls `listenable()` again (see the field doc on `subscribed`).
         let listenable = core.view().listenable();
-        let mark_dirty = core.create_mark_dirty_callback(crate::RebuildReason::AnimationTick);
+        let mark_dirty =
+            core.create_mark_dirty_callback(owner, crate::RebuildReason::AnimationTick);
         let subscription = listenable.listen(mark_dirty);
         self.subscribed = Some((listenable, subscription));
 
@@ -1758,7 +1757,8 @@ where
             // already-disposed listenable.
             drop(self.subscribed.take().map(|(_, subscription)| subscription));
 
-            let mark_dirty = core.create_mark_dirty_callback(crate::RebuildReason::AnimationTick);
+            let mark_dirty =
+                core.create_mark_dirty_callback(owner, crate::RebuildReason::AnimationTick);
             let subscription = new_listenable.listen(mark_dirty);
             self.subscribed = Some((new_listenable, subscription));
 
