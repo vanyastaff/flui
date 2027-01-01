@@ -405,7 +405,10 @@ impl PaintQueue {
     /// same boundary with different kinds, and dropping the incoming one would
     /// lose a repaint that arrived mid-paint.
     pub fn append(&mut self, other: &mut Self) {
-        self.marked_past_most |= std::mem::take(&mut other.marked_past_most);
+        if std::mem::take(&mut other.marked_past_most) {
+            self.marked.clear();
+            self.marked_past_most = true;
+        }
         for id in other.marked.drain(..) {
             self.list_mark(id);
         }
@@ -663,8 +666,10 @@ mod tests {
         assert_eq!(other.marked(), Some(&[][..]));
         assert_eq!(queue.marked(), None);
         assert_eq!(queue.marked, []);
+        other.list_mark(id);
         other.append(&mut queue);
         assert_eq!(other.marked(), None);
+        assert_eq!(other.marked, []);
         other.clear();
         other.list_mark(id);
         assert_eq!(other.marked(), Some(&[id][..]));

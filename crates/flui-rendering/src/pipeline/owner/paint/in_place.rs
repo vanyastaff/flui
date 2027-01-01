@@ -41,6 +41,8 @@ pub(super) struct ChangedPart {
     /// The highest render object of the boundary that changed itself, in the part: the one to mark
     /// again where the boundary is painted whole after all.
     changed: RenderId,
+    /// The render object whose mark led to it.
+    marked: RenderId,
 }
 
 /// What a paint of a part learned of it.
@@ -152,6 +154,10 @@ const FEW_PARTS: usize = 16;
 /// child.
 const PARTS_SHARE: usize = 8;
 
+/// How many marks a part has room for in a frame that is worth a look at each: several may lie in
+/// one part, and the limit of the parts is asked once it is known which.
+const MARKS_A_PART: usize = 4;
+
 /// A part of as many entries is painted in place however little of the content is beside it. One of
 /// more entries than that and than half of the content is left to the walk of the boundary: it spares
 /// less than half of it, and costs a copy of the part where it does not take the place of the one
@@ -185,7 +191,7 @@ impl PipelineOwner {
             .filter_map(|id| self.published(id))
             .map(|published| most_parts(published.content))
             .sum::<usize>();
-        if marked.len() > few {
+        if marked.len() > few.saturating_mul(MARKS_A_PART) {
             return;
         }
         let mut parts = std::mem::take(&mut composer.work.changed_parts);
@@ -285,9 +291,20 @@ impl PipelineOwner {
                 }
                 self.clear_marks_over(part);
             }
+            #[cfg(any(test, feature = "testing"))]
+            for _ in distinct() {
+                self.probes.part_painted_in_place();
+            }
             return Some(chunks..composer.work.chunk_patches.len());
         }
         composer.work.chunk_patches.truncate(chunks);
+        for part in &parts[..end] {
+            let is_reached = (self.render_tree.get(part.marked))
+                .is_none_or(|node| !node.owes_change_of_its_own());
+            if let Some(drawn) = composer.work.drawn_parts.get_mut(&part.child) {
+                drawn.reached_every_change &= is_reached;
+            }
+        }
         // Those after it stand as they were marked.
         for part in &parts[..end] {
             self.mark_part_again(composer, part);
@@ -412,6 +429,7 @@ impl PipelineOwner {
                         boundary,
                         child,
                         changed,
+                        marked,
                     });
                 }
                 child = self.render_tree.parent(child)?;
@@ -454,8 +472,6 @@ impl PipelineOwner {
             .reach
             .stretches
             .walked_again(part.child, serial);
-        #[cfg(any(test, feature = "testing"))]
-        self.probes.part_painted_in_place();
         Some(())
     }
 
@@ -476,14 +492,12 @@ impl PipelineOwner {
                 .then(|| self.render_tree.parent(id))
                 .flatten();
         }
-        let is_reached = lowest == Some(part.changed);
-        let changed = is_reached
+        let changed = lowest == Some(part.changed)
             && (self.render_tree.get(part.changed)).is_some_and(|node| !node.mark_paint_changed());
-        if let Some(drawn) = composer.work.drawn_parts.get_mut(&part.child) {
-            drawn.reached_every_change &= is_reached;
-            if let Some(lowest) = lowest {
-                (drawn.marked_again).push(MarkedAgain { lowest, changed });
-            }
+        if let Some(lowest) = lowest
+            && let Some(drawn) = composer.work.drawn_parts.get_mut(&part.child)
+        {
+            (drawn.marked_again).push(MarkedAgain { lowest, changed });
         }
     }
 

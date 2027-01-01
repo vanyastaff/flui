@@ -7,7 +7,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_objects::{RenderOpacity, RenderRepaintBoundary};
-use flui_painting::paint::Clip;
+use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::Mounted;
@@ -498,5 +498,62 @@ fn a_changed_row_of_a_long_column_looks_at_no_other() {
         let looked = stage.owner.probes().since(before).children_looked_at;
         assert_eq!(looked, 0, "{rows} rows");
         assert_eq!(colors(&stage), [BLUE, RED]);
+    }
+}
+
+/// A group and each of many rows in it changed: they lie in one part, so it is painted in place
+/// though there are more marks than a small boundary has parts painted so.
+#[test]
+fn many_changes_in_one_group_are_one_part() {
+    let mut strips = Strips::default();
+    let labels: Vec<&'static str> = (0..16)
+        .map(|row| &*Box::leak(format!("row {row}").into_boxed_str()))
+        .collect();
+    let mut group = drawn(only_children).label("group");
+    for &label in &labels {
+        group = group.child(drawn(|_| {}).label(label));
+    }
+    let root = box_node(open())
+        .label("window")
+        .child(group)
+        .child(strips.next());
+    let mut stage = Stage::of(root, strips);
+    let _ = stage.tree();
+    for &label in labels.iter().chain(&["group"]) {
+        let id = labelled(&stage, label);
+        stage.owner.mark_needs_paint(id);
+    }
+    let before = stage.owner.probes();
+    assert_eq!(painted(&mut stage), 17, "the window is not among them");
+    let done = stage.owner.probes().since(before);
+    assert_eq!(done.parts_painted_in_place, 1);
+}
+
+/// A column that holds most of a large window is left to the walk of it, which comes to the window
+/// too; a small one is painted in place.
+#[test]
+fn a_part_that_is_most_of_a_large_boundary_is_left_to_its_walk() {
+    for (rows, in_place) in [(20, 1), (200, 0)] {
+        let mut strips = Strips::default();
+        let mut column = drawn(only_children).label("column");
+        for _ in 0..rows {
+            column = column.child(drawn(|ctx| {
+                let row = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+                ctx.canvas().draw_rect(row, &Paint::fill(RED));
+            }));
+        }
+        let root = box_node(open())
+            .label("window")
+            .child(column)
+            .child(strips.next());
+        let mut stage = Stage::of(root, strips);
+        let _ = stage.tree();
+        let column = labelled(&stage, "column");
+        stage.owner.mark_needs_paint(column);
+        let before = stage.owner.probes();
+        assert_eq!(painted(&mut stage), 2 - in_place, "{rows} rows");
+        let done = stage.owner.probes().since(before);
+        assert_eq!(done.parts_painted_in_place, in_place, "{rows} rows");
+        assert_eq!(colors(&stage).len(), rows + 1);
     }
 }

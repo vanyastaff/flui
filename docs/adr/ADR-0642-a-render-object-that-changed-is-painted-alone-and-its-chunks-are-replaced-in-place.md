@@ -71,7 +71,7 @@ A boundary is painted by a walk as before when that does not hold, and when one 
   paint anchor outside the content: its spot does not say where it stands now;
 - the part has more than 64 entries and than half of the content's;
 - there are more parts than 16 and than one in eight of the content's entries, or more marks in the
-  frame than that comes to for all its queued boundaries.
+  frame than four times what that comes to for all its queued boundaries.
 
 The parts painted until then are kept for that walk (`DrawnPart`): where it comes to one at the same spot
 it takes it over, so no render object paints twice for a frame. Their marks stand until it does, so a
