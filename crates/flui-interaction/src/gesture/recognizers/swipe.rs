@@ -514,7 +514,8 @@ impl GestureRecognizer for SwipeGestureRecognizer {
 
     fn cancel(&self) -> CancelOutcome {
         let lifted = self.retire_lifted();
-        if self.contact.cancel().is_some() || lifted {
+        let had_tracking = self.state.replace(None).is_some();
+        if self.contact.cancel().is_some() || lifted || had_tracking {
             CancelOutcome::Cancelled
         } else {
             CancelOutcome::Idle

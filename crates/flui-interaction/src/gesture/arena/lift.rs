@@ -84,10 +84,10 @@ impl ArenaEntryData {
         {
             return None;
         } else {
-            self.members
-                .iter()
-                .find(|member| self.lift_role(member).and_then(LiftRole::drag).is_some())
-                .filter(|member| !self.is_blocked(member))?
+            self.members.iter().find(|member| {
+                self.lift_role(member).and_then(LiftRole::drag).is_some()
+                    && !self.is_blocked(member)
+            })?
         };
         Some(LiftCandidate {
             member: Weak::clone(member),
@@ -125,15 +125,19 @@ impl GestureArena {
         else {
             return false;
         };
-        if let Some(hold) = &held_by {
+        let lifted = if let Some(hold) = &held_by {
+            let handed_off = self.hand_off_carried(hold, pointer);
             drop(winner);
-            self.hand_off_carried(hold, pointer);
+            handed_off
         } else if let Some(slot) = self.current_slot(pointer) {
             let pending = self.resolve_slot(pointer, &slot, Some(&winner), Resolution::Claimed);
             self.dispatch_with_candidate(pending, lift.contest, Some(winner));
-        }
+            true
+        } else {
+            false
+        };
         drop(prepared);
-        true
+        lifted
     }
 
     fn lift_of(&self, pointer: PointerId) -> Option<Lift> {

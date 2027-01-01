@@ -128,6 +128,12 @@ impl KeyLedger {
         None
     }
 
+    /// Clear any held press for `id` whose `KeyState::Up` was consumed by a
+    /// global key handler before reaching the focus walk.
+    pub(super) fn release_consumed(&mut self, id: &KeyId) {
+        self.pressed.remove(id);
+    }
+
     /// Record a key-down of the key `id`, or check a repeat or release
     /// against its key-down. `unit` is the traversal unit starting the key
     /// walk now (primary focus or unfocused-key claimant), and `leaf` is the

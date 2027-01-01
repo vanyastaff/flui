@@ -419,10 +419,14 @@ impl ForcePressGestureRecognizer {
             step => step,
         };
         if let Some(dispatch) = dispatch {
-            if let Some(position) = dispatch.local.position() {
+            if let Some(position) = dispatch.local.position()
+                && position.is_finite()
+            {
                 state.position = position;
             }
-            if let Some(global) = dispatch.global.position() {
+            if let Some(global) = dispatch.global.position()
+                && global.is_finite()
+            {
                 state.global_position = global;
             }
         }

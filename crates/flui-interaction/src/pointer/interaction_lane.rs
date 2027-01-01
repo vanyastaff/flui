@@ -3210,16 +3210,6 @@ impl InteractionDispatchHandle {
                 );
                 return FirstPanic::new();
             }
-            if let Some(annotation) = entry.mouse_annotation.as_ref()
-                && let Err(error) = self.validate_lane(annotation.target.lane_id)
-            {
-                tracing::error!(
-                    ?error,
-                    "mouse region target from a foreign lane during interleaved hover dispatch; \
-                     event not delivered"
-                );
-                return FirstPanic::new();
-            }
         }
 
         // Mirrors `MouseTracker::dispatch_hover`'s own gate: only a
@@ -3241,6 +3231,7 @@ impl InteractionDispatchHandle {
         }
         let staged: Vec<StagedHoverInterleavedEntry> = {
             let targets = lane.targets.borrow();
+            let mut seen_regions: smallvec::SmallVec<[_; 8]> = smallvec::SmallVec::new();
             path.iter()
                 .filter_map(|entry| {
                     let pointer = entry.pointer_target.as_ref().and_then(|target| {
@@ -3255,7 +3246,14 @@ impl InteractionDispatchHandle {
                     let mouse_target = hover_qualifies
                         .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
-                        .map(|annotation| annotation.target.clone());
+                        .and_then(|annotation| {
+                            if seen_regions.contains(&annotation.region_id) {
+                                None
+                            } else {
+                                seen_regions.push(annotation.region_id);
+                                Some(annotation.target.clone())
+                            }
+                        });
                     (pointer.is_some() || mouse_target.is_some()).then_some(
                         StagedHoverInterleavedEntry {
                             pointer,

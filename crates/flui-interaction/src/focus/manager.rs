@@ -1391,6 +1391,9 @@ impl FocusManager {
             failure.retire(handler);
             failure.finish();
             if result != KeyEventResult::Ignored {
+                if event.state == KeyState::Up {
+                    self.key_ledger.borrow_mut().release_consumed(&id);
+                }
                 tracing::trace!("key event handled by global focus handler");
                 return result;
             }

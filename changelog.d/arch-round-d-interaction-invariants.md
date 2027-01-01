@@ -1,0 +1,5 @@
+---
+category: fixed
+---
+Harden `flui-interaction` gesture, focus, hover, and drag invariants across 14 edge cases: clear `KeyLedger` entries when global key handlers consume `KeyState::Up`, resolve `ScaleGestureRecognizer` arena claims before committing `Started`, guard non-finite coordinates in `ScaleGestureRecognizer` and `ForcePressGestureRecognizer::end`, prevent `DragOwner::release_session` from dropping onto stale receivers after unanswered hit tests, handle reused `PointerId` in `MultiTapGestureRecognizer`, stop `LongPressGestureRecognizer` pending delivery on reentrant `cancel()`, skip foreign-lane mouse regions and deduplicate `RegionId` in `dispatch_hover_interleaved`, fix `ArenaEntryData::lift_candidate` and `GestureArena::lift` hand-off checks, require `PointerButton::PRIMARY` on `Up` in `DoubleTapGestureRecognizer` and `TapAndDragGestureRecognizer`, avoid caching empty pan-zoom paths on hit-test panics, and clear `SwipeState::Tracking` on `SwipeGestureRecognizer::cancel`.
+

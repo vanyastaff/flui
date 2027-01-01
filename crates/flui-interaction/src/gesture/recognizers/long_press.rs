@@ -151,6 +151,10 @@ pub struct LongPressGestureRecognizer {
     /// Presses held past their timeout and released before the arena settled
     /// (for example while blocked on `RequireFailure::Second`).
     pending_ups: RefCell<smallvec::SmallVec<[PendingLongPressUp; 2]>>,
+    /// Details of a `PendingLongPressUp` currently delivering its callback
+    /// sequence in `accept_gesture`, so a reentrant `cancel()` can abort the
+    /// remaining callbacks and fire `on_long_press_cancel`.
+    delivering_pending: RefCell<Option<LongPressDetails>>,
     callbacks: LongPressCallbacks,
     state: RefCell<LongPressState>,
     settings: GestureSettingsProvider,
@@ -232,6 +236,7 @@ impl LongPressGestureRecognizerBuilder {
                     ArenaMembership::new(self.arena, member).with_lift(LiftRole::AwaitsRest),
                 ),
                 pending_ups: RefCell::new(smallvec::SmallVec::new()),
+                delivering_pending: RefCell::new(None),
                 callbacks: self.callbacks,
                 state: RefCell::default(),
                 settings: self.settings,
@@ -821,9 +826,10 @@ impl GestureRecognizer for LongPressGestureRecognizer {
         }
     }
     fn cancel(&self) -> CancelOutcome {
+        let delivering = self.delivering_pending.borrow_mut().take();
         let pending = std::mem::take(&mut *self.pending_ups.borrow_mut());
         let has_contact = self.contact.current().is_some();
-        if !has_contact && pending.is_empty() {
+        if !has_contact && pending.is_empty() && delivering.is_none() {
             return CancelOutcome::Idle;
         }
         let mut first = FirstPanic::new();
@@ -834,6 +840,17 @@ impl GestureRecognizer for LongPressGestureRecognizer {
                     self.cancel_active();
                 }),
                 "long press active cancellation",
+            );
+        }
+        if let Some(details) = delivering {
+            let mut notices = CallbackSequence::new();
+            notices.call(self.callbacks.on_long_press_cancel.clone(), |callback| {
+                callback(details);
+            });
+            keep_first(
+                &mut first,
+                caught(|| notices.finish()),
+                "long press delivering pending cancellation",
             );
         }
         for pending in pending {
@@ -871,22 +888,43 @@ impl GestureArenaMember for LongPressGestureRecognizer {
             ..
         }) = pending
         {
+            struct DeliveringGuard<'a> {
+                slot: &'a RefCell<Option<LongPressDetails>>,
+                previous: Option<LongPressDetails>,
+            }
+            impl Drop for DeliveringGuard<'_> {
+                fn drop(&mut self) {
+                    *self.slot.borrow_mut() = self.previous.take();
+                }
+            }
+            let guard = DeliveringGuard {
+                slot: &self.delivering_pending,
+                previous: self.delivering_pending.replace(Some(details.clone())),
+            };
             let mut notices = CallbackSequence::new();
             notices.call(self.callbacks.on_long_press.clone(), |callback| callback());
-            notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
-                callback(LongPressStartDetails {
-                    global_position: start_details.global_position,
-                    local_position: start_details.local_position,
-                    kind: start_details.kind,
-                    press: start_details.press,
+            if self.delivering_pending.borrow().is_some() {
+                notices.call(self.callbacks.on_long_press_start.clone(), |callback| {
+                    callback(LongPressStartDetails {
+                        global_position: start_details.global_position,
+                        local_position: start_details.local_position,
+                        kind: start_details.kind,
+                        press: start_details.press,
+                    });
                 });
-            });
-            notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
-                callback(details.clone());
-            });
-            notices.call(self.callbacks.on_long_press_end.clone(), |callback| {
-                callback(end);
-            });
+            }
+            if self.delivering_pending.borrow().is_some() {
+                notices.call(self.callbacks.on_long_press_up.clone(), |callback| {
+                    callback(details.clone());
+                });
+            }
+            let deliver_end = self.delivering_pending.borrow().is_some();
+            drop(guard);
+            if deliver_end {
+                notices.call(self.callbacks.on_long_press_end.clone(), |callback| {
+                    callback(end);
+                });
+            }
             notices.finish();
             return;
         }

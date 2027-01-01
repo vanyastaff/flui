@@ -426,11 +426,18 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                 sequence.id,
                 sequence.deadline,
                 sequence.contacts.len(),
-                sequence.contacts.contains_key(&pointer),
+                sequence.contacts.get(&pointer).map(|contact| contact.down),
             )
         });
-        if let Some((_, _, _, true)) = existing {
-            return;
+        match existing.and_then(|(_, _, _, down)| down) {
+            Some(true) => return,
+            Some(false) => {
+                // Reused pointer id pressing down again after lifting in the
+                // same sequence: this is an extra press, not a duplicate Down.
+                self.bow_out_active();
+                return;
+            }
+            None => {}
         }
         if existing.is_some_and(|(_, _, count, _)| count >= self.required_pointer_count) {
             self.bow_out_active();
@@ -542,6 +549,9 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                     let Some(contact) = sequence.contacts.get(&pointer) else {
                         return;
                     };
+                    if !contact.down {
+                        return;
+                    }
                     !position.dx.is_finite()
                         || !position.dy.is_finite()
                         || measured_travel(dispatch, contact.initial, contact.initial_global)
@@ -560,6 +570,9 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                     let Some(contact) = sequence.contacts.get_mut(&pointer) else {
                         return;
                     };
+                    if !contact.down {
+                        return;
+                    }
                     contact.down = false;
                     if sequence.contacts.len() < self.required_pointer_count {
                         // A contact lifted before the group was complete: the
@@ -578,11 +591,12 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
                 }
             }
             PointerEvent::Cancel(_) => {
-                let tracks = self
-                    .sequence
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|sequence| sequence.contacts.contains_key(&pointer));
+                let tracks = self.sequence.borrow().as_ref().is_some_and(|sequence| {
+                    sequence
+                        .contacts
+                        .get(&pointer)
+                        .is_some_and(|contact| contact.down)
+                });
                 if tracks {
                     self.cancel_active();
                 }
