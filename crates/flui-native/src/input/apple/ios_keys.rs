@@ -58,7 +58,16 @@ pub(crate) fn extract_key(
     }
     let text = typed_text(characters, ignoring_modifiers, control);
     if text.is_empty() {
-        Key::Named(NamedKey::Unidentified)
+        // UIKit reports a hardware dead key with empty `characters` and its
+        // spacing accent in `charactersIgnoringModifiers`.
+        let mut chars = ignoring_modifiers.chars();
+        if let (Some(accent), None) = (chars.next(), chars.next())
+            && !accent.is_control()
+        {
+            Key::Dead(Some(accent))
+        } else {
+            Key::Named(NamedKey::Unidentified)
+        }
     } else {
         Key::character(text)
     }
@@ -189,7 +198,7 @@ fn goes_to_keyboard(event: &KeyEvent, modifier: bool, field: KeyboardField) -> b
         _ if event.modifiers.contains(Modifiers::META) => false,
         KeyboardField::Composing => true,
         KeyboardField::Served => match &event.key {
-            Key::Character(_) | Key::Named(NamedKey::Unidentified) => {
+            Key::Character(_) | Key::Dead(_) | Key::Named(NamedKey::Unidentified) => {
                 !event.modifiers.contains(Modifiers::CONTROL)
             }
             // A plain Enter comes back as `insertText:"\n"`, behind the letters
@@ -551,6 +560,7 @@ mod tests {
             (Key::character("´"), option, Keyboard, Keyboard),
             (Key::character(" "), plain, Keyboard, Keyboard),
             (named(NamedKey::Unidentified), option, Keyboard, Keyboard),
+            (Key::Dead(Some('`')), plain, Keyboard, Keyboard),
             (Key::character("a"), control, Window, Keyboard),
             (Key::character("c"), command, Window, Window),
             (named(NamedKey::Backspace), plain, Keyboard, Keyboard),
@@ -787,9 +797,25 @@ mod tests {
         let mut release = numpad;
         release.state = KeyState::Up;
         typing.given(88, &release, KeyboardField::Served);
-        for _ in 0..2 {
+        for _ in 2..4 {
             let [press, _] = typing.typed(NamedKey::Enter, Code::Enter, EventTime::from_nanos(5));
             assert_eq!((press.state, press.code), (DOWN, Code::Enter));
         }
+    }
+
+    #[test]
+    fn dead_key_extracts_accent_when_characters_is_empty() {
+        assert_eq!(
+            extract_key(Code::Backquote, "", "`", false),
+            Key::Dead(Some('`'))
+        );
+        assert_eq!(
+            extract_key(Code::Quote, "", "\u{00b4}", false),
+            Key::Dead(Some('\u{00b4}'))
+        );
+        assert_eq!(
+            extract_key(Code::Unidentified, "", "", false),
+            Key::Named(NamedKey::Unidentified)
+        );
     }
 }

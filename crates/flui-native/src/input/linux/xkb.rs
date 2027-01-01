@@ -292,11 +292,13 @@ mod meaning {
         Mod4,
         /// `Mod5`, ISO Level 3 (AltGr).
         Mod5,
+        /// `ScrollLock`, virtual/real scroll-lock modifier.
+        ScrollLock,
     }
 
     impl XkbModifier {
         /// Every modifier FLUI reads.
-        pub const ALL: [Self; 7] = [
+        pub const ALL: [Self; 8] = [
             Self::Shift,
             Self::Lock,
             Self::Control,
@@ -304,6 +306,7 @@ mod meaning {
             Self::Mod2,
             Self::Mod4,
             Self::Mod5,
+            Self::ScrollLock,
         ];
 
         /// Its name, as libxkbcommon takes it.
@@ -317,6 +320,7 @@ mod meaning {
                 Self::Mod2 => c"Mod2",
                 Self::Mod4 => c"Mod4",
                 Self::Mod5 => c"Mod5",
+                Self::ScrollLock => c"ScrollLock",
             }
         }
 
@@ -329,6 +333,7 @@ mod meaning {
                 Self::Mod2 => Modifiers::NUM_LOCK,
                 Self::Mod4 => Modifiers::META,
                 Self::Mod5 => Modifiers::ALT_GRAPH,
+                Self::ScrollLock => Modifiers::SCROLL_LOCK,
             }
         }
     }
@@ -347,6 +352,8 @@ mod meaning {
                 XkbModifier::Mod2 => 4,
                 XkbModifier::Mod4 => 6,
                 XkbModifier::Mod5 => 7,
+                // ScrollLock has no fixed bit in the X11 core modifier mask.
+                XkbModifier::ScrollLock => return false,
             };
             mask & (1 << bit) != 0
         })
@@ -644,7 +651,7 @@ mod keyboard {
         keymap: Held<xkb_keymap>,
         compose: Option<Compose>,
         context: Held<xkb_context>,
-        modifiers: [xkb_mod_index_t; 7],
+        modifiers: [xkb_mod_index_t; 8],
         /// The key codes the keymap defines.
         keycodes: std::ops::RangeInclusive<u32>,
         /// The XKB key codes pressed and not released, in order; at most
@@ -1446,6 +1453,7 @@ mod tests {
             Modifiers::NUM_LOCK,
             Modifiers::META,
             Modifiers::ALT_GRAPH,
+            Modifiers::SCROLL_LOCK,
         ] {
             assert!(all.contains(held), "{held:?}");
         }

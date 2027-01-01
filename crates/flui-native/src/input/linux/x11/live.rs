@@ -539,6 +539,18 @@ impl X11Input {
         if let Err(error) = selected {
             tracing::debug!(%error, "the X11 keyboard's changes go unheard");
         }
+        // Ask the X server not to synthesize a KeyRelease before each
+        // auto-repeat KeyPress so held-key state and key-up listeners stay accurate.
+        if let Err(error) = connection.xcb().xkb_per_client_flags(
+            device,
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            0,
+            0,
+            0,
+        ) {
+            tracing::debug!(%error, "XKB detectable auto-repeat unavailable");
+        }
         let layouts = group_names(connection, device);
         Some(CoreKeyboard {
             keyboard,

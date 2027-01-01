@@ -190,6 +190,8 @@ pub fn modifiers_of_mask(mask: u32) -> Modifiers {
             XkbModifier::Mod2 => 0x10,
             XkbModifier::Mod4 => 0x40,
             XkbModifier::Mod5 => 0x80,
+            // ScrollLock has no fixed bit in the X11 core modifier mask.
+            XkbModifier::ScrollLock => return false,
         };
         mask & bit != 0
     })
