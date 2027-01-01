@@ -35,7 +35,7 @@ enum Outcome {
 
 /// Where the layouts of an origin begin, and where they end at the latest.
 struct Climb {
-    /// The origin, or the parent of the highest node on the way that was sized again.
+    /// The origin, or the first node over it whose size says all its parent took.
     from: RenderId,
     boundary: RenderId,
 }
@@ -134,31 +134,40 @@ impl PipelineOwner {
         }
     }
 
-    /// The way to the boundary of `batch` the mark of `origin` ended at. An error where a node on it holds
-    /// no layout that could stand, with the boundary if there is one.
+    /// The way to the boundary of `batch` the mark of `origin` ended at. An error where a node on it
+    /// holds no layout that could stand, with the boundary if there is one.
+    ///
+    /// A boundary under marked nodes is not the end where another of `batch` lies above them: a mark
+    /// went past it, and only the one above lays out what is between.
     fn climb_from(&self, origin: RenderId, batch: &[DirtyNode]) -> Result<Climb, Option<RenderId>> {
         let mut can_stand = true;
         let mut from = origin;
         let mut at = origin;
-        loop {
-            let node = self.render_tree.get(at).ok_or(None)?;
+        let mut found = Err(None);
+        while let Some(node) = self.render_tree.get(at)
+            && (matches!(found, Err(None)) || node.needs_layout())
+        {
             can_stand &= node.needs_layout()
                 && node.holds_healthy_layout()
                 && self.layout_poison.failed_attempt(at).is_none();
             if batch.iter().any(|entry| entry.id == at) {
                 let boundary = at;
-                return if can_stand {
+                found = if can_stand {
                     Ok(Climb { from, boundary })
                 } else {
                     Err(Some(boundary))
                 };
             }
-            let parent = self.render_tree.parent(at).ok_or(None)?;
-            if node.is_sized_again() {
+            let Some(parent) = self.render_tree.parent(at) else {
+                break;
+            };
+            // The climb would go on over it whatever its size.
+            if node.is_sized_again() || (from == at && node.tells_parent_more_than_size()) {
                 from = parent;
             }
             at = parent;
         }
+        found
     }
 
     /// Lays `id` out under the constraints `parent` gave it, and queues its paint.

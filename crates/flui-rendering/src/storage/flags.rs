@@ -231,11 +231,12 @@ bitflags! {
 
         /// A layout above this node took a line from it or through it, so the layout
         /// rests on more than the size of the node. Stays for the life of the node: a reader that
-        /// ceased to read costs one layout of it.
+        /// ceased to read costs one layout of it for each change below.
         const LINE_READ = 1 << 22;
 
-        /// A layout above this node took an intrinsic or a dry answer from it or through it. A kept
-        /// answer says so too, but one over a child that refused a dry layout is used and not kept.
+        /// An intrinsic or a dry question came to this node, by a layout above it or from outside. A kept
+        /// answer says so too, but one over a child that refused a dry layout is used and not kept, and a
+        /// layout that is given a kept one does not come to the nodes below.
         /// Stays for the life of the node, as [`Self::LINE_READ`].
         const ANSWER_TAKEN = 1 << 24;
 

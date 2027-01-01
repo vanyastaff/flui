@@ -54,8 +54,8 @@ constraints.
 
 ### §2 What a parent reads besides the size
 
-Each such read leaves a flag on every box it went through, and a flagged box sends the climb on to its
-parent whatever its size:
+Each such read leaves a flag on every box it went through, and a climb begins above the flagged boxes it
+would pass whatever their size:
 
 - **A line** (`LINE_READ`): a baseline read. Reads that cross a boundary are compared as before
   (ADR-0433).
@@ -93,7 +93,9 @@ boundary. A wider part that would hold another changed one is not tried, and the
   3000, in place of 139 and 1600 µs: one render object is laid out and one painted. The rest grows with
   nothing the frame counts.
 - Good, because a render object and its author are asked nothing.
-- Good, because nothing is kept per node but three bits, each written by the layout that reads.
+- Good, because nothing is kept per node but three bits, written by the read itself.
+- Bad, because the bits of a line and of an answer stay for the life of the box: below a box asked once,
+  from outside too, each change goes on to the one that asked.
 - Neutral, because a change whose size does move costs the layouts below the boundary it would have
   cost, and at most 32 that find so.
 - Bad, because a render object whose layout fails is laid out alone and then in its boundary's layout,
