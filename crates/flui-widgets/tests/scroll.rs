@@ -31,8 +31,7 @@ use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPre
 use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
 use flui_semantics::SemanticsRole;
-use flui_testing::fixture::Constrain;
-use flui_testing::fixture::SharedSignal;
+use flui_testing::fixture::{Constrain, SharedSignal};
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;

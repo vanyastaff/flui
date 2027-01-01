@@ -3,7 +3,7 @@
 //! paints or publishes semantics.
 //!
 //! - [`Constrain`]: lays its child out under the box constraints the test names.
-//! - [`SharedSignal`]: a value the test sets and the view under test reads.
+//! - [`SharedSignal`]: a test-owned value held in a signal its reading view creates.
 
 mod shared_signal;
 

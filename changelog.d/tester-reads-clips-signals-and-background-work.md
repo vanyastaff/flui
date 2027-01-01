@@ -9,7 +9,5 @@
 
 ### Changed
 
-- **`flui-testing`**: `SharedSignal` is `flui_testing::fixture::SharedSignal`, in place of
-  `flui_testing::widgets::SharedSignal`.
 - **`flui-testing`**: `Tester::pump_for` by zero runs one frame at the time of the last, where it ran
   none: an animation started since counts from there.
