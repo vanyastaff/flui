@@ -18,13 +18,13 @@ type Table = FxHashMap<TypeId, ElementId>;
 /// layer whose depth is a multiple of `STRIDE` folds its chain once, for the
 /// layers `STRIDE` to `2 * STRIDE - 1` below it. A lookup scans fewer than
 /// `2 * STRIDE` layers and then asks one table.
-const STRIDE: usize = 4;
+const STRIDE: usize = 2;
 
 /// How many elements and layers must hold a layer before it folds its own chain: a page of rows
 /// shares one among thousands, a control of a few texts holds its own among fewer than this. It
 /// counts holders and not lookups, which a small control that rebuilds on every frame adds up
 /// too: so there is at most one such table for this many live elements when it is made.
-const CROWD: usize = 64;
+const CROWD: usize = 16;
 
 /// The providers in scope at a node: published type → providing element.
 ///

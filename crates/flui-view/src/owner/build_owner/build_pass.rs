@@ -530,33 +530,44 @@ impl BuildOwner {
             //
             // It drops copies of the application's keys, and a span is the
             // subscriber's code. The element is off the queue and has not
-            // built, so a panic of either puts it back.
-            let mut caught = FirstPanic::new();
-            let entered = caught.contain(|| {
-                self.global_key_reservations.note_parent_rebuild(id);
+            // built, so a panic of either puts it back. When no reservations,
+            // reactive trail, or trace-level subscribers are active, skip the
+            // guard. `level_enabled!` only reads the static max-level atomic
+            // (zero subscriber code, cannot panic, and respects span filters).
+            let needs_pre_build_guard = !self.global_key_reservations.is_empty()
+                || (has_a_cause_of_its_own(reasons_at_start) && self.reactive.is_followed())
+                || tracing::level_enabled!(tracing::Level::TRACE);
+            let _rebuild_entered = if needs_pre_build_guard {
+                let mut caught = FirstPanic::new();
+                let entered = caught.contain(|| {
+                    self.global_key_reservations.note_parent_rebuild(id);
 
-                if has_a_cause_of_its_own(reasons_at_start)
-                    && self.reactive.is_followed()
-                    && let Some(node) = tree.get(id)
-                {
-                    let element = node.element();
-                    let (site, view) = (element.creation_site(), element.view_type_name());
-                    self.reactive.ran(site, TrailStep::Build { view });
-                }
+                    if has_a_cause_of_its_own(reasons_at_start)
+                        && self.reactive.is_followed()
+                        && let Some(node) = tree.get(id)
+                    {
+                        let element = node.element();
+                        let (site, view) = (element.creation_site(), element.view_type_name());
+                        self.reactive.ran(site, TrailStep::Build { view });
+                    }
 
-                // A per-node span: TRACE, primitives only (the element's packed id, the reasons as
-                // a bitmask over the `RebuildReason` variants in declaration order).
-                tracing::trace_span!(
-                    target: "flui.tree",
-                    "element_rebuild",
-                    element = id.name().as_u64(),
-                    reasons = u64::from(reasons_at_start.bits()),
-                )
-                .entered()
-            });
-            let Some(_rebuild_entered) = entered else {
-                self.dirty_elements.requeue(dirty);
-                raise(caught)
+                    // A per-node span: TRACE, primitives only (the element's packed id, the reasons as
+                    // a bitmask over the `RebuildReason` variants in declaration order).
+                    tracing::trace_span!(
+                        target: "flui.tree",
+                        "element_rebuild",
+                        element = id.name().as_u64(),
+                        reasons = u64::from(reasons_at_start.bits()),
+                    )
+                    .entered()
+                });
+                let Some(entered) = entered else {
+                    self.dirty_elements.requeue(dirty);
+                    raise(caught)
+                };
+                Some(entered)
+            } else {
+                None
             };
 
             let replacement_location = tree

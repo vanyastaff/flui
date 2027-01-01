@@ -308,8 +308,8 @@ pub(super) fn make_build_ctx<'a>(
             flush_registry: owner.flush_registry,
             hit_test_handle: owner.hit_test_handle,
             pipeline_owner: core.pipeline_owner.clone(),
-            keep_alive: owner.keep_alive.clone(),
-            unmount_hooks: owner.unmount_hooks.clone(),
+            keep_alive: owner.keep_alive,
+            unmount_hooks: owner.unmount_hooks,
             reads: crate::reactive::ElementReads::new(owner.reactive, element_id),
         },
     ))

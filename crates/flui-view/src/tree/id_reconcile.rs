@@ -171,15 +171,18 @@ pub(crate) fn reconcile_children_by_id(
          a phase dropped or duplicated a slot"
     );
 
-    // ── Step 3: re-borrow the parent exactly once to store the result.
-    // The parent may have been soft-removed mid-reconcile (a keyed child
-    // removal cannot affect the parent, but a stale parent is handled
-    // defensively): if it no longer resolves we drop the result rather
-    // than panic.
-    if let Some(parent_node) = tree.get_mut(parent_id) {
+    // ── Step 3: re-borrow the parent only when the child id list or slot
+    // count changed. In-place dense updates (the common case) leave both
+    // unchanged, so neither the slab write nor the render reorder mark is
+    // needed; closing a trailing gap after a GlobalKey retake still calls
+    // `set_child_ids` to compact `child_slots` without marking a reorder.
+    let ids_changed = old_ids != pass.placed;
+    if (ids_changed || pass.unclaimed.len() != pass.placed.len())
+        && let Some(parent_node) = tree.get_mut(parent_id)
+    {
         parent_node.set_child_ids(&pass.placed);
     }
-    if old_ids != pass.placed {
+    if ids_changed {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
         // suffix, so the order is settled once the build is over.
@@ -244,6 +247,11 @@ impl Pass {
             }
             self.update(tree, top, view, owner);
             top += 1;
+        }
+        // Fast path: every child matched positionally in Phase 1. Skip Phase 2,
+        // `RemovalBatch` pipeline lookup/clone, `KeyHashIndex`, and Phases 3-5.
+        if top == old_len && top == new_len {
+            return;
         }
 
         // ── Phase 2: scan the bottom of both lists while children match.
