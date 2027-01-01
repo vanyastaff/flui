@@ -109,9 +109,6 @@
 )]
 extern crate self as flui_animation;
 
-#[cfg(test)]
-mod test_cases;
-
 mod animated_value;
 mod animation;
 mod builder;

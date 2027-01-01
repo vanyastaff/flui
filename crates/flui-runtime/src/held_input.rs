@@ -1416,6 +1416,7 @@ mod tests {
         RefCell::new(HeldPointerQueue::new(PresentationId::new(1)))
     }
 
+    #[test]
     fn the_journals_place_is_that_of_the_first_event_that_waits() {
         let queue = queue();
         let hold = |event: PointerEvent, journalled_before: u64| {
@@ -1455,6 +1456,7 @@ mod tests {
         assert_eq!(queue.borrow().journalled_before(), Some(8));
     }
 
+    #[test]
     fn latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers() {
         let queue = queue();
         let first = pointer(2);
@@ -1469,6 +1471,7 @@ mod tests {
         assert_eq!(positions(&events), vec![0.0, 0.0, 2.0, 3.0]);
     }
 
+    #[test]
     fn reentrant_active_route_terminal_evicts_queued_contact_motion() {
         let queue = queue();
         let active_route = pointer(1);
@@ -1499,6 +1502,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn abort_after_reentrant_down_restores_only_interleaved_old_input_ahead_of_new_down() {
         let queue = queue();
         let superseded = pointer(2);
@@ -1546,6 +1550,7 @@ mod tests {
         assert_eq!(positions(&restored), vec![0.0, 2.0, 0.0]);
     }
 
+    #[test]
     fn clear_during_replay_prevents_drop_from_restoring_the_detached_suffix() {
         let queue = queue();
         let id = pointer(2);
@@ -1569,6 +1574,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn dropping_open_sequences_mid_replay_keeps_only_complete_epochs() {
         let queue = queue();
         let dispatched = pointer(2);
@@ -1633,6 +1639,7 @@ mod tests {
 
     /// Dropping a surface's held input removes its events, held or detached
     /// for an in-flight replay, and keeps the window's and other surfaces'.
+    #[test]
     fn dropping_a_surface_discards_its_events_held_and_mid_replay() {
         let queue = queue();
         let dropped = embedded_surface();
@@ -1696,6 +1703,7 @@ mod tests {
     /// forgets the recorded active-route terminals of the events it removed
     /// only; a drop that removes nothing is silent. With no replay in flight
     /// it leaves nothing for a replay to discard.
+    #[test]
     fn dropping_a_surface_counts_traces_and_prunes_terminals() {
         use flui_interaction::ids::InputSurface;
 
@@ -1745,6 +1753,7 @@ mod tests {
 
     /// A replay in flight is told once per surface dropped, and a cleared
     /// queue forgets what the replay was told.
+    #[test]
     fn a_replay_in_flight_is_told_each_dropped_surface_once() {
         let queue = queue();
         let [first, second] = embedded_surfaces::<2>();
@@ -1767,6 +1776,7 @@ mod tests {
     /// whose tail it still owes, the protected terminals and the counters. The
     /// surface's sequences the replay opened, dispatched or not, close at the
     /// drop, so their contact input is refused at admission.
+    #[test]
     fn a_replay_discards_a_dropped_surfaces_remainder_and_its_books() {
         use flui_interaction::ids::InputSurface;
 
@@ -1858,6 +1868,7 @@ mod tests {
     /// An iterator over a batch with a dropped surface or a superseded
     /// suffix promises no minimum, and one over an untouched batch promises
     /// every event it holds.
+    #[test]
     fn a_replay_promises_a_minimum_only_while_its_batch_is_untouched() {
         let queue = queue();
         let [surface] = embedded_surfaces::<1>();
@@ -1888,6 +1899,7 @@ mod tests {
 
     /// A batch dropped before it is finished restores the window's events and
     /// not those of a surface dropped meanwhile.
+    #[test]
     fn an_unfinished_replay_restores_nothing_of_a_dropped_surface() {
         let queue = queue();
         let [surface] = embedded_surfaces::<1>();
@@ -1907,6 +1919,7 @@ mod tests {
 
     /// Whatever a replay ends with, the surfaces it was told of do not outlive
     /// it: a later replay delivers a surface's new events.
+    #[test]
     fn a_finished_replay_forgets_the_surfaces_it_was_told_of() {
         let [surface] = embedded_surfaces::<1>();
         for cleared in [false, true] {
@@ -1942,6 +1955,7 @@ mod tests {
 
     /// A replay reports the events it drained, and the events a cleared
     /// replay discarded.
+    #[test]
     fn a_replay_traces_how_many_events_it_finished_or_discarded() {
         let queue = queue();
         queue.borrow_mut().append(down(pointer(2)));
@@ -1971,6 +1985,7 @@ mod tests {
 
     /// Held input replays to the surface that reported it, so a contact an
     /// embedded surface began while the tree was uncommitted stays its own.
+    #[test]
     fn held_events_replay_to_the_surface_they_addressed() {
         let queue = queue();
         let embedded = embedded_surface();
@@ -2002,6 +2017,7 @@ mod tests {
 
     /// Moves held while the tree is busy fold into one, keeping a bounded
     /// tail of their history however long the hold lasts.
+    #[test]
     fn held_motion_keeps_a_bounded_history() {
         let queue = queue();
         let finger = pointer(2);
@@ -2040,6 +2056,7 @@ mod tests {
     /// -                || !held.surface.is_left_with_window()
     /// +            Self::motion_class(held) != Some(MotionClass::Hover)
     /// ```
+    #[test]
     fn a_leave_of_the_window_keeps_a_popups_held_hover() {
         let popup = InputSurface::Popup(flui_foundation::PopupId::from_wire(
             std::num::NonZeroU64::MIN,
@@ -2060,84 +2077,6 @@ mod tests {
                 (popup, Some(pointer(2))),
                 (InputSurface::Window, Some(pointer(3)))
             ]
-        );
-    }
-
-    #[test]
-    fn held_input_reentry_matrix() {
-        crate::table_test::run_table(
-            "held_input_reentry_matrix",
-            &[
-                (
-                    "the_journals_place_is_that_of_the_first_event_that_waits",
-                    the_journals_place_is_that_of_the_first_event_that_waits as fn(),
-                ),
-                (
-                    "latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers",
-                    latest_motion_moves_to_the_arrival_tail_across_interleaved_pointers as fn(),
-                ),
-                (
-                    "reentrant_active_route_terminal_evicts_queued_contact_motion",
-                    reentrant_active_route_terminal_evicts_queued_contact_motion as fn(),
-                ),
-                (
-                    "abort_after_reentrant_down_restores_only_interleaved_old_input_ahead_of_new_down",
-                    abort_after_reentrant_down_restores_only_interleaved_old_input_ahead_of_new_down
-                        as fn(),
-                ),
-                (
-                    "clear_during_replay_prevents_drop_from_restoring_the_detached_suffix",
-                    clear_during_replay_prevents_drop_from_restoring_the_detached_suffix as fn(),
-                ),
-                (
-                    "dropping_open_sequences_mid_replay_keeps_only_complete_epochs",
-                    dropping_open_sequences_mid_replay_keeps_only_complete_epochs as fn(),
-                ),
-                (
-                    "held_events_replay_to_the_surface_they_addressed",
-                    held_events_replay_to_the_surface_they_addressed as fn(),
-                ),
-                (
-                    "dropping_a_surface_discards_its_events_held_and_mid_replay",
-                    dropping_a_surface_discards_its_events_held_and_mid_replay as fn(),
-                ),
-                (
-                    "dropping_a_surface_counts_traces_and_prunes_terminals",
-                    dropping_a_surface_counts_traces_and_prunes_terminals as fn(),
-                ),
-                (
-                    "a_replay_in_flight_is_told_each_dropped_surface_once",
-                    a_replay_in_flight_is_told_each_dropped_surface_once as fn(),
-                ),
-                (
-                    "a_replay_discards_a_dropped_surfaces_remainder_and_its_books",
-                    a_replay_discards_a_dropped_surfaces_remainder_and_its_books as fn(),
-                ),
-                (
-                    "a_replay_promises_a_minimum_only_while_its_batch_is_untouched",
-                    a_replay_promises_a_minimum_only_while_its_batch_is_untouched as fn(),
-                ),
-                (
-                    "an_unfinished_replay_restores_nothing_of_a_dropped_surface",
-                    an_unfinished_replay_restores_nothing_of_a_dropped_surface as fn(),
-                ),
-                (
-                    "a_finished_replay_forgets_the_surfaces_it_was_told_of",
-                    a_finished_replay_forgets_the_surfaces_it_was_told_of as fn(),
-                ),
-                (
-                    "a_replay_traces_how_many_events_it_finished_or_discarded",
-                    a_replay_traces_how_many_events_it_finished_or_discarded as fn(),
-                ),
-                (
-                    "a_leave_of_the_window_keeps_a_popups_held_hover",
-                    a_leave_of_the_window_keeps_a_popups_held_hover as fn(),
-                ),
-                (
-                    "held_motion_keeps_a_bounded_history",
-                    held_motion_keeps_a_bounded_history as fn(),
-                ),
-            ],
         );
     }
 }

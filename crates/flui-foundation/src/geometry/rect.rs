@@ -940,6 +940,7 @@ mod tests {
     /// Worth pinning because a property test asserted the opposite ("a rect
     /// always intersects itself") and passed for as long as its generator
     /// never produced a degenerate rect. It does now.
+    #[test]
     fn an_empty_rect_never_overlaps_itself() {
         let empty = Rect::from_xywh(10.0, 10.0, 0.0, 50.0);
         let straddling = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
@@ -956,6 +957,7 @@ mod tests {
         assert!(straddling.overlaps(&empty), "...and symmetrically");
     }
 
+    #[test]
     fn test_intersect() {
         let r1 = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
         let r2 = Rect::from_xywh(50.0, 50.0, 100.0, 100.0);
@@ -967,6 +969,7 @@ mod tests {
         assert!(r1.intersect(&r3).is_none());
     }
 
+    #[test]
     fn nan_and_large_coords_are_handled_soundly() {
         let ok_rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
         for bad in [
@@ -996,20 +999,5 @@ mod tests {
 
         assert!(crate::geometry::Size::new(f64::NAN, 10.0).is_zero_area());
         assert!(crate::geometry::Size::new(10.0, f64::NAN).is_zero_area());
-    }
-
-    #[test]
-    fn rect_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "an empty rect never overlaps itself",
-                an_empty_rect_never_overlaps_itself,
-            ),
-            ("test intersect", test_intersect),
-            (
-                "nan and large coords are handled soundly",
-                nan_and_large_coords_are_handled_soundly,
-            ),
-        ]);
     }
 }

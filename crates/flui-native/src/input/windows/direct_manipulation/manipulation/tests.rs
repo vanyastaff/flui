@@ -98,6 +98,7 @@ fn run(readings: &[ViewportReading]) -> Vec<String> {
 
 use ViewportStatus::{Disabled, Inertia, Ready, Running, Suspended};
 
+#[test]
 fn a_two_finger_pan_is_a_phased_scroll_with_momentum() {
     assert_eq!(
         run(&[
@@ -131,6 +132,7 @@ fn a_two_finger_pan_is_a_phased_scroll_with_momentum() {
 /// Every step of one pan names one pointer, so the target that took its first
 /// step keeps the rest: a mouse moved during the pan or its momentum is
 /// another device of the same cursor, and starts no other scroll.
+#[test]
 fn a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll() {
     let mut contacts = ContactRegistry::new(clock()).with_reserved_contact(MOUSE_CONTACT);
     let mut assembler = TouchpadAssembler::new(NativeSurface(0));
@@ -181,6 +183,7 @@ fn a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll() {
     );
 }
 
+#[test]
 fn a_pinch_is_scale_and_its_translation_is_not_a_scroll() {
     assert_eq!(
         run(&[
@@ -204,6 +207,7 @@ fn a_pinch_is_scale_and_its_translation_is_not_a_scroll() {
 /// Fingers that touch rest until a pan or pinch passes its slop: a stop with
 /// no slop passed ends the hold, a lost viewport cancels it, and coasting
 /// without a slop passed ends it before the momentum begins.
+#[test]
 fn a_manipulation_inside_the_slop_is_a_hold() {
     for (name, readings, expected) in [
         (
@@ -237,6 +241,7 @@ fn a_manipulation_inside_the_slop_is_a_hold() {
     }
 }
 
+#[test]
 fn losing_the_viewport_cancels_the_open_gesture() {
     let pan = [status(Running), content(1.0, 0.0, -8.0)];
     let pinch = [status(Running), content(1.1, 0.0, 0.0)];
@@ -273,6 +278,7 @@ fn losing_the_viewport_cancels_the_open_gesture() {
     }
 }
 
+#[test]
 fn touching_during_momentum_ends_it_and_a_new_pan_begins() {
     assert_eq!(
         run(&[
@@ -303,6 +309,7 @@ fn touching_during_momentum_ends_it_and_a_new_pan_begins() {
     );
 }
 
+#[test]
 fn abandoning_the_assembler_ends_what_is_open() {
     let mut contacts = ContactRegistry::new(clock());
     let mut assembler = TouchpadAssembler::new(NativeSurface(0));
@@ -322,6 +329,7 @@ fn abandoning_the_assembler_ends_what_is_open() {
     assert!(again.inputs.is_empty() && !again.reset, "nothing left open");
 }
 
+#[test]
 fn a_content_matrix_that_is_not_a_finite_scale_and_offset_is_refused() {
     let good = [1.5_f32, 0.0, 0.0, 1.5, 3.0, -4.0];
     let transform = ContentTransform::from_matrix(&good).expect("a matrix reads");
@@ -343,6 +351,7 @@ fn a_content_matrix_that_is_not_a_finite_scale_and_offset_is_refused() {
     }
 }
 
+#[test]
 fn the_native_status_numbers_name_every_state() {
     for (raw, expected) in [
         (0, ViewportStatus::Building),
@@ -359,6 +368,7 @@ fn the_native_status_numbers_name_every_state() {
     assert_eq!(ViewportStatus::from_raw(-1), None);
 }
 
+#[test]
 fn a_pinch_that_coasts_is_still_reset_and_the_next_pan_starts_at_the_origin() {
     assert_eq!(
         run(&[
@@ -390,6 +400,7 @@ fn a_pinch_that_coasts_is_still_reset_and_the_next_pan_starts_at_the_origin() {
     );
 }
 
+#[test]
 fn after_a_lost_viewport_the_next_pan_is_measured_from_the_origin() {
     // A window paused for its size and move loop discards the content
     // update its reset causes; the next pan must not count the old offset.
@@ -411,58 +422,5 @@ fn after_a_lost_viewport_the_next_pan_is_measured_from_the_origin() {
             "hold Cancelled",
             "scroll Began (0, 3)",
         ]
-    );
-}
-
-#[test]
-fn direct_manipulation_contracts() {
-    crate::table_test::run_table(
-        "direct_manipulation_contracts",
-        &[
-            (
-                "a_two_finger_pan_is_a_phased_scroll_with_momentum",
-                a_two_finger_pan_is_a_phased_scroll_with_momentum,
-            ),
-            (
-                "a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll",
-                a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll,
-            ),
-            (
-                "a_pinch_is_scale_and_its_translation_is_not_a_scroll",
-                a_pinch_is_scale_and_its_translation_is_not_a_scroll,
-            ),
-            (
-                "a_manipulation_inside_the_slop_is_a_hold",
-                a_manipulation_inside_the_slop_is_a_hold,
-            ),
-            (
-                "losing_the_viewport_cancels_the_open_gesture",
-                losing_the_viewport_cancels_the_open_gesture,
-            ),
-            (
-                "touching_during_momentum_ends_it_and_a_new_pan_begins",
-                touching_during_momentum_ends_it_and_a_new_pan_begins,
-            ),
-            (
-                "abandoning_the_assembler_ends_what_is_open",
-                abandoning_the_assembler_ends_what_is_open,
-            ),
-            (
-                "a_content_matrix_that_is_not_a_finite_scale_and_offset_is_refused",
-                a_content_matrix_that_is_not_a_finite_scale_and_offset_is_refused,
-            ),
-            (
-                "the_native_status_numbers_name_every_state",
-                the_native_status_numbers_name_every_state,
-            ),
-            (
-                "a_pinch_that_coasts_is_still_reset_and_the_next_pan_starts_at_the_origin",
-                a_pinch_that_coasts_is_still_reset_and_the_next_pan_starts_at_the_origin,
-            ),
-            (
-                "after_a_lost_viewport_the_next_pan_is_measured_from_the_origin",
-                after_a_lost_viewport_the_next_pan_is_measured_from_the_origin,
-            ),
-        ],
     );
 }

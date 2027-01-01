@@ -92,7 +92,8 @@ fn arm_one_shot_build_panic(ui_runtime: &UiRuntime) {
     );
 }
 
-pub(crate) fn errored_frame_is_uncommitted() {
+#[test]
+fn errored_frame_is_uncommitted() {
     let ui_runtime = mount_box();
     arm_one_shot_build_panic(&ui_runtime);
     let mut backend = ScriptedSink::always_presents();
@@ -102,7 +103,8 @@ pub(crate) fn errored_frame_is_uncommitted() {
     assert_eq!(backend.submit_calls, 0);
 }
 
-pub(crate) fn deferred_painted_frame_waits_for_the_later_present_to_commit() {
+#[test]
+fn deferred_painted_frame_waits_for_the_later_present_to_commit() {
     let ui_runtime = mount_box();
     ui_runtime.defer_first_frame();
     let mut backend = ScriptedSink::always_presents();
@@ -118,7 +120,8 @@ pub(crate) fn deferred_painted_frame_waits_for_the_later_present_to_commit() {
 
 /// A frame withheld from the sink takes no epoch: the first frame the sink
 /// sees is its presentation's first.
-pub(crate) fn a_withheld_frame_takes_no_epoch() {
+#[test]
+fn a_withheld_frame_takes_no_epoch() {
     let ui_runtime = mount_box();
     ui_runtime.defer_first_frame();
     let mut backend = ScriptedSink::always_presents();
@@ -136,7 +139,8 @@ pub(crate) fn a_withheld_frame_takes_no_epoch() {
 /// The runtime numbers the frames of all its presentations in one sequence:
 /// a frame a secondary presentation produces takes the epoch after the
 /// primary's last, so the epochs one sink is handed only grow.
-pub(crate) fn every_presentation_takes_the_next_epoch_of_its_runtime() {
+#[test]
+fn every_presentation_takes_the_next_epoch_of_its_runtime() {
     let mut ui_runtime = mount_box();
     let mut backend = ScriptedSink::always_presents();
     assert!(ui_runtime.render_frame(&mut backend));
@@ -197,7 +201,8 @@ fn settle(ui_runtime: &mut UiRuntime, epoch: flui_foundation::FrameEpoch) -> Set
 
 /// A queued frame that settles after a later one was painted commits the revision it was painted
 /// from, not the tree as it is when its settlement arrives.
-pub(crate) fn a_settlement_commits_the_revision_its_frame_was_painted_from() {
+#[test]
+fn a_settlement_commits_the_revision_its_frame_was_painted_from() {
     let mut ui_runtime = mount_box();
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, first_revision), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
@@ -211,7 +216,8 @@ pub(crate) fn a_settlement_commits_the_revision_its_frame_was_painted_from() {
 
 /// A settlement of a later frame folds the frames queued before it and still pending, which get
 /// no settlement of their own: one that still arrives is stale.
-pub(crate) fn a_later_settlement_folds_the_frames_it_superseded() {
+#[test]
+fn a_later_settlement_folds_the_frames_it_superseded() {
     let mut ui_runtime = mount_box();
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, _), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
@@ -232,7 +238,8 @@ pub(crate) fn a_later_settlement_folds_the_frames_it_superseded() {
 
 /// While a frame is in flight the owner sleeps no longer than the floor, so a settlement whose
 /// wake was lost is drained within it; once nothing is pending the floor goes.
-pub(crate) fn a_frame_in_flight_bounds_the_owners_sleep() {
+#[test]
+fn a_frame_in_flight_bounds_the_owners_sleep() {
     let mut ui_runtime = mount_box();
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let primary = |ui_runtime: &UiRuntime| ui_runtime.presentations.primary().in_flight_floor();
@@ -272,7 +279,8 @@ pub(crate) fn a_frame_in_flight_bounds_the_owners_sleep() {
 /// that frees a place (ADR-0305 §5), unless a dropped frame's backoff still runs or the device
 /// rebuild was given up: those presentations attempt no frame, and their deadline or a new
 /// rebuild wakes them.
-pub(crate) fn a_settlement_asks_for_work_the_gate_held_back() {
+#[test]
+fn a_settlement_asks_for_work_the_gate_held_back() {
     #[derive(Debug, Clone, Copy)]
     enum Hold {
         Nothing,
@@ -342,7 +350,8 @@ fn held_pointer_count(ui_runtime: &UiRuntime) -> usize {
 /// Input held while queued frames wait replays only once the screen shows the tree the latest
 /// of them was painted from: an older frame's settlement commits an older revision, and the
 /// input keeps waiting.
-pub(crate) fn held_input_waits_for_the_settlement_that_commits_the_tree() {
+#[test]
+fn held_input_waits_for_the_settlement_that_commits_the_tree() {
     let mut ui_runtime = mount_box();
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, _), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
@@ -389,7 +398,8 @@ pub(crate) fn held_input_waits_for_the_settlement_that_commits_the_tree() {
 ///
 /// Fails when a withheld frame commits its tree, which dispatches the press against a tree the
 /// screen does not show.
-pub(crate) fn a_withheld_frame_commits_nothing_and_holds_input_for_the_frame_that_shows_it() {
+#[test]
+fn a_withheld_frame_commits_nothing_and_holds_input_for_the_frame_that_shows_it() {
     let ui_runtime = mount_box();
     let mut withheld = ScriptedSink::new(|_, _| SubmitVerdict::NotShown);
     assert!(!ui_runtime.render_frame(&mut withheld));
@@ -420,7 +430,8 @@ pub(crate) fn a_withheld_frame_commits_nothing_and_holds_input_for_the_frame_tha
 /// Fails when the budget parks the frame (no wait is armed, and the held press waits for an
 /// unrelated frame), when an attempt past the budget runs before its wait ends, or when the wait
 /// does not double.
-pub(crate) fn the_withheld_retry_is_bounded_and_then_waits_out_the_backoff() {
+#[test]
+fn the_withheld_retry_is_bounded_and_then_waits_out_the_backoff() {
     let budget = super::MAX_NOT_SHOWN_RETRIES;
     let clock = ManualClock::new();
     let ui_runtime = mount_box_on(&clock);
@@ -663,7 +674,8 @@ fn a_subscriber_that_panics_on_the_trace_of_a_withheld_frame_keeps_the_retry() {
 /// Fails when a wait shrinks while the surface keeps withholding, when a wait below the ceiling
 /// does not double, when the waits stop short of the ceiling or pass it, or when a present leaves
 /// the next withdrawal anywhere but the schedule's first wait.
-pub(crate) fn a_withholding_surface_backs_off_to_the_ceiling_and_starts_over_once_it_shows() {
+#[test]
+fn a_withholding_surface_backs_off_to_the_ceiling_and_starts_over_once_it_shows() {
     let budget = super::MAX_NOT_SHOWN_RETRIES;
     let clock = ManualClock::new();
     let ui_runtime = mount_box_on(&clock);
@@ -780,7 +792,8 @@ impl tracing::Subscriber for WithheldReports {
 ///
 /// Fails when the report is left out, when it repeats on every attempt past the budget, or when
 /// it leaves out whether the host reports occlusion.
-pub(crate) fn a_surface_that_keeps_withholding_frames_is_reported_once() {
+#[test]
+fn a_surface_that_keeps_withholding_frames_is_reported_once() {
     let budget = super::MAX_NOT_SHOWN_RETRIES;
     // A window that reports no covering (`WindowCapabilities::NONE`), kept alive here: the
     // presentation holds it weakly.

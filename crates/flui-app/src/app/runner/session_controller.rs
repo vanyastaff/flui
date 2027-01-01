@@ -305,6 +305,7 @@ mod tests {
             self.history.borrow_mut().push("disposed".into());
         }
     }
+    #[test]
     fn reconnect_retains_tree_discard_creates_fresh_state_without_restarting_service() {
         struct Cleanup;
         impl Drop for Cleanup {
@@ -448,16 +449,20 @@ mod tests {
         Discard,
     }
 
+    #[test]
     fn pending_session_acknowledges_only_completed_publication() {
         pending_case(PendingCase::Complete);
     }
+    #[test]
     fn pending_reconnect_replaces_native_acknowledgement_without_rebuilding() {
         pending_case(PendingCase::Reconnect);
     }
+    #[test]
     fn pending_discard_cannot_publish_late() {
         pending_case(PendingCase::Discard);
     }
 
+    #[test]
     fn abandoned_receipt_cannot_publish_without_a_native_close() {
         use super::super::owner_dispatch::{
             RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
@@ -600,35 +605,5 @@ mod tests {
                 Ok(())
             }))
             .expect("headless session host");
-    }
-
-    #[test]
-    fn session_installation_contract() {
-        crate::table_test::run_table(
-            "session_installation_contract",
-            &[
-                (
-                    "reconnect_retains_tree_discard_creates_fresh_state_without_restarting_service",
-                    reconnect_retains_tree_discard_creates_fresh_state_without_restarting_service
-                        as fn(),
-                ),
-                (
-                    "pending_session_acknowledges_only_completed_publication",
-                    pending_session_acknowledges_only_completed_publication as fn(),
-                ),
-                (
-                    "pending_reconnect_replaces_native_acknowledgement_without_rebuilding",
-                    pending_reconnect_replaces_native_acknowledgement_without_rebuilding as fn(),
-                ),
-                (
-                    "pending_discard_cannot_publish_late",
-                    pending_discard_cannot_publish_late as fn(),
-                ),
-                (
-                    "abandoned_receipt_cannot_publish_without_a_native_close",
-                    abandoned_receipt_cannot_publish_without_a_native_close as fn(),
-                ),
-            ],
-        );
     }
 }

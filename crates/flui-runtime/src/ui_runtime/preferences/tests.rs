@@ -71,7 +71,8 @@ impl StatelessView for Reader {
     }
 }
 
-pub(crate) fn newer_geometry_publication_survives_query_and_diagnostic_reentry() {
+#[test]
+fn newer_geometry_publication_survives_query_and_diagnostic_reentry() {
     use crate::{presentation::PresentationWindow, runtime_services::RuntimeHostServices};
     use flui_interaction::{
         events::PointerKind,
@@ -270,7 +271,8 @@ pub(crate) fn newer_geometry_publication_survives_query_and_diagnostic_reentry()
 /// An observed "off" suppresses both tiers, immediate and frame-aligned,
 /// before they reach the backend; unobserved and "on" play them, and each
 /// accepted revision decides the next request (ADR-0212 §1).
-pub(crate) fn haptics_preference_suppresses_both_tiers() {
+#[test]
+fn haptics_preference_suppresses_both_tiers() {
     use flui_platform::HapticFeedback;
     use flui_platform::haptics::{HapticOutcome, HapticPattern, HapticRequest, HapticTiming};
     use flui_platform::testing::FakeHaptics;
@@ -350,7 +352,8 @@ pub(crate) fn haptics_preference_suppresses_both_tiers() {
 /// damage, so the screen kept the previous frame and the change the request
 /// confirms never showed. Both leave the request to its deadline, where it
 /// resolves `Suppressed` without reaching the backend.
-pub(crate) fn frame_aligned_haptics_play_only_with_a_presented_frame() {
+#[test]
+fn frame_aligned_haptics_play_only_with_a_presented_frame() {
     use crate::{presentation::PresentationWindow, runtime_services::RuntimeHostServices};
     use crate::{sink::SubmitVerdict, testing::ScriptedSink};
     use flui_platform::HapticFeedback;
@@ -434,7 +437,8 @@ pub(crate) fn frame_aligned_haptics_play_only_with_a_presented_frame() {
 /// A revision no newer than the accepted one is dropped whole: its values reach
 /// neither the runtime's snapshot nor the inherited data a mounted consumer
 /// reads, and a newer revision after it still applies.
-pub(crate) fn an_older_or_repeated_preference_revision_is_ignored() {
+#[test]
+fn an_older_or_repeated_preference_revision_is_ignored() {
     let origin = Rc::new(());
     let scaled = |scale: f64, contrast: bool| {
         SystemPreferences::default()

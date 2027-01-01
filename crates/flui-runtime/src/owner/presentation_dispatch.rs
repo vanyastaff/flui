@@ -835,6 +835,7 @@ mod tests {
 
     /// A secondary window's appearance batch reschedules that window, not the
     /// primary.
+    #[test]
     fn a_window_state_batch_redraws_the_window_it_came_from() {
         let mut runtime = UiRuntime::for_test();
         let primary = runtime.presentation_id();
@@ -930,17 +931,6 @@ mod tests {
                 )
                 .is_ok(),
             "DragDropEvent::Dropped must still reach a closing presentation's runtime"
-        );
-    }
-
-    #[test]
-    fn window_state_batches() {
-        crate::table_test::run_table(
-            "window_state_batches",
-            &[(
-                "a_window_state_batch_redraws_the_window_it_came_from",
-                a_window_state_batch_redraws_the_window_it_came_from as fn(),
-            )],
         );
     }
 }

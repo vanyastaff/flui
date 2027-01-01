@@ -21,6 +21,7 @@ fn ui_runtime_over(fonts: &FontCollection) -> UiRuntime {
 /// the caller handed in, not over one the UI runtime made for itself. Fails if a
 /// UI runtime builds its own collection (`ptr_eq`), or shares or skips a context
 /// (the holder count: the caller's handle plus one per UI runtime).
+#[test]
 fn two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given() {
     let fonts = FontCollection::new();
     let a = ui_runtime_over(&fonts);
@@ -45,6 +46,7 @@ fn two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given() {
 /// The context lives exactly as long as its UI runtime: dropping a UI runtime releases
 /// its hold on the collection. Fails if a UI runtime leaks the context (into an
 /// `Rc` cycle, a static, or anything else that outlives the UI runtime).
+#[test]
 fn dropping_a_ui_runtime_releases_its_text_context() {
     let fonts = FontCollection::new();
     assert_eq!(font_collection_holders(&fonts), 1);
@@ -61,6 +63,7 @@ fn dropping_a_ui_runtime_releases_its_text_context() {
 
 /// The context is per UI runtime, not per presentation: a second presentation
 /// shares the UI runtime's context rather than building another.
+#[test]
 fn a_second_presentation_adds_no_text_context() {
     let fonts = FontCollection::new();
     let mut ui_runtime = ui_runtime_over(&fonts);
@@ -118,6 +121,7 @@ fn dirty_the_paragraph(ui_runtime: &UiRuntime) {
 /// the counts rise in both after a frame each, and a frame on A alone moves
 /// only A's. Fails if a pipeline measures on a private context (neither
 /// count rises) or on another UI runtime's (B's rises with A's frame).
+#[test]
 fn two_ui_runtimes_measure_text_through_their_own_contexts() {
     let a = ui_runtime_over(&FontCollection::new());
     let b = ui_runtime_over(&FontCollection::new());
@@ -143,6 +147,7 @@ fn two_ui_runtimes_measure_text_through_their_own_contexts() {
 /// Every presentation's pipeline lends the UI runtime's one context: the first,
 /// built with the UI runtime, and one assembled and installed later. Fails if a
 /// presentation's pipeline is built with any context but the UI runtime's.
+#[test]
 fn every_presentation_pipeline_holds_the_ui_runtimes_text_context() {
     let fonts = FontCollection::new();
     let mut ui_runtime = ui_runtime_over(&fonts);
@@ -206,6 +211,7 @@ fn probe_paragraph_width(ui_runtime: &UiRuntime) -> f64 {
 /// §3): the probe face, registered only on A's collection, sizes A's
 /// paragraph at four em, while B's falls back. Fails if layout measures on any
 /// other collection, which never sees the face.
+#[test]
 fn a_ui_runtime_measures_text_with_the_faces_of_its_own_collection() {
     let with_probe = FontCollection::new();
     with_probe
@@ -247,6 +253,7 @@ fn paragraph_blob_ids(list: &flui_painting::DisplayList) -> std::collections::BT
 /// of the UI runtime's collection. Fails if the overlay is shaped over a
 /// collection of its own, or carries no shaped labels for the engine to
 /// shape instead.
+#[test]
 fn the_overlay_shapes_through_the_ui_runtime_text_context() {
     let ui_runtime = ui_runtime_over(&FontCollection::new());
     ui_runtime.set_performance_overlay(true);
@@ -281,42 +288,5 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
     assert!(
         overlay_ids.is_subset(&ui_runtime_ids),
         "the overlay names blobs {overlay_ids:?}, the ui_runtime's collection {ui_runtime_ids:?}"
-    );
-}
-
-#[test]
-fn text_context_matrix() {
-    crate::table_test::run_table(
-        "text_context_matrix",
-        &[
-            (
-                "two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given",
-                two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given as fn(),
-            ),
-            (
-                "dropping_a_ui_runtime_releases_its_text_context",
-                dropping_a_ui_runtime_releases_its_text_context as fn(),
-            ),
-            (
-                "a_second_presentation_adds_no_text_context",
-                a_second_presentation_adds_no_text_context as fn(),
-            ),
-            (
-                "two_ui_runtimes_measure_text_through_their_own_contexts",
-                two_ui_runtimes_measure_text_through_their_own_contexts as fn(),
-            ),
-            (
-                "every_presentation_pipeline_holds_the_ui_runtimes_text_context",
-                every_presentation_pipeline_holds_the_ui_runtimes_text_context as fn(),
-            ),
-            (
-                "a_ui_runtime_measures_text_with_the_faces_of_its_own_collection",
-                a_ui_runtime_measures_text_with_the_faces_of_its_own_collection as fn(),
-            ),
-            (
-                "the_overlay_shapes_through_the_ui_runtime_text_context",
-                the_overlay_shapes_through_the_ui_runtime_text_context as fn(),
-            ),
-        ],
     );
 }

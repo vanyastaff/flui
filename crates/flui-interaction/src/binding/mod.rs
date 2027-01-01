@@ -42,7 +42,7 @@
 //! reaches no further handler; callbacks the drain runs (rejections, capture
 //! loss, destructors) run after every service borrow is released, and input
 //! they dispatch is refused by the closed binding.
-//! `a_closed_binding_drains_services_after_dispatch` pins this.
+//! `crates/flui-interaction/tests/binding_services.rs` pins this.
 //!
 //! # Lifecycle
 //!
@@ -72,8 +72,8 @@
 //! supplies no device; tool and role remain mutable metadata. At most 32 sources
 //! are admitted; overflow reaches fresh observers but cannot start an unlatched
 //! consumptive sequence.
-//! `binding_input_contract_matrix` covers first failure, retired captures and
-//! reentrant replacement; `scroll_physics_and_activity` covers nested scrollers
+//! `crates/flui-interaction/tests/interaction_lane.rs` covers first failure, retired captures
+//! and reentrant replacement; `crates/flui-widgets/tests/scroll.rs` covers nested scrollers
 //! and clock-driven wheel inactivity through the widget consumer.
 //!
 //! Native pan/zoom uses an independent bounded source lease, selected on first
@@ -81,7 +81,7 @@
 //! actual root-space event. Repeated Start for the same contact replaces its
 //! admission authority but preserves its consumer through old-session
 //! cancellation; only a terminal edge permits the next fresh source to choose
-//! a different target. `binding_input_contract_matrix` covers native observer,
+//! a different target. `crates/flui-interaction/tests/interaction_lane.rs` covers native observer,
 //! claimant and capture-retirement failures, replacement, and recovery.
 //!
 //! Hover paths retire opaque metadata individually after delivery, preserving
@@ -89,7 +89,7 @@
 //! run. Replacing a queued hover commits the newer packet before retiring its
 //! outgoing path. A metadata destructor that panics during an unwind aborts,
 //! as in std (ADR-0281).
-//! `binding_input_contract_matrix` covers these boundaries and fresh recovery.
+//! `crates/flui-interaction/tests/interaction_lane.rs` covers these boundaries and fresh recovery.
 //!
 //! # Example
 //!

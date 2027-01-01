@@ -79,38 +79,17 @@ fn close_from_the_wake(action: bool) {
     );
 }
 
+#[test]
 fn read_wake_can_close_admission() {
     child::of_this_test().run(|| close_from_the_wake(false));
 }
+
+#[test]
 fn action_wake_can_close_admission() {
     child::of_this_test().run(|| close_from_the_wake(true));
 }
 
 #[test]
-fn agent_port_admission_matrix() {
-    crate::table_test::run_table(
-        "agent_port_admission_matrix",
-        &[
-            (
-                "agent_motion_sets_rate_and_steps_a_paused_window",
-                agent_motion_sets_rate_and_steps_a_paused_window,
-            ),
-            (
-                "read_wake_can_close_admission",
-                read_wake_can_close_admission as fn(),
-            ),
-            (
-                "action_wake_can_close_admission",
-                action_wake_can_close_admission as fn(),
-            ),
-            (
-                "a_closed_port_admits_no_lease",
-                a_closed_port_admits_no_lease as fn(),
-            ),
-        ],
-    );
-}
-
 fn agent_motion_sets_rate_and_steps_a_paused_window() {
     use flui_protocol::clock::ClockRequest;
     let runtime = super::super::tests::new_runtime(Arc::new(|| {})).expect("runtime");
@@ -163,6 +142,7 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     );
 }
 
+#[test]
 fn a_closed_port_admits_no_lease() {
     let mut ui_runtime = UiRuntime::for_test();
     let second = ui_runtime.install_second_presentation_for_test();

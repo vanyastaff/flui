@@ -132,7 +132,8 @@ impl View for TwoPanickingChildren {
     }
 }
 
-pub(crate) fn real_build_recovery_is_reported_once_in_the_same_attempt() {
+#[test]
+fn real_build_recovery_is_reported_once_in_the_same_attempt() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
     let observed = install_collecting_handler(&ui_runtime);
@@ -162,7 +163,8 @@ pub(crate) fn real_build_recovery_is_reported_once_in_the_same_attempt() {
     }
 }
 
-pub(crate) fn two_real_recoveries_from_one_attempt_are_delivered_in_production_queue_order() {
+#[test]
+fn two_real_recoveries_from_one_attempt_are_delivered_in_production_queue_order() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
     let observed = install_collecting_handler(&ui_runtime);
@@ -194,7 +196,8 @@ pub(crate) fn two_real_recoveries_from_one_attempt_are_delivered_in_production_q
     );
 }
 
-pub(crate) fn panicking_handler_does_not_escape_or_duplicate_recovery() {
+#[test]
+fn panicking_handler_does_not_escape_or_duplicate_recovery() {
     let ui_runtime = UiRuntime::for_test();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handler_calls = Arc::clone(&calls);

@@ -95,8 +95,6 @@ pub mod testing;
 pub mod ui_runtime;
 pub mod window_system;
 
-#[cfg(test)]
-mod table_test;
 pub use host_input::{HostInput, ShownFrame};
 pub use input_record::{
     DeadlineRow, DecisionRow, InputRecord, InputRow, PreferencesRow, RecordedMember,

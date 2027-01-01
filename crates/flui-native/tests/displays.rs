@@ -25,6 +25,7 @@ fn two_displays() -> HeadlessPlatform {
     ])
 }
 
+#[test]
 fn injected_displays_are_laid_out_and_the_first_is_primary() {
     let platform = two_displays();
     let snapshot = platform.display_snapshot().expect("snapshot");
@@ -47,6 +48,7 @@ fn injected_displays_are_laid_out_and_the_first_is_primary() {
     assert_eq!(snapshot.primary().map(|d| d.id), Some(left.id));
 }
 
+#[test]
 fn display_change_advances_the_revision_once() {
     let platform = two_displays();
     let controls = platform.display_controls();
@@ -99,6 +101,7 @@ fn display_change_advances_the_revision_once() {
     );
 }
 
+#[test]
 fn an_id_the_platform_never_issued_is_refused() {
     let platform = two_displays();
     let controls = platform.display_controls();
@@ -118,6 +121,7 @@ fn an_id_the_platform_never_issued_is_refused() {
     );
 }
 
+#[test]
 fn window_move_names_the_new_display_and_hints_once() {
     let platform = two_displays();
     let snapshot = platform.display_snapshot().expect("snapshot");
@@ -154,6 +158,7 @@ fn window_move_names_the_new_display_and_hints_once() {
     );
 }
 
+#[test]
 fn a_move_to_a_display_the_platform_does_not_hold_is_refused() {
     let platform = two_displays();
     let window = platform
@@ -189,6 +194,7 @@ fn a_move_to_a_display_the_platform_does_not_hold_is_refused() {
     );
 }
 
+#[test]
 fn a_profile_change_reaches_the_snapshot_as_a_new_revision() {
     use flui_platform::{
         CapabilityAbsence, ColorGamut, DisplayColor, DynamicRange, Headroom, UnsupportedReason,
@@ -239,39 +245,6 @@ fn a_profile_change_reaches_the_snapshot_as_a_new_revision() {
     assert_eq!(
         off.get(id).map(flui_platform::DisplayDescription::headroom),
         Some(Ok(Headroom::SDR))
-    );
-}
-
-#[test]
-fn headless_displays_contract() {
-    crate::run_table(
-        "headless_displays_contract",
-        &[
-            (
-                "injected_displays_are_laid_out_and_the_first_is_primary",
-                injected_displays_are_laid_out_and_the_first_is_primary as fn(),
-            ),
-            (
-                "display_change_advances_the_revision_once",
-                display_change_advances_the_revision_once as fn(),
-            ),
-            (
-                "an_id_the_platform_never_issued_is_refused",
-                an_id_the_platform_never_issued_is_refused as fn(),
-            ),
-            (
-                "window_move_names_the_new_display_and_hints_once",
-                window_move_names_the_new_display_and_hints_once as fn(),
-            ),
-            (
-                "a_move_to_a_display_the_platform_does_not_hold_is_refused",
-                a_move_to_a_display_the_platform_does_not_hold_is_refused as fn(),
-            ),
-            (
-                "a_profile_change_reaches_the_snapshot_as_a_new_revision",
-                a_profile_change_reaches_the_snapshot_as_a_new_revision as fn(),
-            ),
-        ],
     );
 }
 

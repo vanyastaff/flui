@@ -354,6 +354,7 @@ const PRESS: ReadingAction = ReadingAction::Press(PointerButton::PRIMARY);
 /// call, not as the gesture readings replay derives from it. A capture
 /// writes no provenance note. A live capture's journals read the same
 /// recording before it ends, as the device probe reads them.
+#[cfg_attr(test, test)]
 pub fn a_captured_registry_journals_the_recording_it_replays() {
     for (name, text) in RECORDINGS {
         let mut original = recording(text);
@@ -374,6 +375,7 @@ pub fn a_captured_registry_journals_the_recording_it_replays() {
 /// last was; a cursor that has not moved yet scrolls as the primary mouse once
 /// its event places it. The recording holds the step as one row, written and
 /// read back, that replays the same scroll.
+#[cfg_attr(test, test)]
 pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
     const MOUSE: NativeContact = NativeContact(9);
     let registry = |hovers: bool| {
@@ -453,6 +455,7 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
 /// -self.key_presses.next().ok()
 /// +self.presses.next().ok()
 /// ```
+#[cfg_attr(test, test)]
 pub fn a_key_between_two_clicks_leaves_the_replay_their_names() {
     let presses = |events: &[PlatformInput]| -> Vec<_> {
         let pointers = events.iter().filter_map(PlatformInput::as_pointer);
@@ -487,6 +490,7 @@ pub fn a_key_between_two_clicks_leaves_the_replay_their_names() {
 
 /// The click thresholds an OS gives again unchanged, as Windows does on every settings
 /// message, are journaled once; ones that differ are a row.
+#[cfg_attr(test, test)]
 pub fn click_thresholds_read_again_unchanged_are_journaled_once() {
     let settings = |ms: u64| {
         Some(ClickSettings {
@@ -518,6 +522,7 @@ pub fn click_thresholds_read_again_unchanged_are_journaled_once() {
 /// A registry reports to the capture installed when it was created, for as
 /// long as that capture's guard lives; a stale guard does not uninstall a
 /// newer capture.
+#[cfg_attr(test, test)]
 pub fn a_registry_reports_to_its_own_capture_while_it_lives() {
     let calls: Arc<CrossThreadMutex<Vec<(u8, u32)>>> = Arc::default();
     let sink = |name: u8| {
@@ -547,6 +552,7 @@ pub fn a_registry_reports_to_its_own_capture_while_it_lives() {
 
 /// A sink that panics is dropped and its capture ends, and the registry is
 /// left as if the call had not been made.
+#[cfg_attr(test, test)]
 pub fn a_panicking_sink_ends_its_capture_and_leaves_the_registry_unchanged() {
     struct Dropped(Arc<AtomicBool>);
     impl Drop for Dropped {
@@ -585,6 +591,7 @@ pub fn a_panicking_sink_ends_its_capture_and_leaves_the_registry_unchanged() {
 /// A sink may release its own capture, or install a replacement, from inside
 /// a call: the release ends the capture after that call, and the replacement
 /// takes only registries created after it.
+#[cfg_attr(test, test)]
 pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
     let held: Arc<CrossThreadMutex<Option<CaptureGuard>>> = Arc::default();
     let replacement: Arc<CrossThreadMutex<Option<CaptureGuard>>> = Arc::default();
@@ -652,6 +659,7 @@ impl LineSink for Shared {
 /// A line capture hands each stream's header once its setup is done, then each row as the
 /// wire holds it: what the recorder writes, in the forms the sink asks for. A header and a
 /// setup row come in both forms whatever it asks, and a row nobody asks for is not sent.
+#[cfg_attr(test, test)]
 pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked() {
     for (name, text) in RECORDINGS {
         let original = recording(text);
@@ -696,6 +704,7 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
     }
 }
 
+#[cfg(not(test))]
 pub const CASES: [(&str, fn()); 8] = [
     (
         "a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_asked",

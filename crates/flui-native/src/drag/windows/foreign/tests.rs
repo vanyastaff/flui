@@ -70,6 +70,7 @@ fn drop_outlived(transfer: &OleTransfer, offer: DataTransferId) -> DROPEFFECT {
 
 /// A request returns while the source is still inside the fetch, and is
 /// answered with what it serves once it does.
+#[test]
 fn a_fetch_from_another_thread_leaves_the_owner_free() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let thread = SourceThread::start(Conduct {
@@ -98,6 +99,7 @@ fn a_fetch_from_another_thread_leaves_the_owner_free() {
 
 /// An object this thread serves is read as it is asked: from a thread of its
 /// own the fetch would come back here, to a thread that waits for it.
+#[test]
 fn an_object_of_the_owner_thread_is_read_at_once() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let object = object_of(&Arc::default());
@@ -112,6 +114,7 @@ fn an_object_of_the_owner_thread_is_read_at_once() {
 
 /// A source whose thread refuses the call for now, as an application's
 /// message filter may while it runs its drag, is asked again.
+#[test]
 fn a_busy_source_is_asked_again() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let thread = SourceThread::start(Conduct {
@@ -127,6 +130,7 @@ fn a_busy_source_is_asked_again() {
 
 /// A drop concluded while its read still waits for a place answers it at once,
 /// and the reads of another drop that hold the places are served as before.
+#[test]
 fn a_concluded_drop_answers_the_read_it_no_longer_wants() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let thread = SourceThread::start(Conduct {
@@ -165,6 +169,7 @@ impl Wake for Turn {
 /// A drop waits for its target to be done with it, its thread answering the
 /// messages it is sent: the source serves the target's read only once the owner thread
 /// has closed a window for it.
+#[test]
 fn a_drop_waits_for_its_target_and_answers_messages() {
     let _apartment = ComApartment::enter().expect("an apartment");
     // SAFETY: a message-only window of a class the system registers, with
@@ -220,6 +225,7 @@ fn a_drop_waits_for_its_target_and_answers_messages() {
 /// an operation starts as the drag drops, a later request is still
 /// served, and the operation ends, with the drop's effect, before the object is
 /// let go of. The drop does not wait for it.
+#[test]
 fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let mut thread = SourceThread::start(Conduct {
@@ -259,6 +265,7 @@ fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
 /// +        let _ = outlives;
 /// +        effect
 /// ```
+#[test]
 fn a_source_is_told_what_became_of_its_drop() {
     use DropConclusion::{Failed, Taken};
     let _apartment = ComApartment::enter().expect("an apartment");
@@ -315,6 +322,7 @@ fn a_source_is_told_what_became_of_its_drop() {
 /// +        let mut once = true;
 /// +        let started = unless_busy(|| unsettled() && std::mem::take(&mut once), || {
 /// ```
+#[test]
 fn a_busy_source_is_asked_again_whether_it_outlives_its_drag() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let thread = SourceThread::start(Conduct {
@@ -339,6 +347,7 @@ fn a_busy_source_is_asked_again_whether_it_outlives_its_drag() {
 /// -                let starts = capability.GetAsyncMode()?.as_bool() && unsettled();
 /// +                let starts = capability.GetAsyncMode()?.as_bool();
 /// ```
+#[test]
 fn an_operation_answered_after_the_drop_returned_ends_as_the_drop_did() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let (asked, started) = (OperationCall::Question, OperationCall::Start);
@@ -376,6 +385,7 @@ fn an_operation_answered_after_the_drop_returned_ends_as_the_drop_did() {
 
 /// Sources that never answer hold a bounded number of threads: a drop past them
 /// asks its source nothing.
+#[test]
 fn sources_that_never_answer_hold_a_few_threads() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let hung = SourceThread::start(Conduct {
@@ -401,52 +411,6 @@ fn sources_that_never_answer_hold_a_few_threads() {
     assert_eq!(thread.source.log(), Vec::<String>::new(), "not asked");
     hung.source.release();
     drop((waiting, unasked));
-}
-
-#[test]
-fn a_drop_served_by_another_thread() {
-    crate::table_test::run_table(
-        "a_drop_served_by_another_thread",
-        &[
-            (
-                "a_fetch_from_another_thread_leaves_the_owner_free",
-                a_fetch_from_another_thread_leaves_the_owner_free,
-            ),
-            (
-                "an_object_of_the_owner_thread_is_read_at_once",
-                an_object_of_the_owner_thread_is_read_at_once,
-            ),
-            ("a_busy_source_is_asked_again", a_busy_source_is_asked_again),
-            (
-                "a_concluded_drop_answers_the_read_it_no_longer_wants",
-                a_concluded_drop_answers_the_read_it_no_longer_wants,
-            ),
-            (
-                "a_drop_waits_for_its_target_and_answers_messages",
-                a_drop_waits_for_its_target_and_answers_messages,
-            ),
-            (
-                "a_source_that_outlives_its_drag_is_told_when_the_drop_is_done",
-                a_source_that_outlives_its_drag_is_told_when_the_drop_is_done,
-            ),
-            (
-                "a_source_is_told_what_became_of_its_drop",
-                a_source_is_told_what_became_of_its_drop,
-            ),
-            (
-                "a_busy_source_is_asked_again_whether_it_outlives_its_drag",
-                a_busy_source_is_asked_again_whether_it_outlives_its_drag,
-            ),
-            (
-                "an_operation_answered_after_the_drop_returned_ends_as_the_drop_did",
-                an_operation_answered_after_the_drop_returned_ends_as_the_drop_did,
-            ),
-            (
-                "sources_that_never_answer_hold_a_few_threads",
-                sources_that_never_answer_hold_a_few_threads,
-            ),
-        ],
-    );
 }
 
 /// A read nobody waits for is taken out of a source that stays inside its

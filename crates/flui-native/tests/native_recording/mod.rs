@@ -315,6 +315,7 @@ fn write_sample(out: &mut String, sample: &PointerSample) {
 /// this row holds each against its golden on the host; without that
 /// directory there is nothing fresh to hold.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn browser_sessions_hold_against_their_goldens() {
     let Some(directory) = std::env::var_os("FLUI_NATIVE_RECORDING_FRESH") else {
         eprintln!("no fresh browser recordings: a browser driver writes them");
@@ -340,6 +341,7 @@ fn assert_replays(text: &str, expected: &[&str]) {
 /// A Win32 pen burst whose coalesced history shares one `dwTime`, a touch
 /// lost to a capture change, and legacy mouse clicks counted by the OS
 /// double-click settings.
+#[cfg_attr(test, test)]
 fn win32_pointer_info_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("win32_pen_touch_mouse.jsonl"),
@@ -417,6 +419,7 @@ fn win32_pointer_info_recordings_decode_to_their_host_input() {
 /// pinch, and a pan the window abandons mid-manipulation, each stamped from
 /// the performance counter. Hand-written from the documented callback order,
 /// not captured.
+#[cfg_attr(test, test)]
 fn win32_direct_manipulation_recording_decodes_to_scroll_and_pinch() {
     assert_replays(
         include_str!("win32_direct_manipulation.jsonl"),
@@ -450,6 +453,7 @@ fn win32_direct_manipulation_recording_decodes_to_scroll_and_pinch() {
 
 /// AppKit mouse clicks counted by the platform, a force-touch pressure move
 /// and a pinch-and-rotate gesture session, stamped on system uptime.
+#[cfg_attr(test, test)]
 fn appkit_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("appkit_mouse_and_pinch.jsonl"),
@@ -474,6 +478,7 @@ fn appkit_recordings_decode_to_their_host_input() {
 /// UIKit touches stamped on system uptime, a second finger that is not
 /// primary, a system cancel, and a Pencil whose hover is stamped on the
 /// event epoch and whose contact keeps the reserved identity.
+#[cfg_attr(test, test)]
 fn uikit_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("uikit_touches_and_pencil.jsonl"),
@@ -496,6 +501,7 @@ fn uikit_recordings_decode_to_their_host_input() {
 
 /// Android multi-touch with a historical batch, and a stylus whose device is
 /// removed mid-contact.
+#[cfg_attr(test, test)]
 fn android_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("android_touches_and_stylus.jsonl"),
@@ -549,6 +555,7 @@ fn outline(text: &str) -> Vec<String> {
 /// keeps one identity from hover through contact and back; a `uinput`
 /// touchpad whose pinch is `PanZoom` about its cursor and whose two-finger
 /// scroll is phased `Scroll` from it, its fake fingers never touches.
+#[cfg_attr(test, test)]
 fn android_device_recordings_decode_to_their_host_input() {
     assert_eq!(
         outline(include_str!("android_input_touch_stylus_mouse.jsonl")),
@@ -610,6 +617,7 @@ fn android_device_recordings_decode_to_their_host_input() {
 /// notched step in detents. Weston stamps this backend's events on the X
 /// server's clock, not the monotonic one, so every reading carries its
 /// arrival.
+#[cfg_attr(test, test)]
 fn wayland_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("wayland_weston_mouse_wheel.jsonl"),
@@ -669,6 +677,7 @@ fn wayland_recordings_decode_to_their_host_input() {
 /// `x11_window` harness): the master pointer's cursor entering, a drag, the
 /// right button, a whole detent of the legacy wheel each way, a
 /// Control-held click and a leave.
+#[cfg_attr(test, test)]
 fn x11_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("x11_xtest_mouse_and_wheel.jsonl"),
@@ -692,6 +701,7 @@ fn x11_recordings_decode_to_their_host_input() {
 
 /// DOM pointer events: a pen move carrying the browser's coalesced and
 /// predicted events, a mouse chord, and a touch the browser cancelled.
+#[cfg_attr(test, test)]
 fn web_recordings_decode_to_their_host_input() {
     assert_replays(
         include_str!("web_pen_mouse_touch.jsonl"),
@@ -715,6 +725,7 @@ fn web_recordings_decode_to_their_host_input() {
 /// (over a browser driver): a click, a double click, a drag and a
 /// secondary click of the mouse, a pen stroke with pressure, angles and
 /// twist, and two touches moving and lifting one at a time.
+#[cfg_attr(test, test)]
 fn web_bidi_recording_decodes_to_its_host_input() {
     assert_replays(
         include_str!("web_bidi_mouse_pen_touch.jsonl"),
@@ -820,6 +831,7 @@ const RECORDINGS: [(&str, &str); 16] = [
 /// The codec writes each checked-in recording back byte for byte: the files
 /// are in the written form, every field read is written, and the header's
 /// device list is the one the rows imply.
+#[cfg_attr(test, test)]
 fn native_recordings_write_back_byte_for_byte() {
     for (name, text) in RECORDINGS.into_iter().chain(families::FAMILY_RECORDINGS) {
         let mut written = Vec::new();
@@ -837,6 +849,7 @@ fn native_recordings_write_back_byte_for_byte() {
 /// Each checked-in recording reads into `flui-protocol`'s schema alone and
 /// writes back byte for byte, as a reader without this crate (the driver)
 /// reads it: the schema, not the core codec, is the format.
+#[cfg_attr(test, test)]
 fn native_recordings_read_through_the_protocol_schema() {
     use flui_protocol::native_recording::{FORMAT_VERSION, Header, Row};
     for (name, text) in RECORDINGS.into_iter().chain(families::FAMILY_RECORDINGS) {
@@ -863,6 +876,7 @@ const HEADER: &str = r#"{"flui_native_recording":4,"backend":"web","epoch_ns":0,
 
 /// An unknown row, action or kind is a typed error naming its line and
 /// spelling, never a skipped row; an unknown field is skipped.
+#[cfg_attr(test, test)]
 fn an_unknown_native_variant_is_a_typed_error_not_a_skipped_row() {
     let touch = r#""contact":1,"kind":"touch","action":"move","time":{"epoch_ns":5}"#;
     for (case, row, tag) in [
@@ -906,6 +920,7 @@ fn an_unknown_native_variant_is_a_typed_error_not_a_skipped_row() {
 
 /// Another major version, a value outside its range and a device the header
 /// does not declare are refused.
+#[cfg_attr(test, test)]
 fn a_native_recording_outside_its_format_is_refused() {
     for version in [2, 5] {
         let header = HEADER.replace(
@@ -957,6 +972,7 @@ fn a_native_recording_outside_its_format_is_refused() {
 /// JSON has no spelling for a non-finite number, so the parser refuses those
 /// first. A version 3 recording, whose fields are version 4's, reads row by
 /// row: a ratio in range is taken, one outside it refused the same way.
+#[cfg_attr(test, test)]
 fn a_ratio_no_screen_has_is_refused_where_a_recording_holds_it() {
     /// A row of one kind holding a ratio.
     type RowAt = fn(f64) -> String;
@@ -1038,6 +1054,7 @@ fn a_ratio_no_screen_has_is_refused_where_a_recording_holds_it() {
 /// lock past its bounds, with an edit under a read lock, an inverted range
 /// or an answer and an error at once is refused naming its line, before any
 /// of its calls is built.
+#[cfg_attr(test, test)]
 fn a_native_recording_past_its_bounds_is_refused() {
     use flui_protocol::native_recording::{
         MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS, MAX_STORE_STEPS, MAX_STORE_TEXT_BYTES,
@@ -1139,16 +1156,12 @@ fn a_native_recording_past_its_bounds_is_refused() {
     );
 }
 
-#[test]
-fn native_recording_contracts() {
-    crate::run_table("native_recording_contracts", &contracts());
-}
-
 /// Every case of the native recordings: the checked-in recordings' replay
 /// and codec, the capture's own contracts, and the fresh browser and device
-/// sessions held against their goldens. Each harness that includes this
-/// module runs them (`platform_it` as `native_recording_contracts`, and
-/// `x11_window`, which captures X11 sessions).
+/// sessions held against their goldens. Used by the `x11_window` custom
+/// harness (`harness = false`); `platform_it` runs each case directly as
+/// a `#[test]`.
+#[cfg(not(test))]
 pub(crate) fn contracts() -> Vec<(&'static str, fn())> {
     let cases: Vec<(&str, fn())> = vec![
         (
@@ -1238,6 +1251,7 @@ pub(crate) fn contracts() -> Vec<(&'static str, fn())> {
 /// The recordings a device run pulled
 /// into `FLUI_DEVICE_RECORDING_DIR` replay to what the device delivered and
 /// hold against their goldens; without a pull there is nothing to hold.
+#[cfg_attr(test, test)]
 fn pulled_device_recordings_replay_to_what_they_delivered() {
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     {

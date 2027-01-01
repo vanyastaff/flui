@@ -1650,25 +1650,14 @@ mod terminal_tests {
         );
     }
 
+    #[test]
     fn last_geometry_ticket_commits_once() {
         geometry_capacity_case(false);
     }
-    fn exhausted_nested_read_revokes_outer_publication() {
-        geometry_capacity_case(true);
-    }
 
     #[test]
-    fn hero_geometry_capacity_refuses_without_reissuing_authority() {
-        crate::support::test_cases::run_cases(
-            "Hero geometry capacity",
-            &[
-                ("last_ticket", last_geometry_ticket_commits_once),
-                (
-                    "nested_refusal",
-                    exhausted_nested_read_revokes_outer_publication,
-                ),
-            ],
-        );
+    fn exhausted_nested_read_revokes_outer_publication() {
+        geometry_capacity_case(true);
     }
 
     #[test]

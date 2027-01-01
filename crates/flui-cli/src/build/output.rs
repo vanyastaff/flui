@@ -113,6 +113,7 @@ pub(crate) fn remove_dir_all(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
     fn members_of_one_workspace_keep_apart() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let workspace = tmp.path().join("workspace");
@@ -142,6 +143,7 @@ mod tests {
 
     /// Two directories that cannot be removed and one that can: the clean
     /// removes what it can and keeps the first failure.
+    #[test]
     fn a_failed_removal_does_not_stop_the_clean() {
         fn remove_unless_locked(dir: &Path) -> io::Result<()> {
             let locked = dir
@@ -178,6 +180,7 @@ mod tests {
     /// opens. Unix only: a Windows ACL needs more than the standard library
     /// to set.
     #[cfg(unix)]
+    #[test]
     fn an_unreachable_directory_is_reported() {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -203,24 +206,5 @@ mod tests {
             retry.failure.is_none() && !dir.exists(),
             "the retry did not remove it"
         );
-    }
-
-    #[test]
-    fn output_roots_and_cleaning() {
-        #[cfg(unix)]
-        crate::test_cases::run_cases(&[(
-            "an_unreachable_directory_is_reported",
-            an_unreachable_directory_is_reported,
-        )]);
-        crate::test_cases::run_cases(&[
-            (
-                "members_of_one_workspace_keep_apart",
-                members_of_one_workspace_keep_apart,
-            ),
-            (
-                "a_failed_removal_does_not_stop_the_clean",
-                a_failed_removal_does_not_stop_the_clean,
-            ),
-        ]);
     }
 }

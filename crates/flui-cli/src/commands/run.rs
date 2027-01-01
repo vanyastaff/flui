@@ -3183,6 +3183,7 @@ mod tests {
     /// The env-var names are duplicated from `flui-hot-reload` so the CLI
     /// does not link the framework; this is the only place that proves they
     /// still agree.
+    #[test]
     fn env_names_match_the_runtime() {
         assert_eq!(env::HOT_RELOAD, flui_hot_reload::env::HOT_RELOAD);
     }
@@ -3191,6 +3192,7 @@ mod tests {
     /// does not link the framework; this is the only place that proves
     /// `flui_hot_reload::BuildManifest` reads what it writes, and that each
     /// staged build gets a revision of its own; a reassemble keeps the layout.
+    #[test]
     fn the_image_manifest_is_the_one_flui_hot_reload_reads() {
         let temp = tempfile::tempdir().expect("fixture dir");
         let manifest_path = temp.path().join("image.json");
@@ -3249,6 +3251,7 @@ mod tests {
 
     /// Each thing a run asks of the application is a variable in its environment, and what it was
     /// not asked is none. The trail is shown beside the filter a person set.
+    #[test]
     fn what_a_run_asks_of_the_application_is_in_its_environment() {
         use std::ffi::{OsStr, OsString};
 
@@ -3292,6 +3295,7 @@ mod tests {
 
     /// `--trail` is refused where the build surely prints none of it, and said to be doubtful where a
     /// profile of the project's own may turn debug assertions off.
+    #[test]
     fn a_trail_no_build_prints_is_told_before_the_build() {
         assert!(super::trail_unseen(true, None).is_err());
         assert_eq!(super::trail_unseen(false, None).ok(), Some(None));
@@ -3308,6 +3312,7 @@ mod tests {
     /// A desktop run names the project's root, absolute, as the directory the
     /// application reads its assets from (ADR-0384 §4), from the project's
     /// root or a directory under it, and outside a project names none.
+    #[test]
     fn a_desktop_run_reads_assets_from_the_project() {
         let variable = |root: &std::path::Path| {
             let mut cmd = std::process::Command::new("cargo");
@@ -3332,6 +3337,7 @@ mod tests {
         assert_eq!(variable(outside.path()), None);
     }
 
+    #[test]
     fn device_selection_prefers_exact_id_then_name_then_unique_prefix() {
         use crate::DevicePlatform;
         use crate::commands::devices::{Device, Kind, Status};
@@ -3362,33 +3368,6 @@ mod tests {
         assert_eq!(ambiguous.exit_code(), 5);
         let missing = super::select_device(&devices, "pixel").unwrap_err();
         assert_eq!(missing.exit_code(), 5);
-    }
-
-    #[test]
-    fn run_contract() {
-        crate::test_cases::run_cases(&[
-            ("env names match the runtime", env_names_match_the_runtime),
-            (
-                "the image manifest is the one flui-hot-reload reads",
-                the_image_manifest_is_the_one_flui_hot_reload_reads,
-            ),
-            (
-                "what a run asks of the application is in its environment",
-                what_a_run_asks_of_the_application_is_in_its_environment,
-            ),
-            (
-                "a trail no build prints is told before the build",
-                a_trail_no_build_prints_is_told_before_the_build,
-            ),
-            (
-                "a desktop run reads assets from the project",
-                a_desktop_run_reads_assets_from_the_project,
-            ),
-            (
-                "device selection prefers exact id then name then unique prefix",
-                device_selection_prefers_exact_id_then_name_then_unique_prefix,
-            ),
-        ]);
     }
 
     /// A binary that names `required-features` is built with them on, and cargo takes the command:

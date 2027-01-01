@@ -141,9 +141,6 @@
 )]
 extern crate self as flui_foundation;
 
-#[cfg(test)]
-mod test_cases;
-
 mod affinity;
 // The application identifier every platform names the application by.
 mod app_id;

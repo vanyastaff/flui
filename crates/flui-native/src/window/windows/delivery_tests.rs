@@ -282,18 +282,13 @@ enum Close {
 }
 
 #[test]
-fn window_posts_under_a_full_queue() {
-    crate::table_test::run_table(
-        "window_posts_under_a_full_queue",
-        &[
-            ("the_last_window_closed_by_command", || {
-                refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(Close::Command);
-            }),
-            ("the_last_window_closed_by_a_posted_close", || {
-                refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(Close::Posted);
-            }),
-        ],
-    );
+fn the_last_window_closed_by_command() {
+    refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(Close::Command);
+}
+
+#[test]
+fn the_last_window_closed_by_a_posted_close() {
+    refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(Close::Posted);
 }
 
 /// A panic of what was queued for the handler, which runs as the first menu's window is destroyed,

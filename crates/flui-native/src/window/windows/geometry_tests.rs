@@ -76,6 +76,7 @@ fn spot(options: &WindowOptions, desktop: &DisplaySnapshot, system: f64) -> Open
     )
 }
 
+#[test]
 fn the_size_is_the_content_and_the_frame_is_added() {
     let options = WindowOptions::default().size(extent(800.0, 600.0));
     let spot = spot(&options, &DisplaySnapshot::empty(), 1.0);
@@ -85,6 +86,7 @@ fn the_size_is_the_content_and_the_frame_is_added() {
 
 /// A position converts through its own display's origin and scale, and the
 /// window is sized at that scale, whatever the system scale is.
+#[test]
 fn a_position_converts_through_the_named_displays_own_scale() {
     // A 2x display that starts at device x 1920: 100 logical is 200 device
     // pixels from its origin.
@@ -103,6 +105,7 @@ fn a_position_converts_through_the_named_displays_own_scale() {
 
 /// A position on a display the snapshot no longer holds is no place: the
 /// system places the window, at the system's scale.
+#[test]
 fn a_position_on_a_display_that_is_gone_places_nothing() {
     let (desktop, _) = desktop(&[(1.0, (0, 0))]);
     let gone = DisplayRegistry::new()
@@ -116,35 +119,11 @@ fn a_position_on_a_display_that_is_gone_places_nothing() {
 
 /// A position past what a Win32 coordinate holds is refused, never
 /// saturated: a saturated one would land on another side of the desktop.
+#[test]
 fn a_position_past_the_range_places_nothing() {
     let (desktop, ids) = desktop(&[(1.0, (0, 0))]);
     let options = WindowOptions::default().position(Some(on(ids[0], 3.0e9, 3.0e9)));
     assert_eq!(spot(&options, &desktop, 1.0).origin, None);
-}
-
-#[test]
-fn open_geometry() {
-    crate::table_test::run_table(
-        "open_geometry",
-        &[
-            (
-                "the_size_is_the_content_and_the_frame_is_added",
-                the_size_is_the_content_and_the_frame_is_added as fn(),
-            ),
-            (
-                "a_position_converts_through_the_named_displays_own_scale",
-                a_position_converts_through_the_named_displays_own_scale as fn(),
-            ),
-            (
-                "a_position_on_a_display_that_is_gone_places_nothing",
-                a_position_on_a_display_that_is_gone_places_nothing as fn(),
-            ),
-            (
-                "a_position_past_the_range_places_nothing",
-                a_position_past_the_range_places_nothing as fn(),
-            ),
-        ],
-    );
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -174,6 +153,7 @@ fn normal_window(at: (i32, i32), outer: (i32, i32), scale: f64) -> DeviceRects {
 /// Each row reads differently through the conversion that divided the
 /// desktop pixel by the window's scale alone: on one monitor at the origin
 /// the two agree, which is why only a desktop of several shows the wiring.
+#[test]
 fn a_sampled_corner_is_measured_on_its_own_display() {
     // A primary at scale 1, a 2x display right of it, and a 1.5x display left
     // of and above it.
@@ -222,6 +202,7 @@ fn a_sampled_corner_is_measured_on_its_own_display() {
 /// primary returns to 700x500 logical pixels of the 2x display beside it,
 /// 1400x1000 device pixels, not to 1400x1000 logical ones.
 /// Its content is that less its frame, at the same scale.
+#[test]
 fn a_sampled_normal_rectangle_is_measured_on_the_display_holding_it() {
     let (desktop, ids) = desktop(&[(1.0, (0, 0)), (2.0, (3840, 0))]);
     let maximized = DeviceRects {
@@ -247,6 +228,7 @@ fn a_sampled_normal_rectangle_is_measured_on_the_display_holding_it() {
 /// reports its last content size with no position, a rectangle across the
 /// whole coordinate range is measured exactly rather than saturated, and an
 /// inverted one is refused.
+#[test]
 fn a_sampled_window_without_a_place_publishes_none() {
     let (desktop, ids) = desktop(&[(1.0, (0, 0))]);
     let gone = DisplayRegistry::new()
@@ -293,27 +275,6 @@ fn a_sampled_window_without_a_place_publishes_none() {
     assert!(
         sampled_geometry(inverted, Some(ids[0]), &desktop, frame_at).is_err(),
         "an inverted rectangle"
-    );
-}
-
-#[test]
-fn sampled_geometry_table() {
-    crate::table_test::run_table(
-        "sampled_geometry",
-        &[
-            (
-                "a_sampled_corner_is_measured_on_its_own_display",
-                a_sampled_corner_is_measured_on_its_own_display as fn(),
-            ),
-            (
-                "a_sampled_normal_rectangle_is_measured_on_the_display_holding_it",
-                a_sampled_normal_rectangle_is_measured_on_the_display_holding_it as fn(),
-            ),
-            (
-                "a_sampled_window_without_a_place_publishes_none",
-                a_sampled_window_without_a_place_publishes_none as fn(),
-            ),
-        ],
     );
 }
 
@@ -399,6 +360,7 @@ impl HostDisplays for PluggedMonitor {
 /// again before its sample, so the sample names the new display and measures
 /// on the snapshot that holds it; a monitor no read can name costs one read,
 /// and every later sample reads nothing.
+#[test]
 fn a_window_on_a_new_monitor_reads_the_monitors_again() {
     let plugged = PluggedMonitor::new(true);
     let (display, desktop) = window_display(&plugged, HWND::default());
@@ -412,17 +374,6 @@ fn a_window_on_a_new_monitor_reads_the_monitors_again() {
     assert_eq!(window_display(&unnamed, HWND::default()).0, None);
     assert_eq!(window_display(&unnamed, HWND::default()).0, None);
     assert_eq!(unnamed.sample_count(), 1, "one read, not one per sample");
-}
-
-#[test]
-fn window_display_table() {
-    crate::table_test::run_table(
-        "window_display",
-        &[(
-            "a_window_on_a_new_monitor_reads_the_monitors_again",
-            a_window_on_a_new_monitor_reads_the_monitors_again as fn(),
-        )],
-    );
 }
 
 fn near(actual: f64, wanted: f64) -> bool {
@@ -441,6 +392,7 @@ fn primary(platform: &crate::WindowsPlatform) -> DisplayId {
 
 /// A real window opened with a content size reports that content size: the
 /// frame is added to the outer window, not taken out of the content.
+#[test]
 fn a_real_window_opens_with_the_content_size_it_asked_for() {
     let platform = crate::WindowsPlatform::try_new().expect("platform");
     let window = platform
@@ -466,6 +418,7 @@ fn a_real_window_opens_with_the_content_size_it_asked_for() {
 
 /// A size set on a maximized window is the size it returns to: the window
 /// stays maximized and restores to the content size asked for.
+#[test]
 fn a_size_set_while_maximized_is_the_size_restored_to() {
     let platform = crate::WindowsPlatform::try_new().expect("platform");
     let window = platform
@@ -498,6 +451,7 @@ fn a_size_set_while_maximized_is_the_size_restored_to() {
 
 /// A window that opens maximized returns to the size and place it was given, on
 /// the display it names.
+#[test]
 fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
     let platform = crate::WindowsPlatform::try_new().expect("platform");
     let display = primary(&platform);
@@ -534,6 +488,7 @@ fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
 /// to, taken from Win32's own `rcNormalPosition`: entering fullscreen from a
 /// maximized window does not make the maximized rectangle the one to return
 /// to.
+#[test]
 fn maximized_and_fullscreen_windows_report_their_normal_rectangle() {
     let platform = crate::WindowsPlatform::try_new().expect("platform");
     let display = primary(&platform);
@@ -580,29 +535,4 @@ fn maximized_and_fullscreen_windows_report_their_normal_rectangle() {
         .admit_and_apply(WindowCommand::SetMode(WindowMode::Fullscreen))
         .expect("fullscreen");
     same_as_normal(window.state(), "a fullscreen window entered from maximized");
-}
-
-#[test]
-fn open_real_window() {
-    crate::table_test::run_table(
-        "open_real_window",
-        &[
-            (
-                "maximized_and_fullscreen_windows_report_their_normal_rectangle",
-                maximized_and_fullscreen_windows_report_their_normal_rectangle as fn(),
-            ),
-            (
-                "a_real_window_opens_with_the_content_size_it_asked_for",
-                a_real_window_opens_with_the_content_size_it_asked_for as fn(),
-            ),
-            (
-                "a_size_set_while_maximized_is_the_size_restored_to",
-                a_size_set_while_maximized_is_the_size_restored_to as fn(),
-            ),
-            (
-                "a_window_opened_maximized_returns_to_its_normal_rectangle",
-                a_window_opened_maximized_returns_to_its_normal_rectangle as fn(),
-            ),
-        ],
-    );
 }

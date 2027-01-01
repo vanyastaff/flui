@@ -41,6 +41,7 @@ fn poll(request: &mut TransferRequest) -> Poll<Result<TransferPayload, TransferE
 
 /// At most four reads run at once: a fifth request waits for a place, takes
 /// the first one a read leaves, and is answered by its own read alone.
+#[test]
 fn reads_wait_for_a_place() {
     let mut reads = Reads::default();
     let mut after = After::default();
@@ -91,6 +92,7 @@ fn reads_wait_for_a_place() {
 /// A read inside the source that asks between two calls whether it is still
 /// waited for learns of its request dropped, its offer retired and its
 /// deadline passed.
+#[test]
 fn a_read_learns_that_nobody_waits_for_it() {
     let mut reads = Reads::default();
     let now = Instant::now();
@@ -118,6 +120,7 @@ fn a_read_learns_that_nobody_waits_for_it() {
 /// waiting, and nothing is owed to it; a running read keeps its place until
 /// its thread ends, and what it reads late answers nothing. Another offer's
 /// reads go on.
+#[test]
 fn a_retired_offer_answers_its_reads() {
     let mut reads = Reads::default();
     let (first, second) = (offer(0), offer(1));
@@ -182,6 +185,7 @@ fn a_retired_offer_answers_its_reads() {
 
 /// A request dropped while its read waits is let go of when a place frees,
 /// and one dropped while it reads is no longer wanted.
+#[test]
 fn a_dropped_request_gives_up_its_read() {
     let mut reads = Reads::default();
     let id = offer(0);
@@ -215,6 +219,7 @@ fn a_dropped_request_gives_up_its_read() {
 /// reads wait and the next request is refused `Busy`; a request dropped while
 /// it waits gives its entry back at the next request, so asking and dropping
 /// without end never fills the queue.
+#[test]
 fn waiting_reads_are_bounded() {
     let mut reads = Reads::default();
     let id = offer(0);
@@ -250,6 +255,7 @@ fn waiting_reads_are_bounded() {
 /// waits. One that never entered its Java read is sent no cancellation and
 /// finds nothing to read. The watch looks again at the next deadline, ends
 /// when no request is left to time, and the next request starts another.
+#[test]
 fn a_read_past_its_deadline_times_out() {
     let mut reads = Reads::default();
     let id = offer(0);
@@ -380,6 +386,7 @@ fn entered_reads(
 /// in one, later deadlines still pass and queue theirs behind it, one worker
 /// at a time. A read whose thread ended takes its cancellation out of the
 /// queue, so the queue holds at most one per place.
+#[test]
 fn a_stalled_cancel_delays_no_deadline() {
     let mut reads = Reads::default();
     let start = Instant::now();
@@ -432,6 +439,7 @@ fn a_stalled_cancel_delays_no_deadline() {
 /// here) does not end the watch: the later deadline still passes, the watch
 /// ends with nothing left to time, its flag is clear for the next read, and
 /// the panic is raised after.
+#[test]
 fn a_panic_in_the_watch_misses_no_deadline() {
     let reads = std::sync::Arc::new(CrossThreadMutex::new(Reads::default()));
     let start = Instant::now();
@@ -474,6 +482,7 @@ fn a_panic_in_the_watch_misses_no_deadline() {
 
 /// A panic in one cancellation does not stop the rest, and the worker's flag
 /// is clear when it ends.
+#[test]
 fn a_panic_in_one_cancel_unblocks_the_rest() {
     let reads = CrossThreadMutex::new(Reads::default());
     let start = Instant::now();
@@ -538,6 +547,7 @@ fn more_than_a_place_each(
 /// start, the reads placed are refused `SourceGone` before a thread starts
 /// for any of them, the places they give back go to the waiting read, which
 /// is refused the same, and the next read tries for a watch again.
+#[test]
 fn a_watch_that_cannot_start_refuses_its_reads() {
     let reads = CrossThreadMutex::new(Reads::default());
     let now = Instant::now();
@@ -578,6 +588,7 @@ fn a_watch_that_cannot_start_refuses_its_reads() {
 
 /// A read whose thread cannot start is refused `SourceGone` and gives its
 /// place to the next, which is refused the same, under one watch.
+#[test]
 fn a_read_that_cannot_start_is_refused() {
     let reads = CrossThreadMutex::new(Reads::default());
     let now = Instant::now();
@@ -619,6 +630,7 @@ fn a_read_that_cannot_start_is_refused() {
 /// A cancel worker that cannot start leaves its reads blocked only until the
 /// watch tries again: a watch starts though no deadline is left to time, and
 /// its turn asks for the worker again and looks again `CANCEL_RETRY` later.
+#[test]
 fn a_cancel_worker_that_cannot_start_is_tried_again() {
     let reads = CrossThreadMutex::new(Reads::default());
     let start = Instant::now();
@@ -669,6 +681,7 @@ fn a_cancel_worker_that_cannot_start_is_tried_again() {
 /// With no thread to be had at all, every request is still answered and
 /// settling ends: the late reads time out and, once their threads end, the
 /// next requests are refused.
+#[test]
 fn with_no_thread_every_request_is_answered() {
     let reads = CrossThreadMutex::new(Reads::default());
     let start = Instant::now();
@@ -701,6 +714,7 @@ fn with_no_thread_every_request_is_answered() {
 /// A request waiting for a place times out within the deadline it was
 /// accepted with, though the four reads ahead of it block for good, and the
 /// watch stays for it after theirs have passed.
+#[test]
 fn a_waiting_request_times_out_behind_blocked_reads() {
     let reads = CrossThreadMutex::new(Reads::default());
     let start = Instant::now();
@@ -797,6 +811,7 @@ fn answered(mut request: TransferRequest) -> Result<TransferPayload, TransferErr
 /// each request is answered with what its own read gave, and a read whose
 /// offer retires is told to come back, which gives its place to the next. A
 /// read that panics answers `SourceGone` and gives its place back too.
+#[test]
 fn reads_run_on_threads_of_their_own() {
     let source = Told::default();
     let ask = |id: DataTransferId, job: Job| {
@@ -839,67 +854,4 @@ fn reads_run_on_threads_of_their_own() {
         answered(ask(offer(1), "after")),
         Ok(TransferPayload::Text(text)) if text == "after"
     ));
-}
-
-#[test]
-fn drop_reads() {
-    crate::table_test::run_table(
-        "drop_reads",
-        &[
-            ("reads_wait_for_a_place", reads_wait_for_a_place),
-            (
-                "a_retired_offer_answers_its_reads",
-                a_retired_offer_answers_its_reads,
-            ),
-            (
-                "a_read_learns_that_nobody_waits_for_it",
-                a_read_learns_that_nobody_waits_for_it,
-            ),
-            ("waiting_reads_are_bounded", waiting_reads_are_bounded),
-            (
-                "a_stalled_cancel_delays_no_deadline",
-                a_stalled_cancel_delays_no_deadline,
-            ),
-            (
-                "a_panic_in_the_watch_misses_no_deadline",
-                a_panic_in_the_watch_misses_no_deadline,
-            ),
-            (
-                "a_panic_in_one_cancel_unblocks_the_rest",
-                a_panic_in_one_cancel_unblocks_the_rest,
-            ),
-            (
-                "a_watch_that_cannot_start_refuses_its_reads",
-                a_watch_that_cannot_start_refuses_its_reads,
-            ),
-            (
-                "a_read_that_cannot_start_is_refused",
-                a_read_that_cannot_start_is_refused,
-            ),
-            (
-                "a_cancel_worker_that_cannot_start_is_tried_again",
-                a_cancel_worker_that_cannot_start_is_tried_again,
-            ),
-            (
-                "with_no_thread_every_request_is_answered",
-                with_no_thread_every_request_is_answered,
-            ),
-            (
-                "a_waiting_request_times_out_behind_blocked_reads",
-                a_waiting_request_times_out_behind_blocked_reads,
-            ),
-            (
-                "a_read_past_its_deadline_times_out",
-                a_read_past_its_deadline_times_out,
-            ),
-            (
-                "a_dropped_request_gives_up_its_read",
-                a_dropped_request_gives_up_its_read,
-            ),
-            (
-                "reads_run_on_threads_of_their_own",
-                reads_run_on_threads_of_their_own,
-            ),
-        ],
-    );
 }

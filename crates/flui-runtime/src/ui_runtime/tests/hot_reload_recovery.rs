@@ -90,25 +90,30 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     assert_eq!(delivered.load(Ordering::Relaxed), before + 1);
 }
 
-pub(crate) fn failed_reload_wake_rearms_the_accepted_tail() {
+#[test]
+fn failed_reload_wake_rearms_the_accepted_tail() {
     reload_failure(1, false);
 }
-pub(crate) fn competing_reload_wakes_preserve_the_first_failure_and_retry() {
+#[test]
+fn competing_reload_wakes_preserve_the_first_failure_and_retry() {
     reload_failure(2, false);
 }
 
-pub(crate) fn reassemble_failure_keeps_priority_over_a_failed_rearm() {
+#[test]
+fn reassemble_failure_keeps_priority_over_a_failed_rearm() {
     reload_failure(1, true);
 }
 
-pub(crate) fn reassemble_failure_rearms_the_accepted_tail() {
+#[test]
+fn reassemble_failure_rearms_the_accepted_tail() {
     reload_failure(0, true);
 }
 
 /// A hot reload renews the scene of every presentation: each one starts a new
 /// lineage with no base the raster side could apply a region to, and the next
 /// frame repaints from the root and is published in full.
-pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
+#[test]
+fn a_hot_reload_renews_every_scene_lineage() {
     let mut ui_runtime = new_runtime(Arc::new(|| {})).expect("runtime");
     ui_runtime
         .attach_root_widget_to(ui_runtime.presentation_id(), &SizedBox::square(20.0))

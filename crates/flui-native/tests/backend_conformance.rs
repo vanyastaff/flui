@@ -1864,10 +1864,12 @@ impl BackendUnderTest for X11Decoder {
     }
 }
 
+#[test]
 fn x11_decoder_conforms() {
     assert_backend_conforms(&mut X11Decoder::new());
 }
 
+#[test]
 fn headless_conforms() {
     assert_backend_conforms(&mut Headless::new());
 }
@@ -1875,6 +1877,7 @@ fn headless_conforms() {
 /// The real Win32 window holds every row but the recording rows, which it fails as not
 /// driven (`REAL_WINDOW_NOT_DRIVEN`).
 #[cfg(target_os = "windows")]
+#[test]
 fn win32_window_conforms() {
     use flui_testing::backend_conformance::FailureKind;
 
@@ -1899,38 +1902,47 @@ fn win32_window_conforms() {
     );
 }
 
+#[test]
 fn win32_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(win32()));
 }
 
+#[test]
 fn win32_pen_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(win32_pen()));
 }
 
+#[test]
 fn appkit_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(appkit()));
 }
 
+#[test]
 fn uikit_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(uikit()));
 }
 
+#[test]
 fn android_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(android()));
 }
 
+#[test]
 fn android_api_23_conforms() {
     assert_backend_conforms(&mut SharedAssembly::new(android_api_23()));
 }
 
+#[test]
 fn android_without_view_conforms() {
     assert_backend_conforms(&mut SharedAssembly::new(android_without_view()));
 }
 
+#[test]
 fn web_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(web()));
 }
 
+#[test]
 fn wayland_decoders_conform() {
     assert_backend_conforms(&mut SharedAssembly::new(wayland()));
 }
@@ -1984,28 +1996,6 @@ pub(crate) fn wayland_window_conforms() {
         ..wayland()
     }));
     flui_testing::window_commands::AdmitAndApply::close_for_cleanup(&*window);
-}
-
-#[test]
-fn every_backend_passes_the_conformance_table() {
-    super::run_table(
-        "backend conformance",
-        &[
-            ("headless", headless_conforms),
-            ("win32", win32_decoders_conform),
-            #[cfg(target_os = "windows")]
-            ("win32 window", win32_window_conforms),
-            ("win32_with_a_haptic_pen", win32_pen_decoders_conform),
-            ("appkit", appkit_decoders_conform),
-            ("uikit", uikit_decoders_conform),
-            ("android", android_decoders_conform),
-            ("android below API 24", android_api_23_conforms),
-            ("android without FluiView", android_without_view_conforms),
-            ("web", web_decoders_conform),
-            ("wayland", wayland_decoders_conform),
-            ("native x11", x11_decoder_conforms),
-        ],
-    );
 }
 
 /// The IME rows run on every input method path the table drives. A path the

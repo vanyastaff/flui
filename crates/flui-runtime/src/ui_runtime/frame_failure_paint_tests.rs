@@ -108,7 +108,8 @@ fn quietly<R>(f: impl FnOnce() -> R) -> R {
 
 /// The frame of a paint panic is presented, and its one report is `Contained`, leaves the
 /// streak of dropped frames where it was, and keeps the panic's text under `Verbatim` only.
-pub(crate) fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
+#[test]
+fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
     for (detail, message) in [
         (
             FrameFailureDetail::Verbatim,
@@ -140,7 +141,8 @@ pub(crate) fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
 /// report, drained after the whole attempt, is delivered once before it. The retry paints the
 /// node again, since the runtime marks the root for it, and the repeated panic of the same streak
 /// reports nothing.
-pub(crate) fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
+#[test]
+fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
     let (ui_runtime, seen) = mount(FrameFailureDetail::Verbatim);
     let armed = Rc::new(std::cell::Cell::new(true));
     let probe = Rc::clone(&armed);
@@ -221,7 +223,8 @@ impl flui_rendering::traits::RenderBox for TinyPanics {
 /// A frame in which more render objects panic than a take returns reports the first
 /// `PAINT_PANIC_REPORT_BOUND`, the last of them carrying the count of the rest and none of the
 /// others carrying one.
-pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
+#[test]
+fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
     use flui_rendering::pipeline::PAINT_PANIC_REPORT_BOUND;
     let panicking = 20_u32;
     let ui_runtime = UiRuntime::for_test();

@@ -105,6 +105,7 @@ fn answered_now(requested: Requested) -> Result<TransferPayload, TransferError> 
 /// A drop reads nothing when it is taken: its text, HTML and URI list are read
 /// from the held clip when requested, under the view's key, and before the
 /// drop the clip is out of reach.
+#[test]
 fn a_drop_is_read_when_requested() {
     let mut drops = Drops::default();
     let id = hovering(&mut drops, &["text/plain", "text/html", "text/uri-list"]);
@@ -164,6 +165,7 @@ fn a_drop_is_read_when_requested() {
 /// A drop whose key is not the hovering offer's changes nothing; one the
 /// target did not accept is refused, the offer exits and retires, and nothing
 /// is left for the view to hold.
+#[test]
 fn a_drop_is_taken_as_the_offer_it_names() {
     let mut drops = Drops::default();
     let types = ["image/png".to_owned()];
@@ -209,6 +211,7 @@ fn a_drop_is_taken_as_the_offer_it_names() {
 /// An image is read from its URI on a thread: the read names the drop's key,
 /// the representation and the request's limits. Concluding the drop answers
 /// its reads alone and lets go of its clip once; another drop's go on.
+#[test]
 fn a_concluded_drop_answers_its_reads() {
     let mut drops = Drops::default();
     let first = hovering(&mut drops, &["image/png"]);
@@ -266,6 +269,7 @@ fn a_concluded_drop_answers_its_reads() {
 /// FLUI's own drag dropped on FLUI's own target ends once the drag is over and
 /// the target has concluded the drop, whichever comes first, and only once: a
 /// source told of a move before that deletes what the target may never get.
+#[test]
 fn our_own_drag_ends_as_its_target_took_the_data() {
     let types = ["text/plain".to_owned()];
     for conclusion in [Taken, Failed] {
@@ -318,6 +322,7 @@ fn our_own_drag_ends_as_its_target_took_the_data() {
     );
 }
 
+#[test]
 fn concluding_a_hovering_offer_clears_hover() {
     let mut drops = Drops::default();
     let id = hovering(&mut drops, &["text/plain"]);
@@ -348,34 +353,5 @@ fn concluding_a_hovering_offer_clears_hover() {
     assert!(
         drops.take_drop(key, (20.0, 20.0), false).is_none(),
         "retired hovering offer must not accept a drop"
-    );
-}
-
-#[test]
-fn android_drop_state() {
-    crate::table_test::run_table(
-        "android_drop_state",
-        &[
-            (
-                "a_drop_is_read_when_requested",
-                a_drop_is_read_when_requested,
-            ),
-            (
-                "a_drop_is_taken_as_the_offer_it_names",
-                a_drop_is_taken_as_the_offer_it_names,
-            ),
-            (
-                "a_concluded_drop_answers_its_reads",
-                a_concluded_drop_answers_its_reads,
-            ),
-            (
-                "our_own_drag_ends_as_its_target_took_the_data",
-                our_own_drag_ends_as_its_target_took_the_data,
-            ),
-            (
-                "concluding_a_hovering_offer_clears_hover",
-                concluding_a_hovering_offer_clears_hover,
-            ),
-        ],
     );
 }

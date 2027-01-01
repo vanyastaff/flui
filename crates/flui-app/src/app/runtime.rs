@@ -1891,6 +1891,7 @@ mod font_collection_tests {
     /// host-fed before the launch), launch a feed per request, build a new
     /// collection per request, or launch the feed with a wake that does not
     /// reach the loop.
+    #[test]
     fn the_runtime_launches_one_host_feed_for_every_ui_runtime() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -1935,6 +1936,7 @@ mod font_collection_tests {
     /// The production launcher runs the feed on another thread and then
     /// calls the wake once, from that thread. Fails if the launcher feeds
     /// on the calling thread, which is the owner's.
+    #[test]
     fn the_host_feed_runs_off_the_owner_thread_and_wakes_once() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let feed = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100]));
@@ -2009,6 +2011,7 @@ mod font_collection_tests {
     /// a locale accepted before the launch is lost, a new locale is not
     /// asked, an unchanged one is asked twice, or the change is not
     /// announced.
+    #[test]
     fn a_new_locale_asks_the_host_again_once() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2056,6 +2059,7 @@ mod font_collection_tests {
     /// asked with is not asked again, so the first preference snapshot does
     /// not ask twice. Fails if the panic escapes or ends the rescans, or the
     /// feed's own locale is asked again.
+    #[test]
     fn a_query_that_panics_leaves_later_locales_served() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let order = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run();
@@ -2080,6 +2084,7 @@ mod font_collection_tests {
     /// landing's wake; the thread ends when the runtime drops its end.
     /// Fails if a superseded locale is asked, the thread misses the newest,
     /// or it outlives the runtime's end.
+    #[test]
     fn the_feed_thread_asks_only_for_the_newest_locale() {
         let (fonts, feed) = FontCollection::with_host_feed();
         let feed = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100]));
@@ -2117,6 +2122,7 @@ mod font_collection_tests {
     /// contained on the feed's thread: the payload is never dropped, and the
     /// thread goes on serving locales. Fails if the thread drops a caught
     /// payload, which ends it, so the next locale is never asked.
+    #[test]
     fn a_wake_that_panics_leaves_the_feed_thread_serving() {
         struct PanicsWhenDropped;
         impl Drop for PanicsWhenDropped {
@@ -2154,6 +2160,7 @@ mod font_collection_tests {
     /// own, the newer locale stays the last one sent. Fails if the older
     /// read's locale is sent after the newer one, which the feed's thread,
     /// serving the newest request, would then install.
+    #[test]
     fn an_overtaken_preference_read_sends_nothing() {
         let _ = take_parked_host_feeds();
         let runtime = AppRuntime::new();
@@ -2186,6 +2193,7 @@ mod font_collection_tests {
     /// no UI runtime measured over it yet. Fails if the collection is kept,
     /// keeps a registered face, loses the host's, or its order stays at the
     /// feed's locale.
+    #[test]
     fn a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2230,6 +2238,7 @@ mod font_collection_tests {
     /// Renewed before the feed lands, the fresh collection is the one the
     /// feed feeds, and the landing is announced as at a start. Fails if the
     /// feed feeds the earlier collection, or the landing goes unannounced.
+    #[test]
     fn a_collection_renewed_before_the_feed_lands_is_fed() {
         let _ = take_parked_host_feeds();
         let runtime = AppRuntime::new();
@@ -2253,6 +2262,7 @@ mod font_collection_tests {
     /// install on the earlier order panicked and left that order at the
     /// feed's locale: the fresh order is asked for it again. Fails if the
     /// fresh order follows the earlier order's locale instead.
+    #[test]
     fn a_renewed_order_follows_a_locale_whose_install_panicked() {
         let _ = take_parked_host_feeds();
         let mut runtime = AppRuntime::new();
@@ -2280,6 +2290,7 @@ mod font_collection_tests {
 
     /// Before the services resolve there is no collection to renew: the
     /// first UI runtime builds it.
+    #[test]
     fn nothing_is_renewed_before_the_services_resolve() {
         let runtime = AppRuntime::new();
         assert!(runtime.renew_font_collection().is_none());
@@ -2289,6 +2300,7 @@ mod font_collection_tests {
     /// tag: one the `Serve` carries, else one sent before it in the batch,
     /// else the locale the replaced order followed. Fails if the fresh order
     /// stays at the feed's locale, or a tag sent before it is dropped.
+    #[test]
     fn a_served_order_follows_the_owners_last_tag() {
         let fresh_order = || {
             let (_fonts, feed) = FontCollection::with_host_feed();
@@ -2346,6 +2358,7 @@ mod font_collection_tests {
     /// Two runtimes, as on two owner threads, each hold a collection of
     /// their own. Fails if the services share one collection between
     /// runtimes.
+    #[test]
     fn two_runtimes_hold_different_collections() {
         let one = AppRuntime::new();
         let two = AppRuntime::new();
@@ -2355,67 +2368,6 @@ mod font_collection_tests {
             &two.font_collection()
         ));
         let _ = take_parked_host_feeds();
-    }
-
-    #[test]
-    fn font_collection_contract() {
-        crate::table_test::run_table(
-            "font_collection_contract",
-            &[
-                (
-                    "the_runtime_launches_one_host_feed_for_every_ui_runtime",
-                    the_runtime_launches_one_host_feed_for_every_ui_runtime as fn(),
-                ),
-                (
-                    "the_host_feed_runs_off_the_owner_thread_and_wakes_once",
-                    the_host_feed_runs_off_the_owner_thread_and_wakes_once as fn(),
-                ),
-                (
-                    "a_new_locale_asks_the_host_again_once",
-                    a_new_locale_asks_the_host_again_once as fn(),
-                ),
-                (
-                    "a_query_that_panics_leaves_later_locales_served",
-                    a_query_that_panics_leaves_later_locales_served as fn(),
-                ),
-                (
-                    "the_feed_thread_asks_only_for_the_newest_locale",
-                    the_feed_thread_asks_only_for_the_newest_locale as fn(),
-                ),
-                (
-                    "a_wake_that_panics_leaves_the_feed_thread_serving",
-                    a_wake_that_panics_leaves_the_feed_thread_serving as fn(),
-                ),
-                (
-                    "an_overtaken_preference_read_sends_nothing",
-                    an_overtaken_preference_read_sends_nothing as fn(),
-                ),
-                (
-                    "two_runtimes_hold_different_collections",
-                    two_runtimes_hold_different_collections as fn(),
-                ),
-                (
-                    "a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered",
-                    a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered as fn(),
-                ),
-                (
-                    "a_collection_renewed_before_the_feed_lands_is_fed",
-                    a_collection_renewed_before_the_feed_lands_is_fed as fn(),
-                ),
-                (
-                    "nothing_is_renewed_before_the_services_resolve",
-                    nothing_is_renewed_before_the_services_resolve as fn(),
-                ),
-                (
-                    "a_served_order_follows_the_owners_last_tag",
-                    a_served_order_follows_the_owners_last_tag as fn(),
-                ),
-                (
-                    "a_renewed_order_follows_a_locale_whose_install_panicked",
-                    a_renewed_order_follows_a_locale_whose_install_panicked as fn(),
-                ),
-            ],
-        );
     }
 }
 

@@ -208,6 +208,10 @@ fn input_desktop_for(what: &str) -> bool {
 }
 
 /// Runs every case even after one fails, then panics listing the failing case names.
+///
+/// Kept per R8 for shared-screen Win32 suites (`windows_window_commands`, `windows_host_events`,
+/// `windows_native_views`, `windows_popups`) that share one OS desktop.
+#[cfg(target_os = "windows")]
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()

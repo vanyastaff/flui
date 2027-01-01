@@ -630,7 +630,6 @@ mod tests {
 
     use super::{FileStore, STAGED_PREFIX, STALE_STAGED_AGE, Step};
     use crate::storage::DataDirs;
-    use crate::table_test::run_table;
 
     const NOTES: StorageName = StorageName::from_static("notes");
     const OLD: &[u8] = b"flui-document notes 1 1\n{\"titles\":[\"old\"]}";
@@ -892,67 +891,35 @@ mod tests {
             .expect("a based write after the interruption succeeds");
     }
 
+    #[test]
     fn interrupted_after_the_lock_keeps_the_old_value() {
         interrupt(Step::VersionChecked, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_with_an_empty_staged_file_keeps_the_old_value() {
         interrupt(Step::Staged, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_half_written_keeps_the_old_value() {
         interrupt(Step::HalfWritten, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_after_the_flush_keeps_the_old_value() {
         interrupt(Step::Flushed, true, Some(OLD));
         interrupt(Step::Unnamed, true, Some(OLD));
     }
 
+    #[test]
     fn interrupted_after_the_replace_reads_the_new_value() {
         interrupt(Step::Replaced, true, Some(NEW));
     }
 
+    #[test]
     fn interrupted_first_write_reads_as_absent() {
         interrupt(Step::HalfWritten, false, None);
-    }
-
-    /// A process killed at any step of a write leaves the old whole value
-    /// or the new whole value, never a mix, and the next write proceeds.
-    ///
-    /// Limit: `sync_all` matters only on power loss, which no test here can
-    /// cause; a killed process loses nothing the kernel already holds.
-    #[test]
-    fn file_store_interruption_matrix() {
-        run_table(
-            "file_store_interruption_matrix",
-            &[
-                (
-                    "interrupted_after_the_lock_keeps_the_old_value",
-                    interrupted_after_the_lock_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_with_an_empty_staged_file_keeps_the_old_value",
-                    interrupted_with_an_empty_staged_file_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_half_written_keeps_the_old_value",
-                    interrupted_half_written_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_after_the_flush_keeps_the_old_value",
-                    interrupted_after_the_flush_keeps_the_old_value,
-                ),
-                (
-                    "interrupted_after_the_replace_reads_the_new_value",
-                    interrupted_after_the_replace_reads_the_new_value,
-                ),
-                (
-                    "interrupted_first_write_reads_as_absent",
-                    interrupted_first_write_reads_as_absent,
-                ),
-            ],
-        );
     }
 
     /// Two stores on one directory, in two threads, both write from the

@@ -231,6 +231,7 @@ fn measurement_of_region(region: &str) -> MeasurementSystem {
 mod tests {
     use super::*;
 
+    #[test]
     fn windows_values_read_as_their_documented_codes() {
         assert_eq!(windows_first_weekday("0"), Some(Weekday::Monday));
         assert_eq!(windows_first_weekday("6"), Some(Weekday::Sunday));
@@ -245,6 +246,7 @@ mod tests {
         assert_eq!(windows_measurement("2"), None);
     }
 
+    #[test]
     fn a_time_pattern_names_its_hour_cycle_outside_literals() {
         for (pattern, expected) in [
             ("HH:mm:ss", Some(HourCycle::H23)),
@@ -260,6 +262,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn native_digits_name_their_numbering_system() {
         let name = |digits: &str| {
             numbering_of_digits(digits).map(|system| system.unicode_value().to_owned())
@@ -283,6 +286,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_region_overrides_only_another_languages_region() {
         let en_us = Locale::en_us();
         assert_eq!(region_override(Some("US"), Some(&en_us)), None);
@@ -298,6 +302,7 @@ mod tests {
         assert_eq!(region_override(Some("D"), Some(&en_us)), None);
     }
 
+    #[test]
     fn calendar_weekday_numbers_read_as_weekdays() {
         assert_eq!(sunday_first_weekday(1), Some(Weekday::Sunday));
         assert_eq!(sunday_first_weekday(2), Some(Weekday::Monday));
@@ -313,6 +318,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn foundation_values_read_as_their_documented_names() {
         assert_eq!(apple_measurement("Metric"), Some(MeasurementSystem::Metric));
         assert_eq!(
@@ -334,6 +340,7 @@ mod tests {
         assert_eq!(numbering("en_US@numbers=x"), None);
     }
 
+    #[test]
     fn gnome_clock_formats_read_as_hour_cycles() {
         assert_eq!(gnome_clock_format("24h"), Some(HourCycle::H23));
         assert_eq!(gnome_clock_format("12h"), Some(HourCycle::H12));
@@ -352,6 +359,7 @@ mod tests {
         )
     }
 
+    #[test]
     fn posix_categories_set_what_the_language_does_not() {
         let en_us = Locale::en_us();
         let lang = [("LANG", "en_US.UTF-8")];
@@ -417,6 +425,7 @@ mod tests {
     /// The POSIX environments of ADR-0550 §6: `LC_NUMERIC`'s region comes
     /// back through `number_region` where it differs from `LC_TIME`'s, which
     /// stays the override.
+    #[test]
     fn the_numeric_region_is_lc_numeric_where_it_differs() {
         let en_us = Locale::en_us();
         let code = |region: Option<RegionOverride>| region.map(|region| region.code().to_owned());
@@ -473,6 +482,7 @@ mod tests {
     /// A host drops the formats region where it equals the first preferred
     /// locale's region; `number_region` gives it back, for the first
     /// locale's language and for another.
+    #[test]
     fn the_number_region_is_the_hosts_in_every_language() {
         for formats in ["US", "IN", "DE", "CH", "EG"] {
             for first in ["en", "en-US", "en-IN", "de", "de-DE", "ar-EG"] {
@@ -493,53 +503,5 @@ mod tests {
                 }
             }
         }
-    }
-    #[test]
-    fn regional_reads_contract() {
-        crate::table_test::run_table(
-            "regional_reads_contract",
-            &[
-                (
-                    "windows_values_read_as_their_documented_codes",
-                    windows_values_read_as_their_documented_codes as fn(),
-                ),
-                (
-                    "a_time_pattern_names_its_hour_cycle_outside_literals",
-                    a_time_pattern_names_its_hour_cycle_outside_literals as fn(),
-                ),
-                (
-                    "native_digits_name_their_numbering_system",
-                    native_digits_name_their_numbering_system as fn(),
-                ),
-                (
-                    "a_region_overrides_only_another_languages_region",
-                    a_region_overrides_only_another_languages_region as fn(),
-                ),
-                (
-                    "calendar_weekday_numbers_read_as_weekdays",
-                    calendar_weekday_numbers_read_as_weekdays as fn(),
-                ),
-                (
-                    "foundation_values_read_as_their_documented_names",
-                    foundation_values_read_as_their_documented_names as fn(),
-                ),
-                (
-                    "gnome_clock_formats_read_as_hour_cycles",
-                    gnome_clock_formats_read_as_hour_cycles as fn(),
-                ),
-                (
-                    "posix_categories_set_what_the_language_does_not",
-                    posix_categories_set_what_the_language_does_not as fn(),
-                ),
-                (
-                    "the_numeric_region_is_lc_numeric_where_it_differs",
-                    the_numeric_region_is_lc_numeric_where_it_differs as fn(),
-                ),
-                (
-                    "the_number_region_is_the_hosts_in_every_language",
-                    the_number_region_is_the_hosts_in_every_language as fn(),
-                ),
-            ],
-        );
     }
 }

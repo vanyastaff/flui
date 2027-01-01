@@ -463,6 +463,7 @@ fn family(name: &str) -> NativeRecording {
 /// An application stream replays on the headless host to its handler, every
 /// row in order: the notices, both phases of a cancelled session end and the
 /// reopen.
+#[cfg_attr(test, test)]
 fn app_recordings_replay_on_the_headless_host() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -490,6 +491,7 @@ fn app_recordings_replay_on_the_headless_host() {
 
 /// A window stream replays on a headless window to its handler: one
 /// composition, its text and cursor as recorded.
+#[cfg_attr(test, test)]
 fn window_recordings_replay_on_the_headless_host() {
     let log = AppLog::new();
     let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
@@ -516,6 +518,7 @@ fn window_recordings_replay_on_the_headless_host() {
 /// The keys XTest typed into an X11 window and the keys a compositor sent a
 /// Wayland window through `wl_keyboard` replay on a headless window to the
 /// events the host delivered, in order and whole.
+#[cfg_attr(test, test)]
 fn key_recordings_replay_on_the_headless_host() {
     for (name, keys) in [("x11_xtest_keys", 12), ("wayland_scripted_keys", 2)] {
         let recording = family(name);
@@ -544,6 +547,7 @@ fn key_recordings_replay_on_the_headless_host() {
 /// application on X11 replays on a headless window: each lock of each store
 /// answers as it did there, and the fields hold what the person saw. What was
 /// composed as the first field was left stays in it, once.
+#[cfg_attr(test, test)]
 fn input_method_recordings_replay_on_the_headless_host() {
     for (name, message) in [
         ("x11_ibus_pinyin", "你好\nn你好你i"),
@@ -570,6 +574,7 @@ fn input_method_recordings_replay_on_the_headless_host() {
 
 /// A key row whose code, named key or modifier this build does not spell is
 /// refused at its line, as an unknown variant, never read as another key.
+#[cfg_attr(test, test)]
 fn a_key_row_with_a_spelling_this_build_lacks_is_refused() {
     let header =
         r#"{"flui_native_recording":4,"backend":"headless","stream":"window","devices":[]}"#;
@@ -624,6 +629,7 @@ fn first_store(target: &WindowTarget) -> Rc<InMemoryTextStore> {
 /// input method left it, every read answering as recorded; its close requests
 /// replay to the same decisions, a vetoed one keeping the window and a
 /// granted one closing it.
+#[cfg_attr(test, test)]
 fn window_store_and_close_recordings_replay_on_the_headless_host() {
     use flui_platform::text::store::{Selection, utf16::Utf16Offset};
 
@@ -651,6 +657,7 @@ fn window_store_and_close_recordings_replay_on_the_headless_host() {
 /// A row the replaying host reproduces otherwise is a typed divergence that
 /// names the row: a close request its handler decides otherwise, and a store
 /// lock whose edit answers otherwise; the rows after it are not replayed.
+#[cfg_attr(test, test)]
 fn a_row_replayed_otherwise_is_a_divergence() {
     use flui_native::journal::codec::Divergence;
     use flui_native::journal::store::{StoreDivergence, StoreStep};
@@ -705,6 +712,7 @@ fn a_row_replayed_otherwise_is_a_divergence() {
 /// says it joined a live stream late, it reads, and its replay is refused at
 /// that lock with `JoinedLate`. A recording that focuses one store twice is
 /// refused as it is read.
+#[cfg_attr(test, test)]
 fn a_store_lock_the_recording_joined_after_is_refused() {
     let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
     // The golden's rows: the focus, the lock that found "ab", a read lock, ….
@@ -836,6 +844,7 @@ fn a_store_lock_the_recording_joined_after_is_refused() {
 /// are read, naming the line: a second close, a request after the close, a
 /// `closing` with no granted request before it, a request asked after one was
 /// granted, and a close whose cause contradicts the requests before it.
+#[cfg_attr(test, test)]
 fn close_rows_out_of_order_are_refused() {
     let header =
         r#"{"flui_native_recording":4,"backend":"headless","stream":"window","devices":[]}"#;
@@ -898,6 +907,7 @@ fn close_rows_out_of_order_are_refused() {
 /// would pass the byte bound is written up to the last row that fits and a
 /// `cut` row saying why, which reads as a whole recording; a row after a cut
 /// is refused as it is read.
+#[cfg_attr(test, test)]
 fn a_recording_past_its_bound_is_written_cut() {
     use flui_native::journal::codec::{CutReason, Header};
     use flui_protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTES, MAX_ROWS};
@@ -981,6 +991,7 @@ fn a_recording_past_its_bound_is_written_cut() {
 /// written whole however close it comes to them, even where the rows before a
 /// short last one leave less room than a `cut` row would take; a `gap` row is
 /// written as the format's gap line, which reads back and stops a replay.
+#[cfg_attr(test, test)]
 fn the_writer_refuses_a_line_no_reader_takes_and_writes_what_fits_whole() {
     use flui_native::journal::codec::{Backend, Header, ReplayError, Stream};
     use flui_protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTES};
@@ -1062,6 +1073,7 @@ fn the_writer_refuses_a_line_no_reader_takes_and_writes_what_fits_whole() {
 /// application reads what the recorded read returned, a failure included,
 /// with every preference field the full observation carries and each display
 /// under one id of the replay's own for its label.
+#[cfg_attr(test, test)]
 fn platform_recordings_replay_on_the_headless_host() {
     let recording = family("headless_platform_reads");
     let platform = HeadlessPlatform::new();
@@ -1168,6 +1180,7 @@ fn platform_recordings_replay_on_the_headless_host() {
 /// A standard-range display has no headroom to lack or to exceed: a row that
 /// says otherwise is refused at its line, where it is read, so no replay
 /// hands an application a colour its type cannot hold.
+#[cfg_attr(test, test)]
 fn a_display_colour_that_contradicts_itself_is_refused() {
     let (_, text) = FAMILY_RECORDINGS
         .iter()
@@ -1199,6 +1212,7 @@ fn a_display_colour_that_contradicts_itself_is_refused() {
 /// the frame of the rectangle. A recording that names none, from before the
 /// field, is read as all content; a content size with no rectangle around it
 /// describes no window.
+#[cfg_attr(test, test)]
 fn a_recorded_window_returns_to_the_content_size_its_recording_names() {
     let (_, text) = FAMILY_RECORDINGS
         .iter()
@@ -1234,6 +1248,7 @@ fn a_recorded_window_returns_to_the_content_size_its_recording_names() {
 /// published as recorded, every fact the schema carries included, a display
 /// label is issued one id of the replay's own, and each change is heard by the
 /// handler.
+#[cfg_attr(test, test)]
 fn window_state_recordings_replay_on_the_headless_host() {
     let recording = family("headless_window_state");
     let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
@@ -1275,6 +1290,7 @@ fn window_state_recordings_replay_on_the_headless_host() {
     );
 }
 
+#[cfg_attr(test, test)]
 fn app_title_bar_snapshots_keep_their_wire_values_and_replay() {
     use flui_native::Platform as _;
     use flui_native::journal::codec::{Backend, Header, Stream};
@@ -1386,6 +1402,7 @@ fn app_title_bar_snapshots_keep_their_wire_values_and_replay() {
 /// +backdrop: false,
 ///  popup_area: popup_area_from_wire(popup_area)?,
 /// ```
+#[cfg_attr(test, test)]
 fn backdrop_snapshots_keep_their_wire_values_and_replay() {
     use flui_native::journal::codec::{Backend, Header, Stream};
     use flui_platform::{PlatformWindow as _, WindowCommand, WindowMaterial};
@@ -1454,6 +1471,7 @@ fn backdrop_snapshots_keep_their_wire_values_and_replay() {
 /// -None => PopupArea::Inside,
 /// +None | Some(wire::PopupArea::Screen { .. }) => PopupArea::Inside,
 /// ```
+#[cfg_attr(test, test)]
 fn popup_areas_keep_their_wire_values_and_replay() {
     use flui_foundation::geometry::{Rect, Size};
     use flui_native::journal::codec::{Backend, Header, Stream};
@@ -1534,6 +1552,7 @@ fn popup_areas_keep_their_wire_values_and_replay() {
 /// frame a floating one has, reads back as the placement it was, moving or
 /// at rest, and replays; a row that names both an inset and a floating frame
 /// is refused, since a floating keyboard covers no edge.
+#[cfg_attr(test, test)]
 fn keyboard_placements_keep_their_wire_values_and_replay() {
     use std::time::Duration;
 
@@ -1637,6 +1656,7 @@ fn keyboard_placements_keep_their_wire_values_and_replay() {
 /// row and its line, never a skipped row: an application stream replayed as
 /// a registry's, a registry's into a host's events, and a redacted input
 /// method row.
+#[cfg_attr(test, test)]
 fn a_row_the_replay_does_not_reproduce_is_a_typed_error() {
     assert_eq!(
         family("headless_app_notices").replay().err(),
@@ -1721,6 +1741,7 @@ fn a_row_the_replay_does_not_reproduce_is_a_typed_error() {
 
 /// A registry's recording carries its clock and no other stream does: a
 /// header that breaks either is refused at line 1.
+#[cfg_attr(test, test)]
 fn a_header_out_of_its_stream_is_refused() {
     for (case, header) in [
         (
@@ -1755,6 +1776,7 @@ fn a_header_out_of_its_stream_is_refused() {
 /// older recording, with no Enter action or correction, reads as the hosts
 /// then behaved; a sign or a separator on a purpose that is not a number is
 /// refused.
+#[cfg_attr(test, test)]
 fn a_store_focus_keeps_every_field_of_its_status() {
     use flui_platform::text::store::{
         Autofill, Capitalization, Correction, EnterAction, NumberFormat, TextInputOptions,
@@ -1844,6 +1866,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
+#[cfg(not(test))]
 pub(super) const CASES: [(&str, fn()); 22] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
@@ -2182,6 +2205,7 @@ fn only(
 /// delivered and read; a capture that redacts text marks the rows that lost
 /// it, which their replay refuses.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn captured_streams_replay_to_what_the_session_delivered() {
     use flui_native::journal::codec::Stream;
     use flui_native::journal::recorder::Privacy;
@@ -2647,6 +2671,7 @@ fn opened_documents(recording: &NativeRecording) -> Vec<String> {
 /// writes none of the text and its replay refuses the first lock that lost
 /// some.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn captured_store_locks_replay_to_the_document_they_left() {
     use flui_native::journal::recorder::Privacy;
 
@@ -2728,6 +2753,7 @@ fn captured_store_locks_replay_to_the_document_they_left() {
 /// a replay refuses either with a typed error naming the row, never applying
 /// part of it.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_store_lock_past_its_bounds_or_unwound_is_incomplete() {
     use flui_native::journal::codec::{Backend, Stream};
     use flui_native::journal::recorder::{Privacy, Recorder};
@@ -2797,6 +2823,7 @@ fn a_store_lock_past_its_bounds_or_unwound_is_incomplete() {
 /// handler, after `closed`), so its row is written by hand and replayed
 /// without asking.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn every_close_answer_and_cause_replays() {
     use flui_native::journal::codec::{Backend, CloseAnswer, Stream};
     use flui_native::journal::recorder::Recorder;
@@ -2969,6 +2996,7 @@ fn asked_decision(answer: flui_native::journal::codec::CloseAnswer) -> Option<Cl
 /// text kept or not: no text, no range, no offset, no length; its replay is
 /// refused as withheld.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_protected_store_journals_nothing_of_its_content() {
     use flui_native::journal::recorder::Privacy;
     use flui_platform::text::store::{
@@ -3033,6 +3061,7 @@ fn a_protected_store_journals_nothing_of_its_content() {
 /// the journal, and a capture whose sink wants no rows reads nothing and
 /// journals no lock.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn the_journal_reads_no_document_it_cannot_hold_or_nobody_wants() {
     use flui_native::journal::codec::{Backend, Stream};
     use flui_native::journal::lines::{Forms, LineSink, StreamLine, capture_lines};
@@ -3296,6 +3325,7 @@ impl TextStore for CountedReads {
 /// whatever number of locks its input method was granted: a recording of one
 /// keystroke and one of twenty are the same bytes.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_protected_store_journals_one_row_whatever_was_typed() {
     use flui_native::journal::codec::{Backend, Stream};
     use flui_native::journal::recorder::{Privacy, Recorder};
@@ -3354,6 +3384,7 @@ fn served_store(
 /// contains the panic, the input method's body still runs, and the panic goes
 /// on after it, the first failure (the store then treats the lock as it treats any that unwound).
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn the_granted_body_runs_when_the_store_status_panics() {
     use flui_native::journal::codec::Backend;
     use flui_native::journal::recorder::Recorder;
@@ -3422,6 +3453,7 @@ fn the_granted_body_runs_when_the_store_status_panics() {
 /// still serves it, unjournaled, and the panic goes on after the host was
 /// told.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn the_host_is_told_of_a_focus_when_the_store_status_panics() {
     use flui_native::journal::codec::Backend;
     use flui_native::journal::recorder::Recorder;
@@ -3470,6 +3502,7 @@ fn served_store_of(
 /// changed since the recording last held it: read-only locks write it once,
 /// an edit makes the next lock write it again.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn an_unchanged_document_is_not_written_again() {
     use flui_native::journal::codec::{Backend, Stream};
     use flui_native::journal::recorder::{Privacy, Recorder};
@@ -3524,6 +3557,7 @@ fn an_unchanged_document_is_not_written_again() {
 /// nothing the window delivers after it is kept, so what a capture holds
 /// stays bounded however long it runs.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_live_recording_past_its_bound_holds_one_cut_and_nothing_after() {
     use flui_native::journal::codec::{Backend, CutReason, Stream};
     use flui_native::journal::recorder::{Privacy, Recorder};
@@ -3576,6 +3610,7 @@ fn a_live_recording_past_its_bound_holds_one_cut_and_nothing_after() {
 /// the recorder holds stays small and always writes, and its replay stops at
 /// the first gap.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
     use flui_native::journal::codec::{Backend, ReplayError, Stream};
     use flui_native::journal::recorder::{Privacy, Recorder};
@@ -3614,6 +3649,7 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
 /// "not handled": the journal holds it once, where the window delivered it,
 /// so its replay delivers what the live window did.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
@@ -3664,6 +3700,7 @@ fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
 /// A capture that keeps text journals each key a window delivers as it was
 /// delivered, its text included, and the journal replays to those keys.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
@@ -3705,6 +3742,7 @@ fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
 /// handler is dropped with the rest of that queue: the journal holds only
 /// what the window delivered, so its replay does not deliver the key either.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_key_queued_behind_a_close_is_not_journalled() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
@@ -3760,6 +3798,7 @@ fn a_key_queued_behind_a_close_is_not_journalled() {
 /// its text, accent or the physical key and location that spell it, and
 /// keeps every other key whole.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg_attr(test, test)]
 fn a_redacted_key_loses_the_physical_key_that_spells_it() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
@@ -3819,7 +3858,7 @@ fn a_redacted_key_loses_the_physical_key_that_spells_it() {
 }
 
 /// The capture cases of the streams beside a registry's.
-#[cfg(all(debug_assertions, feature = "native-capture"))]
+#[cfg(all(not(test), debug_assertions, feature = "native-capture"))]
 pub(super) const CAPTURE_CASES: [(&str, fn()); 16] = [
     (
         "a_key_queued_behind_a_close_is_not_journalled",

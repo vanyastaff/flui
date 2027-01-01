@@ -338,6 +338,7 @@ mod tests {
     static_assertions::assert_not_impl_any!(LifecycleHandle: Send, Sync);
     static_assertions::assert_not_impl_any!(LifecycleSubscription: Send, Sync);
 
+    #[test]
     fn lifecycle_subscription_reentrant_events_are_fifo_and_new_listeners_do_not_replay() {
         let source = Rc::new(LifecycleSource::new());
         let weak = Rc::downgrade(&source);
@@ -374,6 +375,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn lifecycle_subscription_terminal_reentry_drains_before_invalidating() {
         let source = Rc::new(LifecycleSource::new());
         let handle = source.handle();
@@ -414,6 +416,7 @@ mod tests {
 
     /// One presentation's close delivery is claimed once; the token records
     /// whether it completed or was interrupted, and neither is claimed again.
+    #[test]
     fn close_delivery_is_claimed_once_and_records_how_it_ended() {
         let completed = LifecycleSource::new();
         let delivery = completed.claim_close_delivery();
@@ -444,28 +447,6 @@ mod tests {
         assert!(
             interrupted.claim_close_delivery().is_none(),
             "an interrupted delivery is not delivered again"
-        );
-    }
-
-    #[test]
-    fn lifecycle_subscription_matrix() {
-        crate::table_test::run_table(
-            "lifecycle_subscription_matrix",
-            &[
-                (
-                    "lifecycle_subscription_reentrant_events_are_fifo_and_new_listeners_do_not_replay",
-                    lifecycle_subscription_reentrant_events_are_fifo_and_new_listeners_do_not_replay
-                        as fn(),
-                ),
-                (
-                    "lifecycle_subscription_terminal_reentry_drains_before_invalidating",
-                    lifecycle_subscription_terminal_reentry_drains_before_invalidating as fn(),
-                ),
-                (
-                    "close_delivery_is_claimed_once_and_records_how_it_ended",
-                    close_delivery_is_claimed_once_and_records_how_it_ended as fn(),
-                ),
-            ],
         );
     }
 }

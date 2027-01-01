@@ -66,6 +66,7 @@ fn open(
 /// -let _first = self.retirement.keep_past_close();
 /// +let _ = &self.retirement;
 /// ```
+#[test]
 fn a_keep_while_open_changes_nothing_until_the_close() {
     let platform = HeadlessPlatform::new();
     let open_windows = platform.open_windows();
@@ -103,6 +104,7 @@ fn a_keep_while_open_changes_nothing_until_the_close() {
 /// -let _first = self.retirement.keep_past_close();
 /// +let _ = &self.retirement;
 /// ```
+#[test]
 fn a_window_kept_past_its_close_is_closed_to_the_application() {
     let platform = HeadlessPlatform::new();
     let open_windows = platform.open_windows();
@@ -144,6 +146,7 @@ fn a_window_kept_past_its_close_is_closed_to_the_application() {
 /// -let _fate = retirement.settle();
 /// +let _ = retirement;
 /// ```
+#[test]
 fn a_keep_after_the_close_does_nothing() {
     let platform = HeadlessPlatform::new();
     let (window, headless, _inputs) = open(&platform, false);
@@ -159,26 +162,5 @@ fn a_keep_after_the_close_does_nothing() {
     assert!(
         !headless.kept_past_close(),
         "a keep after the close keeps nothing"
-    );
-}
-
-#[test]
-fn kept_past_close_contracts() {
-    super::run_table(
-        "kept_past_close",
-        &[
-            (
-                "a_keep_while_open_changes_nothing_until_the_close",
-                a_keep_while_open_changes_nothing_until_the_close,
-            ),
-            (
-                "a_window_kept_past_its_close_is_closed_to_the_application",
-                a_window_kept_past_its_close_is_closed_to_the_application,
-            ),
-            (
-                "a_keep_after_the_close_does_nothing",
-                a_keep_after_the_close_does_nothing,
-            ),
-        ],
     );
 }

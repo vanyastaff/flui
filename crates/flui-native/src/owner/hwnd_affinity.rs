@@ -328,87 +328,92 @@ mod tests {
     const HW_OWNER: u32 = 7;
     const HW_FOREIGN: u32 = 8;
 
-    /// A handle names its wrapper's window only while the window lives, is of
-    /// the thread that made it and of the backend's class, and holds the
-    /// context the wrapper installed. A window another thread or process got
-    /// the handle for, with the same class name and an equal slot value, is
-    /// not the wrapper's.
+    const INSTALLED: isize = 0x1000;
+    /// A thread of another process: a different id, since thread ids are
+    /// unique across the system while their threads live.
+    const OTHER_PROCESS: u32 = 4242;
+
     #[test]
-    fn a_handle_names_its_wrappers_window_only_while_its_slot_is_the_wrappers() {
-        const INSTALLED: isize = 0x1000;
-        /// A thread of another process: a different id, since thread ids are
-        /// unique across the system while their threads live.
-        const OTHER_PROCESS: u32 = 4242;
-        crate::table_test::run_table(
-            "a_handle_names_its_wrappers_window_only_while_its_slot_is_the_wrappers",
-            &[
-                ("dead_handle", || {
-                    assert_eq!(
-                        handle_names(OWNER_GONE, HW_OWNER, false, 0, INSTALLED),
-                        HandleNames::Nothing
-                    );
-                }),
-                ("recycled_for_a_foreign_class", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, false, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("slot_cleared_by_wm_destroy", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_another_flui_window", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0x2000, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_a_window_of_another_thread", || {
-                    assert_eq!(
-                        handle_names(HW_FOREIGN, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("recycled_for_a_window_of_another_process", || {
-                    assert_eq!(
-                        handle_names(OTHER_PROCESS, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("retired_and_kept_hidden_is_not_the_wrappers", || {
-                    // A granted close cleared the slot and kept the window
-                    // alive, hidden: the wrapper reaches nothing through it.
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("retired_window_as_its_retirement_names_it", || {
-                    // The retirement settles the window whose cleared slot
-                    // it left, on its own thread, and nothing else.
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, 0, 0),
-                        HandleNames::ItsWindow
-                    );
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, 0),
-                        HandleNames::AnotherWindow
-                    );
-                    assert_eq!(
-                        handle_names(HW_FOREIGN, HW_OWNER, true, 0, 0),
-                        HandleNames::AnotherWindow
-                    );
-                }),
-                ("its_own_window", || {
-                    assert_eq!(
-                        handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, INSTALLED),
-                        HandleNames::ItsWindow
-                    );
-                }),
-            ],
+    fn dead_handle() {
+        assert_eq!(
+            handle_names(OWNER_GONE, HW_OWNER, false, 0, INSTALLED),
+            HandleNames::Nothing
+        );
+    }
+
+    #[test]
+    fn recycled_for_a_foreign_class() {
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, false, INSTALLED, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn slot_cleared_by_wm_destroy() {
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn recycled_for_another_flui_window() {
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, 0x2000, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn recycled_for_a_window_of_another_thread() {
+        assert_eq!(
+            handle_names(HW_FOREIGN, HW_OWNER, true, INSTALLED, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn recycled_for_a_window_of_another_process() {
+        assert_eq!(
+            handle_names(OTHER_PROCESS, HW_OWNER, true, INSTALLED, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn retired_and_kept_hidden_is_not_the_wrappers() {
+        // A granted close cleared the slot and kept the window
+        // alive, hidden: the wrapper reaches nothing through it.
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, 0, INSTALLED),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn retired_window_as_its_retirement_names_it() {
+        // The retirement settles the window whose cleared slot
+        // it left, on its own thread, and nothing else.
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, 0, 0),
+            HandleNames::ItsWindow
+        );
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, 0),
+            HandleNames::AnotherWindow
+        );
+        assert_eq!(
+            handle_names(HW_FOREIGN, HW_OWNER, true, 0, 0),
+            HandleNames::AnotherWindow
+        );
+    }
+
+    #[test]
+    fn its_own_window() {
+        assert_eq!(
+            handle_names(HW_OWNER, HW_OWNER, true, INSTALLED, INSTALLED),
+            HandleNames::ItsWindow
         );
     }
 

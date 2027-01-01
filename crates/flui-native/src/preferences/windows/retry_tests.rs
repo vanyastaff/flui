@@ -189,22 +189,16 @@ fn failed_native_posts_still_deliver_owner_turns_and_quit() {
     );
 }
 
-/// A read that fails is made again by the message loop at its retry, with no
-/// user window, no input and no wake for it; the read that answers wakes the
-/// owner, once, and nothing follows it.
+/// Repeated preference read errors recover on retry with no user window and stop retrying.
 #[test]
-fn preference_failure_retries_without_a_user_window() {
-    crate::table_test::run_table(
-        "preference_failure_retries_without_a_user_window",
-        &[
-            ("repeated_errors_recover_and_stop_retrying", || {
-                recovery(vec![Injected::Fails, Injected::Fails]);
-            }),
-            ("panic_recovers_and_stops_retrying", || {
-                recovery(vec![Injected::Panics]);
-            }),
-        ],
-    );
+fn repeated_errors_recover_and_stop_retrying() {
+    recovery(vec![Injected::Fails, Injected::Fails]);
+}
+
+/// A panicking preference read recovers on retry with no user window and stops retrying.
+#[test]
+fn panic_recovers_and_stops_retrying() {
+    recovery(vec![Injected::Panics]);
 }
 
 fn recovery(failures: Vec<Injected>) {

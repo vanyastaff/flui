@@ -70,6 +70,3 @@ mod cli_test_watch;
 mod hold;
 mod peer;
 mod platform_floor;
-
-#[path = "../src/test_cases.rs"]
-mod test_cases;

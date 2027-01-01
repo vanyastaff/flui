@@ -78,6 +78,7 @@ fn reentrant_identity_window(
 }
 
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn native_identity_is_observed_before_registry_publication() {
     use std::sync::atomic::{AtomicBool, Ordering};
     enum Install {
@@ -128,6 +129,7 @@ fn native_identity_is_observed_before_registry_publication() {
 /// WebGPU/DOM construction is excluded: callback wiring, sampling and addressed
 /// publication use the complete production phase called by `bootstrap_web`.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn web_startup_samples_native_changes_after_mount_and_observer_registration() {
     use flui_platform::WindowExecutionState;
     use flui_runtime::ui_runtime::RuntimeHostServices;
@@ -299,6 +301,7 @@ fn web_startup_samples_native_changes_after_mount_and_observer_registration() {
 }
 
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn presentation_assembly_reentry_revalidates_its_authorizer() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -407,6 +410,7 @@ fn install_test_ui_runtime() -> PresentationDispatcher {
     )
 }
 
+#[test]
 fn background_owner_pump_drains_before_polling_without_a_frame() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let _clear = OwnerHostClearGuard::arm();
@@ -498,6 +502,7 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
 /// -        self.next.get()
 /// +        self.next.get().map(|at| at.max(web_time::Instant::now()))
 /// ```
+#[test]
 fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
     let _clear = OwnerHostClearGuard::arm();
     let of_a_value_a_turn = || {
@@ -579,6 +584,7 @@ fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
 /// -        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_run);
 /// +        let on_the_stack = false;
 /// ```
+#[test]
 fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
     let _clear = OwnerHostClearGuard::arm();
     let dispatcher = install_test_ui_runtime();
@@ -600,6 +606,7 @@ fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
 /// What a loop planned to free, on its clock, and how much at a time end with it: the thread's
 /// next loop starts with nothing planned and the default budget.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn the_end_of_a_loop_forgets_its_next_freeing_and_its_budget() {
     use flui_runtime::ui_runtime::FreeBudget;
 
@@ -627,6 +634,7 @@ fn the_end_of_a_loop_forgets_its_next_freeing_and_its_budget() {
 }
 
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
     let _clear = OwnerHostClearGuard::arm();
     let platform = flui_native::testing::HeadlessPlatform::new();
@@ -686,6 +694,7 @@ fn explicit_platform_quit_detaches_every_installed_ui_runtime() {
 /// `install_platform_ui_runtime` and the first assertion fails; remove the
 /// `shutdown_execution` call from `teardown_platform_ui_runtime` (or make it
 /// leave the slot filled) and the second loop's assertions fail.
+#[test]
 fn install_resolves_execution_services_and_teardown_shuts_them_down() {
     use flui_runtime::execution::DeterministicExecutors;
 
@@ -756,6 +765,7 @@ fn install_resolves_execution_services_and_teardown_shuts_them_down() {
 /// If reverted: run both steps under one containment and the execution slot
 /// is still filled after the session end.
 #[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_failed_session_end_service_shutdown_still_shuts_execution_down() {
     use crate::app::lifecycle::{ServiceDefinition, ServiceLifetime};
     use flui_runtime::execution::DeterministicExecutors;
@@ -820,6 +830,7 @@ fn a_failed_session_end_service_shutdown_still_shuts_execution_down() {
 /// default (the native backend then closes the window), and one a shortcut
 /// consumed prevents it. Pointer input no handler consumes is still reported
 /// handled, since Android redraws only for handled input.
+#[test]
 fn system_key_default_follows_the_ui_runtimes_decision() {
     use flui_interaction::events::{Code, Modifiers};
     use flui_interaction::testing::input::KeyEventBuilder;
@@ -911,6 +922,7 @@ fn system_key_default_follows_the_ui_runtimes_decision() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn late_event_never_crosses_ui_runtime_incarnations() {
     let stale = install_test_ui_runtime();
     teardown_platform_ui_runtime();
@@ -928,6 +940,7 @@ fn late_event_never_crosses_ui_runtime_incarnations() {
         .expect("current incarnation dispatches");
 }
 
+#[test]
 fn panic_restores_dispatch_host_for_next_event() {
     let dispatcher = install_test_ui_runtime();
     // The callback's panic is its operation's, contained by the owner
@@ -985,6 +998,7 @@ fn install_two_test_ui_runtimes() -> (PresentationDispatcher, PresentationDispat
     (dispatcher_a, dispatcher_b)
 }
 
+#[test]
 fn carried_work_shares_one_callback_budget_across_runtimes() {
     let _clear = OwnerHostClearGuard::arm();
     let (a, b) = install_two_test_ui_runtimes();
@@ -1061,6 +1075,7 @@ fn test_resize_driver(
     })
 }
 
+#[test]
 fn native_keyboard_cannot_overtake_queued_window_changes_and_keys() {
     use flui_interaction::{events::Code, testing::input::KeyEventBuilder};
 
@@ -1141,6 +1156,7 @@ fn native_keyboard_cannot_overtake_queued_window_changes_and_keys() {
     }
 }
 
+#[test]
 fn reentrant_owner_turns_preserve_global_fifo_across_ui_runtimes() {
     let (dispatcher_a, dispatcher_b) = install_two_test_ui_runtimes();
 
@@ -1272,6 +1288,7 @@ fn install_presentation_beside(
 /// only to UI runtime A must leave UI runtime B's gesture arena completely
 /// untouched.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn two_ui_runtimes_alongside_share_nothing() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
@@ -1365,6 +1382,7 @@ fn first_build_text_sizing(runtime: &mut crate::app::ui_runtime::UiRuntime) -> T
     values[0].clone()
 }
 
+#[test]
 fn deferred_native_reads_preserve_accepted_preferences() {
     let _clear = OwnerHostClearGuard::arm();
     flui_native::headless_platform()
@@ -1408,6 +1426,7 @@ fn deferred_native_reads_preserve_accepted_preferences() {
 /// The feed goes back to the launcher's hold for the rows after this one.
 /// Fails if the trigger reads the locale from anywhere but accepted
 /// preferences, drops it, or repeats a locale.
+#[test]
 fn an_accepted_locale_reaches_the_host_font_feed() {
     let _clear = OwnerHostClearGuard::arm();
     let in_locale = |tag: &str| {
@@ -1474,6 +1493,7 @@ fn an_accepted_locale_reaches_the_host_font_feed() {
     );
 }
 
+#[test]
 fn preferences_wake_each_isolated_window() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
 
@@ -1705,6 +1725,7 @@ impl SourceDrivenReader {
     }
 }
 
+#[test]
 fn the_platform_preference_source_reaches_installed_consumers() {
     let _clear = OwnerHostClearGuard::arm();
     let reader = SourceDrivenReader::boot(
@@ -1744,6 +1765,7 @@ fn the_platform_preference_source_reaches_installed_consumers() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn a_change_before_the_first_owner_turn_reaches_consumers_once() {
     let _clear = OwnerHostClearGuard::arm();
     let reader = SourceDrivenReader::boot(
@@ -1777,6 +1799,7 @@ fn a_change_before_the_first_owner_turn_reaches_consumers_once() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn a_change_before_the_wake_hook_exists_reaches_consumers_once() {
     let _clear = OwnerHostClearGuard::arm();
     let reader = SourceDrivenReader::boot(
@@ -1812,6 +1835,7 @@ fn a_change_before_the_wake_hook_exists_reaches_consumers_once() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn a_replaced_wake_hook_is_the_only_one_later_changes_reach() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1882,6 +1906,7 @@ fn a_replaced_wake_hook_is_the_only_one_later_changes_reach() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn a_panicking_preference_delivery_does_not_stop_later_changes() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1999,6 +2024,7 @@ fn a_panicking_preference_delivery_does_not_stop_later_changes() {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
 fn a_frame_turn_applies_queued_window_commands_after_its_frame() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
 
@@ -2071,6 +2097,7 @@ fn a_frame_turn_applies_queued_window_commands_after_its_frame() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn platform_brightness_follows_the_window_appearance() {
     use super::super::frame_driver::{FrameDriver, TestFrameDriver};
 
@@ -2155,6 +2182,7 @@ fn platform_brightness_follows_the_window_appearance() {
     drop(live);
 }
 
+#[test]
 fn obsolete_native_observation_cannot_update_a_replacement_host() {
     for replace_platform in [false, true] {
         for read_fails in [false, true] {
@@ -2217,6 +2245,7 @@ fn obsolete_native_observation_cannot_update_a_replacement_host() {
 }
 
 #[cfg(target_os = "windows")]
+#[test]
 fn windows_bootstrap_accepts_preferences_before_the_first_window() {
     let _clear = OwnerHostClearGuard::arm();
     Box::new(flui_native::WindowsPlatform::try_new().expect("native platform"))
@@ -2244,6 +2273,7 @@ fn windows_bootstrap_accepts_preferences_before_the_first_window() {
         .expect("native preference bootstrap");
 }
 
+#[test]
 fn bootstrap_keeps_the_host_that_seeded_the_first_build() {
     let _clear = OwnerHostClearGuard::arm();
     flui_native::headless_platform()
@@ -2284,6 +2314,7 @@ fn bootstrap_keeps_the_host_that_seeded_the_first_build() {
         .expect("headless bootstrap");
 }
 
+#[test]
 fn a_replacement_platform_starts_a_new_preference_owner() {
     let _first_clear = OwnerHostClearGuard::arm();
     let previous = Rc::new(RefCell::new(None));
@@ -2324,6 +2355,7 @@ fn a_replacement_platform_starts_a_new_preference_owner() {
         .expect("replacement native owner");
 }
 
+#[test]
 fn platform_replacement_contains_reentrant_retirement() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2467,6 +2499,7 @@ fn platform_replacement_contains_reentrant_retirement() {
 /// per call. `the_runtime_launches_one_host_feed_for_every_ui_runtime` pins that
 /// the runtime's collection is the one its host feed feeds.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn isolated_windows_shape_over_the_runtimes_font_collection() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
@@ -2524,6 +2557,7 @@ fn isolated_windows_shape_over_the_runtimes_font_collection() {
 /// disguise: the hosted-UI runtime count must stay at one, while the UI
 /// runtime's own presentation count grows from one to two.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn one_ui_runtime_two_windows_route_by_presentation() {
     let (dispatcher_a, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
 
@@ -2562,6 +2596,7 @@ fn one_ui_runtime_two_windows_route_by_presentation() {
 /// through `dispatch_platform_ui_runtime`, rescales that window's pipeline (and so
 /// its semantics bounds) and leaves the primary's at its old ratio.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn resized_rescales_only_the_addressed_presentation() {
     let (primary, _clear_guard) = install_ui_runtime_a_through_a_real_owner_platform();
     let (secondary, _window) = install_presentation_beside(primary);
@@ -2618,6 +2653,7 @@ fn resized_rescales_only_the_addressed_presentation() {
 /// next frame is laid out under (surface / primary ratio) stay put. A
 /// `Resized` for the primary still applies.
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn resizing_a_secondary_leaves_the_primary_surface_alone() {
     use std::{cell::Cell, rc::Rc};
 
@@ -2681,6 +2717,7 @@ fn resizing_a_secondary_leaves_the_primary_surface_alone() {
 /// `logical × scale` truncated back to pixels (115 px at 1.75 is 65.71… logical, and
 /// truncating the product gave 114).
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn resize_reaches_the_surface_in_the_pixels_the_platform_reported() {
     use std::{cell::Cell, rc::Rc};
 
@@ -2799,6 +2836,7 @@ fn install_ui_runtime_a_with_exit_policy_quit_counter_and_reevaluation() -> (
 /// request was made at all, and that driving it produces the quit. The
 /// first is what actually pins the fix — without the tail change nothing
 /// is parked, and `drive()` returns `false` with nothing to run.
+#[test]
 fn closing_the_last_window_reentrantly_from_inside_a_dispatch_still_exits() {
     use std::sync::atomic::Ordering;
 
@@ -2850,6 +2888,7 @@ fn closing_the_last_window_reentrantly_from_inside_a_dispatch_still_exits() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn panicking_stop_notifies_siblings_and_restores_runtime_delivery() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2967,6 +3006,7 @@ fn redraw_requested(dispatcher: PresentationDispatcher) -> bool {
 /// A recovered surface needs another scene even when the widget tree did not
 /// change. Drive the same addressed operation as the mobile surface callbacks,
 /// then the product pump: a redraw flag alone cannot satisfy this contract.
+#[test]
 fn recovered_surface_notification_resubmits_the_scene() {
     let _clear = OwnerHostClearGuard::arm();
     let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
@@ -3030,6 +3070,7 @@ fn recovered_surface_notification_resubmits_the_scene() {
 /// A face registered while two UI runtime windows run tells both: each draws its
 /// next frame, where its pipeline lays out again the text measured before.
 /// Fails if the registration notifies no UI runtime, or only one.
+#[test]
 fn a_registration_notifies_every_ui_runtime_window() {
     let (dispatcher_a, dispatcher_b) = install_two_test_ui_runtimes();
     for dispatcher in [dispatcher_a, dispatcher_b] {
@@ -3061,6 +3102,7 @@ fn a_registration_notifies_every_ui_runtime_window() {
 /// before. Fails if the feed is launched with a wake that does not reach the
 /// loop, or if an owner turn does not announce a generation that moved
 /// without a registration on this thread.
+#[test]
 fn a_landed_host_feed_wakes_every_ui_runtime_window() {
     use flui_painting::testing::{PROBE_MONO_100, feed_with_host, host_fonts_from};
 
@@ -3108,6 +3150,7 @@ fn a_landed_host_feed_wakes_every_ui_runtime_window() {
 /// The same bytes registered twice are refused the second time: the
 /// collection does not change and no UI runtime is woken. Fails if a repeated
 /// registration adds the face again or lays text out again for nothing.
+#[test]
 fn a_duplicate_registration_is_refused_and_notifies_nothing() {
     let dispatcher = install_test_ui_runtime();
     super::super::register_font(PROBE_MONO_SEMIBOLD).expect("the first registration adds it");
@@ -3130,6 +3173,7 @@ fn a_duplicate_registration_is_refused_and_notifies_nothing() {
 
 /// Bytes with no face are refused: the collection does not change and no
 /// UI runtime is woken. Fails if a refused registration notifies the UI runtimes.
+#[test]
 fn bytes_with_no_face_are_refused_and_notify_nothing() {
     let dispatcher = install_test_ui_runtime();
     clear_redraw(dispatcher);
@@ -3153,6 +3197,7 @@ fn bytes_with_no_face_are_refused_and_notify_nothing() {
 /// the task returns, and its sibling as well: the calling UI runtime is checked
 /// out while its task runs, so its notice waits in the owner queue. Fails if
 /// the notice to the running UI runtime is dropped, or re-enters it.
+#[test]
 fn a_registration_from_inside_a_ui_runtime_task_reaches_that_ui_runtime_after_it_returns() {
     let (dispatcher_a, dispatcher_b) = install_two_test_ui_runtimes();
     for dispatcher in [dispatcher_a, dispatcher_b] {
@@ -3181,6 +3226,7 @@ fn a_registration_from_inside_a_ui_runtime_task_reaches_that_ui_runtime_after_it
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn font_notification_survives_the_primary_window_closing_before_delivery() {
     let primary = install_test_ui_runtime();
     let sibling = install_presentation_alongside(
@@ -3232,6 +3278,7 @@ fn font_notification_survives_the_primary_window_closing_before_delivery() {
 /// A face registered on a thread that runs no app does not reach the app's
 /// collection, and wakes no ui_runtime. Fails if the call registers on a
 /// collection a window of the app reads.
+#[test]
 fn a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone() {
     let dispatcher = install_test_ui_runtime();
     clear_redraw(dispatcher);
@@ -3256,6 +3303,7 @@ fn a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone() {
 /// lands when the collection is built: the first window measures, paints
 /// and places carets with it. Fails if a registration before the start is
 /// lost, or accepts bytes with no face because nothing judges them yet.
+#[test]
 fn a_registration_before_the_first_ui_runtime_lands_with_the_collection() {
     std::thread::spawn(|| {
         assert!(
@@ -3278,223 +3326,6 @@ fn a_registration_before_the_first_ui_runtime_lands_with_the_collection() {
     })
     .join()
     .expect("the registration lands with the collection");
-}
-
-#[test]
-fn owner_dispatch_matrix() {
-    crate::table_test::run_table(
-        "owner_dispatch_matrix",
-        &[
-            #[cfg(not(target_os = "ios"))]
-            (
-                "web_startup_samples_native_changes_after_mount_and_observer_registration",
-                web_startup_samples_native_changes_after_mount_and_observer_registration as fn(),
-            ),
-            (
-                "deferred_native_reads_preserve_accepted_preferences",
-                deferred_native_reads_preserve_accepted_preferences as fn(),
-            ),
-            (
-                "an_accepted_locale_reaches_the_host_font_feed",
-                an_accepted_locale_reaches_the_host_font_feed as fn(),
-            ),
-            (
-                "preferences_wake_each_isolated_window",
-                preferences_wake_each_isolated_window as fn(),
-            ),
-            (
-                "the_platform_preference_source_reaches_installed_consumers",
-                the_platform_preference_source_reaches_installed_consumers as fn(),
-            ),
-            (
-                "a_change_before_the_first_owner_turn_reaches_consumers_once",
-                a_change_before_the_first_owner_turn_reaches_consumers_once as fn(),
-            ),
-            (
-                "a_change_before_the_wake_hook_exists_reaches_consumers_once",
-                a_change_before_the_wake_hook_exists_reaches_consumers_once as fn(),
-            ),
-            (
-                "a_replaced_wake_hook_is_the_only_one_later_changes_reach",
-                a_replaced_wake_hook_is_the_only_one_later_changes_reach as fn(),
-            ),
-            (
-                "a_panicking_preference_delivery_does_not_stop_later_changes",
-                a_panicking_preference_delivery_does_not_stop_later_changes as fn(),
-            ),
-            (
-                "platform_brightness_follows_the_window_appearance",
-                platform_brightness_follows_the_window_appearance as fn(),
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "windows_bootstrap_accepts_preferences_before_the_first_window",
-                windows_bootstrap_accepts_preferences_before_the_first_window as fn(),
-            ),
-            (
-                "obsolete_native_observation_cannot_update_a_replacement_host",
-                obsolete_native_observation_cannot_update_a_replacement_host as fn(),
-            ),
-            (
-                "platform_replacement_contains_reentrant_retirement",
-                platform_replacement_contains_reentrant_retirement as fn(),
-            ),
-            (
-                "a_replacement_platform_starts_a_new_preference_owner",
-                a_replacement_platform_starts_a_new_preference_owner as fn(),
-            ),
-            (
-                "bootstrap_keeps_the_host_that_seeded_the_first_build",
-                bootstrap_keeps_the_host_that_seeded_the_first_build as fn(),
-            ),
-            (
-                "font_notification_survives_the_primary_window_closing_before_delivery",
-                font_notification_survives_the_primary_window_closing_before_delivery as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "native_identity_is_observed_before_registry_publication",
-                native_identity_is_observed_before_registry_publication as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "presentation_assembly_reentry_revalidates_its_authorizer",
-                presentation_assembly_reentry_revalidates_its_authorizer as fn(),
-            ),
-            (
-                "recovered_surface_notification_resubmits_the_scene",
-                recovered_surface_notification_resubmits_the_scene as fn(),
-            ),
-            (
-                "background_owner_pump_drains_before_polling_without_a_frame",
-                background_owner_pump_drains_before_polling_without_a_frame as fn(),
-            ),
-            (
-                "a_runtime_on_the_stack_is_owed_the_owners_turn",
-                a_runtime_on_the_stack_is_owed_the_owners_turn as fn(),
-            ),
-            (
-                "what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns",
-                what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "the_end_of_a_loop_forgets_its_next_freeing_and_its_budget",
-                the_end_of_a_loop_forgets_its_next_freeing_and_its_budget as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "explicit_platform_quit_detaches_every_installed_ui_runtime",
-                explicit_platform_quit_detaches_every_installed_ui_runtime as fn(),
-            ),
-            (
-                "install_resolves_execution_services_and_teardown_shuts_them_down",
-                install_resolves_execution_services_and_teardown_shuts_them_down as fn(),
-            ),
-            #[cfg(not(target_arch = "wasm32"))]
-            (
-                "a_failed_session_end_service_shutdown_still_shuts_execution_down",
-                a_failed_session_end_service_shutdown_still_shuts_execution_down as fn(),
-            ),
-            (
-                "system_key_default_follows_the_ui_runtimes_decision",
-                system_key_default_follows_the_ui_runtimes_decision as fn(),
-            ),
-            (
-                "native_keyboard_cannot_overtake_queued_window_changes_and_keys",
-                native_keyboard_cannot_overtake_queued_window_changes_and_keys as fn(),
-            ),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            (
-                "a_frame_turn_applies_queued_window_commands_after_its_frame",
-                a_frame_turn_applies_queued_window_commands_after_its_frame as fn(),
-            ),
-            (
-                "late_event_never_crosses_ui_runtime_incarnations",
-                late_event_never_crosses_ui_runtime_incarnations as fn(),
-            ),
-            (
-                "panic_restores_dispatch_host_for_next_event",
-                panic_restores_dispatch_host_for_next_event as fn(),
-            ),
-            (
-                "reentrant_owner_turns_preserve_global_fifo_across_ui_runtimes",
-                reentrant_owner_turns_preserve_global_fifo_across_ui_runtimes as fn(),
-            ),
-            (
-                "carried_work_shares_one_callback_budget_across_runtimes",
-                carried_work_shares_one_callback_budget_across_runtimes as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "two_ui_runtimes_alongside_share_nothing",
-                two_ui_runtimes_alongside_share_nothing as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "one_ui_runtime_two_windows_route_by_presentation",
-                one_ui_runtime_two_windows_route_by_presentation as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "resized_rescales_only_the_addressed_presentation",
-                resized_rescales_only_the_addressed_presentation as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "resizing_a_secondary_leaves_the_primary_surface_alone",
-                resizing_a_secondary_leaves_the_primary_surface_alone as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "resize_reaches_the_surface_in_the_pixels_the_platform_reported",
-                resize_reaches_the_surface_in_the_pixels_the_platform_reported as fn(),
-            ),
-            (
-                "closing_the_last_window_reentrantly_from_inside_a_dispatch_still_exits",
-                closing_the_last_window_reentrantly_from_inside_a_dispatch_still_exits as fn(),
-            ),
-            (
-                "panicking_stop_notifies_siblings_and_restores_runtime_delivery",
-                panicking_stop_notifies_siblings_and_restores_runtime_delivery
-                    as fn(),
-            ),
-            #[cfg(not(target_os = "ios"))]
-            (
-                "isolated_windows_shape_over_the_runtimes_font_collection",
-                isolated_windows_shape_over_the_runtimes_font_collection as fn(),
-            ),
-            (
-                "a_registration_notifies_every_ui_runtime_window",
-                a_registration_notifies_every_ui_runtime_window as fn(),
-            ),
-            (
-                "a_landed_host_feed_wakes_every_ui_runtime_window",
-                a_landed_host_feed_wakes_every_ui_runtime_window as fn(),
-            ),
-            (
-                "a_duplicate_registration_is_refused_and_notifies_nothing",
-                a_duplicate_registration_is_refused_and_notifies_nothing as fn(),
-            ),
-            (
-                "bytes_with_no_face_are_refused_and_notify_nothing",
-                bytes_with_no_face_are_refused_and_notify_nothing as fn(),
-            ),
-            (
-                "a_registration_from_inside_a_ui_runtime_task_reaches_that_ui_runtime_after_it_returns",
-                a_registration_from_inside_a_ui_runtime_task_reaches_that_ui_runtime_after_it_returns
-                    as fn(),
-            ),
-            (
-                "a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone",
-                a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone as fn(),
-            ),
-            (
-                "a_registration_before_the_first_ui_runtime_lands_with_the_collection",
-                a_registration_before_the_first_ui_runtime_lands_with_the_collection as fn(),
-            ),
-        ],
-    );
 }
 
 // ========================================================================

@@ -1214,6 +1214,7 @@ mod tests {
     // queued deterministic work actually run; it is a no-op for the default
     // pools (their worker threads run the work themselves).
 
+    #[test]
     fn conformance_admission_is_bounded_and_released() {
         // Deterministic backend: queued work does not run until driven, so
         // the admission window fills deterministically.
@@ -1257,6 +1258,7 @@ mod tests {
     /// this thread) still completes immediately. This pins the structural
     /// half of "background work cannot starve frame-required compute"; the
     /// sizing half (`default_compute_worker_count`'s headroom) has no test.
+    #[test]
     fn frame_lane_makes_progress_while_background_lanes_are_saturated() {
         let services = ExecutionServices::with_limits(None, 2, 2);
         // The workers park until the test, passed or failed, drops the senders.
@@ -1299,6 +1301,7 @@ mod tests {
 
     /// The latch clears on unwind: after a driven job panics, a later
     /// drive on the same executor works instead of tripping the guard.
+    #[test]
     fn deterministic_drive_recovers_after_a_panicking_job() {
         let deterministic = DeterministicExecutors::new();
         deterministic
@@ -1332,6 +1335,7 @@ mod tests {
     // `Backend::Sequential` and builds no pools at all, so there is no
     // pool-start failure to simulate there.
     #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn pool_start_failure_refuses_the_spawn_and_recovers() {
         let slot = flui_foundation::sync::CrossThreadMutex::new(PoolSlot::NotStarted);
 
@@ -1364,6 +1368,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn compaction_preserves_concurrently_admitted_future_and_next_work() {
         let executor = DeterministicExecutors::new();
         executor
@@ -1424,6 +1429,7 @@ mod tests {
     /// A full lane keeps its waits pending and wakes each once work leaves
     /// it, past a waiter whose waker panics; a wait polled again holds one
     /// place; the other lane has room meanwhile.
+    #[test]
     fn a_full_lane_wakes_its_waiters_when_work_leaves_it() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1458,6 +1464,7 @@ mod tests {
     /// A wait dropped before the lane has room lets go of its waker at
     /// once, so waits started and abandoned while a lane stays full hold
     /// nothing.
+    #[test]
     fn a_dropped_wait_lets_go_of_its_waker() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1476,6 +1483,7 @@ mod tests {
 
     /// Services dropped without a shutdown end a wait that outlives them,
     /// which then hears they stopped.
+    #[test]
     fn dropped_services_end_a_wait_for_room() {
         let deterministic = DeterministicExecutors::new();
         let services = ExecutionServices::with_limits(Some(deterministic.host_executors()), 1, 1);
@@ -1497,6 +1505,7 @@ mod tests {
     /// Shutdown wakes a wait for room, which then hears it is shutting
     /// down: one waiting on the admission window, and one waiting on a host
     /// pool with no room, whose lifecycle is the host's.
+    #[test]
     fn shutdown_wakes_a_waiter_for_room() {
         struct Full;
         impl HostComputePool for Full {
@@ -1537,53 +1546,6 @@ mod tests {
         assert_eq!(
             poll(&mut host_wait, &host_waker),
             Poll::Ready(Err(SpawnError::ShuttingDown))
-        );
-    }
-
-    #[test]
-    fn execution_lane_matrix() {
-        crate::table_test::run_table(
-            "execution_lane_matrix",
-            &[
-                #[cfg(not(target_arch = "wasm32"))]
-                (
-                    "compaction_preserves_concurrently_admitted_future_and_next_work",
-                    compaction_preserves_concurrently_admitted_future_and_next_work as fn(),
-                ),
-                (
-                    "conformance_admission_is_bounded_and_released",
-                    conformance_admission_is_bounded_and_released as fn(),
-                ),
-                (
-                    "a_full_lane_wakes_its_waiters_when_work_leaves_it",
-                    a_full_lane_wakes_its_waiters_when_work_leaves_it as fn(),
-                ),
-                (
-                    "shutdown_wakes_a_waiter_for_room",
-                    shutdown_wakes_a_waiter_for_room as fn(),
-                ),
-                (
-                    "dropped_services_end_a_wait_for_room",
-                    dropped_services_end_a_wait_for_room as fn(),
-                ),
-                (
-                    "a_dropped_wait_lets_go_of_its_waker",
-                    a_dropped_wait_lets_go_of_its_waker as fn(),
-                ),
-                (
-                    "frame_lane_makes_progress_while_background_lanes_are_saturated",
-                    frame_lane_makes_progress_while_background_lanes_are_saturated as fn(),
-                ),
-                (
-                    "deterministic_drive_recovers_after_a_panicking_job",
-                    deterministic_drive_recovers_after_a_panicking_job as fn(),
-                ),
-                #[cfg(not(target_arch = "wasm32"))]
-                (
-                    "pool_start_failure_refuses_the_spawn_and_recovers",
-                    pool_start_failure_refuses_the_spawn_and_recovers as fn(),
-                ),
-            ],
         );
     }
 }

@@ -128,6 +128,7 @@ fn key_at(at: u64) -> PlatformInput {
 /// exists before the window does, so its capability snapshot arrives before
 /// the open returns, and the first input after it is delivered at once, not
 /// held for a registration.
+#[test]
 fn the_first_event_after_open_reaches_the_handler() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -148,6 +149,7 @@ fn the_first_event_after_open_reaches_the_handler() {
 /// A backend implementing pen with no pen attached reports `Native` and an
 /// empty presence; attaching and removing the pen change presence only, each
 /// change in order with the input around it.
+#[test]
 fn input_capabilities_report_implemented_and_present_separately() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -179,6 +181,7 @@ fn input_capabilities_report_implemented_and_present_separately() {
 
 /// A capability change between two inputs is delivered after the first and
 /// before the second.
+#[test]
 fn capability_change_is_ordered_with_input() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -200,6 +203,7 @@ fn capability_change_is_ordered_with_input() {
 
 /// A device attached before the window opens is present in its first
 /// snapshot.
+#[test]
 fn devices_attached_before_the_window_opens_are_in_the_initial_snapshot() {
     let platform = HeadlessPlatform::new();
     platform
@@ -213,6 +217,7 @@ fn devices_attached_before_the_window_opens_are_in_the_initial_snapshot() {
 }
 
 /// The availability a backend states is what the snapshot carries.
+#[test]
 fn the_snapshot_carries_the_backend_availability() {
     let unavailable = InputCapabilities::builder()
         .outgoing_drag(Availability::Unavailable)
@@ -231,6 +236,7 @@ fn the_snapshot_carries_the_backend_availability() {
 /// A handler that panics on its capability snapshot is not silenced: the
 /// open that delivered the snapshot resumes the handler's own panic, and the
 /// window it opened keeps delivering to the handler.
+#[test]
 fn a_panic_on_the_snapshot_is_resumed() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -260,6 +266,7 @@ fn a_panic_on_the_snapshot_is_resumed() {
 /// behind it and delivered once it returns, in order, never dropped and never
 /// nested inside the running method (ADR-0207 §7); its own dispatch reports
 /// the delivery deferred.
+#[test]
 fn a_native_event_during_a_callback_is_queued_not_dropped() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -295,6 +302,7 @@ fn a_native_event_during_a_callback_is_queued_not_dropped() {
 /// A key that arrives while the handler's `input` runs needs its answer now:
 /// it is answered "not handled" so the platform default runs, queued behind
 /// the running method, and delivered once (ADR-0207 §7).
+#[test]
 fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -330,6 +338,7 @@ fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
 /// An `input` that keeps raising input from inside itself is delivered each
 /// one after the method that raised it returns, never nested, and the window
 /// keeps answering.
+#[test]
 fn input_raised_from_input_is_delivered_after_it() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
@@ -364,50 +373,5 @@ fn input_raised_from_input_is_delivered_after_it() {
             Seen::Ime,
             Seen::Ime,
         ]
-    );
-}
-
-#[test]
-fn input_capabilities_contracts() {
-    super::run_table(
-        "input_capabilities",
-        &[
-            (
-                "the_first_event_after_open_reaches_the_handler",
-                the_first_event_after_open_reaches_the_handler,
-            ),
-            (
-                "input_capabilities_report_implemented_and_present_separately",
-                input_capabilities_report_implemented_and_present_separately,
-            ),
-            (
-                "capability_change_is_ordered_with_input",
-                capability_change_is_ordered_with_input,
-            ),
-            (
-                "devices_attached_before_the_window_opens_are_in_the_initial_snapshot",
-                devices_attached_before_the_window_opens_are_in_the_initial_snapshot,
-            ),
-            (
-                "the_snapshot_carries_the_backend_availability",
-                the_snapshot_carries_the_backend_availability,
-            ),
-            (
-                "a_panic_on_the_snapshot_is_resumed",
-                a_panic_on_the_snapshot_is_resumed,
-            ),
-            (
-                "a_native_event_during_a_callback_is_queued_not_dropped",
-                a_native_event_during_a_callback_is_queued_not_dropped,
-            ),
-            (
-                "a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once",
-                a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once,
-            ),
-            (
-                "input_raised_from_input_is_delivered_after_it",
-                input_raised_from_input_is_delivered_after_it,
-            ),
-        ],
     );
 }

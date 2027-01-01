@@ -10,6 +10,7 @@ fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
+#[test]
 fn a_textarea_change_is_one_edit() {
     let edit = |old: &str, new: &str| diff(&units(old), &units(new), None);
     let at = |start, old_end, new_end| {
@@ -38,6 +39,7 @@ fn a_textarea_change_is_one_edit() {
 
 /// An edit inside a run of equal units slides back along the run to end at
 /// the new caret; it stops at the run's edge and never moves a surrogate.
+#[test]
 fn an_edit_in_a_run_lands_at_the_caret() {
     let edit = |old: &str, new: &str, caret| diff(&units(old), &units(new), Some(caret));
     let at = |start, old_end, new_end| {
@@ -97,6 +99,7 @@ fn an_edit_in_a_run_lands_at_the_caret() {
 
 /// A protected field reads as bullets of the field's length, so the browser's
 /// surface starts with the offsets the field has instead of empty.
+#[test]
 fn a_protected_field_is_mirrored_as_bullets() {
     let store = InMemoryTextStore::new("secret");
     store.set_protected(true);
@@ -109,6 +112,7 @@ fn a_protected_field_is_mirrored_as_bullets() {
 
 /// A character-bounds request names code units; each lands on the scalar
 /// that holds it, and a surrogate pair is one scalar however it is cut.
+#[test]
 fn character_bounds_follow_scalars() {
     let span = |start, end| (start, end);
     let spans = |text: &str, start, end| {
@@ -139,30 +143,5 @@ fn character_bounds_follow_scalars() {
         spans("ab", 1, 1),
         Vec::<(usize, usize)>::new(),
         "an empty request"
-    );
-}
-
-#[test]
-fn mirror_text_table() {
-    crate::table_test::run_table(
-        "mirror_text_table",
-        &[
-            (
-                "a_textarea_change_is_one_edit",
-                a_textarea_change_is_one_edit,
-            ),
-            (
-                "an_edit_in_a_run_lands_at_the_caret",
-                an_edit_in_a_run_lands_at_the_caret,
-            ),
-            (
-                "a_protected_field_is_mirrored_as_bullets",
-                a_protected_field_is_mirrored_as_bullets,
-            ),
-            (
-                "character_bounds_follow_scalars",
-                character_bounds_follow_scalars,
-            ),
-        ],
     );
 }

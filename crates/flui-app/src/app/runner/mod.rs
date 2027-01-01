@@ -819,6 +819,7 @@ mod tests {
     /// `AppBinding` is gone entirely and every `UiRuntime` owns its own fresh
     /// `UpdateScheduler` value — and because a per-test-thread thread-local needs
     /// no cross-test lock in the first place.
+    #[test]
     fn desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -884,6 +885,7 @@ mod tests {
     // Owner-platform host tests (ADR-0039 §6)
     // ========================================================================
 
+    #[test]
     fn owner_platform_host_panic_in_on_ready_still_clears() {
         use flui_native::headless_platform;
 
@@ -950,6 +952,7 @@ mod tests {
     /// -        .with_text_store_host(text_store_host)
     /// +        .with_text_store_host(None)
     /// ```
+    #[test]
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
@@ -993,6 +996,7 @@ mod tests {
     /// src/app/runner/mod.rs
     /// -        .with_background(config.background)
     /// ```
+    #[test]
     fn a_configured_background_is_the_first_frame_s() {
         let platform = flui_native::testing::HeadlessPlatform::new();
         let published = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1036,19 +1040,6 @@ mod tests {
             Some(&flui_layer::SceneBackground::Opaque(
                 flui_painting::styling::OpaqueColor::BLACK
             )),
-        );
-    }
-
-    #[test]
-    fn runner_bootstrap_matrix() {
-        crate::table_test::run_table(
-            "runner_bootstrap_matrix",
-            &[
-                ("desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it", desktop_bootstrap_stores_the_window_before_the_first_synchronous_redraw_observes_it as fn()),
-                ("owner_platform_host_panic_in_on_ready_still_clears", owner_platform_host_panic_in_on_ready_still_clears as fn()),
-                ("presentation_window_hands_a_pull_window_s_host_to_its_presentation", presentation_window_hands_a_pull_window_s_host_to_its_presentation as fn()),
-                ("a_configured_background_is_the_first_frame_s", a_configured_background_is_the_first_frame_s as fn()),
-            ],
         );
     }
 }

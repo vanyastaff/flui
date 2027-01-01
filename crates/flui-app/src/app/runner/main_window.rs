@@ -1639,6 +1639,7 @@ mod tests {
         install_platform_quit_hook();
         handle
     }
+    #[test]
     fn main_window_pending_coalesces_and_recovers_after_installer_panic() {
         let _owner = OwnerHostClearGuard::arm();
         let _cleanup = LoopTeardown::default();
@@ -1693,6 +1694,7 @@ mod tests {
     }
     use std::cell::Cell;
 
+    #[test]
     fn main_window_waits_for_deferred_runtime_publication() {
         use super::super::frame_driver::{FrameDriver, TestFrameDriver};
         use super::super::owner_dispatch::{
@@ -1790,6 +1792,7 @@ mod tests {
     /// restart's outcome waits, and a window closed before the install
     /// commits, or an ingress closed by a quit before it does, fails it
     /// instead of reporting it installed or leaving it waiting.
+    #[test]
     fn a_kept_install_that_commits_later_settles_when_it_does() {
         use super::super::frame_driver::{FrameDriver, TestFrameDriver};
         use super::super::owner_dispatch::{
@@ -1912,6 +1915,7 @@ mod tests {
     /// after its installation was submitted, during an owner turn, and before
     /// it commits: the link is refused as its window closed, and no reopen
     /// brings the window the user closed back.
+    #[test]
     fn a_link_into_a_window_closed_before_it_commits_is_refused() {
         use super::super::frame_driver::{FrameDriver, TestFrameDriver};
         use super::super::owner_dispatch::{
@@ -2037,6 +2041,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_contained_callback_failure_runs_accepted_window_work() {
         use super::super::owner_dispatch::{
             RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
@@ -2093,6 +2098,7 @@ mod tests {
     /// A platform that refuses a system below FLUI's floor fails the run with
     /// that refusal, typed, before any window opens; another platform failure
     /// stays a platform failure.
+    #[test]
     fn a_platform_below_the_floor_fails_the_run_as_unsupported() {
         use flui_platform::{Environment, OsRelease};
 
@@ -2153,6 +2159,7 @@ mod tests {
     /// so a host that runs its IO on the application's runtime finds the
     /// services it was configured with (ADR-0327 §3); a platform that then
     /// refuses takes the services down with the run.
+    #[test]
     fn the_platform_starts_after_the_application_executors_are_installed() {
         let executors = flui_runtime::execution::DeterministicExecutors::new();
         let app = DesktopRun::new(|_| -> flui_widgets::Text {
@@ -2200,6 +2207,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn main_window_factory_panic_is_typed_and_initial_window_is_fatal() {
         let app = DesktopRun::new(|_| -> flui_widgets::Text {
             panic!("factory witness");
@@ -2220,6 +2228,7 @@ mod tests {
     /// The panic is raised by a subscriber on the headless platform's last
     /// log line, after `on_ready` returned, the one point in `run` no
     /// containment covers.
+    #[test]
     fn main_window_unwinding_out_of_run_retires_the_loop() {
         struct PanicsWhenReady;
         struct Message(bool);
@@ -2267,59 +2276,10 @@ mod tests {
         });
     }
 
-    #[test]
-    fn main_window_installer_matrix() {
-        crate::table_test::run_table(
-            "main_window_installer_matrix",
-            &[
-                ("a_contained_callback_failure_runs_accepted_window_work", a_contained_callback_failure_runs_accepted_window_work as fn()),
-                (
-                    "main_window_waits_for_deferred_runtime_publication",
-                    main_window_waits_for_deferred_runtime_publication as fn(),
-                ),
-                (
-                    "a_kept_install_that_commits_later_settles_when_it_does",
-                    a_kept_install_that_commits_later_settles_when_it_does as fn(),
-                ),
-                (
-                    "a_link_into_a_window_closed_before_it_commits_is_refused",
-                    a_link_into_a_window_closed_before_it_commits_is_refused as fn(),
-                ),
-                (
-                    "main_window_pending_coalesces_and_recovers_after_installer_panic",
-                    main_window_pending_coalesces_and_recovers_after_installer_panic as fn(),
-                ),
-                (
-                    "a_platform_below_the_floor_fails_the_run_as_unsupported",
-                    a_platform_below_the_floor_fails_the_run_as_unsupported as fn(),
-                ),
-                (
-                    "the_platform_starts_after_the_application_executors_are_installed",
-                    the_platform_starts_after_the_application_executors_are_installed as fn(),
-                ),
-                (
-                    "main_window_factory_panic_is_typed_and_initial_window_is_fatal",
-                    main_window_factory_panic_is_typed_and_initial_window_is_fatal as fn(),
-                ),
-                (
-                    "main_window_unwinding_out_of_run_retires_the_loop",
-                    main_window_unwinding_out_of_run_retires_the_loop as fn(),
-                ),
-                (
-                    "main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop",
-                    main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop as fn(),
-                ),
-                (
-                    "main_window_agent_hook_stays_attached_across_failed_reopens_and_detaches_with_loop",
-                    main_window_agent_hook_stays_attached_across_failed_reopens_and_detaches_with_loop as fn(),
-                ),
-            ],
-        );
-    }
-
     /// The loop's development reload hook is attached once, when the loop
     /// starts, stays attached while main-window opens fail and are retried,
     /// and is detached exactly once, when the loop ends.
+    #[test]
     fn main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop() {
         #[derive(Default)]
         struct Counts {
@@ -2401,6 +2361,7 @@ mod tests {
     /// the zero hand-over count pins only that a failed open hands nothing
     /// over, not the vend-then-hand-over order after a committed install,
     /// which runs after GPU setup and no headless test reaches.
+    #[test]
     fn main_window_agent_hook_stays_attached_across_failed_reopens_and_detaches_with_loop() {
         #[derive(Default)]
         struct Counts {

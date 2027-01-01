@@ -1910,6 +1910,7 @@ mod tests {
     ///          {
     /// -            self.request_frame();
     /// ```
+    #[test]
     fn finish_async_pump_reissues_a_stranded_live_waiters_demand() {
         let scheduler = UpdateScheduler::new();
         let hook_fires = Arc::new(AtomicU64::new(0));
@@ -1952,6 +1953,7 @@ mod tests {
     /// silent, and `handle_begin_frame` re-arms the edge. A ticker that
     /// asks for a frame during the frame therefore wakes the
     /// platform for the NEXT frame — the self-sustaining animation loop.
+    #[test]
     fn frame_scheduled_hook_fires_once_per_transition() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1995,6 +1997,7 @@ mod tests {
     /// The disabled→enabled edge must actually schedule a frame,
     /// through the real `request_frame` path so `on_frame_scheduled` fires —
     /// otherwise a resumed app never wakes an idle event loop.
+    #[test]
     fn lifecycle_reenable_edge_schedules_exactly_one_frame() {
         let scheduler = UpdateScheduler::new();
         let wakes = Arc::new(AtomicU64::new(0));
@@ -2025,6 +2028,7 @@ mod tests {
     /// A waker that panics must not starve waiters registered after it: the
     /// panic is caught, logged, and re-raised only once every waiter has
     /// been notified.
+    #[test]
     fn notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics() {
         use flui_foundation::testing::{CountingWaker, panicking_waker};
         let scheduler = UpdateScheduler::new();
@@ -2076,6 +2080,7 @@ mod tests {
     /// the scheduler that would have resolved it is gone: dropping the last
     /// strong `UpdateScheduler` handle must resolve every registered waiter
     /// with `Err(SchedulerClosed)` and wake it exactly once.
+    #[test]
     fn scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed() {
         use flui_foundation::testing::CountingWaker;
 
@@ -2111,6 +2116,7 @@ mod tests {
     /// `callback_result`/`notify_result` merge propagates the post-frame
     /// callback's panic when the notify step ALSO panicked, and still resets
     /// the phase.
+    #[test]
     fn end_frame_impl_keeps_the_callback_panic_over_a_notify_panic() {
         use flui_foundation::testing::panicking_waker;
 
@@ -2144,40 +2150,6 @@ mod tests {
             SchedulerPhase::Idle,
             "the phase reset must still run even though the notify side's own \
              panic was caught alongside it"
-        );
-    }
-
-    #[test]
-    fn scheduler_frame_contract_matrix() {
-        crate::table_test::run_table(
-            "scheduler_frame_contract_matrix",
-            &[
-                (
-                    "finish_async_pump_reissues_a_stranded_live_waiters_demand",
-                    finish_async_pump_reissues_a_stranded_live_waiters_demand as fn(),
-                ),
-                (
-                    "frame_scheduled_hook_fires_once_per_transition",
-                    frame_scheduled_hook_fires_once_per_transition as fn(),
-                ),
-                (
-                    "lifecycle_reenable_edge_schedules_exactly_one_frame",
-                    lifecycle_reenable_edge_schedules_exactly_one_frame as fn(),
-                ),
-                (
-                    "notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics",
-                    notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics
-                        as fn(),
-                ),
-                (
-                    "scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed",
-                    scheduler_drop_resolves_a_pending_waiter_with_scheduler_closed as fn(),
-                ),
-                (
-                    "end_frame_impl_keeps_the_callback_panic_over_a_notify_panic",
-                    end_frame_impl_keeps_the_callback_panic_over_a_notify_panic as fn(),
-                ),
-            ],
         );
     }
 

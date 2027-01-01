@@ -40,7 +40,8 @@ fn test_constraints() -> BoxConstraints {
 /// E2/E3 regression: `UiRuntime` hands its shared `PipelineOwner` to the
 /// `WidgetsBinding` it owns, so `attach_root_widget` actually
 /// bootstraps the root render tree.
-pub(crate) fn attach_root_widget_bootstraps_shared_render_tree() {
+#[test]
+fn attach_root_widget_bootstraps_shared_render_tree() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| ui_runtime.attach_root_widget(&LeafView))
@@ -65,7 +66,8 @@ pub(crate) fn attach_root_widget_bootstraps_shared_render_tree() {
 /// The production frame path polls the async driver **exactly once**,
 /// on the UI runtime's own scheduler, in the mid-frame slot — and the
 /// pipeline runs afterwards, in the persistent slot.
-pub(crate) fn the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline() {
+#[test]
+fn the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline() {
     let ui_runtime = UiRuntime::for_test();
 
     let polls = Arc::new(AtomicUsize::new(0));
@@ -119,7 +121,8 @@ pub(crate) fn the_production_frame_polls_the_ui_runtimes_async_driver_once_befor
 /// runtime's own start) holds the presentation's animation time: the running
 /// controller keeps its value and keeps running, and the next valid frame
 /// continues from where the timeline stood.
-pub(crate) fn a_backwards_frame_time_holds_the_animation() {
+#[test]
+fn a_backwards_frame_time_holds_the_animation() {
     use crate::pump::SampledClock;
     use flui_animation::{Animation as _, AnimationController};
     use flui_foundation::{ManualClock, MonotonicClock as _};
@@ -186,7 +189,8 @@ fn mount_root() -> UiRuntime {
     ui_runtime
 }
 
-pub(crate) fn surface_lost_keeps_needs_redraw_armed_for_a_retry() {
+#[test]
+fn surface_lost_keeps_needs_redraw_armed_for_a_retry() {
     let ui_runtime = mount_root();
     let mut backend = ScriptedSink::single_shot(SubmitVerdict::SurfaceStale);
 
@@ -229,7 +233,8 @@ flui_view::impl_render_view!(LabelledLeafView);
 
 /// A root unmounted while the semantics tree holds its nodes asks for the frame that removes
 /// them, though the unmount leaves no render node dirty, and that frame empties the tree.
-pub(crate) fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() {
+#[test]
+fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .presentations
@@ -276,7 +281,8 @@ pub(crate) fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() 
 /// store, and its media query publishes the same value to widgets. Assembly
 /// sets all three, a metrics change sets all three, and a metrics change whose
 /// surface resize panics sets none.
-pub(crate) fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
+#[test]
+fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
     use crate::owner::WindowObservation;
     use flui_foundation::PresentationAddress;
     use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};

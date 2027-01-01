@@ -468,6 +468,7 @@ mod tests {
     /// deferral has no effect. The production frame path consults it through
     /// `UiRuntime::render_frame`
     /// (`deferred_painted_frame_waits_for_the_later_present_to_commit`).
+    #[test]
     fn the_gate_follows_its_deferrals_until_a_frame_is_sent() {
         let binding =
             RenderingBinding::new(TextContextHandle::standalone()).expect("a seal is free");
@@ -489,6 +490,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn an_exhausted_deferral_count_preserves_all_existing_deferrals() {
         let binding =
             RenderingBinding::new(TextContextHandle::standalone()).expect("a seal is free");
@@ -511,22 +513,5 @@ mod tests {
         );
         binding.defer_first_frame();
         assert!(!binding.send_frames_to_engine());
-    }
-
-    #[test]
-    fn the_first_frame_gate_counts_deferrals() {
-        crate::table_test::run_table(
-            "the_first_frame_gate_counts_deferrals",
-            &[
-                (
-                    "the_gate_follows_its_deferrals_until_a_frame_is_sent",
-                    the_gate_follows_its_deferrals_until_a_frame_is_sent,
-                ),
-                (
-                    "an_exhausted_deferral_count_preserves_all_existing_deferrals",
-                    an_exhausted_deferral_count_preserves_all_existing_deferrals,
-                ),
-            ],
-        );
     }
 }

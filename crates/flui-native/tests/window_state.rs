@@ -148,6 +148,7 @@ fn commands() -> Vec<(&'static str, Command, Change)> {
     ]
 }
 
+#[test]
 fn every_command_changes_the_snapshot_and_advances_the_revision_by_one() {
     for (name, command, shows) in commands() {
         let platform = HeadlessPlatform::new();
@@ -162,6 +163,7 @@ fn every_command_changes_the_snapshot_and_advances_the_revision_by_one() {
     }
 }
 
+#[test]
 fn show_and_activate_change_what_hide_and_blur_left() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -179,6 +181,7 @@ fn show_and_activate_change_what_hide_and_blur_left() {
     assert_eq!(after.revision.get(), before.revision.get() + 1);
 }
 
+#[test]
 fn restoring_returns_to_the_rectangle_before() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -202,6 +205,7 @@ fn restoring_returns_to_the_rectangle_before() {
     assert_eq!(restored.normal_geometry, None);
 }
 
+#[test]
 fn fullscreen_is_borderless_on_the_whole_display() {
     let platform = HeadlessPlatform::new()
         .with_displays(vec![DisplaySpec::new("Wide", 2560, 1440).scale_factor(
@@ -226,6 +230,7 @@ fn fullscreen_is_borderless_on_the_whole_display() {
 /// returns to the state the window left: maximized at the normal rectangle it
 /// had before it was maximized, normal at that rectangle. No snapshot of the
 /// round trip says the user placed the window.
+#[test]
 fn leaving_fullscreen_returns_to_the_state_it_left_in_one_step() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -256,6 +261,7 @@ fn leaving_fullscreen_returns_to_the_state_it_left_in_one_step() {
     assert_eq!(normal.interaction, flui_platform::WindowInteraction::None);
 }
 
+#[test]
 fn app_title_bar_controls_survive_open_commands_and_fullscreen() {
     for controls in [
         SystemControls::Shown,
@@ -287,6 +293,7 @@ fn app_title_bar_controls_survive_open_commands_and_fullscreen() {
     }
 }
 
+#[test]
 fn repeating_a_command_keeps_the_revision_and_stays_silent() {
     for (name, command, _) in commands() {
         let platform = HeadlessPlatform::new();
@@ -310,6 +317,7 @@ fn repeating_a_command_keeps_the_revision_and_stays_silent() {
     }
 }
 
+#[test]
 fn the_host_clamp_is_visible_in_the_snapshot() {
     let platform = HeadlessPlatform::new().with_window_policy(
         HeadlessWindowPolicy::default().with_max_window_size(Size::new(800.0, 600.0)),
@@ -326,6 +334,7 @@ fn the_host_clamp_is_visible_in_the_snapshot() {
 /// A size past the largest surface a renderer draws is held at it, at the
 /// window's scale, as every native host clamps a window extent; one under it
 /// is taken as asked.
+#[test]
 fn a_size_past_the_largest_surface_is_held_at_it() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -354,6 +363,7 @@ fn a_size_past_the_largest_surface_is_held_at_it() {
     }
 }
 
+#[test]
 fn a_refused_maximize_is_accepted_and_changes_nothing() {
     let platform = HeadlessPlatform::new()
         .with_window_policy(HeadlessWindowPolicy::default().refusing_maximize());
@@ -371,6 +381,7 @@ fn a_refused_maximize_is_accepted_and_changes_nothing() {
 /// false; and a window that opens on a material reports it from its first
 /// snapshot, where the host draws one. Fails if a host fills the fact from the
 /// commands it saw rather than the material it draws.
+#[test]
 fn the_backdrop_follows_every_material_the_host_draws() {
     use flui_platform::WindowMaterial;
 
@@ -423,6 +434,7 @@ fn the_backdrop_follows_every_material_the_host_draws() {
     );
 }
 
+#[test]
 fn a_false_capability_is_unsupported_and_changes_nothing() {
     for (name, command, _) in commands() {
         let platform = HeadlessPlatform::new().with_window_capabilities(WindowCapabilities::NONE);
@@ -441,6 +453,7 @@ fn a_false_capability_is_unsupported_and_changes_nothing() {
     }
 }
 
+#[test]
 fn a_true_capability_is_honoured() {
     let mut only_title = WindowCapabilities::NONE.into_parts();
     only_title.sets_title = flui_platform::WindowCapability::Native;
@@ -460,6 +473,7 @@ fn a_true_capability_is_honoured() {
     );
 }
 
+#[test]
 fn restoring_normal_is_always_accepted() {
     let platform = HeadlessPlatform::new().with_window_capabilities(WindowCapabilities::NONE);
     let window = open(&platform);
@@ -468,6 +482,7 @@ fn restoring_normal_is_always_accepted() {
         .expect("every window is normal already");
 }
 
+#[test]
 fn invalid_geometry_is_refused_before_the_host() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -514,6 +529,7 @@ fn invalid_geometry_is_refused_before_the_host() {
 /// and nothing else: a focus change and a close the window system reports
 /// while it stands are published, and the close's `state_changed` reaches the
 /// handler before `closed`.
+#[test]
 fn a_bad_report_keeps_the_geometry_and_publishes_the_rest() {
     use flui_testing::window_handler::HandlerCall;
 
@@ -555,6 +571,7 @@ fn a_bad_report_keeps_the_geometry_and_publishes_the_rest() {
 /// An opening asks for its size, limits and position as the commands do:
 /// options a command would be refused for open no window, and the error names
 /// the option and its numbers.
+#[test]
 fn options_that_describe_no_window_open_none() {
     use flui_platform::WindowOption;
 
@@ -601,6 +618,7 @@ fn options_that_describe_no_window_open_none() {
     }
 }
 
+#[test]
 fn a_closed_window_refuses_commands() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -619,6 +637,7 @@ fn a_closed_window_refuses_commands() {
 /// or is refused by `admit`. The revision of the capabilities moves with the
 /// change, one `WindowHandler::state_changed` announces it, and a fact apart from the
 /// capabilities leaves their revision where it was.
+#[test]
 fn a_command_admitted_before_a_capability_change_is_superseded() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -680,6 +699,7 @@ fn a_command_admitted_before_a_capability_change_is_superseded() {
 /// A command admitted for one window is never applied to another, even
 /// though both opened with the same capabilities at the same revision, and a
 /// command admitted against capabilities built by hand opens on no window.
+#[test]
 fn a_command_admitted_for_another_window_is_superseded() {
     let platform = HeadlessPlatform::new();
     let first = open(&platform);
@@ -703,6 +723,7 @@ fn a_command_admitted_for_another_window_is_superseded() {
     assert_ne!(second.state().title.as_deref(), Some("for the first"));
 }
 
+#[test]
 fn the_user_resizing_and_moving_publish_too() {
     let platform = HeadlessPlatform::new();
     let window = open(&platform);
@@ -737,6 +758,7 @@ fn the_user_resizing_and_moving_publish_too() {
 /// for, and its bridge is told the corner through that display's origin and
 /// scale; a position on a display the platform does not hold is refused with
 /// it, and the window stays where it was.
+#[test]
 fn a_position_lands_on_the_display_it_names() {
     use flui_native::testing::DisplaySpec;
 
@@ -791,6 +813,7 @@ fn a_position_lands_on_the_display_it_names() {
 /// native window does: in device pixels, from its opening, after a move and
 /// after a change of scale, and the content is the whole window, which this
 /// host draws no frame around.
+#[test]
 fn a_window_tells_its_bridge_where_it_lies() {
     use flui_foundation::geometry::Bounds;
     use flui_native::host::ScreenBounds;
@@ -820,6 +843,7 @@ fn a_window_tells_its_bridge_where_it_lies() {
     );
 }
 
+#[test]
 fn a_window_without_position_reports_none() {
     let mut caps = WindowCapabilities::ALL.into_parts();
     caps.observes_position = flui_platform::Availability::Unavailable;
@@ -829,6 +853,7 @@ fn a_window_without_position_reports_none() {
     assert_eq!(window.state().outer.position(), None);
 }
 
+#[test]
 fn opening_options_are_reflected_in_the_first_snapshot() {
     let platform = HeadlessPlatform::new();
     let primary = platform
@@ -862,6 +887,7 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
 /// A window shows the icon it opened with, another one it is given and none,
 /// and an icon is no fact of the snapshot: the revision stays. On a platform
 /// without window icons the option is left out and the command refused.
+#[test]
 fn a_window_shows_the_icon_it_was_last_given() {
     let icon = |pixel: u8| {
         flui_platform::WindowIcon::from(
@@ -929,6 +955,7 @@ fn a_window_shows_the_icon_it_was_last_given() {
 /// -WindowCommand::RequestAttention(Some(_)) => Slot::RequestAttention,
 /// +WindowCommand::RequestAttention(_) => Slot::RequestAttention,
 /// ```
+#[test]
 fn a_window_asks_for_attention_until_it_has_the_focus() {
     let platform = HeadlessPlatform::new();
     let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
@@ -983,6 +1010,7 @@ fn a_window_asks_for_attention_until_it_has_the_focus() {
 /// -    && capabilities.excludes_from_capture().is_available(),
 /// +excluded_from_capture: options.excluded_from_capture,
 /// ```
+#[test]
 fn a_window_is_kept_out_of_captures_where_its_platform_can() {
     let opened = |platform: &HeadlessPlatform| {
         Opened::on(
@@ -1027,6 +1055,7 @@ fn a_window_is_kept_out_of_captures_where_its_platform_can() {
 /// -screen_on: state.screen_on && !state.closed,
 /// +screen_on: state.screen_on,
 /// ```
+#[test]
 fn a_window_keeps_its_screen_on_while_it_is_told_to() {
     let window = Opened::on(&HeadlessPlatform::new(), WindowOptions::default())
         .expect("a headless window opens");
@@ -1072,6 +1101,7 @@ fn listen(window: &Opened) -> Arc<CrossThreadMutex<Vec<WindowState>>> {
 /// publishes one revision, announced by exactly one `WindowHandler::state_changed` that
 /// reads it; the same report again publishes nothing; a report that is not a
 /// drawable area publishes nothing.
+#[test]
 fn window_facts_arrive_only_in_the_snapshot() {
     use flui_foundation::geometry::{EdgeInsets, WindowMetrics};
     use flui_platform::{Brightness, WindowExecutionState, WindowFocus};
@@ -1188,135 +1218,6 @@ fn window_facts_arrive_only_in_the_snapshot() {
         failures.push(format!("an empty area reached the metrics: {empty:?}"));
     }
     assert!(failures.is_empty(), "{failures:#?}");
-}
-
-#[test]
-fn window_state_contract() {
-    crate::run_table(
-        "window_state_contract",
-        &[
-            (
-                "a_position_lands_on_the_display_it_names",
-                a_position_lands_on_the_display_it_names as fn(),
-            ),
-            (
-                "app_title_bar_controls_survive_open_commands_and_fullscreen",
-                app_title_bar_controls_survive_open_commands_and_fullscreen as fn(),
-            ),
-            (
-                "every_command_changes_the_snapshot_and_advances_the_revision_by_one",
-                every_command_changes_the_snapshot_and_advances_the_revision_by_one as fn(),
-            ),
-            (
-                "show_and_activate_change_what_hide_and_blur_left",
-                show_and_activate_change_what_hide_and_blur_left as fn(),
-            ),
-            (
-                "restoring_returns_to_the_rectangle_before",
-                restoring_returns_to_the_rectangle_before as fn(),
-            ),
-            (
-                "fullscreen_is_borderless_on_the_whole_display",
-                fullscreen_is_borderless_on_the_whole_display as fn(),
-            ),
-            (
-                "leaving_fullscreen_returns_to_the_state_it_left_in_one_step",
-                leaving_fullscreen_returns_to_the_state_it_left_in_one_step,
-            ),
-            (
-                "repeating_a_command_keeps_the_revision_and_stays_silent",
-                repeating_a_command_keeps_the_revision_and_stays_silent as fn(),
-            ),
-            (
-                "the_host_clamp_is_visible_in_the_snapshot",
-                the_host_clamp_is_visible_in_the_snapshot as fn(),
-            ),
-            (
-                "a_size_past_the_largest_surface_is_held_at_it",
-                a_size_past_the_largest_surface_is_held_at_it as fn(),
-            ),
-            (
-                "a_refused_maximize_is_accepted_and_changes_nothing",
-                a_refused_maximize_is_accepted_and_changes_nothing as fn(),
-            ),
-            (
-                "the_backdrop_follows_every_material_the_host_draws",
-                the_backdrop_follows_every_material_the_host_draws as fn(),
-            ),
-            (
-                "a_false_capability_is_unsupported_and_changes_nothing",
-                a_false_capability_is_unsupported_and_changes_nothing as fn(),
-            ),
-            (
-                "a_true_capability_is_honoured",
-                a_true_capability_is_honoured as fn(),
-            ),
-            (
-                "restoring_normal_is_always_accepted",
-                restoring_normal_is_always_accepted as fn(),
-            ),
-            (
-                "invalid_geometry_is_refused_before_the_host",
-                invalid_geometry_is_refused_before_the_host as fn(),
-            ),
-            (
-                "options_that_describe_no_window_open_none",
-                options_that_describe_no_window_open_none as fn(),
-            ),
-            (
-                "a_bad_report_keeps_the_geometry_and_publishes_the_rest",
-                a_bad_report_keeps_the_geometry_and_publishes_the_rest as fn(),
-            ),
-            (
-                "a_closed_window_refuses_commands",
-                a_closed_window_refuses_commands as fn(),
-            ),
-            (
-                "a_command_admitted_before_a_capability_change_is_superseded",
-                a_command_admitted_before_a_capability_change_is_superseded as fn(),
-            ),
-            (
-                "a_command_admitted_for_another_window_is_superseded",
-                a_command_admitted_for_another_window_is_superseded as fn(),
-            ),
-            (
-                "the_user_resizing_and_moving_publish_too",
-                the_user_resizing_and_moving_publish_too as fn(),
-            ),
-            (
-                "a_window_tells_its_bridge_where_it_lies",
-                a_window_tells_its_bridge_where_it_lies as fn(),
-            ),
-            (
-                "a_window_without_position_reports_none",
-                a_window_without_position_reports_none as fn(),
-            ),
-            (
-                "opening_options_are_reflected_in_the_first_snapshot",
-                opening_options_are_reflected_in_the_first_snapshot as fn(),
-            ),
-            (
-                "a_window_shows_the_icon_it_was_last_given",
-                a_window_shows_the_icon_it_was_last_given as fn(),
-            ),
-            (
-                "a_window_asks_for_attention_until_it_has_the_focus",
-                a_window_asks_for_attention_until_it_has_the_focus,
-            ),
-            (
-                "a_window_is_kept_out_of_captures_where_its_platform_can",
-                a_window_is_kept_out_of_captures_where_its_platform_can,
-            ),
-            (
-                "a_window_keeps_its_screen_on_while_it_is_told_to",
-                a_window_keeps_its_screen_on_while_it_is_told_to,
-            ),
-            (
-                "window_facts_arrive_only_in_the_snapshot",
-                window_facts_arrive_only_in_the_snapshot as fn(),
-            ),
-        ],
-    );
 }
 
 /// Limits with these bounds.

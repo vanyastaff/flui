@@ -66,6 +66,7 @@ fn installed_driver(
     frame
 }
 
+#[test]
 fn a_reentrant_rendered_install_publishes_runtime_and_driver_together() {
     let _clear = OwnerHostClearGuard::arm();
     let outer = installed_runtime();
@@ -131,6 +132,7 @@ fn counting_sink(count: Arc<AtomicUsize>) -> ScriptedSink {
     })
 }
 
+#[test]
 fn a_registered_driver_delivers_the_product_scene() {
     let _clear = OwnerHostClearGuard::arm();
     let installation = prepared_runtime();
@@ -167,6 +169,7 @@ fn a_registered_driver_delivers_the_product_scene() {
 ///
 /// If reverted: wake outside containment and the frame's turn unwinds; drop
 /// the report and none is read.
+#[test]
 fn a_flush_waker_that_panics_is_reported_and_the_next_still_wakes() {
     use flui_platform::{StorageName, WriteMode, testing::MemoryStorage};
     use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
@@ -276,6 +279,7 @@ fn a_flush_waker_that_panics_is_reported_and_the_next_still_wakes() {
     teardown_platform_ui_runtime();
 }
 
+#[test]
 fn an_old_frame_binding_never_reaches_a_new_runtime() {
     let _clear = OwnerHostClearGuard::arm();
     let old_installation = prepared_runtime();
@@ -344,6 +348,7 @@ fn frame_counting_driver(installation: WindowInstall) -> (FrameRegistration, Rc<
 /// request whose presentation is gone. The platform asks again for work due
 /// at one instant after a frame that ran, so a refused request answered
 /// `Produced` would have it ask on every turn of its loop.
+#[test]
 fn a_frame_request_is_answered_by_what_became_of_it() {
     use flui_platform::FrameOutcome;
 
@@ -473,6 +478,7 @@ fn a_frame_request_is_answered_by_what_became_of_it() {
     assert_eq!(ask(), FrameOutcome::Declined, "a shut host");
 }
 
+#[test]
 fn close_refuses_async_publication_without_cancelling_the_accepted_frame() {
     let _clear = OwnerHostClearGuard::arm();
     let installation = prepared_runtime();
@@ -535,6 +541,7 @@ fn after_bootstrap(
     scenario(owner).expect("the scenario");
 }
 
+#[test]
 fn native_terminal_callbacks_refuse_late_publication() {
     use flui_platform::PlatformWindow;
 
@@ -593,6 +600,7 @@ impl Drop for ReentrantCapture {
     }
 }
 
+#[test]
 fn a_prepared_single_window_rejects_close_and_quit_before_publication() {
     use flui_platform::PlatformWindow;
     for quit in [false, true] {
@@ -641,6 +649,7 @@ fn a_prepared_single_window_rejects_close_and_quit_before_publication() {
 /// sole presentation and with it the UI runtime; the loop then exits and runs
 /// the quit hook. A `quit()` with no `Destroy` before it leaves the close to
 /// the hook.
+#[test]
 fn a_quit_after_the_native_close_dispatches_no_second_close() {
     use flui_platform::PlatformWindow;
 
@@ -690,6 +699,7 @@ fn a_quit_after_the_native_close_dispatches_no_second_close() {
     }
 }
 
+#[test]
 fn a_leased_driver_is_retired_after_reentrant_teardown() {
     let _clear = OwnerHostClearGuard::arm();
     let installation = prepared_runtime();
@@ -745,6 +755,7 @@ impl Drop for FailingCapture {
     }
 }
 
+#[test]
 fn a_driver_failure_remains_first_when_retirement_also_fails() {
     let _clear = OwnerHostClearGuard::arm();
     let installation = prepared_runtime();
@@ -805,11 +816,13 @@ impl Drop for RetirementCapture {
     }
 }
 
+#[test]
 fn native_owners_retire_independently_after_registry_removal() {
     assert_native_retirement_failures(close_this_window);
     assert_native_retirement_failures(|_| teardown_platform_ui_runtime());
 }
 
+#[test]
 fn native_operation_retains_owners_after_the_last_external_handle_is_released() {
     use super::super::native_bindings::{NativeBindings, PreparedNativeWindow};
     use crate::app::window_registry::PreparedWindowRegistration;
@@ -908,6 +921,7 @@ fn native_operation_retains_owners_after_the_last_external_handle_is_released() 
     }
 }
 
+#[test]
 fn resize_uses_the_installed_driver_lease_through_failure_and_teardown() {
     use super::super::owner_dispatch::RuntimeEvent;
     use std::cell::Cell;
@@ -1009,6 +1023,7 @@ fn resize_uses_the_installed_driver_lease_through_failure_and_teardown() {
     }
 }
 
+#[test]
 fn a_resize_that_finds_the_driver_leased_reaches_it_at_the_next_checkout() {
     let _clear = OwnerHostClearGuard::arm();
     let mut installation = prepared_runtime();
@@ -1144,194 +1159,8 @@ fn assert_native_retirement_failures(retire: fn(PresentationDispatcher)) {
     }
 }
 
-#[test]
-fn installed_frame_driver_contract() {
-    crate::table_test::run_table(
-        "installed_frame_driver_contract",
-        &[
-            #[cfg(not(target_os = "ios"))]
-            (
-                "deadlines_survive_a_sibling_install_and_close",
-                deadlines_survive_a_sibling_install_and_close as fn(),
-            ),
-            #[cfg(all(feature = "testing", not(target_os = "ios")))]
-            (
-                "a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface",
-                a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled",
-                the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame",
-                a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame
-                    as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present",
-                a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_desktop_windows_grant_reaches_the_application_through_its_handle",
-                a_desktop_windows_grant_reaches_the_application_through_its_handle as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_window_shows_the_colour_of_its_frames_where_they_do_not_reach",
-                a_window_shows_the_colour_of_its_frames_where_they_do_not_reach as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish",
-                a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime",
-                a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "an_idle_window_draws_the_frame_its_snapshot_waits_for",
-                an_idle_window_draws_the_frame_its_snapshot_waits_for as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_resize_step_returns_with_its_frame_drawn",
-                a_resize_step_returns_with_its_frame_drawn as fn(),
-            ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame",
-                a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
-                    as fn(),
-            ),
-            #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-            (
-                "agent_notification_follows_live_native_initialization",
-                agent_notification_follows_live_native_initialization as fn(),
-            ),
-            (
-                "unfinished_installation_closes_its_native_window",
-                unfinished_installation_closes_its_native_window as fn(),
-            ),
-            (
-                "a_refused_window_closes_as_one_no_longer_installing",
-                a_refused_window_closes_as_one_no_longer_installing,
-            ),
-            (
-                "a_host_torn_down_answers_the_installation_in_its_queue",
-                a_host_torn_down_answers_the_installation_in_its_queue,
-            ),
-            (
-                "an_installation_dropped_with_no_step_run_is_answered",
-                an_installation_dropped_with_no_step_run_is_answered,
-            ),
-            (
-                "unpublished_window_retires_native_resources_independently",
-                unpublished_window_retires_native_resources_independently as fn(),
-            ),
-            (
-                "a_reentrant_rendered_install_publishes_runtime_and_driver_together",
-                a_reentrant_rendered_install_publishes_runtime_and_driver_together as fn(),
-            ),
-            (
-                "native_operation_retains_owners_after_the_last_external_handle_is_released",
-                native_operation_retains_owners_after_the_last_external_handle_is_released
-                    as fn(),
-            ),
-            (
-                "resize_uses_the_installed_driver_lease_through_failure_and_teardown",
-                resize_uses_the_installed_driver_lease_through_failure_and_teardown as fn(),
-            ),
-            (
-                "a_resize_that_finds_the_driver_leased_reaches_it_at_the_next_checkout",
-                a_resize_that_finds_the_driver_leased_reaches_it_at_the_next_checkout as fn(),
-            ),
-            (
-                "a_registered_driver_delivers_the_product_scene",
-                a_registered_driver_delivers_the_product_scene as fn(),
-            ),
-            (
-                "a_flush_waker_that_panics_is_reported_and_the_next_still_wakes",
-                a_flush_waker_that_panics_is_reported_and_the_next_still_wakes as fn(),
-            ),
-            (
-                "an_old_frame_binding_never_reaches_a_new_runtime",
-                an_old_frame_binding_never_reaches_a_new_runtime as fn(),
-            ),
-            (
-                "a_frame_request_is_answered_by_what_became_of_it",
-                a_frame_request_is_answered_by_what_became_of_it as fn(),
-            ),
-            (
-                "close_refuses_async_publication_without_cancelling_the_accepted_frame",
-                close_refuses_async_publication_without_cancelling_the_accepted_frame as fn(),
-            ),
-            (
-                "native_terminal_callbacks_refuse_late_publication",
-                native_terminal_callbacks_refuse_late_publication as fn(),
-            ),
-            (
-                "a_prepared_single_window_rejects_close_and_quit_before_publication",
-                a_prepared_single_window_rejects_close_and_quit_before_publication as fn(),
-            ),
-            (
-                "a_quit_after_the_native_close_dispatches_no_second_close",
-                a_quit_after_the_native_close_dispatches_no_second_close as fn(),
-            ),
-            (
-                "a_leased_driver_is_retired_after_reentrant_teardown",
-                a_leased_driver_is_retired_after_reentrant_teardown as fn(),
-            ),
-            (
-                "native_owners_retire_independently_after_registry_removal",
-                native_owners_retire_independently_after_registry_removal as fn(),
-            ),
-            (
-                "a_driver_failure_remains_first_when_retirement_also_fails",
-                a_driver_failure_remains_first_when_retirement_also_fails as fn(),
-            ),
-        ],
-    );
-}
-
 #[cfg(not(target_os = "ios"))]
+#[test]
 fn deadlines_survive_a_sibling_install_and_close() {
     use super::super::{
         desktop::DesktopWakeDeadlines, first_reveal::FirstReveal, frame_pacing::FallbackWake,
@@ -1442,6 +1271,7 @@ use super::super::raster_host::tests::LoopRasterHost;
 /// +                host.wake_deadline(|_, at| Some(at))
 /// ```
 #[cfg(all(feature = "testing", not(target_os = "ios")))]
+#[test]
 fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     use super::super::{
         desktop::DesktopWakeDeadlines,
@@ -1551,6 +1381,7 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     use super::super::raster_host::{
         RasterSlot,
@@ -1728,6 +1559,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame() {
     use flui_engine::testing::{ScriptedSlots, SlotCall};
     use flui_view::dev_reload::{DevReloadHook, DevSceneHook, ReloadEvent, ReloadWake};
@@ -2063,6 +1895,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
     use flui_engine::testing::ScriptedSlots;
 
@@ -2313,6 +2146,7 @@ impl ScriptedDesktopWindow {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     use flui_engine::{PresentGrant, PresentedMode, SwapMode};
 
@@ -2349,6 +2183,7 @@ fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_window_shows_the_colour_of_its_frames_where_they_do_not_reach() {
     use flui_painting::styling::{Color, OpaqueColor};
 
@@ -2383,6 +2218,7 @@ fn a_window_shows_the_colour_of_its_frames_where_they_do_not_reach() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
     use super::super::owner_dispatch::RuntimeEvent;
 
@@ -2471,6 +2307,7 @@ fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime() {
     use flui_engine::{FrameLatency, PresentGrant, PresentedMode, SwapMode, testing::SlotCall};
     use flui_view::WindowClosed;
@@ -2593,6 +2430,7 @@ fn a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn an_idle_window_draws_the_frame_its_snapshot_waits_for() {
     use flui_engine::{
         executor::{SnapshotAnswer, SnapshotRefusal},
@@ -2691,6 +2529,7 @@ fn an_idle_window_draws_the_frame_its_snapshot_waits_for() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_resize_step_returns_with_its_frame_drawn() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -2791,6 +2630,7 @@ fn a_resize_step_returns_with_its_frame_drawn() {
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+#[test]
 fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame() {
     use flui_engine::{PresentGrant, PresentedMode, SwapMode};
     use flui_foundation::panic::{FirstPanic, discard_payload};
@@ -2884,6 +2724,7 @@ fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
     assert!(!armed(&driver), "a still window arms no deadline");
 }
 
+#[test]
 fn unpublished_window_retires_native_resources_independently() {
     struct Capture {
         retired: Arc<AtomicUsize>,
@@ -2986,6 +2827,7 @@ fn unpublished_window_retires_native_resources_independently() {
     }
 }
 
+#[test]
 fn unfinished_installation_closes_its_native_window() {
     use super::super::owner_dispatch::RuntimeEvent;
     for (deferred, publish) in [(false, false), (true, false), (false, true)] {
@@ -3048,6 +2890,7 @@ fn installing() -> bool {
 
 /// The platform asks whether the application may exit as the refused window closes. It asks once,
 /// so the window may not count as still being installed by then.
+#[test]
 fn a_refused_window_closes_as_one_no_longer_installing() {
     let _clear = OwnerHostClearGuard::arm();
     let outer = installed_runtime();
@@ -3071,6 +2914,7 @@ fn a_refused_window_closes_as_one_no_longer_installing() {
     assert_eq!(*asked.borrow(), [("queued", true), ("closes", false)]);
 }
 
+#[test]
 fn a_host_torn_down_answers_the_installation_in_its_queue() {
     use super::super::installed_host::InstallError;
     use flui_runtime::owner::PublicationError;
@@ -3107,6 +2951,7 @@ fn a_host_torn_down_answers_the_installation_in_its_queue() {
 
 /// An unwind drops a half or a receipt with no step run. Whoever waits is answered before the
 /// window closes, and the window is off the list by then.
+#[test]
 fn an_installation_dropped_with_no_step_run_is_answered() {
     use super::super::installed_host::{InstallError, SplitInstall};
     use flui_runtime::owner::{NativeInstall, RecoveryState};
@@ -3148,6 +2993,7 @@ fn an_installation_dropped_with_no_step_run_is_answered() {
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+#[test]
 fn agent_notification_follows_live_native_initialization() {
     use flui_platform::PlatformWindow;
     use flui_view::dev_agent::{AgentWindow, DevAgentHook};

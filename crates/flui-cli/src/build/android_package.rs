@@ -600,6 +600,7 @@ mod tests {
         sdk
     }
 
+    #[test]
     fn the_link_declares_the_floor_and_the_pinned_target() {
         let newer = TARGET_SDK + 1;
         let sdk = sdk(&["36.0.0"], &[TARGET_SDK, newer]);
@@ -808,6 +809,7 @@ mod tests {
         assert_eq!(args, expected);
     }
 
+    #[test]
     fn a_platform_older_than_the_target_is_refused() {
         let sdk = sdk(&["36.0.0"], &[30, TARGET_SDK - 1]);
         // A directory without an `android.jar` is no installed platform.
@@ -845,6 +847,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn build_tools_without_16_kb_zipalign_are_refused() {
         let sdk = sdk(&["34.0.0", "30.0.3"], &[TARGET_SDK]);
         let Err(BuildError::ToolNotFound { tool, .. }) = BuildTools::locate(sdk.path(), None)
@@ -854,31 +857,10 @@ mod tests {
         assert!(tool.contains("build-tools 35 or later"), "{tool}");
     }
 
+    #[test]
     fn libraries_are_aligned_for_16_kb_pages() {
         let args = zipalign_args(Path::new("base.apk"), Path::new("aligned.apk"));
         assert_eq!(args, ["-f", "-P", "16", "4", "base.apk", "aligned.apk"]);
-    }
-
-    #[test]
-    fn the_apk_meets_the_store_levels() {
-        crate::test_cases::run_cases(&[
-            (
-                "the link declares the floor and the pinned target",
-                the_link_declares_the_floor_and_the_pinned_target,
-            ),
-            (
-                "a platform older than the target is refused",
-                a_platform_older_than_the_target_is_refused,
-            ),
-            (
-                "build-tools without 16 KB zipalign are refused",
-                build_tools_without_16_kb_zipalign_are_refused,
-            ),
-            (
-                "libraries are aligned for 16 KB pages",
-                libraries_are_aligned_for_16_kb_pages,
-            ),
-        ]);
     }
 
     /// The libraries go in stored under their ABI, and each declared dex

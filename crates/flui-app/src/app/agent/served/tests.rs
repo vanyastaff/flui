@@ -768,6 +768,7 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
 // The failure table
 // ---------------------------------------------------------------------------
 
+#[test]
 fn motion_round_trips() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -808,6 +809,7 @@ fn motion_round_trips() {
     });
 }
 
+#[test]
 fn a_connection_without_the_right_hello_is_refused() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
@@ -905,6 +907,7 @@ fn a_connection_without_the_right_hello_is_refused() {
     assert_eq!(quits.load(Ordering::SeqCst), 0, "no exit was asked for");
 }
 
+#[test]
 fn a_client_leaving_mid_request_does_not_stall_the_next() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -926,6 +929,7 @@ fn a_client_leaving_mid_request_does_not_stall_the_next() {
     });
 }
 
+#[test]
 fn an_unanswered_request_times_out_and_never_runs() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
@@ -956,6 +960,7 @@ fn an_unanswered_request_times_out_and_never_runs() {
     assert_eq!(owner.presses(), 0, "the act nobody waited for never ran");
 }
 
+#[test]
 fn a_full_queue_answers_busy_and_keeps_what_it_took() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
@@ -993,6 +998,7 @@ fn a_full_queue_answers_busy_and_keeps_what_it_took() {
     });
 }
 
+#[test]
 fn malformed_unknown_and_unserved_requests() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -1115,6 +1121,7 @@ fn a_capture_crosses_the_endpoint_whole() {
     });
 }
 
+#[test]
 fn a_closed_window_answers_gone_and_leaves_the_list() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -1147,6 +1154,7 @@ fn a_closed_window_answers_gone_and_leaves_the_list() {
 /// A subscription streams its window's events until it ends; a client follows a window opened
 /// later by subscribing there through that window's lease, and one subscription selects one
 /// window's events, not two windows'.
+#[test]
 fn events_stream_after_a_subscription_until_it_ends() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -1220,6 +1228,7 @@ fn events_stream_after_a_subscription_until_it_ends() {
 /// What the loop did with a version of the code reaches, over the endpoint, a client subscribed
 /// to `app.reloaded` alone, which holds nothing in a window; a subscription that mixes it with a
 /// window's events, or names a window for it, is refused, and its client receives none.
+#[test]
 fn a_reload_reaches_its_subscriber_and_no_other() {
     use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
     use flui_view::dev_agent::DevAgentHook;
@@ -1303,6 +1312,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
 /// `MAX_LEASE_SUBSCRIPTIONS` (16). Past either the caller is refused `busy`, retry `soon`, and
 /// nothing asks again in the background: the caller's retry, once a subscription ends, takes the
 /// place.
+#[test]
 fn a_window_at_its_subscription_bound_admits_the_retry_after_one_ends() {
     let address = Address::new();
     // Four leases of 16 fill the window, and a fifth connection asks past them.
@@ -1376,6 +1386,7 @@ fn a_window_at_its_subscription_bound_admits_the_retry_after_one_ends() {
     });
 }
 
+#[test]
 fn a_wait_without_a_timeout_is_answered_by_the_window() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
@@ -1404,6 +1415,7 @@ fn a_wait_without_a_timeout_is_answered_by_the_window() {
     });
 }
 
+#[test]
 fn detach_closes_the_endpoint_and_asks_no_exit() {
     let address = Address::new();
     let launch =
@@ -1439,6 +1451,7 @@ fn detach_closes_the_endpoint_and_asks_no_exit() {
     );
 }
 
+#[test]
 fn the_driver_going_asks_one_exit_when_launched_to() {
     let address = Address::new();
     let launch =
@@ -1502,6 +1515,7 @@ fn the_driver_going_asks_one_exit_when_launched_to() {
     assert_eq!(quits.load(Ordering::SeqCst), 0);
 }
 
+#[test]
 fn a_client_that_stops_reading_does_not_hold_up_detach() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
@@ -1547,6 +1561,7 @@ fn a_client_that_stops_reading_does_not_hold_up_detach() {
     });
 }
 
+#[test]
 fn a_bind_failure_leaves_the_ui_runtime_running() {
     // The endpoint is taken by another agent, serving no window.
     let address = Address::new();
@@ -1637,6 +1652,7 @@ fn a_bind_failure_leaves_the_ui_runtime_running() {
     }
 }
 
+#[test]
 fn unbounded_timeouts_wait_without_a_deadline() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
@@ -1664,6 +1680,7 @@ fn unbounded_timeouts_wait_without_a_deadline() {
 /// An abstract socket (`@name`), Android's endpoint, serves a peer of the app's user, and closes
 /// unread a connection whose peer its rule does not admit.
 #[cfg(target_os = "linux")]
+#[test]
 fn an_abstract_socket_serves_its_user_and_closes_others_unread() {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1705,90 +1722,6 @@ fn an_abstract_socket_serves_its_user_and_closes_others_unread() {
             "a peer the rule refuses is closed before its hello is read"
         );
     });
-}
-
-/// Runs every row, then fails naming each row that failed.
-fn run_cases(cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload.text().unwrap_or("non-string panic payload");
-            failures.push(format!("case `{name}` failed: {message}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn the_driver_agent_contains_every_failure() {
-    run_cases(&[
-        ("motion_round_trips", motion_round_trips),
-        (
-            "a_connection_without_the_right_hello_is_refused",
-            a_connection_without_the_right_hello_is_refused,
-        ),
-        (
-            "a_client_leaving_mid_request_does_not_stall_the_next",
-            a_client_leaving_mid_request_does_not_stall_the_next,
-        ),
-        (
-            "an_unanswered_request_times_out_and_never_runs",
-            an_unanswered_request_times_out_and_never_runs,
-        ),
-        (
-            "a_full_queue_answers_busy_and_keeps_what_it_took",
-            a_full_queue_answers_busy_and_keeps_what_it_took,
-        ),
-        (
-            "malformed_unknown_and_unserved_requests",
-            malformed_unknown_and_unserved_requests,
-        ),
-        (
-            "a_closed_window_answers_gone_and_leaves_the_list",
-            a_closed_window_answers_gone_and_leaves_the_list,
-        ),
-        (
-            "events_stream_after_a_subscription_until_it_ends",
-            events_stream_after_a_subscription_until_it_ends,
-        ),
-        (
-            "a_reload_reaches_its_subscriber_and_no_other",
-            a_reload_reaches_its_subscriber_and_no_other,
-        ),
-        (
-            "a_window_at_its_subscription_bound_admits_the_retry_after_one_ends",
-            a_window_at_its_subscription_bound_admits_the_retry_after_one_ends,
-        ),
-        (
-            "a_wait_without_a_timeout_is_answered_by_the_window",
-            a_wait_without_a_timeout_is_answered_by_the_window,
-        ),
-        (
-            "detach_closes_the_endpoint_and_asks_no_exit",
-            detach_closes_the_endpoint_and_asks_no_exit,
-        ),
-        (
-            "the_driver_going_asks_one_exit_when_launched_to",
-            the_driver_going_asks_one_exit_when_launched_to,
-        ),
-        (
-            "a_client_that_stops_reading_does_not_hold_up_detach",
-            a_client_that_stops_reading_does_not_hold_up_detach,
-        ),
-        (
-            "a_bind_failure_leaves_the_ui_runtime_running",
-            a_bind_failure_leaves_the_ui_runtime_running,
-        ),
-        (
-            "unbounded_timeouts_wait_without_a_deadline",
-            unbounded_timeouts_wait_without_a_deadline,
-        ),
-        #[cfg(target_os = "linux")]
-        (
-            "an_abstract_socket_serves_its_user_and_closes_others_unread",
-            an_abstract_socket_serves_its_user_and_closes_others_unread,
-        ),
-    ]);
 }
 
 #[test]

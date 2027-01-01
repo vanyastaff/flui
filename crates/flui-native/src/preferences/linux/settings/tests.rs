@@ -28,6 +28,7 @@ fn preferences<const N: usize>(entries: [(&str, &str, Variant<'_>); N]) -> Syste
     settings.preferences(&SystemPreferences::default())
 }
 
+#[test]
 fn each_setting_is_one_preference() {
     let blue = SrgbColor::try_new(0.21, 0.52, 0.89, 1.0).expect("in range");
     let mut settings = PortalSettings::default();
@@ -58,6 +59,7 @@ fn each_setting_is_one_preference() {
 }
 
 /// The other values a setting has, each beside the preference it is.
+#[test]
 fn every_other_value_has_its_meaning() {
     for (value, scheme) in [
         (0u32, Brightness::Light),
@@ -112,6 +114,7 @@ fn every_other_value_has_its_meaning() {
 }
 
 /// GNOME's own settings answer where the portal's are missing, and only there.
+#[test]
 fn a_gnome_setting_answers_where_the_portal_has_none() {
     let gnome = |animations: bool, contrast: bool| {
         preferences([
@@ -138,6 +141,7 @@ fn a_gnome_setting_answers_where_the_portal_has_none() {
 
 /// Any accent component outside `0..=1`, NaN included, is the portal's
 /// "unset", which clears an accent accepted before.
+#[test]
 fn an_accent_out_of_range_is_unset() {
     let green = SrgbColor::try_new(0.0, 1.0, 0.0, 1.0).expect("in range");
     let accent = |settings: &PortalSettings| {
@@ -165,6 +169,7 @@ fn an_accent_out_of_range_is_unset() {
 /// Two backends that have a setting answer it both, the preferred one first:
 /// it wins, as in the portal's own `ReadOne`, and the other gives only what
 /// the first lacks.
+#[test]
 fn the_first_backend_that_has_a_setting_answers_it() {
     let read = preferences([
         (APPEARANCE, "contrast", 1u32.into()),
@@ -177,6 +182,7 @@ fn the_first_backend_that_has_a_setting_answers_it() {
 
 /// A value of another type, or outside what a snapshot admits, is refused
 /// alone: the setting keeps what it had and the others are taken.
+#[test]
 fn a_refused_value_keeps_what_the_setting_had() {
     let mut settings = PortalSettings::default();
     assert!(settings.take(
@@ -213,6 +219,7 @@ fn a_refused_value_keeps_what_the_setting_had() {
 /// A setting the answer lacks keeps its value while the same portal answers
 /// and loses it once another does; an answer with no observed setting is no
 /// answer to either. The hour cycle withdrawn is the environment's again.
+#[test]
 fn a_missing_setting_is_withdrawn_by_another_portal() {
     let environment = SystemPreferences::default()
         .with_locales([Locale::from_language_tag("fr-CA").expect("a tag")])
@@ -246,6 +253,7 @@ fn a_missing_setting_is_withdrawn_by_another_portal() {
 /// The time between the two presses of a double click is GNOME's number or
 /// Plasma's text, Plasma's where the portal has both, and one that no second
 /// press could meet is refused.
+#[test]
 fn a_double_click_is_as_long_as_the_desktop_says() {
     let interval = |entries: Vec<(&str, &str, Variant<'_>)>| {
         let mut settings = PortalSettings::default();
@@ -300,45 +308,4 @@ fn a_double_click_is_as_long_as_the_desktop_says() {
             "{next:?}"
         );
     }
-}
-
-#[test]
-fn the_portals_settings() {
-    crate::table_test::run_table(
-        "the_portals_settings",
-        &[
-            (
-                "each_setting_is_one_preference",
-                each_setting_is_one_preference as fn(),
-            ),
-            (
-                "every_other_value_has_its_meaning",
-                every_other_value_has_its_meaning,
-            ),
-            (
-                "a_gnome_setting_answers_where_the_portal_has_none",
-                a_gnome_setting_answers_where_the_portal_has_none,
-            ),
-            (
-                "an_accent_out_of_range_is_unset",
-                an_accent_out_of_range_is_unset,
-            ),
-            (
-                "the_first_backend_that_has_a_setting_answers_it",
-                the_first_backend_that_has_a_setting_answers_it,
-            ),
-            (
-                "a_refused_value_keeps_what_the_setting_had",
-                a_refused_value_keeps_what_the_setting_had,
-            ),
-            (
-                "a_missing_setting_is_withdrawn_by_another_portal",
-                a_missing_setting_is_withdrawn_by_another_portal,
-            ),
-            (
-                "a_double_click_is_as_long_as_the_desktop_says",
-                a_double_click_is_as_long_as_the_desktop_says,
-            ),
-        ],
-    );
 }
