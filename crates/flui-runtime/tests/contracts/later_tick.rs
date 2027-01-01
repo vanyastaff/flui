@@ -100,11 +100,11 @@ impl Running {
 /// -                presentation.tick_served_at(),
 /// +                None,
 /// ```
-/// Red-check: serve it as no work that is due.
+/// Red-check: forget the time once it has come.
 /// ```diff
 /// src/presentation/motion.rs
-/// -            && (self.sleeps_until.get()).is_none_or(|until| self.clock.now() >= until)
-/// +            && self.sleeps_until.get().is_none()
+/// -        (!waits && self.vsync_driver.vsync().has_running()).then_some(until)
+/// +        (!waits && self.clock.now() < until).then_some(until)
 /// ```
 #[test]
 fn a_host_sleeps_until_the_time_a_run_wants_its_tick_at() {

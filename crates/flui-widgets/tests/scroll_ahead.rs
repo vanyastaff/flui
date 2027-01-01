@@ -369,8 +369,8 @@ fn pull(app: &mut App) {
 /// Red-check: state no path, and every tick shows the last frame.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        failure.contain(|| path_of(&self.fling)).flatten()
-/// +        failure.contain(|| path_of(&self.fling)).flatten().filter(|_| false)
+/// -        (failure.contain(|| path_of(&self.fling, self.sleeps_through(run)))).flatten()
+/// +        (failure.contain(|| path_of(&self.fling, self.sleeps_through(run)))).flatten().filter(|_| false)
 /// ```
 #[test]
 pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
