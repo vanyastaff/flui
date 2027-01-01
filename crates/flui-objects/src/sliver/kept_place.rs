@@ -36,11 +36,12 @@ pub(super) fn pinned(constraints: &SliverConstraints) -> StaysWithin {
 pub(super) fn scrolling(constraints: &SliverConstraints) -> Option<StaysWithin> {
     let within = StaysWithin::new(f64::NEG_INFINITY, constraints.edge_distance);
     stays_when_pulled(constraints).then(|| {
-        if constraints.overlap < 0.0 {
+        let within = if constraints.overlap < 0.0 {
             within
         } else {
             within.from_its_own_place()
-        }
+        };
+        along(constraints, within)
     })
 }
 
