@@ -800,6 +800,46 @@ mod tests {
         }
     }
 
+    /// A box hides what is under all of its bounds only where it is upright, opaque, square, filled
+    /// and on whole pixels: each of these taken from it alone takes that away.
+    #[test]
+    fn a_box_hides_its_bounds_only_while_it_covers_them() {
+        let whole = upright_box([2.0, 3.0, 40.0, 50.0], [0.0; 4]);
+        assert!(is_strictly_opaque_rect(&whole));
+        let rounded = [0, 1, 2, 3].map(|corner| {
+            let mut radii = [0.0; 4];
+            radii[corner] = 4.0;
+            upright_box(whole.bounds, radii)
+        });
+        let placed = |transform| RectInstance { transform, ..whole };
+        let others = [
+            placed([2.0, 0.0, 0.0, 1.0]),
+            placed([1.0, 0.5, 0.0, 1.0]),
+            placed([1.0, 0.0, 0.5, 1.0]),
+            placed([1.0, 0.0, 0.0, 2.0]),
+            RectInstance {
+                color: [0.5, 0.5, 0.5, 0.9],
+                ..whole
+            },
+            RectInstance {
+                stroke_width: 1.0,
+                ..whole
+            },
+            RectInstance {
+                transform_translate: [0.5, 0.0],
+                ..whole
+            },
+            RectInstance {
+                transform_translate: [0.0, 0.5],
+                ..whole
+            },
+            upright_box([2.5, 3.0, 40.0, 50.0], [0.0; 4]),
+        ];
+        for other in rounded.iter().chain(&others) {
+            assert!(!is_strictly_opaque_rect(other), "{other:?}");
+        }
+    }
+
     /// Every pixel of a solid part lies half a pixel or more inside the box's sides and arcs, so
     /// its coverage is whole, wherever the box stands on the grid; and the part is not needlessly
     /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
