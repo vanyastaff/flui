@@ -55,7 +55,9 @@ a defect rather than hold one, start from [instruments](instruments.md).
   request that adds one in words fails.
 - **A finding of the audit at a test's end is mended.** A test that breaks a rule on purpose says so with
   `Tester::expect_finding(rule, reason)`, which fails once the rule holds again.
-- **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
+- **A test's name states what holds** (`panic_in_the_bootstrap_is_contained`), in about 60 characters,
+  without `test_`; one that needs an `and` for its second fact is two tests. Tests are cited by name in
+  documents and ADRs: `rg` a name before renaming it.
 - **A bench whose input holds a render owner names a batch below 4 095 inputs**
   (`BatchSize::NumIterations` or `PerIteration`): at most 4 095 owners live at once (ADR-0565 §3),
   and `SmallInput` keeps a tenth of a fast round alive. No CI job runs a bench, so the testing

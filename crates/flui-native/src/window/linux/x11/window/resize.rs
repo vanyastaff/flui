@@ -63,8 +63,8 @@ impl X11Window {
         let period =
             (self.display_snapshot()).and_then(|displays| self.cell.refresh_period(&displays));
         let pace = period.map(|period| FramePace::of(period, self.saves_energy()));
-        let begun = self.room_wait.borrow_mut().starts(pace, now);
-        self.presents.frame_starts(begun, now);
+        let begun = self.room_wait.borrow_mut().start_frame(pace, now);
+        self.presents.on_frame_started(begun, now);
         let request = frame_request_of(begun, frame_request_now);
         // A resize whose frame ended without a present waits for this one. The renderer told
         // of it before it asked the window for this one; where a renderer that is given up
@@ -123,7 +123,7 @@ impl X11Window {
     }
 
     /// No completion will name the window's presents.
-    pub(super) fn presents_untold(&self) {
+    pub(super) fn stop_tracking_presents(&self) {
         let writes = self.resize_sync.borrow_mut().never_told();
         self.write_counters(writes);
     }

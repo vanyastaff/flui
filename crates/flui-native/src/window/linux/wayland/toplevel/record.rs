@@ -140,7 +140,7 @@ impl Told {
 
     /// The window asks for a frame mode: what the compositor said before
     /// answers the request before this one.
-    pub(super) const fn asks_frame(&mut self) {
+    pub(super) const fn request_frame_mode(&mut self) {
         self.frame_answered = false;
         self.frame_asked = true;
     }
@@ -181,9 +181,9 @@ impl ToplevelRecord {
 
     /// The window starts the frame it was asked for at `now`, on a machine that `saves` energy
     /// or not.
-    pub(super) fn frame_starts(&self, saves: bool, now: Instant) -> Begun {
+    pub(super) fn start_frame(&self, saves: bool, now: Instant) -> Begun {
         self.asked.take();
-        self.commits.lock().frame_starts(saves, now)
+        self.commits.lock().start_frame(saves, now)
     }
 
     /// The compositor answered the frame `callback` of a commit: it has shown the window, unless

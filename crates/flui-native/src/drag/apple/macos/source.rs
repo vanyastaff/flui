@@ -89,7 +89,7 @@ define_class!(
 
         /// The session takes the mouse: no view hears the release of the press that began it.
         #[unsafe(method(draggingSession:willBeginAtPoint:))]
-        fn begins(&self, _session: &NSDraggingSession, _at: NSPoint) {
+        fn on_session_started(&self, _session: &NSDraggingSession, _at: NSPoint) {
             os_entry("draggingSession:willBeginAtPoint:", (), AfterPanic::Answer(|()| ()), || {
                 if let Some(view) = self.parts().view.load() {
                     view.press_taken();

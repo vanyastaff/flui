@@ -41,7 +41,7 @@ impl Default for Pulse {
 
 impl Pulse {
     /// What this thread gets done is a beat of `self` from now on.
-    pub(crate) fn is_of_this_thread(self: &Arc<Self>) {
+    pub(crate) fn bind_to_this_thread(self: &Arc<Self>) {
         OWN.set(Some(Arc::clone(self)));
     }
 
@@ -150,7 +150,7 @@ mod tests {
 
         std::thread::scope(|threads| {
             threads.spawn(|| {
-                pulse.is_of_this_thread();
+                pulse.bind_to_this_thread();
                 beat();
             });
         });
@@ -190,12 +190,12 @@ mod tests {
         let work = || {
             std::thread::scope(|threads| {
                 threads.spawn(|| {
-                    worker.is_of_this_thread();
+                    worker.bind_to_this_thread();
                     beat();
                 });
             });
         };
-        own.is_of_this_thread();
+        own.bind_to_this_thread();
         standing_still_for(&worker, || {
             let asked = Instant::now();
             stand_still();

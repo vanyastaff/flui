@@ -98,7 +98,7 @@ impl FullscreenHolds {
                 Way::Entered { back }
             }
             Way::Entered { back } if !there => {
-                self.has_left();
+                self.on_fullscreen_left();
                 Way::Left { back }
             }
             Way::Owes { back, .. } if there => Way::Due { back },
@@ -115,7 +115,7 @@ impl FullscreenHolds {
             Way::Entering { .. } | Way::Entered { .. } | Way::Left { .. } | Way::SetAway
                 if mode != WindowMode::Fullscreen =>
             {
-                self.has_left();
+                self.on_fullscreen_left();
                 Way::SetAway
             }
             Way::Entering { .. } => Way::Entering { back: None },
@@ -126,7 +126,7 @@ impl FullscreenHolds {
     }
 
     /// The window left fullscreen for every hold taken so far.
-    fn has_left(&self) {
+    fn on_fullscreen_left(&self) {
         self.left_before.set(self.taken.get());
     }
 }

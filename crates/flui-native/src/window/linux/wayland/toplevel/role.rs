@@ -233,7 +233,7 @@ impl WaylandWindow {
             // draws the frame.
             if let Some(decoration) = &roles.decoration {
                 decoration.set_mode(frame_mode(applied.decoration_requested));
-                self.record.protocol.lock().asks_frame();
+                self.record.protocol.lock().request_frame_mode();
                 applied.decoration_answered = false;
             }
             let states = applied.sizing.states();

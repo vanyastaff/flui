@@ -237,7 +237,7 @@ impl PageViews {
     }
 
     /// Tab came to the end of a view, if `target` is what stands there.
-    fn stops_at(&self, target: &Node) {
+    fn on_tab_out(&self, target: &Node) {
         for (at, side) in [FocusSide::Start, FocusSide::End].into_iter().enumerate() {
             let is_guard = |held: &ViewBox| held.guards[at].is_same_node(Some(target));
             self.views.left(self, is_guard, side);
@@ -352,7 +352,7 @@ impl PageViews {
         let stops = move |event: Event| {
             let target = event.target().and_then(|target| target.dyn_into().ok());
             if let (Some(this), Some(target)) = (this.upgrade(), target) {
-                this.stops_at(&target);
+                this.on_tab_out(&target);
                 // From one view into another by a press, which the canvas hears nothing of.
                 this.keyboard_moved();
             }

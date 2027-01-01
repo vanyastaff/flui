@@ -377,12 +377,12 @@ fn tab_goes_through_a_view() {
     // The system tells of the keyboard it was asked to move: no news.
     stops.page.view.focused();
     assert_eq!((stops.now(), stops.asked()), (("view", true), vec![]));
-    stops.page.view.leaves(FocusSide::End);
+    stops.page.view.leave(FocusSide::End);
     assert_eq!(stops.now(), ("after", false));
 
     assert_eq!(stops.back_tab(), ("view", true));
     assert_eq!(stops.asked(), [Focused(FocusSide::End)]);
-    stops.page.view.leaves(FocusSide::Start);
+    stops.page.view.leave(FocusSide::Start);
     assert_eq!((stops.now(), stops.asked()), (("before", false), vec![]));
     stops.page.t.finish();
 }
@@ -424,7 +424,7 @@ fn a_view_alone_on_its_page_is_gone_round() {
     ] {
         page.settle();
         let _ = page.view.take_calls();
-        page.view.leaves(side);
+        page.view.leave(side);
         page.settle();
         assert_eq!(page.view.take_calls(), [Focused(comes_from)]);
         assert!(page.view.has_keyboard() && view.has_primary_focus());

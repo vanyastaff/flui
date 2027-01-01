@@ -69,7 +69,7 @@ impl Explorer {
     /// The refusal of parameters no exploration takes, `busy` while another search is made, and `platform`
     /// where no thread starts.
     pub(super) fn explore(&mut self, params: ExploreParams) -> Result<Taken, ErrorObject> {
-        can_be_met(params.seconds, &params.avoid)?;
+        check_parameters(params.seconds, &params.avoid)?;
         let explores = Arc::clone(&self.searches.explores);
         self.begin(
             "exploration",
@@ -85,7 +85,7 @@ impl Explorer {
     ///
     /// Those of [`Self::explore`].
     pub(super) fn check(&mut self, params: CheckParams) -> Result<Taken, ErrorObject> {
-        can_be_met(params.seconds, &params.avoid)?;
+        check_parameters(params.seconds, &params.avoid)?;
         let checks = Arc::clone(&self.searches.checks);
         self.begin(
             "check",
@@ -185,7 +185,7 @@ fn made<R: Serialize>(
 }
 
 /// Refuses what the schema of the parameters says and a reader of them does not hold.
-fn can_be_met(seconds: Option<u32>, avoid: &[Locator]) -> Result<(), ErrorObject> {
+fn check_parameters(seconds: Option<u32>, avoid: &[Locator]) -> Result<(), ErrorObject> {
     let why = if seconds.is_some_and(|seconds| !(1..=MAX_SECONDS).contains(&seconds)) {
         format!("`seconds` is from 1 to {MAX_SECONDS}")
     } else if avoid.iter().any(|locator| !locator.asks_of_one_element()) {

@@ -72,7 +72,7 @@ impl OwedTurn {
     }
 
     /// The turn began, and what is owed from now on is the next one's.
-    pub(crate) fn begins(&self) {
+    pub(crate) fn begin_turn(&self) {
         self.0.set(false);
     }
 }

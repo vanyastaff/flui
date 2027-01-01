@@ -513,7 +513,7 @@ impl<'a> Explore<'a> {
             return Err(run::interrupted());
         }
         let mut driver = (self.start)()?;
-        driver.withdraws_at(self.interrupt.clone());
+        driver.cancel_on(self.interrupt.clone());
         Ok(driver)
     }
 
@@ -624,7 +624,7 @@ impl<'a> Explore<'a> {
             search.places.append(&mut ran);
             let new_places = search.places.len() - before;
             if new_places > 0 {
-                search.map.is_worth_a_start();
+                search.map.reset_vain_starts();
             }
             // One that could not be taken took its time all the same, and is run again with the others. One
             // that would have reached what is left alone was not tried, and is no step of anything.
@@ -645,7 +645,7 @@ impl<'a> Explore<'a> {
             let was_worth_it = match (came, step) {
                 (Came::Left, _) => {
                     if is_awaited {
-                        search.map.leaves(&here, what);
+                        search.map.record_exit(&here, what);
                     }
                     return Ok(());
                 }

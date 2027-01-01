@@ -134,7 +134,7 @@ impl StatusThread {
         let posted = unsafe { PostMessageW(Some(address.window()), FOLLOW, WPARAM(0), LPARAM(0)) };
         if let Err(error) = posted {
             tracing::warn!(%error, "the status icons were not told of a change");
-            self.wanted.was_not_told();
+            self.wanted.mark_untold();
         }
     }
 }

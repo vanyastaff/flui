@@ -81,13 +81,13 @@ pub(crate) struct Callback {
 impl Commits {
     /// The renderer is about to commit at `now` a present of `frame`, `None` for one that shows
     /// no frame; `tells` whether the compositor says when it is seen.
-    pub(crate) fn presents(
+    pub(crate) fn on_present(
         &mut self,
         frame: Option<FrameStamp>,
         tells: bool,
         now: Instant,
     ) -> Commit {
-        self.turns.presents(frame, now);
+        self.turns.on_present(frame, now);
         let feedback = tells.then(|| self.feedbacks.request(frame)).flatten();
         let ticket = self.callbacks.arm(now);
         self.newest = Some(Newest {
@@ -236,12 +236,12 @@ impl Commits {
 
     /// The window starts the frame it asked for at `now`: a callback out past its grace is
     /// given up, so the next one waits longer ([`Callbacks::deliver`]).
-    pub(crate) fn frame_starts(&mut self, saves: bool, now: Instant) -> Begun {
+    pub(crate) fn start_frame(&mut self, saves: bool, now: Instant) -> Begun {
         let overrun = self.callbacks.deliver(now);
         let period = self.display.and_then(|display| display.period);
         let pace = period.map(|period| FramePace::of(period, saves));
-        let start = self.lead.starts(overrun, pace);
-        self.turns.frame_starts(start, now);
+        let start = self.lead.start_frame(overrun, pace);
+        self.turns.on_frame_started(start, now);
         Begun {
             overrun,
             start,
@@ -355,7 +355,7 @@ mod tests {
         /// refresh it started.
         fn draws(&mut self, work: Duration) -> Duration {
             let starts = self.starts();
-            self.commits.frame_starts(false, starts);
+            self.commits.start_frame(false, starts);
             self.epoch += 1;
             self.commits.turns.sent(frame(self.epoch));
             self.commits_at(starts + work);
@@ -375,7 +375,7 @@ mod tests {
         /// The last frame is committed at that time, and the compositor takes it.
         fn commits_at(&mut self, at: Instant) {
             self.hears(at);
-            let commit = self.commits.presents(Some(frame(self.epoch)), true, at);
+            let commit = self.commits.on_present(Some(frame(self.epoch)), true, at);
             while self.seen < at + self.taken_before {
                 self.seen += REFRESH;
             }
@@ -397,10 +397,10 @@ mod tests {
     fn a_window_that_hid_forgets_its_commits() {
         let now = Instant::now();
         let mut commits = Commits::default();
-        let before = commits.presents(Some(frame(1)), true, now);
+        let before = commits.on_present(Some(frame(1)), true, now);
         commits.unmapped();
         assert!(!commits.taken(before.callback, now));
-        let after = commits.presents(Some(frame(2)), true, now);
+        let after = commits.on_present(Some(frame(2)), true, now);
         assert!(!commits.taken(before.callback, now));
         assert!(commits.taken(after.callback, now));
     }
@@ -488,7 +488,7 @@ mod tests {
                 if let Some((started, due)) =
                     draws.take_if(|(started, _)| *started + built + drawn <= now)
                 {
-                    let commit = commits.presents(Some(frame(epoch)), true, at(now));
+                    let commit = commits.on_present(Some(frame(epoch)), true, at(now));
                     let ready = now + on_gpu;
                     let replaced = waits.replace(Waits {
                         started,
@@ -514,7 +514,7 @@ mod tests {
                         hold => {
                             assert_eq!(hold, FrameHold::Free);
                             assert_eq!(draws, None, "the renderer has a frame: {self:?}");
-                            let start = commits.frame_starts(false, at(now)).start;
+                            let start = commits.start_frame(false, at(now)).start;
                             epoch += 1;
                             builds = Some((now, start.and_then(|start| start.due)));
                         }
@@ -646,7 +646,7 @@ mod tests {
         let mut commits = Commits::default();
         let wanted = Some(start);
         assert_eq!(commits.hold(true, wanted, start), FrameHold::Free);
-        let first = commits.presents(Some(frame(1)), true, start);
+        let first = commits.on_present(Some(frame(1)), true, start);
         for wanted in [wanted, None] {
             let hold = commits.hold(true, wanted, start);
             assert_eq!(hold, FrameHold::Until(start + HOLD_GRACE), "{wanted:?}");
@@ -654,8 +654,8 @@ mod tests {
         let now = start + HOLD_GRACE;
         assert_eq!(commits.hold(false, wanted, now), FrameHold::Compositor);
         assert_eq!(commits.hold(true, wanted, now), FrameHold::Free, "given up");
-        commits.frame_starts(false, now);
-        let second = commits.presents(Some(frame(2)), true, now);
+        commits.start_frame(false, now);
+        let second = commits.on_present(Some(frame(2)), true, now);
         let hold = commits.hold(true, wanted, now);
         assert_eq!(hold, FrameHold::Until(now + grace(1)));
         commits.taken(first.callback, now);
@@ -678,7 +678,7 @@ mod tests {
     fn a_frame_waits_for_one_that_is_not_committed_for_a_grace() {
         let start = Instant::now();
         let mut commits = Commits::default();
-        commits.frame_starts(false, start);
+        commits.start_frame(false, start);
         commits.turns.sent(frame(1));
         for wanted in [Some(start), None] {
             let hold = commits.hold(true, wanted, start);
@@ -696,7 +696,7 @@ mod tests {
         let now = Instant::now();
         let mut commits = Commits::default();
         let [first, second] = [1, 2].map(|epoch| {
-            let commit = commits.presents(Some(frame(epoch)), true, now);
+            let commit = commits.on_present(Some(frame(epoch)), true, now);
             commits.taken(commit.callback, now);
             commit.feedback.expect("the compositor tells")
         });
@@ -742,7 +742,7 @@ mod tests {
         // The window's thread has been busy since.
         let now = taken + REFRESH * 3;
         assert!(commits.tick_has_room(now, REFRESH), "the animation goes on");
-        let tick = commits.presents(Some(frame(window.epoch)), true, now);
+        let tick = commits.on_present(Some(frame(window.epoch)), true, now);
         let soon = now + REFRESH / 4;
         let has_room = commits.tick_has_room(soon, REFRESH);
         assert!(!has_room, "the compositor has not taken the one before");
@@ -782,7 +782,7 @@ mod tests {
             }
             window.now += REFRESH * 5;
             let starts = window.starts();
-            window.commits.frame_starts(false, starts);
+            window.commits.start_frame(false, starts);
             let has_room = window.commits.tick_has_room(starts + ms(asks), REFRESH);
             assert_eq!(has_room, ticks, "{work} ms, after {asks} ms");
         }
@@ -838,11 +838,11 @@ mod tests {
                 window.draws(ms(3));
             }
             let starts = window.starts();
-            window.commits.frame_starts(false, starts);
+            window.commits.start_frame(false, starts);
             window.epoch += 1;
             let frame = frame(window.epoch);
             window.commits.turns.sent(frame);
-            let commit = window.commits.presents(Some(frame), true, starts + ms(3));
+            let commit = window.commits.on_present(Some(frame), true, starts + ms(3));
             window.seen += REFRESH;
             let feedback = commit.feedback.expect("asked");
             let _ = window.commits.seen(feedback, window.seen, window.period);
@@ -865,7 +865,7 @@ mod tests {
             let mut window = Shown::after(1, ms(1), ms(2), Some(period));
             let seen = window.seen;
             window.hears(seen);
-            let begun = window.commits.frame_starts(saves, seen);
+            let begun = window.commits.start_frame(saves, seen);
             assert_eq!(
                 (begun.pace, begun.paced),
                 (Some(FramePace::of(period, saves)), true)

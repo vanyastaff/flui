@@ -686,12 +686,12 @@ impl TextInputClient {
         {
             previous.disable();
             previous.commit();
-            previous.last_word().borrow_mut().is_reset();
+            previous.last_word().borrow_mut().on_reset();
         }
         self.enabled.set(false);
         self.input_method_leaves();
         let field = self.focused();
-        (wire.last_word().borrow_mut()).is_entered(field.as_ref());
+        (wire.last_word().borrow_mut()).on_entered(field.as_ref());
         self.since.set(None);
         if !wire.enable_resets() {
             // It may be as it was when it left a window last: KWin keeps it enabled,
@@ -729,7 +729,7 @@ impl TextInputClient {
         let left = self.wire.borrow_mut().take();
         drop(left);
         let field = self.focused();
-        (wire.last_word().borrow_mut()).is_left(field.as_ref());
+        (wire.last_word().borrow_mut()).on_left(field.as_ref());
         self.enabled.set(false);
         self.input_method_leaves();
         let _ = self.edit(|session| apply(session, Pending::default()));
@@ -844,7 +844,7 @@ impl TextInputClient {
             pending.preedit = None;
         }
         if pending.composed().is_some() {
-            next.is_sent();
+            next.on_sent();
         }
         let current = wire.commits() == serial;
         let session = self.session.get();
@@ -854,7 +854,7 @@ impl TextInputClient {
             let client = this.upgrade();
             let ended = toward.has_ended_in(edit);
             if ended && pending.commit.is_none() {
-                applied.follows_ended();
+                applied.mark_ended();
             }
             if applied.is_ended()
                 && let Some(client) = &client
@@ -863,13 +863,13 @@ impl TextInputClient {
                 return;
             }
             apply(edit, if ended { pending.past_ended() } else { pending });
-            applied.is_applied(edit);
+            applied.on_applied(edit);
             if current && let Some(client) = client {
                 client.answer(session, edit);
             }
         });
         if !accepted {
-            next.is_refused();
+            next.on_refused();
         }
         self.restatus_if_due();
     }
@@ -938,7 +938,7 @@ impl TextInputClient {
             wire.commit();
         }
         self.pending_restatus.set(false);
-        wire.last_word().borrow_mut().is_reset();
+        wire.last_word().borrow_mut().on_reset();
         self.enabled_at.set(Some(next_commit(wire)));
         self.heard.set(false);
         self.content.set(Some(content));
@@ -1162,7 +1162,7 @@ impl MirrorHost for TextInputClient {
         if let Some(wire) = self.wire() {
             // The input method is reset by the next `enable`, or told here that no
             // field takes text.
-            wire.last_word().borrow_mut().is_reset();
+            wire.last_word().borrow_mut().on_reset();
             if self.enabled.replace(false) {
                 wire.disable();
                 wire.commit();

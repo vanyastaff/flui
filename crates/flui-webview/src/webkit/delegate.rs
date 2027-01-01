@@ -44,8 +44,8 @@ define_class!(
     // SAFETY: the method is of the protocol's signature.
     unsafe impl WKScriptMessageHandler for Delegate {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn hears(&self, _: &WKUserContentController, said: &WKScriptMessage) {
-            self.told("didReceiveScriptMessage:", |page| page.hears(said));
+        fn did_receive_script_message(&self, _: &WKUserContentController, said: &WKScriptMessage) {
+            self.told("didReceiveScriptMessage:", |page| page.on_script_message(said));
         }
     }
 
@@ -99,41 +99,59 @@ define_class!(
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn begins(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
-            self.told("didStartProvisionalNavigation:", |page| page.begins(navigation));
+        fn did_start_provisional_navigation(
+            &self,
+            _: &AnyObject,
+            navigation: Option<&WKNavigation>,
+        ) {
+            self.told("didStartProvisionalNavigation:", |page| {
+                page.on_navigation_started(navigation);
+            });
         }
 
         #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
-        fn is_sent_on(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
+        fn did_receive_server_redirect(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
             self.told("didReceiveServerRedirectForProvisionalNavigation:", |page| {
-                page.is_sent_on(navigation);
+                page.on_navigation_redirected(navigation);
             });
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn comes(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
-            self.told("didCommitNavigation:", |page| page.comes(navigation));
+        fn did_commit_navigation(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
+            self.told("didCommitNavigation:", |page| page.on_navigation_committed(navigation));
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
-        fn is_there(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
-            self.told("didFinishNavigation:", |page| page.is_there(navigation));
+        fn did_finish_navigation(&self, _: &AnyObject, navigation: Option<&WKNavigation>) {
+            self.told("didFinishNavigation:", |page| page.on_navigation_finished(navigation));
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn fails(&self, _: &AnyObject, navigation: Option<&WKNavigation>, error: &NSError) {
-            self.told("didFailNavigation:", |page| page.fails(navigation, error));
+        fn did_fail_navigation(
+            &self,
+            _: &AnyObject,
+            navigation: Option<&WKNavigation>,
+            error: &NSError,
+        ) {
+            self.told("didFailNavigation:", |page| page.on_navigation_failed(navigation, error));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn never_comes(&self, _: &AnyObject, navigation: Option<&WKNavigation>, error: &NSError) {
-            self.told("didFailProvisionalNavigation:", |page| page.fails(navigation, error));
+        fn did_fail_provisional_navigation(
+            &self,
+            _: &AnyObject,
+            navigation: Option<&WKNavigation>,
+            error: &NSError,
+        ) {
+            self.told("didFailProvisionalNavigation:", |page| {
+                page.on_navigation_failed(navigation, error);
+            });
         }
 
         /// A server's certificate is judged by the system, and a name or a certificate of the
         /// user's is not given.
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
-        fn is_asked_who(
+        fn did_receive_authentication_challenge(
             &self,
             _: &AnyObject,
             challenge: &NSURLAuthenticationChallenge,
@@ -162,8 +180,8 @@ define_class!(
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-        fn has_ended(&self, _: &AnyObject) {
-            self.told("webViewWebContentProcessDidTerminate:", Page::has_ended);
+        fn web_content_process_did_terminate(&self, _: &AnyObject) {
+            self.told("webViewWebContentProcessDidTerminate:", Page::on_process_ended);
         }
     }
 
@@ -172,7 +190,7 @@ define_class!(
     impl Delegate {
         /// No window: the page goes there itself, or does not.
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn opens_a_window(
+        fn create_web_view(
             &self,
             _: &AnyObject,
             _: &AnyObject,
@@ -187,7 +205,12 @@ define_class!(
         /// the application has no menu for it.
         #[cfg(target_os = "ios")]
         #[unsafe(method(webView:contextMenuConfigurationForElement:completionHandler:))]
-        fn wants_a_menu(&self, _: &AnyObject, _: &AnyObject, decide: &Decide<*mut AnyObject>) {
+        fn context_menu_configuration(
+            &self,
+            _: &AnyObject,
+            _: &AnyObject,
+            decide: &Decide<*mut AnyObject>,
+        ) {
             os_entry(
                 "contextMenuConfigurationForElement:",
                 decide,
@@ -197,7 +220,7 @@ define_class!(
         }
 
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
-        fn wants_the_camera(
+        fn request_media_capture_permission(
             &self,
             _: &AnyObject,
             _: &AnyObject,
@@ -209,7 +232,7 @@ define_class!(
         }
 
         #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
-        fn wants_the_motion(
+        fn request_motion_permission(
             &self,
             _: &AnyObject,
             _: &AnyObject,
@@ -221,7 +244,7 @@ define_class!(
 
         /// From macOS 27 and iOS 27: before them a script of the engine's answers the page.
         #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
-        fn wants_the_place(
+        fn request_geolocation_permission(
             &self,
             _: &AnyObject,
             _: &AnyObject,

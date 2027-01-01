@@ -47,6 +47,13 @@ are named by `name()`, a `SlotName`.
 - **Names.** A constructor that can fail is `try_new`. A context is bound as `ctx`. A description
   type's builder method has the bare name, without `with_` (ADR-0325; what keeps `with_` is in
   [extending](../extending.md#a-widgets-constructor-and-names)).
+- **A method's name says whether it asks or acts.** `is_`, `has_`, `can_` and `was_` only answer. What
+  changes state is a command (`seek_to`, `mark_untold`), a value taken over is `set_…`, and a fact
+  another party reports is `on_…` (`on_late_frame`), not a story about the receiver (`goes_to`,
+  `is_told`). A method an Objective-C protocol calls takes its selector's name
+  (`did_commit_navigation`).
+- **A type's name is a noun** that reads without its module's path: `FrameRequestOutcome`, not a
+  participle alone (`Settled`, `Placed`). A wrapper over any `T` may keep one (`Pooled<T>`).
 - **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin, and a
   debug check of a caller's contract says what the caller did; libraries return `thiserror` types,
   applications use `anyhow` ([policy](../PANIC-POLICY.md)).

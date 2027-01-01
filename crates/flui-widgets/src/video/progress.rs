@@ -264,7 +264,7 @@ impl Bar {
     }
 
     /// The bar is painted over `width` pixels, and is to be as it is now if that is another width.
-    fn is_as_wide_as(self: &Rc<Self>, width: f64) {
+    fn set_width(self: &Rc<Self>, width: f64) {
         if self.width.replace(width).to_bits() != width.to_bits() {
             self.comes_to_now();
         }
@@ -351,7 +351,7 @@ impl fmt::Debug for BarPainter {
 impl CustomPainter for BarPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let (size, ratio) = (ctx.size(), ctx.device_pixel_ratio().get());
-        self.bar.is_as_wide_as(size.width * ratio);
+        self.bar.set_width(size.width * ratio);
         let (played, there, _) = self.bar.drawn.get().look(size.width * ratio);
         let (played, there) = (played / ratio, there / ratio);
         for (from, to, opacity) in [

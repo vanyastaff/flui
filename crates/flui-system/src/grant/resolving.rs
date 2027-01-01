@@ -224,7 +224,7 @@ impl ResolveState {
     }
 
     /// The resolve waits in `slot`'s queue under `ticket`.
-    pub(super) fn waits_in(&self, slot: &Rc<SandboxSlot>, ticket: u64) {
+    pub(super) fn wait_in(&self, slot: &Rc<SandboxSlot>, ticket: u64) {
         self.waiting.set(Some((Rc::downgrade(slot), ticket)));
     }
 
