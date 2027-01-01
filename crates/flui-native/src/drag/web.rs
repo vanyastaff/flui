@@ -724,6 +724,8 @@ fn page_draggable(canvas: &web_sys::HtmlCanvasElement) -> bool {
 #[cfg(target_arch = "wasm32")]
 struct HtmlCanvasDrag {
     source: Rc<WebDragSource>,
+    transfer: Rc<WebTransfer>,
+    hover: Hover,
     canvas: web_sys::HtmlCanvasElement,
     was_draggable: bool,
 }
@@ -739,6 +741,9 @@ impl CanvasDrag for HtmlCanvasDrag {
     }
 
     fn retire(&self) {
+        if let Some((id, _)) = self.hover.take() {
+            self.transfer.close_offer(id);
+        }
         self.source.retire();
         self.canvas.set_draggable(self.was_draggable);
     }
@@ -959,7 +964,7 @@ fn register(
             }),
         )?;
     }
-    for kind in ["pointerup", "pointercancel"] {
+    for kind in ["pointerup", "pointercancel", "lostpointercapture"] {
         let source = Rc::clone(&source);
         registration.listen(
             canvas.as_ref(),
@@ -972,6 +977,35 @@ fn register(
                 }
             }),
         )?;
+    }
+    if let Some(window) = web_sys::window() {
+        let source = Rc::clone(&source);
+        registration.listen(
+            window.as_ref(),
+            "blur",
+            Rc::new(move |_: web_sys::Event| {
+                source.pressed.set(false);
+                if matches!(*source.outgoing.borrow(), Outgoing::Waiting(_)) {
+                    source.end(OsDragEnd::Cancelled);
+                }
+            }),
+        )?;
+        if let Some(document) = window.document() {
+            let source = Rc::clone(&source);
+            let doc = document.clone();
+            registration.listen(
+                document.as_ref(),
+                "visibilitychange",
+                Rc::new(move |_: web_sys::Event| {
+                    if doc.hidden() {
+                        source.pressed.set(false);
+                        if matches!(*source.outgoing.borrow(), Outgoing::Waiting(_)) {
+                            source.end(OsDragEnd::Cancelled);
+                        }
+                    }
+                }),
+            )?;
+        }
     }
     {
         let (transfer, source) = (Rc::clone(transfer), Rc::clone(&source));
@@ -1014,6 +1048,8 @@ fn register(
     }
     Ok(HtmlCanvasDrag {
         source,
+        transfer: Rc::clone(transfer),
+        hover,
         canvas: canvas.clone(),
         was_draggable: page_draggable(canvas),
     })

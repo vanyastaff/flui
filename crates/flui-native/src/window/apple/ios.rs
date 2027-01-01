@@ -1311,7 +1311,7 @@ impl FluiView {
         phase: TouchPhase,
         event: Option<&UIEvent>,
     ) {
-        let mut any = false;
+        let mut batch = Vec::with_capacity(touches.count());
         for touch in touches {
             let current_window = self.window();
             let in_window = current_window.as_ref().is_some_and(|current| {
@@ -1328,39 +1328,77 @@ impl FluiView {
                 }
                 continue;
             }
-            let events = self.ivars().input.borrow_mut().touch(&touch, phase, event);
-            for event in events {
-                match &event {
-                    PlatformInput::Pointer(PointerEvent::Enter(signal))
-                        if signal.pointer.kind
-                            == flui_platform::input::pointer::PointerKind::Mouse =>
-                    {
-                        self.delivery().report_hover(true);
-                    }
-                    PlatformInput::Pointer(PointerEvent::Leave(signal))
-                        if signal.pointer.kind
-                            == flui_platform::input::pointer::PointerKind::Mouse =>
-                    {
-                        self.delivery().report_hover(false);
-                    }
-                    _ => {}
+            let assembled = self.ivars().input.borrow_mut().touch(&touch, phase, event);
+            if !assembled.is_empty() {
+                batch.push(assembled);
+            }
+        }
+        let events: Vec<PlatformInput> = if batch.len() > 1 {
+            crate::input::assembly::framed(
+                batch
+                    .into_iter()
+                    .map(crate::input::assembly::Assembled::from_vec),
+            )
+            .into_iter()
+            .collect()
+        } else {
+            batch.into_iter().flatten().collect()
+        };
+        let mut any = false;
+        for event in events {
+            let mut ups = Vec::new();
+            let mut inspect = |pointer_event: &PointerEvent| match pointer_event {
+                PointerEvent::Enter(signal)
+                    if signal.pointer.kind == flui_platform::input::pointer::PointerKind::Mouse =>
+                {
+                    self.delivery().report_hover(true);
                 }
-                let up = match &event {
-                    PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
-                    _ => None,
-                };
-                let mut failure = flui_foundation::panic::FirstPanic::new();
-                let result = failure.contain(|| self.delivery().dispatch_input(event));
-                any |= result.is_some_and(|result| result.default_prevented);
-                if let (Some(press), Some(released)) = (up, self.ivars().released.get()) {
+                PointerEvent::Leave(signal)
+                    if signal.pointer.kind == flui_platform::input::pointer::PointerKind::Mouse =>
+                {
+                    self.delivery().report_hover(false);
+                }
+                PointerEvent::Up(up) => {
+                    if let Some(press) = up.press() {
+                        ups.push(press);
+                    }
+                }
+                _ => {}
+            };
+            match &event {
+                PlatformInput::Pointer(pointer_event) => inspect(pointer_event),
+                PlatformInput::PointerFrame(frame) => {
+                    for pointer_event in frame.events() {
+                        inspect(pointer_event);
+                    }
+                }
+                _ => {}
+            }
+            let mut failure = flui_foundation::panic::FirstPanic::new();
+            let result = failure.contain(|| self.delivery().dispatch_input(event));
+            any |= result.is_some_and(|result| result.default_prevented);
+            if let Some(released) = self.ivars().released.get() {
+                for press in ups {
                     failure.contain(|| released(press));
                 }
-                failure.resume();
             }
+            failure.resume();
         }
         if any {
             self.request_input_frame();
         }
+    }
+
+    /// Cancel all open contacts and trackpad gestures on scene deactivation.
+    fn focus_lost(&self) {
+        let cancels = self.ivars().input.borrow_mut().focus_lost();
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        for cancel in cancels {
+            failure.contain(|| {
+                let _ = self.delivery().dispatch_input(cancel);
+            });
+        }
+        failure.resume();
     }
 
     /// Convert what an indirect gesture's `recognizer` reports and dispatch
@@ -2459,7 +2497,9 @@ impl IOSWindow {
         if matches!(observation, Inactive | Background | Detached)
             && let Some(marker) = MainThreadMarker::new()
         {
-            self.native.get(marker).view.stop_key_repeat();
+            let view = &self.native.get(marker).view;
+            view.stop_key_repeat();
+            failure.contain(|| view.focus_lost());
             failure.contain(|| self.locks.withdraw(self.id, marker));
         }
         if matches!(observation, Background | Detached) {
