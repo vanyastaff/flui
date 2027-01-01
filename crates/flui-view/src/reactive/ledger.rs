@@ -1386,7 +1386,7 @@ mod tests {
             // The next build drops what it no longer reads, the released source's edge with it.
             build(&mut ledger, reader, &[3, 0]);
             assert_eq!(list(&ledger, reader), [3, 0]);
-            assert!(ledger.readers_of(1).is_empty());
+            assert_eq!(ledger.readers_of(1), []);
         }
     }
 

@@ -774,7 +774,7 @@ fn a_released_render_object_is_lent_once_and_leaves_with_its_subtree() {
                 1,
                 "the row and its child are gone"
             );
-            assert!(owner.render_tree().children(top).is_empty());
+            assert_eq!(owner.render_tree().children(top), []);
         });
     }
 }
@@ -785,11 +785,11 @@ fn a_render_object_whose_release_panics_stays_in_the_tree() {
     use std::any::TypeId;
 
     let (cell, _top, row, log) = cell_with_a_row();
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = flui_foundation::panic::catch(|| {
         cell.release_render_object(row, TypeId::of::<Dropped>(), &mut |_| {
             panic!("the release panics")
         })
-    }));
+    });
     assert!(caught.is_err());
     assert_eq!(cell.with(|owner| owner.render_tree().len()), 3);
     assert!(log.borrow().is_empty(), "nothing was dropped");
@@ -853,5 +853,5 @@ fn a_node_whose_boundary_answer_panics_is_never_attached() {
     });
     assert!(inserted.is_err());
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
-    cell.with(|owner| assert!(owner.render_tree().children(top).is_empty()));
+    cell.with(|owner| assert_eq!(owner.render_tree().children(top), []));
 }
