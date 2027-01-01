@@ -5,22 +5,6 @@
 //! handles live in the app's overlay and follow their ends through layer
 //! links, so every touch below lands where a handle is painted.
 //!
-//! The tests run on the scenario tester, except six that stay on the widget
-//! harness (`HarnessScene`), each for a read the tester does not give:
-//!
-//! - the three that make a controller listener panic during the input
-//!   (`a_panic_on_the_last_drag_move_still_ends_the_drag`,
-//!   `a_panic_on_a_long_press_release_still_ends_the_press`,
-//!   `a_panic_on_the_long_press_selection_still_claims_the_contact`) deliver
-//!   a pointer event at a sample time of their own and take the panic the
-//!   input path may raise, which `Tester::perform` neither sends nor takes;
-//! - the three that read a magnifier (`a_handle_drag_shows_the_magnifier_over_the_dragged_end`,
-//!   `a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks`,
-//!   `a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier`)
-//!   read the rectangle each backdrop-filter layer enlarges (`Frame::layers`
-//!   names the layer kinds only, `crates/flui-testing/src/frame/layers.rs:12`),
-//!   the haptic actuator's feedback and the field's text selection in
-//!   the accessibility tree (`Tester::snapshot` has no text-selection read).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,6 +12,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_interaction::focus::FocusNode;
+use flui_layer::Layer;
 use flui_objects::{RenderEditable, RenderFollowerLayer, RenderParagraph};
 use flui_painting::typography::TextStyle;
 use flui_platform::input::pointer::{
@@ -37,19 +22,18 @@ use flui_platform::input::pointer::{
 use flui_platform::{EventTime, TargetPlatform};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
-use flui_testing::replay::{PointerScript, TouchScript};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, BuildContext, ViewExt};
 use flui_widgets::{
     CaretHandle, Column, DefaultSelectionControls, EditableText, Focus, HandleInfo, HandleSide,
     SelectionHandles, Semantics, SizedBox, Text, TextEditingController, WidgetsApp,
 };
 
-use crate::common::{LaidOut, lay_out, tight};
-use flui_testing::scenario::HeldPointer;
-
 const WORDS: &str = "alpha beta gamma";
+
+/// The time of one frame.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// Handles that note each one they build, as a square.
 #[derive(Clone, Default)]
@@ -112,13 +96,15 @@ fn window() -> TestWindow {
     TestWindow::new(WindowSpec::new(400, 300))
 }
 
-/// The scenario tester's scene.
+/// A field in a mounted app, and what its tests hold of it.
 struct Scene {
     t: Tester,
     controller: TextEditingController,
     field_focus: Rc<FocusNode>,
     elsewhere: Rc<FocusNode>,
     marked: Marked,
+    /// The selection controls over the field, if any.
+    controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
 }
 
 impl Scene {
@@ -132,6 +118,14 @@ impl Scene {
     }
 
     fn with(configure: impl FnOnce(EditableText) -> EditableText) -> Self {
+        Self::under(None, configure)
+    }
+
+    /// The same under `controls`, when some.
+    fn under(
+        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
+        configure: impl FnOnce(EditableText) -> EditableText,
+    ) -> Self {
         let controller = TextEditingController::with_text(WORDS);
         let field_focus = FocusNode::with_debug_label("field");
         let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -141,7 +135,7 @@ impl Scene {
             &field_focus,
             &elsewhere,
             &marked,
-            None,
+            controls,
             configure,
         );
         Self {
@@ -150,6 +144,7 @@ impl Scene {
             field_focus,
             elsewhere,
             marked,
+            controls,
         }
     }
 
@@ -161,7 +156,7 @@ impl Scene {
             &self.field_focus,
             &self.elsewhere,
             &self.marked,
-            None,
+            self.controls,
             configure,
         );
         self.t.replace_root(app);
@@ -272,106 +267,6 @@ fn width_of(words: &str) -> f64 {
         .width;
     t.finish();
     width
-}
-
-/// The widget harness's scene, for the tests that stay on it.
-struct HarnessScene {
-    laid: LaidOut,
-    controller: TextEditingController,
-    field_focus: Rc<FocusNode>,
-    elsewhere: Rc<FocusNode>,
-    marked: Marked,
-    /// The selection controls over the field, if any.
-    controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
-}
-
-impl HarnessScene {
-    /// A field over [`WORDS`] in an app with an overlay, whose tap shows
-    /// `caret` and whose handles are [`Marked`], beside a focusable box.
-    fn over(caret: CaretHandle) -> Self {
-        Self::build(None, |field| field.caret_handle(caret))
-    }
-
-    /// A scene under `controls` when some.
-    fn build(
-        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
-        configure: impl FnOnce(EditableText) -> EditableText,
-    ) -> Self {
-        let controller = TextEditingController::with_text(WORDS);
-        let field_focus = FocusNode::with_debug_label("field");
-        let elsewhere = FocusNode::with_debug_label("elsewhere");
-        let marked = Marked::default();
-        let mut scene = Self {
-            laid: lay_out(SizedBox::shrink(), tight(400.0, 300.0)),
-            controller,
-            field_focus,
-            elsewhere,
-            marked,
-            controls,
-        };
-        scene.rebuild(configure);
-        scene
-    }
-
-    /// Builds the app again around the same controller, focus nodes and
-    /// handles, so the field updates in place.
-    fn rebuild(&mut self, configure: impl FnOnce(EditableText) -> EditableText) {
-        let field = EditableText::new(self.controller.clone(), Rc::clone(&self.field_focus))
-            .text_style(style())
-            .handles(self.marked.clone())
-            // The rows count the handles' followers; the toolbar would add one.
-            .no_menu();
-        let page = Column::new((
-            SizedBox::new(400.0, 40.0).child(configure(field)),
-            Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&self.elsewhere)),
-        ))
-        .boxed();
-        let page = match self.controls {
-            Some(controls) => controls(DefaultSelectionControls::new(page)).boxed(),
-            None => page,
-        };
-        self.laid.pump_widget(WidgetsApp::new(page));
-        self.laid.pump();
-    }
-
-    fn editable(&self) -> flui_foundation::RenderId {
-        self.laid.find_all_by_render_type("RenderEditable")[0]
-    }
-
-    /// The point `width` along the field's text, at the line's middle.
-    fn along(&self, width: f64) -> Offset<f64> {
-        let editable = self.editable();
-        let height = self.laid.size(editable).height;
-        self.laid.absolute_offset(editable) + Offset::new(width, height / 2.0)
-    }
-
-    /// The middle of the handle under the end `width` along the line: its
-    /// top centre is at the bottom of the caret there.
-    fn handle_at(&self, width: f64) -> Offset<f64> {
-        self.laid.absolute_offset(self.editable())
-            + Offset::new(width, self.marked.line_height() + Scene::HANDLE / 2.0)
-    }
-
-    /// The handles in the overlay.
-    fn handles(&self) -> usize {
-        self.laid
-            .find_all_by_render_type("RenderFollowerLayer")
-            .len()
-    }
-
-    fn settle(&mut self) {
-        for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
-        }
-    }
-
-    fn tap(&mut self, at: Offset<f64>) {
-        self.laid.replay(&PointerScript::tap(at));
-        self.settle();
-    }
-    fn selection(&self) -> std::ops::Range<usize> {
-        self.controller.selection()
-    }
 }
 
 /// Where the text after `prefix` begins: a paragraph's width leaves out
@@ -814,9 +709,10 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
 
-    let mut scene = HarnessScene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
+    let mut scene = Scene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
     let caret = start_of("alpha ");
-    scene.tap(scene.along(caret));
+    let at = scene.along(caret);
+    scene.tap(at);
     assert_eq!(scene.handles(), 1);
 
     let armed = Rc::new(std::cell::Cell::new(true));
@@ -833,21 +729,22 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
         }
     }));
     let from = scene.handle_at(caret);
-    let shift = |prefix: &str| from + Offset::new(start_of(prefix) - caret, 0.0);
+    let shift = |prefix: &str| shifted(from, start_of(prefix) - caret);
     let info = PointerSource::new(
         PointerId::try_from(5_u64).expect("a nonzero id"),
         PointerKind::Touch,
     );
     let held = PointerButtons::only(PointerButton::PRIMARY);
-    let sample = |millis: u64, at: Offset<f64>| {
+    let sample = |millis: u64, at: LogicalPoint| {
         PointerSample::new(
             EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
+            PointerPosition::try_new(Point::new(at.x, at.y)).expect("finite"),
         )
     };
     scene
-        .laid
-        .dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+        .t
+        .platform()
+        .pointer(PointerEvent::Down(PointerPress::new(
             info,
             PointerButton::PRIMARY,
             PointerButtons::NONE,
@@ -855,8 +752,9 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
         )));
     for (millis, prefix) in [(16, "alpha bet"), (32, "alpha beta")] {
         scene
-            .laid
-            .dispatch_pointer_event(&PointerEvent::Move(PointerMove::new(
+            .t
+            .platform()
+            .pointer(PointerEvent::Move(PointerMove::new(
                 info,
                 held,
                 sample(millis, shift(prefix)),
@@ -864,8 +762,9 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
     }
     let released = flui_foundation::panic::catch(|| {
         scene
-            .laid
-            .dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+            .t
+            .platform()
+            .pointer(PointerEvent::Up(PointerRelease::new(
                 info,
                 PointerButton::PRIMARY,
                 held,
@@ -881,9 +780,10 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
     assert_eq!(scene.controller.caret_byte_offset(), 11);
     // The timer's run starts on the frame after it was started.
     scene.settle();
-    scene.laid.pump_for(Duration::from_millis(1200));
+    scene.t.pump_for(Duration::from_millis(1200));
     scene.settle();
     assert_eq!(scene.handles(), 0, "the ended drag lets its time run out");
+    scene.t.finish_unchecked("a listener panicked on purpose");
 }
 
 /// A long press whose release lands over another word ends though the
@@ -900,7 +800,7 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
 pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     use flui_foundation::Listenable;
 
-    let mut scene = HarnessScene::over(CaretHandle::NEVER);
+    let mut scene = Scene::over(CaretHandle::NEVER);
     let armed = Rc::new(std::cell::Cell::new(true));
     let fired = Rc::new(std::cell::Cell::new(false));
     let watched = scene.controller.clone();
@@ -918,21 +818,23 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
         PointerId::try_from(6_u64).expect("a nonzero id"),
         PointerKind::Touch,
     );
-    let sample = |millis: u64, at: Offset<f64>| {
+    let sample = |millis: u64, at: LogicalPoint| {
         PointerSample::new(
             EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
+            PointerPosition::try_new(Point::new(at.x, at.y)).expect("finite"),
         )
     };
+    let start = scene.along(start_of("alpha be"));
     scene
-        .laid
-        .dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+        .t
+        .platform()
+        .pointer(PointerEvent::Down(PointerPress::new(
             info,
             PointerButton::PRIMARY,
             PointerButtons::NONE,
-            sample(0, scene.along(start_of("alpha be"))),
+            sample(0, start),
         )));
-    scene.laid.pump_for(Duration::from_millis(1000));
+    scene.t.pump_for(Duration::from_millis(1000));
     assert_eq!(
         scene.controller.selection(),
         6..10,
@@ -941,8 +843,9 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     let gamma = scene.along(start_of("alpha beta ga"));
     let released = flui_foundation::panic::catch(|| {
         scene
-            .laid
-            .dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+            .t
+            .platform()
+            .pointer(PointerEvent::Up(PointerRelease::new(
                 info,
                 PointerButton::PRIMARY,
                 PointerButtons::only(PointerButton::PRIMARY),
@@ -957,6 +860,7 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     listener.detach();
     scene.settle();
     assert_eq!(scene.handles(), 2, "the ended press shows its handles");
+    scene.t.finish_unchecked("a listener panicked on purpose");
 }
 
 /// A long press keeps its contact though the controller's listener panics
@@ -982,7 +886,7 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
 
-    let mut scene = HarnessScene::over(CaretHandle::NEVER);
+    let mut scene = Scene::over(CaretHandle::NEVER);
     let armed = Rc::new(std::cell::Cell::new(true));
     let fired = Rc::new(std::cell::Cell::new(false));
     let watched = scene.controller.clone();
@@ -1002,23 +906,24 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
         PointerKind::Touch,
     );
     let held = PointerButtons::only(PointerButton::PRIMARY);
-    let sample = |millis: u64, at: Offset<f64>| {
+    let sample = |millis: u64, at: LogicalPoint| {
         PointerSample::new(
             EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
+            PointerPosition::try_new(Point::new(at.x, at.y)).expect("finite"),
         )
     };
     let press = scene.along(start_of("alpha be"));
     scene
-        .laid
-        .dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+        .t
+        .platform()
+        .pointer(PointerEvent::Down(PointerPress::new(
             info,
             PointerButton::PRIMARY,
             PointerButtons::NONE,
             sample(0, press),
         )));
     let pressed = flui_foundation::panic::catch(|| {
-        scene.laid.pump_for(Duration::from_millis(1000));
+        scene.t.pump_for(Duration::from_millis(1000));
     });
     // Whether the panic reaches here or the frame contains it, the listener
     // failed on the pressed word.
@@ -1028,16 +933,18 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
     let gamma = scene.along(start_of("alpha beta ga"));
     for (millis, at) in [(1016, gamma), (1032, gamma)] {
         scene
-            .laid
-            .dispatch_pointer_event(&PointerEvent::Move(PointerMove::new(
+            .t
+            .platform()
+            .pointer(PointerEvent::Move(PointerMove::new(
                 info,
                 held,
                 sample(millis, at),
             )));
     }
     scene
-        .laid
-        .dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+        .t
+        .platform()
+        .pointer(PointerEvent::Up(PointerRelease::new(
             info,
             PointerButton::PRIMARY,
             held,
@@ -1046,6 +953,7 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
     scene.settle();
     assert_eq!(scene.controller.selection(), 6..16, "beta through gamma");
     assert_eq!(scene.handles(), 2);
+    scene.t.finish_unchecked("a listener panicked on purpose");
 }
 
 /// An edit the long press's own selection provokes in a controller listener
@@ -1155,24 +1063,35 @@ pub(crate) fn shown_handles_follow_a_new_line_height() {
     scene.t.finish();
 }
 
-/// The magnifiers in the frame `laid` last painted, as the rectangle each
+/// A touch goes down at `from`, passes through `stops`, one a frame, and rests where the last one
+/// left it for two frames, so the text has published where the end it moves went.
+pub(crate) fn touch_and_rest(t: &mut Tester, from: LogicalPoint, stops: &[LogicalPoint]) {
+    let finger = HeldPointer::touch();
+    finger.press(t, from);
+    for &stop in stops {
+        t.pump_for(FRAME);
+        finger.move_to(t, stop);
+    }
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+}
+
+/// The magnifiers in the frame last presented, as the rectangle each
 /// enlarges, in the app's coordinates: each backdrop filter's bounds,
 /// moved by the layers up to the follower that places it, and by where
 /// that follower resolves.
-pub(crate) fn magnifiers(laid: &LaidOut) -> Vec<flui_foundation::geometry::Rect<f64>> {
-    magnified(laid)
-        .into_iter()
-        .map(|(loupe, _)| loupe)
-        .collect()
+pub(crate) fn magnifiers(t: &mut Tester) -> Vec<flui_foundation::geometry::Rect<f64>> {
+    magnified(t).into_iter().map(|(loupe, _)| loupe).collect()
 }
 
-/// The magnifiers in the frame `laid` last painted, as [`magnifiers`] reads
+/// The magnifiers in the frame last presented, as [`magnifiers`] reads
 /// them, each with the point in the app's coordinates that its centre shows.
-fn magnified(laid: &LaidOut) -> Vec<(flui_foundation::geometry::Rect<f64>, (f64, f64))> {
-    use flui_layer::{Layer, resolve_follower_transform};
+fn magnified(t: &mut Tester) -> Vec<(flui_foundation::geometry::Rect<f64>, (f64, f64))> {
+    use flui_layer::resolve_follower_transform;
     use flui_painting::paint::ImageFilter;
 
-    let tree = laid.layer_tree().expect("a painted frame");
+    let frame = t.frame();
+    let tree = frame.layer_tree().expect("a painted frame");
     let mut found = Vec::new();
     for (id, node) in tree.iter() {
         let Layer::BackdropFilter(filter) = node.layer() else {
@@ -1253,65 +1172,46 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 
     // What each magnifier showed at its centre in the last drag's last frame.
     let views = RefCell::new(Vec::new());
-    let drag_caret = |scene: &mut HarnessScene| {
+    let drag_caret = |scene: &mut Scene| {
         let caret = start_of("alpha ");
-        scene.tap(scene.along(caret));
+        let at = scene.along(caret);
+        scene.tap(at);
         let from = scene.handle_at(caret);
-        let to = from + Offset::new(start_of("alpha beta ") - caret, 0.0);
-        // The finger rests where it moved for two frames, so the field
-        // has published where the caret went before the last one.
-        let mut script = TouchScript::new("drag the caret handle").down(1, from);
-        for step in 1..=6_u32 {
-            let along = f64::from(step) / 6.0;
-            script = script
-                .wait(Duration::from_millis(16))
-                .move_to(1, from + (to - from) * along)
-                .frame();
-        }
-        let drag = script
-            .wait(Duration::from_millis(16))
-            .frame()
-            .wait(Duration::from_millis(16))
-            .frame()
-            .up(1)
-            .build()
-            .expect("a valid script");
-        let last = drag.steps().len() - 1;
-        let mut during = None;
-        let controller = scene.controller.clone();
-        scene.laid.replay_with(&drag, |laid, index| {
-            // The last frame before the release.
-            if index + 1 == last {
-                during = Some((magnifiers(laid), controller.caret_byte_offset()));
-                *views.borrow_mut() = magnified(laid);
-            }
-        });
+        let way = start_of("alpha beta ") - caret;
+        let stops = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|step| shifted(from, way * step / 6.0));
+        touch_and_rest(&mut scene.t, from, &stops);
+        let during = (
+            magnifiers(&mut scene.t),
+            scene.controller.caret_byte_offset(),
+        );
+        *views.borrow_mut() = magnified(&mut scene.t);
+        HeldPointer::touch().release(&mut scene.t);
         scene.settle();
-        (during.expect("the drag ran"), magnifiers(&scene.laid))
+        (during, magnifiers(&mut scene.t))
     };
 
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field.caret_handle(CaretHandle::on_tap())
-        });
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field.caret_handle(CaretHandle::on_tap())
+    });
     let ((shown, caret), after) = drag_caret(&mut scene);
     assert_eq!(shown.len(), 1, "one magnifier during the drag: {shown:?}");
-    let field = scene.laid.absolute_offset(scene.editable());
+    let field = scene.editable();
     let loupe = shown[0];
     assert_eq!((loupe.width(), loupe.height()), (78.0, 38.0));
-    let caret_x = field.dx + start_of(&WORDS[..caret]);
+    let caret_x = field.left() + start_of(&WORDS[..caret]);
     assert!(
         (loupe.center().x - caret_x).abs() < 0.5,
         "centred on the caret at {caret_x}: {loupe:?}"
     );
     assert!(
-        (loupe.bottom() - (field.dy - MagnifierInfo::GAP)).abs() < 0.5,
+        (loupe.bottom() - (field.top() - MagnifierInfo::GAP)).abs() < 0.5,
         "a gap above the line at {}: {loupe:?}",
-        field.dy
+        field.top()
     );
     assert!(after.is_empty(), "the release takes it: {after:?}");
 
-    let mut scene = HarnessScene::over(CaretHandle::on_tap());
+    scene.t.finish();
+    let mut scene = Scene::over(CaretHandle::on_tap());
     let ((shown, _), _) = drag_caret(&mut scene);
     assert_eq!(
         PlainMagnifier::for_platform(TargetPlatform::Unknown),
@@ -1321,22 +1221,22 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     assert!(shown.is_empty(), "a desktop shows none: {shown:?}");
 
     // The field's own choice wins over the scope's.
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field
-                .caret_handle(CaretHandle::on_tap())
-                .magnifier(PlainMagnifier::capsule())
-        });
+    scene.t.finish();
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field
+            .caret_handle(CaretHandle::on_tap())
+            .magnifier(PlainMagnifier::capsule())
+    });
     let ((shown, _), _) = drag_caret(&mut scene);
     let sizes = shown
         .iter()
         .map(|loupe| (loupe.width(), loupe.height()))
         .collect::<Vec<_>>();
     assert_eq!(sizes, [(80.0, 48.0)], "the field's own look");
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field.caret_handle(CaretHandle::on_tap()).no_magnifier()
-        });
+    scene.t.finish();
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field.caret_handle(CaretHandle::on_tap()).no_magnifier()
+    });
     let ((shown, _), _) = drag_caret(&mut scene);
     assert!(shown.is_empty(), "the field turned it off: {shown:?}");
 
@@ -1349,7 +1249,8 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
                 .boxed()
         }
     }
-    let mut scene = HarnessScene::build(Some(|c| c.magnifier(Squeezed)), |field| {
+    scene.t.finish();
+    let mut scene = Scene::under(Some(|c| c.magnifier(Squeezed)), |field| {
         field.caret_handle(CaretHandle::on_tap())
     });
     drag_caret(&mut scene);
@@ -1357,13 +1258,14 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     let [(loupe, (_, shows))] = views[..] else {
         panic!("one magnifier during the drag: {views:?}");
     };
-    let field = scene.laid.absolute_offset(scene.editable());
-    let middle = field.dy + scene.marked.line_height() / 2.0;
+    let field = scene.editable();
+    let middle = field.top() + scene.marked.line_height() / 2.0;
     assert_eq!(loupe.height(), 20.0, "laid out at the height it is given");
     assert!(
         (shows - middle).abs() < 0.5,
         "its centre shows the middle of the line at {middle}, not {shows}: {loupe:?}"
     );
+    scene.t.finish();
 }
 
 /// While a drag of the caret's handle steps the caret over characters, each
@@ -1388,12 +1290,12 @@ pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks(
     use flui_platform::HapticFeedback;
     use flui_widgets::PlainMagnifier;
 
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field.caret_handle(CaretHandle::on_tap())
-        });
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field.caret_handle(CaretHandle::on_tap())
+    });
     let caret = start_of("alpha ");
-    scene.tap(scene.along(caret));
+    let at = scene.along(caret);
+    scene.tap(at);
     let from = scene.handle_at(caret);
     let letter = start_of("alpha beta") - start_of("alpha bet");
     // Three letters, one a step, then a third of the next.
@@ -1405,55 +1307,34 @@ pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks(
     ];
     // The finger first goes down past the drag slop, which the line's
     // letters keep: a step of one letter alone would not start the drag.
-    let below = from + Offset::new(0.0, 30.0);
-    let mut script = TouchScript::new("step the caret handle")
-        .down(1, from)
-        .wait(Duration::from_millis(16))
-        .move_to(1, below)
-        .frame();
-    for stop in stops {
-        script = script
-            .wait(Duration::from_millis(16))
-            .move_to(1, below + Offset::new(stop - caret, 0.0))
-            .frame();
-    }
-    let drag = script
-        .wait(Duration::from_millis(16))
-        .frame()
-        .wait(Duration::from_millis(16))
-        .frame()
-        .up(1)
-        .build()
-        .expect("a valid script");
-    let last = drag.steps().len() - 1;
-    let mut during = None;
-    let controller = scene.controller.clone();
-    scene.laid.replay_with(&drag, |laid, index| {
-        if index + 1 == last {
-            during = Some((magnifiers(laid), controller.caret_byte_offset()));
-        }
-    });
+    let below = LogicalPoint::new(from.x, from.y + 30.0);
+    let mut way = vec![below];
+    way.extend(stops.map(|stop| shifted(below, stop - caret)));
+    touch_and_rest(&mut scene.t, from, &way);
+    let shown = magnifiers(&mut scene.t);
+    let at = scene.controller.caret_byte_offset();
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
-    let (shown, at) = during.expect("the drag ran");
     assert_eq!(at, "alpha bet".len(), "the caret stopped on a letter");
     let clicks = scene
-        .laid
-        .window()
-        .haptic_actuator()
+        .t
+        .platform()
+        .haptics()
         .feedback()
         .iter()
         .filter(|kind| **kind == HapticFeedback::SelectionClick)
         .count();
     assert_eq!(clicks, 3, "one click a step over a letter");
     assert_eq!(shown.len(), 1, "one magnifier during the drag: {shown:?}");
-    let field = scene.laid.absolute_offset(scene.editable());
-    let finger_x = field.dx + stops[3];
+    let field = scene.editable();
+    let finger_x = field.left() + stops[3];
     assert!(
         (shown[0].center().x - finger_x).abs() < 0.5,
         "centred under the finger at {finger_x}, the caret at {}: {:?}",
-        field.dx + stops[2],
+        field.left() + stops[2],
         shown[0]
     );
+    scene.t.finish();
 }
 
 /// Under [`LongPressSelection::Caret`], a long press places the caret under
@@ -1483,47 +1364,41 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     // Presses at `at`, waits out the long press, moves through `stops`
     // and rests; the magnifiers and the selection the frame before the
     // release, then the magnifiers after it.
-    let press = |scene: &mut HarnessScene, at: f64, stops: &[f64]| {
-        let mut script = TouchScript::new("long press and move")
-            .down(1, scene.along(at))
-            .wait(Duration::from_millis(800))
-            .frame();
-        for &stop in stops {
-            script = script
-                .wait(Duration::from_millis(16))
-                .move_to(1, scene.along(stop))
-                .frame();
+    let press = |scene: &mut Scene, at: f64, stops: &[f64]| {
+        let from = scene.along(at);
+        let way = stops
+            .iter()
+            .map(|&stop| scene.along(stop))
+            .collect::<Vec<LogicalPoint>>();
+        HeldPointer::touch().press(&mut scene.t, from);
+        scene.t.pump_for(Duration::from_millis(800));
+        for stop in way {
+            scene.t.pump_for(FRAME);
+            HeldPointer::touch().move_to(&mut scene.t, stop);
         }
-        let gesture = script
-            .wait(Duration::from_millis(16))
+        scene.t.pump_for(FRAME);
+        scene.t.pump_for(FRAME);
+        let leaders = scene
+            .t
             .frame()
-            .wait(Duration::from_millis(16))
-            .frame()
-            .up(1)
-            .build()
-            .expect("a valid script");
-        let last = gesture.steps().len() - 1;
-        let mut during = None;
-        let controller = scene.controller.clone();
-        scene.laid.replay_with(&gesture, |laid, index| {
-            if index + 1 == last {
-                let kinds = laid.layer_kinds();
-                let leaders = kinds.iter().filter(|kind| **kind == "Leader").count();
-                during = Some((magnifiers(laid), controller.selection(), leaders));
-            }
-        });
+            .read_layers(|layer| matches!(layer, Layer::Leader(_)).then_some(()))
+            .len();
+        let during = (
+            magnifiers(&mut scene.t),
+            scene.controller.selection(),
+            leaders,
+        );
+        HeldPointer::touch().release(&mut scene.t);
         scene.settle();
-        (during.expect("the press ran"), magnifiers(&scene.laid))
+        (during, magnifiers(&mut scene.t))
     };
     let letter = start_of("alpha beta") - start_of("alpha bet");
 
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field
-                .caret_handle(CaretHandle::NEVER)
-                .long_press(LongPressSelection::Caret)
-        });
-    scene.laid.enable_semantics();
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field
+            .caret_handle(CaretHandle::NEVER)
+            .long_press(LongPressSelection::Caret)
+    });
     let stops = [
         start_of("alpha be"),
         start_of("alpha bet"),
@@ -1534,8 +1409,8 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     assert_eq!(selection, caret..caret, "a caret moved with the touch");
     assert_eq!(leaders, 1, "the field publishes its caret, not two ends");
     assert_eq!(shown.len(), 1, "one magnifier during the press: {shown:?}");
-    let field = scene.laid.absolute_offset(scene.editable());
-    let finger_x = field.dx + stops[2];
+    let field = scene.editable();
+    let finger_x = field.left() + stops[2];
     assert!(
         (shown[0].center().x - finger_x).abs() < 0.5,
         "centred under the finger at {finger_x}: {:?}",
@@ -1543,15 +1418,8 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     );
     assert!(after.is_empty(), "the release takes it: {after:?}");
     assert_eq!(scene.selection(), caret..caret);
-    let tree = accesskit_consumer::Tree::new(
-        scene
-            .laid
-            .a11y_tree()
-            .expect("semantics enabled")
-            .raw()
-            .clone(),
-        true,
-    );
+    let tree =
+        accesskit_consumer::Tree::new(scene.t.platform().accessibility_tree().raw().clone(), true);
     let state = tree.state();
     let mut pending = vec![state.root()];
     let mut focus = None;
@@ -1567,12 +1435,12 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
         "assistive technology agrees"
     );
 
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field
-                .caret_handle(CaretHandle::NEVER)
-                .long_press(LongPressSelection::Word)
-        });
+    scene.t.finish();
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field
+            .caret_handle(CaretHandle::NEVER)
+            .long_press(LongPressSelection::Word)
+    });
     let ((shown, selection, leaders), after) = press(
         &mut scene,
         width_of("alpha be"),
@@ -1581,7 +1449,7 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     assert_eq!(selection, 6..16, "the word extended to the next");
     assert_eq!(leaders, 2, "both ends of the word");
     assert_eq!(shown.len(), 1, "one magnifier during the press: {shown:?}");
-    let finger_x = field.dx + start_of("alpha beta ga");
+    let finger_x = field.left() + start_of("alpha beta ga");
     assert!(
         (shown[0].center().x - finger_x).abs() < 0.5,
         "centred under the finger at {finger_x}: {:?}",
@@ -1591,7 +1459,8 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     assert_eq!(scene.handles(), 2, "the handles show once it lifts");
 
     // The scope's choice reaches a field that makes none.
-    let mut scene = HarnessScene::build(
+    scene.t.finish();
+    let mut scene = Scene::under(
         Some(|c| {
             c.magnifier(PlainMagnifier::rounded())
                 .long_press(LongPressSelection::Caret)
@@ -1602,32 +1471,22 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
     assert_eq!(selection, 8..8, "the scope's caret press");
 
     // The focus leaving mid-press takes the magnifier with the press.
-    let mut scene =
-        HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-            field
-                .caret_handle(CaretHandle::NEVER)
-                .long_press(LongPressSelection::Caret)
-        });
-    let gesture = TouchScript::new("press while the focus leaves")
-        .down(1, scene.along(start_of("alpha b")))
-        .wait(Duration::from_millis(800))
-        .frame()
-        .wait(Duration::from_millis(16))
-        .frame()
-        .wait(Duration::from_millis(16))
-        .frame()
-        .up(1)
-        .build()
-        .expect("a valid script");
-    let (elsewhere, mut magnified, mut left) = (Rc::clone(&scene.elsewhere), false, Vec::new());
-    scene.laid.replay_with(&gesture, |laid, step| match step {
-        2 => {
-            magnified = magnifiers(laid).len() == 1;
-            let _ = elsewhere.request_focus();
-        }
-        4 => left = magnifiers(laid),
-        _ => {}
+    scene.t.finish();
+    let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+        field
+            .caret_handle(CaretHandle::NEVER)
+            .long_press(LongPressSelection::Caret)
     });
+    let at = scene.along(start_of("alpha b"));
+    HeldPointer::touch().press(&mut scene.t, at);
+    scene.t.pump_for(Duration::from_millis(800));
+    scene.t.pump_for(FRAME);
+    let magnified = magnifiers(&mut scene.t).len() == 1;
+    let _ = scene.elsewhere.request_focus();
+    scene.t.pump_for(FRAME);
+    scene.t.pump_for(FRAME);
+    let left = magnifiers(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     assert!(magnified, "the press showed the magnifier");
     assert!(left.is_empty(), "the focus took it: {left:?}");
@@ -1640,6 +1499,7 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
         (LongPressSelection::Caret, LongPressSelection::Word),
         "iOS moves the caret, Android selects the word"
     );
+    scene.t.finish();
 }
 
 /// A field's handles and its magnifier are built for the direction the field
@@ -1989,58 +1849,50 @@ pub(crate) fn a_double_taps_drag_shows_the_magnifier_and_then_the_handles() {
         EditThenLift,
     }
     for end in [End::Lift, End::Cancel, End::EditThenLift] {
-        let mut scene =
-            HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
-                field.caret_handle(CaretHandle::on_tap())
-            });
-        // On the letters: the handle the first tap shows is under them.
-        let up = Offset::new(0.0, -12.0);
-        let from = scene.along(start_of("alpha b")) + up;
-        let to = scene.along(start_of("alpha beta g")) + up;
-        let script = TouchScript::new("double tap and drag")
-            .down(1, from)
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .wait(Duration::from_millis(60))
-            .down(1, from)
-            .frame()
-            .wait(Duration::from_millis(16))
-            .move_to(1, to)
-            .frame()
-            .wait(Duration::from_millis(16))
-            .frame();
-        let script = match end {
-            End::Cancel => script.cancel(1),
-            End::Lift | End::EditThenLift => script.up(1),
-        }
-        .build()
-        .expect("a valid script");
-        let last = script.steps().len() - 1;
-        let edited = last - 2;
-        let mut after_edit = None;
-        let mut during = None;
-        let controller = scene.controller.clone();
-        scene.laid.replay_with(&script, |laid, index| {
-            if index == edited {
-                during = Some((magnifiers(laid).len(), controller.selection()));
-                if end == End::EditThenLift {
-                    controller.set_text("new");
-                }
-            } else if index + 1 == last {
-                after_edit = Some(magnifiers(laid).len());
-            }
+        let mut scene = Scene::under(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+            field.caret_handle(CaretHandle::on_tap())
         });
-        scene.settle();
+        // On the letters: the handle the first tap shows is under them.
+        let from = scene.along(start_of("alpha b"));
+        let to = scene.along(start_of("alpha beta g"));
+        let (from, to) = (
+            LogicalPoint::new(from.x, from.y - 12.0),
+            LogicalPoint::new(to.x, to.y - 12.0),
+        );
+        let finger = HeldPointer::touch();
+        finger.press(&mut scene.t, from);
+        scene.t.pump_for(FRAME);
+        finger.release(&mut scene.t);
+        scene.t.pump_for(Duration::from_millis(60));
+        finger.press(&mut scene.t, from);
+        scene.t.pump_for(FRAME);
+        finger.move_to(&mut scene.t, to);
+        scene.t.pump();
         let two_words = "alpha ".len()..WORDS.len();
-        assert_eq!(during, Some((1, two_words.clone())), "{end:?}");
+        assert_eq!(magnifiers(&mut scene.t).len(), 1, "{end:?}");
+        assert_eq!(scene.selection(), two_words, "{end:?}");
+        if end == End::EditThenLift {
+            scene.controller.set_text("new");
+        }
+        scene.t.pump_for(FRAME);
         let left = usize::from(end != End::EditThenLift);
-        assert_eq!(after_edit, Some(left), "{end:?}: the finger is still down");
-        assert!(magnifiers(&scene.laid).is_empty(), "{end:?}");
+        assert_eq!(
+            magnifiers(&mut scene.t).len(),
+            left,
+            "{end:?}: the finger is still down"
+        );
+        match end {
+            End::Cancel => finger.cancel(&mut scene.t),
+            End::Lift | End::EditThenLift => finger.release(&mut scene.t),
+        }
+        scene.settle();
+        assert!(magnifiers(&mut scene.t).is_empty(), "{end:?}");
         if end == End::EditThenLift {
             assert!(scene.handles() == 0, "nothing is selected");
         } else {
             assert_eq!(scene.selection(), two_words, "{end:?}");
             assert_eq!(scene.handles(), 2, "{end:?}");
         }
+        scene.t.finish();
     }
 }

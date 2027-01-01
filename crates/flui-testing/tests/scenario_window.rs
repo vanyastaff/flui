@@ -425,6 +425,7 @@ fn a_field_hears_the_systems_own_requests_and_events() {
     );
     assert!(!t.platform().takes_text(), "nothing has the focus");
     assert_eq!(t.platform().text_field_status(), None);
+    assert_eq!(t.platform().text_caret_area(), None);
     let listener = t.platform().accessibility_listener();
     // Before a request for the field, one for a node that is not there.
     listener(ActionRequest {
@@ -450,6 +451,10 @@ fn a_field_hears_the_systems_own_requests_and_events() {
         .text_field_status()
         .expect("the field said what it is");
     assert!(field.single_line && !field.protected, "{field:?}");
+    let empty = t
+        .platform()
+        .text_caret_area()
+        .expect("the caret stands in the field");
     t.platform()
         .deliver(PlatformInput::Keyboard(KeyEvent::new(
             KeyState::Down(KeyPress::First),
@@ -459,6 +464,15 @@ fn a_field_hears_the_systems_own_requests_and_events() {
         )))
         .deliver(PlatformInput::Ime(ImeEvent::Commit("日".into())));
     assert_eq!(controller.text(), "a日");
+    t.pump();
+    let typed = t
+        .platform()
+        .text_caret_area()
+        .expect("the field has the focus");
+    assert!(
+        typed.origin.x > empty.origin.x,
+        "the caret stands after the text: {typed:?}, {empty:?} before"
+    );
     t.finish();
 }
 

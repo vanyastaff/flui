@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{MotionOverride, Vsync};
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
@@ -887,6 +887,17 @@ where
                 return services.focused_store().map(|store| store.status());
             }
             host.window().ime_field_statuses()?.pop()
+        })
+    }
+
+    /// Where the window last told the input method that the caret stands, which is where the
+    /// candidates of a composition open, in the window's logical pixels; `None` before a field took
+    /// input, and always under [`TestWindow::text_services`](super::TestWindow::text_services),
+    /// whose input method asks the field's store for the place.
+    #[track_caller]
+    pub fn text_caret_area(&mut self) -> Option<Bounds<f64>> {
+        self.query("platform.text_caret_area", |host| {
+            host.window().ime_cursor_areas()?.pop()
         })
     }
 
