@@ -144,55 +144,26 @@ enum Delivery {
 }
 
 #[test]
-fn presentation_delivery_failure_keeps_healthy_sampling_build_and_completion() {
-    crate::table_test::run_table(
-        "presentation sampling delivery",
-        &[
-            ("healthy sampling", healthy_sampling_builds_and_completes),
-            (
-                "value delivery failure",
-                value_delivery_failure_keeps_healthy_frame_work,
-            ),
-            (
-                "deadline delivery failure",
-                deadline_delivery_failure_keeps_healthy_frame_work,
-            ),
-            (
-                "final status delivery failure",
-                final_status_delivery_failure_preserves_completion,
-            ),
-            (
-                "run completion delivery failure",
-                run_completion_delivery_failure_preserves_completion,
-            ),
-            (
-                "late font diagnostic delivery failure",
-                late_font_diagnostic_failure_preserves_fresh_sibling_frame,
-            ),
-            (
-                "late report admits new authored input",
-                a_late_report_rebuilds_fresh_text_before_geometry_publication,
-            ),
-        ],
-    );
-}
-
 fn healthy_sampling_builds_and_completes() {
     delivery_case(Delivery::Healthy);
 }
 
+#[test]
 fn value_delivery_failure_keeps_healthy_frame_work() {
     delivery_case(Delivery::Animation);
 }
 
+#[test]
 fn deadline_delivery_failure_keeps_healthy_frame_work() {
     delivery_case(Delivery::Deadline);
 }
 
+#[test]
 fn final_status_delivery_failure_preserves_completion() {
     delivery_case(Delivery::FinalStatus);
 }
 
+#[test]
 fn run_completion_delivery_failure_preserves_completion() {
     delivery_case(Delivery::Completion);
 }
@@ -306,10 +277,12 @@ impl tracing::Subscriber for LateFontDiagnostic {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+#[test]
 fn late_font_diagnostic_failure_preserves_fresh_sibling_frame() {
     late_font_diagnostic_case(false);
 }
 
+#[test]
 fn a_late_report_rebuilds_fresh_text_before_geometry_publication() {
     late_font_diagnostic_case(true);
 }
@@ -520,26 +493,11 @@ impl flui_interaction::gesture::GestureArenaMember for BackgroundDeadline {
 }
 
 #[test]
-fn background_deadlines_progress_without_visual_frames_or_unknown_replay() {
-    crate::table_test::run_table(
-        "background presentation sampling",
-        &[
-            (
-                "healthy timers while frames are disabled",
-                healthy_background_deadlines_do_not_build_or_complete,
-            ),
-            (
-                "unknown timer preserves healthy progress without replay",
-                unknown_background_deadline_keeps_healthy_progress_once,
-            ),
-        ],
-    );
-}
-
 fn healthy_background_deadlines_do_not_build_or_complete() {
     background_deadline_case(false);
 }
 
+#[test]
 fn unknown_background_deadline_keeps_healthy_progress_once() {
     background_deadline_case(true);
 }
@@ -977,50 +935,26 @@ impl flui_animation::Simulation for FailingSimulation {
 }
 
 #[test]
-fn presentation_computation_failure_rejects_its_frame_and_preserves_healthy_work() {
-    crate::table_test::run_table(
-        "presentation sampling computation",
-        &[
-            (
-                "curve computation",
-                curve_computation_preserves_healthy_work,
-            ),
-            (
-                "simulation position computation",
-                simulation_position_computation_preserves_healthy_work,
-            ),
-            (
-                "simulation completion computation",
-                simulation_completion_computation_preserves_healthy_work,
-            ),
-            (
-                "delivery then computation",
-                delivery_then_computation_rejects_the_frame,
-            ),
-            (
-                "computation then delivery",
-                computation_then_delivery_rejects_the_frame,
-            ),
-        ],
-    );
-}
-
 fn curve_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::Curve);
 }
 
+#[test]
 fn simulation_position_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::SimulationPosition);
 }
 
+#[test]
 fn simulation_completion_computation_preserves_healthy_work() {
     source_failure_case(SourceFailure::SimulationCompletion);
 }
 
+#[test]
 fn delivery_then_computation_rejects_the_frame() {
     source_failure_case(SourceFailure::DeliveryThenComputation);
 }
 
+#[test]
 fn computation_then_delivery_rejects_the_frame() {
     source_failure_case(SourceFailure::ComputationThenDelivery);
 }

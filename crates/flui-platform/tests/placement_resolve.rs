@@ -99,6 +99,7 @@ fn resolved(placement: &WindowPlacement) -> ResolvedPlacement {
     resolved_with(placement, NO_FRAME)
 }
 
+#[test]
 fn the_display_is_found_by_its_key() {
     let on_right = resolved(&placement(Some("key-right"), (100.0, 50.0), (800.0, 600.0)));
     assert_eq!(on_right.display, DESK.right);
@@ -121,6 +122,7 @@ fn the_display_is_found_by_its_key() {
     );
 }
 
+#[test]
 fn a_missing_display_falls_back_to_the_primary() {
     let gone = resolved(&placement(
         Some("key-unplugged"),
@@ -134,6 +136,7 @@ fn a_missing_display_falls_back_to_the_primary() {
     );
 }
 
+#[test]
 fn a_window_without_a_key_opens_on_the_primary() {
     let keyless = resolved(&placement(None, (10.0, 20.0), (800.0, 600.0)));
     assert_eq!(keyless.display, DESK.left);
@@ -143,6 +146,7 @@ fn a_window_without_a_key_opens_on_the_primary() {
     );
 }
 
+#[test]
 fn no_displays_resolves_to_nothing() {
     let none = placement(Some("key-left"), (10.0, 20.0), (800.0, 600.0)).resolve(
         &DisplaySnapshot::empty(),
@@ -152,6 +156,7 @@ fn no_displays_resolves_to_nothing() {
     assert_eq!(none, None);
 }
 
+#[test]
 fn a_window_wider_than_the_work_area_is_cut_to_it() {
     let wide = resolved(&placement(Some("key-left"), (300.0, 0.0), (5000.0, 600.0)));
     assert_eq!(wide.size, Size::new(1920.0, 600.0));
@@ -164,6 +169,7 @@ fn a_window_wider_than_the_work_area_is_cut_to_it() {
     assert_eq!(tall.size, Size::new(800.0, 1040.0));
 }
 
+#[test]
 fn the_outer_size_with_its_frame_is_what_fits() {
     let wide = resolved_with(
         &placement(Some("key-left"), (300.0, 0.0), (5000.0, 600.0)),
@@ -198,6 +204,7 @@ fn the_outer_size_with_its_frame_is_what_fits() {
     );
 }
 
+#[test]
 fn a_window_off_the_edge_is_shifted_back_onto_the_display() {
     let past = resolved(&placement(
         Some("key-left"),
@@ -225,6 +232,7 @@ fn a_window_off_the_edge_is_shifted_back_onto_the_display() {
     );
 }
 
+#[test]
 fn a_window_moved_to_another_scale_keeps_its_physical_size() {
     let moved = WindowPlacement::new(
         Some("key-unplugged".into()),
@@ -245,6 +253,7 @@ fn a_window_moved_to_another_scale_keeps_its_physical_size() {
     assert_eq!(resolved(&same).size, Size::new(400.0, 300.0));
 }
 
+#[test]
 fn a_minimized_window_opens_normal_or_maximized() {
     let minimized = WindowPlacement::new(
         None,
@@ -258,6 +267,7 @@ fn a_minimized_window_opens_normal_or_maximized() {
     assert_eq!(resolved(&was_maximized).mode, WindowMode::Maximized);
 }
 
+#[test]
 fn a_mode_the_window_cannot_enter_becomes_normal() {
     let full = WindowPlacement::new(
         None,
@@ -276,6 +286,7 @@ fn a_mode_the_window_cannot_enter_becomes_normal() {
     assert_eq!(result.mode, WindowMode::Normal);
 }
 
+#[test]
 fn without_places_at_open_size_and_mode_stay_but_position_goes() {
     let mut capabilities = WindowCapabilities::ALL.into_parts();
     capabilities.places_at_open = Availability::Unavailable;
@@ -295,6 +306,7 @@ fn without_places_at_open_size_and_mode_stay_but_position_goes() {
     assert_eq!(result.mode, WindowMode::Maximized);
 }
 
+#[test]
 fn a_placement_without_a_position_stays_unpositioned() {
     let unplaced = WindowPlacement::new(
         Some("key-right".into()),
@@ -308,6 +320,7 @@ fn a_placement_without_a_position_stays_unpositioned() {
     assert_eq!(result.position(), None);
 }
 
+#[test]
 fn displays_that_cannot_hold_a_window_are_not_candidates() {
     let registry = DisplayRegistry::new();
     let make = |number, usable: Bounds<i32>, primary| {
@@ -349,6 +362,7 @@ fn displays_that_cannot_hold_a_window_are_not_candidates() {
     );
 }
 
+#[test]
 fn a_placement_that_describes_no_window_resolves_to_nothing() {
     // A size or offset that is not finite and a scale no display has cannot
     // be held at all ([`WindowExtent`], [`PlacementOffset`],
@@ -369,71 +383,6 @@ fn a_placement_that_describes_no_window_resolves_to_nothing() {
     }
 }
 
-#[test]
-fn placement_resolve() {
-    crate::run_table(
-        "placement_resolve",
-        &[
-            (
-                "the_display_is_found_by_its_key",
-                the_display_is_found_by_its_key,
-            ),
-            (
-                "a_missing_display_falls_back_to_the_primary",
-                a_missing_display_falls_back_to_the_primary,
-            ),
-            (
-                "a_window_without_a_key_opens_on_the_primary",
-                a_window_without_a_key_opens_on_the_primary,
-            ),
-            (
-                "no_displays_resolves_to_nothing",
-                no_displays_resolves_to_nothing,
-            ),
-            (
-                "a_window_wider_than_the_work_area_is_cut_to_it",
-                a_window_wider_than_the_work_area_is_cut_to_it,
-            ),
-            (
-                "the_outer_size_with_its_frame_is_what_fits",
-                the_outer_size_with_its_frame_is_what_fits,
-            ),
-            (
-                "a_window_off_the_edge_is_shifted_back_onto_the_display",
-                a_window_off_the_edge_is_shifted_back_onto_the_display,
-            ),
-            (
-                "a_window_moved_to_another_scale_keeps_its_physical_size",
-                a_window_moved_to_another_scale_keeps_its_physical_size,
-            ),
-            (
-                "a_minimized_window_opens_normal_or_maximized",
-                a_minimized_window_opens_normal_or_maximized,
-            ),
-            (
-                "a_mode_the_window_cannot_enter_becomes_normal",
-                a_mode_the_window_cannot_enter_becomes_normal,
-            ),
-            (
-                "without_places_at_open_size_and_mode_stay_but_position_goes",
-                without_places_at_open_size_and_mode_stay_but_position_goes,
-            ),
-            (
-                "a_placement_without_a_position_stays_unpositioned",
-                a_placement_without_a_position_stays_unpositioned,
-            ),
-            (
-                "displays_that_cannot_hold_a_window_are_not_candidates",
-                displays_that_cannot_hold_a_window_are_not_candidates,
-            ),
-            (
-                "a_placement_that_describes_no_window_resolves_to_nothing",
-                a_placement_that_describes_no_window_resolves_to_nothing,
-            ),
-        ],
-    );
-}
-
 fn sample() -> WindowPlacement {
     WindowPlacement::new(
         Some("monitor 100%\nsecond".into()),
@@ -445,6 +394,7 @@ fn sample() -> WindowPlacement {
     .with_maximized_before_minimize(true)
 }
 
+#[test]
 fn a_placement_survives_the_bytes() {
     assert_eq!(
         WindowPlacement::from_bytes(&sample().to_bytes()),
@@ -463,6 +413,7 @@ fn a_placement_survives_the_bytes() {
     );
 }
 
+#[test]
 fn another_version_is_refused() {
     let text = String::from_utf8(sample().to_bytes()).expect("text");
     let future = text.replacen("flui-window-placement/1", "flui-window-placement/2", 1);
@@ -476,6 +427,7 @@ fn another_version_is_refused() {
     );
 }
 
+#[test]
 fn truncated_bytes_are_refused_at_every_cut() {
     let bytes = sample().to_bytes();
     let version_line = "flui-window-placement/1\n".len();
@@ -492,6 +444,7 @@ fn truncated_bytes_are_refused_at_every_cut() {
     );
 }
 
+#[test]
 fn a_field_the_format_forbids_is_refused() {
     let good = String::from_utf8(sample().to_bytes()).expect("text");
     for (from, to, field) in [
@@ -513,6 +466,7 @@ fn a_field_the_format_forbids_is_refused() {
     }
 }
 
+#[test]
 fn a_field_given_twice_is_refused() {
     let good = String::from_utf8(sample().to_bytes()).expect("text");
     for (line, field) in [
@@ -550,6 +504,7 @@ fn window(position: Option<WindowPosition>, outer: Size<f64>, content: Size<f64>
     )
 }
 
+#[test]
 fn from_state_remembers_the_normal_bounds_relative_to_the_usable_area() {
     let state = window(
         Some(on(DESK.right, 100.0, 50.0)),
@@ -614,6 +569,7 @@ fn from_state_remembers_the_normal_bounds_relative_to_the_usable_area() {
 /// from the display's usable area: a window 40 logical pixels below a panel
 /// along the top of a 1.5x display left of the primary is remembered 40
 /// below the panel, and comes back at the same position.
+#[test]
 fn a_panel_along_the_top_moves_the_offset_not_the_position() {
     let registry = DisplayRegistry::new();
     let id = registry.mint(&DisplayKey::Injected(7)).expect("id");
@@ -646,6 +602,7 @@ fn a_panel_along_the_top_moves_the_offset_not_the_position() {
     );
 }
 
+#[test]
 fn from_state_keeps_no_position_the_system_did_not_report() {
     let unplaced = window(None, Size::new(816.0, 639.0), Size::new(800.0, 600.0))
         .with_display(Some(DESK.right));
@@ -657,6 +614,7 @@ fn from_state_keeps_no_position_the_system_did_not_report() {
 /// A window that opened maximized or full screen with no place asked for was
 /// never in normal mode, so the rectangle it returns to has no position. The
 /// display it covers does, and the next run opens it there.
+#[test]
 fn from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display() {
     for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
         let covering = window(
@@ -684,6 +642,7 @@ fn from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display() {
 /// it on an output) has a size at no known scale. Remembered as one at a
 /// scale of one, it would open at half its size on a display of scale two,
 /// and at half of that in the run after.
+#[test]
 fn from_state_remembers_nothing_of_a_window_on_no_display_yet() {
     let shown_nowhere = window(None, Size::new(800.0, 600.0), Size::new(800.0, 600.0));
     assert_eq!(
@@ -698,6 +657,7 @@ fn from_state_remembers_nothing_of_a_window_on_no_display_yet() {
 /// A host that reports where its windows are and published no position for
 /// one (a sample that could not find its monitor) has lost the place: nothing
 /// is remembered, so an empty offset never overwrites the placement before.
+#[test]
 fn from_state_remembers_nothing_a_placing_host_could_not_place() {
     let unplaced = window(None, Size::new(816.0, 639.0), Size::new(800.0, 600.0))
         .with_display(Some(DESK.right))
@@ -711,6 +671,7 @@ fn from_state_remembers_nothing_a_placing_host_could_not_place() {
 /// A position on a display the snapshot does not hold (a monitor plugged in
 /// since it was taken) is no place a later run can find: nothing is
 /// remembered from it, so the placement remembered before stays.
+#[test]
 fn from_state_remembers_nothing_on_a_display_the_snapshot_lacks() {
     let unknown = DisplayRegistry::new()
         .mint(&DisplayKey::Injected(1))
@@ -728,6 +689,7 @@ fn from_state_remembers_nothing_on_a_display_the_snapshot_lacks() {
 
 /// A snapshot holds no number that is not finite, so what is left to refuse
 /// is a window with no area.
+#[test]
 fn from_state_refuses_a_window_with_no_area() {
     assert_eq!(
         WindowPlacement::from_state(
@@ -750,62 +712,4 @@ fn from_state_refuses_a_window_with_no_area() {
             "{mode:?}"
         );
     }
-}
-
-#[test]
-fn placement_codec() {
-    crate::run_table(
-        "placement_codec",
-        &[
-            (
-                "a_placement_survives_the_bytes",
-                a_placement_survives_the_bytes,
-            ),
-            ("another_version_is_refused", another_version_is_refused),
-            (
-                "truncated_bytes_are_refused_at_every_cut",
-                truncated_bytes_are_refused_at_every_cut,
-            ),
-            (
-                "a_field_the_format_forbids_is_refused",
-                a_field_the_format_forbids_is_refused,
-            ),
-            (
-                "a_field_given_twice_is_refused",
-                a_field_given_twice_is_refused,
-            ),
-            (
-                "from_state_remembers_the_normal_bounds_relative_to_the_usable_area",
-                from_state_remembers_the_normal_bounds_relative_to_the_usable_area,
-            ),
-            (
-                "from_state_keeps_no_position_the_system_did_not_report",
-                from_state_keeps_no_position_the_system_did_not_report,
-            ),
-            (
-                "from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display",
-                from_state_remembers_a_window_never_seen_in_normal_mode_on_its_display,
-            ),
-            (
-                "from_state_remembers_nothing_of_a_window_on_no_display_yet",
-                from_state_remembers_nothing_of_a_window_on_no_display_yet,
-            ),
-            (
-                "from_state_remembers_nothing_on_a_display_the_snapshot_lacks",
-                from_state_remembers_nothing_on_a_display_the_snapshot_lacks,
-            ),
-            (
-                "from_state_remembers_nothing_a_placing_host_could_not_place",
-                from_state_remembers_nothing_a_placing_host_could_not_place,
-            ),
-            (
-                "a_panel_along_the_top_moves_the_offset_not_the_position",
-                a_panel_along_the_top_moves_the_offset_not_the_position,
-            ),
-            (
-                "from_state_refuses_a_window_with_no_area",
-                from_state_refuses_a_window_with_no_area,
-            ),
-        ],
-    );
 }

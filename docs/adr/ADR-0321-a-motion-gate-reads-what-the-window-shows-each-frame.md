@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-11-10)
 - **Date:** 2026-11-10
-- **Revised:** 2026-12-25: §1, the sample names the time it reads motion tracks at.
+- **Revised:** 2026-12-25: §1, the sample names the time it reads motion tracks at. 2027-01-01: Confirmation names `crates/flui-testing/tests/motion_gate.rs` directly.
 - **Superseded-by:** [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §3 for the
   factors §1's `opacity` is the product of only
 - **Related:** [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (the gate is part of the
@@ -144,7 +144,7 @@ the default config, panicking with the report.
 
 ### Confirmation
 
-- `crates/flui-testing/tests/motion_gate.rs`, run as the table `motion_gate_rules`: each rule fires
+- `crates/flui-testing/tests/motion_gate.rs`: each rule fires
   on the motion it names and stays quiet on the animated version of the same change
   (`a_padding_change_jumps_unless_it_animates`, `an_opacity_change_snaps_unless_it_fades`,
   `a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not`,

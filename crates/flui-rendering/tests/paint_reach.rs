@@ -490,6 +490,7 @@ pub(crate) fn strip_at(i: u32, scroll: f64) -> Rect<f64> {
 
 /// A first paint leaves the strips below the window out of the scene, and a repaint of the
 /// window does not paint them again.
+#[test]
 pub(crate) fn a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint() {
     let mut stage = Stage::plain(Window::new());
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
@@ -515,6 +516,7 @@ pub(crate) fn a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_pain
 
 /// A scroll paints the strips that come into the clip and leaves out the ones that left it,
 /// which gives the scene a first paint under that scroll gives.
+#[test]
 pub(crate) fn a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides() {
     let mut stage = Stage::plain(Window::new());
     let _ = stage.frame();
@@ -547,6 +549,7 @@ pub(crate) fn a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides(
 /// A hidden strip that owes a paint is measured, since its reach may have changed: one that
 /// now reaches into the clip is painted and joins the scene, and one that still does not
 /// stays out of it.
+#[test]
 pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip() {
     let mut stage = Stage::plain(Window::new());
     let _ = stage.frame();
@@ -626,6 +629,7 @@ fn far_at(i: u32, scroll: f64) -> Rect<f64> {
 /// its layer, like any hidden child, and a scroll that brings it in places it again; one
 /// nearer the clip keeps its layer, so a lazy list's rows laid out ahead of a scroll come
 /// into view painted. Each scene is the one a first paint gives.
+#[test]
 pub(crate) fn a_hidden_repaint_boundary_is_left_out_with_its_layer() {
     let mut near = Stage::mount(Window::new(), last_in_a_boundary);
     let tree = near.tree();
@@ -677,6 +681,7 @@ pub(crate) fn a_hidden_repaint_boundary_is_left_out_with_its_layer() {
 /// A change inside a repaint boundary that was left out is painted by the window above it,
 /// since the boundary has no layer to serve it in: the strip is painted, and it joins the
 /// scene once its ink reaches the clip.
+#[test]
 pub(crate) fn a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent() {
     let mut stage = Stage::mount(far(), last_in_a_boundary);
     let _ = stage.frame();
@@ -705,6 +710,7 @@ pub(crate) fn a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent
 
 /// A repaint boundary painted twice in one content, hidden at one place and shown at the
 /// other, is in the scene where it shows, whichever place comes first.
+#[test]
 pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
     for shape in [Shape::LastTwice, Shape::LastTwiceHiddenLast] {
         let mut stage = Stage::mount(Window::shaped(shape), last_in_a_boundary);
@@ -743,6 +749,7 @@ pub(crate) fn a_boundary_left_out_at_one_place_is_placed_at_another() {
 /// A row that holds a boundary in a boundary keeps the reach it last painted, which the
 /// inner boundary's own paint moves: a scroll the next frame that hides the reach the row
 /// kept, but not the ink as it is, walks the row again and keeps it in the scene.
+#[test]
 pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
     let row = |i: usize, strip: TreeNode| {
         if i == 0 {
@@ -784,6 +791,7 @@ pub(crate) fn a_row_whose_boundary_moved_its_ink_is_walked_again() {
 
 /// A boundary served alone whose ink leaves the clip it sits under has its parent painted
 /// on the next frame, which leaves it out; and one whose ink comes back is placed again.
+#[test]
 pub(crate) fn a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame() {
     let mut stage = Stage::mount(Window::new(), cut_in_a_boundary);
     let _ = stage.frame();
@@ -818,6 +826,7 @@ pub(crate) fn a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame
 /// A window that repaints in the frame a boundary under it changes places the boundary by
 /// the reach of its new paint, not of its last one, so the scene is the one a first paint of
 /// the same state gives whichever way the two moves cross.
+#[test]
 pub(crate) fn a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach() {
     // (scroll, sunk): the scroll alone would keep the boundary in view and the sinking
     // alone would hide it, or the other way round.
@@ -853,6 +862,7 @@ pub(crate) fn a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach
 
 /// Only a clip that bounds the content's own space hides: under `Clip::None` and under a
 /// transform inside the clip every strip stays in the scene.
+#[test]
 pub(crate) fn a_clip_that_does_not_bound_the_children_hides_none_of_them() {
     for window in [
         Window {
@@ -877,6 +887,7 @@ pub(crate) fn a_clip_that_does_not_bound_the_children_hides_none_of_them() {
 /// A layer update below a hidden child finds no layer in the content to patch. The frame
 /// still succeeds with the child left out, and the child shows the updated layer once a
 /// scroll brings it into the clip.
+#[test]
 pub(crate) fn a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
@@ -949,6 +960,7 @@ pub(crate) fn layers_of(tree: &LayerTree, kind: &str) -> usize {
 }
 
 /// A rounded clip hides as a rect clip does, and with `Clip::None` it hides nothing.
+#[test]
 pub(crate) fn a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing() {
     let mut stage = Stage::plain(Window::shaped(Shape::Rounded));
     assert_eq!(
@@ -966,6 +978,7 @@ pub(crate) fn a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing() 
 /// A clip hides only what is painted while it is open: a child painted after it closed
 /// shows wherever it is, and a child painted beside a transform inside the clip is hidden
 /// by the clip as before.
+#[test]
 pub(crate) fn a_clip_hides_only_what_is_painted_inside_it() {
     let mut after = Stage::plain(Window::shaped(Shape::LastOutside));
     assert_eq!(
@@ -993,6 +1006,7 @@ pub(crate) fn a_clip_hides_only_what_is_painted_inside_it() {
 /// reaches the owner from an update of the render object, from the owner's own mark or as a
 /// mark a handle of the node left pending; each asks the host for a frame and forgets the
 /// reaches kept over the node.
+#[test]
 pub(crate) fn a_layer_update_below_a_hidden_child_of_a_boundary_is_served_by_a_paint() {
     for route in [Route::Update, Route::Mark, Route::Handle] {
         a_layer_update_below_a_hidden_child_is_served(route);
@@ -1122,6 +1136,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
 /// A window's reach is what shows through its own clip: it is in the scene while its clip
 /// is in view, whatever its children draw, and out of it once its clip is, however far its
 /// children would reach without the clip.
+#[test]
 pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
     let mut stage = nested(Window::new(), Window::new());
     let tree = stage.tree();
@@ -1149,6 +1164,7 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
 /// A row that holds a repaint boundary is left out whole once an outer clip hides it, the
 /// boundary's layer with it, and painted again with the boundary when a scroll brings it
 /// back: the scroll view's case, a hidden row of a list whose rows hold boundaries.
+#[test]
 pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
     let first_in_a_boundary = |i: usize, strip: TreeNode| {
         if i == 0 {
@@ -1215,6 +1231,7 @@ pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
 /// A clip hides through a child that does not clip: the strips of an unclipped group are
 /// left out by the window above it, and the group keeps the reach of the strips it skipped,
 /// so a scroll that brings them in paints the group again.
+#[test]
 pub(crate) fn a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped() {
     let group = Window {
         clip: Clip::None,
@@ -1250,6 +1267,7 @@ pub(crate) fn a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipp
 
 /// A node under a transform of its own draws where the transform puts it: it is painted
 /// whatever the clip, and so is everything under it.
+#[test]
 pub(crate) fn a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
@@ -1291,6 +1309,7 @@ pub(crate) fn a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid
 
 /// The decision is made where a parent has several children: an only child stays in the
 /// scene though the clip hides it, and the second of two children is left out.
+#[test]
 pub(crate) fn only_a_parent_of_several_children_leaves_one_out() {
     let mut strips = Strips::default();
     let root = box_node(Window {
@@ -1323,6 +1342,7 @@ pub(crate) fn only_a_parent_of_several_children_leaves_one_out() {
 
 /// A reach kept while a parent had several children is not read after the child was painted
 /// as its parent's only one: back among several, the child shows what it draws now.
+#[test]
 pub(crate) fn a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child() {
     let mut strips = Strips::default();
     let root = box_node(Window {
@@ -1361,6 +1381,7 @@ pub(crate) fn a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_chi
 /// skipped as the hidden rect it was. A repaint boundary is not such a thing: under a child
 /// hidden farther than a boundary keeps its layer, it is left out with the child, layers
 /// and all, and a scroll brings both back.
+#[test]
 pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     let mut stage = Stage::mount(far(), |i, strip| {
         if i == 4 {
@@ -1423,6 +1444,7 @@ pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
 ///
 /// Fails against a reach that asks the list no clip: a fill then reaches everywhere, and the
 /// strip stays in every frame.
+#[test]
 pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
     let mut stage = Stage::plain(Window::new());
     let fills = |stage: &mut Stage, index: usize| {
@@ -1460,6 +1482,7 @@ pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
 /// -            reach.add(Reach::of_run(list.extent_at_any_scale()));
 /// +            reach.add(Reach::of_run(list.damage_extent()));
 /// ```
+#[test]
 pub(crate) fn a_strip_that_rules_a_line_as_wide_on_any_screen_is_not_left_out() {
     let mut stage = Stage::plain(Window::new());
     let lines = |stage: &mut Stage, scroll: f64| {
@@ -1488,6 +1511,7 @@ pub(crate) fn a_strip_that_rules_a_line_as_wide_on_any_screen_is_not_left_out() 
 
 /// A child painted twice in one content, left out where it is hidden and shown where it is
 /// not, keeps the layer of its own effect at the place it shows.
+#[test]
 pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_another() {
     let mut stage = Stage::mount(Window::shaped(Shape::LastTwice), |i, strip| {
         if i == 4 {
@@ -1521,6 +1545,7 @@ pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_anothe
 /// and paints nothing. The child's ink lies too far from its box for its reach to be kept: the
 /// first place is measured, and from there on only a paint answers for the child, one at the
 /// place that shows and one taken out again where a clip hides it.
+#[test]
 pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
     const FAR: f64 = 5_000_000.0;
     for (shape, paints) in [
@@ -1587,6 +1612,7 @@ pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
 /// A child whose paint sets the canvas transform outright draws where it chose, not where
 /// it was put, so the place it is put at hides nothing of it: it is painted there again and
 /// its picture stays in the scene.
+#[test]
 pub(crate) fn a_child_that_replaces_the_canvas_transform_is_never_left_out() {
     let mut stage = Stage::plain(Window::new());
     update_render_object::<Strip>(&mut stage.owner, stage.strips[4], |strip| {
@@ -1621,6 +1647,7 @@ pub(crate) fn a_child_that_replaces_the_canvas_transform_is_never_left_out() {
 /// A reach is the extent of ink recorded at one pixel ratio: at another every recording is
 /// made again, and a clean hidden strip whose ink depends on the ratio is painted to learn
 /// where it reaches now.
+#[test]
 pub(crate) fn a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings() {
     let mut stage = Stage::plain(Window::new());
     update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |strip| {
@@ -1650,6 +1677,7 @@ pub(crate) fn a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings() {
 ///
 /// Fails against an edge as wide as a device pixel: at half a pixel to a unit, strip 3 stays from
 /// 1.5 units below the clip.
+#[test]
 pub(crate) fn a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio() {
     let mut stage = Stage::plain(Window::new());
     let within = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
@@ -1744,6 +1772,7 @@ impl RenderBox for Tight {
 
 /// A hidden child whose scope the scene reads besides its pixels, or whose ink a transform
 /// scope moves, stays in the scene; under a plain parent the same child is left out.
+#[test]
 pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
     type Wrap = fn() -> TreeNode;
     let cases: [(&str, Wrap, Option<&str>); 7] = [
@@ -1810,6 +1839,7 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
 
 /// A hidden child that a layout made taller, with no mark for paint of its own, is measured
 /// to learn where it reaches now, and painted when that shows.
+#[test]
 pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
     let mut stage = Stage::plain(Window::new());
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
@@ -1841,6 +1871,7 @@ pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
 /// placed by the reach it has after the pass (ADR-0490 §2). `mover` opens the
 /// cull over `outer`, whose own patch, served alone, keeps the reach its record
 /// had while the ink of the boundary inside it grew into the clip.
+#[test]
 pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
     let mount = |moved: Option<Matrix4>, rise: f64, alpha: f64| {
         let mut strips = Strips::default();
@@ -2016,6 +2047,7 @@ fn frame_after_failures(stage: &mut Stage) -> (Vec<Rect<f64>>, usize, bool) {
 
 /// A layout that fails after it laid out a descendant owes the paint of that descendant: the
 /// hidden child above it is walked by the next paint, not skipped by the reach it had.
+#[test]
 pub(crate) fn a_layout_that_fails_below_a_hidden_child_still_owes_its_paint() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 3 {
@@ -2079,6 +2111,7 @@ pub(crate) fn a_layout_that_fails_below_a_hidden_child_still_owes_its_paint() {
 /// laid out: where it would draw is not known, and the reach a child had before it lost its
 /// layout is not read for it. One that draws nothing because it is transparent hides the group
 /// no less, until it is seen again.
+#[test]
 pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_not_laid_out() {
     let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
     let with_group = vec![
@@ -2152,6 +2185,7 @@ pub(crate) fn a_hidden_group_stays_while_a_child_of_it_is_not_laid_out() {
 /// Under no clip a parent takes no mark before a child, so its runs around a child that
 /// draws nothing stay one picture. Under a clip each child is preceded by a mark, which
 /// seals the parent's run: the same parent yields two.
+#[test]
 pub(crate) fn a_parent_under_no_clip_seals_no_run_for_a_child() {
     let framed = || {
         box_node(Tight {
@@ -2187,6 +2221,7 @@ pub(crate) fn a_parent_under_no_clip_seals_no_run_for_a_child() {
 /// the cull below it, and with that where a parent of several children cuts its runs. The
 /// parent owes no paint, and still records its runs again: the scene after each update is the
 /// one a first paint of that tree produces.
+#[test]
 pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again() {
     let mount = |moved: Option<Matrix4>| {
         let mut strips = Strips::default();
@@ -2236,6 +2271,7 @@ pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again
 /// A clip declared as an effect narrows nothing: a composited-layer update replaces it
 /// without a paint, so no child is left out for it, and one that widens it shows the
 /// children it hid with none of them painted again.
+#[test]
 pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     let mut strips = Strips::default();
     let mut window = box_node(Window {
@@ -2287,6 +2323,7 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
 /// A paint pass that unwinds forgets every reach, not only those of the children it reached:
 /// it cleared their paint flags and took a layer request no commit applied, and the pass
 /// after it has to walk to them again.
+#[test]
 pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     let mut strips = Strips::default();
     let mut window = box_node(Window {
@@ -2360,6 +2397,7 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
 /// Fails against an edge as wide as a device pixel is under the map: one that shrinks, turns or
 /// shears keeps a strip the unmapped clip hides, an effect keeps every strip, and a repaint boundary
 /// between the map and the clip hides again what the map kept.
+#[test]
 pub(crate) fn a_map_above_a_clip_changes_none_of_the_children_it_hides() {
     #[derive(Clone, Copy, Debug)]
     enum Stands {

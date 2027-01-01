@@ -219,30 +219,39 @@ fn run(kind: &str) {
         .case(kind)
         .run(|| in_child(kind));
 }
-pub(crate) fn create_payload_is_dropped_before_child_recovery() {
+#[test]
+fn create_payload_is_dropped_before_child_recovery() {
     run("create");
 }
-pub(crate) fn mounted_payload_is_dropped_before_child_cleanup() {
+#[test]
+fn mounted_payload_is_dropped_before_child_cleanup() {
     run("render_mount");
 }
-pub(crate) fn update_payload_is_dropped_before_child_cleanup() {
+#[test]
+fn update_payload_is_dropped_before_child_cleanup() {
     run("update");
 }
-pub(crate) fn create_payload_cannot_compete_with_factory_failure() {
+#[test]
+fn create_payload_cannot_compete_with_factory_failure() {
     run("create_factory");
 }
-pub(crate) fn mounted_payload_cannot_compete_with_factory_failure() {
+#[test]
+fn mounted_payload_cannot_compete_with_factory_failure() {
     run("render_mount_factory");
 }
-pub(crate) fn update_payload_cannot_compete_with_factory_failure() {
+#[test]
+fn update_payload_cannot_compete_with_factory_failure() {
     run("update_factory");
 }
-pub(crate) fn create_and_reporting_payloads_are_dropped_independently() {
+#[test]
+fn create_and_reporting_payloads_are_dropped_independently() {
     run("create_report");
 }
-pub(crate) fn mounted_and_reporting_payloads_are_dropped_independently() {
+#[test]
+fn mounted_and_reporting_payloads_are_dropped_independently() {
     run("render_mount_report");
 }
-pub(crate) fn update_and_reporting_payloads_are_dropped_independently() {
+#[test]
+fn update_and_reporting_payloads_are_dropped_independently() {
     run("update_report");
 }

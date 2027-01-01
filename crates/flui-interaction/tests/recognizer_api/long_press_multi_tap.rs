@@ -76,6 +76,7 @@ fn press_move(raw: u64, readings: &[(u64, f64)], predictions: &[(u64, f64)]) -> 
     )
 }
 
+#[test]
 fn long_press_payloads_preserve_spaces_history_and_terminal_time() {
     for release_time in [530_000_000, 600_000_000] {
         let clock = ManualClock::new();
@@ -145,6 +146,7 @@ fn long_press_payloads_preserve_spaces_history_and_terminal_time() {
     }
 }
 
+#[test]
 fn long_press_overflow_and_callback_failure_allow_fresh_terminal_delivery() {
     let clock = ManualClock::new();
     let arena = GestureArena::with_clock(Rc::new(clock.clone()));
@@ -206,6 +208,7 @@ thread_local! {
     static CLOCK_PRESS: RefCell<Option<Weak<LongPressGestureRecognizer>>> = const { RefCell::new(None) };
 }
 
+#[test]
 fn long_press_clock_failure_preserves_first_failure_and_replacement() {
     use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Debug)]
@@ -303,6 +306,7 @@ fn up(recognizer: &dyn GestureRecognizer, raw: u64) {
     recognizer.handle_event(PointerDispatch::at_root(&event));
 }
 
+#[test]
 fn huge_timeout_arms_no_deadline() {
     let recognizer = LongPressGestureRecognizer::builder(GestureArena::new())
         .settings(GestureSettings::default().with_long_press_timeout(Duration::MAX))
@@ -313,6 +317,7 @@ fn huge_timeout_arms_no_deadline() {
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
 }
 
+#[test]
 fn cancelling_from_start_suppresses_the_stale_start_notice() {
     let owner: Rc<RefCell<Weak<LongPressGestureRecognizer>>> = Rc::default();
     let cancel_owner = Rc::clone(&owner);
@@ -337,6 +342,7 @@ fn cancelling_from_start_suppresses_the_stale_start_notice() {
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
 }
 
+#[test]
 fn cancelling_from_up_suppresses_the_stale_end_notice() {
     let owner: Rc<RefCell<Weak<LongPressGestureRecognizer>>> = Rc::default();
     let cancel_owner = Rc::clone(&owner);
@@ -364,6 +370,7 @@ fn cancelling_from_up_suppresses_the_stale_end_notice() {
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
 }
 
+#[test]
 fn unsupported_long_press_button_is_not_admitted() {
     let recognizer = LongPressGestureRecognizer::builder(GestureArena::new()).build();
     let secondary = make_down_event_for_id_with_button(
@@ -378,6 +385,7 @@ fn unsupported_long_press_button_is_not_admitted() {
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
 }
 
+#[test]
 fn next_multi_tap_after_a_callback_panic() {
     let fail = Rc::new(Cell::new(true));
     let callback_fail = Rc::clone(&fail);
@@ -414,6 +422,7 @@ fn next_multi_tap_after_a_callback_panic() {
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
 }
 
+#[test]
 fn incomplete_multi_tap_times_out_on_the_owner_frame() {
     let clock = ManualClock::new();
     let arena = GestureArena::with_clock(Rc::new(clock.clone()));
@@ -441,6 +450,7 @@ fn incomplete_multi_tap_times_out_on_the_owner_frame() {
     assert_eq!(cancellations.get(), 1);
 }
 
+#[test]
 fn multi_tap_center_stays_finite_at_admitted_coordinate_extremes() {
     for coordinates in [[f64::MAX, f64::MAX], [f64::MAX, -f64::MAX]] {
         let details = Rc::new(RefCell::new(None));
@@ -478,6 +488,7 @@ fn multi_tap_center_stays_finite_at_admitted_coordinate_extremes() {
 /// A frame stall or an Up queued before the deadline's poll: a press held
 /// past its timeout still ends as a long press, its start and release in the
 /// one dispatch; one released before the timeout recognizes nothing.
+#[test]
 fn a_press_released_past_its_timeout_before_the_poll_is_a_long_press() {
     let rows: [(u64, &[&str]); 2] = [(600, &["long press", "up"]), (400, &[])];
     for (held, heard) in rows {
@@ -506,6 +517,7 @@ fn a_press_released_past_its_timeout_before_the_poll_is_a_long_press() {
 /// In an arena no binding drives, a press released before its timeout still
 /// ends its contest: no slot outlives it, and the next press is a fresh
 /// contest that recognizes.
+#[test]
 fn an_early_release_in_a_standalone_arena_ends_its_contest() {
     let clock = ManualClock::new();
     let arena = GestureArena::with_clock(Rc::new(clock.clone()));
@@ -560,6 +572,7 @@ impl tracing::Subscriber for FailingOnRejection {
 /// A failure inside an early release's withdrawal still lets that
 /// standalone contest end: the members left are swept, the failure resumes
 /// afterwards, and the next press is a fresh contest.
+#[test]
 fn a_failing_withdrawal_still_ends_the_standalone_contest() {
     use flui_interaction::gesture::GestureContest;
     struct Rival;
@@ -605,6 +618,7 @@ fn a_failing_withdrawal_still_ends_the_standalone_contest() {
 
 /// A multi-contact tap is a group of contacts down together: two that
 /// never overlap are two taps, not one two-contact tap.
+#[test]
 fn multi_tap_needs_its_contacts_down_together() {
     // Each step is (contact, lifts, elapsed ms since the previous step).
     type Script = &'static [(u64, bool, u64)];
@@ -647,71 +661,4 @@ fn multi_tap_needs_its_contacts_down_together() {
         assert_eq!((taps.get(), cancels.get()), expected, "{script:?}");
         assert!(arena.is_empty());
     }
-}
-
-#[test]
-fn held_press_and_multi_tap_owner_contracts() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "clock failure, cancellation competition and exact replacement",
-            long_press_clock_failure_preserves_first_failure_and_replacement,
-        ),
-        (
-            "phase payload geometry and terminal event time",
-            long_press_payloads_preserve_spaces_history_and_terminal_time,
-        ),
-        (
-            "overflow, end callback failure and same-pointer recovery",
-            long_press_overflow_and_callback_failure_allow_fresh_terminal_delivery,
-        ),
-        ("huge timeout", huge_timeout_arms_no_deadline),
-        (
-            "finite center at extreme positions",
-            multi_tap_center_stays_finite_at_admitted_coordinate_extremes,
-        ),
-        (
-            "cancel during start",
-            cancelling_from_start_suppresses_the_stale_start_notice,
-        ),
-        (
-            "cancel during up",
-            cancelling_from_up_suppresses_the_stale_end_notice,
-        ),
-        (
-            "unsupported button",
-            unsupported_long_press_button_is_not_admitted,
-        ),
-        (
-            "next multi tap after failure",
-            next_multi_tap_after_a_callback_panic,
-        ),
-        (
-            "owner-frame multi tap timeout",
-            incomplete_multi_tap_times_out_on_the_owner_frame,
-        ),
-        (
-            "release past the timeout before its poll",
-            a_press_released_past_its_timeout_before_the_poll_is_a_long_press,
-        ),
-        (
-            "early release in a standalone arena",
-            an_early_release_in_a_standalone_arena_ends_its_contest,
-        ),
-        (
-            "failing withdrawal in a standalone arena",
-            a_failing_withdrawal_still_ends_the_standalone_contest,
-        ),
-        (
-            "contacts that never overlap",
-            multi_tap_needs_its_contacts_down_together,
-        ),
-    ];
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
 }

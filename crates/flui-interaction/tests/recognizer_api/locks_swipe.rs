@@ -116,28 +116,33 @@ fn pan(kind: PointerKind, lock: AxisLock, degrees: f64) -> (f64, f64) {
     (vertical, released)
 }
 
+#[test]
 fn rails_keep_a_near_axial_touch_pan_on_its_axis() {
     let (moved, released) = pan(PointerKind::Touch, AxisLock::Rails, 10.0);
     assert!(moved.abs() < f64::EPSILON, "vertical motion {moved}");
     assert!(released.abs() < f64::EPSILON, "vertical release {released}");
 }
 
+#[test]
 fn rails_leave_a_diagonal_pan_free() {
     let (moved, _) = pan(PointerKind::Touch, AxisLock::Rails, 40.0);
     assert!(moved > 10.0, "vertical motion {moved}");
 }
 
+#[test]
 fn rails_leave_a_mouse_pan_free() {
     let (moved, released) = pan(PointerKind::Mouse, AxisLock::Rails, 10.0);
     assert!(moved > 1.0, "vertical motion {moved}");
     assert!(released.abs() > 1.0, "vertical release {released}");
 }
 
+#[test]
 fn a_free_pan_follows_the_contact() {
     let (moved, _) = pan(PointerKind::Touch, AxisLock::Free, 10.0);
     assert!(moved > 1.0, "vertical motion {moved}");
 }
 
+#[test]
 fn rails_keep_a_one_finger_scale_pan_on_its_axis() {
     for (lock, railed) in [(AxisLock::Rails, true), (AxisLock::Free, false)] {
         let arena = GestureArena::new();
@@ -163,6 +168,7 @@ fn rails_keep_a_one_finger_scale_pan_on_its_axis() {
 
 /// A trackpad pan rails like a touch: the focal point a native session
 /// reports moves at 10° and publishes horizontal deltas only.
+#[test]
 fn rails_keep_a_near_axial_trackpad_pan_on_its_axis() {
     use flui_foundation::geometry::Point;
     use flui_interaction::pointer::PanZoomDispatch;
@@ -199,6 +205,7 @@ fn rails_keep_a_near_axial_trackpad_pan_on_its_axis() {
 /// A trackpad pan picks its rail once its travel crosses the pan slop, as a
 /// touch does: a first stray pixel up cannot rail a horizontal pan
 /// vertically, and the travel held below the slop arrives whole on the rail.
+#[test]
 fn a_trackpad_rail_waits_for_the_pan_slop() {
     use flui_foundation::geometry::Point;
     use flui_interaction::pointer::PanZoomDispatch;
@@ -268,6 +275,7 @@ fn turn(lock: TransformLock, pan_first: bool) -> f64 {
     *rotation.borrow()
 }
 
+#[test]
 fn a_scale_begun_as_a_pan_keeps_its_rotation_locked() {
     let locked = turn(TransformLock::Rotation, true);
     assert!(locked.abs() < f64::EPSILON, "rotation {locked}");
@@ -275,49 +283,10 @@ fn a_scale_begun_as_a_pan_keeps_its_rotation_locked() {
     assert!(free.abs() > 0.3, "an unlocked scale rotates: {free}");
 }
 
+#[test]
 fn a_scale_begun_as_a_turn_rotates_under_the_lock() {
     let turned = turn(TransformLock::Rotation, false);
     assert!(turned.abs() > 0.3, "rotation {turned}");
-}
-
-#[test]
-fn axis_and_transform_locks() {
-    let rows: &[(&str, fn())] = &[
-        (
-            "rails_keep_a_near_axial_touch_pan_on_its_axis",
-            rails_keep_a_near_axial_touch_pan_on_its_axis,
-        ),
-        (
-            "rails_leave_a_diagonal_pan_free",
-            rails_leave_a_diagonal_pan_free,
-        ),
-        ("rails_leave_a_mouse_pan_free", rails_leave_a_mouse_pan_free),
-        (
-            "a_free_pan_follows_the_contact",
-            a_free_pan_follows_the_contact,
-        ),
-        (
-            "rails_keep_a_one_finger_scale_pan_on_its_axis",
-            rails_keep_a_one_finger_scale_pan_on_its_axis,
-        ),
-        (
-            "rails_keep_a_near_axial_trackpad_pan_on_its_axis",
-            rails_keep_a_near_axial_trackpad_pan_on_its_axis,
-        ),
-        (
-            "a_trackpad_rail_waits_for_the_pan_slop",
-            a_trackpad_rail_waits_for_the_pan_slop,
-        ),
-        (
-            "a_scale_begun_as_a_pan_keeps_its_rotation_locked",
-            a_scale_begun_as_a_pan_keeps_its_rotation_locked,
-        ),
-        (
-            "a_scale_begun_as_a_turn_rotates_under_the_lock",
-            a_scale_begun_as_a_turn_rotates_under_the_lock,
-        ),
-    ];
-    run_rows(rows);
 }
 
 /// A touch moved by `step` six times, `every` ms apart, then released, over a
@@ -368,6 +337,7 @@ fn swipe(
     (reported, started)
 }
 
+#[test]
 fn a_fast_release_along_the_axis_swipes_towards_its_edge() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::gesture::{PhysicalEdge, SwipeStart};
@@ -387,6 +357,7 @@ fn a_fast_release_along_the_axis_swipes_towards_its_edge() {
     assert_eq!(up, [PhysicalEdge::Top]);
 }
 
+#[test]
 fn a_slow_release_is_no_swipe() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::gesture::SwipeStart;
@@ -399,6 +370,7 @@ fn a_slow_release_is_no_swipe() {
     assert!(swipes.is_empty(), "{swipes:?}");
 }
 
+#[test]
 fn a_swipe_from_an_edge_only_leaves_it() {
     use flui_interaction::gesture::{PhysicalEdge, SwipeStart};
     let edge = SwipeStart::FromEdge(PhysicalEdge::Left);
@@ -410,6 +382,7 @@ fn a_swipe_from_an_edge_only_leaves_it() {
 
 /// A swipe is an axial member: an orthogonal drag takes a contact moving
 /// along its own axis, and the swipe keeps one moving along the swipe's.
+#[test]
 fn a_swipe_is_axial_in_the_arena() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::gesture::{PhysicalEdge, SwipeStart};
@@ -422,37 +395,4 @@ fn a_swipe_is_axial_in_the_arena() {
         swipe(start, Offset::new(2.0, 20.0), 16, true),
         (vec![], true)
     );
-}
-
-#[test]
-fn swipe_recognizer() {
-    let rows: &[(&str, fn())] = &[
-        (
-            "a_fast_release_along_the_axis_swipes_towards_its_edge",
-            a_fast_release_along_the_axis_swipes_towards_its_edge,
-        ),
-        ("a_slow_release_is_no_swipe", a_slow_release_is_no_swipe),
-        (
-            "a_swipe_from_an_edge_only_leaves_it",
-            a_swipe_from_an_edge_only_leaves_it,
-        ),
-        (
-            "a_swipe_is_axial_in_the_arena",
-            a_swipe_is_axial_in_the_arena,
-        ),
-    ];
-    run_rows(rows);
-}
-
-fn run_rows(rows: &[(&str, fn())]) {
-    let failures: Vec<String> = rows
-        .iter()
-        .filter_map(|&(name, row)| {
-            flui_foundation::panic::catch(row).err().map(|payload| {
-                let message = payload.text().unwrap_or_default();
-                format!("{name}: {message}")
-            })
-        })
-        .collect();
-    assert!(failures.is_empty(), "failed rows:\n{}", failures.join("\n"));
 }

@@ -1250,22 +1250,6 @@ fn touch(t: &mut Tester, id: u64, (x, y): (f64, f64), phase: u8) {
 }
 
 #[test]
-pub(crate) fn draggable_reads_admission_profiles_and_retires_authored_owners() {
-    crate::common::cases::run_cases(
-        "mounted draggable policy",
-        &[
-            (
-                "live admission snapshot",
-                draggable_retains_down_profile_and_refreshes_next_contact,
-            ),
-            (
-                "authored replacement",
-                draggable_cancels_authored_replacement_before_stale_terminal,
-            ),
-        ],
-    );
-}
-
 fn draggable_retains_down_profile_and_refreshes_next_contact() {
     use flui_interaction::gesture::{GestureSettings, GestureSettingsSource};
     use flui_widgets::GestureDetector;
@@ -1308,6 +1292,7 @@ fn draggable_retains_down_profile_and_refreshes_next_contact() {
     t.finish();
 }
 
+#[test]
 fn draggable_cancels_authored_replacement_before_stale_terminal() {
     use flui_interaction::gesture::GestureSettings;
     use flui_widgets::GestureDetector;

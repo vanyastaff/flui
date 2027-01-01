@@ -77,6 +77,7 @@ use crate::common::fresh_layout_pipeline;
 /// flips the `descendant_error_flag`. Padding's perform_layout
 /// completes (0+padding = small size); stage 6 skips
 /// `clear_needs_layout` per the flag.
+#[test]
 pub(crate) fn descendant_err_preserves_parent_needs_layout() {
     let mut pipeline = fresh_layout_pipeline();
 
@@ -209,6 +210,7 @@ impl flui_rendering::traits::RenderBox for CountingLeaf {
 /// Nodes inserted with no parent and then moved under one carry the depth of
 /// their place in the tree, so a relayout boundary marked before its ancestor
 /// still lays out after it, once, against the ancestor's new constraints.
+#[test]
 pub(crate) fn moved_nodes_lay_out_parents_before_children() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -312,6 +314,7 @@ fn loose_chain(
 /// Sibling marks share one ancestor walk: after the first leaf's walk reaches
 /// the root, every later sibling stops at their common parent. The shared
 /// walk loses no work, and a layout pass makes the next marks walk again.
+#[test]
 pub(crate) fn sibling_layout_marks_share_one_ancestor_walk() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -366,6 +369,7 @@ pub(crate) fn sibling_layout_marks_share_one_ancestor_walk() {
 /// ancestors: its next mark reaches the new parent, which would otherwise
 /// serve its cached layout and never lay the moved node out. The moved
 /// subtree also takes the depth of its new position.
+#[test]
 pub(crate) fn a_moved_node_marks_its_new_ancestors() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -418,6 +422,7 @@ pub(crate) fn a_moved_node_marks_its_new_ancestors() {
 
 /// A relayout walk acquires the nodes it reaches, not the dirty subtree: with only the root dirty,
 /// every branch is entered once and served from its cache, and nothing below a branch is touched.
+#[test]
 pub(crate) fn a_relayout_acquires_only_the_nodes_it_reaches() {
     use crate::common::BoxedRenderObject;
 

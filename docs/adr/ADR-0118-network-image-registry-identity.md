@@ -16,7 +16,7 @@
   widget's key: an `Image` loads through its UI runtime's cache, which does not change while it
   is mounted, so `ImageCacheKey` names the URL alone and the cache keeps two runtimes' images
   apart.
-- **Revised:** 2026-11-03 — the two amendment lines are recorded as the supersessions they are.
+- **Revised:** 2026-11-03: the two amendment lines are recorded as the supersessions they are; 2027-01-01: Consequences names `cached_responses` and `pending_responses` in `crates/flui-widgets/tests/image_network.rs`.
 - **Related:** ADR-0105 (asset runtime ownership), ADR-0107 (asset byte sources)
 
 ## Context
@@ -74,7 +74,7 @@ images. A bare address could alias a later allocation. Comparing client labels
 or settings cannot establish ownership identity. The weak allocation identity
 avoids all three cases.
 
-`network_images_scope_cached_and_pending_responses_to_their_cache` exercises
+`cached_responses` and `pending_responses` in `crates/flui-widgets/tests/image_network.rs` exercise
 two real PNG responses with different dimensions at one URL, sequential cached
 loads, concurrent pending loads and same-cache response coalescing. Sharing one cache
 between the two makes the decoded

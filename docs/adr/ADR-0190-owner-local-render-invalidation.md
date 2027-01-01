@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md)); 2027-01-01 (Verification names `crates/flui-rendering/tests/attach_detach_lifecycle.rs` directly)
 - **Supersedes:** [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) in full: its attach handle type, bounded-channel delivery for UI subscriptions and single public invalidation capability are replaced by the Decision, and the lifecycle rules that remain true are restated under "Attachment lifecycle".
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for "Attachment lifecycle" only, the `attach` and `detach` pair on a render object
@@ -139,7 +139,7 @@ Their sliver counterparts exercise the contract through a viewport.
 `harness_animated_transform_completion_keeps_semantics_after_wake_failure`
 compares completed accessible geometry with a freshly mounted final sample.
 
-The rendering `lifecycle_matrix` includes
+The rendering tests in `crates/flui-rendering/tests/attach_detach_lifecycle.rs` include
 `local_marks_survive_a_failed_wake_and_coalesce`,
 `local_marks_wait_for_a_hook_and_end_with_the_attachment` and
 `a_slot_bound_again_delivers_only_its_own_marks`: phases survive wake
@@ -159,8 +159,7 @@ fails both rows because selected peer handles still admit work.
 
 `insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id` pins attach after
 insertion, and `a_relocated_subtree_takes_its_new_depth` pins relocation through a detached
-token (both in `crates/flui-rendering/tests/attach_detach_lifecycle.rs`, rows of
-`lifecycle_matrix`). The token's no-`Clone` shape is a compile-time fact (`crates/flui-rendering/tests/compile_fail/detached_subtrees_cannot_be_cloned.rs`),
+token (both in `crates/flui-rendering/tests/attach_detach_lifecycle.rs`). The token's no-`Clone` shape is a compile-time fact (`crates/flui-rendering/tests/compile_fail/detached_subtrees_cannot_be_cloned.rs`),
 and the `flui-animation` edge is
 visible in the manifest. No test pins that a failed attach returns the usable token; that row is
 to be added to the same file.

@@ -71,6 +71,7 @@ fn registering_waker(scheduler: &UpdateScheduler) -> Waker {
 
 /// An idle registration IS the demand, and the frame it buys is the one it
 /// resolves with.
+#[test]
 fn an_idle_registration_demands_one_frame_and_resolves_with_its_timing() {
     let scheduler = UpdateScheduler::new();
     let edges = counting_wake_hook(&scheduler);
@@ -121,6 +122,7 @@ fn an_idle_registration_demands_one_frame_and_resolves_with_its_timing() {
 /// `REGISTERED.len() == 1` assertion. `completion_waker_runs_with_no_scheduler_lock_held`
 /// (in `scheduler/lock_discipline_tests.rs`) catches the same regression in its own
 /// process with a `try_borrow_mut` probe, and names the borrow directly.
+#[test]
 fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame() {
     let scheduler = UpdateScheduler::new();
     let edges = counting_wake_hook(&scheduler);
@@ -157,26 +159,4 @@ fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame(
         "the abort path must demand exactly one frame for the fresh registration"
     );
     assert!(scheduler.is_frame_scheduled());
-}
-
-#[test]
-fn end_of_frame_demand_matrix() {
-    crate::run_table(
-        "end_of_frame_demand_matrix",
-        &[
-            (
-                "completion_wake_ownership_and_recovery",
-                crate::frame_completion_recovery::completion_wake_ownership_and_recovery as fn(),
-            ),
-            (
-                "an_idle_registration_demands_one_frame_and_resolves_with_its_timing",
-                an_idle_registration_demands_one_frame_and_resolves_with_its_timing as fn(),
-            ),
-            (
-                "a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame",
-                a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame
-                    as fn(),
-            ),
-        ],
-    );
 }

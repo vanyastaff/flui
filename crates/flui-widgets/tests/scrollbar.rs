@@ -134,8 +134,10 @@ fn wheel_line(t: &mut Tester, x: f64, y: f64) {
 /// of the track as the position goes from one end to the other, and it sits
 /// on the trailing edge of a vertical list (the left one under RTL), the
 /// bottom of a horizontal one, and starts from the far end when reversed.
-#[test]
-pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
+mod the_thumb_follows_the_position_on_both_axes_and_directions {
+    use super::*;
+
+    #[test]
     fn vertical() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
@@ -158,6 +160,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         assert_close(thumb(&mut t, THUMB).bottom(), SIDE, "thumb at the end");
         t.finish();
     }
+
+    #[test]
     fn right_to_left() {
         let scroll = ScrollController::new();
         let mut t = mount(Directionality::new(
@@ -171,6 +175,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
+
+    #[test]
     fn horizontal() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(row(&scroll, 3000.0, SIDE)));
@@ -188,6 +194,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
+
+    #[test]
     fn reversed() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0).reverse(true)));
@@ -198,6 +206,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
+
+    #[test]
     fn margins_and_track() {
         let scroll = ScrollController::new();
         let mut t = mount(
@@ -222,6 +232,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
+
+    #[test]
     fn content_that_fits() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 200.0)));
@@ -231,8 +243,10 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
+
     /// A new direction alone repaints the bar: no view of the bar rebuilds,
     /// so the painter repaints only because the bar tells it to.
+    #[test]
     fn direction_flips_under_a_kept_bar() {
         // The bar beside its list, handed back as the very same view while
         // only the direction around it changes: nothing rebuilds the bar's
@@ -267,27 +281,14 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
-    crate::common::cases::run_cases(
-        "scrollbar geometry",
-        &[
-            ("vertical", vertical as fn()),
-            ("right to left", right_to_left),
-            ("horizontal", horizontal),
-            ("reversed", reversed),
-            ("margins and track", margins_and_track),
-            ("content that fits", content_that_fits),
-            (
-                "direction flips under a kept bar",
-                direction_flips_under_a_kept_bar,
-            ),
-        ],
-    );
 }
 
 /// The thumb never leaves a track shorter than its minimum length, and past
 /// either end it shrinks with the overscroll below that minimum.
-#[test]
-pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() {
+mod the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll {
+    use super::*;
+
+    #[test]
     fn short_track() {
         let scroll = ScrollController::new();
         let mut t = show(
@@ -320,6 +321,8 @@ pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() 
         assert_eq!(scroll.pixels(), 890.0, "a full-track thumb has no travel");
         t.finish();
     }
+
+    #[test]
     fn minimum_length() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
@@ -333,6 +336,8 @@ pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() 
         );
         t.finish();
     }
+
+    #[test]
     fn overscroll() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 30_000.0)));
@@ -356,14 +361,6 @@ pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() 
         );
         t.finish();
     }
-    crate::common::cases::run_cases(
-        "scrollbar track containment",
-        &[
-            ("short track", short_track as fn()),
-            ("minimum length", minimum_length),
-            ("overscroll", overscroll),
-        ],
-    );
 }
 
 /// A scroll frame repaints the bar and rebuilds nothing.
@@ -388,8 +385,9 @@ pub(crate) fn scrolling_repaints_the_bar_without_rebuilding() {
 /// Dragging the thumb moves the position by the content the thumb's travel
 /// stands for, with a mouse as with a finger, and takes the position from a
 /// running animation before it moves.
-#[test]
-pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
+mod dragging_the_thumb_moves_the_position_with_any_device {
+    use super::*;
+
     fn drag(device: PointerDevice) {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
@@ -416,12 +414,18 @@ pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
         assert_eq!(scroll.pixels(), 0.0, "the next jump still works");
         t.finish();
     }
+
+    #[test]
     fn mouse() {
         drag(PointerDevice::Mouse);
     }
+
+    #[test]
     fn touch() {
         drag(PointerDevice::Touch);
     }
+
+    #[test]
     fn over_an_animation() {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 5000.0)));
@@ -450,14 +454,6 @@ pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
         assert!(!scroll.position().is_scrolling());
         t.finish();
     }
-    crate::common::cases::run_cases(
-        "scrollbar thumb drag",
-        &[
-            ("mouse", mouse as fn()),
-            ("touch", touch),
-            ("over an animation", over_an_animation),
-        ],
-    );
 }
 
 /// A tap on the track pages toward it by most of a viewport; a tap on the
@@ -633,8 +629,9 @@ pub(crate) fn an_unset_thumb_follows_the_systems_scroll_bar_visibility() {
 
 /// The bar shows while its scroll view scrolls or jumps, stays for the time
 /// to fade, then fades out; under reduced motion it appears and goes at once.
-#[test]
-pub(crate) fn the_bar_fades_in_while_scrolling_and_out_after_it_stops() {
+mod the_bar_fades_in_while_scrolling_and_out_after_it_stops {
+    use super::*;
+
     fn faded(reduced: bool) {
         let scroll = ScrollController::new();
         let mut t = mount(Scrollbar::new(column(&scroll, 3000.0)).thumb_color(THUMB));
@@ -691,16 +688,16 @@ pub(crate) fn the_bar_fades_in_while_scrolling_and_out_after_it_stops() {
         assert!(painted(&mut t, THUMB).is_empty(), "and it fades again");
         t.finish();
     }
+
+    #[test]
     fn full() {
         faded(false);
     }
+
+    #[test]
     fn reduced() {
         faded(true);
     }
-    crate::common::cases::run_cases(
-        "scrollbar fade",
-        &[("full motion", full as fn()), ("reduced motion", reduced)],
-    );
 }
 
 /// A bar follows the scroll view at depth zero below it: a list nested inside

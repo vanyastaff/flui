@@ -78,7 +78,8 @@ impl ViewState<Root> for RootState {
 /// src/app/runner/host.rs
 /// -                commands.contain(super::owner_dispatch::serve_freeing);
 /// ```
-pub(crate) fn what_left_a_window_is_freed_between_its_frames() {
+#[test]
+fn what_left_a_window_is_freed_between_its_frames() {
     let destroyed = Rc::new(Cell::new(0));
     let row = || {
         let counted = Counted(Rc::clone(&destroyed));

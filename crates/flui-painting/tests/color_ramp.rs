@@ -37,6 +37,7 @@ fn assert_color(actual: Color, expected: [f32; 4], what: &str) {
 
 /// The places written, and those the ramp has: CSS Images 4 §3.5.3, whose fix-up a ramp out of
 /// order gets, with a place outside the gradient moved to its nearer end.
+#[test]
 pub(crate) fn a_ramp_puts_its_stops_in_order() {
     let nan = f64::NAN;
     for (written, stands) in [
@@ -61,6 +62,7 @@ pub(crate) fn a_ramp_puts_its_stops_in_order() {
 }
 
 /// Colours with no places stand at even steps, one colour at the start, and none is refused.
+#[test]
 pub(crate) fn colors_with_no_places_stand_at_even_steps() {
     let (red, green, blue) = (Color::RED, Color::GREEN, Color::BLUE);
     assert_eq!(places(&ColorRamp::from([red])), [0.0]);
@@ -78,6 +80,7 @@ pub(crate) fn colors_with_no_places_stand_at_even_steps() {
 /// Stops at 0.25, 0.75 and 1.0, exact in binary, so a share between two is too: beyond the ends
 /// it has their colours, at a stop that stop's, between two a blend of both, and on a hard edge
 /// the later one.
+#[test]
 pub(crate) fn a_ramp_has_a_color_everywhere() {
     let (red, blue, green) = (Color::RED, Color::BLUE, Color::GREEN);
     let ramp = ColorRamp::from([(0.25, red), (0.75, blue), (1.0, green)]);
@@ -105,6 +108,7 @@ pub(crate) fn a_ramp_has_a_color_everywhere() {
 
 /// Half way from black to white is the middle of the ramp's own space, encoded in sRGB: 0.5
 /// itself, 0.5 of the light, and Oklab's lightness of 0.5, whose light is 0.5 cubed.
+#[test]
 pub(crate) fn a_ramp_blends_in_its_space() {
     for (space, grey) in [
         (GradientColorSpace::Srgb, 0.5),
@@ -127,6 +131,7 @@ pub(crate) fn a_ramp_blends_in_its_space() {
 
 /// A ramp to a colour with no opacity: weighed by its alpha it is not seen, and the ramp fades in
 /// its first colour; straight, its colour shows on the way.
+#[test]
 pub(crate) fn a_transparent_stop_shows_its_color_only_in_straight_alpha() {
     let clear_blue = Color::BLUE.with_alpha(0);
     for space in SPACES {
@@ -146,6 +151,7 @@ pub(crate) fn a_transparent_stop_shows_its_color_only_in_straight_alpha() {
 
 /// What a renderer interpolates blends to what the ramp answers: the middle of two encoded stops
 /// is the encoding of the colour half way.
+#[test]
 pub(crate) fn encoded_stops_blend_to_the_ramps_color() {
     let ends = [Color::rgba(230, 40, 10, 200), Color::rgba(20, 90, 250, 60)];
     for space in SPACES {
@@ -167,6 +173,7 @@ pub(crate) fn encoded_stops_blend_to_the_ramps_color() {
 /// A blend leaves sRGB no further than its ends do, however it blends: that of two colours in sRGB
 /// stays in it, where Oklab's middle of green and blue has less than no red, and that of a colour
 /// outside it keeps what lies between. Between opaque colours the alpha weighs nothing.
+#[test]
 pub(crate) fn a_blend_leaves_srgb_no_further_than_its_ends() {
     let wide = Color::display_p3(0.0, 1.0, 0.0, 1.0);
     let ends = wide.to_rgba_f32_array();
@@ -195,6 +202,7 @@ pub(crate) fn a_blend_leaves_srgb_no_further_than_its_ends() {
 
 /// A gradient on its way to another blends as the first up to the middle and as the second from
 /// there, and has at each stop of either the blend of both ramps' colours, however they blend.
+#[test]
 pub(crate) fn a_ramp_on_its_way_to_another_changes_its_space_half_way() {
     let light = ColorRamp::from([Color::BLACK, Color::WHITE])
         .in_color_space(GradientColorSpace::LinearSrgb)
@@ -240,6 +248,7 @@ pub(crate) fn a_ramp_on_its_way_to_another_changes_its_space_half_way() {
 
 /// Two rects whose ramps differ only in how they blend are two paints, and their recordings two
 /// drawings: neither is shown for the other from a cache.
+#[test]
 pub(crate) fn ramps_that_blend_otherwise_are_told_apart() {
     let rect = Rect::from_xywh(0.0, 0.0, 20.0, 10.0);
     let paint = |space, alpha| {
@@ -283,6 +292,7 @@ pub(crate) fn ramps_that_blend_otherwise_are_told_apart() {
 /// A ramp is read back as it was written. One stored with no space or alpha blends as a ramp
 /// does by itself, one out of order is put in order, and one of no colours is refused.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_stored_ramp_is_read_back() {
     let ramp = ColorRamp::from([(0.1, Color::RED), (0.6, Color::BLUE)])
         .in_color_space(GradientColorSpace::Srgb)

@@ -17,12 +17,14 @@ fn options(config: &AppConfig) -> WindowOptions {
     config.window_options(None)
 }
 
+#[test]
 fn the_title_is_kept() {
     assert_eq!(options(&AppConfig::new().title("Notes")).title, "Notes");
 }
 
 /// The icon reaches the options, and an application without one asks for
 /// none.
+#[test]
 fn the_icon_is_kept() {
     let icon = WindowIcon::from(IconImage::try_new(1, vec![255; 4]).expect("one pixel"));
     assert_eq!(
@@ -34,6 +36,7 @@ fn the_icon_is_kept() {
 
 /// An application kept out of captures opens its windows so; no other asks for
 /// it.
+#[test]
 fn being_kept_out_of_captures_is_kept() {
     let hidden = AppConfig::new().excluded_from_capture(true);
     assert!(options(&hidden).excluded_from_capture);
@@ -42,6 +45,7 @@ fn being_kept_out_of_captures_is_kept() {
 
 /// An application on a material opens its windows on it; every other opens
 /// opaque ones.
+#[test]
 fn the_material_its_windows_open_on_is_kept() {
     use flui_platform::WindowMaterial;
 
@@ -166,6 +170,7 @@ fn ico(pictures: &[&[u8]]) -> Vec<u8> {
     file
 }
 
+#[test]
 fn the_size_is_kept() {
     assert_eq!(
         options(&AppConfig::new().size(900, 700)).size.get(),
@@ -173,6 +178,7 @@ fn the_size_is_kept() {
     );
 }
 
+#[test]
 fn the_limits_are_kept() {
     let converted = options(&AppConfig::new().min_size(300, 200).max_size(1600, 1200));
     assert_eq!(
@@ -185,6 +191,7 @@ fn the_limits_are_kept() {
     );
 }
 
+#[test]
 fn the_frame_flags_are_kept() {
     for frame in [
         WindowFrame::System,
@@ -206,6 +213,7 @@ fn the_frame_flags_are_kept() {
 /// The configured position lands on the primary display, not on the first one
 /// listed, and the options name no position only where there is no display to
 /// name.
+#[test]
 fn the_position_is_kept() {
     let registry = DisplayRegistry::new();
     let display = |key: u64, primary: bool| {
@@ -247,6 +255,7 @@ fn the_position_is_kept() {
     );
 }
 
+#[test]
 fn the_mode_is_kept() {
     for mode in [
         WindowMode::Normal,
@@ -258,6 +267,7 @@ fn the_mode_is_kept() {
     }
 }
 
+#[test]
 fn every_systems_options_are_kept() {
     let os_options = OsWindowOptions::default().windows(
         Win32WindowOptions::default().corner_preference(WindowsCornerPreference::DoNotRound),
@@ -274,6 +284,7 @@ fn every_systems_options_are_kept() {
 
 /// The input latency an application asks for reaches the options every
 /// window opens with, which the web and Android hosts read.
+#[test]
 fn the_input_latency_is_kept() {
     assert_eq!(
         options(&AppConfig::new().input_latency(InputLatency::Low)).input_latency,
@@ -285,6 +296,7 @@ fn the_input_latency_is_kept() {
     );
 }
 
+#[test]
 fn visibility_and_reveal_stay_the_options_own() {
     let defaults = WindowOptions::default();
     let converted = options(&AppConfig::new().title("x").mode(WindowMode::Maximized));
@@ -294,41 +306,5 @@ fn visibility_and_reveal_stay_the_options_own() {
         converted.reveal,
         WindowReveal::AtOpen,
         "only a runner that keeps the promise defers the reveal"
-    );
-}
-
-#[test]
-fn config_to_options_keeps_every_field() {
-    crate::run_table(
-        "config_to_options_keeps_every_field",
-        &[
-            ("the_title_is_kept", the_title_is_kept as fn()),
-            ("the_icon_is_kept", the_icon_is_kept as fn()),
-            (
-                "being_kept_out_of_captures_is_kept",
-                being_kept_out_of_captures_is_kept as fn(),
-            ),
-            (
-                "the_material_its_windows_open_on_is_kept",
-                the_material_its_windows_open_on_is_kept as fn(),
-            ),
-            ("the_size_is_kept", the_size_is_kept as fn()),
-            ("the_limits_are_kept", the_limits_are_kept as fn()),
-            ("the_frame_flags_are_kept", the_frame_flags_are_kept as fn()),
-            ("the_position_is_kept", the_position_is_kept as fn()),
-            ("the_mode_is_kept", the_mode_is_kept as fn()),
-            (
-                "the_input_latency_is_kept",
-                the_input_latency_is_kept as fn(),
-            ),
-            (
-                "every_systems_options_are_kept",
-                every_systems_options_are_kept as fn(),
-            ),
-            (
-                "visibility_and_reveal_stay_the_options_own",
-                visibility_and_reveal_stay_the_options_own as fn(),
-            ),
-        ],
     );
 }

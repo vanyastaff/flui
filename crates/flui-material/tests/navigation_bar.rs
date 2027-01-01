@@ -64,7 +64,8 @@ fn three_destinations() -> Vec<NavigationDestination> {
     ]
 }
 
-pub fn tap_fires_on_destination_selected_with_the_tapped_index() {
+#[test]
+fn tap_fires_on_destination_selected_with_the_tapped_index() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
     let mut t = mount(
@@ -85,7 +86,8 @@ pub fn tap_fires_on_destination_selected_with_the_tapped_index() {
 
 /// The tap is sent with its actionability checks skipped, so it reaches the disabled
 /// destination's cell, which must swallow it.
-pub fn tapping_a_disabled_destination_does_not_fire_the_callback() {
+#[test]
+fn tapping_a_disabled_destination_does_not_fire_the_callback() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
     let mut destinations = three_destinations();
@@ -117,23 +119,27 @@ fn assert_invalid_configuration_rejected(make_bar: impl FnOnce() -> NavigationBa
     );
 }
 
-pub fn an_empty_destination_list_is_rejected() {
+#[test]
+fn an_empty_destination_list_is_rejected() {
     assert_invalid_configuration_rejected(|| NavigationBar::new(Vec::new()));
 }
 
-pub fn a_single_destination_is_rejected() {
+#[test]
+fn a_single_destination_is_rejected() {
     assert_invalid_configuration_rejected(|| {
         NavigationBar::new(vec![NavigationDestination::new(icon(), "Home")])
     });
 }
 
-pub fn an_index_at_the_destination_count_is_rejected() {
+#[test]
+fn an_index_at_the_destination_count_is_rejected() {
     assert_invalid_configuration_rejected(|| {
         NavigationBar::new(three_destinations()).selected_index(3)
     });
 }
 
-pub fn an_unrepresentable_destination_index_is_rejected() {
+#[test]
+fn an_unrepresentable_destination_index_is_rejected() {
     assert_invalid_configuration_rejected(|| {
         NavigationBar::new(three_destinations()).selected_index(usize::MAX)
     });
@@ -142,7 +148,8 @@ pub fn an_unrepresentable_destination_index_is_rejected() {
 /// The bar is a tab list and each destination one tab, whose selection a
 /// screen reader announces: selected for the current one, explicitly
 /// unselected for the others.
-pub fn destinations_announce_as_tabs_with_their_selection() {
+#[test]
+fn destinations_announce_as_tabs_with_their_selection() {
     let mut t = mount(NavigationBar::new(three_destinations()).selected_index(1));
 
     t.expect(&find::role(Role::TabList), exists());
@@ -157,7 +164,8 @@ pub fn destinations_announce_as_tabs_with_their_selection() {
 
 /// Each destination says its place among the tabs as its hint, in the
 /// scope's language: "Tab 2 of 3" in English, the bound pack's words in German.
-pub fn a_tab_says_its_place_among_the_tabs() {
+#[test]
+fn a_tab_says_its_place_among_the_tabs() {
     let hints = |t: &mut Tester| -> Vec<(Option<String>, Option<String>)> {
         t.find_all(&find::role(Role::Tab).all())
             .into_iter()
@@ -234,7 +242,8 @@ fn second_selected(policy: MotionOverride) -> Tester {
 /// On an intermediate frame of a selection change the newly selected
 /// destination's indicator is partly expanded and the previous one partly
 /// collapsed, each moving toward its end; both settle.
-pub fn a_selection_change_expands_the_new_indicator_and_collapses_the_old() {
+#[test]
+fn a_selection_change_expands_the_new_indicator_and_collapses_the_old() {
     let mut t = second_selected(MotionOverride::Full);
     t.pump_for(Duration::from_millis(150));
     let early = painted_indicators(&mut t);
@@ -272,7 +281,8 @@ pub fn a_selection_change_expands_the_new_indicator_and_collapses_the_old() {
 
 /// Under reduced motion the first frame after a selection change shows the
 /// new selection, where full motion has not moved yet.
-pub fn reduced_motion_shows_a_selection_change_on_its_first_frame() {
+#[test]
+fn reduced_motion_shows_a_selection_change_on_its_first_frame() {
     let mut t = second_selected(MotionOverride::Full);
     let full = painted_indicators(&mut t);
     assert!(
@@ -324,7 +334,8 @@ fn scaled_icons(t: &mut Tester) -> Vec<(usize, f64)> {
 /// A newly selected destination's icon bounces once, and the destination it leaves does
 /// not; under reduced motion nothing bounces. The bounce is read from the scale its layer
 /// composes into the icon's draw commands, by the destination cell they paint in.
-pub fn a_newly_selected_icon_bounces() {
+#[test]
+fn a_newly_selected_icon_bounces() {
     let mut t = second_selected(MotionOverride::Full);
     assert_eq!(scaled_icons(&mut t), [], "the bounce starts at rest");
     t.pump_for(Duration::from_millis(150));
@@ -349,7 +360,8 @@ pub fn a_newly_selected_icon_bounces() {
 
 /// A destination whose selected icon is built differently from its plain one still bounces
 /// on selection.
-pub fn a_distinct_selected_icon_bounces_too() {
+#[test]
+fn a_distinct_selected_icon_bounces_too() {
     let destinations = || {
         vec![
             NavigationDestination::new(icon(), "Home"),

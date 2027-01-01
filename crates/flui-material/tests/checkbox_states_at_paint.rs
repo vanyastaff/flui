@@ -84,7 +84,8 @@ fn outlines(t: &mut Tester) -> Vec<Color> {
 /// -        built != build
 /// +        true || built != build
 /// ```
-pub fn hovering_and_pressing_a_checkbox_repaints_without_building() {
+#[test]
+fn hovering_and_pressing_a_checkbox_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     let mut t = mount(themed(unchecked(), by_state));
     assert_eq!(outlines(&mut t), [IDLE]);
@@ -113,7 +114,8 @@ pub fn hovering_and_pressing_a_checkbox_repaints_without_building() {
 
 /// The fill, the mark and the outline are each painted with their own colour of
 /// the theme.
-pub fn a_checkbox_paints_each_colour_of_its_theme() {
+#[test]
+fn a_checkbox_paints_each_colour_of_its_theme() {
     let (fill, mark) = (Color::rgb(10, 20, 30), Color::rgb(40, 50, 60));
     let mut theme = ThemeData::light();
     theme.checkbox_theme = Some(CheckboxThemeData {
@@ -168,7 +170,8 @@ pub fn a_checkbox_paints_each_colour_of_its_theme() {
 /// +        self.states.update(WidgetState::Disabled, !interactive);
 /// +        self.states.update(WidgetState::Selected, selected);
 /// ```
-pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
+#[test]
+fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
     let resolves = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&resolves);
     let mut t = mount(themed(unchecked(), move |_| {
@@ -193,7 +196,8 @@ pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
 }
 
 /// A checkbox removed with the pointer down on it runs no resolver as it goes.
-pub fn a_checkbox_removed_while_pressed_resolves_nothing() {
+#[test]
+fn a_checkbox_removed_while_pressed_resolves_nothing() {
     let resolves = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&resolves);
     let mut t = mount(themed(unchecked(), move |states| {
@@ -222,7 +226,8 @@ pub fn a_checkbox_removed_while_pressed_resolves_nothing() {
 /// -        Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
 /// +        None
 /// ```
-pub fn a_checkbox_changed_with_no_state_change_repaints() {
+#[test]
+fn a_checkbox_changed_with_no_state_change_repaints() {
     let mut t = mount(themed(unchecked(), |_| IDLE));
     assert_eq!(outlines(&mut t), [IDLE]);
     t.replace_root(themed(unchecked(), |_| HOVERED));
@@ -270,7 +275,8 @@ pub fn a_checkbox_changed_with_no_state_change_repaints() {
 ///              }
 /// -            rebuild();
 /// ```
-pub fn a_checkbox_resolver_that_panics_on_hover_reaches_the_error_view() {
+#[test]
+fn a_checkbox_resolver_that_panics_on_hover_reaches_the_error_view() {
     const REFUSAL: &str = "the outline resolver refuses Hovered";
     let refusals = Rc::new(Cell::new(2_u32));
     let left = Rc::clone(&refusals);

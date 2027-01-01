@@ -1,5 +1,6 @@
 //! Scalar geometry across the representable coordinate range.
 use flui_foundation::geometry::{ApproxEq, Circle, DevicePoint, Offset, Point, Vec2};
+#[test]
 fn opposite_extremes_are_distinct() {
     let min = DevicePoint::new(i32::MIN, 0);
     let max = DevicePoint::new(i32::MAX, 0);
@@ -8,6 +9,7 @@ fn opposite_extremes_are_distinct() {
     assert!(min.approx_eq_eps(&max, f64::from(u32::MAX)));
     assert!(!min.approx_eq_eps(&max, f64::from(u32::MAX) - 1.0));
 }
+#[test]
 fn signed_minimum_distance_is_representable() {
     let min = DevicePoint::new(i32::MIN, 0);
     let zero = DevicePoint::new(0, 0);
@@ -15,6 +17,7 @@ fn signed_minimum_distance_is_representable() {
     assert!(min.approx_eq_eps(&zero, distance));
     assert!(!min.approx_eq_eps(&zero, distance - 1.0));
 }
+#[test]
 fn nearby_device_points_keep_inclusive_tolerance() {
     let a = DevicePoint::new(10, 20);
     let b = DevicePoint::new(11, 21);
@@ -22,21 +25,8 @@ fn nearby_device_points_keep_inclusive_tolerance() {
     assert!(!a.approx_eq_eps(&b, 0.0));
     assert!(a.approx_eq_eps(&a, 0.0));
 }
-#[test]
-fn device_geometry_comparison_handles_the_full_integer_range() {
-    crate::run_table(&[
-        ("opposite extremes", opposite_extremes_are_distinct),
-        (
-            "signed minimum distance",
-            signed_minimum_distance_is_representable,
-        ),
-        (
-            "nearby inclusive tolerance",
-            nearby_device_points_keep_inclusive_tolerance,
-        ),
-    ]);
-}
 
+#[test]
 fn double_precision_midpoints_keep_finite_extremes() {
     let endpoint = Point::new(f64::MAX, -f64::MAX);
     assert_eq!(endpoint.midpoint(endpoint), endpoint);
@@ -45,6 +35,7 @@ fn double_precision_midpoints_keep_finite_extremes() {
     assert_eq!(opposite.midpoint(endpoint), Point::new(0.0, 0.0));
 }
 
+#[test]
 fn single_precision_midpoints_keep_finite_extremes() {
     let endpoint = Point::new(f32::MAX, -f32::MAX);
     assert_eq!(endpoint.midpoint(endpoint), endpoint);
@@ -53,6 +44,7 @@ fn single_precision_midpoints_keep_finite_extremes() {
     assert_eq!(opposite.midpoint(endpoint), Point::new(0.0, 0.0));
 }
 
+#[test]
 fn midpoint_rounding_preserves_subnormal_coordinates() {
     let tiny = f64::from_bits(1);
     let a = Point::new(tiny, -tiny);
@@ -66,6 +58,7 @@ fn midpoint_rounding_preserves_subnormal_coordinates() {
     assert_eq!(a.midpoint(b), b);
 }
 
+#[test]
 fn midpoint_nonfinite_coordinates_follow_ieee_behavior() {
     let a = Point::new(f64::INFINITY, f64::NEG_INFINITY);
     assert_eq!(a.midpoint(a), a);
@@ -85,27 +78,6 @@ fn midpoint_nonfinite_coordinates_follow_ieee_behavior() {
 }
 
 #[test]
-fn floating_geometry_midpoints_preserve_the_scalar_range() {
-    crate::run_table(&[
-        (
-            "double precision extremes",
-            double_precision_midpoints_keep_finite_extremes,
-        ),
-        (
-            "single precision extremes",
-            single_precision_midpoints_keep_finite_extremes,
-        ),
-        (
-            "subnormal rounding",
-            midpoint_rounding_preserves_subnormal_coordinates,
-        ),
-        (
-            "nonfinite coordinates",
-            midpoint_nonfinite_coordinates_follow_ieee_behavior,
-        ),
-    ]);
-}
-
 fn single_precision_distance_uses_the_returned_double_range() {
     let a = Point::new(1.701_411_8e38_f32, 0.0);
     let b = Point::new(-1.701_411_8e38_f32, 0.0);
@@ -118,6 +90,7 @@ fn single_precision_distance_uses_the_returned_double_range() {
     assert_eq!(a.distance(b), expected);
 }
 
+#[test]
 fn single_precision_squared_distance_uses_the_returned_double_range() {
     let a = Point::new(1.701_411_8e38_f32, 0.0);
     let b = Point::new(-1.701_411_8e38_f32, 0.0);
@@ -130,6 +103,7 @@ fn single_precision_squared_distance_uses_the_returned_double_range() {
     assert_eq!(a.distance_squared(b), expected);
 }
 
+#[test]
 fn ordinary_and_coincident_distances_keep_their_geometry() {
     let a = Point::new(1.0_f32, 2.0);
     let b = Point::new(4.0_f32, 6.0);
@@ -145,23 +119,6 @@ fn ordinary_and_coincident_distances_keep_their_geometry() {
 }
 
 #[test]
-fn single_precision_geometry_distances_use_double_precision_range() {
-    crate::run_table(&[
-        (
-            "distance range",
-            single_precision_distance_uses_the_returned_double_range,
-        ),
-        (
-            "squared distance range",
-            single_precision_squared_distance_uses_the_returned_double_range,
-        ),
-        (
-            "ordinary and coincident distances",
-            ordinary_and_coincident_distances_keep_their_geometry,
-        ),
-    ]);
-}
-
 fn extreme_finite_vectors_keep_a_unit_direction() {
     let diagonal = std::f64::consts::FRAC_1_SQRT_2;
     for (x, y) in [(f64::MAX, f64::MAX), (-f64::MAX, f64::MAX)] {
@@ -177,6 +134,7 @@ fn extreme_finite_vectors_keep_a_unit_direction() {
     assert_eq!(unit.x, unit.y * 2.0);
 }
 
+#[test]
 fn invalid_and_near_zero_vectors_use_the_fallback() {
     let fallback = Vec2::new(2.0, 3.0);
     for vector in [
@@ -196,6 +154,7 @@ fn invalid_and_near_zero_vectors_use_the_fallback() {
     assert_eq!(Vec2::new(f32::MAX, 0.0).normalize(), Vec2::X);
 }
 
+#[test]
 fn circle_consumer_keeps_the_extreme_direction() {
     let target = Point::new(f64::MAX, f64::MAX);
     let circle = Circle::new(Point::new(0.0, 0.0), 4.0);
@@ -204,6 +163,7 @@ fn circle_consumer_keeps_the_extreme_direction() {
     assert!(nearest.x > 0.0 && nearest.y > 0.0);
 }
 
+#[test]
 fn extreme_offsets_keep_their_direction_and_step() {
     let diagonal = std::f64::consts::FRAC_1_SQRT_2;
     let target = Offset::new(f64::MAX, f64::MAX);
@@ -216,6 +176,7 @@ fn extreme_offsets_keep_their_direction_and_step() {
     assert!((moved.distance() - 1.0).abs() < 1e-15);
 }
 
+#[test]
 fn offset_normalization_refuses_invalid_and_near_zero_input() {
     for offset in [
         Offset::ZERO,
@@ -243,31 +204,6 @@ fn offset_normalization_refuses_invalid_and_near_zero_input() {
 }
 
 #[test]
-fn vector_normalization_keeps_finite_directions_and_refuses_invalid_input() {
-    crate::run_table(&[
-        (
-            "extreme offsets and movement",
-            extreme_offsets_keep_their_direction_and_step,
-        ),
-        (
-            "offset normalization admission",
-            offset_normalization_refuses_invalid_and_near_zero_input,
-        ),
-        (
-            "finite extremes",
-            extreme_finite_vectors_keep_a_unit_direction,
-        ),
-        (
-            "fallback admission",
-            invalid_and_near_zero_vectors_use_the_fallback,
-        ),
-        (
-            "circle consumer",
-            circle_consumer_keeps_the_extreme_direction,
-        ),
-    ]);
-}
-
 fn circle_containment_keeps_finite_large_and_small_radii() {
     for radius in [
         1.0,
@@ -304,6 +240,7 @@ fn circle_containment_keeps_finite_large_and_small_radii() {
     }
 }
 
+#[test]
 fn circle_containment_keeps_zero_and_subnormal_radii() {
     let tiny = f64::from_bits(1);
     let zero = Circle::from_radius(0.0);
@@ -317,6 +254,7 @@ fn circle_containment_keeps_zero_and_subnormal_radii() {
     assert!(!circle.contains(Point::new(tiny * 2.0, 0.0)));
 }
 
+#[test]
 fn circle_containment_rejects_opposite_finite_extremes() {
     let circle = Circle::new(Point::new(f64::MAX, 0.0), f64::MAX);
     assert!(circle.contains_strict(circle.center));
@@ -324,22 +262,4 @@ fn circle_containment_rejects_opposite_finite_extremes() {
     assert!(!circle.contains_strict(Point::new(0.0, 0.0)));
     assert!(!circle.contains(Point::new(-f64::MAX, 0.0)));
     assert!(!circle.contains_strict(Point::new(-f64::MAX, 0.0)));
-}
-
-#[test]
-fn circle_containment_preserves_finite_distance_ranges() {
-    crate::run_table(&[
-        (
-            "finite radii",
-            circle_containment_keeps_finite_large_and_small_radii,
-        ),
-        (
-            "zero and subnormal radii",
-            circle_containment_keeps_zero_and_subnormal_radii,
-        ),
-        (
-            "opposite finite extremes",
-            circle_containment_rejects_opposite_finite_extremes,
-        ),
-    ]);
 }

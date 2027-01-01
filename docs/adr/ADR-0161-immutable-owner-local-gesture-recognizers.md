@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2027-01-01: Consequences and verification names `tests/recognizer_api/contracts.rs` and `tests/gesture_lifecycle.rs` directly.
 - **Supersedes:** [ADR-0086](ADR-0086-signal-writes-through-event-context.md) §4,
   only its promise to preserve gesture extension signatures
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
@@ -99,10 +100,10 @@ reactive graph or accept an `EventContext`; widgets capture their presentation's
 `WriterSource` and open a write while invoking their framework callback. The
 gesture API change does not widen access to writes during build.
 
-The public `public_recognizer_extension_contracts` table covers overlapping and
+The public tests in `crates/flui-interaction/tests/recognizer_api/contracts.rs` cover overlapping and
 invalid admission, frozen settings, cancellation competition, clock reentry,
 weak attachments, exact stale-contact retirement, and deferred release of
-double-tap and multi-tap holds. `gesture_lifecycle_matrix` and
+double-tap and multi-tap holds. `crates/flui-interaction/tests/gesture_lifecycle.rs` and
 `arena_settles_every_member_exactly_once` pin verdict delivery and generation
 isolation. Widget contract rows
 `listener_admission_keeps_terminal_delivery_and_weak_ownership`,

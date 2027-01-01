@@ -25,7 +25,8 @@ fn extent(width: f64, height: f64) -> WindowExtent {
     WindowExtent::try_new(flui_foundation::geometry::Size::new(width, height)).expect("an extent")
 }
 
-pub(crate) fn a_minimum_with_a_zero_side_refuses_the_start() {
+#[test]
+fn a_minimum_with_a_zero_side_refuses_the_start() {
     let (option, refused, message) = refused_start(AppConfig::new().min_size(0, 600));
     assert_eq!(option, WindowOption::MinSize);
     assert_eq!(
@@ -41,7 +42,8 @@ pub(crate) fn a_minimum_with_a_zero_side_refuses_the_start() {
     );
 }
 
-pub(crate) fn a_minimum_above_the_maximum_refuses_the_start() {
+#[test]
+fn a_minimum_above_the_maximum_refuses_the_start() {
     let (option, refused, message) =
         refused_start(AppConfig::new().min_size(900, 700).max_size(400, 300));
     assert_eq!(option, WindowOption::Limits);

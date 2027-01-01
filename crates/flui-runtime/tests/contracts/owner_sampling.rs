@@ -209,14 +209,17 @@ fn manual_runtime(clock: ManualClock) -> (UiRuntime, ManualWindow) {
     (runtime, native_window)
 }
 
+#[test]
 fn owner_wake_uses_the_committed_scheduling_observation() {
     scheduling_observation_case(ObservationScope::Owner);
 }
 
+#[test]
 fn runtime_wake_and_pending_use_the_committed_scheduling_observation() {
     scheduling_observation_case(ObservationScope::Runtime);
 }
 
+#[test]
 fn nested_owner_drain_defers_discovery_until_lease_return() {
     scheduling_observation_case(ObservationScope::NestedDrain);
 }
@@ -277,6 +280,7 @@ impl PendingDeadlineEffects {
     }
 }
 
+#[test]
 fn query_retry_participates_in_the_pending_gate_and_then_settles() {
     for (registered, repaired) in [(false, true), (false, false), (true, true), (true, false)] {
         let clock = ManualClock::new();
@@ -692,22 +696,27 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
     );
 }
 
+#[test]
 fn query_failure_reports_after_lease_return_and_recovers() {
     query_report_case(false, false, false);
 }
 
+#[test]
 fn failing_query_report_handler_preserves_recovery() {
     query_report_case(true, false, false);
 }
 
+#[test]
 fn failing_query_diagnostics_preserve_report_and_recovery() {
     query_report_case(false, true, false);
 }
 
+#[test]
 fn competing_query_diagnostics_and_handler_preserve_recovery() {
     query_report_case(true, true, false);
 }
 
+#[test]
 fn original_owner_failure_survives_query_report_competition() {
     query_report_case(true, true, true);
 }
@@ -743,6 +752,7 @@ fn observe_owner_deadline(
     assert_eq!(wakes, [Ok(expected); 3]);
 }
 
+#[test]
 fn retained_deadline_publisher_updates_cancels_and_refuses_stale_authority() {
     let clock = ManualClock::new();
     let now = clock.now();
@@ -997,10 +1007,12 @@ fn registered_query_revision_case(fail_first_query: bool) {
     assert_eq!(reports.borrow_mut().len(), expected_reports);
 }
 
+#[test]
 fn registered_query_revision_is_observed_once() {
     registered_query_revision_case(false);
 }
 
+#[test]
 fn registered_query_reprobe_success_stays_cached() {
     registered_query_revision_case(true);
 }
@@ -1019,6 +1031,7 @@ struct CompletionObservation {
     accepted: Result<(), GestureDeadlineError>,
 }
 
+#[test]
 fn completion_refresh_observes_timing_after_the_runtime_lease_returns() {
     let clock = ManualClock::new();
     let now = clock.now();
@@ -1118,6 +1131,7 @@ struct StandaloneReport {
     consecutive_failures: u32,
 }
 
+#[test]
 fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     let clock = ManualClock::new();
     let now = clock.now();
@@ -1282,6 +1296,7 @@ fn mounted_root_invalidation(
         })
 }
 
+#[test]
 fn queued_render_invalidation_is_observed_without_foreign_work() {
     let mut clock = ManualClock::new();
     let (mut runtime, window) = manual_runtime(clock.clone());
@@ -1395,6 +1410,7 @@ impl GestureArenaMember for HostedDeadline {
     }
 }
 
+#[test]
 fn hosted_background_services_deadlines_after_its_admitted_transaction() {
     let clock = ManualClock::new();
     let (runtime, _window) = manual_runtime(clock.clone());
@@ -1572,6 +1588,7 @@ impl GestureArenaMember for ReentrantDeadlineQuery {
     }
 }
 
+#[test]
 fn deadline_query_reentry_does_not_rediscover_its_active_source() {
     let clock = ManualClock::new();
     let due = clock.now() + Duration::from_secs(1);
@@ -1702,95 +1719,12 @@ fn presentation_span_failure_case(at_exit: bool) {
     );
 }
 
+#[test]
 fn a_failing_presentation_span_does_not_skip_the_sampling_stage() {
     presentation_span_failure_case(false);
 }
 
+#[test]
 fn a_failing_presentation_span_exit_does_not_skip_the_sampling_stage() {
     presentation_span_failure_case(true);
-}
-
-#[test]
-fn owner_sampling_contract() {
-    crate::table_test::run_table(
-        "owner sampling",
-        &[
-            (
-                "a failing presentation span does not skip the sampling stage",
-                a_failing_presentation_span_does_not_skip_the_sampling_stage,
-            ),
-            (
-                "a failing presentation span exit does not skip the sampling stage",
-                a_failing_presentation_span_exit_does_not_skip_the_sampling_stage,
-            ),
-            (
-                "owner wake observation is inert",
-                owner_wake_uses_the_committed_scheduling_observation,
-            ),
-            (
-                "runtime scheduling observations are inert",
-                runtime_wake_and_pending_use_the_committed_scheduling_observation,
-            ),
-            (
-                "nested owner drain defers discovery until lease return",
-                nested_owner_drain_defers_discovery_until_lease_return,
-            ),
-            (
-                "query retry opens the pending gate and then settles",
-                query_retry_participates_in_the_pending_gate_and_then_settles,
-            ),
-            (
-                "query report follows lease return and recovery",
-                query_failure_reports_after_lease_return_and_recovers,
-            ),
-            (
-                "query report handler failure keeps recovery",
-                failing_query_report_handler_preserves_recovery,
-            ),
-            (
-                "query diagnostics failure keeps report and recovery",
-                failing_query_diagnostics_preserve_report_and_recovery,
-            ),
-            (
-                "query diagnostics and handler competition keeps recovery",
-                competing_query_diagnostics_and_handler_preserve_recovery,
-            ),
-            (
-                "original owner failure survives query report competition",
-                original_owner_failure_survives_query_report_competition,
-            ),
-            (
-                "retained deadline publisher changes timing and refuses stale authority",
-                retained_deadline_publisher_updates_cancels_and_refuses_stale_authority,
-            ),
-            (
-                "registered query revision is observed once",
-                registered_query_revision_is_observed_once,
-            ),
-            (
-                "registered query re-probe success stays cached",
-                registered_query_reprobe_success_stays_cached,
-            ),
-            (
-                "completion refresh observes timing after runtime lease return",
-                completion_refresh_observes_timing_after_the_runtime_lease_returns,
-            ),
-            (
-                "standalone owner drain delivers query report and recovery",
-                standalone_owner_drain_delivers_its_query_report_and_progresses,
-            ),
-            (
-                "queued render invalidation observation executes no foreign work",
-                queued_render_invalidation_is_observed_without_foreign_work,
-            ),
-            (
-                "hosted background services deadlines after its admitted transaction",
-                hosted_background_services_deadlines_after_its_admitted_transaction,
-            ),
-            (
-                "deadline query reentry does not rediscover its active source",
-                deadline_query_reentry_does_not_rediscover_its_active_source,
-            ),
-        ],
-    );
 }

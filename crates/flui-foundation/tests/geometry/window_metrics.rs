@@ -10,6 +10,7 @@ fn ratio(ratio: f64) -> DevicePixelRatio {
     DevicePixelRatio::try_new(ratio).expect("a ratio in range")
 }
 
+#[test]
 fn physical_size_survives_a_fractional_scale() {
     // 115 / 1.75 = 65.714…; truncating the logical size back to pixels gave 114.
     let metrics =
@@ -20,6 +21,7 @@ fn physical_size_survives_a_fractional_scale() {
     assert_eq!(rebuilt.physical(), DeviceSize::new(115, 201));
 }
 
+#[test]
 fn logical_size_is_the_device_size_over_the_ratio() {
     let metrics =
         WindowMetrics::try_new(DeviceSize::new(300, 150), ratio(1.5)).expect("valid metrics");
@@ -27,6 +29,7 @@ fn logical_size_is_the_device_size_over_the_ratio() {
     assert!((metrics.scale().get() - 1.5).abs() < f64::EPSILON);
 }
 
+#[test]
 fn from_logical_rounds_each_extent_to_the_nearest_pixel() {
     let metrics =
         WindowMetrics::from_logical(Size::new(100.4, 100.6), ratio(1.0)).expect("valid metrics");
@@ -39,6 +42,7 @@ type Row = (
     fn(&InvalidMetrics) -> bool,
 );
 
+#[test]
 fn a_report_that_is_not_a_drawable_area_names_its_cause() {
     let size = DeviceSize::new;
     let rows: [Row; 8] = [
@@ -97,6 +101,7 @@ fn a_report_that_is_not_a_drawable_area_names_its_cause() {
     }
 }
 
+#[test]
 fn a_ratio_is_held_to_the_range_a_screen_can_have() {
     let (min, max) = (DevicePixelRatio::MIN.get(), DevicePixelRatio::MAX.get());
     // (case, ratio, taken)
@@ -129,6 +134,7 @@ fn a_ratio_is_held_to_the_range_a_screen_can_have() {
     );
 }
 
+#[test]
 fn a_surface_side_is_snapped_to_whole_device_pixels() {
     // (case, logical, ratio, device)
     for (case, logical, scale, device) in [
@@ -145,34 +151,4 @@ fn a_surface_side_is_snapped_to_whole_device_pixels() {
     ] {
         assert_eq!(device_extent(logical, ratio(scale)), device, "{case}");
     }
-}
-
-#[test]
-fn window_metrics_contract() {
-    crate::run_table(&[
-        (
-            "a surface side is snapped to whole device pixels",
-            a_surface_side_is_snapped_to_whole_device_pixels,
-        ),
-        (
-            "a ratio is held to the range a screen can have",
-            a_ratio_is_held_to_the_range_a_screen_can_have,
-        ),
-        (
-            "physical size survives a fractional scale",
-            physical_size_survives_a_fractional_scale,
-        ),
-        (
-            "logical size is the device size over the ratio",
-            logical_size_is_the_device_size_over_the_ratio,
-        ),
-        (
-            "from_logical rounds each extent to the nearest pixel",
-            from_logical_rounds_each_extent_to_the_nearest_pixel,
-        ),
-        (
-            "a report that is not a drawable area names its cause",
-            a_report_that_is_not_a_drawable_area_names_its_cause,
-        ),
-    ]);
 }

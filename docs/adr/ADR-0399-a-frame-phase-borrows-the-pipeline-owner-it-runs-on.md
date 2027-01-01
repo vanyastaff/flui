@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-rendering/tests/frame_unwind.rs` tests directly.
 - **Superseded-by:** [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md) for §1 only, the `Compositing`
   pass: `FramePass<Layout>::into_paint` hands the borrow to paint
 - **Related:** [ADR-0048](ADR-0048-frame-transaction-boundary.md) (a frame that unwinds leaves the
@@ -162,7 +163,9 @@ is the one call each pass makes.
   a layout pass) and `frame_from_layout.rs` (no `run_frame` while a layout pass borrows the owner).
 - `PipelineOwner` has no type parameter and no method that takes `self` by value to change phase,
   so no frame path can move it: the shape in §1 is the check.
-- `tests/frame_unwind.rs`: every row of `a_frame_that_unwinds_leaves_the_pipeline_its_owner` panics
+- `tests/frame_unwind.rs` (`paint_span_opens`, `paint_report`, `layout_report`,
+  `layout_root_span_in_the_fixpoint`, `wake_as_the_frame_drains`,
+  `layout_report_after_a_boundary_laid_out`): each test panics
   in the middle of a phase (a paint span, a layout or paint report, a wake) and
   ends by checking that no phase is left open, that the unwound frame is not counted, and that the
   retry and the frame after it paint (§2);

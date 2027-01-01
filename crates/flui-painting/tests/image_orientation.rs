@@ -112,6 +112,7 @@ fn turned(pixels: RgbaImage, orientation: u16) -> RgbaImage {
 /// The eight orientations, in both byte orders, over an image three pixels wide and
 /// two high: the letters below are where the standard puts each stored pixel. A value
 /// outside them, and a body that is no Exif, show the image as it is stored.
+#[test]
 pub(crate) fn each_orientation_shows_its_pixels_in_place() {
     let letter = |letter: u8| image::Rgba([letter, 0, 0, 255]);
     let picture = |rows: &str| {
@@ -151,6 +152,7 @@ pub(crate) fn each_orientation_shows_its_pixels_in_place() {
 /// An image of many of the squares a turn copies, whose sides are no multiple of
 /// theirs, turns as the `image` crate turns it pixel by pixel; a JPEG's Exif counts as
 /// a PNG's does.
+#[test]
 pub(crate) fn a_large_image_turns_whole() {
     let stored = distinct(131, 77);
     let jpeg = {
@@ -185,6 +187,7 @@ pub(crate) fn a_large_image_turns_whole() {
 /// A decode at a size asks for it with the size the image is shown at, and keeps the
 /// answer on the axes it was given for: the pixels are those of the stored image
 /// reduced to the answer with its axes traded, then turned.
+#[test]
 pub(crate) fn a_turned_image_reduces_to_the_size_it_is_shown_at() {
     let stored = distinct(40, 24);
     let asked = |png: &[u8], answer: (u32, u32)| {
@@ -225,6 +228,7 @@ fn texels(image: &Image) -> Vec<Vec<u8>> {
 /// An image that converts on its way to the working encoding turns as one that does
 /// not: eight bits of a Display P3 profile, within sRGB and past it, and sixteen bits
 /// of a PQ one, whole and reduced.
+#[test]
 pub(crate) fn a_converted_image_turns_too() {
     const SIZE: (u32, u32) = (12, 8);
     let header = |bit_depth| PngHeader {
@@ -320,6 +324,7 @@ pub(crate) fn a_converted_image_turns_too() {
 
 /// A model's texture is read where the file stores it, whatever its Exif says: its
 /// texture coordinates address the stored pixels.
+#[test]
 pub(crate) fn a_models_texture_stays_as_it_is_stored() {
     let stored = distinct(3, 2);
     let png = png_with(&stored, Some(&exif(6, ByteOrder::Little)));
@@ -356,6 +361,7 @@ pub(crate) fn a_models_texture_stays_as_it_is_stored() {
 
 /// A JPEG's gain map is stored as its base is, so it turns with it, in one channel and
 /// in three, whole and reduced.
+#[test]
 pub(crate) fn a_gain_map_turns_with_its_base() {
     let base = Image::from_rgba8(64, 48, [90, 120, 60, 255].repeat(64 * 48));
     let map = |image: &Image| -> GainMap {

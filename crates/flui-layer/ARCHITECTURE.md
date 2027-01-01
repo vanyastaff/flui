@@ -114,7 +114,7 @@ A leader over a range of text holds the range's `LeaderParts`, and a follower al
 leader or at one end of the range (`LeaderPart`), where its anchors and offset are mirrored in
 right-to-left text ([ADR-0553](../../docs/adr/ADR-0553-a-place-in-a-text-is-a-leader-in-the-scene.md) §3).
 
-Tests: `tests/follower.rs`, run as `follower_resolution` in `tests/main.rs`
+Tests: `tests/follower.rs`
 (`a_scaled_leader_scales_the_follower`, `a_leader_inside_another_follower_resolves_through_it`,
 `hide_follows_the_anchor_through_the_leader_clip`,
 `a_follower_stands_past_the_end_of_its_leaders_range`,
@@ -409,10 +409,12 @@ changed only in its stored bounds names none. A leader whose chain does not tell
 (inside a follower, published by several nodes, or where the root does not reach) is named by every
 version.
 
-Pinned by `layer_it`: `pending_log_contract`, `scene_patch_damage`, `patch_damage_covers_diff_damage` (random patches,
+Pinned by `tests/pending_log.rs`, `tests/scene_damage.rs`, `patch_damage_covers_diff_damage` (random patches,
 whose damage must cover what `LayerDiffer` finds between the flattened versions),
-`scene_apply_contract`, `content_version_contract` and `scene_table_cost`
-(an apply's copies are at most its operations times the table height, equal at 1 100 and 8 000
+and `tests/scene.rs` (`a_patch_is_empty_until_an_op_is_buffered`,
+`a_replaced_owner_never_reports_unchanged`,
+`an_apply_copies_the_patch_not_the_scene`, and their siblings:
+an apply's copies are at most its operations times the table height, equal at 1 100 and 8 000
 nodes, and a republished parent copies as much at 40 children as at 200); the table's model
 test against `BTreeMap` is `scene::table::tests`. `scene_reclaim`: a version someone holds keeps
 what it was applied with while the owner reuses what it held alone

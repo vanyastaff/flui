@@ -31,6 +31,7 @@ fn complete(recognizer: &MultiTapGestureRecognizer, id: u64) {
     recognizer.handle_event(PointerDispatch::at_root(&event));
 }
 
+#[test]
 fn released_contacts_complete_once_in_either_order() {
     for reverse in [false, true] {
         let taps = Rc::new(RefCell::new(Vec::new()));
@@ -67,6 +68,7 @@ fn released_contacts_complete_once_in_either_order() {
     }
 }
 
+#[test]
 fn secondary_motion_uses_its_own_slop_origin() {
     let taps = Rc::new(RefCell::new(0));
     let captured = Rc::clone(&taps);
@@ -89,6 +91,7 @@ fn secondary_motion_uses_its_own_slop_origin() {
     );
 }
 
+#[test]
 fn unrelated_cancel_does_not_erase_the_pair() {
     let taps = Rc::new(RefCell::new(0));
     let captured = Rc::clone(&taps);
@@ -110,6 +113,7 @@ fn unrelated_cancel_does_not_erase_the_pair() {
     );
 }
 
+#[test]
 fn tracked_cancel_allows_a_new_pair() {
     let taps = Rc::new(RefCell::new(0));
     let captured = Rc::clone(&taps);
@@ -129,38 +133,6 @@ fn tracked_cancel_allows_a_new_pair() {
     complete(&recognizer, 4);
     complete(&recognizer, 5);
     assert_eq!(*taps.borrow(), 1, "next pair must still complete");
-}
-
-#[test]
-fn multi_contact_events_keep_independent_pointer_identity() {
-    let mut failures = Vec::new();
-    for (name, case) in [
-        (
-            "release and next pair",
-            released_contacts_complete_once_in_either_order as fn(),
-        ),
-        (
-            "secondary motion",
-            secondary_motion_uses_its_own_slop_origin as fn(),
-        ),
-        (
-            "unrelated cancel",
-            unrelated_cancel_does_not_erase_the_pair as fn(),
-        ),
-        (
-            "tracked cancel recovery",
-            tracked_cancel_allows_a_new_pair as fn(),
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "multi-contact cases failed: {failures:?}"
-    );
 }
 
 /// Red-check: take the press of the newest contact, or of the lowest pointer id.

@@ -25,7 +25,8 @@ fn counting_registry() -> (TextureRegistry, Arc<AtomicUsize>) {
 }
 
 /// Ids are distinct and a dropped registration's id is never issued again.
-pub(crate) fn ids_are_never_reissued() {
+#[test]
+fn ids_are_never_reissued() {
     let (registry, _) = counting_registry();
     let first = registry.register().expect("id");
     let first_id = first.id();
@@ -37,7 +38,8 @@ pub(crate) fn ids_are_never_reissued() {
 
 /// The backend sees only the newest frame per texture, once, and every frame
 /// wakes the presentation; the registry holds updates until they are taken.
-pub(crate) fn the_backend_takes_the_newest_frame_once() {
+#[test]
+fn the_backend_takes_the_newest_frame_once() {
     let (registry, wakes) = counting_registry();
     let texture = registry.register().expect("id");
     assert!(!owed(&registry), "a registration alone is no update");
@@ -57,7 +59,8 @@ pub(crate) fn the_backend_takes_the_newest_frame_once() {
 }
 
 /// Dropping a registration retires its id for the backend and wakes it.
-pub(crate) fn dropping_a_registration_retires_it() {
+#[test]
+fn dropping_a_registration_retires_it() {
     let (registry, wakes) = counting_registry();
     let texture = registry.register().expect("id");
     let id = texture.id();
@@ -76,7 +79,8 @@ pub(crate) fn dropping_a_registration_retires_it() {
 
 /// The wake runs with the registry unlocked, so the host's wake may read it
 /// again, as a runtime that checks for updates at once does.
-pub(crate) fn the_wake_may_reach_the_registry() {
+#[test]
+fn the_wake_may_reach_the_registry() {
     let seen = Arc::new(AtomicUsize::new(0));
     let slot: Arc<std::sync::OnceLock<TextureRegistry>> = Arc::default();
     let registry = {
@@ -101,7 +105,8 @@ pub(crate) fn the_wake_may_reach_the_registry() {
 
 /// A wake that panics leaves the frame pending: it is delivered by whatever
 /// frame the presentation draws next, and the next frame wakes again.
-pub(crate) fn a_panicking_wake_keeps_the_frame_pending() {
+#[test]
+fn a_panicking_wake_keeps_the_frame_pending() {
     let registry = TextureRegistry::new(Arc::new(|| std::panic::panic_any("wake")));
     let texture = registry.register().expect("id");
     for shade in [1_u8, 2] {
@@ -124,7 +129,8 @@ pub(crate) fn a_panicking_wake_keeps_the_frame_pending() {
 /// Two updates merged apply as both would in turn: a newer frame replaces
 /// the older one of its texture, a texture retired later loses its older
 /// frame, and every retirement reaches the backend.
-pub(crate) fn merged_updates_keep_the_newest_frame_and_every_retirement() {
+#[test]
+fn merged_updates_keep_the_newest_frame_and_every_retirement() {
     let (registry, _) = counting_registry();
     let kept = registry.register().expect("id");
     let replaced = registry.register().expect("id");
@@ -162,7 +168,8 @@ fn owed(registry: &TextureRegistry) -> bool {
 
 /// A frame of a texture the held version does not draw owes no publication
 /// and stays pending for the next one; a retirement always owes one.
-pub(crate) fn a_frame_nothing_draws_owes_no_publication() {
+#[test]
+fn a_frame_nothing_draws_owes_no_publication() {
     let (registry, _) = counting_registry();
     let drawn = registry.register().expect("id");
     let undrawn = registry.register().expect("id");
@@ -187,7 +194,8 @@ pub(crate) fn a_frame_nothing_draws_owes_no_publication() {
 /// Taking into a kept buffer folds as [`flui_layer::TextureUpdates::merge`]
 /// does, so a backend that carries an unapplied update keeps the newest
 /// frame and every retirement.
-pub(crate) fn taking_into_a_kept_buffer_folds_as_merge() {
+#[test]
+fn taking_into_a_kept_buffer_folds_as_merge() {
     let (registry, _) = counting_registry();
     let kept = registry.register().expect("id");
     let replaced = registry.register().expect("id");

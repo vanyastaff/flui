@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+#[test]
 fn a_muted_ancestor_starves_an_unmuted_descendant() {
     let driver = VsyncDriver::new();
     let outer = driver.vsync();
@@ -39,6 +40,7 @@ fn a_muted_ancestor_starves_an_unmuted_descendant() {
     );
 }
 
+#[test]
 fn a_cyclic_nesting_is_refused() {
     let driver = VsyncDriver::new();
     let outer = driver.vsync();
@@ -55,6 +57,7 @@ fn a_cyclic_nesting_is_refused() {
     driver.tick_all(&MotionClock::new().frame(Duration::ZERO));
 }
 
+#[test]
 fn a_listener_may_unregister_from_inside_tick_all() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync();
@@ -117,6 +120,7 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 /// +                retirement.run(|| pace.notify_listeners());
 /// +            }
 /// ```
+#[test]
 fn a_change_of_pace_is_told_below() {
     let driver = VsyncDriver::new();
     let middle = Vsync::new();
@@ -159,26 +163,4 @@ fn a_change_of_pace_is_told_below() {
     assert!(!driver.set_real_time(true));
     frame();
     assert!(took().is_empty(), "a listener that left is not told");
-}
-
-#[test]
-fn vsync_admission_contract() {
-    crate::run_table(&[
-        (
-            "muted ancestor gates enabled descendants",
-            a_muted_ancestor_starves_an_unmuted_descendant,
-        ),
-        (
-            "cycles refuse without corrupting the graph",
-            a_cyclic_nesting_is_refused,
-        ),
-        (
-            "completion listener retires its own registry seat",
-            a_listener_may_unregister_from_inside_tick_all,
-        ),
-        (
-            "a change of pace reaches who listens below",
-            a_change_of_pace_is_told_below,
-        ),
-    ]);
 }

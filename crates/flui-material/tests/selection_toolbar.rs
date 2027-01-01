@@ -145,7 +145,8 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
     }
 }
 
-pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
+#[test]
+fn the_toolbar_is_a_card_in_the_android_menu_colours() {
     let round_ends = SurfaceOutline::Rounded(BorderRadius::all(Radius::circular(22.0)));
     fn own_surface() -> ThemeData {
         let mut theme = ThemeData::light();
@@ -301,7 +302,8 @@ fn icon_centred_in(t: &mut Tester, glyph: &str, label: &str, color: Color) -> bo
 /// the middle of their button in the scheme's `on_surface_variant`, each
 /// label at the start of its row in either direction, and a command chosen
 /// there runs.
-pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
+#[test]
+fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
     for direction in [TextDirection::Ltr, TextDirection::Rtl] {
         let chosen = Rc::new(Cell::new(0));
         let heard = Rc::clone(&chosen);
@@ -397,7 +399,8 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
 /// more button in the colour of its icon, and neither shows any before.
 ///
 /// Fails against a button that only listens for a tap.
-pub fn a_press_on_a_toolbar_button_is_shown() {
+#[test]
+fn a_press_on_a_toolbar_button_is_shown() {
     let theme = ThemeData::light();
     let icon = theme.color_scheme.on_surface_variant;
     for (label, ink) in [("Copy", Color::BLACK), ("More", icon)] {
@@ -474,7 +477,8 @@ fn shown_card(t: &mut Tester, glyph: &str) -> (Rect, f64, f64) {
 ///
 /// Fails against an `AnimatedSize` around the card, which moves the box on each frame, and
 /// against a clip that reads the side at the build, before the column changed it.
-pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
+#[test]
+fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
     for (top, above) in [(250.0, true), (90.0, false)] {
         let mut t = narrow_toolbar_at(top, MotionOverride::Full);
         t.tap(&find::button("More"));
@@ -538,7 +542,8 @@ pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
 }
 
 /// Under reduced motion the frame that opens the toolbar shows all of it.
-pub fn the_open_toolbar_does_not_grow_under_reduced_motion() {
+#[test]
+fn the_open_toolbar_does_not_grow_under_reduced_motion() {
     let mut t = narrow_toolbar_at(250.0, MotionOverride::Reduce);
     t.tap(&find::button("More"));
     let (card, top, bottom) = shown_card(&mut t, BACK);
@@ -572,7 +577,8 @@ fn narrow_toolbar_at(top: f64, motion: MotionOverride) -> Tester {
 }
 
 /// An open toolbar given other commands goes back to its row, where the first of them stand.
-pub fn an_open_toolbar_given_other_commands_shows_its_row() {
+#[test]
+fn an_open_toolbar_given_other_commands_shows_its_row() {
     let mut t = narrow_toolbar_at(250.0, MotionOverride::Full);
     t.tap(&find::button("More"));
     t.pump_for(Duration::from_millis(200));

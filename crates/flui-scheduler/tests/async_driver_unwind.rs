@@ -144,25 +144,32 @@ fn poll_failure(eager: bool, bombs: usize) {
     assert_next_task(&frame);
 }
 
+#[test]
 fn lazy_poll() {
     poll_failure(false, 0);
 }
+#[test]
 fn lazy_poll_one_drop() {
     poll_failure(false, 1);
 }
+#[test]
 fn lazy_poll_two_drops() {
     poll_failure(false, 2);
 }
+#[test]
 fn eager_poll() {
     poll_failure(true, 0);
 }
+#[test]
 fn eager_poll_one_drop() {
     poll_failure(true, 1);
 }
+#[test]
 fn eager_poll_two_drops() {
     poll_failure(true, 2);
 }
 
+#[test]
 fn token_during_unwind() {
     let scheduler = UpdateScheduler::new();
     let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -222,12 +229,15 @@ fn retirement(cancel: bool, nested: bool) {
     assert_next_task(&frame);
 }
 
+#[test]
 fn ready_retirement() {
     retirement(false, false);
 }
+#[test]
 fn cancelled_retirement() {
     retirement(true, false);
 }
+#[test]
 fn nested_retirement() {
     retirement(false, true);
 }
@@ -264,9 +274,11 @@ fn spawn_hook_failure(eager: bool) {
     assert_next_task(&frame);
 }
 
+#[test]
 fn lazy_spawn_hook() {
     spawn_hook_failure(false);
 }
+#[test]
 fn eager_spawn_hook() {
     spawn_hook_failure(true);
 }
@@ -283,6 +295,7 @@ impl Drop for Counted {
 /// The UI runtime's frame hook is user code too: retirement drops its captures
 /// under the same catch as the tasks', keeps the first panic, and refuses a
 /// hook installed afterwards instead of keeping it past the UI runtime.
+#[test]
 fn hook_retirement() {
     let scheduler = UpdateScheduler::new();
     let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -357,6 +370,7 @@ impl Drop for ReenterOnDrop {
     }
 }
 
+#[test]
 fn callback_retirement_closes_task_admission() {
     let scheduler = UpdateScheduler::new();
     let frame = OwnerFrame::try_new(&scheduler).expect("owner frame");
@@ -380,6 +394,7 @@ fn callback_retirement_closes_task_admission() {
     assert_eq!(frame.async_driver().pending_task_count(), 0);
 }
 
+#[test]
 fn task_retirement_disarms_sibling_wakers() {
     let scheduler = UpdateScheduler::new();
     let frame = OwnerFrame::try_new(&scheduler).expect("owner frame");
@@ -420,6 +435,7 @@ fn task_retirement_disarms_sibling_wakers() {
     assert!(second.is_cancelled());
 }
 
+#[test]
 fn eager_poll_cannot_reopen_retired_owner() {
     let scheduler = UpdateScheduler::new();
     let frame = Rc::new(OwnerFrame::try_new(&scheduler).expect("owner frame"));
@@ -439,6 +455,7 @@ fn eager_poll_cannot_reopen_retired_owner() {
     );
 }
 
+#[test]
 fn independent_owner_turn_preserves_pending_demand() {
     for direct in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -479,6 +496,7 @@ fn independent_owner_turn_preserves_pending_demand() {
 
 /// During an existing unwind the hook's captures are destroyed under
 /// containment, and the incoming unwind stays the failure (ADR-0281).
+#[test]
 fn hook_retirement_during_unwind() {
     let drops = Arc::new(AtomicUsize::new(0));
     assert_panic(
@@ -537,6 +555,7 @@ impl Drop for SpawnOnDrop {
 /// A spawn refused because the UI runtime is gone destroys the rejected future
 /// under containment before any diagnostic runs, during an unwind too, and a
 /// panicking subscriber changes neither (ADR-0281).
+#[test]
 fn refused_spawn() {
     let dead = {
         let scheduler = UpdateScheduler::new();
@@ -571,45 +590,4 @@ fn refused_spawn() {
         assert!(token.is_cancelled());
         assert_eq!(late.load(Ordering::Relaxed), 1, "dropped once, at once");
     });
-}
-
-#[test]
-fn async_driver_unwind_matrix() {
-    let cases: &[(&str, fn())] = &[
-        ("lazy_poll", lazy_poll),
-        ("lazy_poll_one_drop", lazy_poll_one_drop),
-        ("lazy_poll_two_drops", lazy_poll_two_drops),
-        ("eager_poll", eager_poll),
-        ("eager_poll_one_drop", eager_poll_one_drop),
-        ("eager_poll_two_drops", eager_poll_two_drops),
-        ("token_during_unwind", token_during_unwind),
-        ("ready_retirement", ready_retirement),
-        ("cancelled_retirement", cancelled_retirement),
-        ("nested_retirement", nested_retirement),
-        ("lazy_spawn_hook", lazy_spawn_hook),
-        ("eager_spawn_hook", eager_spawn_hook),
-        ("hook_retirement", hook_retirement),
-        (
-            "independent_owner_turn_preserves_pending_demand",
-            independent_owner_turn_preserves_pending_demand,
-        ),
-        (
-            "callback_retirement_closes_task_admission",
-            callback_retirement_closes_task_admission,
-        ),
-        (
-            "task_retirement_disarms_sibling_wakers",
-            task_retirement_disarms_sibling_wakers,
-        ),
-        (
-            "eager_poll_cannot_reopen_retired_owner",
-            eager_poll_cannot_reopen_retired_owner,
-        ),
-        (
-            "hook_retirement_during_unwind",
-            hook_retirement_during_unwind,
-        ),
-        ("refused_spawn", refused_spawn),
-    ];
-    crate::run_table("async driver unwind", cases);
 }

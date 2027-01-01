@@ -36,7 +36,8 @@ fn decorator_window() -> TestWindow {
 
 /// Error replaces helper: with both set, exactly one helper/error text row
 /// renders, not two.
-pub fn error_replaces_helper_at_the_mounted_level() {
+#[test]
+fn error_replaces_helper_at_the_mounted_level() {
     let theme = ThemeData::light();
     let decoration = InputDecoration {
         helper_text: Some("Helper".to_string()),
@@ -61,7 +62,8 @@ pub fn error_replaces_helper_at_the_mounted_level() {
 /// A standalone decorator keeps its label and hint readable: only a field
 /// that publishes them as its own name (as `TextField` does) takes them out of
 /// the tree, so a custom field is never left unnamed.
-pub fn a_standalone_decorator_keeps_its_label_and_hint_readable() {
+#[test]
+fn a_standalone_decorator_keeps_its_label_and_hint_readable() {
     let decoration = InputDecoration {
         label_text: Some("Email".to_string()),
         hint_text: Some("name@example.com".to_string()),
@@ -174,7 +176,8 @@ fn under_the_pointer(fill: Color) -> Color {
 /// -        built != build
 /// +        true || built != build
 /// ```
-pub fn hovering_a_field_repaints_without_building() {
+#[test]
+fn hovering_a_field_repaints_without_building() {
     let text_field = Theme::new(
         underlined(),
         TextField::new(TextEditingController::new()).decoration(filled()),
@@ -227,7 +230,8 @@ fn text_colors(t: &mut Tester) -> Vec<Color> {
 /// -            (container, label_color.unwrap_or(Color::TRANSPARENT)),
 /// +            (container, Color::TRANSPARENT),
 /// ```
-pub fn hovering_a_field_in_error_repaints_its_label_without_building() {
+#[test]
+fn hovering_a_field_in_error_repaints_its_label_without_building() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let decoration = InputDecoration {
@@ -264,7 +268,8 @@ pub fn hovering_a_field_in_error_repaints_its_label_without_building() {
 /// -        built != build
 /// +        false && built != build
 /// ```
-pub fn a_label_keeps_the_text_style_around_its_field() {
+#[test]
+fn a_label_keeps_the_text_style_around_its_field() {
     const AROUND: f64 = 30.0;
     const LARGE: f64 = 40.0;
     let mounted = |label: fn(bool) -> TextStyle| {
@@ -340,7 +345,8 @@ impl StatelessView for KeptField {
 /// -                    DefaultTextStyle::merge(ctx, style, text)
 /// +                    DefaultTextStyle::new(style.clone(), text)
 /// ```
-pub fn a_label_follows_a_new_text_style_around_its_field() {
+#[test]
+fn a_label_follows_a_new_text_style_around_its_field() {
     let mut theme = ThemeData::light();
     theme.input_decoration_theme = Some(InputDecorationThemeData {
         label_style: Some(WidgetStateProperty::all(Some(
@@ -378,7 +384,8 @@ fn label_height(t: &mut Tester) -> f64 {
 /// -            && !self.given.contains_state(WidgetState::Disabled)
 /// +            && true
 /// ```
-pub fn a_field_disabled_under_the_pointer_shows_no_hover() {
+#[test]
+fn a_field_disabled_under_the_pointer_shows_no_hover() {
     let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
     let mouse = HeldPointer::mouse();
     mouse.move_to(&mut t, ON);
@@ -400,7 +407,8 @@ pub fn a_field_disabled_under_the_pointer_shows_no_hover() {
 
 /// What a build alone changes reaches the container, which keeps its source: a theme of other
 /// colours, and one that gives a field no underline.
-pub fn a_field_given_another_theme_repaints() {
+#[test]
+fn a_field_given_another_theme_repaints() {
     let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
     assert_eq!(container(&mut t), (FILL, IDLE));
     let themed = |fill, side: Option<BorderSide>| {
@@ -427,7 +435,8 @@ pub fn a_field_given_another_theme_repaints() {
 /// A labelled field is 56 px, whether its label rests on the input's line or floats above it, and
 /// 40 px without a label. The hint lies on the input's line, so that it changes no height, and the
 /// text under it is where it was.
-pub fn a_labelled_field_keeps_its_height_as_its_label_floats() {
+#[test]
+fn a_labelled_field_keeps_its_height_as_its_label_floats() {
     const INPUT: f64 = 24.0;
     let field = |labelled: bool, hinted: bool, focused: bool, is_empty: bool| {
         let decoration = InputDecoration {
@@ -490,7 +499,8 @@ pub fn a_labelled_field_keeps_its_height_as_its_label_floats() {
 
 /// In right-to-left text the hint, the floating label and the label at rest begin at the right
 /// padding, and a label at rest counts for the width a field asks for.
-pub fn a_hint_and_a_label_stand_on_the_reading_side() {
+#[test]
+fn a_hint_and_a_label_stand_on_the_reading_side() {
     let field = |focused| {
         let decoration = InputDecoration {
             label_text: Some("Email".to_string()),

@@ -89,7 +89,8 @@ fn padding(vsync: &Vsync, animated: bool) -> Recording {
     )
 }
 
-pub(crate) fn a_padding_change_jumps_unless_it_animates() {
+#[test]
+fn a_padding_change_jumps_unless_it_animates() {
     let vsync = Vsync::new();
     let instant = rules(&padding(&vsync, false));
     assert!(
@@ -148,7 +149,8 @@ pub(crate) fn a_padding_change_jumps_unless_it_animates() {
     );
 }
 
-pub(crate) fn an_opacity_change_snaps_unless_it_fades() {
+#[test]
+fn an_opacity_change_snaps_unless_it_fades() {
     let opacity = |vsync: &Vsync, animated: bool| {
         record(
             vsync,
@@ -193,7 +195,8 @@ pub(crate) fn an_opacity_change_snaps_unless_it_fades() {
 /// -            at,
 /// +            at: flui_layer::TrackTime::REST,
 /// ```
-pub(crate) fn a_motion_track_is_recorded_where_it_is_shown() {
+#[test]
+fn a_motion_track_is_recorded_where_it_is_shown() {
     type Tree = fn(f64) -> BoxedView;
     let trees: [(&str, Tree); 4] = [
         ("slide", |value| {
@@ -256,7 +259,8 @@ fn maybe_square(vsync: &Vsync, shown: bool, opacity: f64) -> impl View {
     VsyncScope::new(vsync.clone(), content)
 }
 
-pub(crate) fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not() {
+#[test]
+fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not() {
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(
         maybe_square(&vsync, false, 1.0),
@@ -290,7 +294,8 @@ pub(crate) fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not()
     );
 }
 
-pub(crate) fn a_node_that_vanishes_pops_out() {
+#[test]
+fn a_node_that_vanishes_pops_out() {
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(maybe_square(&vsync, true, 1.0), loose(200.0), vsync.clone());
     let vanished = rules(&run_change(
@@ -304,7 +309,8 @@ pub(crate) fn a_node_that_vanishes_pops_out() {
     );
 }
 
-pub(crate) fn an_opacity_dip_that_comes_back_flickers() {
+#[test]
+fn an_opacity_dip_that_comes_back_flickers() {
     let tree = |value: f64| Opacity::new(value).child(square());
     let mut laid = lay_out_animated(tree(1.0), loose(200.0), Vsync::new());
     let mut run = MotionRun::new(&mut laid);
@@ -366,7 +372,8 @@ pub(crate) fn an_opacity_dip_that_comes_back_flickers() {
     );
 }
 
-pub(crate) fn a_blink_through_opacity_zero_flickers() {
+#[test]
+fn a_blink_through_opacity_zero_flickers() {
     // Opacity 0 skips painting its subtree: the square is left out of one frame, not drawn at
     // opacity 0, and the gap still reads as a dip.
     let tree = |value: f64| Opacity::new(value).child(square());
@@ -403,7 +410,8 @@ pub(crate) fn a_blink_through_opacity_zero_flickers() {
     );
 }
 
-pub(crate) fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
+#[test]
+fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
     let spring = |vsync: &Vsync, bounce: f64| {
         let description =
             SpringDescription::with_duration_and_bounce(Duration::from_millis(400), bounce)
@@ -473,7 +481,8 @@ pub(crate) fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
     );
 }
 
-pub(crate) fn motion_still_running_at_the_end_never_settles() {
+#[test]
+fn motion_still_running_at_the_end_never_settles() {
     let vsync = Vsync::new();
     let tree = |value: f64| {
         VsyncScope::new(
@@ -513,7 +522,8 @@ pub(crate) fn motion_still_running_at_the_end_never_settles() {
     );
 }
 
-pub(crate) fn frames_asked_for_after_the_motion_ends_wake_after_end() {
+#[test]
+fn frames_asked_for_after_the_motion_ends_wake_after_end() {
     // The inner fade runs under a parent drawn at opacity 0, which paints nothing below it: the
     // window keeps asking for frames that change nothing it shows.
     let vsync = Vsync::new();
@@ -536,7 +546,8 @@ pub(crate) fn frames_asked_for_after_the_motion_ends_wake_after_end() {
     );
 }
 
-pub(crate) fn wakes_after_end_reads_what_the_window_shows() {
+#[test]
+fn wakes_after_end_reads_what_the_window_shows() {
     // The padding animates a square that lies wholly outside its parent's clip: its box moves
     // every frame, the window shows none of it, and the frames it asks for change nothing.
     let vsync = Vsync::new();
@@ -631,7 +642,8 @@ pub(crate) fn wakes_after_end_reads_what_the_window_shows() {
     );
 }
 
-pub(crate) fn a_finding_is_charged_to_the_outermost_node_that_shows_it() {
+#[test]
+fn a_finding_is_charged_to_the_outermost_node_that_shows_it() {
     let vsync = Vsync::new();
     let recording = padding(&vsync, false);
     let config = MotionConfig::default();
@@ -665,7 +677,8 @@ pub(crate) fn a_finding_is_charged_to_the_outermost_node_that_shows_it() {
     );
 }
 
-pub(crate) fn the_allowlist_covers_with_a_reason_and_refuses_rows_that_match_nothing() {
+#[test]
+fn the_allowlist_covers_with_a_reason_and_refuses_rows_that_match_nothing() {
     let vsync = Vsync::new();
     let recording = padding(&vsync, false);
     let config = MotionConfig::default();
@@ -705,7 +718,8 @@ pub(crate) fn the_allowlist_covers_with_a_reason_and_refuses_rows_that_match_not
     assert_eq!(report.invalid_config, vec!["jump", "fade_snap"]);
 }
 
-pub(crate) fn presented_nodes_compose_opacity_and_clip() {
+#[test]
+fn presented_nodes_compose_opacity_and_clip() {
     let tree = Opacity::new(0.5).child(
         Opacity::new(0.5).child(
             ClipRect::new().child(
@@ -780,7 +794,8 @@ impl StatelessView for SquarePage {
     }
 }
 
-pub(crate) fn a_page_under_a_popup_stays_presented() {
+#[test]
+fn a_page_under_a_popup_stays_presented() {
     // A popup is modal and not opaque: the page below leaves the semantics tree but is still
     // painted, so it stays in the recording and does not pop out.
     let slot = Rc::new(RefCell::new(None));
@@ -846,7 +861,8 @@ impl StatelessView for Follower {
     }
 }
 
-pub(crate) fn a_drag_step_moves_on_its_direct_frame() {
+#[test]
+fn a_drag_step_moves_on_its_direct_frame() {
     let mut laid = lay_out_animated(SizedBox::new(0.0, 0.0), loose(200.0), Vsync::new());
     let x = laid
         .with_build_owner_mut(|owner| owner.signal_graph().clone())
@@ -921,7 +937,8 @@ impl StatelessView for Tagged {
     }
 }
 
-pub(crate) fn a_finding_names_the_node_where_it_was() {
+#[test]
+fn a_finding_names_the_node_where_it_was() {
     // The first square flickers in slot 0, then the two swap: the finding keeps slot 0.
     let tree = |opacity: f64, swapped: bool| {
         let first = Tagged {

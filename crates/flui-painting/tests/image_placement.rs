@@ -43,6 +43,7 @@ fn ltrb(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> {
 
 /// A 2x-scale image keeps half-size logical corners; the edges stretch along
 /// their side and the centre takes the rest.
+#[test]
 pub(crate) fn sliced_corners_keep_their_logical_size() {
     let placement = ImagePlacement::sliced(ltrb(1.0, 1.0, 3.0, 3.0));
     let rect = ltrb(0.0, 0.0, 20.0, 10.0);
@@ -75,6 +76,7 @@ pub(crate) fn sliced_corners_keep_their_logical_size() {
 
 /// Corners wider than the box shrink together on that axis, never
 /// overlapping; the other axis keeps its size.
+#[test]
 pub(crate) fn sliced_corners_shrink_together_in_a_small_box() {
     let found = regions(
         ImagePlacement::sliced(ltrb(2.0, 2.0, 4.0, 4.0)),
@@ -100,6 +102,7 @@ pub(crate) fn sliced_corners_shrink_together_in_a_small_box() {
 
 /// A centre outside the decoded texels, inverted or non-finite paints
 /// nothing and has no destination.
+#[test]
 pub(crate) fn an_invalid_slice_paints_nothing() {
     let rect = ltrb(0.0, 0.0, 10.0, 10.0);
     for center in [
@@ -122,6 +125,7 @@ pub(crate) fn an_invalid_slice_paints_nothing() {
 
 /// `FitWidth` and `FitHeight` crop the other axis, and the alignment picks
 /// the visible part of the source.
+#[test]
 pub(crate) fn fit_width_and_height_crop_at_the_alignment() {
     let tall = image(10, 20);
     let natural = Size::new(10.0, 20.0);
@@ -162,6 +166,7 @@ pub(crate) fn fit_width_and_height_crop_at_the_alignment() {
 }
 
 /// A fractional alignment places a letterboxed image between the edges.
+#[test]
 pub(crate) fn a_fractional_alignment_places_between_edges() {
     let placement = ImagePlacement::fitted(BoxFit::Contain, Alignment::new(0.5, -1.0));
     let rect = ltrb(0.0, 0.0, 100.0, 50.0);
@@ -176,6 +181,7 @@ pub(crate) fn a_fractional_alignment_places_between_edges() {
 
 /// A finite alignment that places the tile or the source window past the
 /// representable range paints nothing and has no destination.
+#[test]
 pub(crate) fn an_unrepresentable_alignment_paints_nothing() {
     let rect = ltrb(0.0, 0.0, 100.0, 50.0);
     let natural = Size::new(10.0, 10.0);
@@ -201,6 +207,7 @@ pub(crate) fn an_unrepresentable_alignment_paints_nothing() {
 
 /// Repetition tiles the image at its logical size, so a 2x asset repeats
 /// every five logical pixels from its aligned phase.
+#[test]
 pub(crate) fn repetition_tiles_at_the_logical_size() {
     let placement = ImagePlacement::Fitted {
         fit: BoxFit::ScaleDown,

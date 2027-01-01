@@ -185,7 +185,8 @@ type Dots = &'static [(f64, f64, f64)];
 /// A determinate linear indicator: the active bar, a 4 dp gap, the track, and the 4 dp stop
 /// dot at the track's end, mirrored in RTL; no stop once the bar reaches it; the still
 /// indeterminate segment keeps its gaps and has no stop.
-pub fn linear_gap_and_stop() {
+#[test]
+fn linear_gap_and_stop() {
     let (primary, track) = colors();
     let rows: [(f64, TextDirection, Spans, Spans, Dots); 5] = [
         (
@@ -262,7 +263,8 @@ pub fn linear_gap_and_stop() {
 /// without a canvas.
 ///
 /// Fails against a bound of the indicator's box, and against a painter that states none.
-pub fn linear_states_its_bound() {
+#[test]
+fn linear_states_its_bound() {
     let (primary, _) = colors();
     let bar = |value: f64| LinearProgressIndicator::new().value(Some(value));
     for direction in [TextDirection::Ltr, TextDirection::Rtl] {
@@ -304,7 +306,8 @@ pub fn linear_states_its_bound() {
 /// A determinate circular indicator: the active arc clockwise from 12 o'clock and the track
 /// round the rest, a gap of 4 dp plus a stroke (for the round caps) at each end, on the 18 dp
 /// circle through the stroke's centre; under reduced motion a new value shows at once.
-pub fn circular_determinate_arcs() {
+#[test]
+fn circular_determinate_arcs() {
     let (primary, track) = colors();
     let gap = 8.0 / 18.0;
     let mut t = mount(
@@ -344,7 +347,8 @@ pub fn circular_determinate_arcs() {
 /// Every determinate variant draws a finite arc or bar and announces a finite percentage for
 /// any value: clamped into [0, 1], a non-finite value keeping the last finite one (0 before
 /// the first).
-pub fn determinate_values_stay_finite() {
+#[test]
+fn determinate_values_stay_finite() {
     let (primary, _) = colors();
     let sweep_of = |ops: &[DrawCommandBuf]| arcs(ops, primary).iter().map(|arc| arc.1).sum::<f64>();
     // A round cap reaches 2 dp past the last point of the 4 dp stroke.
@@ -445,7 +449,8 @@ pub fn determinate_values_stay_finite() {
 
 /// An indeterminate circular indicator is the activity arc in the theme's primary color: a
 /// progress bar without a value, moving while motion is permitted.
-pub fn circular_indeterminate_is_the_activity_arc() {
+#[test]
+fn circular_indeterminate_is_the_activity_arc() {
     let (primary, _) = colors();
     let mut t = mount(
         CircularProgressIndicator::new(),
@@ -469,7 +474,8 @@ pub fn circular_indeterminate_is_the_activity_arc() {
 
 /// The wave: 3 dp (linear) and 1.6 dp (circular) at 50 %, flat at 5 % and at 97 %, flat and
 /// still under reduced motion, and travelling one wavelength a second.
-pub fn waves_rise_lie_flat_and_travel() {
+#[test]
+fn waves_rise_lie_flat_and_travel() {
     let (primary, _) = colors();
     for (value, linear, circular) in [(0.5, 3.0, 1.6), (0.05, 0.0, 0.0), (0.97, 0.0, 0.0)] {
         let mut t = mount(
@@ -560,7 +566,8 @@ pub fn waves_rise_lie_flat_and_travel() {
 /// -                let top = wave(f64::midpoint(from, to)) - STROKE / 2.0;
 /// +                let top = (height - STROKE) / 2.0;
 /// ```
-pub fn a_short_bar_lies_on_its_wave() {
+#[test]
+fn a_short_bar_lies_on_its_wave() {
     let (primary, _) = colors();
     let mut t = mount(
         LinearWavyProgressIndicator::new(),
@@ -602,7 +609,8 @@ pub fn a_short_bar_lies_on_its_wave() {
 }
 
 /// Leaving the flat band eases the amplitude in over 500 ms.
-pub fn wave_amplitude_eases_in() {
+#[test]
+fn wave_amplitude_eases_in() {
     let (primary, _) = colors();
     let mut t = mount(
         LinearWavyProgressIndicator::new().value(Some(0.05)),
@@ -628,7 +636,8 @@ pub fn wave_amplitude_eases_in() {
 
 /// Under `MaterialApp` a `RefreshIndicator` shows a determinate circular indicator filling
 /// with the pull, then an indeterminate one in the theme's primary color while refreshing.
-pub fn material_app_refresh_shows_the_circular_indicator() {
+#[test]
+fn material_app_refresh_shows_the_circular_indicator() {
     let (primary, track) = colors();
     let refresh = RefreshController::new();
     let alternatives = GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
@@ -697,7 +706,8 @@ pub fn material_app_refresh_shows_the_circular_indicator() {
 
 /// A determinate wave that is flat needs no frames: at rest in a flat band nothing runs, a
 /// visible wave runs, and easing back into a flat band stops once the amplitude settles.
-pub fn flat_waves_need_no_frames() {
+#[test]
+fn flat_waves_need_no_frames() {
     let mut t = mount(
         LinearWavyProgressIndicator::new().value(Some(0.0)),
         WIDTH,
@@ -740,7 +750,8 @@ pub fn flat_waves_need_no_frames() {
 
 /// Stretched across a huge layout, a wave's path stays finite and bounded in length. Each
 /// indicator is laid out at its huge size inside a 48 × 48 window.
-pub fn huge_layouts_stay_bounded() {
+#[test]
+fn huge_layouts_stay_bounded() {
     let (primary, _) = colors();
     let check = |mut t: Tester, what: &str, reason: &str| {
         let paths = paths(&drawn(&mut t), primary);
@@ -843,7 +854,8 @@ fn extent(points: &[Point<f64>]) -> f64 {
 /// a spring: 100 ms in the area is strictly between the two, at 325 ms the spring has
 /// overshot past the cookie, the next morph starts from the cookie at 650 ms, and every frame
 /// stays inside the 38 dp square.
-pub fn loading_indicator_morphs_on_a_spring() {
+#[test]
+fn loading_indicator_morphs_on_a_spring() {
     let (primary, _) = colors();
     let mut tester = mount(LoadingIndicator::new(), 48.0, 48.0, TextDirection::Ltr);
     let burst = loading_shape(&drawn(&mut tester), primary);
@@ -885,7 +897,8 @@ pub fn loading_indicator_morphs_on_a_spring() {
 
 /// Reduced motion and a missing ticking scope show the soft burst standing still,
 /// and request no frames.
-pub fn loading_indicator_stands_still() {
+#[test]
+fn loading_indicator_stands_still() {
     let (primary, _) = colors();
     let mut moving = mount(LoadingIndicator::new(), 48.0, 48.0, TextDirection::Ltr);
     let burst = loading_shape(&drawn(&mut moving), primary);
@@ -931,7 +944,8 @@ pub fn loading_indicator_stands_still() {
 /// A determinate loading indicator morphs the circle into the soft burst with the value:
 /// clamped into [0, 1], a non-finite value keeping the last finite shape (the circle before
 /// the first), and the percentage announced.
-pub fn loading_indicator_follows_its_value() {
+#[test]
+fn loading_indicator_follows_its_value() {
     let (primary, _) = colors();
     let shape = |value: f64| {
         let mut t = mount(
@@ -985,7 +999,8 @@ pub fn loading_indicator_follows_its_value() {
 
 /// A contained loading indicator paints the 48 dp primary container behind a shape in the
 /// on-primary-container color.
-pub fn contained_loading_indicator_has_its_container() {
+#[test]
+fn contained_loading_indicator_has_its_container() {
     let scheme = ThemeData::light().color_scheme;
     let mut t = mount(
         ContainedLoadingIndicator::new(),
@@ -1008,7 +1023,8 @@ pub fn contained_loading_indicator_has_its_container() {
 
 /// Under a Material 3 Expressive `MaterialApp` a `RefreshIndicator` shows a loading indicator:
 /// the circle morphing toward the burst with the pull, then the indeterminate morph.
-pub fn expressive_material_app_refresh_shows_the_loading_indicator() {
+#[test]
+fn expressive_material_app_refresh_shows_the_loading_indicator() {
     let (primary, _) = colors();
     let refresh = RefreshController::new();
     let alternatives = GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(

@@ -25,7 +25,8 @@ fn inks(t: &mut Tester) -> Vec<Color> {
 }
 
 /// A tab's icon takes the colour of its label, selected or not.
-pub fn a_tabs_icon_takes_the_colour_of_its_label() {
+#[test]
+fn a_tabs_icon_takes_the_colour_of_its_label() {
     const STAR: char = '\u{E838}';
     let icon = || Icon::new(IconData::new(u32::from(STAR)).with_font_family("Material Icons"));
     let theme = ThemeData::light();
@@ -42,7 +43,8 @@ pub fn a_tabs_icon_takes_the_colour_of_its_label() {
 }
 
 /// The text of a disabled field fades with its label; one that takes input keeps the theme's.
-pub fn a_disabled_fields_text_fades() {
+#[test]
+fn a_disabled_fields_text_fades() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     for (enabled, color) in [
@@ -65,7 +67,8 @@ pub fn a_disabled_fields_text_fades() {
 }
 
 /// A dialog's text is drawn in `onSurfaceVariant`, its title in `onSurface`.
-pub fn a_dialogs_text_stands_back_from_its_title() {
+#[test]
+fn a_dialogs_text_stands_back_from_its_title() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let dialog = AlertDialog::new()

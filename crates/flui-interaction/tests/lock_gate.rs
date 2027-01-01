@@ -47,6 +47,7 @@ fn queued_pair() -> (Rc<InMemoryTextStore>, CommitGate, Log) {
     (store, gate, log)
 }
 
+#[test]
 fn deferred_draining_stops_when_a_grant_closes_the_gate() {
     let (store, gate, log) = queued_pair();
     assert_eq!(store.run_deferred_grants(), 1);
@@ -58,6 +59,7 @@ fn deferred_draining_stops_when_a_grant_closes_the_gate() {
     assert_eq!(store.run_deferred_grants(), 0);
 }
 
+#[test]
 fn a_sync_request_is_refused_after_an_older_grant_closes_the_gate() {
     let (store, gate, log) = queued_pair();
     assert_eq!(
@@ -75,6 +77,7 @@ fn a_sync_request_is_refused_after_an_older_grant_closes_the_gate() {
     assert_eq!(*log.borrow(), ["first", "second", "next"]);
 }
 
+#[test]
 fn an_async_request_queues_behind_work_left_by_a_closed_gate() {
     let (store, gate, log) = queued_pair();
     assert_eq!(
@@ -88,6 +91,7 @@ fn an_async_request_queues_behind_work_left_by_a_closed_gate() {
     assert_eq!(store.run_deferred_grants(), 0);
 }
 
+#[test]
 fn work_queued_inside_a_grant_waits_if_that_grant_closes_the_gate() {
     let store = InMemoryTextStore::new("text");
     let gate = CommitGate::new();
@@ -138,6 +142,7 @@ fn queued_behind_a_gate(grants: usize) -> (LockArbiter, CommitGate) {
     (arbiter, gate)
 }
 
+#[test]
 fn settle_runs_after_each_grant_releases_its_lock() {
     let (arbiter, _gate) = queued_behind_a_gate(2);
     let arbiter = Rc::new(arbiter);
@@ -168,6 +173,7 @@ fn settle_runs_after_each_grant_releases_its_lock() {
     assert_eq!(*log.borrow(), ["grant", "settle"]);
 }
 
+#[test]
 fn a_panicking_settle_reaches_the_gate_and_the_queue_drains() {
     let (arbiter, gate) = queued_behind_a_gate(3);
     let settles = Rc::new(RefCell::new(0));
@@ -194,6 +200,7 @@ fn a_panicking_settle_reaches_the_gate_and_the_queue_drains() {
     assert!(gate.take_failure().is_none(), "a failure is reported once");
 }
 
+#[test]
 fn a_panicking_settle_with_no_owner_gate_resumes_after_release() {
     let arbiter = LockArbiter::new();
     let unwound = flui_foundation::panic::catch(|| {
@@ -212,36 +219,11 @@ fn a_panicking_settle_with_no_owner_gate_resumes_after_release() {
     assert!(!arbiter.is_locked(), "the lock was released first");
 }
 
-#[test]
-fn settling_runs_owner_code_outside_the_lock() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "settle_runs_after_each_grant_releases_its_lock",
-            settle_runs_after_each_grant_releases_its_lock,
-        ),
-        (
-            "a_panicking_settle_reaches_the_gate_and_the_queue_drains",
-            a_panicking_settle_reaches_the_gate_and_the_queue_drains,
-        ),
-        (
-            "a_panicking_settle_with_no_owner_gate_resumes_after_release",
-            a_panicking_settle_with_no_owner_gate_resumes_after_release,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failures.is_empty(), "failed settle cases: {failures:?}");
-}
-
 /// While the gate's UI runtime is checked out, only the owner's own calls
 /// pass it: outside one a sync request is refused and an async one waits;
 /// inside one, nested or left by an unwind, the store is served, and the
 /// frame transaction's shut gate still wins (ADR-0142 item 6).
+#[test]
 fn a_checked_out_gate_admits_only_owner_calls() {
     let store = InMemoryTextStore::new("text");
     let gate = CommitGate::new();
@@ -280,39 +262,6 @@ fn a_checked_out_gate_admits_only_owner_calls() {
         store.request_lock(recording(&log, "back in the slot"), LockTiming::Sync),
         Ok(LockOutcome::Granted)
     );
-}
-#[test]
-fn queued_text_store_grants_respect_gate_changes() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "deferred_draining_stops_when_a_grant_closes_the_gate",
-            deferred_draining_stops_when_a_grant_closes_the_gate,
-        ),
-        (
-            "a_sync_request_is_refused_after_an_older_grant_closes_the_gate",
-            a_sync_request_is_refused_after_an_older_grant_closes_the_gate,
-        ),
-        (
-            "an_async_request_queues_behind_work_left_by_a_closed_gate",
-            an_async_request_queues_behind_work_left_by_a_closed_gate,
-        ),
-        (
-            "work_queued_inside_a_grant_waits_if_that_grant_closes_the_gate",
-            work_queued_inside_a_grant_waits_if_that_grant_closes_the_gate,
-        ),
-        (
-            "a_checked_out_gate_admits_only_owner_calls",
-            a_checked_out_gate_admits_only_owner_calls,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failures.is_empty(), "failed gate cases: {failures:?}");
 }
 
 /// Queues a platform write from inside each publication it receives, as an

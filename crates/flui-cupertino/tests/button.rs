@@ -35,7 +35,8 @@ fn press_held(t: &mut Tester, hold: std::time::Duration) {
     );
 }
 
-pub fn tap_callback_writes_a_signal_and_rebuilds_its_reader() {
+#[test]
+fn tap_callback_writes_a_signal_and_rebuilds_its_reader() {
     let probe = common::SignalProbe::new(|signals| {
         CupertinoButton::new(Text::new("Tap"))
             .on_pressed(move |ctx| signals.count.update(ctx, |count| *count += 1))
@@ -48,11 +49,13 @@ pub fn tap_callback_writes_a_signal_and_rebuilds_its_reader() {
     t.finish();
 }
 
-pub fn an_active_button_press_fade_migrates_and_retires() {
+#[test]
+fn an_active_button_press_fade_migrates_and_retires() {
     exercise_button_fade_migration(false);
 }
 
-pub fn an_active_button_release_fade_migrates_and_retires() {
+#[test]
+fn an_active_button_release_fade_migrates_and_retires() {
     exercise_button_fade_migration(true);
 }
 
@@ -179,7 +182,8 @@ fn opacity_layers(t: &mut Tester) -> usize {
 
 /// The child label merges into one button node, with the same enabled state
 /// that governs pointer interaction and the click a screen reader activates.
-pub fn cupertino_button_with_text_child_announces_one_labelled_button_node() {
+#[test]
+fn cupertino_button_with_text_child_announces_one_labelled_button_node() {
     assert_button_announcement(
         CupertinoButton::new(Text::new("Tap")).on_pressed(|_ctx| {}),
         Announced {
@@ -192,7 +196,8 @@ pub fn cupertino_button_with_text_child_announces_one_labelled_button_node() {
 
 /// A button that only long presses is enabled and offers its long press as
 /// the context menu, as a detector with `on_long_press` does.
-pub fn long_press_only_button_announces_enabled() {
+#[test]
+fn long_press_only_button_announces_enabled() {
     assert_button_announcement(
         CupertinoButton::new(Text::new("Tap")).on_long_press(|_ctx| {}),
         Announced {
@@ -203,7 +208,8 @@ pub fn long_press_only_button_announces_enabled() {
     );
 }
 
-pub fn disabled_button_announces_disabled() {
+#[test]
+fn disabled_button_announces_disabled() {
     assert_button_announcement(
         CupertinoButton::new(Text::new("Tap")),
         Announced {
@@ -253,7 +259,8 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
 
 /// The identifier a `CupertinoButton`'s author gives it (ADR-0240) is the
 /// `author_id` of the button's node, and is never announced.
-pub fn button_publishes_its_identifier() {
+#[test]
+fn button_publishes_its_identifier() {
     let mut t = Tester::mount_in(
         Constrain::loose(Size::new(200.0, 200.0)).child(
             CupertinoButton::new(Text::new("Tap"))
@@ -274,7 +281,8 @@ pub fn button_publishes_its_identifier() {
 /// `CupertinoButton` is `Semantics(button: true)` in Flutter 3.50.1, no container
 /// (`packages/flutter/lib/src/cupertino/button.dart:572`): a label around it names the button's
 /// own node, which keeps the button's identifier and its tap (ADR-0407).
-pub fn a_label_around_a_button_names_the_buttons_own_node() {
+#[test]
+fn a_label_around_a_button_names_the_buttons_own_node() {
     let taps = std::rc::Rc::new(std::cell::Cell::new(0_u32));
     let counter = std::rc::Rc::clone(&taps);
     let mut t = Tester::mount_in(
@@ -299,7 +307,8 @@ pub fn a_label_around_a_button_names_the_buttons_own_node() {
 /// A button with both callbacks answers a held contact with its long press
 /// alone, and a quick one with its tap alone: the two compete in one press
 /// group, as Flutter's `GestureDetector` with both slots does.
-pub fn a_held_press_long_presses_and_a_quick_one_taps() {
+#[test]
+fn a_held_press_long_presses_and_a_quick_one_taps() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -325,7 +334,8 @@ pub fn a_held_press_long_presses_and_a_quick_one_taps() {
 /// group: once the rebuilt button has a long press, a held press calls it;
 /// once it has none again, a held press taps, as a tap with no long press
 /// beside it does in Flutter, and so does a quick one.
-pub fn a_rebuild_that_adds_or_removes_the_long_press_reshapes_the_press() {
+#[test]
+fn a_rebuild_that_adds_or_removes_the_long_press_reshapes_the_press() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -380,7 +390,8 @@ pub fn a_rebuild_that_adds_or_removes_the_long_press_reshapes_the_press() {
 /// Tab focuses an enabled button and Enter presses it, as the activation
 /// intent of Flutter's `FocusableActionDetector` does; a disabled button
 /// takes no focus, so Tab leaves it unfocused.
-pub fn the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus() {
+#[test]
+fn the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus() {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -414,7 +425,8 @@ pub fn the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_f
 /// without calling it. Each contact is held across steps through the window's driver lease: a
 /// sequence put together by hand leaves it down, and a later one with the same pointer lifts,
 /// moves or cancels it.
-pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it() {
+#[test]
+fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -491,7 +503,8 @@ pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it
 /// calls the handler once and changes no fade, as Flutter's `_handleTap`
 /// does: the path the activation key takes too. No ticker runs, so the
 /// button asks for no frames.
-pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
+#[test]
+fn a_contactless_activation_runs_the_handler_without_a_fade() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -524,7 +537,8 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
 /// A plain button paints its dynamic colour with the alpha of the variant
 /// the theme's brightness resolves: `SEPARATOR` is alpha 73 light and 153
 /// dark.
-pub fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
+#[test]
+fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
     use flui_cupertino::{CupertinoTheme, CupertinoThemeData};
     use flui_sdk::painting::DrawOp;
     use flui_sdk::platform::Brightness;
@@ -563,7 +577,8 @@ pub fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
 /// -            .focus_ring(SurfaceOutline::Rounded(corners))
 /// +            .focus_ring(SurfaceOutline::RECTANGLE)
 /// ```
-pub fn the_focus_ring_follows_the_corners_of_the_fill() {
+#[test]
+fn the_focus_ring_follows_the_corners_of_the_fill() {
     let button = CupertinoButton::filled(Text::new("Tap")).on_pressed(|_ctx| {});
     let mut t = Tester::mount_in(button, button_window());
     t.press_keys(&["Tab"]);
@@ -596,7 +611,8 @@ pub fn the_focus_ring_follows_the_corners_of_the_fill() {
 /// -        (ButtonFillStyle::Filled, true) => theme.primary_contrasting_color,
 /// +        (ButtonFillStyle::Filled, _) => theme.primary_contrasting_color,
 /// ```
-pub fn the_title_of_a_disabled_button_is_grey_in_every_style() {
+#[test]
+fn the_title_of_a_disabled_button_is_grey_in_every_style() {
     let styles = [
         CupertinoButton::new(Text::new("Tap")),
         CupertinoButton::tinted(Text::new("Tap")),

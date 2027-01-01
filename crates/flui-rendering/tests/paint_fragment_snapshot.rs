@@ -148,6 +148,7 @@ fn pictures(tree: &LayerTree) -> Vec<&flui_painting::DisplayList> {
 /// (ADR-0304 §2): a parent that paints before and after two inline
 /// children yields four pictures, each holding one render object's
 /// draws, in paint order and at the origins the layout committed.
+#[test]
 pub(crate) fn a_picture_run_holds_one_render_objects_output() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let row_id = owner.insert(Box::new(FramedRow) as BoxedRenderObject);
@@ -221,6 +222,7 @@ pub(crate) fn a_picture_run_holds_one_render_objects_output() {
 // 3. Repaint-boundary child splits into a rebased OffsetLayer
 // ============================================================================
 
+#[test]
 pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let padding_id =
@@ -261,6 +263,7 @@ pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
 // 4. Clip render object produces a real clip layer over the child
 // ============================================================================
 
+#[test]
 pub(crate) fn clip_rect_object_brackets_child_in_clip_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let clip_id = owner
@@ -322,6 +325,7 @@ fn markers(paint: impl FnOnce(&mut PaintContext<'_, Variable>), children: usize)
 /// children, a child painted elsewhere, out of order or twice starts a new
 /// marker, so the children still paint in the order and at the place the
 /// parent asked.
+#[test]
 pub(crate) fn children_painted_in_order_record_one_marker() {
     type Paints = fn(&mut PaintContext<'_, Variable>);
     let cases: [(&str, usize, Paints, &[&str]); 8] = [

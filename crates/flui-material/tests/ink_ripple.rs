@@ -259,7 +259,8 @@ fn faded_out(t: &mut Tester, begun: TrackTime) -> f64 {
 
 /// A settled hover paints the shape at the hover token times the tint's
 /// alpha, and no wave.
-pub fn a_settled_hover_paints_the_hover_state_layer() {
+#[test]
+fn a_settled_hover_paints_the_hover_state_layer() {
     let mut t = mount(tinted(well()));
     hover(&mut t, 50.0, 20.0);
     t.pump_for(ms(16));
@@ -272,7 +273,8 @@ pub fn a_settled_hover_paints_the_hover_state_layer() {
 
 /// 100 ms into a press, the wave is centred on the contact with a radius
 /// strictly between `0.3 × max(w, h)` and the farthest corner plus 10.
-pub fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
+#[test]
+fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
     let mut t = mount(tinted(well()));
     down(&mut t, 10.0, 10.0);
     t.pump_for(ms(50));
@@ -294,7 +296,8 @@ pub fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
 
 /// A release 30 ms into the press waits for the 75 ms fade-in: at 75 ms the
 /// wave is at the full pressed alpha, then it fades out over 150 ms.
-pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
+#[test]
+fn a_quick_release_finishes_the_fade_in_before_fading_out() {
     let mut t = mount(tinted(well()));
     let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 50.0, 20.0);
@@ -334,7 +337,8 @@ pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
 }
 
 /// A cancelled contact fades out at once, from where its fade-in had got to.
-pub fn a_cancelled_press_fades_out_at_once() {
+#[test]
+fn a_cancelled_press_fades_out_at_once() {
     let mut t = mount(tinted(well()));
     let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 50.0, 20.0);
@@ -361,7 +365,8 @@ pub fn a_cancelled_press_fades_out_at_once() {
 
 /// Reduced motion paints the pressed state layer and no expanding circle,
 /// both while the contact is held and after the tap.
-pub fn reduced_motion_paints_the_state_layer_without_a_wave() {
+#[test]
+fn reduced_motion_paints_the_state_layer_without_a_wave() {
     let mut t = mount(tinted(well()));
     t.platform().set_motion(MotionOverride::Reduce);
     t.pump_for(ms(16));
@@ -387,7 +392,8 @@ pub fn reduced_motion_paints_the_state_layer_without_a_wave() {
 
 /// A press near the shared edge of two adjacent wells paints nothing inside
 /// the other well: the wave is clipped to its own well.
-pub fn a_wave_never_paints_inside_the_adjacent_well() {
+#[test]
+fn a_wave_never_paints_inside_the_adjacent_well() {
     let beside = SizedBox::new(WIDTH, HEIGHT).child(Text::new("Beside"));
     let beside = InkWell::new().child(beside).on_tap(|_| {});
     let row = Row::new(vec![well().into_view().boxed(), beside.into_view().boxed()]);
@@ -419,7 +425,8 @@ pub fn a_wave_never_paints_inside_the_adjacent_well() {
 /// `Pressed` set without a contact (a shared states controller, an
 /// assistive activation) has no wave to carry it, so the state layer shows
 /// it.
-pub fn a_press_without_a_wave_shows_the_pressed_state_layer() {
+#[test]
+fn a_press_without_a_wave_shows_the_pressed_state_layer() {
     let states = WidgetStatesController::default();
     let mut t = mount(tinted(well().states_controller(states.clone())));
     states.update(WidgetState::Pressed, true);
@@ -435,7 +442,8 @@ pub fn a_press_without_a_wave_shows_the_pressed_state_layer() {
 
 /// A contact that moves past the touch slop stops being a tap: its wave
 /// fades out at once from where its fade-in had got to, with no Up.
-pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
+#[test]
+fn a_contact_dragged_past_the_slop_cancels_its_wave() {
     let mut t = mount(tinted(well()));
     let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 20.0, 20.0);
@@ -463,7 +471,8 @@ pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
 
 /// A well too large for its wave's extent to be finite publishes no
 /// non-finite geometry.
-pub fn a_huge_well_publishes_only_finite_ink() {
+#[test]
+fn a_huge_well_publishes_only_finite_ink() {
     let huge = 1.5e308;
     let mut t = mount(tinted(
         OverflowBox::new()
@@ -512,7 +521,8 @@ pub fn a_huge_well_publishes_only_finite_ink() {
 
 /// A scope with no configuration turns the ripple and the state layer off,
 /// even where the theme supplies a feedback colour.
-pub fn a_disabled_ripple_configuration_paints_no_feedback() {
+#[test]
+fn a_disabled_ripple_configuration_paints_no_feedback() {
     let mut t = mount(Theme::new(
         ThemeData::light(),
         RippleScope::new(None, well()),
@@ -534,7 +544,8 @@ pub fn a_disabled_ripple_configuration_paints_no_feedback() {
 
 /// A contact that loses the arena without moving (a long press around the
 /// well wins it) stops being a tap: its wave fades out at once.
-pub fn a_long_press_winning_the_arena_cancels_the_wave() {
+#[test]
+fn a_long_press_winning_the_arena_cancels_the_wave() {
     let mut t = mount(tinted(
         GestureDetector::new().on_long_press(|_| {}).child(well()),
     ));
@@ -566,7 +577,8 @@ pub fn a_long_press_winning_the_arena_cancels_the_wave() {
 /// A press held on a well inside another well shows on the inner one, whose
 /// tap a release runs: one wave, and the outer well's states hold no press.
 /// Beside the inner well the outer one shows its own.
-pub fn a_press_shows_on_the_inner_of_two_wells() {
+#[test]
+fn a_press_shows_on_the_inner_of_two_wells() {
     let (inner, outer) = (
         WidgetStatesController::default(),
         WidgetStatesController::default(),
@@ -599,7 +611,8 @@ pub fn a_press_shows_on_the_inner_of_two_wells() {
 /// The well shows the one contact its tap recognizer tracks: a second
 /// contact that lands while it is pending grows no wave, and the tracked one
 /// fades once it moves past the slop.
-pub fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
+#[test]
+fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
     let mut t = mount(tinted(well()));
     let first = HeldPointer::named("first", PointerDevice::Touch);
     let second = HeldPointer::named("second", PointerDevice::Touch);
@@ -632,7 +645,8 @@ fn buttons() -> HeldPointer {
 
 /// Pressing and releasing another button while the primary is held (a
 /// `ButtonChange` each way) keeps the press.
-pub fn releasing_another_button_leaves_the_primary_pressing() {
+#[test]
+fn releasing_another_button_leaves_the_primary_pressing() {
     let mut t = mount(tinted(well()));
     let mouse = buttons();
     let at = LogicalPoint::new(50.0, 20.0);
@@ -650,7 +664,8 @@ pub fn releasing_another_button_leaves_the_primary_pressing() {
 
 /// The primary button coming up while another is still held ends the press,
 /// though the contact goes on until that other button is released.
-pub fn a_primary_release_under_another_button_ends_the_press() {
+#[test]
+fn a_primary_release_under_another_button_ends_the_press() {
     let mut t = mount(tinted(well()));
     let mouse = buttons();
     mouse.press(&mut t, LogicalPoint::new(50.0, 20.0));
@@ -677,7 +692,8 @@ pub fn a_primary_release_under_another_button_ends_the_press() {
 
 /// Without a frame clock a wave cannot grow, so a press shows on the state
 /// layer, as under reduced motion.
-pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
+#[test]
+fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
     let mut t = mount(VsyncScope::detached(tinted(well())));
     down(&mut t, 50.0, 20.0);
     t.pump();
@@ -691,7 +707,8 @@ pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
 
 /// Once a hover and a press have settled, the well records exactly what it
 /// recorded idle: the painter is detached again.
-pub fn a_settled_well_detaches_its_painter() {
+#[test]
+fn a_settled_well_detaches_its_painter() {
     let mut t = mount(tinted(well()));
     let ops = |t: &mut Tester| t.frame().draw_list().iter().count();
     let idle = ops(&mut t);
@@ -727,7 +744,8 @@ pub fn a_settled_well_detaches_its_painter() {
 /// -                !layer.target().is_transparent() || !layer.value().is_transparent()
 /// +                !layer.target().is_transparent()
 /// ```
-pub fn a_hover_fades_with_no_frame_of_the_tree() {
+#[test]
+fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
         let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
@@ -768,7 +786,8 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
 /// -            if rests && !was_shown() && !hears_later() {
 /// +            if rests && !was_shown() {
 /// ```
-pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
+#[test]
+fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let still = |t: &mut Tester| {
         let produced = t.frame().report().pipeline.frames_produced;
@@ -818,7 +837,8 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
 /// Where the raster side may not run a motion, under a slowed clock, an animation grows and fades
 /// the wave by the same curves, stretched, a paint of the well at a frame.
-pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
+#[test]
+fn a_slowed_clock_animates_the_wave_in_the_tree() {
     let mut t = mount(tinted(well()));
     slow_down(&mut t);
     down(&mut t, 50.0, 20.0);
@@ -843,7 +863,8 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
 /// -            node = node.drawing(Rc::new(painter), view.ink);
 /// +            node = node.drawing(Rc::new(painter), PaintOrder::UnderChild);
 /// ```
-pub fn ink_over_child_covers_a_photo() {
+#[test]
+fn ink_over_child_covers_a_photo() {
     const PHOTO: Color = Color::BLUE;
     for over in [false, true] {
         let photo = ColoredBox::new(PHOTO).child(labelled());
@@ -883,7 +904,8 @@ fn attached(t: &mut Tester) -> bool {
 
 /// A wave the scene does not show as it ends gets no report from the raster side, and ends all the
 /// same: motion reduced while it fades, a box too large for a wave.
-pub fn a_wave_the_scene_does_not_show_ends_too() {
+#[test]
+fn a_wave_the_scene_does_not_show_ends_too() {
     for reduced in [true, false] {
         let huge = OverflowBox::new()
             .alignment(Alignment::TOP_LEFT)
@@ -920,7 +942,8 @@ pub fn a_wave_the_scene_does_not_show_ends_too() {
 }
 
 /// A press that outlives the wave that carried it goes to the state layer as the wave ends.
-pub fn the_state_layer_takes_up_a_press_that_outlives_its_wave() {
+#[test]
+fn the_state_layer_takes_up_a_press_that_outlives_its_wave() {
     let states = WidgetStatesController::default();
     let mut t = mount(tinted(well().states_controller(states.clone())));
     down(&mut t, 50.0, 20.0);
@@ -940,7 +963,8 @@ pub fn the_state_layer_takes_up_a_press_that_outlives_its_wave() {
 }
 
 /// A wave held as the clock slows is let go by an animation at the slower pace, from where it is.
-pub fn a_wave_held_as_the_clock_slows_fades_at_the_slower_pace() {
+#[test]
+fn a_wave_held_as_the_clock_slows_fades_at_the_slower_pace() {
     let mut t = mount(tinted(well()));
     down(&mut t, 50.0, 20.0);
     t.pump_for(ms(300));
@@ -992,7 +1016,8 @@ fn resting(t: &mut Tester) -> Option<Color> {
 /// -            let entered = strength(effective) >= strength(self.layer_states_shown.get());
 /// +            let entered = target.opacity() > layer.value().opacity();
 /// ```
-pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
+#[test]
+fn a_state_of_another_colour_is_entered_in_its_own_time() {
     let (hovered, dragged) = (Color::BLUE.with_opacity(0.1), Color::RED.with_opacity(0.1));
     let states = WidgetStatesController::default();
     let mut t = mount(well().states_controller(states.clone()).overlay_color(
@@ -1038,7 +1063,8 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
 /// -                });
 /// +                self.layer_states_shown.set(effective);
 /// ```
-pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
+#[test]
+fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     let hovered = Color::BLUE.with_opacity(0.1);
     let states = WidgetStatesController::default();
     let mut t = mount(well().states_controller(states.clone()).overlay_color(
@@ -1072,7 +1098,8 @@ pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
 /// and once a hover has faded out it lets the layer's animation go again, so the window has no
 /// ticker that asks for a frame. A controller registered and stopped asks for no frame, so it is
 /// not what this test sees: the window's causes are what it reads of the frame registry.
-pub fn a_resting_well_holds_no_state_layer_animation() {
+#[test]
+fn a_resting_well_holds_no_state_layer_animation() {
     let mut t = mount(tinted(well()));
     assert!(
         !t.freeze_at(Duration::ZERO).ticking(),

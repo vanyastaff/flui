@@ -128,7 +128,8 @@ fn total(counts: &[Count]) -> u32 {
     counts.iter().map(|c| c.get()).sum()
 }
 
-pub fn changing_one_theme_slot_rebuilds_that_slots_readers_and_whole_theme_readers_only() {
+#[test]
+fn changing_one_theme_slot_rebuilds_that_slots_readers_and_whole_theme_readers_only() {
     let c = counters();
     let base = ThemeData::light();
     let mut t = Tester::mount(loose(Theme::new(base.clone(), subtree(&c))));

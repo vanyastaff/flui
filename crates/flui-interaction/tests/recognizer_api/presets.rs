@@ -25,6 +25,7 @@ fn ms(value: u64) -> Duration {
 
 /// A kind with its own row, a kind falling to its class row, and a platform
 /// with neither. Expected numbers are the cited sources, not the code's rows.
+#[test]
 fn preset_fallback_chain() {
     // Android's own pen row: Views apply ViewConfiguration.TOUCH_SLOP (8 dp)
     // to every contact, stylus included, although a pen is a fine pointer.
@@ -72,6 +73,7 @@ fn preset_fallback_chain() {
 
 /// An authored value below, at and above the OS floor. Shorter values are
 /// raised, never refused; longer ones are kept.
+#[test]
 fn accessibility_timing_floors_hold_under_overrides() {
     let preferences = GesturePreferences::default()
         .with_long_press_timeout(ms(900))
@@ -159,6 +161,7 @@ fn accessibility_timing_floors_hold_under_overrides() {
 }
 
 /// OS observation over the preset; an explicit override over both.
+#[test]
 fn behavior_values_resolve_os_then_preset_then_override() {
     let preset = GestureSettings::preset(TargetPlatform::Windows, PointerKind::Mouse);
     let unobserved =
@@ -191,6 +194,7 @@ fn behavior_values_resolve_os_then_preset_then_override() {
 /// The provider a recognizer builder starts from is the neutral preset for
 /// every pointer kind: equal to the provider authored from
 /// `GestureSettings::default()`, and read as that value.
+#[test]
 fn the_default_provider_is_the_neutral_preset_for_every_kind() {
     let default = GestureSettingsProvider::default();
     let authored = GestureSettingsProvider::from(GestureSettings::default());
@@ -224,35 +228,5 @@ fn the_default_provider_is_the_neutral_preset_for_every_kind() {
     assert_eq!(
         overridden.snapshot_for(PointerKind::Touch).touch_slop(),
         wide.touch_slop()
-    );
-}
-
-#[test]
-fn gesture_presets_contract() {
-    let cases: &[(&str, fn())] = &[
-        ("preset_fallback_chain", preset_fallback_chain),
-        (
-            "accessibility_timing_floors_hold_under_overrides",
-            accessibility_timing_floors_hold_under_overrides,
-        ),
-        (
-            "the_default_provider_is_the_neutral_preset_for_every_kind",
-            the_default_provider_is_the_neutral_preset_for_every_kind,
-        ),
-        (
-            "behavior_values_resolve_os_then_preset_then_override",
-            behavior_values_resolve_os_then_preset_then_override,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            eprintln!("gesture preset case {name} failed");
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "gesture preset cases failed: {failures:?}"
     );
 }

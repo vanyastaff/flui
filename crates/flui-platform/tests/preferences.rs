@@ -1,6 +1,7 @@
 use flui_foundation::geometry::{DevicePixelRatio, Size};
 use flui_platform::{InvalidPreference, MotionPreference, SystemPreferences};
 
+#[test]
 fn native_mouse_geometry_preserves_full_area_and_half_extents() {
     use flui_platform::{GestureGeometry, NativeMouseGeometry};
 
@@ -37,6 +38,7 @@ fn native_mouse_geometry_preserves_full_area_and_half_extents() {
     );
 }
 
+#[test]
 fn native_gesture_timings_remain_independent() {
     use flui_platform::GesturePreferences;
     use std::time::Duration;
@@ -59,6 +61,7 @@ fn native_gesture_timings_remain_independent() {
     );
 }
 
+#[test]
 fn native_touch_geometry_projects_each_context_and_refuses_overflow() {
     use flui_platform::{GestureGeometry, NativeTouchGeometry};
     for density in [1.0, 2.0, 3.0] {
@@ -97,6 +100,7 @@ fn native_touch_geometry_projects_each_context_and_refuses_overflow() {
     assert!(NativeTouchGeometry::try_new(0, 0, 2, 1, DevicePixelRatio::ONE).is_err());
 }
 
+#[test]
 fn gesture_geometry_refuses_invalid_distances_and_speeds() {
     use flui_platform::{Distance, FlingSpeeds, GestureGeometry};
 
@@ -134,6 +138,7 @@ fn gesture_geometry_refuses_invalid_distances_and_speeds() {
     assert_eq!((speeds.min(), speeds.max()), (50.0, 8000.0));
 }
 
+#[test]
 fn preferred_language_identity_preserves_variants_and_extensions() {
     use flui_platform::Locale;
     for (tag, language, region) in [
@@ -161,6 +166,7 @@ fn preferred_language_identity_preserves_variants_and_extensions() {
     }
 }
 
+#[test]
 fn malformed_preferred_language_tags_are_refused() {
     for tag in [
         "",
@@ -181,6 +187,7 @@ fn malformed_preferred_language_tags_are_refused() {
     }
 }
 
+#[test]
 fn deprecated_subtags_canonicalize_everywhere_a_locale_is_built() {
     use flui_platform::Locale;
     for (old, current) in [("in", "id"), ("iw", "he"), ("ji", "yi")] {
@@ -243,6 +250,7 @@ fn deprecated_subtags_canonicalize_everywhere_a_locale_is_built() {
     }
 }
 
+#[test]
 fn motion_duration_observations_preserve_their_meaning() {
     for zero in [0.0, -0.0] {
         assert_eq!(
@@ -268,6 +276,7 @@ fn motion_duration_observations_preserve_their_meaning() {
     }
 }
 
+#[test]
 fn invalid_text_observations_cannot_enter_a_snapshot() {
     for invalid in [
         0.0,
@@ -295,6 +304,7 @@ fn invalid_text_observations_cannot_enter_a_snapshot() {
 /// `0..=1`; negative zero reads as zero, so the same colour compares equal
 /// however a host spelled it. Fails if any out-of-range or non-finite
 /// component is admitted, or a component is clamped instead of refused.
+#[test]
 fn an_accent_colour_enters_only_as_finite_srgb_in_range() {
     use flui_platform::SrgbColor;
 
@@ -343,6 +353,7 @@ fn an_accent_colour_enters_only_as_finite_srgb_in_range() {
 
 /// Scroll-bar visibility and what a click in the track does are separate
 /// observations, each unknown until a host reads it.
+#[test]
 fn scroll_bar_observations_stay_apart_and_unknown_until_read() {
     use flui_platform::{ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick};
 
@@ -366,6 +377,7 @@ fn scroll_bar_observations_stay_apart_and_unknown_until_read() {
     );
 }
 
+#[test]
 fn wheel_observations_keep_lines_pages_and_characters_apart() {
     use flui_platform::{WheelPreferences, WheelStep};
 
@@ -409,6 +421,7 @@ fn wheel_observations_keep_lines_pages_and_characters_apart() {
 /// use, with a key the locale already carries kept as it is. Fails if a key
 /// overrides the app's own, lands out of canonical order, or a tag that
 /// cannot carry an extension is changed.
+#[test]
 fn regional_formats_join_the_locale_a_formatter_takes() {
     use flui_platform::{
         HourCycle, Locale, MeasurementSystem, NumberingSystem, RegionOverride, RegionalFormats,
@@ -461,6 +474,7 @@ fn regional_formats_join_the_locale_a_formatter_takes() {
 /// back from it in any case; a value outside the key's vocabulary is
 /// refused. Fails if a variant's name does not read back, or a malformed
 /// numbering system or region enters a snapshot.
+#[test]
 fn regional_values_read_back_their_unicode_names() {
     use flui_platform::{
         HourCycle, InvalidRegionalFormat, MeasurementSystem, NumberingSystem, RegionOverride,
@@ -524,6 +538,7 @@ fn regional_values_read_back_their_unicode_names() {
 
 /// A script the tag names decides, and otherwise the one its language is
 /// usually written in, which can depend on the region.
+#[test]
 fn a_locale_runs_the_way_its_script_is_written() {
     let runs = |tag: &str| {
         let locale: flui_platform::Locale = tag.parse().expect("a well-formed tag");
@@ -595,6 +610,7 @@ fn region_subtags() -> impl Iterator<Item = String> {
     two.chain((0..1000).map(|code| format!("{code:03}")))
 }
 
+#[test]
 fn two_tags_have_one_language_through_the_aliases() {
     use flui_platform::Locale;
     let parsed_language = |tag: &str| -> String {
@@ -636,6 +652,7 @@ fn two_tags_have_one_language_through_the_aliases() {
     }
 }
 
+#[test]
 fn a_preferred_tag_is_one_the_parser_gives_back() {
     use flui_platform::Locale;
     let parses_to_itself = |tag: &str| {
@@ -687,6 +704,7 @@ fn a_preferred_tag_is_one_the_parser_gives_back() {
     assert!(parses_to_itself("de-1996") && parses_to_itself("en-US-u-nu-latn"));
 }
 
+#[test]
 fn a_declaration_is_read_by_one_parser() {
     use flui_platform::LanguageList;
     for (list, entries) in [
@@ -737,6 +755,7 @@ fn a_declaration_is_read_by_one_parser() {
     const { assert!(DECLARED) };
 }
 
+#[test]
 fn a_locale_gives_its_unicode_keywords() {
     use flui_platform::Locale;
     let locale: Locale = "ar-EG-u-ca-islamic-civil-nu-latn-rg-dezzzz-x-nu-arab"
@@ -754,6 +773,7 @@ fn a_locale_gives_its_unicode_keywords() {
     assert_eq!(other_extension.unicode_keyword("nu"), Some("thai"));
 }
 
+#[test]
 fn the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales() {
     use flui_platform::{Locale, RegionOverride, RegionalFormats};
     let region = |code: &str| RegionOverride::try_new(code).expect("a region");
@@ -845,94 +865,5 @@ fn the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_l
         none.with_numeric_region(region("DE")).apply_to(&locale),
         locale,
         "a numeric region is no keyword"
-    );
-}
-#[test]
-fn preferences_contract() {
-    crate::run_table(
-        "preferences_contract",
-        &[
-            (
-                "deprecated_subtags_canonicalize_everywhere_a_locale_is_built",
-                deprecated_subtags_canonicalize_everywhere_a_locale_is_built as fn(),
-            ),
-            (
-                "preferred_language_identity_preserves_variants_and_extensions",
-                preferred_language_identity_preserves_variants_and_extensions as fn(),
-            ),
-            (
-                "a_locale_runs_the_way_its_script_is_written",
-                a_locale_runs_the_way_its_script_is_written as fn(),
-            ),
-            (
-                "malformed_preferred_language_tags_are_refused",
-                malformed_preferred_language_tags_are_refused as fn(),
-            ),
-            (
-                "native_mouse_geometry_preserves_full_area_and_half_extents",
-                native_mouse_geometry_preserves_full_area_and_half_extents as fn(),
-            ),
-            (
-                "native_gesture_timings_remain_independent",
-                native_gesture_timings_remain_independent as fn(),
-            ),
-            (
-                "native_touch_geometry_projects_each_context_and_refuses_overflow",
-                native_touch_geometry_projects_each_context_and_refuses_overflow as fn(),
-            ),
-            (
-                "gesture_geometry_refuses_invalid_distances_and_speeds",
-                gesture_geometry_refuses_invalid_distances_and_speeds as fn(),
-            ),
-            (
-                "motion_duration_observations_preserve_their_meaning",
-                motion_duration_observations_preserve_their_meaning as fn(),
-            ),
-            (
-                "invalid_text_observations_cannot_enter_a_snapshot",
-                invalid_text_observations_cannot_enter_a_snapshot as fn(),
-            ),
-            (
-                "wheel_observations_keep_lines_pages_and_characters_apart",
-                wheel_observations_keep_lines_pages_and_characters_apart as fn(),
-            ),
-            (
-                "an_accent_colour_enters_only_as_finite_srgb_in_range",
-                an_accent_colour_enters_only_as_finite_srgb_in_range as fn(),
-            ),
-            (
-                "scroll_bar_observations_stay_apart_and_unknown_until_read",
-                scroll_bar_observations_stay_apart_and_unknown_until_read as fn(),
-            ),
-            (
-                "regional_formats_join_the_locale_a_formatter_takes",
-                regional_formats_join_the_locale_a_formatter_takes as fn(),
-            ),
-            (
-                "regional_values_read_back_their_unicode_names",
-                regional_values_read_back_their_unicode_names as fn(),
-            ),
-            (
-                "two_tags_have_one_language_through_the_aliases",
-                two_tags_have_one_language_through_the_aliases as fn(),
-            ),
-            (
-                "a_preferred_tag_is_one_the_parser_gives_back",
-                a_preferred_tag_is_one_the_parser_gives_back as fn(),
-            ),
-            (
-                "a_declaration_is_read_by_one_parser",
-                a_declaration_is_read_by_one_parser as fn(),
-            ),
-            (
-                "a_locale_gives_its_unicode_keywords",
-                a_locale_gives_its_unicode_keywords as fn(),
-            ),
-            (
-                "the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales",
-                the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales
-                    as fn(),
-            ),
-        ],
     );
 }

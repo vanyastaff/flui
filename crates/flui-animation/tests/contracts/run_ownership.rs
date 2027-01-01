@@ -80,48 +80,6 @@ impl Simulation for Settled {
 }
 
 #[test]
-fn no_change_of_run_ownership_is_silent() {
-    crate::run_table(&[
-        ("forward starts a run", forward_starts_a_run),
-        ("reverse starts a run", reverse_starts_a_run),
-        ("animate_to starts a run", animate_to_starts_a_run),
-        ("animate_back starts a run", animate_back_starts_a_run),
-        ("repeat starts a run", repeat_starts_a_run),
-        ("fling starts a run", fling_starts_a_run),
-        (
-            "animate_with starts a run that holds its value",
-            animate_with_starts_a_run_that_holds_its_value,
-        ),
-        ("stop ends a run", stop_ends_a_run),
-        (
-            "a run that displaces a run is silent",
-            a_run_that_displaces_a_run_is_silent,
-        ),
-        (
-            "a restart from a status listener without a clock is heard",
-            a_restart_from_a_status_listener_without_a_clock_is_heard,
-        ),
-        (
-            "a listener that panics at the start leaves the run",
-            a_listener_that_panics_at_the_start_leaves_the_run,
-        ),
-        (
-            "set_value at the current value ends a run",
-            set_value_at_the_current_value_ends_a_run,
-        ),
-        ("reset ends a run", reset_ends_a_run),
-        ("the last tick ends a run", the_last_tick_ends_a_run),
-        (
-            "a switch over a stopped controller is heard at rest",
-            a_switch_over_a_stopped_controller_is_heard_at_rest,
-        ),
-        (
-            "a disposal mid-run calls no listener",
-            a_disposal_mid_run_calls_no_listener,
-        ),
-    ]);
-}
-
 fn forward_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
@@ -130,6 +88,7 @@ fn forward_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn reverse_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
@@ -139,6 +98,7 @@ fn reverse_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn animate_to_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
@@ -147,6 +107,7 @@ fn animate_to_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn animate_back_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
@@ -156,6 +117,7 @@ fn animate_back_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn repeat_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
@@ -164,6 +126,7 @@ fn repeat_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn fling_starts_a_run() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
@@ -172,6 +135,7 @@ fn fling_starts_a_run() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn animate_with_starts_a_run_that_holds_its_value() {
     let (_owner, c) = controller();
     let heard = Heard::on(&c);
@@ -182,6 +146,7 @@ fn animate_with_starts_a_run_that_holds_its_value() {
     assert!(c.is_animating());
 }
 
+#[test]
 fn stop_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -192,6 +157,7 @@ fn stop_ends_a_run() {
     assert!(!c.is_animating());
 }
 
+#[test]
 fn set_value_at_the_current_value_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -201,6 +167,7 @@ fn set_value_at_the_current_value_ends_a_run() {
     assert!(!c.is_animating());
 }
 
+#[test]
 fn reset_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -210,6 +177,7 @@ fn reset_ends_a_run() {
     assert!(!c.is_animating());
 }
 
+#[test]
 fn the_last_tick_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -221,6 +189,7 @@ fn the_last_tick_ends_a_run() {
     assert!(!c.is_animating());
 }
 
+#[test]
 fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -231,6 +200,7 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
     assert!(!switch.is_animating());
 }
 
+#[test]
 fn a_disposal_mid_run_calls_no_listener() {
     let (mut owner, c) = controller();
     c.forward().unwrap();
@@ -240,6 +210,7 @@ fn a_disposal_mid_run_calls_no_listener() {
     assert!(!c.is_animating());
 }
 
+#[test]
 fn a_run_that_displaces_a_run_is_silent() {
     let (_owner, c) = controller();
     c.forward().unwrap();
@@ -252,6 +223,7 @@ fn a_run_that_displaces_a_run_is_silent() {
 /// Without a clock a run settles at its call, inside the drain, and a status
 /// listener that starts the next run leaves it to settle on a later turn: the
 /// drain yields with that run installed, and its listeners hear it first.
+#[test]
 fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
     let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(None);
     let c = owner.controller().clone();
@@ -280,6 +252,7 @@ fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
     owner.dispose();
 }
 
+#[test]
 fn a_listener_that_panics_at_the_start_leaves_the_run() {
     let (_owner, c) = controller();
     let failing = c.listen(Rc::new(|| std::panic::panic_any("start listener failure")));

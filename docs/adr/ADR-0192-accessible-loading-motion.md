@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
+- **Revised:** 2027-01-01: Alternatives and evidence names the widget, Cupertino and Material indicator test modules directly.
 - **Superseded-by:** [ADR-0606](ADR-0606-a-line-lit-in-parts-moves-by-the-ends-of-its-parts-and-one-layer-draws-any-picture-that-is-a-function-of-time.md) §4, for the rule that repeating
   controllers and their registry time the indicators; the feedback without motion stands here.
 - **Supersedes:** [ADR-0195](ADR-0195-presentation-motion-policy.md), loading indicator behavior only.
@@ -69,9 +70,9 @@ every empty animated frame would change ordinary Full animation. Static
 representation plus the existing Normal policy separates visual feedback from
 timing without a second driver.
 
-The public producer tests `activity_indicator_arc_follows_keyframes`,
-`cupertino_activity_indicator_ticks_step` and
-`linear_progress_indeterminate_keyframes` cover initial/live Reduce, visible
+The public producer tests in `crates/flui-widgets/tests/activity_indicator.rs`,
+`crates/flui-cupertino/tests/activity_indicator.rs` and
+`crates/flui-material/tests/progress_indicator.rs` cover initial/live Reduce, visible
 painting, unknown-total semantics and Full resumption. Material also covers
 disabled/detached scopes, nested permission, registry replacement and switches to
 actual determinate progress. `keyed_indicator_moves_between_configured_permissions_without_restarting`

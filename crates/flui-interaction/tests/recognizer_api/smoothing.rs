@@ -190,6 +190,7 @@ fn approach_jitter_rest() -> (Vec<Offset<f64>>, usize, Offset<f64>) {
 
 /// The arena accepts on the same raw sample, at the same position, and the
 /// release velocity is the same, whether or not smoothing is selected.
+#[test]
 fn smoothing_never_moves_the_slop_crossing() {
     let trace = jittery_approach(Offset::ZERO, 6.0, 40);
     let raw = DragRig::new(None).run(7, &trace);
@@ -204,6 +205,7 @@ fn smoothing_never_moves_the_slop_crossing() {
 
 /// After acceptance the published position carries a fraction of the sensor
 /// jitter, its deltas add up to it, and at rest it converges to the raw position.
+#[test]
 fn smoothing_reduces_jitter_and_converges_at_rest() {
     let (trace, jitter_from, rest) = approach_jitter_rest();
     let jitter = |log: &DragLog| {
@@ -245,6 +247,7 @@ fn smoothing_reduces_jitter_and_converges_at_rest() {
 
 /// A second contact on the same recognizer publishes exactly what a fresh
 /// recognizer publishes for it: no history leaks from the previous gesture.
+#[test]
 fn a_new_sequence_starts_unsmoothed() {
     let (first, _, _) = approach_jitter_rest();
     let second = jittery_approach(Offset::new(300.0, 300.0), 4.0, 60);
@@ -323,6 +326,7 @@ fn scale_trace(smoothing: Option<OneEuroTuning>) -> (Option<usize>, Vec<Offset<f
 /// Scale accepts on the same frame with or without smoothing; afterwards its
 /// focal point carries a fraction of the jitter, each frame's last contact
 /// sample replacing the earlier one at the same timestamp.
+#[test]
 fn scale_smooths_the_focal_point_after_acceptance() {
     let (raw_start, raw) = scale_trace(None);
     let (smoothed_start, smoothed) = scale_trace(Some(tuning()));
@@ -413,6 +417,7 @@ fn scale_rebaseline_trace(smoothing: Option<OneEuroTuning>) -> FramedFocalDelta 
 /// A contact joining mid-gesture re-baselines the focal point without a
 /// published jump; smoothing restarts there, so the first frames after the
 /// change publish exactly the raw centroid and delta instead of gliding to it.
+#[test]
 fn scale_restarts_smoothing_when_the_contact_set_changes() {
     let raw = scale_rebaseline_trace(None);
     let smoothed = scale_rebaseline_trace(Some(tuning()));
@@ -636,44 +641,21 @@ fn contact_smooths_after_acceptance(contact: Contact) {
 }
 
 #[test]
-fn position_smoothing_after_recognition() {
-    for (name, case) in [
-        (
-            "smoothing_never_moves_the_slop_crossing",
-            smoothing_never_moves_the_slop_crossing as fn(),
-        ),
-        (
-            "smoothing_reduces_jitter_and_converges_at_rest",
-            smoothing_reduces_jitter_and_converges_at_rest,
-        ),
-        (
-            "a_new_sequence_starts_unsmoothed",
-            a_new_sequence_starts_unsmoothed,
-        ),
-        (
-            "scale_smooths_the_focal_point_after_acceptance",
-            scale_smooths_the_focal_point_after_acceptance,
-        ),
-        (
-            "scale_restarts_smoothing_when_the_contact_set_changes",
-            scale_restarts_smoothing_when_the_contact_set_changes,
-        ),
-        ("multidrag_smooths_after_acceptance", || {
-            contact_smooths_after_acceptance(Contact::MultiDrag);
-        }),
-        ("tap_and_drag_smooths_after_acceptance", || {
-            contact_smooths_after_acceptance(Contact::TapAndDrag);
-        }),
-        ("long_press_move_smooths_after_acceptance", || {
-            contact_smooths_after_acceptance(Contact::LongPress);
-        }),
-        ("force_press_smooths_after_acceptance", || {
-            contact_smooths_after_acceptance(Contact::ForcePress);
-        }),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("smoothing contract {name} failed");
-            payload.raise();
-        }
-    }
+fn multidrag_smooths_after_acceptance() {
+    contact_smooths_after_acceptance(Contact::MultiDrag);
+}
+
+#[test]
+fn tap_and_drag_smooths_after_acceptance() {
+    contact_smooths_after_acceptance(Contact::TapAndDrag);
+}
+
+#[test]
+fn long_press_move_smooths_after_acceptance() {
+    contact_smooths_after_acceptance(Contact::LongPress);
+}
+
+#[test]
+fn force_press_smooths_after_acceptance() {
+    contact_smooths_after_acceptance(Contact::ForcePress);
 }

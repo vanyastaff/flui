@@ -424,7 +424,8 @@ fn retirement_reentry_observes_closed_lane() {
     }
 }
 
-pub(super) fn activation_restores_exact_owner() {
+#[test]
+fn activation_restores_exact_owner() {
     let outer = InteractionLane::try_new().expect("outer");
     let inner = InteractionLane::try_new().expect("inner");
     let outer_handle = outer.dispatch_handle();
@@ -709,6 +710,7 @@ fn saved_routes_are_stale_after_exceptional_retirement() {
     assert_surviving_lane(&survivor);
 }
 
+#[test]
 fn cached_mouse_exit_cannot_outlive_its_lane() {
     use flui_interaction::events::make_move_event;
     use flui_interaction::pointer::HitTestResult;
@@ -748,6 +750,7 @@ fn cached_mouse_exit_cannot_outlive_its_lane() {
     }
 }
 
+#[test]
 fn snapshotted_mouse_exits_recheck_lane_after_reentry() {
     use flui_interaction::events::make_move_event;
     use flui_interaction::pointer::HitTestResult;
@@ -791,26 +794,6 @@ fn snapshotted_mouse_exits_recheck_lane_after_reentry() {
     );
     let survivor = InteractionLane::try_new().expect("survivor");
     assert_surviving_lane(&survivor);
-}
-
-#[test]
-fn lane_snapshot_authority_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "cached_mouse_exit_cannot_outlive_its_lane",
-            cached_mouse_exit_cannot_outlive_its_lane,
-        ),
-        (
-            "snapshotted_mouse_exits_recheck_lane_after_reentry",
-            snapshotted_mouse_exits_recheck_lane_after_reentry,
-        ),
-    ];
-    for &(name, case) in cases {
-        if let Err(failure) = flui_foundation::panic::catch(case) {
-            eprintln!("lane snapshot authority case `{name}` failed");
-            failure.raise();
-        }
-    }
 }
 
 fn competing_payloads() {

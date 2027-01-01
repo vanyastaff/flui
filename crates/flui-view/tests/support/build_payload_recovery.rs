@@ -304,18 +304,23 @@ fn in_child(kind: &str) {
     ));
     run_child(kind);
 }
-pub(crate) fn aggregate_build_payload_is_dropped_before_recovery() {
+#[test]
+fn aggregate_build_payload_is_dropped_before_recovery() {
     child("payload");
 }
-pub(crate) fn recovery_reporting_preserves_original_attribution() {
+#[test]
+fn recovery_reporting_preserves_original_attribution() {
     child("report");
 }
-pub(crate) fn original_and_reporting_payloads_are_dropped_independently() {
+#[test]
+fn original_and_reporting_payloads_are_dropped_independently() {
     child("payload_report");
 }
-pub(crate) fn recovery_factory_failure_keeps_its_authority_after_opaque_build_failure() {
+#[test]
+fn recovery_factory_failure_keeps_its_authority_after_opaque_build_failure() {
     child("factory");
 }
-pub(crate) fn staged_lifecycle_attribution_survives_reporting_failure() {
+#[test]
+fn staged_lifecycle_attribution_survives_reporting_failure() {
     child("staged");
 }

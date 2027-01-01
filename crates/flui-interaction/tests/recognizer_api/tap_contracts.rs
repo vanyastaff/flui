@@ -20,59 +20,11 @@ use flui_interaction::{
     pointer::PointerDispatch,
 };
 
-#[test]
-fn tap_builder_lifecycle_contract() {
-    for (name, row) in [
-        ("cancel_reuses_tap", cancel_reuses_tap as fn()),
-        (
-            "phase payloads preserve each button and coordinate space",
-            tap_phase_payloads_preserve_button_families_and_spaces,
-        ),
-        (
-            "live_settings_apply_to_next_contact",
-            live_settings_apply_to_next_contact,
-        ),
-        (
-            "panicking_cancel_callback_cannot_strand_tap_tracking",
-            panicking_cancel_callback_cannot_strand_tap_tracking,
-        ),
-        (
-            "cancel_during_up_suppresses_tap",
-            cancel_during_up_suppresses_tap,
-        ),
-        ("cancel_reuses_double_tap", cancel_reuses_double_tap),
-        (
-            "replacing_builder_callback_preserves_retirement_failure",
-            replacing_builder_callback_preserves_retirement_failure,
-        ),
-        (
-            "a_tap_joins_only_contacts_of_buttons_it_reports",
-            a_tap_joins_only_contacts_of_buttons_it_reports,
-        ),
-        (
-            "an_undecided_press_shows_before_its_release",
-            an_undecided_press_shows_before_its_release,
-        ),
-        (
-            "a_held_press_is_told_to_the_tap_a_release_would_run",
-            a_held_press_is_told_to_the_tap_a_release_would_run,
-        ),
-        (
-            "a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it",
-            a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it,
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("tap contract `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 /// A press its arena has not decided shows as pressed 100 ms after Down,
 /// before its release; the up and the tap still wait for the win. A press
 /// another member takes before then showed nothing and hears nothing, not
 /// even a cancellation: a cancel only ends a down that was sent.
+#[test]
 fn an_undecided_press_shows_before_its_release() {
     /// What happens after Down: wait this long, then the rival takes the
     /// contact or the press is released and swept.
@@ -141,6 +93,7 @@ fn an_undecided_press_shows_before_its_release() {
 /// not, since a release leaves the contact to the tap
 /// behind it; and once the nearer tap has left, the tap behind it hears its
 /// down with its win.
+#[test]
 fn a_held_press_is_told_to_the_tap_a_release_would_run() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Nearer {
@@ -226,6 +179,7 @@ fn a_held_press_is_told_to_the_tap_a_release_would_run() {
 /// The second press of a double tap is won by its release, so while it is held a
 /// tap behind it shows nothing. The first press is not: its release leaves the
 /// contact to that tap if no second press follows.
+#[test]
 fn a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it() {
     let clock = flui_foundation::ManualClock::new();
     let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
@@ -274,6 +228,7 @@ impl GestureArenaMember for Rival {
     fn reject_gesture(&self, _: GestureContest) {}
 }
 
+#[test]
 fn tap_phase_payloads_preserve_button_families_and_spaces() {
     let arena = GestureArena::new();
     let log = Rc::new(RefCell::new(Vec::new()));
@@ -380,6 +335,7 @@ fn tap_phase_payloads_preserve_button_families_and_spaces() {
     }
 }
 
+#[test]
 fn live_settings_apply_to_next_contact() {
     let arena = GestureArena::new();
     let source = GestureSettingsSource::new(GestureSettings::default());
@@ -447,6 +403,7 @@ impl Drop for BuilderCapture {
     }
 }
 
+#[test]
 fn replacing_builder_callback_preserves_retirement_failure() {
     let arena = GestureArena::new();
     let old_drops = Rc::new(Cell::new(0));
@@ -495,6 +452,7 @@ fn replacing_builder_callback_preserves_retirement_failure() {
     );
 }
 
+#[test]
 fn panicking_cancel_callback_cannot_strand_tap_tracking() {
     let arena = GestureArena::new();
     let cancels = Rc::new(Cell::new(0));
@@ -533,6 +491,7 @@ fn panicking_cancel_callback_cannot_strand_tap_tracking() {
 /// A tap with callbacks only for the secondary button stays out of a primary
 /// contact's arena, so it cannot hold a primary drag back (a context menu's
 /// secondary click beside a dismiss drag); a secondary press it does join.
+#[test]
 fn a_tap_joins_only_contacts_of_buttons_it_reports() {
     let arena = GestureArena::new();
     let opened = Rc::new(Cell::new(0));
@@ -577,6 +536,7 @@ fn a_tap_joins_only_contacts_of_buttons_it_reports() {
     assert_eq!(opened.get(), 1, "the secondary click is reported");
 }
 
+#[test]
 fn cancel_reuses_tap() {
     let arena = GestureArena::new();
     let taps = Rc::new(Cell::new(0));
@@ -605,6 +565,7 @@ fn cancel_reuses_tap() {
     assert_eq!(cancels.get(), 0);
 }
 
+#[test]
 fn cancel_during_up_suppresses_tap() {
     let arena = GestureArena::new();
     let holder = Rc::new(RefCell::new(None::<Rc<TapGestureRecognizer>>));
@@ -632,6 +593,7 @@ fn cancel_during_up_suppresses_tap() {
     holder.borrow_mut().take();
 }
 
+#[test]
 fn cancel_reuses_double_tap() {
     let clock = flui_foundation::ManualClock::new();
     let arena = GestureArena::with_clock(Rc::new(clock.clone()));

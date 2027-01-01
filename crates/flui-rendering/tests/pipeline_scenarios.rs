@@ -246,6 +246,7 @@ fn loose(width: f64, height: f64) -> BoxConstraints {
 // 8. Churn stress: 20 remove+reinsert cycles with frames between
 // ============================================================================
 
+#[test]
 pub(crate) fn repeated_churn_cycles_stay_clean_and_generations_protect_every_round() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderPadding::all(5.0)))

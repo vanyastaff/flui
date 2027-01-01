@@ -4,7 +4,8 @@
 - **Date:** 2026-10-06
 - **Revised:** 2026-12-23 (item 6: what the debt for a queued commit follows), 2026-12-24 (items 4 and 6:
   what a store owes from before runs ahead of a completion, and a grant that fails holds nothing back),
-  2026-12-28 (item 6: a completion the host had put off before the close)
+  2026-12-28 (item 6: a completion the host had put off before the close),
+  2027-01-01 (Verification names `tests/lock_gate.rs`, `tests/editable_text.rs` and `tests/text_store_host.rs` directly)
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where items 2 and 8 and the consequences retain a later failure or a failed scope's values
   per ADR-0127: a later payload goes to `discard_payload`, and the values are destroyed under the
@@ -215,8 +216,10 @@ framework does not control is contained.
 
 In place:
 
-- Items 1–3: `flui-platform` `tests/lock_gate.rs`'s
-  `settling_runs_owner_code_outside_the_lock` (settle after each release and before the next
+- Items 1–3: `flui-interaction` `tests/lock_gate.rs`
+  (`settle_runs_after_each_grant_releases_its_lock`,
+  `a_panicking_settle_reaches_the_gate_and_the_queue_drains`,
+  `a_panicking_settle_with_no_owner_gate_resumes_after_release`: settle after each release and before the next
   grant, a panicking settle reaching the gate while the queue drains, and resuming when no owner
   installed a gate); `the_ledger_follows_the_reference`, which checks the ledger against a
   reference model over random edit, mark and session sequences, with the cases that model found
@@ -231,7 +234,10 @@ In place:
   `on_changed_runs_after_the_lock_is_released`,
   `an_app_edit_during_a_lock_is_not_overwritten`,
   `swapping_the_controller_during_a_grant_drops_the_session`,
-  `a_panicking_on_changed_is_reported_once_and_the_field_keeps_working` (a failure reaching the
+  `tests/editable_text.rs` (`a_failure_after_a_direct_grant_reaches_the_next_owner_turn_once`,
+  `a_failure_in_a_dispatched_commit_is_raised_by_the_dispatch`,
+  `of_two_failures_at_one_anchor_the_first_is_reported`,
+  `the_platform_hears_of_an_owner_edit_before_the_next_grant`: a failure reaching the
   next owner turn once, one raised by the dispatch, the first of two kept, and the observer
   told before the next grant) and `a_text_form_field_validates_and_saves_the_committed_text`.
 - Item 8: `flui-widgets` `owner_code_is_contained_at_every_point`, one row per point and failure
@@ -244,7 +250,7 @@ In place:
   rows, `a_pointer_down_and_a_paste_commit_the_composition_first` and
   `moving_focus_off_a_composing_field_commits_it_in_either_mount_order`.
 - Item 4, code that fails ahead of a completion: `flui-interaction`
-  `the_owner_drives_its_text_store_host`, its rows `a commit behind code that fails` (one grant,
+  `tests/text_store_host.rs`, its scenarios for a commit behind code that fails (one grant,
   a full queue, an observer), `a field left from inside a failing grant` and `a composition ended
   in a frame` (the anchor, a close), each with a commit in place, by a host and on a push platform.
 - Item 4, the runtime's pointer-down: `flui-runtime`

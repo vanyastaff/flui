@@ -10,6 +10,7 @@ use flui_painting::styling::{
 };
 use flui_painting::typography::FontWeight;
 
+#[test]
 pub(crate) fn color_matrix_checks_intermediate_overflow() {
     use flui_painting::paint::ColorMatrix;
     for offset in [0.0, 0.25, 1.0] {
@@ -92,6 +93,7 @@ fn gradient_geometry_extrapolates(through_decoration: bool) {
     }
 }
 
+#[test]
 pub(crate) fn gradient_geometry_preserves_overshoot() {
     gradient_geometry_extrapolates(false);
 }
@@ -99,6 +101,7 @@ pub(crate) fn gradient_geometry_preserves_overshoot() {
 /// The generic `Lerp` a `Tween<BoxDecoration>` samples moves the color, the
 /// corner radius and the shadow together, keeps the exact endpoints, and fades
 /// a shadow present on one side only.
+#[test]
 pub(crate) fn decoration_tween_moves_color_radius_and_shadow() {
     use flui_foundation::geometry::Lerp;
     let shadow = |blur: f64, dx: f64| BoxShadow::new(Color::BLACK, Offset::new(dx, 0.0), blur, 0.0);
@@ -137,6 +140,7 @@ pub(crate) fn decoration_tween_moves_color_radius_and_shadow() {
     );
 }
 
+#[test]
 pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
     gradient_geometry_extrapolates(true);
     let populated = BoxDecoration::with_color(Color::RED)
@@ -172,6 +176,7 @@ pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
     }
 }
 
+#[test]
 pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() {
     let colors = [Color::RED, Color::BLUE];
     let mut linear = LinearGradient::horizontal(colors);
@@ -208,6 +213,7 @@ pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() 
     }
 }
 
+#[test]
 pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     let mut zero_a = SweepGradient::centered([Color::RED, Color::BLUE]);
     zero_a.start_angle = 0.0;
@@ -390,6 +396,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     assert!(Gradient::lerp(&healthy, &healthy, 0.5).is_some());
 }
 
+#[test]
 pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
     let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
@@ -417,6 +424,7 @@ pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
     assert_eq!((mixed.start_angle, mixed.end_angle), (-0.25, 0.75));
 }
 
+#[test]
 pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
     for focal_only in [false, true] {
         let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
@@ -561,6 +569,7 @@ fn healthy_gradient_like(gradient: &Gradient) -> Gradient {
     }
 }
 
+#[test]
 pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     let mut sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep.start_angle = 0.0;
@@ -673,6 +682,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     );
 }
 
+#[test]
 pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
     let mut a = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     a.begin = Alignment::CENTER;
@@ -750,6 +760,7 @@ fn rejects_invalid_gradient(bad: &Gradient) {
     assert_eq!(next.ramp(), healthy.ramp());
 }
 
+#[test]
 pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
     let sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     let mut moved_sweep = sweep.clone();
@@ -804,6 +815,7 @@ pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
     }
 }
 
+#[test]
 pub(crate) fn decoration_silhouette_and_terminal_fallback() {
     decoration_interior_fallbacks();
     let a = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered([
@@ -939,6 +951,7 @@ fn decoration_interior_fallbacks() {
     }
 }
 
+#[test]
 pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
     let ramp = |color: Color, inset: f64| {
         ColorRamp::try_new((0..256).map(|stop| ColorStop {
@@ -975,6 +988,7 @@ pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
     assert_eq!(to.dx, 200.0, "geometry still extrapolates");
 }
 
+#[test]
 pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     let a = LinearGradient::new(
         Alignment::CENTER_LEFT,
@@ -1007,6 +1021,7 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     assert_eq!(to.dx, 1e50 * (1e-20 / 2.0) + 1e-20 / 2.0);
 }
 
+#[test]
 pub(crate) fn nan_gradient_interpolation_is_rejected() {
     let gradient = SweepGradient::centered([Color::RED, Color::BLUE]);
     assert!(SweepGradient::lerp(&gradient, &gradient, f64::NAN).is_none());
@@ -1020,6 +1035,7 @@ pub(crate) fn nan_gradient_interpolation_is_rejected() {
 
 /// Two gradients of one kind blend into one with a stop wherever either has one, and a hard edge
 /// of either stays one.
+#[test]
 pub(crate) fn an_interpolated_gradient_keeps_its_hard_edges() {
     let (red, blue, black) = (Color::RED, Color::BLUE, Color::BLACK);
     let edge = || ColorRamp::from([(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)]);
@@ -1072,6 +1088,7 @@ pub(crate) fn an_interpolated_gradient_keeps_its_hard_edges() {
 /// A weight is any CSS weight from 1 to 1000, and an animated weight passes
 /// through the weights between its ends instead of snapping to hundreds, so a
 /// variable font draws each frame's own weight.
+#[test]
 pub(crate) fn a_font_weight_is_any_css_weight() {
     use flui_foundation::geometry::Lerp;
     use flui_painting::typography::TextStyle;
@@ -1111,6 +1128,7 @@ fn radial(center: Alignment, focal: Option<Alignment>) -> RadialGradient {
 /// A gradient without a focal point is focused on its center, so a focal
 /// point set on one side only moves to or from the other side's center and
 /// `t = 1` paints exactly like the other gradient, with no jump at the end.
+#[test]
 pub(crate) fn a_one_sided_focal_point_lerps_to_the_other_center() {
     let focused = radial(Alignment::CENTER, Some(Alignment::TOP_LEFT));
     let unfocused = radial(Alignment::CENTER_RIGHT, None);
@@ -1143,6 +1161,7 @@ fn move_tos(path: &Path) -> usize {
 /// An arc joins an open contour with a line from the pen to its start, and
 /// starts a contour of its own only when none is open; a rounded rectangle is
 /// therefore one contour.
+#[test]
 pub(crate) fn an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh() {
     let oval = Rect::from_ltrb(10.0, 0.0, 30.0, 20.0);
 
@@ -1172,6 +1191,7 @@ pub(crate) fn an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn deserialized_paths_keep_geometry_authoritative() {
     let rounded = Path::from_rrect(RRect::from_rect_xy(
         Rect::from_ltrb(0.0, 0.0, 40.0, 20.0),
@@ -1197,6 +1217,7 @@ pub(crate) fn deserialized_paths_keep_geometry_authoritative() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn serialized_factory_paths_preserve_their_shapes() {
     let rect = Rect::from_ltrb(2.0, 3.0, 42.0, 23.0);
     // A move already applied to built curves rounds them in other steps than the replayed
@@ -1277,6 +1298,7 @@ pub(crate) fn serialized_factory_paths_preserve_their_shapes() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
     use flui_painting::paint::Image;
 
@@ -1321,6 +1343,7 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
 /// +            (None, Some(container), _, None) => {
 /// ```
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_ktx2_image_round_trips_through_serde() {
     use flui_painting::paint::{Image, ImageContent, ImagePixels, Ktx2Format, Ktx2Image};
 
@@ -1387,6 +1410,7 @@ pub(crate) fn a_ktx2_image_round_trips_through_serde() {
     }
 }
 
+#[test]
 pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero() {
     use flui_painting::paint::{CubicResampler, ImageSampling, InvalidCubicResampler};
     use std::collections::hash_map::DefaultHasher;
@@ -1430,6 +1454,7 @@ pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero()
     }
 }
 
+#[test]
 pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners() {
     use flui_foundation::geometry::{RSuperellipse, Radius};
 
@@ -1502,6 +1527,7 @@ pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners()
 
 /// Half way between two text styles, magnitudes interpolate and everything
 /// else switches; a style set on one end only switches at `t = 0.5`.
+#[test]
 pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
     use flui_foundation::geometry::Lerp;
     use flui_painting::typography::{FontFamilyName, TextStyle};
@@ -1558,6 +1584,7 @@ pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
     );
 }
 
+#[test]
 pub(crate) fn image_transforms_refuse_what_they_cannot_invert() {
     use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform, InvalidImageTransform};
     let focal = Point::new(10.0, 20.0);
@@ -1702,6 +1729,7 @@ pub(crate) fn image_transforms_refuse_what_they_cannot_invert() {
 /// blend writes no retained state and reads back as the plain decoration, and
 /// one that retains both writes the gradient alone.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend() {
     use flui_painting::paint::Image;
     use flui_painting::styling::DecorationImage;
@@ -1760,6 +1788,7 @@ pub(crate) fn a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend() 
 /// A lerp endpoint keeps what its decoration retains: the exact endpoints keep
 /// a bounded gradient fallback, and an extrapolated endpoint that rebuilds the
 /// gradient fallback keeps the image blend beside it.
+#[test]
 pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
     use flui_painting::paint::Image;
     use flui_painting::styling::DecorationImage;
@@ -1831,6 +1860,7 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
 /// A copy of a style, and a merge that takes a side's names, share the names instead of copying
 /// them: the same family and the same fallback list, not equal ones at another address, and the
 /// same font settings and shadows.
+#[test]
 pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
     use flui_painting::styling::{Color, Shadow};
     use flui_painting::typography::{FontFeature, FontVariation, OpenTypeTag, TextStyle};
@@ -1889,6 +1919,7 @@ pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
 /// Every property of a style: what its accessor reads once it is set, and that setting it moves
 /// no other; what a later value makes of it, over the first and in a merge; and that it is
 /// inherited again once cleared.
+#[test]
 pub(crate) fn a_style_property_is_set_replaced_inherited_and_cleared() {
     use flui_foundation::{TextScaleProfile, TextSizingIntent};
     use flui_painting::styling::{Color, Shadow};
@@ -2119,6 +2150,7 @@ pub(crate) fn a_style_property_is_set_replaced_inherited_and_cleared() {
 
 /// The styles most text has are values: setting, clearing, copying and merging them asks nothing
 /// of the heap.
+#[test]
 pub(crate) fn a_common_style_allocates_nothing() {
     use flui_painting::styling::Color;
     use flui_painting::typography::{FontStyle, TextDecoration, TextStyle};
@@ -2198,6 +2230,7 @@ pub(crate) fn a_common_style_allocates_nothing() {
 
 /// A style is compared by what it sets, whether or not a copy shares it: one that holds a NaN
 /// equals neither its copy nor another made alike.
+#[test]
 pub(crate) fn a_shared_style_compares_as_one_made_alike() {
     use flui_painting::typography::TextStyle;
     let make = || TextStyle::new().with_word_spacing(f64::NAN);
@@ -2210,6 +2243,7 @@ pub(crate) fn a_shared_style_compares_as_one_made_alike() {
 
 /// A style serializes as the record of its properties, whichever block keeps them.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_style_serializes_as_its_properties() {
     use flui_painting::styling::Color;
     use flui_painting::typography::{BaselineShift, TextDecoration, TextStyle};
@@ -2260,6 +2294,7 @@ pub(crate) fn a_style_serializes_as_its_properties() {
 /// A paragraph compares its old and new spoken text, and asks whether it has any, without
 /// building either: the answers match `to_semantics_text` for labels that replace their
 /// span's text, children in order, a split that moves a boundary, and a placeholder.
+#[test]
 pub(crate) fn spoken_text_compares_without_being_built() {
     use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextSpan};
 
@@ -2334,6 +2369,7 @@ pub(crate) fn spoken_text_compares_without_being_built() {
     assert_eq!(allocations, 0, "comparing spoken text built it");
 }
 
+#[test]
 pub(crate) fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() {
     use flui_painting::paint::DashPattern;
 
@@ -2364,6 +2400,7 @@ pub(crate) fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() 
 
 /// A span keeps its rare parts out of line, and shows them, printed or serialized, as its own.
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn a_spans_rare_parts_are_serialized_and_printed_as_its_own() {
     use cursor_icon::CursorIcon;
     use flui_painting::typography::{TextLink, TextSpan};

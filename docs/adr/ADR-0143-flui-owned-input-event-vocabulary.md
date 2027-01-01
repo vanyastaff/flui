@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
+- **Revised:** 2027-01-01: Verification names `tests/input_vocabulary.rs` and `tests/pointer_identity.rs` directly.
 - **Amended by:** [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md) (`PanZoomTransform` loses its pan component; a two-finger pan is `Scroll` with phases)
 - **Superseded-by:** [ADR-0346](ADR-0346-a-key-down-says-its-kind-a-dead-key-its-accent-and-a-scroll-its-direction.md) for a key event's state and repeat (§1), `KeyRepeat` and the dead key as a named key (§2, §3); [ADR-0358](ADR-0358-a-touchpad-hold-stops-what-coasts-and-a-touchpad-swipe-is-a-gesture.md) for `ScrollInertiaCancel` (§1, §2), which a phased touchpad hold replaces
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §4 (this record is
@@ -227,7 +228,7 @@ Runtime dependency inspection uses `cargo tree -p flui-platform -e normal`;
 backend adapters are inspected separately so a legitimate keyboard mapping or
 Winit physical geometry dependency is not mistaken for a Stable signature leak.
 
-- `flui-platform`'s `input_vocabulary_contract`: sanitization, "no sensor", clamping and
+- `flui-platform`'s `tests/input_vocabulary.rs`: sanitization, "no sensor", clamping and
   wrapping, button sets, coalesced ordering, scroll units and phases, pan-zoom transform
   validity, key events, generated spellings.
 - `flui-native`'s `keyboard_adapter_contract`: every generated `NamedKey` and `Code`,
@@ -258,7 +259,7 @@ Winit physical geometry dependency is not mistaken for a Stable signature leak.
   `owned-wheel-check`, `owned-keyboard-check`, fractional, sensor, capture and reentry
   checks exercise its DOM producer separately. These references describe available
   checks; their inclusion here does not claim a successful run on the current host.
-- `pointer_identity_contracts` pins source isolation, mutable contact metadata and
+- `flui-interaction`'s `tests/pointer_identity.rs` pins source isolation, mutable contact metadata and
   delivery debt; widget `viewer_unstarted_pinch_updates_remain_independent_steps` retains
   the deliberate isolated-Update consumer behavior separately from native cumulative
   gesture producers.

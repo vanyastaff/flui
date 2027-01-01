@@ -162,18 +162,22 @@ fn rejected_text_recovers(recovery: Recovery) {
     assert_eq!(failures.load(Ordering::SeqCst), 1);
 }
 
+#[test]
 fn rejected_text_parks_until_rebuild() {
     rejected_text_recovers(Recovery::Rebuild);
 }
 
+#[test]
 fn independent_animation_does_not_retry_unchanged_rejected_text() {
     rejected_text_recovers(Recovery::AnimationThenRebuild);
 }
 
+#[test]
 fn failure_handler_rebuild_recovers_the_retained_layout() {
     rejected_text_recovers(Recovery::FailureHandler);
 }
 
+#[test]
 fn a_competing_text_loan_waits_for_an_explicit_input_change() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&wakes);
@@ -343,14 +347,17 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
     );
 }
 
+#[test]
 fn measured_text_delivers_its_lifecycle_completion_callback() {
     text_frame_completion_waits_for_measurement(false);
 }
 
+#[test]
 fn missing_captured_sizes_withhold_the_lifecycle_completion_callback() {
     text_frame_completion_waits_for_measurement(true);
 }
 
+#[test]
 fn an_unregistered_capture_parks_until_its_provider_changes() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&wakes);
@@ -454,6 +461,7 @@ impl ViewState<CompletionScopeProbe> for CompletionScopeProbeState {
     }
 }
 
+#[test]
 fn a_clean_presentation_delivers_successor_callbacks_without_rebuilding() {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -524,17 +532,6 @@ fn a_clean_presentation_delivers_successor_callbacks_without_rebuilding() {
     assert_eq!(builds.load(Ordering::SeqCst), builds_before);
     assert_eq!(sink.0, submits_before);
     assert!(!runtime.has_pending_work());
-}
-
-#[test]
-fn clean_presentation_completion_keeps_the_tree_clean() {
-    crate::table_test::run_table(
-        "clean_presentation_completion_keeps_the_tree_clean",
-        &[(
-            "a_clean_presentation_delivers_successor_callbacks_without_rebuilding",
-            a_clean_presentation_delivers_successor_callbacks_without_rebuilding as fn(),
-        )],
-    );
 }
 
 #[derive(Debug)]
@@ -656,6 +653,7 @@ impl ViewState<PartialTextFrame> for PartialTextFrameState {
     }
 }
 
+#[test]
 fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1049,10 +1047,12 @@ fn finish_prepared_text(
     panic!("{stage}: finite fixture text did not converge");
 }
 
+#[test]
 fn an_animated_size_resumes_its_original_tick_after_host_service_yields() {
     animated_preparation_retains_its_tick(false);
 }
 
+#[test]
 fn deadline_delivery_does_not_discard_the_retained_animation_tick() {
     animated_preparation_retains_its_tick(true);
 }
@@ -1362,6 +1362,7 @@ impl ViewState<ReentrantPreparedText> for ReentrantPreparedTextState {
     }
 }
 
+#[test]
 fn a_same_queued_rebuild_admission_cancels_the_old_preparation_premise() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1523,14 +1524,17 @@ impl flui_interaction::gesture::GestureArenaMember for UnknownRetainedDeadline {
     }
 }
 
+#[test]
 fn unknown_deadline_withdraws_the_old_receipt_and_recovers_fresh_geometry() {
     retained_deadline_failure_case(false, false);
 }
 
+#[test]
 fn a_background_deadline_withdraws_the_old_receipt_without_opening_the_barrier() {
     retained_deadline_failure_case(true, false);
 }
 
+#[test]
 fn a_background_query_failure_withdraws_the_old_receipt_without_opening_the_barrier() {
     retained_deadline_failure_case(true, true);
 }
@@ -1716,6 +1720,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
     );
 }
 
+#[test]
 fn a_dropped_receipt_retries_only_after_its_deadline_and_completes() {
     use flui_runtime::ui_runtime::TextSizingSettlement;
     use std::time::Duration;
@@ -1754,6 +1759,7 @@ fn a_dropped_receipt_retries_only_after_its_deadline_and_completes() {
     assert_eq!(completed.get(), 1);
 }
 
+#[test]
 fn a_held_receipt_parks_geometry_but_a_late_answer_heals_it() {
     use flui_platform::text::store::{
         LockGrant, LockOutcome, LockTiming, TextStoreError,
@@ -1836,6 +1842,7 @@ fn a_held_receipt_parks_geometry_but_a_late_answer_heals_it() {
     );
 }
 
+#[test]
 fn repeated_lost_receipts_stop_retrying_until_explicit_service() {
     use flui_runtime::ui_runtime::TextSizingSettlement;
     use std::time::Duration;
@@ -1886,6 +1893,7 @@ fn repeated_lost_receipts_stop_retrying_until_explicit_service() {
     assert_eq!(completed.get(), 1);
 }
 
+#[test]
 fn a_background_answer_waits_for_resume_before_paint_and_completion() {
     use flui_runtime::ui_runtime::TextSizingSettlement;
     use flui_scheduler::AppLifecycleState;
@@ -1958,6 +1966,7 @@ impl ViewState<LazyPreparedText> for LazyPreparedTextState {
     }
 }
 
+#[test]
 fn a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint() {
     use flui_runtime::ui_runtime::TextSizingSettlement;
     use std::cell::Cell;
@@ -2094,6 +2103,7 @@ impl ViewState<PreparedSibling> for PreparedSiblingState {
     }
 }
 
+#[test]
 fn a_sibling_animation_admission_replaces_ready_text_before_geometry_publication() {
     use flui_foundation::Listenable as _;
     use flui_runtime::ui_runtime::TextSizingSettlement;
@@ -2232,6 +2242,7 @@ fn a_sibling_animation_admission_replaces_ready_text_before_geometry_publication
     );
 }
 
+#[test]
 fn a_sampling_report_replaces_ready_text_before_geometry_publication() {
     sampling_report_replacement_case(false);
 }
@@ -2360,22 +2371,27 @@ fn drive_shared_prepared_frame(
     })
 }
 
+#[test]
 fn an_initial_report_withdraws_retained_authority_before_publication() {
     authority_report_case(false, false, true);
 }
 
+#[test]
 fn an_initial_report_replaces_retained_authority_before_publication() {
     authority_report_case(false, true, true);
 }
 
+#[test]
 fn a_late_report_withdraws_its_own_retained_authority_before_publication() {
     authority_report_case(true, false, true);
 }
 
+#[test]
 fn a_late_report_replaces_its_own_retained_authority_before_publication() {
     authority_report_case(true, true, true);
 }
 
+#[test]
 fn fresh_authority_withdrawal_keeps_the_chosen_frame() {
     authority_report_case(false, false, false);
 }
@@ -2645,6 +2661,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
     drop(scope);
 }
 
+#[test]
 fn a_late_preparation_report_replaces_its_own_ready_text_before_geometry_publication() {
     sampling_report_replacement_case(true);
 }
@@ -2868,6 +2885,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     assert_eq!(reports.borrow_mut().len(), expected.len());
 }
 
+#[test]
 fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime() {
     use flui_animation::Animation as _;
     use flui_platform::text::store::{
@@ -2974,164 +2992,6 @@ fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime()
     assert!(
         runtime.take_text_sizing_frontiers().is_empty(),
         "target still awaits an explicit service cue"
-    );
-}
-
-#[test]
-fn registered_text_preparation_preserves_the_actual_presentation_attempt() {
-    crate::table_test::run_table(
-        "registered_text_preparation_preserves_the_actual_presentation_attempt",
-        &[
-            (
-                "an_animated_size_resumes_its_original_tick_after_host_service_yields",
-                an_animated_size_resumes_its_original_tick_after_host_service_yields as fn(),
-            ),
-            (
-                "deadline_delivery_does_not_discard_the_retained_animation_tick",
-                deadline_delivery_does_not_discard_the_retained_animation_tick as fn(),
-            ),
-            (
-                "unknown_deadline_withdraws_the_old_receipt_and_recovers_fresh_geometry",
-                unknown_deadline_withdraws_the_old_receipt_and_recovers_fresh_geometry as fn(),
-            ),
-            (
-                "a_background_deadline_withdraws_the_old_receipt_without_opening_the_barrier",
-                a_background_deadline_withdraws_the_old_receipt_without_opening_the_barrier
-                    as fn(),
-            ),
-            (
-                "a_background_query_failure_withdraws_the_old_receipt_without_opening_the_barrier",
-                a_background_query_failure_withdraws_the_old_receipt_without_opening_the_barrier
-                    as fn(),
-            ),
-            (
-                "a_same_queued_rebuild_admission_cancels_the_old_preparation_premise",
-                a_same_queued_rebuild_admission_cancels_the_old_preparation_premise as fn(),
-            ),
-            (
-                "a_sibling_animation_admission_replaces_ready_text_before_geometry_publication",
-                a_sibling_animation_admission_replaces_ready_text_before_geometry_publication
-                    as fn(),
-            ),
-            (
-                "a_sampling_report_replaces_ready_text_before_geometry_publication",
-                a_sampling_report_replaces_ready_text_before_geometry_publication as fn(),
-            ),
-            (
-                "a_late_preparation_report_replaces_its_own_ready_text_before_geometry_publication",
-                a_late_preparation_report_replaces_its_own_ready_text_before_geometry_publication
-                    as fn(),
-            ),
-            (
-                "an_initial_report_withdraws_retained_authority_before_publication",
-                an_initial_report_withdraws_retained_authority_before_publication as fn(),
-            ),
-            (
-                "an_initial_report_replaces_retained_authority_before_publication",
-                an_initial_report_replaces_retained_authority_before_publication as fn(),
-            ),
-            (
-                "a_late_report_withdraws_its_own_retained_authority_before_publication",
-                a_late_report_withdraws_its_own_retained_authority_before_publication as fn(),
-            ),
-            (
-                "a_late_report_replaces_its_own_retained_authority_before_publication",
-                a_late_report_replaces_its_own_retained_authority_before_publication as fn(),
-            ),
-            (
-                "fresh_authority_withdrawal_keeps_the_chosen_frame",
-                fresh_authority_withdrawal_keeps_the_chosen_frame as fn(),
-            ),
-            (
-                "a_dropped_receipt_retries_only_after_its_deadline_and_completes",
-                a_dropped_receipt_retries_only_after_its_deadline_and_completes as fn(),
-            ),
-            (
-                "a_held_receipt_parks_geometry_but_a_late_answer_heals_it",
-                a_held_receipt_parks_geometry_but_a_late_answer_heals_it as fn(),
-            ),
-            (
-                "repeated_lost_receipts_stop_retrying_until_explicit_service",
-                repeated_lost_receipts_stop_retrying_until_explicit_service as fn(),
-            ),
-            (
-                "a_background_answer_waits_for_resume_before_paint_and_completion",
-                a_background_answer_waits_for_resume_before_paint_and_completion as fn(),
-            ),
-            (
-                "a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint",
-                a_lazy_child_adds_a_frontier_without_reentering_the_root_or_partial_paint as fn(),
-            ),
-            (
-                "a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime",
-                a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime
-                    as fn(),
-            ),
-        ],
-    );
-}
-
-#[test]
-fn native_text_preparation_does_not_complete_the_presentation() {
-    crate::table_test::run_table(
-        "native_text_preparation_does_not_complete_the_presentation",
-        &[
-            (
-                "measured_text_delivers_its_lifecycle_completion_callback",
-                measured_text_delivers_its_lifecycle_completion_callback as fn(),
-            ),
-            (
-                "missing_captured_sizes_withhold_the_lifecycle_completion_callback",
-                missing_captured_sizes_withhold_the_lifecycle_completion_callback as fn(),
-            ),
-            (
-                "an_unregistered_capture_parks_until_its_provider_changes",
-                an_unregistered_capture_parks_until_its_provider_changes as fn(),
-            ),
-        ],
-    );
-}
-
-#[test]
-fn parked_text_preparation_does_not_publish_partial_ime_geometry() {
-    crate::table_test::run_table(
-        "parked_text_preparation_does_not_publish_partial_ime_geometry",
-        &[(
-            "parked_partial_text_geometry_is_unavailable_to_the_real_ime_store",
-            parked_partial_text_geometry_is_unavailable_to_the_real_ime_store as fn(),
-        )],
-    );
-}
-
-#[test]
-fn competing_text_measurement_waits_for_changed_input() {
-    crate::table_test::run_table(
-        "competing_text_measurement_waits_for_changed_input",
-        &[(
-            "a_competing_text_loan_waits_for_an_explicit_input_change",
-            a_competing_text_loan_waits_for_an_explicit_input_change as fn(),
-        )],
-    );
-}
-
-#[test]
-fn invalid_authored_text_waits_for_changed_input_and_then_presents() {
-    crate::table_test::run_table(
-        "invalid_authored_text_waits_for_changed_input_and_then_presents",
-        &[
-            (
-                "rejected_text_parks_until_rebuild",
-                rejected_text_parks_until_rebuild as fn(),
-            ),
-            (
-                "independent_animation_does_not_retry_unchanged_rejected_text",
-                independent_animation_does_not_retry_unchanged_rejected_text as fn(),
-            ),
-            (
-                "failure_handler_rebuild_recovers_the_retained_layout",
-                failure_handler_rebuild_recovers_the_retained_layout as fn(),
-            ),
-        ],
     );
 }
 

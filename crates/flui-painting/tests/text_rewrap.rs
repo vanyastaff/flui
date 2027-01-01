@@ -101,6 +101,7 @@ pub(crate) fn everything(
 
 /// A painter laid out at a new width shapes nothing: it takes the text it shaped at
 /// the old one there.
+#[test]
 pub(crate) fn a_new_width_takes_the_shaped_text_without_shaping() {
     let mut ctx = TextContext::new(&fonts());
     let mut painter = painter(TextSpan::new(PROSE));
@@ -123,6 +124,7 @@ pub(crate) fn a_new_width_takes_the_shaped_text_without_shaping() {
 
 /// What a text set since the last layout lays out is shaped: only the text
 /// a layout shaped is taken to another width.
+#[test]
 pub(crate) fn new_text_at_a_new_width_is_shaped() {
     let mut ctx = TextContext::new(&fonts());
     let mut painter = painter(TextSpan::new(PROSE));
@@ -200,6 +202,7 @@ pub(crate) fn cases() -> Vec<(&'static str, TextPainter, usize)> {
 /// A layout broken again at a new width lays out what a painter laid out
 /// at that width alone does, in every setting a layout depends on, from
 /// wide to narrow and back.
+#[test]
 pub(crate) fn a_layout_broken_again_lays_out_what_a_fresh_one_does() {
     for (name, mut moved, text_len) in cases() {
         // One collection for both, so a face is the same face in each.
@@ -360,6 +363,7 @@ pub(crate) fn dragged(step: f64) -> impl Iterator<Item = f64> {
 /// at every width to place them in the box. A letter set back by more than its width,
 /// or wider than the line, may break it at every width, since the width of its line
 /// does not tell where the line ends.
+#[test]
 pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines() {
     let aligned = |align| edge_cases().into_iter().map(move |case| (align, case));
     for (align, (name, text)) in aligned(TextAlign::Start).chain(aligned(TextAlign::Center)) {
@@ -416,6 +420,7 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
 
 /// A paragraph dragged through many widths lays out at each what a painter
 /// laid out at that width alone does, wherever the lines were broken last.
+#[test]
 pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
     let aligned = [
         (TextAlign::Start, TextDirection::Ltr),
@@ -456,6 +461,7 @@ pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
 /// another width at the start of a line than inside it, so its lines are not the
 /// sums of its words. They are what a fresh layout breaks at every width, whether the
 /// paragraph wrapped when it was first moved or stood on one line.
+#[test]
 pub(crate) fn words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does() {
     // "FLUI Probe Edge" (`tools/decoy-face/generate.py`): half an em a glyph, and an
     // `A` after a space a fifth more.
@@ -500,6 +506,7 @@ pub(crate) fn words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does() {
 /// box narrows, and is whole again where a fresh one is as it widens. The width of a line does not tell where: letters set closer
 /// than they are wide reach past the end of the line they add up to, and an
 /// ellipsis widens the line it ends.
+#[test]
 pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
     let spaced = |text: &str, letters, words| {
         let style = TextStyle::new()
@@ -556,6 +563,7 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
 /// left out where the box is too small. One that nothing reads on
 /// the way has the same size at each width, inks within what a measure of it says,
 /// and is the same paragraph once it is read.
+#[test]
 pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
     let piece = select(vec![
         "n",
@@ -761,6 +769,7 @@ pub(crate) fn extent(measuring: &mut MeasuringCanvas, painter: &TextPainter) -> 
 /// Where the lines of a text may end is read at the second width that moves them: Parley
 /// breaks them at the first, so a text laid out twice and left there pays one breaking.
 /// Paragraphs that share a shaping count its widths together.
+#[test]
 pub(crate) fn a_second_move_reads_where_the_lines_may_end() {
     let mut ctx = TextContext::new(&fonts());
     let mut texts = [(); 4].map(|()| painter(TextSpan::new(PROSE)));
@@ -787,6 +796,7 @@ pub(crate) fn a_second_move_reads_where_the_lines_may_end() {
 /// lines: once a second move has read where they may end it allocates nothing, whether
 /// its lines move or not, and what is measured of it lies within an em of what it
 /// draws.
+#[test]
 pub(crate) fn a_paragraph_nobody_reads_is_laid_out_by_addition() {
     assert!(CountingAllocator::is_installed());
     let mut ctx = TextContext::new(&fonts());
@@ -829,6 +839,7 @@ pub(crate) fn a_paragraph_nobody_reads_is_laid_out_by_addition() {
 
 /// A paragraph nothing read in a narrow box, back in one its text fits, has the lines it has
 /// there: the layout it has is still the one of the wide box before it.
+#[test]
 pub(crate) fn a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one() {
     let fonts = fonts();
     let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
@@ -856,6 +867,7 @@ pub(crate) fn a_paragraph_nobody_read_in_a_narrow_box_is_right_in_a_wide_one() {
 /// A space that ends the text hangs past the width by as much of it as does
 /// not fit, so the paragraph grows with the width while its line ends in one
 /// place.
+#[test]
 pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
     let set = || painter(TextSpan::new("a label that ends in a space "));
     let fonts = fonts();
@@ -882,6 +894,7 @@ pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
 /// as, the painter's own or one it shares with the rows of the same text: a
 /// wider one always, a narrower one once a breaking found how far it can go.
 /// Centred text is painted again in its new place.
+#[test]
 pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
     let mut ctx = TextContext::new(&fonts());
     let mut rows: Vec<TextPainter> = (0..4).map(|_| painter(TextSpan::new("A label"))).collect();
@@ -927,6 +940,7 @@ pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
 
 /// The least width is part of what a paragraph was laid out at: one that moves no
 /// line still moves its size, there and back, whichever width moved beside it.
+#[test]
 pub(crate) fn a_least_width_moves_the_size_where_no_line_moves() {
     let mut ctx = TextContext::new(&fonts());
     let mut label = painter(TextSpan::new("A label"));
@@ -953,6 +967,7 @@ pub(crate) fn a_least_width_moves_the_size_where_no_line_moves() {
 
 /// A measure that keeps nothing wraps where a layout does, and either refuses a
 /// spacing no `f32` holds with an error.
+#[test]
 pub(crate) fn a_dry_measure_answers_as_a_layout_does() {
     let mut ctx = TextContext::new(&fonts());
     let sizing = TextSizing::fixed();
@@ -989,6 +1004,7 @@ pub(crate) fn a_dry_measure_answers_as_a_layout_does() {
 
 /// A line past the limit is not painted, so it widens neither the paragraph
 /// nor what it is painted as.
+#[test]
 pub(crate) fn a_line_past_the_limit_widens_nothing() {
     let mut ctx = TextContext::new(&fonts());
     let mut short = painter(TextSpan::new("short"));
@@ -1002,6 +1018,7 @@ pub(crate) fn a_line_past_the_limit_widens_nothing() {
 
 /// A recolour kept on the layout is kept when the layout is broken again:
 /// the new lines paint the new colours.
+#[test]
 pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
     let green = TextStyle::new().with_color(Color::rgb(0, 160, 0));
     let recoloured = || {
@@ -1050,6 +1067,7 @@ pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
 /// A width that moves nothing asks the heap for nothing: the text, its styles
 /// and its decorations stand as they were prepared. A wrapped text knows such
 /// widths once a drag broke it.
+#[test]
 pub(crate) fn a_width_that_moves_no_line_asks_the_heap_for_nothing() {
     assert!(CountingAllocator::is_installed());
     let shadowed =
@@ -1088,6 +1106,7 @@ pub(crate) fn a_width_that_moves_no_line_asks_the_heap_for_nothing() {
 
 /// A paragraph collects its glyphs when it is first drawn and once: laying it
 /// out again unseen, or recolouring it, builds nothing to draw.
+#[test]
 pub(crate) fn a_paragraph_collects_its_glyphs_when_it_is_drawn() {
     assert!(CountingAllocator::is_installed());
     let mut ctx = TextContext::new(&fonts());
@@ -1128,6 +1147,7 @@ pub(crate) fn a_paragraph_collects_its_glyphs_when_it_is_drawn() {
 
 /// A recolour between a layout and its first drawing is drawn, over the root
 /// colour the text has by then.
+#[test]
 pub(crate) fn a_recolour_before_the_first_drawing_is_drawn() {
     let colored = |root: Color, tail: Color| {
         TextSpan::styled("root ", TextStyle::new().with_color(root)).with_child(TextSpan::styled(
@@ -1245,6 +1265,7 @@ impl tracing::Subscriber for PaintsWhatItHearsOf {
 /// subscriber may draw the same text, shadow and all.
 ///
 /// Fails by hanging: a `OnceLock` entered from its own closure never returns.
+#[test]
 pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
     let fonts = fonts();
     fonts
@@ -1308,6 +1329,7 @@ fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExte
 /// may cut it learns a box that holds it and is an ellipsis wider at most, and it counts the
 /// draws and answers the box it does, in every setting a layout depends on and wherever the
 /// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
+#[test]
 pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
     assert!(CountingAllocator::is_installed());
     let shadow = |blur: f64| Shadow::new(Color::BLACK, Offset::new(4.0, 40.0), blur);
@@ -1408,6 +1430,7 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
 /// first drawing after it builds as much as the first drawing of a text nothing measured.
 /// Of a shadow only some spans cast it holds the drawn extent, which it learns no glyph to
 /// tell apart.
+#[test]
 pub(crate) fn a_measure_collects_no_glyph() {
     assert!(CountingAllocator::is_installed());
     let shadowed =
@@ -1463,6 +1486,7 @@ pub(crate) fn a_measure_collects_no_glyph() {
 /// A line may end between two pieces of a word by its sum where the piece past the next one keeps
 /// its width as well: a face that sets a letter by the two before it changes it from there. Of one
 /// that does not Parley is asked.
+#[test]
 pub(crate) fn an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley() {
     let breakings = |tail: &str| {
         let first = "nnnnnnnnnnnnnnnn\u{200b}";
@@ -1492,6 +1516,7 @@ pub(crate) fn an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley() {
 
 /// The fill of a text that is placed by its own lines is read by each measure: they are placed in the
 /// layout of the text, and no measure copies it to read them.
+#[test]
 pub(crate) fn a_measure_of_a_gradient_copies_no_layout() {
     assert!(CountingAllocator::is_installed());
     let fonts = fonts();
@@ -1526,6 +1551,7 @@ fn red_to_blue() -> TextFill {
 /// are drawn in and places none of them: a page of links out of view goes from width to width as
 /// plain text does. The box holds what a drawing reaches, in every style of a line and beside an
 /// ellipsis, and is not far from it.
+#[test]
 pub(crate) fn a_measure_places_no_line_for_what_is_beside_its_glyphs() {
     assert!(CountingAllocator::is_installed());
     let underlined = |style, thickness| {
@@ -1644,6 +1670,7 @@ const ANY_HEIGHT: f64 = f64::INFINITY;
 /// Each case that `any_text_dragged_lays_out_what_a_fresh_one_does` found only among tens of
 /// thousands: in the last box the text has the size, the lines and the glyphs a fresh one has there,
 /// and is drawn within what a measure of it says.
+#[test]
 pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
     use TextAlign::{Justify, Start};
     use TextDirection::{Ltr, Rtl};
@@ -1920,6 +1947,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
 /// -            -cut.hang
 /// +            0.0
 /// ```
+#[test]
 pub(crate) fn an_ellipsis_that_hides_nothing_changes_nothing() {
     use TextAlign::{Center, End, Start};
     use TextDirection::{Ltr, Rtl};

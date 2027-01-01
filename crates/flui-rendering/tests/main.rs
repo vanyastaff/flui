@@ -6,7 +6,6 @@
 //! shared across the modules lives in [`common`].
 
 mod common;
-mod contract_matrices;
 
 #[path = "animation_pipeline.rs"]
 mod animation_pipeline;
@@ -157,21 +156,6 @@ mod transform_to;
 
 #[path = "numerical_geometry.rs"]
 mod numerical_geometry;
-
-/// Execute every named scenario before reporting failures. A failed row's
-/// payload is discarded under containment (ADR-0281).
-pub(crate) fn run_table(cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) =
-            flui_foundation::panic::catch(|| flui_foundation::testing::child::part(name, case))
-        {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failures.is_empty(), "failed numerical cases: {failures:?}");
-}
 
 #[path = "leaf_payload.rs"]
 mod leaf_payload;

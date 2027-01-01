@@ -48,22 +48,27 @@ fn refused_transform(transform: Matrix4) {
     assert_point(local_point(&result, 1, (15.0, 27.0)), (15.0, 27.0));
 }
 
+#[test]
 fn singular_paint_transform_skips_the_callback() {
     refused_transform(Matrix4::scaling(0.0, 1.0, 1.0));
 }
 
+#[test]
 fn nan_paint_transform_skips_the_callback() {
     refused_transform(Matrix4::translation(f64::NAN, 0.0, 0.0));
 }
 
+#[test]
 fn infinite_paint_transform_skips_the_callback() {
     refused_transform(Matrix4::scaling(f64::INFINITY, 1.0, 1.0));
 }
 
+#[test]
 fn inverse_overflow_skips_the_callback() {
     refused_transform(Matrix4::scaling(f64::from_bits(1), 1.0, 1.0));
 }
 
+#[test]
 fn determinant_overflow_skips_the_callback() {
     refused_transform(Matrix4::from([
         1e100, 0.0, 0.0, 0.0, 0.0, 1e100, 0.0, 0.0, 0.0, 0.0, 1e100, 0.0, 0.0, 0.0, 0.0, 1e100,
@@ -90,14 +95,17 @@ fn refused_offset(offset: Offset) {
     });
 }
 
+#[test]
 fn nan_paint_offset_skips_the_callback() {
     refused_offset(Offset::new(f64::NAN, 0.0));
 }
 
+#[test]
 fn infinite_paint_offset_skips_the_callback() {
     refused_offset(Offset::new(0.0, f64::NEG_INFINITY));
 }
 
+#[test]
 fn tiny_invertible_paint_transform_maps_local_coordinates() {
     let mut result = HitTestResult::new();
     let hit = result.with_paint_transform(Matrix4::scaling(1e-9, 1e-9, 1.0), |result| {
@@ -108,6 +116,7 @@ fn tiny_invertible_paint_transform_maps_local_coordinates() {
     assert_point(local_point(&result, 0, (2e-9, 3e-9)), (2.0, 3.0));
 }
 
+#[test]
 fn paint_transform_unwind_restores_the_next_scope() {
     let mut result = HitTestResult::new();
     let _ = result.with_paint_offset(Offset::new(10.0, 20.0), |result| {
@@ -133,6 +142,7 @@ fn paint_transform_unwind_restores_the_next_scope() {
     assert_point(local_point(&result, 2, (15.0, 27.0)), (15.0, 27.0));
 }
 
+#[test]
 fn refused_callback_retirement_failure_preserves_the_next_scope() {
     struct Capture<'a>(&'a Cell<usize>);
 
@@ -287,6 +297,7 @@ fn sample_delivery(
     });
 }
 
+#[test]
 fn localization_preserves_distinct_readings_that_round_to_the_same_position() {
     // These root readings have one coarse timestamp and equal sensors, but are
     // distinct samples. A large affine offset rounds their local positions to
@@ -300,6 +311,7 @@ fn localization_preserves_distinct_readings_that_round_to_the_same_position() {
     );
 }
 
+#[test]
 fn perspective_delivery_preserves_the_source_and_unprojects_samples() {
     let transform = Matrix4::from([
         0.6, 0.0, -0.8, -0.08, 0.0, 1.0, 0.0, 0.0, 0.8, 0.0, 0.6, 0.06, 0.0, 0.0, 0.0, 1.0,
@@ -310,6 +322,7 @@ fn perspective_delivery_preserves_the_source_and_unprojects_samples() {
     perspective_delivery(transform, screen, Some(local));
 }
 
+#[test]
 fn perspective_delivery_refuses_hidden_and_degenerate_planes() {
     for (transform, point) in [
         (
@@ -429,6 +442,7 @@ fn a_release_past_the_horizon_of_a_target_cancels_its_contact() {
     });
 }
 
+#[test]
 fn plane_unprojection_preserves_tiny_affine_delivery() {
     perspective_delivery(
         Matrix4::scaling(1e-9, 1e-9, 1.0),
@@ -437,6 +451,7 @@ fn plane_unprojection_preserves_tiny_affine_delivery() {
     );
 }
 
+#[test]
 fn plane_unprojection_preserves_admitted_anisotropic_delivery() {
     for z_scale in [1.0, 1e200] {
         let transform = Matrix4::scaling(1e-200, 1.0, z_scale);
@@ -450,87 +465,4 @@ fn plane_unprojection_preserves_admitted_anisotropic_delivery() {
             Some([(1.0, 2.0), (2.0, 3.0), (3.0, 4.0)]),
         );
     }
-}
-
-#[test]
-fn hit_test_transform_admission() {
-    let mut failures = Vec::new();
-    for (name, case) in [
-        (
-            "distinct source samples with equal localized positions",
-            localization_preserves_distinct_readings_that_round_to_the_same_position as fn(),
-        ),
-        (
-            "admitted anisotropic sample families",
-            plane_unprojection_preserves_admitted_anisotropic_delivery as fn(),
-        ),
-        (
-            "tiny affine sample families",
-            plane_unprojection_preserves_tiny_affine_delivery as fn(),
-        ),
-        (
-            "perspective sample families",
-            perspective_delivery_preserves_the_source_and_unprojects_samples as fn(),
-        ),
-        (
-            "perspective refusal",
-            perspective_delivery_refuses_hidden_and_degenerate_planes as fn(),
-        ),
-        (
-            "singular",
-            singular_paint_transform_skips_the_callback as fn(),
-        ),
-        ("NaN", nan_paint_transform_skips_the_callback as fn()),
-        (
-            "infinite",
-            infinite_paint_transform_skips_the_callback as fn(),
-        ),
-        (
-            "inverse overflow",
-            inverse_overflow_skips_the_callback as fn(),
-        ),
-        (
-            "determinant overflow",
-            determinant_overflow_skips_the_callback as fn(),
-        ),
-        (
-            "tiny finite scale",
-            tiny_invertible_paint_transform_maps_local_coordinates as fn(),
-        ),
-        (
-            "refused capture retirement",
-            refused_callback_retirement_failure_preserves_the_next_scope as fn(),
-        ),
-        (
-            "descendant unwind",
-            paint_transform_unwind_restores_the_next_scope as fn(),
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "hit transform cases failed: {failures:?}"
-    );
-}
-
-#[test]
-fn hit_test_offset_admission() {
-    let mut failures = Vec::new();
-    for (name, case) in [
-        ("NaN offset", nan_paint_offset_skips_the_callback as fn()),
-        (
-            "infinite offset",
-            infinite_paint_offset_skips_the_callback as fn(),
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "hit offset cases failed: {failures:?}");
 }

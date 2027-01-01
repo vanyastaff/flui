@@ -201,7 +201,8 @@ fn failed(unpassed: &[UnpassedCheck], name: &str) -> Vec<String> {
 
 /// A wait of five seconds, one that is met and one that runs out, costs the frames it runs and no
 /// second of the test's own time.
-pub(crate) fn app_run_waits_in_virtual_time() {
+#[test]
+fn app_run_waits_in_virtual_time() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     t.tap(&find::button("Later"));
@@ -227,7 +228,8 @@ pub(crate) fn app_run_waits_in_virtual_time() {
 
 /// A frame of the run is one refresh of its screen: an animation has one at each, and an
 /// application at rest none.
-pub(crate) fn an_animation_has_a_frame_at_each_refresh() {
+#[test]
+fn an_animation_has_a_frame_at_each_refresh() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     let frames = |t: &mut Tester<AppRun>| t.connection_mut().now().frame.expect("it is open");
@@ -256,7 +258,8 @@ pub(crate) fn an_animation_has_a_frame_at_each_refresh() {
 
 /// A window the application opens has a tester of its own beside the first one's, and what is
 /// done in one shows in the other.
-pub(crate) fn a_window_opened_later_has_a_tester_of_its_own() {
+#[test]
+fn a_window_opened_later_has_a_tester_of_its_own() {
     let (run, _shared) = start();
     let mut main = Tester::attach_any(run);
     main.tap(&find::button("Settings"));
@@ -275,7 +278,8 @@ pub(crate) fn a_window_opened_later_has_a_tester_of_its_own() {
 }
 
 /// The wait for a window nothing opens ends at its limit, and says so.
-pub(crate) fn a_window_nobody_opens_is_not_waited_for_long() {
+#[test]
+fn a_window_nobody_opens_is_not_waited_for_long() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     let error = t
@@ -291,7 +295,8 @@ pub(crate) fn a_window_nobody_opens_is_not_waited_for_long() {
 
 /// The user closes the only window: the application quits, a step after it fails with that, and
 /// the test ends clean.
-pub(crate) fn a_window_the_user_closes_ends_the_application() {
+#[test]
+fn a_window_the_user_closes_ends_the_application() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     let native = t.connection_mut().native_window().expect("it is open");
@@ -310,7 +315,8 @@ pub(crate) fn a_window_the_user_closes_ends_the_application() {
 }
 
 /// An application that quits from a button ends under the test, which ends clean.
-pub(crate) fn an_application_that_quits_ends_the_test_clean() {
+#[test]
+fn an_application_that_quits_ends_the_test_clean() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     // The act's own answer may be lost with the application that quit on it.
@@ -322,7 +328,8 @@ pub(crate) fn an_application_that_quits_ends_the_test_clean() {
 
 /// The runtime contains a panic of a handler, as it does for the user, and the step that made it
 /// happen fails with it: a test does not go on past a broken button.
-pub(crate) fn a_panic_the_application_survives_fails_its_step() {
+#[test]
+fn a_panic_the_application_survives_fails_its_step() {
     let (run, _shared) = start();
     let mut t = Tester::attach_any(run);
     let error = t
@@ -338,7 +345,8 @@ pub(crate) fn a_panic_the_application_survives_fails_its_step() {
 
 /// A failure no step was running for fails the end, whether the end tears the application down or
 /// meets it as it quits by itself.
-pub(crate) fn a_panic_after_the_last_step_fails_the_end() {
+#[test]
+fn a_panic_after_the_last_step_fails_the_end() {
     for quits in [false, true] {
         let (run, shared) = start();
         let mut t = Tester::attach_any(run);
@@ -357,7 +365,8 @@ pub(crate) fn a_panic_after_the_last_step_fails_the_end() {
 }
 
 /// An application that cannot start says why.
-pub(crate) fn an_application_that_does_not_start_says_why() {
+#[test]
+fn an_application_that_does_not_start_says_why() {
     let application = Application::new().on_ready(|_, _| panic!("no database"));
     let error = AppRun::try_start(application, Text::new("Hello"), HeadlessPlatform::new())
         .expect_err("it has no window");
@@ -368,7 +377,8 @@ pub(crate) fn an_application_that_does_not_start_says_why() {
 
 /// The run is over with its last connection: a call after it is refused, and another run starts
 /// on the same thread.
-pub(crate) fn a_run_ends_with_its_last_connection() {
+#[test]
+fn a_run_ends_with_its_last_connection() {
     let (mut run, shared) = start();
     let window = run.window().expect("it is connected");
     assert_eq!(run.finish(&run.end_checks()), [] as [UnpassedCheck; 0]);
@@ -386,7 +396,8 @@ pub(crate) fn a_run_ends_with_its_last_connection() {
 
 /// The application quits, and its window closes, on its own once the last step is over: neither
 /// is a failure of the end that meets it halfway.
-pub(crate) fn an_application_that_quits_under_the_end_ends_the_test_clean() {
+#[test]
+fn an_application_that_quits_under_the_end_ends_the_test_clean() {
     let (run, shared) = start();
     let t = Tester::attach_any(run);
     let app = shared.app.take().expect("the application is up");
@@ -421,7 +432,8 @@ fn settings_that_broke() -> (Tester<AppRun>, AppRun, WindowId) {
 /// A step fails for what broke in any window of the application, and says which window it was
 /// where that is not the step's own. With no step left it fails the run, not the check of the end
 /// that happened to come first.
-pub(crate) fn a_failure_names_the_window_it_happened_in() {
+#[test]
+fn a_failure_names_the_window_it_happened_in() {
     let (mut main, mut settings, window) = settings_that_broke();
     let error = main
         .try_tap(&find::button("Fade"))
@@ -459,7 +471,8 @@ pub(crate) fn a_failure_names_the_window_it_happened_in() {
 /// -            .chain([clipboard, raster_turn, way_back, background, freeing])
 /// +            .chain([clipboard, raster_turn, way_back, freeing])
 /// ```
-pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
+#[test]
+fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
     for covered in [false, true] {
         let (run, shared) = start();
         let mut t = Tester::attach_any(run);
@@ -477,7 +490,8 @@ pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
 
 /// What the operating system opens the application with reaches it as it does a running one, and
 /// a panic there, which ends the run, is what the next step fails with.
-pub(crate) fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
+#[test]
+fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
     let opened = Rc::new(Cell::new(0));
     let count = Rc::clone(&opened);
     let application = Application::new().on_open_files(move |files: &[OpenedFile], _| {
@@ -509,7 +523,8 @@ pub(crate) fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
 
 /// A panic that ended the run fails the end of each connection to it, whichever ends first, and
 /// is no failure of the next run on the thread where nothing ended the first.
-pub(crate) fn a_panic_that_ended_a_run_is_told_of_that_run() {
+#[test]
+fn a_panic_that_ended_a_run_is_told_of_that_run() {
     let broken = || {
         let ready = Rc::new(RefCell::new(None));
         let windows = Rc::clone(&ready);
@@ -540,7 +555,8 @@ pub(crate) fn a_panic_that_ended_a_run_is_told_of_that_run() {
 
 /// The application's own handler of frame failures hears them beside the test, and a check the
 /// run cannot make is not passed over.
-pub(crate) fn the_applications_own_handler_still_hears_its_failures() {
+#[test]
+fn the_applications_own_handler_still_hears_its_failures() {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&heard);
     let handlers = FrameFailureHandlerFactory::new(move || {
@@ -605,7 +621,8 @@ impl StatelessView for BreaksOnReturn {
 
 /// The audit gives the window back the text it had, and an application that panics in the frames of that
 /// fails the audit, though every scale of it passed: no call after it would say so.
-pub(crate) fn a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit() {
+#[test]
+fn a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit() {
     let run = AppRun::start(Application::new(), BreaksOnReturn(Rc::default()));
     let mut t = Tester::attach_any(run);
     let error = t

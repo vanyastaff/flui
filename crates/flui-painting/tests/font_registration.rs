@@ -317,6 +317,7 @@ fn probe_faces(fonts: &FontCollection, weight: FontWeight) -> Vec<FaceKey> {
 /// pipeline lays its text out once more when the feed lands. Before it
 /// runs the collection holds the bundled faces alone. Fails if the feed
 /// announces each file (the generation rises twice here) or nothing.
+#[test]
 fn a_host_feed_raises_the_generation_once() {
     use flui_painting::testing::{collection_holds, feed_with_host, host_fed, host_fonts_from};
 
@@ -341,6 +342,7 @@ fn a_host_feed_raises_the_generation_once() {
 /// the app) is not fed again: the host's weight-600 face of it stays out,
 /// so a weight-600 style keeps painting in the registered face. Fails if
 /// the feed adds a host copy to a family the app already has.
+#[test]
 fn a_family_held_before_the_feed_is_not_fed_again() {
     use flui_painting::testing::{feed_with_host, host_fonts_from};
 
@@ -364,6 +366,7 @@ fn a_family_held_before_the_feed_is_not_fed_again() {
 /// collection before it; its fallback order writes it. Fails if the fresh
 /// collection is the earlier one, scans nothing in, or keeps a face the
 /// earlier one registered.
+#[test]
 fn a_collection_from_the_cache_holds_the_hosts_faces_alone() {
     use flui_painting::testing::{collection_holds, feed_with_host, host_fed, host_fonts_from};
 
@@ -390,6 +393,7 @@ fn a_collection_from_the_cache_holds_the_hosts_faces_alone() {
 /// the feed feeds, and the order the feed returns writes it; the
 /// collection the feed was built with gets no host face. Fails if the feed
 /// keeps feeding the collection it was built with.
+#[test]
 fn a_collection_from_a_waiting_cache_is_the_one_fed() {
     use flui_painting::testing::{collection_holds, feed_with_host, host_fed, host_fonts_from};
 
@@ -409,6 +413,7 @@ fn a_collection_from_a_waiting_cache_is_the_one_fed() {
 /// pipeline lays its text out again for it: a host with no fonts (as on
 /// wasm32), and a host whose only family the collection already holds.
 /// Fails if the feed announces every landing whatever it added.
+#[test]
 fn a_feed_that_adds_nothing_leaves_the_generation_alone() {
     use flui_painting::testing::{feed_with_host, host_fed, host_fonts_from};
 
@@ -493,6 +498,7 @@ fn a_registered_face_draws_its_script_in_a_text_that_names_no_family() {
 /// FLUI's tables name it nowhere: with the host's answer the Arabic shapes
 /// in the probe face, without it every letter is `.notdef`. Fails if the
 /// feed drops the host's answer.
+#[test]
 fn a_host_fallback_face_draws_a_script_the_tables_miss() {
     use flui_painting::testing::{feed_with_host, host_fonts_from};
 
@@ -517,6 +523,7 @@ fn a_host_fallback_face_draws_a_script_the_tables_miss() {
 /// the new order, and an answer equal to the installed one changes nothing.
 /// Fails if a rescan leaves the old order, or announces nothing (text then
 /// keeps its old measurement).
+#[test]
 fn a_rescan_swaps_the_fallback_order_between_frames() {
     use flui_painting::SystemFallback;
     use flui_painting::testing::{feed_with_host, host_fonts_from};
@@ -557,6 +564,7 @@ fn a_rescan_swaps_the_fallback_order_between_frames() {
 /// FLUI's tables' faces, an answer that named an emoji face and then one
 /// that names none must withdraw that face and say so. Fails if an empty
 /// replacement keeps the withdrawn face.
+#[test]
 fn a_rescan_withdraws_the_hosts_emoji_faces() {
     use flui_painting::testing::{feed_with_host, host_fonts_from};
     use flui_painting::{FaceRef, SystemFallback};
@@ -584,6 +592,7 @@ fn a_rescan_withdraws_the_hosts_emoji_faces() {
 /// A fallback query that panics leaves no answer, not a lost feed: the
 /// host's faces still arrive and FLUI's tables still install. Fails if the
 /// panic escapes the feed (the faces are then never fed).
+#[test]
 fn a_fallback_query_that_panics_leaves_the_faces_fed() {
     use flui_painting::testing::{feed_with_host, host_fed, host_fonts_from};
 
@@ -599,51 +608,6 @@ fn a_fallback_query_that_panics_leaves_the_faces_fed() {
         fonts.generation(),
         before + 1,
         "the host's faces arrived, announced once"
-    );
-}
-
-#[test]
-fn host_feed_contract() {
-    crate::cases::run_cases(
-        "host_feed_contract",
-        &[
-            (
-                "a_host_feed_raises_the_generation_once",
-                a_host_feed_raises_the_generation_once,
-            ),
-            (
-                "a_family_held_before_the_feed_is_not_fed_again",
-                a_family_held_before_the_feed_is_not_fed_again,
-            ),
-            (
-                "a_feed_that_adds_nothing_leaves_the_generation_alone",
-                a_feed_that_adds_nothing_leaves_the_generation_alone,
-            ),
-            (
-                "a_collection_from_the_cache_holds_the_hosts_faces_alone",
-                a_collection_from_the_cache_holds_the_hosts_faces_alone,
-            ),
-            (
-                "a_collection_from_a_waiting_cache_is_the_one_fed",
-                a_collection_from_a_waiting_cache_is_the_one_fed,
-            ),
-            (
-                "a_host_fallback_face_draws_a_script_the_tables_miss",
-                a_host_fallback_face_draws_a_script_the_tables_miss,
-            ),
-            (
-                "a_rescan_swaps_the_fallback_order_between_frames",
-                a_rescan_swaps_the_fallback_order_between_frames,
-            ),
-            (
-                "a_rescan_withdraws_the_hosts_emoji_faces",
-                a_rescan_withdraws_the_hosts_emoji_faces,
-            ),
-            (
-                "a_fallback_query_that_panics_leaves_the_faces_fed",
-                a_fallback_query_that_panics_leaves_the_faces_fed,
-            ),
-        ],
     );
 }
 

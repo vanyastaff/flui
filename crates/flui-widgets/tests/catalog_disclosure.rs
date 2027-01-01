@@ -389,33 +389,33 @@ pub(crate) fn disclosure_disabled_and_replaced_handlers_do_not_run_old_proposals
     assert_eq!(header.raw().is_expanded(), Some(true));
 }
 
-#[test]
-pub(crate) fn disclosure_indicator_obeys_constraints_and_explicit_reading_direction() {
+mod disclosure_indicator_obeys_constraints_and_explicit_reading_direction {
+    use super::*;
+
+    #[test]
     fn loose_ltr() {
         geometry(loose(200.0), TextDirection::Ltr, None);
     }
+
+    #[test]
     fn fractional_rtl() {
         geometry(tight(100.5, 65.25), TextDirection::Rtl, None);
     }
+
+    #[test]
     fn tiny() {
         geometry(tight(8.5, 7.25), TextDirection::Ltr, None);
     }
+
+    #[test]
     fn zero() {
         geometry(tight(0.0, 0.0), TextDirection::Rtl, None);
     }
+
+    #[test]
     fn explicit_ltr() {
         geometry(loose(200.0), TextDirection::Rtl, Some(TextDirection::Ltr));
     }
-    crate::common::cases::run_cases(
-        "disclosure geometry",
-        &[
-            ("loose LTR", loose_ltr as fn()),
-            ("fractional RTL", fractional_rtl as fn()),
-            ("tiny", tiny as fn()),
-            ("zero", zero as fn()),
-            ("explicit LTR", explicit_ltr as fn()),
-        ],
-    );
 }
 
 #[test]
@@ -545,8 +545,10 @@ impl IntoView for FailingConversion {
     }
 }
 
-#[test]
-pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
+mod disclosure_owns_constructor_clone_and_retirement_failure_tails {
+    use super::*;
+
+    #[test]
     fn constructor() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let body = HostileView {
@@ -567,6 +569,8 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
             "the constructor unwind destroys the sibling (ADR-0281)"
         );
     }
+
+    #[test]
     fn body_conversion() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let header = HostileView {
@@ -587,6 +591,8 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
             "the converted header is destroyed by the unwind"
         );
     }
+
+    #[test]
     fn shared_clone() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let fails = Rc::new(Cell::new(true));
@@ -621,18 +627,28 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
         drop(copy);
         assert_eq!(*log.borrow(), vec!["header", "body"]);
     }
+
+    #[test]
     fn body_drop() {
         drop_case(false, true, false);
     }
+
+    #[test]
     fn header_drop() {
         drop_case(true, false, false);
     }
+
+    #[test]
     fn healthy() {
         drop_case(false, false, false);
     }
+
+    #[test]
     fn callback_drop() {
         drop_case(false, false, true);
     }
+
+    #[test]
     fn active_unwind() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let failure = flui_foundation::panic::catch(|| {
@@ -664,19 +680,6 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
             "the incoming unwind destroys both children (ADR-0281)"
         );
     }
-    crate::common::cases::run_cases(
-        "disclosure retirement",
-        &[
-            ("constructor conversion", constructor as fn()),
-            ("body conversion", body_conversion as fn()),
-            ("shared clone", shared_clone as fn()),
-            ("body drop", body_drop as fn()),
-            ("header drop", header_drop as fn()),
-            ("healthy", healthy as fn()),
-            ("callback drop", callback_drop as fn()),
-            ("active unwind", active_unwind as fn()),
-        ],
-    );
 }
 
 fn assert_panic<T>(failure: Result<T, flui_foundation::panic::CaughtPanic>, expected: &str) {

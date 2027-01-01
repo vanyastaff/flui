@@ -107,21 +107,27 @@ fn run(kind: &str) {
         .run(|| in_child(kind));
 }
 
-pub(crate) fn healthy_static_children_release_in_order() {
+#[test]
+fn healthy_static_children_release_in_order() {
     run("healthy");
 }
-pub(crate) fn first_static_child_failure_destroys_successors() {
+#[test]
+fn first_static_child_failure_destroys_successors() {
     run("first");
 }
-pub(crate) fn later_static_child_failure_destroys_mapper() {
+#[test]
+fn later_static_child_failure_destroys_mapper() {
     run("second");
 }
-pub(crate) fn static_mapper_failure_keeps_ordinary_child_retirement() {
+#[test]
+fn static_mapper_failure_keeps_ordinary_child_retirement() {
     run("mapper");
 }
-pub(crate) fn competing_static_children_and_mapper_keep_first_failure() {
+#[test]
+fn competing_static_children_and_mapper_keep_first_failure() {
     run("competition");
 }
-pub(crate) fn incoming_unwind_destroys_static_children_and_mapper() {
+#[test]
+fn incoming_unwind_destroys_static_children_and_mapper() {
     run("incoming");
 }

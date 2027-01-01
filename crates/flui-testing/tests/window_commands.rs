@@ -30,6 +30,7 @@ impl Drop for ClosesOnDrop {
     }
 }
 
+#[test]
 fn a_refused_close_fails_the_test_only_where_asked_to() {
     let window = a_window_that_cannot_close();
     assert!(
@@ -45,6 +46,7 @@ fn a_refused_close_fails_the_test_only_where_asked_to() {
 /// A guard that cleans up while the test unwinds: its refused close must not
 /// panic a second time, which would abort the binary and lose the first
 /// failure.
+#[test]
 fn a_cleanup_while_unwinding_keeps_the_first_failure() {
     let unwound = flui_foundation::panic::catch(|| {
         let _guard = ClosesOnDrop(a_window_that_cannot_close());
@@ -57,6 +59,7 @@ fn a_cleanup_while_unwinding_keeps_the_first_failure() {
     );
 }
 
+#[test]
 fn a_closed_window_is_closed_for_both() {
     let window = HeadlessPlatform::new()
         .open_window(
@@ -67,25 +70,4 @@ fn a_closed_window_is_closed_for_both() {
     window.close_now();
     window.close_now();
     window.close_for_cleanup();
-}
-
-#[test]
-fn window_commands() {
-    crate::run_table(
-        "window_commands",
-        &[
-            (
-                "a_refused_close_fails_the_test_only_where_asked_to",
-                a_refused_close_fails_the_test_only_where_asked_to as fn(),
-            ),
-            (
-                "a_cleanup_while_unwinding_keeps_the_first_failure",
-                a_cleanup_while_unwinding_keeps_the_first_failure as fn(),
-            ),
-            (
-                "a_closed_window_is_closed_for_both",
-                a_closed_window_is_closed_for_both as fn(),
-            ),
-        ],
-    );
 }

@@ -198,6 +198,7 @@ impl Drop for RetirementParentData {
     }
 }
 
+#[test]
 pub(crate) fn subtree_cleanup_withdraws_all_selected_handles_before_user_code() {
     // The public wake hook is Send + Sync; its owner-local observations stay
     // on the invoking thread rather than weakening the capability's type.
@@ -330,6 +331,7 @@ fn probe(log: LifecycleLog) -> BoxedRenderObject {
 // attach on insert
 // ────────────────────────────────────────────────────────────────────────
 
+#[test]
 pub(crate) fn insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let log = LifecycleLog::default();
@@ -349,6 +351,7 @@ pub(crate) fn insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id(
     );
 }
 
+#[test]
 pub(crate) fn local_marks_survive_a_failed_wake_and_coalesce() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let log = LifecycleLog::default();
@@ -392,6 +395,7 @@ pub(crate) fn local_marks_survive_a_failed_wake_and_coalesce() {
     assert_eq!(owner.drain_pending_dirty(), 1);
 }
 
+#[test]
 pub(crate) fn local_marks_wait_for_a_hook_and_end_with_the_attachment() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let log = LifecycleLog::default();
@@ -441,6 +445,7 @@ pub(crate) fn local_marks_wait_for_a_hook_and_end_with_the_attachment() {
 /// A node taken out of the tree while its mark waits, before anything
 /// detaches it, leaves its slot to the next node: that node's marks are
 /// delivered as its own, and the queued mark of the node that left is not.
+#[test]
 pub(crate) fn a_slot_bound_again_delivers_only_its_own_marks() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let first = LifecycleLog::default();
@@ -472,6 +477,7 @@ pub(crate) fn a_slot_bound_again_delivers_only_its_own_marks() {
     assert_eq!(owner.drain_pending_dirty(), 0, "nothing is left owing");
 }
 
+#[test]
 pub(crate) fn owner_release_withdraws_peer_handles_before_user_drop() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -526,6 +532,7 @@ pub(crate) fn owner_release_withdraws_peer_handles_before_user_drop() {
     );
 }
 
+#[test]
 pub(crate) fn local_drain_failure_preserves_the_phase_tail_and_next_frame() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let log = LifecycleLog::default();
@@ -596,6 +603,7 @@ static_assertions::assert_not_impl_any!(
 
 /// Paint must not change geometry: a layout mark made while painting is
 /// asserted against in debug builds and otherwise applies next frame.
+#[test]
 pub(crate) fn a_layout_mark_during_paint_is_diagnosed() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let log = LifecycleLog::default();
@@ -638,6 +646,7 @@ pub(crate) fn a_layout_mark_during_paint_is_diagnosed() {
 /// A relocated subtree takes the depth of its new position, also when the
 /// destination edge is written while the batch is detached (as the element
 /// tree's edge synchronization does).
+#[test]
 pub(crate) fn a_relocated_subtree_takes_its_new_depth() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let insert = |owner: &mut PipelineOwner, parent| {

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-19
+- **Revised:** 2027-01-01: Verification names `crates/flui-assets/tests/image_load.rs` directly.
 - **Superseded-by:** [ADR-0279](ADR-0279-image-loads-run-on-the-lanes-their-caller-holds.md)
   for §2 only how a load is aborted and what a dropped load does to its waiters, and for §3
   only where a decode runs; [ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md) for
@@ -94,7 +95,11 @@ an async worker, and sent the result down a oneshot. Five defects followed from 
 
 ## Verification
 
-- `decoded_images_stay_within_their_byte_budget_and_give_back_under_pressure` (byte eviction,
+- `crates/flui-assets/tests/image_load.rs`
+  (`budget_evicts_the_least_recently_used_image`,
+  `an_image_over_the_budget_is_returned_but_not_kept`,
+  `moderate_pressure_trims_to_half_the_budget`,
+  `critical_pressure_drops_every_image`: byte eviction,
   the over-budget image, both pressure levels).
 - `an_image_request_lives_exactly_as_long_as_someone_waits_for_it` (one shared HTTP connection,
   open while a waiter remains, closed by the last drop).

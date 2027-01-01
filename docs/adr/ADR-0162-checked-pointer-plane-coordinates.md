@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-29: a refused `Up` cancels the contact for that target.
+- **Revised:** 2026-12-29: a refused `Up` cancels the contact for that target; 2027-01-01: Behavioral witnesses names `tests/hit_test_pipeline.rs`, `tests/hit_test_transform.rs` and `tests/mouse_tracking.rs` directly.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md),
   [ADR-0113](ADR-0113-finite-inverse-hit-admission.md),
   [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md)
@@ -84,17 +84,20 @@ rather than reconstructing it from localized geometry.
 
 ## Behavioral witnesses
 
-The public `hit_test_matrix` table exercises the actual transform, container,
+The public tests in `crates/flui-rendering/tests/hit_test_pipeline.rs` exercise the actual transform, container,
 flow and pipeline consumers. A Y rotation with cos=0.6 and sin=0.8 followed by
 `w = 1 + z/10` projects local `(2,3)` to screen `(10/7,25/7)`. The old
 depth-zero inverse gives local x=6/7, wrongly admitting a 1.5-wide child.
-The table also covers hidden, horizon, near-horizon and edge-on admission.
-`hit_test_transform_admission` checks actual owner-lane delivery of measured
+That module also covers hidden, horizon, near-horizon and edge-on admission.
+`crates/flui-interaction/tests/hit_test_transform.rs` checks actual owner-lane delivery of measured
 and predicted sample families, source metadata, refusal, and tiny affine
 coordinates. Anisotropic controls vary x scale `1e-200` and z scale `1`/`1e200`
 after asserting computed inverse admission.
 
-`transformed_entry_receives_local_samples_and_deltas` compares ordinary pointer
+The localization tests in `crates/flui-interaction/tests/mouse_tracking.rs`
+(`move_samples_are_localized`,
+`perspective_vectors_follow_the_current_focal_and_preserve_counts`,
+`scroll_delta_is_localized_as_a_vector`) compare ordinary pointer
 delivery and scroll claims. For forward projection `(x,y)/(1-x/2)`, source pan
 `(1,0)` gives local chord `(2/3,-2/3)` at screen focal `(0,2)` and
 `(1/5,-1/5)` at `(2,2)`. Its refusal rows cover horizon, behind-plane,

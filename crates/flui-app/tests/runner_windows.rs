@@ -109,7 +109,8 @@ fn assert_open(run: &HeadlessRunHandle, kept: &Kept) {
     );
 }
 
-pub(crate) fn a_widget_opens_a_window_through_windows() {
+#[test]
+fn a_widget_opens_a_window_through_windows() {
     let kept = Kept::default();
     let run = HeadlessRun::start(
         Application::new(),
@@ -121,7 +122,8 @@ pub(crate) fn a_widget_opens_a_window_through_windows() {
     drop(run);
 }
 
-pub(crate) fn on_ready_opens_a_window_through_windows() {
+#[test]
+fn on_ready_opens_a_window_through_windows() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
     let application = Application::new().on_ready(move |_, windows| {
@@ -138,7 +140,8 @@ pub(crate) fn on_ready_opens_a_window_through_windows() {
 
 /// Every window of an application opens with its icon, and a window given
 /// another through its handle leaves the others theirs.
-pub(crate) fn every_window_opens_with_the_applications_icon() {
+#[test]
+fn every_window_opens_with_the_applications_icon() {
     let icon = |pixel: u8| {
         WindowIcon::from(IconImage::try_new(1, vec![pixel; 4]).expect("one pixel is an image"))
     };
@@ -179,7 +182,8 @@ pub(crate) fn every_window_opens_with_the_applications_icon() {
 
 /// Dropping the `OpenWindow` asks its window to close for the owner; with
 /// nothing holding the close, the window closes and the main one stays.
-pub(crate) fn dropping_the_open_window_closes_it() {
+#[test]
+fn dropping_the_open_window_closes_it() {
     let kept = Kept::default();
     let run = HeadlessRun::start(
         Application::new(),
@@ -203,7 +207,8 @@ pub(crate) fn dropping_the_open_window_closes_it() {
 
 /// The user closes the opened window: its `OpenWindow` reads `Closed`, and
 /// the main window stays.
-pub(crate) fn a_window_the_user_closes_reads_closed() {
+#[test]
+fn a_window_the_user_closes_reads_closed() {
     let kept = Kept::default();
     let run = HeadlessRun::start(
         Application::new(),
@@ -238,7 +243,8 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
 /// the quit asks every window to close, the opened one included. A quit the
 /// platform delivers fails an open not yet mounted as `Quitting` instead
 /// (in-crate, `an_open_not_finished_fails_as_the_application_ends`).
-pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
+#[test]
+fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
     let application = Application::new().on_ready(move |handle, windows| {
@@ -369,7 +375,8 @@ fn opening(content: Content) -> (HeadlessRunHandle, Kept) {
 /// A window whose root panics while it mounts, in its first frame, fails as
 /// `Panicked` with the panic's text, and the runner closes it, as the
 /// headless host does.
-pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
+#[test]
+fn a_root_that_panics_while_mounting_fails_as_panicked() {
     let (run, kept) = opening(Content {
         shared: Shared::default(),
         hold: false,
@@ -395,7 +402,8 @@ pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
 ///
 /// Fails against a runner whose first-mount witness matches only a recovered view panic: the
 /// window reaches `Open`.
-pub(crate) fn a_window_whose_first_frame_paint_panics_fails_its_open() {
+#[test]
+fn a_window_whose_first_frame_paint_panics_fails_its_open() {
     let (run, kept) = opening(Content {
         shared: Shared::default(),
         hold: false,
@@ -416,7 +424,8 @@ pub(crate) fn a_window_whose_first_frame_paint_panics_fails_its_open() {
 
 /// Dropping the `OpenWindow` before the owner turn that opens it cancels the
 /// open: no window appears and its root is never built.
-pub(crate) fn dropping_an_opening_window_leaves_no_window() {
+#[test]
+fn dropping_an_opening_window_leaves_no_window() {
     let shared = Shared::default();
     let content = Content {
         shared: shared.clone(),
@@ -444,7 +453,8 @@ pub(crate) fn dropping_an_opening_window_leaves_no_window() {
 /// of the content's guard refuses, records the refusal as
 /// `CloseReason::Owner` and keeps the window with the loop; `close_now`
 /// closes a window past the hold.
-pub(crate) fn a_held_window_refuses_its_owner_and_close_now_passes_the_hold() {
+#[test]
+fn a_held_window_refuses_its_owner_and_close_now_passes_the_hold() {
     for drop_first in [true, false] {
         let shared = Shared::default();
         let (run, kept) = opening(Content {
@@ -535,7 +545,8 @@ enum LastClose {
 /// A window the last window's code opens as it closes, from the close
 /// handler or from a `dispose`, opens, and the loop goes on under
 /// `ExitPolicy::OnLastWindowClosed` with it as its one window.
-pub(crate) fn an_open_from_the_last_window_keeps_the_loop() {
+#[test]
+fn an_open_from_the_last_window_keeps_the_loop() {
     for case in [LastClose::Handler, LastClose::Dispose] {
         let kept = Kept::default();
         let capability: Rc<RefCell<Option<Windows>>> = Rc::default();
@@ -593,7 +604,8 @@ pub(crate) fn an_open_from_the_last_window_keeps_the_loop() {
 /// The application's own frame-failure handler hears a root panic of a window
 /// opened through `Windows`, beside the runner's watch that fails the open:
 /// the open reads `Failed(Panicked)` and the handler heard the panic once.
-pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
+#[test]
+fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
     let heard = Arc::new(AtomicUsize::new(0));
     let reports = Arc::clone(&heard);
     let config =
@@ -640,7 +652,8 @@ pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
 /// A host that defers the creation of a window cannot open one for
 /// `Windows`: the open fails and names the deferral, and the loop waits for
 /// it no longer.
-pub(crate) fn an_open_the_host_defers_fails() {
+#[test]
+fn an_open_the_host_defers_fails() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
     let platform = flui_native::testing::HeadlessPlatform::new();

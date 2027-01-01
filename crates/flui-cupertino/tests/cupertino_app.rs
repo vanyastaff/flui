@@ -117,7 +117,8 @@ fn assert_focus_bytes(ring: FocusRingStyle, expected: [u8; 4]) {
     );
 }
 
-pub fn publishes_the_resolved_theme_to_descendants() {
+#[test]
+fn publishes_the_resolved_theme_to_descendants() {
     let (probe, captured) = probe();
     let mut theme = CupertinoThemeData::default();
     theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
@@ -209,7 +210,8 @@ impl flui_sdk::view::ViewState<BrightnessRoot> for BrightnessRootState {
     }
 }
 
-pub fn a_live_brightness_republish_re_resolves_the_theme() {
+#[test]
+fn a_live_brightness_republish_re_resolves_the_theme() {
     let source = Rc::new(BrightnessSource::default());
     source.data.borrow_mut().platform_brightness = Brightness::Light;
     let (probe, captured) = probe();
@@ -248,7 +250,8 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
     t.finish();
 }
 
-pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
+#[test]
+fn explicit_app_brightness_applies_to_live_contrast_colors() {
     let source = Rc::new(BrightnessSource::default());
     let (probe, captured) = probe();
     let mut theme = CupertinoThemeData::default();
@@ -303,7 +306,8 @@ pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
 /// +        published.brightness = Some(resolved.brightness);
 /// +        CupertinoTheme::new(published, WindowBackground::new(background, app))
 /// ```
-pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
+#[test]
+fn a_nested_media_query_resolves_the_app_theme_below_it() {
     use flui_sdk::widgets::Column;
 
     let (outer, outer_seen) = probe();
@@ -345,7 +349,8 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
 /// -        let background = OpaqueColor::try_new(resolved.scaffold_background_color).ok();
 /// +        let background: Option<OpaqueColor> = None;
 /// ```
-pub fn the_window_clears_to_the_scaffold_background() {
+#[test]
+fn the_window_clears_to_the_scaffold_background() {
     use flui_layer::SceneBackground;
     use flui_sdk::painting::styling::OpaqueColor;
 

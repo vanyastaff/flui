@@ -182,7 +182,8 @@ fn state(opened: &Opened) -> OpenState {
 /// A widget opens a window from `init_state`: it is `Opening` until the
 /// host's next turn installs it, then `Open` with a handle and an address
 /// the host knows; a close of the window reads `Closed`.
-pub(crate) fn a_widget_opens_a_window_that_reaches_open_with_a_handle() {
+#[test]
+fn a_widget_opens_a_window_that_reaches_open_with_a_handle() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     host.attach(&Opener {
@@ -242,7 +243,8 @@ enum LetGo {
 /// of its guard refuses and records the close, the window stays with the
 /// loop, and releasing the hold or discarding the recorded close with
 /// `discard_and_close` closes it. Without a hold it closes at the next turn.
-pub(crate) fn dropping_the_open_window_asks_it_through_its_guard() {
+#[test]
+fn dropping_the_open_window_asks_it_through_its_guard() {
     for case in [LetGo::Unheld, LetGo::Released, LetGo::Discarded] {
         let (mut host, opened) = opened_window(!matches!(case, LetGo::Unheld));
         let address = opened
@@ -290,7 +292,8 @@ pub(crate) fn dropping_the_open_window_asks_it_through_its_guard() {
 /// owner's close and the quit's close as two records, and keeping the
 /// window after the drop (`stay_open` on the owner's record) does not cancel
 /// the quit, which closes the window once the hold is released.
-pub(crate) fn a_drop_and_a_quit_stay_apart() {
+#[test]
+fn a_drop_and_a_quit_stay_apart() {
     let (mut host, opened) = opened_window(true);
     let address = opened
         .window
@@ -323,7 +326,8 @@ pub(crate) fn a_drop_and_a_quit_stay_apart() {
 }
 
 /// `close_now` closes the window past its guard's hold.
-pub(crate) fn close_now_closes_past_the_guard() {
+#[test]
+fn close_now_closes_past_the_guard() {
     let (mut host, opened) = opened_window(true);
     let window = opened.window.take().expect("the opener opened a window");
     let address = window.address().expect("the window is open");
@@ -340,7 +344,8 @@ pub(crate) fn close_now_closes_past_the_guard() {
 
 /// A quit fails an open still pending as `Quitting` and refuses a later open
 /// with it; a window already open closes with the quit and reads `Closed`.
-pub(crate) fn a_quit_fails_a_pending_open_and_closes_an_open_one() {
+#[test]
+fn a_quit_fails_a_pending_open_and_closes_an_open_one() {
     for installed in [false, true] {
         let opened = Opened::default();
         let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
@@ -382,7 +387,8 @@ pub(crate) fn a_quit_fails_a_pending_open_and_closes_an_open_one() {
 
 /// An open still pending when the host's last window closes fails as
 /// `LoopGone` at the next turn, which refuses a later open with it.
-pub(crate) fn an_open_pending_as_the_last_window_closes_fails_as_loop_gone() {
+#[test]
+fn an_open_pending_as_the_last_window_closes_fails_as_loop_gone() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     let primary = host.primary_window();
@@ -411,7 +417,8 @@ pub(crate) fn an_open_pending_as_the_last_window_closes_fails_as_loop_gone() {
 
 /// A window whose root panics while it mounts, in its first frame, ends
 /// `Failed(Panicked)` with the panic's text.
-pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
+#[test]
+fn a_root_that_panics_while_mounting_fails_as_panicked() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     host.attach(&Opener {
@@ -434,7 +441,8 @@ pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
 
 /// Dropping the `OpenWindow` before the host's turn installed the window
 /// cancels the open: the turn installs nothing and its root is never built.
-pub(crate) fn dropping_an_opening_window_cancels_it() {
+#[test]
+fn dropping_an_opening_window_cancels_it() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     host.attach(&Opener {
@@ -461,7 +469,8 @@ pub(crate) fn dropping_an_opening_window_cancels_it() {
 ///
 /// Fails against a host whose first-mount witness matches only a recovered view panic: the window
 /// reaches `Open`.
-pub(crate) fn a_window_whose_first_frame_paint_panics_fails_its_open() {
+#[test]
+fn a_window_whose_first_frame_paint_panics_fails_its_open() {
     let opened = Opened::default();
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     host.attach(&Opener {

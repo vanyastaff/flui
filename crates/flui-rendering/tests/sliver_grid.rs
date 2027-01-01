@@ -194,6 +194,7 @@ fn two_column_delegate() -> SliverGridDelegateWithFixedCrossAxisCount {
     SliverGridDelegateWithFixedCrossAxisCount::new(2)
 }
 
+#[test]
 fn primary_geometry() {
     // Oracle: scroll_extent=400, paint_extent=200, layout_extent=200,
     // max_paint_extent=400, cache_extent=200, has_visual_overflow=true.
@@ -238,6 +239,7 @@ fn primary_geometry() {
 
 // ── empty grid ───────────────────────────────────────────────────────────────
 
+#[test]
 fn huge_finite_cache_lays_out_all_existing_items() {
     let constraints = sliver_presets::vertical()
         .scroll_offset(0.0)
@@ -265,6 +267,7 @@ fn huge_finite_cache_lays_out_all_existing_items() {
     }
 }
 
+#[test]
 fn huge_finite_scroll_has_no_visible_items() {
     let constraints = sliver_presets::vertical()
         .scroll_offset(1e300)
@@ -280,20 +283,6 @@ fn huge_finite_scroll_has_no_visible_items() {
     assert_eq!(geometry.paint_extent, 0.0);
     assert_eq!(geometry.cache_extent, 0.0);
     assert!(!geometry.visible);
-}
-
-pub(crate) fn sliver_grid_golden_geometry() {
-    crate::run_table(&[
-        ("ordinary grid band", primary_geometry),
-        (
-            "huge finite cache",
-            huge_finite_cache_lays_out_all_existing_items,
-        ),
-        (
-            "huge finite scroll",
-            huge_finite_scroll_has_no_visible_items,
-        ),
-    ]);
 }
 
 /// A delegate that answers no columns lays its tiles out in one, rather than divide by zero.

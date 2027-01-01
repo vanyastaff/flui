@@ -50,7 +50,7 @@
   §4 (a restart renews the collection)
 - **Revised:** 2026-12-30: §3 and §7 name the faces an application registered, which end the order (ADR-0505). 2026-12-29: §7 lets the language of a text pick its Han list (ADR-0574). 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
   finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
-  where a paragraph's lines may end in it
+  where a paragraph's lines may end in it. 2027-01-01: Confirmation names the painting, rendering and runtime test modules and `#[test]` functions directly
 - **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
   `linebender/parley@v0.14.0 CHANGELOG.md`; fontique at `linebender/parley@v0.13.0
   fontique/src/collection/mod.rs:585-599` (`sync_shared`) and `linebender/parley@v0.13.0
@@ -364,12 +364,12 @@ separating from recording.
 
 ### Confirmation
 
-- §1: `text_context_contract` and `caret_contract` (`crates/flui-painting/tests/main.rs`), with
+- §1: `tests/text_context.rs`, `tests/text_painter_unit.rs` and `caret_contract` (`crates/flui-painting/tests/main.rs`), with
   `a_lam_alef_ligature_is_one_glyph_and_two_caret_stops`, `a_combining_mark_is_one_hit_target` and
-  `a_zwj_family_is_one_hit_target`; `measured_lines_are_painted_lines` (`crlf_breaks`,
-  `a_trailing_newline_is_a_line`) and `parley_metrics_round_to_todays_baseline`
+  `a_zwj_family_is_one_hit_target`; `crlf_breaks`,
+  `a_trailing_newline_is_a_line` and `parley_metrics_round_to_todays_baseline`
   (`tests/parley_metrics_oracle.rs`); `truncated_paragraph_paints_what_it_measured`;
-  `shape_cache_contract`; `word_boundaries_agree_with_the_layouts_clusters`.
+  `tests/shape_cache.rs`; `word_boundaries_agree_with_the_layouts_clusters`.
 - §2: `a_face_registered_after_the_fork_shapes_in_every_ui_runtime` (`tests/text_context.rs`);
   `registration_contract` (`src/text_layout/collection/tests.rs`);
   `a_face_registered_on_the_collection_reaches_measurement_paint_and_carets`
@@ -377,7 +377,7 @@ separating from recording.
   (`a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame`,
   `a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame`,
   `a_font_change_notice_requests_a_redraw_for_every_presentation`); flui-rendering's
-  `font_change_contract`; flui-app's `owner_dispatch_matrix`
+  `tests/text_context.rs` (`a_font_change_marks_only_the_nodes_that_measured_text`); flui-app's `owner_dispatch_matrix`
   (`a_registration_notifies_every_ui_runtime_window`,
   `a_duplicate_registration_is_refused_and_notifies_nothing`, and for "a call on a thread that
   never runs the app changes nothing" `a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone`)
@@ -393,16 +393,17 @@ separating from recording.
   `every_presentation_pipeline_holds_the_ui_runtimes_text_context`; flui-rendering's
   `a_layout_that_panics_while_holding_the_text_context_releases_it`,
   `intrinsic_and_dry_queries_measure_through_the_pipelines_context`,
-  `shared_text_alias_refuses_raw_queries_and_recovers` and `a_frame_that_unwinds_leaves_the_pipeline_its_owner`;
-  `competing_text_measurement_waits_for_changed_input` (flui-runtime);
+  `shared_text_alias_refuses_raw_queries_and_recovers` and `tests/frame_unwind.rs`;
+  `a_competing_text_loan_waits_for_an_explicit_input_change`
+  (`crates/flui-runtime/tests/contracts/text_frame.rs`);
   `a_plugin_pipeline_measures_through_the_context_it_is_given` (flui-hot-reload).
 - §4: `the_engine_does_not_shape` (`crates/flui-engine/src/tests/paragraph_readback.rs`), over the
   engine's source and manifest; the readback table `parley_runs_read_back` (`a_2x_baseline_row`,
   `arabic_rtl_right_aligns_each_line`, `colour_emoji_on_line_two`);
   `paragraph_extent_covers_every_rasterized_glyph` (`tests/damage_extent.rs`); the confirmations of
   ADR-0309 and ADR-0310.
-- §5: `rasterizer_matches_the_recorded_reference` and `rasterizing_a_key_twice_draws_the_same_bitmap`
-  (`tests/parley_oracle.rs`); `glyph_images_admit_only_complete_mask_and_color_buffers`;
+- §5: `rasterizer_matches_the_recorded_reference`, `rasterizing_a_key_twice_draws_the_same_bitmap`
+  and `glyph_image_admission` (`tests/parley_oracle.rs`);
   `a_held_blob_keeps_its_keys_across_a_prune` (`src/text_layout/context.rs`); the confirmations of
   ADR-0122 and ADR-0413.
 - §6: `cargo deny check bans`; `the_editor_steps_the_graphemes_the_painter_snaps_to`
@@ -417,8 +418,8 @@ separating from recording.
   `the_host_answer_precedes_the_tables`, `the_emoji_generic_starts_with_the_colour_faces`,
   `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` (a face with colour glyph tables in
   the host's answer moves to the emoji generic) and `the_sans_serif_family_ends_every_script_fallback`;
-  `host_feed_contract`
-  (`tests/font_registration.rs`); `measured_width_equals_painted_width_on_host_faces` and
+  `tests/font_registration.rs` (`a_host_feed_raises_the_generation_once`,
+  `a_host_fallback_face_draws_a_script_the_tables_miss`); `measured_width_equals_painted_width_on_host_faces` and
   `every_family_the_host_scan_finds_resolves_in_the_collection` (`tests/host_faces_oracle.rs`);
   flui-runtime's `the_first_frame_renders_bundled_text_before_the_host_feed_lands` and
   `text_in_a_host_only_family_re_lays_out_when_the_feed_lands`; flui-app's

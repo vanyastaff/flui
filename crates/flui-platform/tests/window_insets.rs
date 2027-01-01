@@ -25,6 +25,7 @@ fn showing(curve: InsetCurve) -> SoftKeyboard {
     SoftKeyboard::try_moving(DOCKED, motion).expect("a valid target")
 }
 
+#[test]
 fn a_linear_motion_is_sampled_along_its_duration() {
     let keyboard = showing(InsetCurve::Linear);
     let before = START.checked_add(Duration::ZERO).expect("on the timeline");
@@ -36,6 +37,7 @@ fn a_linear_motion_is_sampled_along_its_duration() {
     assert_eq!(keyboard.settles_at(), Some(at_ms(250)));
 }
 
+#[test]
 fn a_bezier_motion_follows_its_curve() {
     // CSS `ease`: well ahead of linear at a quarter of the time.
     let ease = InsetCurve::CubicBezier {
@@ -57,6 +59,7 @@ fn a_bezier_motion_follows_its_curve() {
     );
 }
 
+#[test]
 fn the_system_keyboard_curve_is_its_bezier() {
     for t in [0.0, 0.1, 0.33, 0.5, 0.9, 1.0] {
         assert_eq!(
@@ -67,6 +70,7 @@ fn the_system_keyboard_curve_is_its_bezier() {
     assert_eq!(InsetCurve::SystemKeyboard.progress(1.0), 1.0);
 }
 
+#[test]
 fn an_overshooting_motion_stays_finite() {
     let overshoot = InsetCurve::CubicBezier {
         x1: 0.5,
@@ -98,6 +102,7 @@ fn an_overshooting_motion_stays_finite() {
     assert!(springy > SHOWN.bottom, "the curve overshoots: {springy}");
 }
 
+#[test]
 fn a_keyboard_at_rest_is_its_target() {
     let keyboard = SoftKeyboard::try_at_rest(DOCKED).expect("a valid target");
     assert_eq!(keyboard.at(START), SHOWN);
@@ -105,6 +110,7 @@ fn a_keyboard_at_rest_is_its_target() {
     assert_eq!(SoftKeyboard::HIDDEN.at(START), EdgeInsets::ZERO);
 }
 
+#[test]
 fn invalid_insets_are_refused() {
     let nan = EdgeInsets::new(f64::NAN, 0.0, 0.0, 0.0);
     let negative = EdgeInsets::new(0.0, 0.0, -1.0, 0.0);
@@ -151,6 +157,7 @@ fn invalid_insets_are_refused() {
 
 /// A floating keyboard covers no edge, and a keyboard that undocks moves its
 /// inset to none; a docked one that covers nothing is hidden.
+#[test]
 fn a_floating_keyboard_has_no_inset() {
     let frame = Rect::from_xywh(40.0, 200.0, 320.0, 260.0);
     let motion = InsetMotion::try_new(SHOWN, START, Duration::from_millis(250), InsetCurve::Linear)
@@ -169,39 +176,5 @@ fn a_floating_keyboard_has_no_inset() {
             inset: EdgeInsets::ZERO
         }),
         Ok(SoftKeyboard::HIDDEN)
-    );
-}
-
-#[test]
-fn window_insets_table() {
-    super::run_table(
-        "window_insets",
-        &[
-            (
-                "a_linear_motion_is_sampled_along_its_duration",
-                a_linear_motion_is_sampled_along_its_duration as fn(),
-            ),
-            (
-                "a_bezier_motion_follows_its_curve",
-                a_bezier_motion_follows_its_curve,
-            ),
-            (
-                "the_system_keyboard_curve_is_its_bezier",
-                the_system_keyboard_curve_is_its_bezier,
-            ),
-            (
-                "an_overshooting_motion_stays_finite",
-                an_overshooting_motion_stays_finite,
-            ),
-            (
-                "a_keyboard_at_rest_is_its_target",
-                a_keyboard_at_rest_is_its_target,
-            ),
-            ("invalid_insets_are_refused", invalid_insets_are_refused),
-            (
-                "a_floating_keyboard_has_no_inset",
-                a_floating_keyboard_has_no_inset,
-            ),
-        ],
     );
 }

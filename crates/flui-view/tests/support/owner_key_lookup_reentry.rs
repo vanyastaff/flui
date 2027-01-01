@@ -775,63 +775,83 @@ fn in_child(kind: &str) {
         _ => panic!("unknown lookup selector"),
     }
 }
-pub(crate) fn key_hash_can_read_its_released_scope() {
+#[test]
+fn key_hash_can_read_its_released_scope() {
     bounded("hash-read");
 }
-pub(crate) fn scoped_key_equality_can_read_claim_count() {
+#[test]
+fn scoped_key_equality_can_read_claim_count() {
     bounded("eq-read");
 }
-pub(crate) fn key_equality_owner_release_revalidates_once() {
+#[test]
+fn key_equality_owner_release_revalidates_once() {
     bounded("one-mutation");
 }
-pub(crate) fn repeated_key_comparison_mutation_refuses_admission() {
+#[test]
+fn repeated_key_comparison_mutation_refuses_admission() {
     bounded("two-mutations");
 }
-pub(crate) fn unrelated_key_bucket_mutation_does_not_refuse_admission() {
+#[test]
+fn unrelated_key_bucket_mutation_does_not_refuse_admission() {
     bounded("other-bucket");
 }
-pub(crate) fn inserted_equivalent_claim_invalidates_surviving_snapshot() {
+#[test]
+fn inserted_equivalent_claim_invalidates_surviving_snapshot() {
     bounded("insert-equivalent");
 }
-pub(crate) fn replaced_owner_claim_invalidates_snapshot_identity() {
+#[test]
+fn replaced_owner_claim_invalidates_snapshot_identity() {
     bounded("replace-owner");
 }
-pub(crate) fn equal_length_replacement_invalidates_surviving_snapshot_marker() {
+#[test]
+fn equal_length_replacement_invalidates_surviving_snapshot_marker() {
     bounded("same-length-replacement");
 }
-pub(crate) fn first_snapshot_retirement_failure_destroys_independent_tail() {
+#[test]
+fn first_snapshot_retirement_failure_destroys_independent_tail() {
     bounded("first-snapshot-drop");
 }
-pub(crate) fn second_snapshot_retirement_failure_preserves_completed_first() {
+#[test]
+fn second_snapshot_retirement_failure_preserves_completed_first() {
     bounded("second-snapshot-drop");
 }
-pub(crate) fn snapshot_retirement_preserves_healthy_key_order() {
+#[test]
+fn snapshot_retirement_preserves_healthy_key_order() {
     bounded("healthy-drop-order");
 }
-pub(crate) fn key_hash_failure_leaves_existing_claim_authoritative() {
+#[test]
+fn key_hash_failure_leaves_existing_claim_authoritative() {
     bounded("hash-failure");
 }
-pub(crate) fn key_equality_failure_leaves_existing_claim_authoritative() {
+#[test]
+fn key_equality_failure_leaves_existing_claim_authoritative() {
     bounded("eq-failure");
 }
-pub(crate) fn passive_claim_identity_preserves_retake_and_stale_release() {
+#[test]
+fn passive_claim_identity_preserves_retake_and_stale_release() {
     bounded("identity");
 }
-pub(crate) fn lookup_admission_rollback_invokes_no_key_callbacks() {
+#[test]
+fn lookup_admission_rollback_invokes_no_key_callbacks() {
     bounded("rollback");
 }
-pub(crate) fn admitted_claim_release_invokes_no_scoped_key_callbacks() {
+#[test]
+fn admitted_claim_release_invokes_no_scoped_key_callbacks() {
     bounded("release-identity");
 }
-pub(crate) fn missing_local_release_revalidates_scope_callback_mutation() {
+#[test]
+fn missing_local_release_revalidates_scope_callback_mutation() {
     bounded("fallback-mutation");
 }
-pub(crate) fn losing_clone_retirement_preserves_competing_claim_authority() {
+#[test]
+fn losing_clone_retirement_preserves_competing_claim_authority() {
     bounded("losing-clone");
 }
-pub(crate) fn incoming_release_withdraws_authority_before_destroying_key_owners() {
+#[test]
+fn incoming_release_withdraws_authority_before_destroying_key_owners() {
     bounded("incoming-release");
 }
-pub(crate) fn mounted_colliding_keys_support_scope_callback_reentry() {
+#[test]
+fn mounted_colliding_keys_support_scope_callback_reentry() {
     bounded("mounted");
 }

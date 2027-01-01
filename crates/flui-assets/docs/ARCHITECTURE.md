@@ -44,10 +44,11 @@ payload is raised into the decode's containment and the later ones are discarded
 still answers its own panic. A request joined after the size was chosen never ran, so it is
 admitted again after a success or those panics, which were not its own; any other failure is the
 source's, and it answers that failure like every waiter. `get` asks the request contained too,
-and answers `None` for one that panics. The cases `a panicking request`,
-`every request panicking`, `a late request after the panics`,
-`a decode error and the requests joined to it` and `a request panicking against the entry` (in
-`image_requests_share_one_entry_per_source`) pin this, and
+and answers `None` for one that panics. `a_panicking_request_fails_only_its_own_load`,
+`every_request_panicking_fails_each_with_its_own`,
+`a_late_request_is_not_failed_by_the_panics_before_it`,
+`a_decode_error_reaches_every_joined_request_from_one_read` and
+`a_request_panicking_against_the_entry_is_contained` (in `tests/sized_entries.rs`) pin this, and
 `a_late_waiter_answers_the_sources_failure_and_not_the_requests_panics` (beside `complete` in
 `image_cache::loads`) pins a late request after a failure past the size, which no bytes reach.
 
@@ -63,7 +64,7 @@ Each poll of the read or the request runs inside `FirstPanic::contain`, and so d
 so a panicking client or decoder fails only its load: it unwinds through neither the lane nor
 the request that polls it, and no waiter takes the load over to run it again. The ended future
 is dropped under containment too. `a_client_that_panics` (in
-`network_loads_fetch_with_the_callers_client_and_recover_after_errors`) calls a client that
+`tests/network_load.rs`) calls a client that
 panics once for two waiters.
 
 ## Network images
@@ -76,7 +77,8 @@ lane a load runs on needs no async runtime, and a load with no lanes fetches whe
 Each request limits its body to 256 MiB and lets its answer come from what the host keeps on the disk,
 an old one first (`Keep::OldFirst`, ADR-0612); `ImageSource::keep` says otherwise for a picture whose
 address holds a token.
-`network_loads_fetch_with_the_callers_client_and_recover_after_errors` covers recovery after
+`tests/network_load.rs` (`decode_error_then_recovery`, `no_lanes`, `error_status`,
+`failed_request`, `a_client_that_panics`, `handed_over`) covers recovery after
 invalid image bytes, no lanes, an error status, a failed request, a panicking client and a load
 handed over to the next request.
 
@@ -150,14 +152,19 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
   URL that answers another image) keeps the entry and answers it, as an entry keyed by its path
   or URL already does until it is evicted.
 
-`image_requests_share_one_entry_per_source` pins this in its cases
-`a request keeps the size it answers`, `joined requests decode once at their largest`,
-`a covered request`, `an upgrade decodes from the kept bytes`, `an upgrade after pressure`,
-`pressure during an upgrade`, `one upgrade in flight`, `a request late for every upgrade`,
-`a request that left`, `a failed upgrade`, `an upgrade of another source size`,
-`an upgrade on one axis`, `the budget counts the kept bytes`, `kept bytes and another entry`,
-`a decode of the whole source`, `a decode over the budget`, `pressure drops every entry's bytes`,
-`a source in memory` and `a hit and the eviction order`.
+`tests/sized_entries.rs` pins this (`a_request_keeps_the_size_it_answers`,
+`joined_requests_decode_once_at_their_largest`, `a_covered_request_loads_nothing`,
+`an_upgrade_decodes_from_the_kept_bytes`, `an_upgrade_after_pressure_reads_again`,
+`pressure_during_an_upgrade_keeps_its_bytes_out`,
+`one_upgrade_in_flight_and_the_late_request_upgrades_after_it`,
+`a_request_late_for_every_upgrade_is_still_served`,
+`a_request_that_left_does_not_size_the_decode`, `a_failed_upgrade_keeps_the_entry`,
+`an_upgrade_of_another_source_size_keeps_the_entry`,
+`an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis`,
+`the_budget_counts_the_kept_bytes`, `kept_bytes_never_evict_another_entry`,
+`a_decode_of_the_whole_source_keeps_no_bytes`, `a_decode_over_the_budget_evicts_nothing`,
+`pressure_drops_the_bytes_of_every_entry_from_the_total`,
+`a_source_in_memory_is_charged_its_bytes_once`, `a_hit_moves_only_the_entry_it_serves`).
 
 ## Decoded images are kept, shared and cancelled by their cache
 
@@ -252,9 +259,14 @@ bytes they decoded.
 
 `asset_images_share_their_runtimes_cache_until_memory_pressure` (in `flui-widgets`) pins one
 cache per UI runtime and the runtime trimming it.
-`decoded_images_stay_within_their_byte_budget_and_give_back_under_pressure`
-pins byte eviction, the over-budget image and both pressure levels.
-`image_loads_run_on_their_lanes_and_survive_the_requests_that_leave` pins the
+`tests/image_load.rs` (`budget_evicts_the_least_recently_used_image`,
+`an_image_over_the_budget_is_returned_but_not_kept`,
+`moderate_pressure_trims_to_half_the_budget`, `critical_pressure_drops_every_image`)
+pins byte eviction, the over-budget image and both pressure levels, and its
+lane and cancellation tests (`loads_on_the_given_lanes`,
+`a_request_that_leaves_does_not_cancel_the_load_for_the_rest`,
+`a_load_whose_request_left_is_taken_over`,
+`a_cancelled_load_never_reaches_the_decoder`, and their siblings) pin the
 lanes, sharing, handover and cancellation.
 `an_image_request_lives_exactly_as_long_as_someone_waits_for_it` pins coalescing
 onto one HTTP connection, which stays open while one waiter remains and closes
@@ -271,7 +283,9 @@ waiting behind a running decode, the earlier-admitted network load goes first)
 and `loads_past_admission_are_bounded_by_count` (one decode thread: while a
 decode holds its slot only three more requests go out, and the next starts
 when it returns).
-`a_load_waiting_for_its_load_slot_holds_no_place_on_the_io_lane` (one decode
+In `tests/network_load.rs`, `spawned_once_its_slot_is_freed`, `no_room_leads_here`,
+`shutting_down_refuses_the_lead` and `shutting_down_refuses_a_long_queue_in_turn`
+pin slot queueing (one decode
 thread: six held loads put four tasks on the IO lane, a freed slot spawns the
 next; lanes with no room park the run for the subscriber polled first, even
 when the lead is never polled again; lanes shutting down refuse only the lead,

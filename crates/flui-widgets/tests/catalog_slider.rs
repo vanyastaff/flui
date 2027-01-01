@@ -113,8 +113,9 @@ fn key(t: &mut Tester, named: NamedKey) -> bool {
     down(t, &Key::Named(named))
 }
 
-#[test]
-pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapping() {
+mod slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapping {
+    use super::*;
+
     fn check(space: Constrain) {
         let log = Proposals::default();
         let mut t = mount(space, standard(&log));
@@ -132,12 +133,18 @@ pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapp
         );
         t.finish();
     }
+
+    #[test]
     fn tight_case() {
         check(Constrain::tight(Size::new(80.5, 18.25)));
     }
+
+    #[test]
     fn loose_case() {
         check(Constrain::loose(Size::new(80.5, 18.25)));
     }
+
+    #[test]
     fn unbounded_case() {
         let log = Proposals::default();
         let mut t = mount(
@@ -147,14 +154,6 @@ pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapp
         assert_eq!(slider_size(&mut t), Size::new(160.0, 32.0));
         t.finish();
     }
-    crate::common::cases::run_cases(
-        "slider allocated geometry",
-        &[
-            ("tight_fractional", tight_case),
-            ("loose_fractional", loose_case),
-            ("unbounded_preference", unbounded_case),
-        ],
-    );
 }
 
 #[test]

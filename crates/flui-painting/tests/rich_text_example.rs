@@ -48,6 +48,7 @@ fn text_ctx() -> flui_painting::TextContext {
 // ============================================================================
 
 /// Demonstrates mixed LTR/RTL text.
+#[test]
 pub(crate) fn example_bidirectional_text() {
     // Mixed English and Hebrew
     let mixed_text = "Hello שלום World עולם";

@@ -30,7 +30,7 @@ post-frame retirement. Outside a frame it establishes that custody for the
 notification; nested owner execution inherits it and restores the enclosing
 receipt on return. A caught observer panic therefore cannot make subsequent
 cleanup appear healthy. The next independent operation retires normally.
-`observer_delivery_contract` checks delivery order and containment recovery.
+`tests/observer_delivery.rs` checks delivery order and containment recovery.
 order, containment recovery, opt-in collection and automatic timing delivery.
 
 ### Scheduler storage belongs to one UI owner
@@ -43,7 +43,7 @@ UI captures (ADR-0175). Callback invocation and outgoing retirement occur
 after owner-state borrows end. Earlier failure examples below describe locks
 in the retired implementation; the current equivalent boundary is a borrow.
 
-`owner_callback_contract` pins owner-local captures, public callback reentry
+`tests/owner_callbacks.rs` pins owner-local captures, public callback reentry
 and stale post-frame handle refusal. `wake_in_flight_releases_owner_storage`
 pins owner retirement while a platform wake hook remains in flight.
 
@@ -541,10 +541,10 @@ already unwinding aborts, as in std. On successful delivery, initial-envelope
 retirement happens after active bookkeeping closes; if retirement panics, its
 error resumes after the compensation envelope is destroyed the same way.
 A hookless request never acknowledges
-debt. `coalesced_wake_delivery_recovery` exercises repeated requests, cloned task
+debt. `tests/wake_delivery.rs` exercises repeated requests, cloned task
 wakers, overlapping receipts, missing hooks, reentry, competing failures and the next
 operation. Its `reentrant_hook_replacement_delivers_the_current_hook_after_failure`
-row covers replacement on both scheduling and task wakes;
+test covers replacement on both scheduling and task wakes;
 `initial_hook_retirement_destroys_the_compensating_envelope_on_failure` covers
 competing capture retirement and the next operation. Hooks must still only wake
 the owner, never drive a frame inline.
@@ -616,8 +616,8 @@ A cancelled pending `FrameCompletionFuture` can itself own the final executor
 waker. Its state destructor destroys that envelope, during an unrelated unwind
 too; a destructor that panics while the thread unwinds aborts, as in std
 (ADR-0281).
-`completion_wake_ownership_and_recovery`, a row of
-`end_of_frame_demand_matrix`, isolates normal/aborted/failed-pipeline delivery,
+`completion_wake_ownership_and_recovery` (in `tests/frame_completion_recovery.rs`,
+alongside `tests/end_of_frame_lifecycle.rs`) isolates normal/aborted/failed-pipeline delivery,
 post-frame failure, teardown and existing unwind, successful envelope retention,
 ordinary retirement, competing opaque payloads and telemetry, pending cancellation
 and a next independent frame through the consumer API.
@@ -695,13 +695,12 @@ after closing its presentations and before resuming any earlier failure.
 During an existing unwind the values are still destroyed, under containment, the same rule
 `TaskToken`'s `Drop` states.
 
-**Tests:** `owner_local_task_matrix` in
-`crates/flui-testing/tests/async_driver.rs` (`owner_local_future_completes_after_a_worker_wake`,
+**Tests:** `crates/flui-testing/tests/async_driver.rs` (`owner_local_future_completes_after_a_worker_wake`,
 `late_completion_after_ui_runtime_drop_drops_captures_on_the_owner`,
 `a_leaked_async_driver_holds_no_task_after_the_ui_runtime`);
 `retirement_destroys_the_tail_and_keeps_the_first_panic` and
 `retirement_destroys_failed_callback_tail_and_closes_the_queue` here;
-`async_driver_unwind_matrix` covers reentrant callback destruction, sibling wakes,
+`tests/async_driver_unwind.rs` covers reentrant callback destruction, sibling wakes,
 eager-poll retirement and foreign-owner rejection without consuming frame demand;
 `frame_waker_wakes_the_ui_runtime_from_a_worker` in `flui-runtime`.
 
@@ -772,8 +771,8 @@ user's own `poll` locals, or multiple fields of an ordinary opaque destructor,
 remain subject to Rust's abort behavior.
 
 Spawn establishes its token before invoking the frame hook: a failing hook
-therefore cancels the task whose token could not be returned. The public
-`async_driver_unwind_matrix` runs twelve cases in child processes, covering
+therefore cancels the task whose token could not be returned.
+`tests/async_driver_unwind.rs` runs cases in child processes, covering
 lazy/eager poll failures with zero, one and two hostile destructors, stale
 self-wakes, sibling progress, unwind cancellation, retirement failure,
 nested cancellation and both spawn-hook rollback paths.
@@ -805,7 +804,7 @@ Every task retains one `Waker` from spawn through retirement; `poll_ready`
 clones it instead of allocating a fresh `Arc<TaskWaker>` per poll. The waker
 holds a `Weak<Inner>`, so its copies cannot retain the driver or its futures.
 A completed or cancelled task's old wakers remain inert through the existing
-live-slot and cancellation checks. The public `task_waker_lifecycle` table
+live-slot and cancellation checks. `tests/async_driver_waker.rs`
 covers eager and lazy spawn, repeated-poll identity, cloned-waker coalescing,
 completion, cancellation, the next task, and destruction of a driver whose
 pending future exported its waker.

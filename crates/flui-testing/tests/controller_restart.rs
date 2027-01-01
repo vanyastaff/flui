@@ -20,7 +20,8 @@ use flui_widgets::SizedBox;
 /// One frame's worth of virtual time at 20ms — five of these span the 100ms run.
 const FRAME: Duration = Duration::from_millis(20);
 
-pub(crate) fn widget_registry_adoption_preserves_its_driver_on_refusal() {
+#[test]
+fn widget_registry_adoption_preserves_its_driver_on_refusal() {
     use flui_animation::VsyncRegistrationError;
     let current = Vsync::new();
     let mut laid = lay_out_animated(
@@ -79,7 +80,8 @@ fn idle_with(vsync: &Vsync) -> LaidOut {
     laid
 }
 
-pub(crate) fn adopting_a_registry_revokes_the_previous_driver_binding() {
+#[test]
+fn adopting_a_registry_revokes_the_previous_driver_binding() {
     let old_registry = Vsync::new();
     let mut laid = idle_with(&old_registry);
     let current = Vsync::new();
@@ -106,7 +108,8 @@ pub(crate) fn adopting_a_registry_revokes_the_previous_driver_binding() {
     );
 }
 
-pub(crate) fn starting_an_idle_bound_controller_requests_its_first_frame() {
+#[test]
+fn starting_an_idle_bound_controller_requests_its_first_frame() {
     let vsync = Vsync::new();
     let mut laid = idle_with(&vsync);
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
@@ -131,7 +134,8 @@ pub(crate) fn starting_an_idle_bound_controller_requests_its_first_frame() {
     assert_eq!(owner.controller().value(), 1.0);
 }
 
-pub(crate) fn second_run_ticks_from_its_own_start_not_a_stale_anchor() {
+#[test]
+fn second_run_ticks_from_its_own_start_not_a_stale_anchor() {
     let vsync = Vsync::new();
     let mut laid = idle_with(&vsync);
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));

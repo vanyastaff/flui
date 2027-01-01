@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
+- **Revised:** 2027-01-01: Verification names `crates/flui-view/tests/lifecycle_panic_containment.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only the sentence retaining a competing wake payload without running its destructor: the
   payload is discarded under containment (`discard_payload`).
@@ -52,7 +53,8 @@ force; this decision supplies their retirement failure ordering.
 
 ## Verification
 
-FutureBuilder and StreamBuilder rows in `lifecycle_panic_containment_matrix`
+FutureBuilder and StreamBuilder tests in `crates/flui-view/tests/lifecycle_panic_containment.rs`
+(`support/async_snapshot_recovery.rs`)
 exercise old retirement alone, competing old/new values, retirement plus wake
 failure, and real eager state disposal. Delayed producer rows observe the
 committed incoming value on a build without test-induced dirtiness, then replace

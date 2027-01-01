@@ -112,102 +112,120 @@ fn assert_overflow<T: std::fmt::Debug>(result: Result<T, SimulationError>) {
     );
 }
 
+#[test]
 fn mass_nan() {
     assert_not_finite(
         SpringDescription::try_new(f64::NAN, 1.0, 1.0),
         SimulationParameter::Mass,
     );
 }
+#[test]
 fn mass_zero() {
     assert_refused(
         SpringDescription::try_new(0.0, 1.0, 1.0),
         SimulationParameter::Mass,
     );
 }
+#[test]
 fn stiffness_infinite() {
     assert_not_finite(
         SpringDescription::try_new(1.0, f64::INFINITY, 1.0),
         SimulationParameter::Stiffness,
     );
 }
+#[test]
 fn stiffness_negative() {
     assert_refused(
         SpringDescription::try_new(1.0, -100.0, 1.0),
         SimulationParameter::Stiffness,
     );
 }
+#[test]
 fn damping_zero_never_rests() {
     assert_refused(
         SpringDescription::try_new(1.0, 100.0, 0.0),
         SimulationParameter::Damping,
     );
 }
+#[test]
 fn damping_negative() {
     assert_refused(
         SpringDescription::try_new(1.0, 100.0, -1.0),
         SimulationParameter::Damping,
     );
 }
+#[test]
 fn frequency_overflows() {
     assert_overflow(SpringDescription::try_new(1e-300, 1e300, 1.0));
 }
+#[test]
 fn damping_ratio_overflows() {
     assert_overflow(SpringDescription::try_new(1e-300, 1e-300, 1e300));
 }
+#[test]
 fn duration_zero() {
     assert_refused(
         SpringDescription::with_duration_and_bounce(Duration::ZERO, 0.0),
         SimulationParameter::Duration,
     );
 }
+#[test]
 fn bounce_one_is_undamped() {
     assert_refused(
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), 1.0),
         SimulationParameter::Bounce,
     );
 }
+#[test]
 fn bounce_above_one() {
     assert_refused(
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), 2.0),
         SimulationParameter::Bounce,
     );
 }
+#[test]
 fn bounce_minus_one() {
     assert_refused(
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), -1.0),
         SimulationParameter::Bounce,
     );
 }
+#[test]
 fn bounce_nan() {
     assert_not_finite(
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), f64::NAN),
         SimulationParameter::Bounce,
     );
 }
+#[test]
 fn response_zero() {
     assert_refused(
         SpringDescription::with_response_and_damping(Duration::ZERO, 1.0),
         SimulationParameter::Duration,
     );
 }
+#[test]
 fn damping_fraction_negative() {
     assert_refused(
         SpringDescription::with_response_and_damping(Duration::from_millis(300), -0.5),
         SimulationParameter::DampingFraction,
     );
 }
+#[test]
 fn damping_fraction_zero() {
     assert_refused(
         SpringDescription::with_response_and_damping(Duration::from_millis(300), 0.0),
         SimulationParameter::DampingFraction,
     );
 }
+#[test]
 fn response_overflows() {
     assert_overflow(SpringDescription::with_response_and_damping(
         Duration::from_nanos(1),
         1e300,
     ));
 }
+#[test]
 fn damping_ratio_refusal_does_not_unwind() {
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 0.0] {
         for (mass, stiffness, ratio, parameter) in [
@@ -235,6 +253,7 @@ fn damping_ratio_refusal_does_not_unwind() {
     assert!(simulation.is_done(10.0));
 }
 
+#[test]
 fn all_spring_constructors_refuse_nonfinite_parameters() {
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for (mass, stiffness, damping, parameter) in [
@@ -257,12 +276,14 @@ fn all_spring_constructors_refuse_nonfinite_parameters() {
         );
     }
 }
+#[test]
 fn simulation_start_nan() {
     assert_not_finite(
         SpringSimulation::try_new(spring(10.0, 1.0), f64::NAN, 0.0, 0.0, Tolerance::DEFAULT),
         SimulationParameter::Position,
     );
 }
+#[test]
 fn simulation_end_infinite() {
     assert_not_finite(
         SpringSimulation::try_new(
@@ -275,12 +296,14 @@ fn simulation_end_infinite() {
         SimulationParameter::Position,
     );
 }
+#[test]
 fn simulation_velocity_nan() {
     assert_not_finite(
         SpringSimulation::try_new(spring(10.0, 1.0), 0.0, 1.0, f64::NAN, Tolerance::DEFAULT),
         SimulationParameter::Velocity,
     );
 }
+#[test]
 fn simulation_displacement_overflows() {
     assert_overflow(SpringSimulation::try_new(
         spring(10.0, 1.0),
@@ -291,50 +314,9 @@ fn simulation_displacement_overflows() {
     ));
 }
 
-#[test]
-fn spring_constructors_refuse_outside_the_admitted_domain() {
-    crate::run_table(&[
-        ("mass nan", mass_nan),
-        ("mass zero", mass_zero),
-        ("stiffness infinite", stiffness_infinite),
-        ("stiffness negative", stiffness_negative),
-        ("damping zero never rests", damping_zero_never_rests),
-        ("damping negative", damping_negative),
-        ("frequency overflows", frequency_overflows),
-        ("damping ratio overflows", damping_ratio_overflows),
-        ("duration zero", duration_zero),
-        ("bounce one is undamped", bounce_one_is_undamped),
-        ("bounce above one", bounce_above_one),
-        ("bounce minus one", bounce_minus_one),
-        ("bounce nan", bounce_nan),
-        ("response zero", response_zero),
-        ("damping fraction negative", damping_fraction_negative),
-        ("damping fraction zero", damping_fraction_zero),
-        ("response overflows", response_overflows),
-        (
-            "damping ratio refusal does not unwind",
-            damping_ratio_refusal_does_not_unwind,
-        ),
-        (
-            "all spring constructors refuse nonfinite parameters",
-            all_spring_constructors_refuse_nonfinite_parameters,
-        ),
-        ("simulation start nan", simulation_start_nan),
-        ("simulation end infinite", simulation_end_infinite),
-        ("simulation velocity nan", simulation_velocity_nan),
-        (
-            "simulation displacement overflows",
-            simulation_displacement_overflows,
-        ),
-        (
-            "refusal messages name the admitted range",
-            refusal_messages_name_the_admitted_range,
-        ),
-    ]);
-}
-
 /// An out-of-range refusal names the range its parameter admits; a
 /// non-finite one says only that the input is not finite.
+#[test]
 fn refusal_messages_name_the_admitted_range() {
     let message = |error: SimulationError| error.to_string();
     let unit = flui_animation::SpringCurve::try_new(
@@ -379,6 +361,7 @@ fn check_reference(zeta: f64, omega: f64, x0: f64, v0: f64, t: f64, x: f64, v: O
     }
 }
 
+#[test]
 fn underdamped_half() {
     check_reference(
         0.5,
@@ -408,6 +391,7 @@ fn underdamped_half() {
         Some(-0.0538548061605957),
     );
 }
+#[test]
 fn critical() {
     check_reference(
         1.0,
@@ -437,6 +421,7 @@ fn critical() {
         Some(2.03002924854919),
     );
 }
+#[test]
 fn overdamped() {
     check_reference(
         2.0,
@@ -466,6 +451,7 @@ fn overdamped() {
         Some(-0.346074592636829),
     );
 }
+#[test]
 fn lightly_damped_with_velocity() {
     check_reference(
         0.2,
@@ -477,6 +463,7 @@ fn lightly_damped_with_velocity() {
         Some(2.62367533686863),
     );
 }
+#[test]
 fn perceptual_half_second() {
     check_reference(
         0.7,
@@ -488,6 +475,7 @@ fn perceptual_half_second() {
         Some(1.52626471111652),
     );
 }
+#[test]
 fn critical_compose_default() {
     check_reference(
         1.0,
@@ -499,6 +487,7 @@ fn critical_compose_default() {
         Some(10.8156746718564),
     );
 }
+#[test]
 fn continuous_through_critical() {
     check_reference(0.999, 10.0, 1.0, 0.0, 0.3, 0.198699920833023, None);
     check_reference(1.0 - 1e-6, 10.0, 1.0, 0.0, 0.3, 0.199147825387572, None);
@@ -506,10 +495,12 @@ fn continuous_through_critical() {
     check_reference(1.0 + 1e-6, 10.0, 1.0, 0.0, 0.3, 0.199148721554790, None);
     check_reference(1.001, 10.0, 1.0, 0.0, 0.3, 0.199596088409306, None);
 }
+#[test]
 fn overdamped_large_time_stays_finite() {
     check_reference(3.0, 100.0, 1.0, 0.0, 3.0, 4.56068935005893e-23, None);
     check_reference(50.0, 1000.0, 1.0, 0.0, 10.0, 3.68342164948964e-44, None);
 }
+#[test]
 fn heavy_damping_keeps_its_slow_root() {
     // λs = −ω/(ζ + √(ζ² − 1)) ≈ −ω/(2ζ): the spring still moves.
     for zeta in [1e6, 1e8, 1e12] {
@@ -519,27 +510,6 @@ fn heavy_damping_keeps_its_slow_root() {
         assert_close("slow root", sim.x(1.0), expected);
         assert_ne!(sim.x(1.0), sim.x(0.0), "ζ = {zeta} must not freeze");
     }
-}
-
-#[test]
-fn spring_matches_analytic_reference() {
-    crate::run_table(&[
-        ("underdamped half", underdamped_half),
-        ("critical", critical),
-        ("overdamped", overdamped),
-        ("lightly damped with velocity", lightly_damped_with_velocity),
-        ("perceptual half second", perceptual_half_second),
-        ("critical compose default", critical_compose_default),
-        ("continuous through critical", continuous_through_critical),
-        (
-            "overdamped large time stays finite",
-            overdamped_large_time_stays_finite,
-        ),
-        (
-            "heavy damping keeps its slow root",
-            heavy_damping_keeps_its_slow_root,
-        ),
-    ]);
 }
 
 // --- perceptual parameterizations ----------------------------------------
@@ -556,27 +526,21 @@ fn matches_published(duration_ms: u64, bounce: f64, stiffness: f64, damping: f64
         assert_close("perceptual", a.x(t), b.x(t));
     }
 }
+#[test]
 fn half_second_bounce_three_tenths() {
     matches_published(500, 0.3, 157.913670417430, 17.5929188601028);
 }
+#[test]
 fn half_second_no_bounce() {
     matches_published(500, 0.0, 157.913670417430, 25.1327412287183);
 }
+#[test]
 fn three_tenths_bounce_three_tenths() {
     matches_published(300, 0.3, 438.649084492860, 29.3215314335047);
 }
+#[test]
 fn one_second_bounce_half() {
     matches_published(1000, 0.5, 39.4784176043574, TAU);
-}
-
-#[test]
-fn perceptual_springs_match_published_conversions() {
-    crate::run_table(&[
-        ("half second bounce 0.3", half_second_bounce_three_tenths),
-        ("half second no bounce", half_second_no_bounce),
-        ("0.3 s bounce 0.3", three_tenths_bounce_three_tenths),
-        ("one second bounce 0.5", one_second_bounce_half),
-    ]);
 }
 
 fn perceptual(bounce: f64) -> SpringDescription {
@@ -588,17 +552,20 @@ fn x_at(spring: SpringDescription, t: f64) -> f64 {
         .expect("simulation")
         .x(t)
 }
+#[test]
 fn bounce_sign_selects_the_regime() {
     assert_eq!(perceptual(-0.5).spring_type(), SpringType::Overdamped);
     assert_eq!(perceptual(0.0).spring_type(), SpringType::CriticallyDamped);
     assert_eq!(perceptual(0.5).spring_type(), SpringType::Underdamped);
 }
+#[test]
 fn damping_is_continuous_at_zero_bounce() {
     for t in [0.05, 0.2] {
         let gap = (x_at(perceptual(-1e-9), t) - x_at(perceptual(1e-9), t)).abs();
         assert!(gap < 1e-8, "discontinuity {gap} at t = {t}");
     }
 }
+#[test]
 fn more_bounce_overshoots_further() {
     // Lower ζ ⇒ the displacement falls faster early on.
     let samples: Vec<f64> = [-0.6, -0.3, 0.0, 0.3, 0.6]
@@ -610,6 +577,7 @@ fn more_bounce_overshoots_further() {
         "x(0.1) must decrease with bounce: {samples:?}"
     );
 }
+#[test]
 fn response_form_equals_duration_form() {
     for bounce in [0.0, 0.25, 0.9] {
         let response =
@@ -617,28 +585,6 @@ fn response_form_equals_duration_form() {
                 .expect("admitted response spring");
         assert_eq!(response, perceptual(bounce), "bounce {bounce}");
     }
-}
-
-#[test]
-fn perceptual_branches_are_consistent() {
-    crate::run_table(&[
-        (
-            "bounce sign selects the regime",
-            bounce_sign_selects_the_regime,
-        ),
-        (
-            "damping is continuous at zero bounce",
-            damping_is_continuous_at_zero_bounce,
-        ),
-        (
-            "more bounce overshoots further",
-            more_bounce_overshoots_further,
-        ),
-        (
-            "response form equals duration form",
-            response_form_equals_duration_form,
-        ),
-    ]);
 }
 
 // --- time domain -----------------------------------------------------------
@@ -666,6 +612,7 @@ fn assert_time_domain(sim: &dyn Simulation, start: f64, velocity: f64, end: f64)
     }
     assert!(done, "must rest within 20 s");
 }
+#[test]
 fn spring_edges() {
     for zeta in [0.3, 1.0, 3.0] {
         let sim =
@@ -674,10 +621,12 @@ fn spring_edges() {
         assert_time_domain(&sim, 3.0, -4.0, 10.0);
     }
 }
+#[test]
 fn friction_edges() {
     let sim = FrictionSimulation::try_new(0.135, 5.0, 300.0, Tolerance::DEFAULT).expect("friction");
     assert_time_domain(&sim, 5.0, 300.0, 5.0 - 300.0 / 0.135_f64.ln());
 }
+#[test]
 fn bouncing_edges() {
     let bounds = SimulationBounds::try_new(0.0, 100.0).expect("bounds");
     let sim = BouncingScrollSimulation::try_new(
@@ -690,15 +639,6 @@ fn bouncing_edges() {
     )
     .expect("bouncing");
     assert_time_domain(&sim, 90.0, 2000.0, 100.0);
-}
-
-#[test]
-fn simulation_time_domain_edges() {
-    crate::run_table(&[
-        ("spring", spring_edges),
-        ("friction", friction_edges),
-        ("bouncing", bouncing_edges),
-    ]);
 }
 
 // --- properties --------------------------------------------------------------
@@ -868,10 +808,12 @@ fn animated_spring() -> SpringDescription {
         .expect("admitted spring")
 }
 
+#[test]
 fn refuses_non_finite_initial_value() {
     assert!(AnimatedValue::try_new(f64::NAN, animated_spring()).is_err());
     assert!(AnimatedValue::try_new(f64::INFINITY, animated_spring()).is_err());
 }
+#[test]
 fn refused_target_leaves_the_value_unchanged() {
     let mut value = AnimatedValue::try_new(0.0_f64, animated_spring()).expect("finite");
     value.animate_to(100.0).expect("finite target");
@@ -886,6 +828,7 @@ fn refused_target_leaves_the_value_unchanged() {
     assert!(value.is_settled());
     assert_eq!(value.value(), 100.0);
 }
+#[test]
 fn retarget_after_rest_starts_still_at_the_old_target() {
     let mut value = AnimatedValue::try_new(0.0_f64, animated_spring()).expect("finite");
     value.animate_to(10.0).expect("finite target");
@@ -899,6 +842,7 @@ fn retarget_after_rest_starts_still_at_the_old_target() {
         "starts at rest, not with leftover velocity: {early}"
     );
 }
+#[test]
 fn retarget_preserves_velocity() {
     // Midway toward 100, retarget to 0: momentum carries the value further
     // toward 100 before the new spring pulls it back.
@@ -913,25 +857,6 @@ fn retarget_preserves_velocity() {
         "{} should overshoot past {position}",
         value.value()
     );
-}
-
-#[test]
-fn animated_value_never_latches_non_finite() {
-    crate::run_table(&[
-        (
-            "refuses non finite initial value",
-            refuses_non_finite_initial_value,
-        ),
-        (
-            "refused target leaves the value unchanged",
-            refused_target_leaves_the_value_unchanged,
-        ),
-        (
-            "retarget after rest starts still at the old target",
-            retarget_after_rest_starts_still_at_the_old_target,
-        ),
-        ("retarget preserves velocity", retarget_preserves_velocity),
-    ]);
 }
 
 proptest! {
@@ -977,6 +902,14 @@ fn assert_finite_and_resting(label: &str, sim: &SpringSimulation) {
 
 /// `ω_d·t` passes `f64::MAX` long before an almost undamped, very stiff
 /// spring rests, so there is no motion to sample; one that rests sooner has it.
+///
+/// Red-check: take a spring whose phase is not finite at its rest.
+/// ```diff
+/// src/simulation.rs
+/// -            representable(damped_omega * rest_secs)?;
+/// +            let _ = damped_omega;
+/// ```
+#[test]
 fn phase_past_f64_range() {
     let spring =
         SpringDescription::with_damping_ratio(1.0, 1e308, 1e-308).expect("admitted spring");
@@ -991,6 +924,7 @@ fn phase_past_f64_range() {
 }
 
 /// The signed coefficients cancel, but their absolute sum overflows.
+#[test]
 fn rest_envelope_past_f64_range() {
     let spring = SpringDescription::with_damping_ratio(1.0, 1.0, 1.0).expect("admitted spring");
     let sim = SpringSimulation::try_new(spring, 1e308, 0.0, -1e308, Tolerance::DEFAULT)
@@ -1000,6 +934,7 @@ fn rest_envelope_past_f64_range() {
 }
 
 /// The displacement is finite but `end + displacement` is not.
+#[test]
 fn position_past_f64_range() {
     let spring = SpringDescription::with_damping_ratio(1.0, 1e-6, 1.0).expect("admitted spring");
     let sim = SpringSimulation::try_new(spring, f64::MAX, f64::MAX, 1e307, Tolerance::DEFAULT)
@@ -1009,6 +944,7 @@ fn position_past_f64_range() {
 }
 
 /// Finite inputs do not imply representable trajectory coefficients.
+#[test]
 fn constructor_refuses_coefficient_overflow() {
     let spring = SpringDescription::with_damping_ratio(1.0, 1e308, 1.0).expect("admitted spring");
     assert_overflow(SpringSimulation::try_new(
@@ -1021,6 +957,7 @@ fn constructor_refuses_coefficient_overflow() {
 }
 
 /// Refused coefficients cannot displace an already admitted run.
+#[test]
 fn fling_with_overflowing_spring_preserves_the_admitted_run() {
     for damping_ratio in [1.0, 0.5] {
         assert_fling_refusal_preserves_run(damping_ratio);
@@ -1084,29 +1021,6 @@ fn assert_fling_refusal_preserves_run(damping_ratio: f64) {
     controller.tick_at(Duration::from_secs(1));
     assert_eq!(controller.value(), 1.1e308);
     assert!(next.is_complete());
-}
-
-/// Red-check: take a spring whose phase is not finite at its rest.
-/// ```diff
-/// src/simulation.rs
-/// -            representable(damped_omega * rest_secs)?;
-/// +            let _ = damped_omega;
-/// ```
-#[test]
-fn springs_at_the_edge_of_f64_stay_finite_and_rest() {
-    crate::run_table(&[
-        ("phase past f64 range", phase_past_f64_range),
-        ("rest envelope past f64 range", rest_envelope_past_f64_range),
-        ("position past f64 range", position_past_f64_range),
-        (
-            "constructor refuses coefficient overflow",
-            constructor_refuses_coefficient_overflow,
-        ),
-        (
-            "fling with overflowing spring preserves the admitted run",
-            fling_with_overflowing_spring_preserves_the_admitted_run,
-        ),
-    ]);
 }
 
 /// Any finite `f64` magnitude, either sign.

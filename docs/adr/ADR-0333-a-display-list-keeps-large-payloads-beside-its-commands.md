@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-14)
 - **Date:** 2026-11-14
+- **Revised:** 2027-01-01: Consequences and Confirmation name `crates/flui-painting/tests/recording.rs` directly.
 - **Supersedes:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   §3, in part: "fat payloads are boxed" and "`Path` is one pointer", with the `size_of::<Path>()`
   assertion. §3's two other assertions (`DrawOp` at most 112 bytes, `RecordedOp` at most 120)
@@ -98,7 +99,7 @@ const _: () = assert!(size_of::<RecordedOp>() <= 120);
 
 - Good, because a command is 120 bytes and the op 112, with nothing boxed: the assertions hold.
 - Good, because a repaint into a warm list allocates nothing for its payloads, as it did when they
-  were inline and as option 1 cannot (`recording_contract::re_recording_a_warm_list_with_payloads_allocates_nothing`).
+  were inline and as option 1 cannot (`recording::re_recording_a_warm_list_with_payloads_allocates_nothing` in `crates/flui-painting/tests/recording.rs`).
 - Good, because the retained-scene costs fall, measured over the boxless inline form: the
   `allocated_bytes` of `list_10k_scroll_one_screen` by 1.4 %, of `full_reassemble` by 4.6 %, of
   `label_change_*` by 1.9 % and of `caret_blink_in_10k_list` by 14 %; the control rows' bytes fall
@@ -121,7 +122,7 @@ const _: () = assert!(size_of::<RecordedOp>() <= 120);
 - The compiler: the two `const` assertions; `StoredPayload` and `Payload`'s sealing trait are
   private, so a payload is reached only through a command; `DrawOp::map_payloads`,
   `DrawOp::payload_index` and `DrawOp::is_finite` match with no wildcard.
-- `recording_contract` (`crates/flui-painting/tests/main.rs`):
+- `crates/flui-painting/tests/recording.rs`:
   `re_recording_a_warm_list_with_payloads_allocates_nothing` (counts the blocks a second recording
   into a cleared list asks for: zero; it fails when `clear` lets the payload room go),
   `appended_payloads_follow_their_commands` (the shared card is one entry; after `append` and

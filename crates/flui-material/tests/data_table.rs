@@ -102,7 +102,8 @@ fn finish_with_its_checkboxes_named(mut t: Tester) {
 /// — the full triple, proven on a mounted tree (the theme-vs-default and
 /// widget-vs-theme halves are already unit-tested in isolation against
 /// `resolve_style`; this closes the loop end to end).
-pub fn widget_override_beats_theme_beats_default_on_a_mounted_tree() {
+#[test]
+fn widget_override_beats_theme_beats_default_on_a_mounted_tree() {
     let mut theme = ThemeData::light();
     theme.data_table_theme = Some(DataTableThemeData {
         heading_row_height: Some(80.0),
@@ -146,7 +147,8 @@ fn table_cell_insets(theme_margin: Option<f64>, widget_margin: Option<f64>) -> [
     insets
 }
 
-pub fn themed_checkbox_margin_matches_the_same_widget_margin() {
+#[test]
+fn themed_checkbox_margin_matches_the_same_widget_margin() {
     let themed = table_cell_insets(Some(13.0), None);
     let overridden = table_cell_insets(None, Some(13.0));
     assert_eq!(
@@ -156,7 +158,8 @@ pub fn themed_checkbox_margin_matches_the_same_widget_margin() {
     assert_eq!(themed, [24.0, 24.0, 44.0]);
 }
 
-pub fn checkbox_margin_override_beats_the_theme_without_changing_default_spacing() {
+#[test]
+fn checkbox_margin_override_beats_the_theme_without_changing_default_spacing() {
     assert_eq!(table_cell_insets(Some(13.0), Some(7.0)), [24.0, 24.0, 32.0]);
     assert_eq!(table_cell_insets(None, None), [12.0, 12.0, 54.0]);
 }
@@ -165,7 +168,8 @@ pub fn checkbox_margin_override_beats_the_theme_without_changing_default_spacing
 /// checkbox sits its start margin in from that edge, a text label its start
 /// padding, and a numeric label its end padding in from the other edge. In RTL
 /// every inset lands on the mirrored side.
-pub fn a_data_table_lays_out_from_the_reading_start_edge() {
+#[test]
+fn a_data_table_lays_out_from_the_reading_start_edge() {
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::widgets::Directionality;
 
@@ -242,7 +246,8 @@ pub fn a_data_table_lays_out_from_the_reading_start_edge() {
 /// rows — it never clears them, even though the checkbox's own naive
 /// tap-cycle would suggest otherwise. A broken `someChecked ||` (e.g.
 /// dropped, or `&&`) flips this assertion.
-pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
+#[test]
+fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
     let log = Rc::new(RefCell::new(Vec::new()));
     let selected_recorder = Rc::clone(&log);
     let unselected_recorder = Rc::clone(&log);
@@ -280,7 +285,8 @@ pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
 /// checkbox it does not let the user change, named and counted like the others. The English
 /// rows read the strings with no `Localizations` above the table and under the
 /// `Localizations` an application installs.
-pub fn the_checkboxes_are_named_in_the_ambient_language() {
+#[test]
+fn the_checkboxes_are_named_in_the_ambient_language() {
     use flui_sdk::platform::Locale;
     use flui_sdk::view::ViewExt;
     use flui_sdk::widgets::Localizations;
@@ -333,7 +339,8 @@ pub fn the_checkboxes_are_named_in_the_ambient_language() {
     }
 }
 
-pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking() {
+#[test]
+fn a_data_row_min_height_above_default_expands_max_height_without_panicking() {
     let table = DataTable::new(
         vec![text_column("Name")],
         vec![DataRow::new(vec![text_cell("Ada")])],
@@ -356,7 +363,8 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
 
 /// Among rows that can be selected, one that cannot has the colour of a disabled row, with the
 /// column of checkboxes and without it. In a table of which none can, no row is disabled.
-pub fn a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too() {
+#[test]
+fn a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too() {
     let disabled = Color::rgb(1, 2, 3);
     for (shows_checkboxes, selectable) in [(true, true), (false, true), (true, false)] {
         let color = WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
@@ -400,7 +408,8 @@ pub fn a_row_that_cannot_be_selected_is_disabled_without_checkboxes_too() {
 }
 
 /// A column after the first starts half the spacing in, and the last ends at the table's margin.
-pub fn a_later_column_starts_half_the_spacing_in() {
+#[test]
+fn a_later_column_starts_half_the_spacing_in() {
     let columns = ["Name", "Town"].map(text_column).to_vec();
     let rows = vec![DataRow::new(vec![text_cell("Ada"), text_cell("London")])];
     let table = DataTable::new(columns, rows)
@@ -417,7 +426,8 @@ pub fn a_later_column_starts_half_the_spacing_in() {
 
 /// Each builder of a look draws as the same field of the theme's `data_table_theme` does, and not
 /// as the default.
-pub fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
+#[test]
+fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
     type Build = fn(DataTable) -> DataTable;
     type Look = fn(&mut DataTableThemeData);
     let cases: [(&str, Build, Look); 12] = [
@@ -512,7 +522,8 @@ pub fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
 
 /// A selected row has the primary colour at 8%, and the others none. A divider is over each row but
 /// the first, or under every row when the table asks for a bottom border.
-pub fn a_selected_row_is_tinted_and_the_rows_are_divided() {
+#[test]
+fn a_selected_row_is_tinted_and_the_rows_are_divided() {
     let theme = ThemeData::light();
     let tint = theme.color_scheme.primary.with_opacity(0.08);
     let divider = theme.color_scheme.outline_variant;
@@ -551,7 +562,8 @@ pub fn a_selected_row_is_tinted_and_the_rows_are_divided() {
 
 /// The heading's checkbox shows whether none, some or all of the rows that can be selected are, and
 /// a tap on it calls the rows it changes.
-pub fn the_heading_checkbox_sums_up_the_rows() {
+#[test]
+fn the_heading_checkbox_sums_up_the_rows() {
     for (selected, state, calls) in [
         ([false, false], Checked::False, vec![(0, true), (1, true)]),
         ([true, false], Checked::Mixed, vec![(1, true)]),
@@ -581,7 +593,8 @@ pub fn the_heading_checkbox_sums_up_the_rows() {
 }
 
 /// A text wider than its column goes on in another line, in the heading and in a row.
-pub fn a_text_wider_than_its_column_wraps() {
+#[test]
+fn a_text_wider_than_its_column_wraps() {
     let long = "a text of several words";
     let column = text_column(long).column_width(TrackSize::Fixed(120.0));
     let row = DataRow::new(vec![text_cell(long)]);
@@ -600,7 +613,8 @@ pub fn a_text_wider_than_its_column_wraps() {
 }
 
 /// The log tells of rows that do not have a cell for each column, and of no others.
-pub fn only_rows_of_another_length_are_told_of() {
+#[test]
+fn only_rows_of_another_length_are_told_of() {
     let table = |cells: usize| {
         let cells = (0..cells).map(|_| text_cell("Ada")).collect();
         DataTable::new(vec![text_column("Name")], vec![DataRow::new(cells)])
@@ -626,7 +640,8 @@ pub fn only_rows_of_another_length_are_told_of() {
 /// -        given_heading_height.unwrap_or_else(|| grown(DEFAULT_HEADING_ROW_HEIGHT));
 /// +        given_heading_height.unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
 /// ```
-pub fn a_row_is_as_tall_as_its_wrapped_text() {
+#[test]
+fn a_row_is_as_tall_as_its_wrapped_text() {
     let long = "one two three four five six seven eight nine ten eleven twelve";
     let heading = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
     let table = || {
@@ -665,7 +680,8 @@ pub fn a_row_is_as_tall_as_its_wrapped_text() {
 /// -            .scroll_direction(Axis::Horizontal)
 /// +            .scroll_direction(Axis::Vertical)
 /// ```
-pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
+#[test]
+fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
     let sides = |t: &mut Tester| {
         let table = t.frame().only::<Mounted<RenderTable>>().expect("one table");
         let table = table.rect().expect("laid out");
@@ -705,7 +721,8 @@ pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
 /// -            .default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight);
 /// +            .default_vertical_alignment(TableCellVerticalAlignment::Middle);
 /// ```
-pub fn a_tap_at_the_edge_of_a_grown_row_selects_it() {
+#[test]
+fn a_tap_at_the_edge_of_a_grown_row_selects_it() {
     let selected = Rc::new(Cell::new(false));
     let told = Rc::clone(&selected);
     let long = "one two three four five six seven eight nine ten eleven twelve";

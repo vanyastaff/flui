@@ -50,6 +50,7 @@ fn assert_close(actual: [f32; 3], expected: [f32; 3], what: &str) {
 /// at its size and samples and their metadata within the payload's fractions. The
 /// base is the JPEG's own decode. A reduced decode reduces the map by the base's
 /// factor.
+#[test]
 pub(crate) fn a_gain_mapped_jpeg_keeps_its_map_and_metadata() {
     let one = GainMapMetadata::new(0.0, 2.0)
         .gain_min([-0.5; 3])
@@ -165,6 +166,7 @@ fn jpeg_end(jpeg: &[u8]) -> usize {
 /// larger than its base, a value out of range, a map applied in the alternate's
 /// colour space, and an Ultra HDR base that is the HDR rendition. A JPEG that names
 /// no map decodes SDR with nothing said.
+#[test]
 pub(crate) fn a_gain_map_outside_its_ranges_is_refused() {
     use flui_painting::paint::InvalidGainMap;
 
@@ -312,6 +314,7 @@ pub(crate) fn a_gain_map_outside_its_ranges_is_refused() {
     );
 }
 
+#[test]
 pub(crate) fn an_image_with_a_range_is_a_new_image_of_pixels() {
     use flui_painting::paint::{InvalidGainMap, Ktx2Format, Ktx2Image};
 
@@ -349,6 +352,7 @@ pub(crate) fn an_image_with_a_range_is_a_new_image_of_pixels() {
     }
 }
 
+#[test]
 pub(crate) fn a_refused_gain_map_keeps_its_base() {
     let metadata = GainMapMetadata::new(0.0, 2.0);
     let iso = gain_mapped_jpeg(

@@ -150,9 +150,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   runner's path, so a recording holds the change as a row
   (`a_scale_change_mid_recording_replays_to_the_same_decisions`). The runtime
   owns render/semantics and inherited-data publication; the driver cannot
-  mutate its internal source. `a_secondary_window_publishes_its_own_media_query`
-  and the two addressed semantics scale cases in `headless_frame_driver_matrix`
-  pin this path.
+  mutate its internal source. `a_secondary_window_publishes_its_own_media_query`,
+  `rescaling_a_secondary_window_updates_only_its_semantics_bounds` and
+  `rescaling_the_primary_window_updates_only_its_semantics_bounds` in
+  `tests/window_scale_factor.rs` pin this path.
 - **One `ManualClock` drives the UI runtime.** The UI runtime takes it as its
   `ClockSource`, so the frame-time origin, the gesture arena's deadlines and
   each presentation's `FrameClock` read it, and the pump reads a clone of it
@@ -586,7 +587,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   recording holds no wall time and every frame is a `UiRuntime::pump`. A
   finding is charged to the outermost node that shows it
   (`charge_to_outermost`), and an allowlist row that matches nothing fails the
-  gate (ADR-0321). Pinned by the `motion_gate_rules` table in `tests/main.rs`.
+  gate (ADR-0321). Pinned by `tests/motion_gate.rs`.
 - **A recording crosses the wire only through mirror types.**
   `flui_protocol::input_recording` declares the rows and header with pinned
   spellings, `flui-runtime` converts `InputRecord` rows to and from them
@@ -663,7 +664,7 @@ wake the runtime that replaced it.
 `starting_an_idle_bound_controller_requests_its_first_frame`,
 `adopting_a_registry_revokes_the_previous_driver_binding` and
 `widget_registry_adoption_preserves_its_driver_on_refusal` exercise public
-handles in `headless_frame_driver_matrix`.
+handles in `tests/controller_restart.rs`.
 
 ### Unique accessibility queries materialize only failure diagnostics
 
@@ -671,9 +672,9 @@ handles in `headless_frame_driver_matrix`.
 One matching node returns without collecting a temporary node vector. A second
 match establishes ambiguity, but the iterator is then exhausted to preserve
 every matching description in tree order. Missing subjects retain the complete
-reachable-tree diagnostic. The public
-`unique_queries_preserve_subjects_and_complete_failure_diagnostics` row in
-`headless_frame_driver_matrix` covers both selectors, unique and missing
+reachable-tree diagnostic.
+`unique_queries_preserve_subjects_and_complete_failure_diagnostics` in
+`tests/a11y_query.rs` covers both selectors, unique and missing
 subjects, and three distinguishable duplicates emitted in a different order.
 
 These queries inspect the raw root-reachable AccessKit update; they do not
@@ -712,16 +713,16 @@ each tracked layer at it.
 live render subtree after every frame. A composition root remains mounted while
 its child changes render type or a contained build failure installs an error
 view; a cached render ID would then point at the detached child. The
-`logical_render_root_tracks_replacement_and_build_recovery` row in
-`headless_frame_driver_matrix` checks healthy replacement, the rendered error
+`logical_render_root_tracks_replacement_and_build_recovery` in
+`tests/runtime_driver.rs` checks healthy replacement, the rendered error
 slot and recovery through the root's own rebuild handle.
 
 ### The conformance kit drops caught opaque panic payloads
 
 `Case::run` borrows its fixture and converts a caught panic into a named
 `CaseFailure`. After extracting string diagnostics, it drops the opaque
-payload (ADR-0281). The `kit_drops_opaque_failure_payloads_and_continues` row
-in `text_store_kit_matrix` injects two independent aggregate payloads through
+payload (ADR-0281). `kit_drops_opaque_failure_payloads_and_continues`
+in `tests/text_store_kit.rs` injects two independent aggregate payloads through
 public fixture reset, checks both named failures and that their destructors
 ran, then runs the kit successfully again.
 
@@ -740,7 +741,7 @@ A sequential remount creates a new signal, so retaining the first pair would
 read a released slot while the new mount remained live. Old graph retirement
 occurs outside the observation cell's borrow.
 `a_signal_probe_reads_and_writes_its_current_mount_after_remount` in
-`headless_frame_driver_matrix` writes through actual pointer callbacks before
+`tests/runtime_driver.rs` writes through actual pointer callbacks before
 and after remount, and reads the new initial value between them.
 
 ### The gesture-alternatives check mounts afresh for every path

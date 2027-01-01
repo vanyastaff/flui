@@ -59,6 +59,7 @@ fn warm() -> TextContext {
 /// `SharedText::IN_PLACE` bytes it lies in the paragraph, eight bytes more than a pointer to it and no
 /// block of its own beside. One word of it is for the places a language or a script moves the breaks to
 /// (ADR-0631).
+#[test]
 pub(crate) fn a_label_holds_what_its_line_shows() {
     let mut context = warm();
     let [short, long] = ["Delivered", "Delivered, and signed for at the door"].map(|text| {
@@ -72,6 +73,7 @@ pub(crate) fn a_label_holds_what_its_line_shows() {
 
 /// A label keeps what Parley says of its characters, its one run and its one line, and none of
 /// the room the buffers it was built in have: as much after a page of text as after a word.
+#[test]
 pub(crate) fn a_text_keeps_the_heap_it_fills() {
     let kept = |context: &mut TextContext, text: &str| laid_out(context, text).live_bytes;
     let mut context = warm();
@@ -93,6 +95,7 @@ pub(crate) fn a_text_keeps_the_heap_it_fills() {
 
 /// A text new to its painter is shaped in the buffers the context keeps: it asks the heap for
 /// what it keeps and grows nothing.
+#[test]
 pub(crate) fn a_new_text_asks_for_what_it_keeps() {
     let mut context = warm();
     for text in [
@@ -111,6 +114,7 @@ pub(crate) fn a_new_text_asks_for_what_it_keeps() {
 /// A painter whose text changes keeps its buffers for the next one, whether that is asked how wide
 /// it is first or laid out at once: it asks the heap for less than half of what a new painter does that
 /// is asked first.
+#[test]
 pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
     let mut context = warm();
     let new = asked_and_laid_out(&mut context, "Total: 9").allocations;
@@ -142,6 +146,7 @@ pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
 
 /// A label whose text changes is a label again, which the context's own buffers shape: it asks the
 /// heap for its letters, and the layout lets go of the text it showed before.
+#[test]
 pub(crate) fn a_changed_label_is_shaped_in_the_contexts_buffers() {
     let mut context = warm();
     let mut painter = painter("Total: 10");
@@ -165,6 +170,7 @@ pub(crate) fn a_changed_label_is_shaped_in_the_contexts_buffers() {
 /// The buffers stay with the painter whatever it is asked between a change and the layout: of a text
 /// that changes once more, asked under the sizing it is laid out in or another, or under a sizing
 /// without its answers yet.
+#[test]
 pub(crate) fn a_question_before_the_layout_keeps_the_buffers() {
     type Question = fn(&mut TextPainter, &mut TextContext);
     fn ask(painter: &TextPainter, context: &mut TextContext, sizing: &TextSizing) -> bool {
@@ -222,6 +228,7 @@ fn wide(text: &TextSpan) -> (&TextSpan, f64) {
 
 /// A painter keeps what one new to its text does, whatever far shorter or longer text, text of
 /// more spans or text on more lines it showed before, and however it came to be shorter.
+#[test]
 pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
     let mut context = warm();
     let page = "a page pasted into a field ".repeat(400);
@@ -282,6 +289,7 @@ pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
 
 /// A text measured where a label far shorter was keeps a copy that fits it, and not the buffers a
 /// changed label's next value is measured in.
+#[test]
 pub(crate) fn a_text_measured_after_a_label_unlike_it_keeps_what_it_fills() {
     let mut context = warm();
     let paragraph = "a page pasted into a field ".repeat(40);
@@ -310,6 +318,7 @@ fn in_words(text: &str) -> TextSpan {
 
 /// A text laid out again in another size or once the collection has a font more, keeps what
 /// one new to it does, as a label and as a text in blocks.
+#[test]
 pub(crate) fn a_text_shaped_again_keeps_the_heap_it_fills() {
     let fonts = FontCollection::new();
     let mut context = TextContext::new(&fonts);
@@ -370,6 +379,7 @@ pub(crate) fn a_text_shaped_again_keeps_the_heap_it_fills() {
 /// A further layout of a kept text is counted with the room its lines grew in, whether it came to
 /// them from fewer or from more, and with what a line broken inside joined letters is shaped again
 /// as. The buffers of its glyphs are as long as what they hold.
+#[test]
 pub(crate) fn a_further_layout_is_counted_with_the_room_of_its_lines() {
     let kept = |text: &TextSpan, widths: &[f64]| {
         let fonts = FontCollection::new();
@@ -434,6 +444,7 @@ fn with_boxes(text: &str) -> TextSpan {
 /// The cache of shaped texts counts what its texts hold, painted and laid out at another
 /// width: its bound of bytes is a bound of the heap. They hold the same whether a new painter
 /// shaped each or one that had another text before.
+#[test]
 pub(crate) fn the_cache_counts_what_its_texts_hold() {
     let texts =
         |count: usize, text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<Vec<_>>();
@@ -517,6 +528,7 @@ pub(crate) fn the_cache_counts_what_its_texts_hold() {
 /// -        let mut clusters = Vec::with_capacity(self.kept_text);
 /// +        let mut clusters = Vec::new();
 /// ```
+#[test]
 pub(crate) fn a_caret_places_every_line_in_a_few_blocks() {
     let mut context = warm();
     for (script, words) in [

@@ -187,7 +187,8 @@ fn near(a: f64, b: f64) -> bool {
 /// The bar, its arrow toward the selected word on the side the toolbar
 /// stands, the shadow in the light only, the label and divider colours;
 /// elsewhere than iOS, Android and Fuchsia none of it.
-pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
+#[test]
+fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
     struct Case {
         name: &'static str,
         brightness: Brightness,
@@ -413,7 +414,8 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
 /// -            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
 /// +            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
 /// ```
-pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
+#[test]
+fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
     let shown = |height| {
         let mut t = app(
             Brightness::Light,
@@ -461,7 +463,8 @@ pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
 /// A window with room for the toolbar on neither side of the line, the
 /// toolbar placed over it and under it: the bar covers the selection and
 /// draws no arrow, which would point away from it.
-pub fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
+#[test]
+fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
     for (name, height, at) in [
         ("over the line", 70, Alignment::CENTER),
         ("under a line at the top", 50, Alignment::TOP_CENTER),
@@ -548,7 +551,8 @@ fn buttons_named(t: &mut Tester, label: &str) -> usize {
 /// A narrow toolbar shows its commands in pages: the next chevron points
 /// forward, the back chevron backward, both mirrored right to left, and a
 /// command of a later page runs.
-pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
+#[test]
+fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
     for direction in [TextDirection::Ltr, TextDirection::Rtl] {
         let chosen = Rc::new(Cell::new(0));
         let heard = Rc::clone(&chosen);
@@ -619,7 +623,8 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
 /// -const PAGE_FADE: Duration = Duration::from_millis(125);
 /// +const PAGE_FADE: Duration = Duration::from_millis(1);
 /// ```
-pub fn a_page_fades_out_before_the_next_one_shows() {
+#[test]
+fn a_page_fades_out_before_the_next_one_shows() {
     let mut t = app(
         Brightness::Light,
         TextDirection::Ltr,
@@ -672,7 +677,8 @@ pub fn a_page_fades_out_before_the_next_one_shows() {
 /// -        .child(ClipRRect::circular(CORNER_RADIUS).child(pages));
 /// +        .child(pages);
 /// ```
-pub fn a_pressed_button_is_tinted_while_its_tap_is_held() {
+#[test]
+fn a_pressed_button_is_tinted_while_its_tap_is_held() {
     for (brightness, tint) in [
         (Brightness::Light, Color::rgba(0, 0, 0, 0x10)),
         (Brightness::Dark, Color::rgba(0xFF, 0xFF, 0xFF, 0x10)),
@@ -755,7 +761,8 @@ pub fn a_pressed_button_is_tinted_while_its_tap_is_held() {
 /// -                            .overflow(TextOverflow::Ellipsis),
 /// +                            ,
 /// ```
-pub fn a_label_wider_than_its_page_ends_in_an_ellipsis() {
+#[test]
+fn a_label_wider_than_its_page_ends_in_an_ellipsis() {
     let label = "Look this up in the dictionary";
     let mut t = app(
         Brightness::Light,

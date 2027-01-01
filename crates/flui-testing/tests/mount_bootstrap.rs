@@ -19,7 +19,8 @@ use flui_testing::log_capture::capture;
 use flui_testing::widgets::{lay_out, tight};
 use flui_widgets::SizedBox;
 
-pub(crate) fn the_mount_frame_installs_the_render_root_at_the_window_size_and_paints() {
+#[test]
+fn the_mount_frame_installs_the_render_root_at_the_window_size_and_paints() {
     let (laid, log) = capture(|| lay_out(SizedBox::new(40.0, 25.0), tight(200.0, 200.0)));
 
     assert_eq!(
@@ -52,7 +53,8 @@ pub(crate) fn the_mount_frame_installs_the_render_root_at_the_window_size_and_pa
     );
 }
 
-pub(crate) fn a_frame_with_no_work_submits_nothing_and_keeps_the_committed_geometry() {
+#[test]
+fn a_frame_with_no_work_submits_nothing_and_keeps_the_committed_geometry() {
     let mut laid = lay_out(SizedBox::new(10.0, 10.0), tight(50.0, 50.0));
     let pipeline = laid.pipeline_owner();
     let render_root = pipeline

@@ -369,14 +369,16 @@ impl LazyList {
 }
 
 /// A resident whose `create_render_object` panics as the frame's service pass first builds it.
-pub(crate) fn lazy_render_create_panic_substitutes_at_its_logical_index() {
+#[test]
+fn lazy_render_create_panic_substitutes_at_its_logical_index() {
     let mut list = LazyList::first_frame(Some(LifecycleHook::Mount));
     let (after, _) = list.assert_substituted(LifecycleHook::Mount);
     list.assert_heals(&after);
 }
 
 /// A resident whose `update_render_object` panics as it rebuilds from a new delegate.
-pub(crate) fn lazy_render_update_panic_substitutes_at_its_logical_index() {
+#[test]
+fn lazy_render_update_panic_substitutes_at_its_logical_index() {
     let mut list = LazyList::first_frame(None);
     let before = assert_item_residents(&list.tree, list.host);
     assert!(list.owner.take_recovered_panics().is_empty());
@@ -396,7 +398,8 @@ pub(crate) fn lazy_render_update_panic_substitutes_at_its_logical_index() {
 
 /// An error view that fails as it is mounted or built leaves the logical index vacant, and the next
 /// frame asks the delegate for the item again.
-pub(crate) fn lazy_error_view_that_fails_too_leaves_its_index_to_the_item() {
+#[test]
+fn lazy_error_view_that_fails_too_leaves_its_index_to_the_item() {
     let no_element: ErrorViewBuilder = |_| NoElementError.boxed();
     let no_render_object: ErrorViewBuilder = |_| {
         LazyRenderItem {

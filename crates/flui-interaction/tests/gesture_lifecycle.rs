@@ -41,8 +41,6 @@ use flui_interaction::{
 };
 use proptest::prelude::*;
 
-use crate::arena_ownership;
-
 // ---------------------------------------------------------------------------
 // Public binding driver
 // ---------------------------------------------------------------------------
@@ -187,6 +185,7 @@ fn tap_and_double_tap(lane: &mut Lane) -> (TapLog, Rc<Cell<u32>>) {
 // A held first tap and the next contact
 // ---------------------------------------------------------------------------
 
+#[test]
 fn far_second_click_delivers_the_held_first_tap() {
     for (kind, first, second) in [
         (
@@ -218,6 +217,7 @@ fn far_second_click_delivers_the_held_first_tap() {
     }
 }
 
+#[test]
 fn late_first_tap_verdict_lands_on_its_own_click() {
     let mut lane = Lane::new();
     let (taps, doubles) = tap_and_double_tap(&mut lane);
@@ -256,6 +256,7 @@ fn late_first_tap_verdict_lands_on_its_own_click() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn near_second_click_is_a_double_tap() {
     for kind in [PointerKind::Mouse, PointerKind::Touch] {
         let mut lane = Lane::new();
@@ -287,6 +288,7 @@ fn near_second_click_is_a_double_tap() {
 // A second finger
 // ---------------------------------------------------------------------------
 
+#[test]
 fn second_finger_leaves_a_running_drag_alone() {
     let mut lane = Lane::new();
     let (updates, ends, cancels) = (counter(), counter(), counter());
@@ -315,6 +317,7 @@ fn second_finger_leaves_a_running_drag_alone() {
     assert_eq!((ends.get(), cancels.get()), (1, 0), "one end for one drag");
 }
 
+#[test]
 fn second_finger_leaves_a_long_press_alone() {
     let mut lane = Lane::new();
     let (starts, ends, cancels) = (counter(), counter(), counter());
@@ -339,10 +342,12 @@ fn second_finger_leaves_a_long_press_alone() {
     assert_eq!((ends.get(), cancels.get()), (1, 0));
 }
 
+#[test]
 fn drag_cancel_callback_admits_the_next_contact_once() {
     assert_drag_terminal_callback_admits_the_next_contact_once(false);
 }
 
+#[test]
 fn drag_cancelled_end_callback_admits_the_next_contact_once() {
     assert_drag_terminal_callback_admits_the_next_contact_once(true);
 }
@@ -491,6 +496,7 @@ fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
 /// -            keep_first(&mut failure, candidate, "double tap refused second down");
 /// +            let _ = details;
 /// ```
+#[test]
 fn a_refused_second_press_ends_the_double_tap_that_waited() {
     let mut lane = Lane::new();
     let hold = HoldGestureRecognizer::builder(lane.arena.clone()).build();
@@ -561,6 +567,7 @@ fn a_refused_second_press_ends_the_double_tap_that_waited() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn other_finger_does_not_complete_a_double_tap_contact() {
     let mut lane = Lane::new();
     let doubles = counter();
@@ -584,6 +591,7 @@ fn other_finger_does_not_complete_a_double_tap_contact() {
 // Callbacks that dispose their recognizer, and callbacks that panic
 // ---------------------------------------------------------------------------
 
+#[test]
 fn long_press_callback_can_dispose_its_recognizer() {
     let mut lane = Lane::new();
     let slot: Rc<RefCell<Option<Rc<LongPressGestureRecognizer>>>> = Rc::default();
@@ -608,6 +616,7 @@ fn long_press_callback_can_dispose_its_recognizer() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn double_tap_callback_can_dispose_its_recognizer() {
     let mut lane = Lane::new();
     let slot: Rc<RefCell<Option<Rc<DoubleTapGestureRecognizer>>>> = Rc::default();
@@ -636,6 +645,7 @@ fn double_tap_callback_can_dispose_its_recognizer() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn tap_move_callback_can_dispose_its_recognizer() {
     let mut lane = Lane::new();
     let slot: Rc<RefCell<Option<Rc<TapGestureRecognizer>>>> = Rc::default();
@@ -660,6 +670,7 @@ fn tap_move_callback_can_dispose_its_recognizer() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn panicking_double_tap_callback_leaves_the_next_double_tap_working() {
     let mut lane = Lane::new();
     let doubles = counter();
@@ -689,6 +700,7 @@ fn panicking_double_tap_callback_leaves_the_next_double_tap_working() {
     );
 }
 
+#[test]
 fn verdict_by_pointer_cannot_pick_a_tap_sequence() {
     // The tap's verdicts belong to each click's own member: one delivered to
     // the recognizer, even naming the current click's exact contest, cannot
@@ -791,6 +803,7 @@ impl FirstContestHolder {
 /// of an earlier generation a hold kept past its Up, while the same pointer
 /// ID makes its next contact: settling the earlier generation must not reach
 /// the current contact.
+#[test]
 fn a_held_earlier_contest_cannot_end_the_next_contact() {
     let touch = PointerKind::Touch;
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
@@ -894,6 +907,7 @@ fn with_pressure(mut event: PointerEvent, reading: f32) -> PointerEvent {
     event
 }
 
+#[test]
 fn panicking_first_callback_still_runs_the_rest() {
     // Long press: `on_long_press` then `on_long_press_start` fire together.
     let mut lane = Lane::new();
@@ -926,6 +940,7 @@ fn panicking_first_callback_still_runs_the_rest() {
     assert!(lane.arena.is_empty());
 }
 
+#[test]
 fn panicking_multi_tap_callback_leaves_the_next_pair_working() {
     let taps = counter();
     let t = Rc::clone(&taps);
@@ -987,6 +1002,7 @@ impl Verdicts {
 // Arena resolution
 // ---------------------------------------------------------------------------
 
+#[test]
 fn accept_from_a_withdrawn_member_cannot_end_the_arena() {
     let arena = GestureArena::new();
     let pointer = id(2);
@@ -1007,6 +1023,7 @@ fn accept_from_a_withdrawn_member_cannot_end_the_arena() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn held_arena_swept_on_up_leaves_room_for_the_next_contact() {
     let arena = GestureArena::new();
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
@@ -1032,6 +1049,7 @@ fn held_arena_swept_on_up_leaves_room_for_the_next_contact() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn a_contest_waits_for_every_member_that_holds_it() {
     let arena = GestureArena::new();
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
@@ -1051,6 +1069,7 @@ fn a_contest_waits_for_every_member_that_holds_it() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn a_holder_that_goes_away_holds_nothing() {
     // The first of two holders goes without letting go, before the second lets go or after it.
     // Two others are left: a member left alone would win by default, held or not.
@@ -1081,6 +1100,7 @@ fn a_holder_that_goes_away_holds_nothing() {
     }
 }
 
+#[test]
 fn a_cancelled_hold_leaves_the_contest_to_the_next_drain() {
     type Waiting = fn(GestureArena) -> Rc<dyn GestureRecognizer>;
     let double_tap: Waiting = |arena| DoubleTapGestureRecognizer::builder(arena).build();
@@ -1114,6 +1134,7 @@ fn a_cancelled_hold_leaves_the_contest_to_the_next_drain() {
     }
 }
 
+#[test]
 fn a_hold_cancelled_while_the_contact_lifts_ends() {
     type Waiting = fn(GestureArena) -> Rc<dyn GestureRecognizer>;
     let double_tap: Waiting = |arena| DoubleTapGestureRecognizer::builder(arena).build();
@@ -1153,6 +1174,7 @@ fn a_hold_cancelled_while_the_contact_lifts_ends() {
     }
 }
 
+#[test]
 fn standalone_arena_capacity_does_not_refuse_contacts() {
     for capacity in [0, 1] {
         let arena = GestureArena::with_capacity(capacity);
@@ -1187,6 +1209,7 @@ fn standalone_arena_capacity_does_not_refuse_contacts() {
 // Device kind and buttons
 // ---------------------------------------------------------------------------
 
+#[test]
 fn mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses() {
     // 5 px is far past a mouse's slop and well inside a finger's.
     let mouse = PointerKind::Mouse;
@@ -1259,6 +1282,7 @@ fn mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses() {
     assert_eq!(cancels.get(), 1, "double tap");
 }
 
+#[test]
 fn secondary_button_starts_no_drag_and_no_long_press() {
     let mouse = PointerKind::Mouse;
     let right = |position| {
@@ -1350,6 +1374,7 @@ fn drag_details_name_the_press_of_their_contact() {
     assert_eq!(*heard.borrow(), named);
 }
 
+#[test]
 fn drag_reports_the_device_kind_from_its_down() {
     let mut lane = Lane::new();
     let kinds = Rc::new(RefCell::new(Vec::new()));
@@ -1370,6 +1395,7 @@ fn drag_reports_the_device_kind_from_its_down() {
 // Velocity
 // ---------------------------------------------------------------------------
 
+#[test]
 fn fling_velocity_follows_event_timestamps_not_dispatch_time() {
     let mut lane = Lane::new();
     let velocity = Rc::new(Cell::new(None));
@@ -1450,6 +1476,7 @@ fn terminal_velocity_cases(lane: &Lane, velocities: &RefCell<Vec<f64>>, scale: b
     }
 }
 
+#[test]
 fn drag_release_uses_terminal_event_time() {
     let mut lane = Lane::new();
     let velocities = Rc::new(RefCell::new(Vec::new()));
@@ -1473,6 +1500,7 @@ impl MultiDragHandle for VelocityHandle {
     fn cancel(&self) {}
 }
 
+#[test]
 fn multidrag_release_uses_terminal_event_time() {
     let mut lane = Lane::new();
     let velocities = Rc::new(RefCell::new(Vec::new()));
@@ -1486,6 +1514,7 @@ fn multidrag_release_uses_terminal_event_time() {
     terminal_velocity_cases(&lane, &velocities, false);
 }
 
+#[test]
 fn scale_release_uses_terminal_event_time() {
     let mut lane = Lane::new();
     let velocities = Rc::new(RefCell::new(Vec::new()));
@@ -1497,6 +1526,7 @@ fn scale_release_uses_terminal_event_time() {
     terminal_velocity_cases(&lane, &velocities, true);
 }
 
+#[test]
 fn tap_and_drag_release_uses_terminal_event_time() {
     let mut lane = Lane::new();
     let velocities = Rc::new(RefCell::new(Vec::new()));
@@ -1627,19 +1657,24 @@ fn selected_velocity_cases(family: &str) {
     }
 }
 
+#[test]
 fn drag_captures_the_selected_estimator() {
     selected_velocity_cases("drag");
 }
+#[test]
 fn multidrag_captures_the_selected_estimator() {
     selected_velocity_cases("multi-drag");
 }
+#[test]
 fn tap_and_drag_captures_the_selected_estimator() {
     selected_velocity_cases("tap-and-drag");
 }
+#[test]
 fn scale_captures_the_selected_estimator() {
     selected_velocity_cases("scale");
 }
 
+#[test]
 fn after_route_up_must_not_sweep_a_reentrant_replacement() {
     let binding = Rc::new(GestureBinding::with_clock(Rc::new(ManualClock::new())));
     let arena = binding.arena().clone();
@@ -1727,304 +1762,6 @@ fn after_route_up_must_not_sweep_a_reentrant_replacement() {
     });
 }
 
-#[test]
-fn gesture_lifecycle_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "after-route Up must not sweep a reentrant replacement",
-            after_route_up_must_not_sweep_a_reentrant_replacement,
-        ),
-        (
-            "standalone arena capacity is not an admission limit",
-            standalone_arena_capacity_does_not_refuse_contacts,
-        ),
-        (
-            "fallback_acceptance_waits_for_preferred_failure",
-            fallback_acceptance_waits_for_preferred_failure,
-        ),
-        (
-            "sweep_cannot_grant_a_dependency_blocked_fallback",
-            sweep_cannot_grant_a_dependency_blocked_fallback,
-        ),
-        (
-            "preferred_death_releases_accepted_fallback_debt",
-            preferred_death_releases_accepted_fallback_debt,
-        ),
-        (
-            "preferred_deadline_releases_fallback_without_input",
-            preferred_deadline_releases_fallback_without_input,
-        ),
-        (
-            "composition_checks_preferred_members_after_close",
-            composition_checks_preferred_members_after_close,
-        ),
-        (
-            "preferred_acceptance_rejects_a_pending_fallback",
-            preferred_acceptance_rejects_a_pending_fallback,
-        ),
-        (
-            "composition_preserves_first_callback_failure_and_recovers",
-            composition_preserves_first_callback_failure_and_recovers,
-        ),
-        (
-            "an_aliased_branch_join_cannot_change_the_contact_relationship",
-            an_aliased_branch_join_cannot_change_the_contact_relationship,
-        ),
-        (
-            "arena_polls_pointer_deadlines_in_identity_order",
-            arena_polls_pointer_deadlines_in_identity_order,
-        ),
-        (
-            "nonmember_resolution_candidate_retires_after_detachment",
-            nonmember_resolution_candidate_retires_after_detachment,
-        ),
-        (
-            "arena_retirement_preserves_the_first_failure_and_recovers",
-            arena_retirement_preserves_the_first_failure_and_recovers,
-        ),
-        (
-            "ignored_accept_candidate_drops_outside_the_slot_lock",
-            ignored_accept_candidate_drops_outside_the_slot_lock,
-        ),
-        (
-            "panicking_window_end_still_admits_the_far_contact",
-            panicking_window_end_still_admits_the_far_contact,
-        ),
-        (
-            "dispose_retires_two_panicking_captures_one_at_a_time",
-            dispose_retires_two_panicking_captures_one_at_a_time,
-        ),
-        (
-            "far_second_click_delivers_the_held_first_tap",
-            far_second_click_delivers_the_held_first_tap,
-        ),
-        (
-            "late_first_tap_verdict_lands_on_its_own_click",
-            late_first_tap_verdict_lands_on_its_own_click,
-        ),
-        (
-            "near_second_click_is_a_double_tap",
-            near_second_click_is_a_double_tap,
-        ),
-        (
-            "second_finger_leaves_a_running_drag_alone",
-            second_finger_leaves_a_running_drag_alone,
-        ),
-        (
-            "drag_cancel_callback_admits_the_next_contact_once",
-            drag_cancel_callback_admits_the_next_contact_once,
-        ),
-        (
-            "drag_cancelled_end_callback_admits_the_next_contact_once",
-            drag_cancelled_end_callback_admits_the_next_contact_once,
-        ),
-        (
-            "second_finger_leaves_a_long_press_alone",
-            second_finger_leaves_a_long_press_alone,
-        ),
-        (
-            "a_refused_second_press_ends_the_double_tap_that_waited",
-            a_refused_second_press_ends_the_double_tap_that_waited,
-        ),
-        (
-            "other_finger_does_not_complete_a_double_tap_contact",
-            other_finger_does_not_complete_a_double_tap_contact,
-        ),
-        (
-            "long_press_callback_can_dispose_its_recognizer",
-            long_press_callback_can_dispose_its_recognizer,
-        ),
-        (
-            "double_tap_callback_can_dispose_its_recognizer",
-            double_tap_callback_can_dispose_its_recognizer,
-        ),
-        (
-            "tap_move_callback_can_dispose_its_recognizer",
-            tap_move_callback_can_dispose_its_recognizer,
-        ),
-        (
-            "panicking_double_tap_callback_leaves_the_next_double_tap_working",
-            panicking_double_tap_callback_leaves_the_next_double_tap_working,
-        ),
-        (
-            "panicking_multi_tap_callback_leaves_the_next_pair_working",
-            panicking_multi_tap_callback_leaves_the_next_pair_working,
-        ),
-        (
-            "accept_from_a_withdrawn_member_cannot_end_the_arena",
-            accept_from_a_withdrawn_member_cannot_end_the_arena,
-        ),
-        (
-            "held_arena_swept_on_up_leaves_room_for_the_next_contact",
-            held_arena_swept_on_up_leaves_room_for_the_next_contact,
-        ),
-        (
-            "a_contest_waits_for_every_member_that_holds_it",
-            a_contest_waits_for_every_member_that_holds_it,
-        ),
-        (
-            "a_holder_that_goes_away_holds_nothing",
-            a_holder_that_goes_away_holds_nothing,
-        ),
-        (
-            "a_cancelled_hold_leaves_the_contest_to_the_next_drain",
-            a_cancelled_hold_leaves_the_contest_to_the_next_drain,
-        ),
-        (
-            "a_hold_cancelled_while_the_contact_lifts_ends",
-            a_hold_cancelled_while_the_contact_lifts_ends,
-        ),
-        (
-            "mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses",
-            mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses,
-        ),
-        (
-            "secondary_button_starts_no_drag_and_no_long_press",
-            secondary_button_starts_no_drag_and_no_long_press,
-        ),
-        (
-            "drag_reports_the_device_kind_from_its_down",
-            drag_reports_the_device_kind_from_its_down,
-        ),
-        (
-            "fling_velocity_follows_event_timestamps_not_dispatch_time",
-            fling_velocity_follows_event_timestamps_not_dispatch_time,
-        ),
-        (
-            "drag_release_uses_terminal_event_time",
-            drag_release_uses_terminal_event_time,
-        ),
-        (
-            "multidrag_release_uses_terminal_event_time",
-            multidrag_release_uses_terminal_event_time,
-        ),
-        (
-            "scale_release_uses_terminal_event_time",
-            scale_release_uses_terminal_event_time,
-        ),
-        (
-            "tap_and_drag_release_uses_terminal_event_time",
-            tap_and_drag_release_uses_terminal_event_time,
-        ),
-        (
-            "drag_captures_the_selected_estimator",
-            drag_captures_the_selected_estimator,
-        ),
-        (
-            "multidrag_captures_the_selected_estimator",
-            multidrag_captures_the_selected_estimator,
-        ),
-        (
-            "tap_and_drag_captures_the_selected_estimator",
-            tap_and_drag_captures_the_selected_estimator,
-        ),
-        (
-            "scale_captures_the_selected_estimator",
-            scale_captures_the_selected_estimator,
-        ),
-        (
-            "verdict_by_pointer_cannot_pick_a_tap_sequence",
-            verdict_by_pointer_cannot_pick_a_tap_sequence,
-        ),
-        (
-            "a_held_earlier_contest_cannot_end_the_next_contact",
-            a_held_earlier_contest_cannot_end_the_next_contact,
-        ),
-        (
-            "panicking_first_callback_still_runs_the_rest",
-            panicking_first_callback_still_runs_the_rest,
-        ),
-        (
-            "nested_composition_waits_on_an_enclosing_preferred_branch",
-            arena_ownership::nested_composition_waits_on_an_enclosing_preferred_branch,
-        ),
-        (
-            "sequenced_hold_hands_its_won_contact_to_the_successor",
-            arena_ownership::sequenced_hold_hands_its_won_contact_to_the_successor,
-        ),
-        (
-            "a_swept_earlier_generation_keeps_the_next_contacts_successors",
-            arena_ownership::a_swept_earlier_generation_keeps_the_next_contacts_successors,
-        ),
-        (
-            "a_waiting_fallback_wins_once_its_preferred_member_is_gone",
-            arena_ownership::a_waiting_fallback_wins_once_its_preferred_member_is_gone,
-        ),
-        (
-            "a_successor_votes_until_its_contact_is_handed_off",
-            arena_ownership::a_successor_votes_until_its_contact_is_handed_off,
-        ),
-        (
-            "a_close_ends_the_contact_a_successor_waits_for",
-            arena_ownership::a_close_ends_the_contact_a_successor_waits_for,
-        ),
-        (
-            "hover_freezes_under_a_drag_a_long_press_handed_over",
-            arena_ownership::hover_freezes_under_a_drag_a_long_press_handed_over,
-        ),
-        (
-            "sequenced_successor_fails_with_its_hold",
-            arena_ownership::sequenced_successor_fails_with_its_hold,
-        ),
-        (
-            "unhanded_successor_is_rejected_when_its_contact_ends",
-            arena_ownership::unhanded_successor_is_rejected_when_its_contact_ends,
-        ),
-        (
-            "composition_refuses_a_path_past_the_delay_ceiling",
-            arena_ownership::composition_refuses_a_path_past_the_delay_ceiling,
-        ),
-        (
-            "closed_arena_refuses_composition",
-            arena_ownership::closed_arena_refuses_composition,
-        ),
-        (
-            "allowed_devices_refuse_other_kinds_before_the_arena",
-            arena_ownership::allowed_devices_refuse_other_kinds_before_the_arena,
-        ),
-        (
-            "claimed_contact_cancels_every_other_listener_once",
-            arena_ownership::claimed_contact_cancels_every_other_listener_once,
-        ),
-        (
-            "unclaimed_wins_cancel_no_listener",
-            arena_ownership::unclaimed_wins_cancel_no_listener,
-        ),
-        (
-            "hold_on_down_beats_tap_and_long_press_not_drag",
-            arena_ownership::hold_on_down_beats_tap_and_long_press_not_drag,
-        ),
-        (
-            "hover_freezes_while_a_scroll_is_latched",
-            arena_ownership::hover_freezes_while_a_scroll_is_latched,
-        ),
-        (
-            "a_hold_tracks_its_contact_before_beaten_members_hear",
-            arena_ownership::a_hold_tracks_its_contact_before_beaten_members_hear,
-        ),
-        (
-            "a_viewer_leaves_a_list_the_drag_along_its_axis",
-            arena_ownership::a_viewer_leaves_a_list_the_drag_along_its_axis,
-        ),
-        (
-            "a_viewer_takes_a_pinch_over_two_lists",
-            arena_ownership::a_viewer_takes_a_pinch_over_two_lists,
-        ),
-        (
-            "an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact",
-            arena_ownership::an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload.text().unwrap_or_default();
-            failures.push(format!("{name}: {message}"));
-        }
-    }
-    assert!(failures.is_empty(), "failed rows:\n{}", failures.join("\n"));
-}
-
 // ---------------------------------------------------------------------------
 // Arena property test
 // ---------------------------------------------------------------------------
@@ -2047,6 +1784,7 @@ impl GestureArenaMember for CompositionMember {
     }
 }
 
+#[test]
 fn fallback_acceptance_waits_for_preferred_failure() {
     let arena = GestureArena::new();
     let (preferred_arena, fallback_arena) = arena
@@ -2083,6 +1821,7 @@ fn fallback_acceptance_waits_for_preferred_failure() {
     );
 }
 
+#[test]
 fn sweep_cannot_grant_a_dependency_blocked_fallback() {
     let arena = GestureArena::new();
     let (preferred_arena, fallback_arena) = arena
@@ -2136,6 +1875,7 @@ fn sweep_cannot_grant_a_dependency_blocked_fallback() {
     );
 }
 
+#[test]
 fn preferred_death_releases_accepted_fallback_debt() {
     for sweep in [false, true] {
         let arena = GestureArena::new();
@@ -2199,6 +1939,7 @@ impl GestureArenaMember for DeadlineFailure {
     }
 }
 
+#[test]
 fn preferred_deadline_releases_fallback_without_input() {
     let clock = ManualClock::new();
     let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
@@ -2242,6 +1983,7 @@ fn preferred_deadline_releases_fallback_without_input() {
     assert!(!arena.has_pending_deadlines());
 }
 
+#[test]
 fn composition_checks_preferred_members_after_close() {
     for admit_preferred in [false, true] {
         let arena = GestureArena::new();
@@ -2287,6 +2029,7 @@ fn composition_checks_preferred_members_after_close() {
     }
 }
 
+#[test]
 fn preferred_acceptance_rejects_a_pending_fallback() {
     let arena = GestureArena::new();
     let (first, second) = arena
@@ -2334,6 +2077,7 @@ impl GestureArenaMember for FailingCompositionMember {
     }
 }
 
+#[test]
 fn composition_preserves_first_callback_failure_and_recovers() {
     let arena = GestureArena::new();
     let (first, second) = arena
@@ -2403,6 +2147,7 @@ fn composition_preserves_first_callback_failure_and_recovers() {
 
 const POINTERS: u64 = 3;
 
+#[test]
 fn an_aliased_branch_join_cannot_change_the_contact_relationship() {
     let arena = GestureArena::new();
     let (first, second) = arena
@@ -2863,6 +2608,7 @@ impl Drop for PanicsOnDrop {
 /// dropped: disposal releases them one at a time, so the process survives,
 /// the first failure surfaces, and the second capture is destroyed under
 /// containment with its failure discarded (ADR-0281).
+#[test]
 fn dispose_retires_two_panicking_captures_one_at_a_time() {
     let lane = Lane::new();
     let first = PanicsOnDrop("on_tap");
@@ -2890,6 +2636,7 @@ fn dispose_retires_two_panicking_captures_one_at_a_time() {
 /// A far second click ends the first double-tap window; when the cancel
 /// callback that ending runs panics, the far contact is still admitted as
 /// the next first tap, so a click near it completes a double tap.
+#[test]
 fn panicking_window_end_still_admits_the_far_contact() {
     let mut lane = Lane::new();
     let doubles = counter();
@@ -2942,6 +2689,7 @@ impl Drop for ClosesOnDrop {
 
 /// Borrowed acceptance leaves the candidate with its caller. Its eventual
 /// destruction can reenter the arena after the operation returns.
+#[test]
 fn ignored_accept_candidate_drops_outside_the_slot_lock() {
     // On a worker with a deadline: a regression deadlocks instead of failing,
     // and must not hang the whole test binary.
@@ -2978,6 +2726,7 @@ fn counter_flag() -> Rc<Cell<bool>> {
     Rc::new(Cell::new(false))
 }
 
+#[test]
 fn nonmember_resolution_candidate_retires_after_detachment() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -3037,6 +2786,7 @@ impl Drop for RetirementMember {
     }
 }
 
+#[test]
 fn arena_retirement_preserves_the_first_failure_and_recovers() {
     for (retirement_panics, rejection_panics, expected_failure) in [
         (false, false, None),
@@ -3097,6 +2847,7 @@ fn arena_retirement_preserves_the_first_failure_and_recovers() {
     }
 }
 
+#[test]
 fn arena_polls_pointer_deadlines_in_identity_order() {
     let clock = ManualClock::new();
     let arena = GestureArena::binding_driven(Rc::new(clock.clone()));

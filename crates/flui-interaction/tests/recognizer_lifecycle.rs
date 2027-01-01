@@ -77,6 +77,7 @@ impl Drop for Member {
     }
 }
 
+#[test]
 fn dropped_member_without_cancel_leaves_the_arena() {
     let arena = GestureArena::new();
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
@@ -109,6 +110,7 @@ fn dropped_member_without_cancel_leaves_the_arena() {
     );
 }
 
+#[test]
 fn custom_member_owns_a_deadline() {
     let clock = ManualClock::new();
     let arena = GestureArena::with_clock(Rc::new(clock.clone()));
@@ -133,6 +135,7 @@ fn custom_member_owns_a_deadline() {
     );
 }
 
+#[test]
 fn a_verdict_callback_can_drop_a_later_notification_owner() {
     for later_wins in [false, true] {
         let arena = GestureArena::new();
@@ -186,6 +189,7 @@ fn a_verdict_callback_can_drop_a_later_notification_owner() {
     }
 }
 
+#[test]
 fn panicking_deadline_query_does_not_hide_other_deadlines() {
     for competing in [false, true] {
         for pending_query in [false, true] {
@@ -230,36 +234,4 @@ fn panicking_deadline_query_does_not_hide_other_deadlines() {
             assert!(!arena.has_pending_deadlines());
         }
     }
-}
-
-#[test]
-fn arena_member_lifecycle_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "a_verdict_callback_can_drop_a_later_notification_owner",
-            a_verdict_callback_can_drop_a_later_notification_owner,
-        ),
-        (
-            "dropped_member_without_cancel_leaves_the_arena",
-            dropped_member_without_cancel_leaves_the_arena,
-        ),
-        (
-            "custom_member_owns_a_deadline",
-            custom_member_owns_a_deadline,
-        ),
-        (
-            "panicking_deadline_query_does_not_hide_other_deadlines",
-            panicking_deadline_query_does_not_hide_other_deadlines,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failures.push(format!(
-                "{name}: {}",
-                payload.text().unwrap_or("non-string failure")
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "failed rows:\n{}", failures.join("\n"));
 }

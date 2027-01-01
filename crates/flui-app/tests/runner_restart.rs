@@ -167,6 +167,7 @@ fn window_ids(run: &HeadlessRunHandle) -> Vec<flui_platform::WindowId> {
 /// §4 steps 1 to 4: the earlier application's states are disposed before
 /// its entry runs, the entry's application is composed into the same
 /// window, and the hook hears `Restarted`.
+#[test]
 fn a_restart_disposes_every_state_before_the_entry_runs() {
     let (first, later) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
@@ -208,6 +209,7 @@ fn a_restart_disposes_every_state_before_the_entry_runs() {
 
 /// §4 step 1: a `dispose` that panics does not stop the unmount or the
 /// restart; every other state is disposed.
+#[test]
 fn a_panicking_dispose_does_not_stop_a_restart() {
     let (first, later) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
@@ -236,6 +238,7 @@ fn a_panicking_dispose_does_not_stop_a_restart() {
 
 /// §4 step 1: the windows the earlier application opened close as the end
 /// of a run closes them; their close handlers are not asked.
+#[test]
 fn a_restart_closes_the_windows_the_application_opened_without_asking() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -335,6 +338,7 @@ impl flui_view::ViewState<OpensAsItGoes> for OpensAsItGoesState {
 /// the earlier application kept open closes with the restart and its record
 /// reads `Closed`, and an open it asked for as it was retired fails as
 /// `Quitting`, since the application that asked is gone.
+#[test]
 fn a_restart_ends_the_opens_of_the_earlier_application() {
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
@@ -396,6 +400,7 @@ fn a_restart_ends_the_opens_of_the_earlier_application() {
 
 /// §4 step 1: the earlier application's scope is dropped: its services are
 /// stopped before the entry runs.
+#[test]
 fn a_restart_drops_the_earlier_scope() {
     struct Stopped(Arc<AtomicBool>);
     impl Drop for Stopped {
@@ -450,6 +455,7 @@ fn a_restart_drops_the_earlier_scope() {
 /// §4 step 1: the earlier application's tasks end with it. A task whose
 /// handle outlived its service is cancelled and waited for before the entry
 /// runs, and a spawner it kept refuses from then on.
+#[test]
 fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
     type Kept = Arc<CrossThreadMutex<Option<(flui_app::TaskSpawner, flui_app::TaskHandle<()>)>>>;
     let kept: Kept = Arc::default();
@@ -521,6 +527,7 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
 }
 /// §4: an `AppHandle` of the earlier application is refused once it
 /// retired.
+#[test]
 fn an_app_handle_of_the_earlier_application_is_refused() {
     let hook = ScriptedReload::new();
     hook.entry(runs(note(&Lives::new())));
@@ -552,6 +559,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
 /// §4 step 2: an entry that panics fails the restart and is not tried again
 /// for that version; the hook stays, the window is kept, and a later
 /// version restarts into it.
+#[test]
 fn a_panicking_entry_fails_the_restart_and_is_not_tried_again() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -590,6 +598,7 @@ fn a_panicking_entry_fails_the_restart_and_is_not_tried_again() {
 }
 
 /// §4 step 2: an entry that hands no application over fails the restart.
+#[test]
 fn an_entry_without_an_application_fails_the_restart() {
     let hook = ScriptedReload::new();
     hook.entry(|| {});
@@ -609,6 +618,7 @@ fn an_entry_without_an_application_fails_the_restart() {
 
 /// §4 step 2: a second `run` in one entry is refused, and the first
 /// application is the one composed.
+#[test]
 fn a_second_run_in_one_entry_is_refused_and_the_first_is_composed() {
     let (composed, refused) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
@@ -637,6 +647,7 @@ fn a_second_run_in_one_entry_is_refused_and_the_first_is_composed() {
 
 /// §4 step 3: a composition that fails (here the later application's `ready`
 /// panics) fails the restart and retires what it built; the window stays.
+#[test]
 fn a_failed_composition_retires_what_it_built() {
     let (later, after) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
@@ -680,6 +691,7 @@ fn a_failed_composition_retires_what_it_built() {
 
 /// §4 step 3: a panic in the new root's build shows what a build's panic
 /// shows and is still a restart.
+#[test]
 fn a_panic_in_the_new_roots_mount_is_still_a_restart() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -703,6 +715,7 @@ fn a_panic_in_the_new_roots_mount_is_still_a_restart() {
 
 /// §4 step 4: the exit question is answered by the later application's
 /// policy.
+#[test]
 fn a_resident_application_is_asked_to_exit_by_its_new_policy() {
     let hook = ScriptedReload::new();
     hook.entry(|| {
@@ -743,6 +756,7 @@ fn a_resident_application_is_asked_to_exit_by_its_new_policy() {
 
 /// §3: a version of another layout restarts, and a later version of the
 /// restart's layout reassembles the UI runtime the restart built.
+#[test]
 fn a_changed_layout_restarts_and_a_later_body_edit_reassembles() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -772,6 +786,7 @@ fn a_changed_layout_restarts_and_a_later_body_edit_reassembles() {
 /// §2, §3: a restart-tier save and a body save that arrive before one poll
 /// restart once, to the latest version, and the restart's UI runtime is
 /// built from it, so nothing reassembles after.
+#[test]
 fn a_restart_tier_save_then_a_body_save_restart_once() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -790,6 +805,7 @@ fn a_restart_tier_save_then_a_body_save_restart_once() {
 
 /// §3: the wake of the hook that reports the version gives the loop the
 /// turn that polls it and restarts: one owner turn, no frame asked for.
+#[test]
 fn an_idle_loop_restarts_on_the_wake_that_reported_the_version() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -805,6 +821,7 @@ fn an_idle_loop_restarts_on_the_wake_that_reported_the_version() {
 
 /// §3: a loop with no UI runtime polls the hook when its wake arrives, and
 /// restarts on a version of another layout.
+#[test]
 fn a_loop_without_a_ui_runtime_polls_on_the_wake() {
     let hook = ScriptedReload::new();
     let later_ready = Arc::new(AtomicBool::new(false));
@@ -888,6 +905,7 @@ impl flui_view::View for Asks {
 /// §4 step 3: the later application's capabilities are the ones its
 /// widgets acquire; the earlier application's provider is gone with its
 /// scope.
+#[test]
 fn a_restart_composes_the_later_applications_capabilities() {
     let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
     let hook = ScriptedReload::new();
@@ -920,6 +938,7 @@ const PROBE_FONT: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe
 
 /// §4 step 3: the window stays, and the font registrations, which are the
 /// application's, are made again by the later application.
+#[test]
 fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
     fn registers(
         seen: &Arc<CrossThreadMutex<Vec<String>>>,
@@ -962,6 +981,7 @@ fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
 /// §4 step 1: the font collection is add-only, so the later application
 /// shapes over a fresh one, and a face only the earlier application
 /// registered is not in it. Fails if the restart keeps the collection.
+#[test]
 fn a_face_only_the_earlier_application_registered_is_gone() {
     use flui_painting::testing::collection_holds;
     /// A face no other case of this thread registers: the loop's collection
@@ -994,6 +1014,7 @@ fn a_face_only_the_earlier_application_registered_is_gone() {
 
 /// §4: what the operating system opens after a restart reaches the later
 /// application's callback; the earlier application's is gone with it.
+#[test]
 fn opened_files_after_a_restart_reach_the_later_application() {
     fn hears(
         heard: &Arc<CrossThreadMutex<Vec<&'static str>>>,
@@ -1044,6 +1065,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
 /// §4: the executor pools are the loop's: a later application that
 /// configures its own is composed on the loop's, and the outcome says a
 /// process restart applies them.
+#[test]
 fn a_restart_reports_the_executors_it_did_not_apply() {
     let later = Lives::new();
     let hook = ScriptedReload::new();
@@ -1099,6 +1121,7 @@ impl flui_view::StatelessView for PanicsWhenCopied {
 /// §4 step 3: an install into the kept window that fails is a failed
 /// restart, not a `Restarted` with no window; the next version opens a main
 /// window anew.
+#[test]
 fn a_failed_install_into_the_kept_window_fails_the_restart() {
     let after = Lives::new();
     let hook = ScriptedReload::new();
@@ -1155,6 +1178,7 @@ fn a_failed_install_into_the_kept_window_fails_the_restart() {
 /// ADR-0394 §1: a development launcher runs the first image's entry through
 /// the hand-over and starts the loop with what it hands over, the loader
 /// installed as the loop's reload hook, which then restarts as at any start.
+#[test]
 fn a_launch_composes_the_first_images_application_and_installs_its_hook() {
     let (first, later) = (Lives::new(), Lives::new());
     let hook = ScriptedReload::new();
@@ -1182,6 +1206,7 @@ fn a_launch_composes_the_first_images_application_and_installs_its_hook() {
 }
 
 /// ADR-0394 §1: a launch whose entry hands nothing over starts nothing.
+#[test]
 fn a_launch_whose_entry_hands_nothing_over_is_refused() {
     let hook = ScriptedReload::new();
     hook.entry(|| {});
@@ -1193,6 +1218,7 @@ fn a_launch_whose_entry_hands_nothing_over_is_refused() {
 
 /// ADR-0394 §1: a launch whose entry's `run` refused its application gives
 /// that refusal, and one whose entry panicked gives `NoApplication`.
+#[test]
 fn a_launch_whose_entry_fails_gives_its_failure() {
     let hook = ScriptedReload::new();
     hook.entry(|| {
@@ -1235,6 +1261,7 @@ mod image {
 
 /// §4 step 2 through an image: the restart runs the entry the image exports,
 /// and the application that entry's `run` hands over is composed.
+#[test]
 fn a_restart_runs_the_entry_the_image_exports() {
     let hook = ScriptedReload::new();
     hook.entry(image::flui_image_entry);
@@ -1253,6 +1280,7 @@ fn a_restart_runs_the_entry_the_image_exports() {
 
 /// ADR-0394 §1: the image's entry called with no hand-over open runs nothing,
 /// where the entry's `run` would start a second loop.
+#[test]
 fn an_images_entry_outside_a_hand_over_runs_nothing() {
     let before = image::IMAGE_LIVES.created();
     image::flui_image_entry();
@@ -1264,6 +1292,7 @@ fn an_images_entry_outside_a_hand_over_runs_nothing() {
 }
 /// ADR-0394 §2: the adopter table the image exports is this image's own, so
 /// it holds an adopter for a view type the image's code declares.
+#[test]
 fn the_image_exports_its_own_adopter_table() {
     let table = flui_view::dev_reload::AdopterTable::new(image::flui_image_adopters());
     assert!(
@@ -1275,131 +1304,6 @@ fn the_image_exports_its_own_adopter_table() {
     assert!(
         table.adopter(std::any::type_name::<Note>()).is_none(),
         "a view implemented by hand writes no entry"
-    );
-}
-
-#[test]
-fn runner_restart() {
-    crate::run_table(
-        "runner_restart",
-        &[
-            (
-                "a_launch_composes_the_first_images_application_and_installs_its_hook",
-                a_launch_composes_the_first_images_application_and_installs_its_hook,
-            ),
-            (
-                "a_launch_whose_entry_hands_nothing_over_is_refused",
-                a_launch_whose_entry_hands_nothing_over_is_refused,
-            ),
-            (
-                "a_launch_whose_entry_fails_gives_its_failure",
-                a_launch_whose_entry_fails_gives_its_failure,
-            ),
-            (
-                "a_restart_runs_the_entry_the_image_exports",
-                a_restart_runs_the_entry_the_image_exports,
-            ),
-            (
-                "the_image_exports_its_own_adopter_table",
-                the_image_exports_its_own_adopter_table,
-            ),
-            (
-                "an_images_entry_outside_a_hand_over_runs_nothing",
-                an_images_entry_outside_a_hand_over_runs_nothing,
-            ),
-            (
-                "a_failed_install_into_the_kept_window_fails_the_restart",
-                a_failed_install_into_the_kept_window_fails_the_restart,
-            ),
-            (
-                "a_restart_reports_the_executors_it_did_not_apply",
-                a_restart_reports_the_executors_it_did_not_apply,
-            ),
-            (
-                "opened_files_after_a_restart_reach_the_later_application",
-                opened_files_after_a_restart_reach_the_later_application,
-            ),
-            (
-                "a_changed_layout_restarts_and_a_later_body_edit_reassembles",
-                a_changed_layout_restarts_and_a_later_body_edit_reassembles,
-            ),
-            (
-                "a_restart_tier_save_then_a_body_save_restart_once",
-                a_restart_tier_save_then_a_body_save_restart_once,
-            ),
-            (
-                "an_idle_loop_restarts_on_the_wake_that_reported_the_version",
-                an_idle_loop_restarts_on_the_wake_that_reported_the_version,
-            ),
-            (
-                "a_loop_without_a_ui_runtime_polls_on_the_wake",
-                a_loop_without_a_ui_runtime_polls_on_the_wake,
-            ),
-            (
-                "a_restart_composes_the_later_applications_capabilities",
-                a_restart_composes_the_later_applications_capabilities,
-            ),
-            (
-                "a_restart_keeps_the_window_and_registers_the_fonts_again",
-                a_restart_keeps_the_window_and_registers_the_fonts_again,
-            ),
-            (
-                "a_face_only_the_earlier_application_registered_is_gone",
-                a_face_only_the_earlier_application_registered_is_gone,
-            ),
-            (
-                "a_restart_disposes_every_state_before_the_entry_runs",
-                a_restart_disposes_every_state_before_the_entry_runs,
-            ),
-            (
-                "a_panicking_dispose_does_not_stop_a_restart",
-                a_panicking_dispose_does_not_stop_a_restart,
-            ),
-            (
-                "a_restart_closes_the_windows_the_application_opened_without_asking",
-                a_restart_closes_the_windows_the_application_opened_without_asking,
-            ),
-            (
-                "a_restart_ends_the_opens_of_the_earlier_application",
-                a_restart_ends_the_opens_of_the_earlier_application,
-            ),
-            (
-                "a_restart_drops_the_earlier_scope",
-                a_restart_drops_the_earlier_scope,
-            ),
-            (
-                "a_restart_cancels_and_joins_the_earlier_applications_tasks",
-                a_restart_cancels_and_joins_the_earlier_applications_tasks,
-            ),
-            (
-                "an_app_handle_of_the_earlier_application_is_refused",
-                an_app_handle_of_the_earlier_application_is_refused,
-            ),
-            (
-                "a_panicking_entry_fails_the_restart_and_is_not_tried_again",
-                a_panicking_entry_fails_the_restart_and_is_not_tried_again,
-            ),
-            (
-                "an_entry_without_an_application_fails_the_restart",
-                an_entry_without_an_application_fails_the_restart,
-            ),
-            (
-                "a_second_run_in_one_entry_is_refused_and_the_first_is_composed",
-                a_second_run_in_one_entry_is_refused_and_the_first_is_composed,
-            ),
-            (
-                "a_failed_composition_retires_what_it_built",
-                a_failed_composition_retires_what_it_built,
-            ),
-            (
-                "a_panic_in_the_new_roots_mount_is_still_a_restart",
-                a_panic_in_the_new_roots_mount_is_still_a_restart,
-            ),
-            (
-                "a_resident_application_is_asked_to_exit_by_its_new_policy",
-                a_resident_application_is_asked_to_exit_by_its_new_policy,
-            ),
-        ],
     );
 }
 

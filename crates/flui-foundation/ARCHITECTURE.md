@@ -114,7 +114,8 @@ and unrepresentable output. Its homogeneous quotient ignores irrelevant depth
 coefficients and preserves positive common matrix scales. An affine quotient
 can remain representable when its intermediate product overflows; divide
 coefficients by the positive homogeneous weight before retrying that coordinate.
-The public `matrix_tolerance_requires_finite_values` family pins this alongside
+`checked_projection_preserves_the_local_plane_and_finite_extremes` in
+`tests/geometry/matrix.rs` pins this alongside
 tilted planes, tiny/huge common scales and finite extremes. Inverse planar
 queries share this arithmetic, while general 3D unprojection keeps the ray-plane
 intersection contract.
@@ -124,8 +125,11 @@ multiply-add recovers a representable extrapolation after product overflow;
 a weighted sum handles an overflowing difference. Opposite finite extremes interpolate to
 representable intermediate values; extrapolation and invalid intermediate inputs
 remain visible rather than being clamped. The `Offset`, `Size`, `Rect`, edge and
-radius implementations share this scalar path. The public family
-`scalar_and_composite_lerp_preserve_representable_values` checks finite extreme
+radius implementations share this scalar path. `tests/geometry/lerp.rs`
+(`opposite_extremes_have_finite_intermediate_values`,
+`endpoint_samples_keep_authored_bits`,
+`extrapolation_preserves_a_representable_sum_after_product_overflow`,
+`extrapolation_and_nan_remain_visible`) checks finite extreme
 interpolation, signed zero and NaN endpoint bits, extrapolation product overflow
 and NaN propagation.
 
@@ -146,14 +150,20 @@ so same-sign finite extremes do not overflow and subnormals retain native roundi
 The trait default uses the existing `f64` conversions for custom scalar implementations.
 NaN operands and opposite infinities produce NaN in the affected coordinate;
 equal infinities keep their sign. Integer geometry does not expose midpoint.
-The public family `floating_geometry_midpoints_preserve_the_scalar_range`
-checks these boundaries through points.
+In `tests/geometry/scalar.rs`, `double_precision_midpoints_keep_finite_extremes`,
+`single_precision_midpoints_keep_finite_extremes`,
+`midpoint_rounding_preserves_subnormal_coordinates` and
+`midpoint_nonfinite_coordinates_follow_ieee_behavior`
+check these boundaries through points.
 
 Point distances convert each coordinate to `f64` before subtraction, matching
 their returned scalar. Thus a distance between finite `f32` endpoints can exceed
 `f32::MAX` while remaining finite, including the squared result. `f64` differences
-and squared results can still exceed their representable range. The public family
-`single_precision_geometry_distances_use_double_precision_range` checks point
+and squared results can still exceed their representable range. In
+`tests/geometry/scalar.rs`,
+`single_precision_distance_uses_the_returned_double_range`,
+`single_precision_squared_distance_uses_the_returned_double_range` and
+`ordinary_and_coincident_distances_keep_their_geometry` check point
 distances against exact power-of-two results.
 
 `Circle::contains` and `Circle::contains_strict` compare the `hypot` distance
@@ -161,13 +171,20 @@ distances against exact power-of-two results.
 overflows or underflows at the ends of the finite range; a distance past
 `f64::MAX` is outside every valid circle. The inclusive predicate accepts the
 boundary, and a zero-radius circle contains its center but has no strict
-interior. `circle_containment_preserves_finite_distance_ranges` pins this.
+interior. `circle_containment_keeps_finite_large_and_small_radii`,
+`circle_containment_keeps_zero_and_subnormal_radii` and
+`circle_containment_rejects_opposite_finite_extremes` in `tests/geometry/scalar.rs` pin this.
 
 Vector normalization refuses non-finite components and preserves its existing
 `f64::EPSILON` near-zero threshold. When finite components have an overflowing
 magnitude, scaling before `hypot` preserves their unit direction instead of
-returning zero. `vector_normalization_keeps_finite_directions_and_refuses_invalid_input`
-checks ordinary and extreme vectors, fallback admission, and the actual
+returning zero. In `tests/geometry/scalar.rs`,
+`extreme_finite_vectors_keep_a_unit_direction`,
+`invalid_and_near_zero_vectors_use_the_fallback`,
+`extreme_offsets_keep_their_direction_and_step`,
+`offset_normalization_refuses_invalid_and_near_zero_input` and
+`circle_consumer_keeps_the_extreme_direction`
+check ordinary and extreme vectors, fallback admission, and the actual
 `Circle::nearest_point` consumer. Endpoint subtraction
 and other vector operations retain their own floating-point range limits. `Offset::normalize`
 delegates to the same `Vec2` policy, including zero and near-zero refusal and
@@ -182,15 +199,18 @@ nonzero direct determinant before dividing by the first scale: prematurely
 normalizing an anisotropic column can erase a smaller representable signed scale.
 When direct products overflow or underflow to zero, it uses the normalized
 column determinant. The existing epsilon threshold still selects zero rotation
-and an unsigned second-column length. Public consumer test
-`affine_decomposition_retains_finite_extreme_scales` checks ordinary rotation,
+and an unsigned second-column length. `tests/geometry/transform.rs`
+(`ordinary_rotation`, `reflection`, `large`, `tiny_columns`,
+`anisotropic_shear_preserves_small_scale`,
+`determinant_underflow_preserves_reflection`) checks ordinary rotation,
 reflections, extreme columns, anisotropic shear and determinant underflow.
 
 `Transform::then` applies transformations in declaration order with column-vector
 matrices. Horizontal and vertical shear use the same `Matrix4::skew_2d` mapping;
 two-axis shear inversion delegates to the existing glam-backed matrix inverse
-rather than negating angles. The public family
-`affine_composition_and_shear_follow_coordinate_contract` checks actual mapped
+rather than negating angles. `tests/geometry/transform.rs`
+(`horizontal_shear`, `vertical_shear`, `finite_translation_keeps_inverse_coordinates`,
+`finite_rotation_keeps_inverse_coordinates`) checks actual mapped
 coordinates, inverse round trips and flattened composition order.
 
 Matrix inverse admission requires finite input, a finite nonzero computed
@@ -200,22 +220,29 @@ scale is admitted. `is_invertible` computes the same inverse, and failed
 in-place inversion preserves the original coordinates. Determinant/cofactor
 underflow or overflow can still refuse mathematically invertible matrices;
 there is no additional conditioning estimate or full-range inversion promise.
-The public family `matrix_inverse_requires_a_finite_computed_result` checks
+`tests/geometry/matrix.rs` (`ordinary_composed_inverse_keeps_coordinates`,
+`tiny_scale_keeps_its_finite_inverse`, `singular_scale_refuses_inversion`,
+`overflowing_inverse_refuses_inversion`, and its refusal siblings) checks
 known point coordinates, tiny scaling and each refusal boundary.
 
 Simple `Transform::inverse` variants retain analytical translation, rotation
 and scale values. They require finite inputs and finite nonzero scale
 reciprocals without an epsilon cutoff. Thus analytical scaling can succeed
 where a general matrix determinant would exceed its computed range; complex
-variants retain the matrix admission policy above. The existing public family
-`affine_composition_and_shear_follow_coordinate_contract` checks tiny scales,
+variants retain the matrix admission policy above. `tests/geometry/transform.rs`
+(`tiny_uniform_scale_has_finite_analytical_inverse`,
+`tiny_axis_scale_has_finite_analytical_inverse`,
+`zero_uniform_scale_refuses_analytical_inverse`,
+`overflowing_uniform_reciprocal_refuses_analytical_inverse`) checks tiny scales,
 ordinary mapped coordinates and invalid scalar refusal, followed by a healthy
 inverse operation (ADR-0113).
 
 Approximate matrix equality and identity require finite components and a finite,
 nonnegative tolerance. NaN must not enable the identity optimization that
-removes a transform; zero tolerance permits exact equality. The public family
-`matrix_tolerance_requires_finite_values` covers these admission boundaries and
+removes a transform; zero tolerance permits exact equality. `tests/geometry/matrix.rs`
+(`finite_boundary_is_inclusive`, `zero_tolerance_accepts_exact_identity`,
+`negative_tolerance_is_refused`, `nan_tolerance_is_refused`,
+`nan_matrix_is_not_discarded_as_identity`) covers these admission boundaries and
 checks that conversion preserves a NaN-bearing matrix rather than dropping it.
 
 ---
@@ -264,8 +291,9 @@ adapter records the
 original reader payload outside the graph invocation, then propagates a destructor-free
 unit unwind marker through the erased reader. This makes failure visible to the graph
 before it finalizes a released loan while preserving the original payload's priority
-over graph cleanup and subscription failures. The released-read subprocess rows in
-`flui-view`'s `signal_read_and_write_matrix` cover that actual cross-crate bridge.
+over graph cleanup and subscription failures. The released-read subprocess tests in
+`flui-view`'s `tests/signal_reads.rs` (`released_read_destroys_its_value_before_resuming_failure`,
+`released_read_runs_nested_release_obligations`) cover that actual cross-crate bridge.
 
 **Why here.** An item added to this module re-checks every crate above foundation, so the module
 stays small and changes rarely; the graph, which changes often, stays in `flui-view` (ADR-0085 §6
@@ -428,7 +456,7 @@ registration changes live membership; new listeners join the next round.
 The framework's pre-delivery observation hook runs after that snapshot and its
 capture custody are established, with no state borrow held. Disposal and removal
 from the hook silence the remaining selection; additions wait for the next round.
-`animation_observation_contract` exercises this seam through real animation
+`flui-animation`'s `tests/contracts/diagnostics.rs` exercises this seam through real animation
 profiling subscribers at span creation and entry.
 Framework relays borrow enclosing failure custody rather than create another
 notification path. Worker replies and wakes retain their separate Send edges.
@@ -465,7 +493,7 @@ each listener contained, the first panic resumed after the round, a nested round
 contained panic returning to its caller, ADR-0287), and keeps the allocation alive for the round.
 It is ADR-0423 §1, and `flui_painting::PaintSource` is its first user: the M3 buttons'
 source, its painted record and the listener list its surface subscribes to are one allocation.
-`hosted_contract` (`tests/hosted.rs`) covers the order and the committed value a listener reads,
+`tests/hosted.rs` (`listeners_run_in_order_and_read_the_committed_value` and its siblings) covers the order and the committed value a listener reads,
 a detach, a panicking listener, two panicking listeners, a listener that notifies again, a nested
 round after a contained panic, a listener detached during a round, a subscription that outlives
 its value and a value moved out of its allocation.
@@ -584,7 +612,7 @@ its wakers. `commit_into` does the same inside an operation's `PanicRecovery`.
 `panic::Obligation` claims an owed flag and sets it again unless the delivery
 discharges it. `TicketSource<K>` issues opaque `Ticket<K>`s from an `IdMint`
 and accepts an answer only for the current ticket, once. Pinned by
-`commit_then_call_contract`.
+`tests/commit.rs`.
 
 ## `Matrix4::lerp` decomposes in `f64` and borrows orientation for a collapsed axis
 
@@ -599,7 +627,9 @@ longest column is a collapsed axis: that endpoint keeps its scales, translation
 and perspective and takes the other endpoint's rotation and skew, so a
 scale-in grows in place. This rule is FLUI's own; CSS has no such case. `m33 = 0`, an `m33` whose division overflows,
 or a perspective row over a singular block switch at `t = 0.5`. Locked by
-`matrix4_lerp_decomposes_like_css_transforms` and the property test
+`tests/geometry/matrix4_lerp.rs` (`zero_scale_axis_interpolates_finitely`,
+`zero_scale_end_borrows_the_other_ends_rotation`,
+`singular_projection_switches_at_the_midpoint`, and their siblings) and the property test
 `matrix4_lerp_endpoints_and_finiteness`.
 
 ### `Angle` keeps whole turns
@@ -608,7 +638,8 @@ or a perspective row over a singular block switch at `t = 0.5`. Locked by
 is not reduced modulo a turn, so its `Lerp` is numeric and a multi-turn rotation
 is a value. `nearest_equivalent` reduces the difference to a reference into
 `(-½, ½]` turn; the exact half turn goes to the increasing angle. Locked by
-`angle_nearest_equivalent_takes_the_shorter_arc`.
+`tests/geometry/angle.rs` (`three_quarters_back_is_a_quarter_forward`,
+`an_exact_half_turn_resolves_toward_increasing_angle`, and their siblings).
 
 ### Closed signal graph
 

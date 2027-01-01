@@ -1627,21 +1627,8 @@ pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_h
 /// manager tells the fields in mount order, so when the destination mounted
 /// first it attaches before the source hears of its blur, and the source's
 /// own completion then carries a stale token.
-///
-/// Red-check: drop the outgoing commit from `TextInputOwner::attach`, both
-/// the one in place and the one queued for a pull host: the earlier-destination
-/// rows keep the composing range and the typed character is refused.
-/// ```diff
-/// /crates/flui-interaction/src/text_input/mod.rs
-/// -self.complete_in_place(store, &mut calls);
-/// -// The outgoing store's commit may have closed the owner.
-/// +// The outgoing store's commit may have closed the owner.
-/// @@
-/// -.push_back(HostOp::Complete(Rc::clone(&replaced.client.store)));
-/// +.push_back(HostOp::Left(Rc::clone(&replaced.client.store)));
-/// ```
-#[test]
-pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_order() {
+mod moving_focus_off_a_composing_field_commits_it_in_either_mount_order {
+    use super::*;
     use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
 
     fn run(pull: bool, compose_in_later: bool) {
@@ -1697,15 +1684,37 @@ pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_orde
         );
     }
 
-    crate::common::cases::run_cases(
-        "focus off a composing field",
-        &[
-            ("pull, later to earlier", (|| run(true, true)) as fn()),
-            ("pull, earlier to later", || run(true, false)),
-            ("push, later to earlier", || run(false, true)),
-            ("push, earlier to later", || run(false, false)),
-        ],
-    );
+    /// Red-check: drop the outgoing commit from `TextInputOwner::attach`, both
+    /// the one in place and the one queued for a pull host: the earlier-destination
+    /// rows keep the composing range and the typed character is refused.
+    /// ```diff
+    /// /crates/flui-interaction/src/text_input/mod.rs
+    /// -self.complete_in_place(store, &mut calls);
+    /// -// The outgoing store's commit may have closed the owner.
+    /// +// The outgoing store's commit may have closed the owner.
+    /// @@
+    /// -.push_back(HostOp::Complete(Rc::clone(&replaced.client.store)));
+    /// +.push_back(HostOp::Left(Rc::clone(&replaced.client.store)));
+    /// ```
+    #[test]
+    fn pull_later_to_earlier() {
+        run(true, true);
+    }
+
+    #[test]
+    fn pull_earlier_to_later() {
+        run(true, false);
+    }
+
+    #[test]
+    fn push_later_to_earlier() {
+        run(false, true);
+    }
+
+    #[test]
+    fn push_earlier_to_later() {
+        run(false, false);
+    }
 }
 
 /// A press reentered from the commit it runs (the commit's `on_changed`
@@ -2578,15 +2587,8 @@ pub(crate) mod text_store {
     /// field commits in place; unmounted after a blur, the blur already
     /// committed and the unmount commits nothing more; a field mounted again
     /// on the same controller and unmounted unfocused commits nothing either.
-    ///
-    /// Red-check: have `dispose` only detach, and the focused rows are still
-    /// composing.
-    /// ```diff
-    /// src/text/editable_text/view_state.rs
-    /// -calls.run(|| controller.end_composition());
-    /// ```
-    #[test]
-    pub(crate) fn unmounting_a_composing_field_commits_the_preedit_once() {
+    mod unmounting_a_composing_field_commits_the_preedit_once {
+        use super::*;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2663,15 +2665,31 @@ pub(crate) mod text_store {
             assert_eq!(*changed.borrow(), expected);
         }
 
-        crate::common::cases::run_cases(
-            "unmounting a composing field",
-            &[
-                ("pull, unmounted focused", (|| run(true, false)) as fn()),
-                ("pull, unmounted after a blur", || run(true, true)),
-                ("push, unmounted focused", || run(false, false)),
-                ("push, unmounted after a blur", || run(false, true)),
-            ],
-        );
+        /// Red-check: have `dispose` only detach, and the focused rows are still
+        /// composing.
+        /// ```diff
+        /// src/text/editable_text/view_state.rs
+        /// -calls.run(|| controller.end_composition());
+        /// ```
+        #[test]
+        fn pull_unmounted_focused() {
+            run(true, false);
+        }
+
+        #[test]
+        fn pull_unmounted_after_a_blur() {
+            run(true, true);
+        }
+
+        #[test]
+        fn push_unmounted_focused() {
+            run(false, false);
+        }
+
+        #[test]
+        fn push_unmounted_after_a_blur() {
+            run(false, true);
+        }
     }
 
     thread_local! {
@@ -2943,36 +2961,7 @@ pub(crate) mod text_store {
         })
     }
 
-    /// A failure-path matrix for an `on_changed` that panics after an input
-    /// method's grant (ADR-0142 item 2): the grant stands, the
-    /// failure reaches the UI runtime's report exactly once, the first of two
-    /// stays authoritative, the field keeps working, and the platform hears
-    /// of an owner's edit before the next grant runs.
     #[test]
-    pub(crate) fn a_panicking_on_changed_is_reported_once_and_the_field_keeps_working() {
-        crate::common::cases::run_cases(
-            "panicking on_changed",
-            &[
-                (
-                    "a failure after a direct grant reaches the next owner turn once",
-                    a_failure_after_a_direct_grant_reaches_the_next_owner_turn_once as fn(),
-                ),
-                (
-                    "a failure in a dispatched commit is raised by the dispatch",
-                    a_failure_in_a_dispatched_commit_is_raised_by_the_dispatch,
-                ),
-                (
-                    "of two failures at one anchor the first is reported",
-                    of_two_failures_at_one_anchor_the_first_is_reported,
-                ),
-                (
-                    "the platform hears of an owner edit before the next grant",
-                    the_platform_hears_of_an_owner_edit_before_the_next_grant,
-                ),
-            ],
-        );
-    }
-
     fn a_failure_after_a_direct_grant_reaches_the_next_owner_turn_once() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a"]);
@@ -2997,6 +2986,7 @@ pub(crate) mod text_store {
         assert_eq!(*calls.borrow(), ["a", "ab"], "and its owner hears of it");
     }
 
+    #[test]
     fn a_failure_in_a_dispatched_commit_is_raised_by_the_dispatch() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a"]);
@@ -3013,6 +3003,7 @@ pub(crate) mod text_store {
         assert_eq!(*calls.borrow(), ["a", "ab"]);
     }
 
+    #[test]
     fn of_two_failures_at_one_anchor_the_first_is_reported() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a", "ab"]);
@@ -3045,6 +3036,7 @@ pub(crate) mod text_store {
         );
     }
 
+    #[test]
     fn the_platform_hears_of_an_owner_edit_before_the_next_grant() {
         use flui_platform::text::store::{TextChange, TextStoreObserver};
         struct Logged(Rc<RefCell<Vec<&'static str>>>);
@@ -3089,27 +3081,10 @@ pub(crate) mod text_store {
         assert_eq!(controller.text(), "app");
     }
 
-    /// Text entered through the focus manager remains editable in a narrow
-    /// viewport: geometry, candidate placement and pointer insertion agree.
-    #[test]
-    pub(crate) fn long_input_reveals_the_caret_and_maps_visible_pointer_positions() {
-        crate::common::cases::run_cases(
-            "long input viewport",
-            &[
-                ("latin input", long_latin_input as fn()),
-                ("rtl input", long_rtl_input),
-                ("obscured input", long_obscured_input),
-                (
-                    "push candidate area",
-                    long_input_reports_the_visible_candidate_area,
-                ),
-            ],
-        );
-    }
-
     /// A push-model platform places its candidate window from the area the
     /// field reports, which follows the visible caret, not its position in
     /// the whole text.
+    #[test]
     fn long_input_reports_the_visible_candidate_area() {
         use flui_platform::{
             EventTime,
@@ -3162,14 +3137,17 @@ pub(crate) mod text_store {
         }
     }
 
+    #[test]
     fn long_latin_input() {
         long_input("abcdefghijklmnopqrstuvwxyz", false);
     }
 
+    #[test]
     fn long_rtl_input() {
         long_input("אבגדהוזחטיכלמנסעפצקרשת", false);
     }
 
+    #[test]
     fn long_obscured_input() {
         long_input("abcdefghijklmnopqrstuvwxyz", true);
     }

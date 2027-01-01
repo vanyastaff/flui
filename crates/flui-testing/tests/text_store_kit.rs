@@ -20,6 +20,7 @@ use flui_testing::text_store_kit::{
 
 /// Runs the current conformance version (`KIT_VERSION`), not version 1:
 /// the name predates version 2.
+#[test]
 fn in_memory_store_conforms_to_kit_v1() {
     text_store_kit::assert_conforms(&mut InMemoryFixture::new(), KIT_VERSION);
 }
@@ -472,6 +473,7 @@ fn assert_kit_catches(fault: Fault, case: &str) {
     );
 }
 
+#[test]
 fn kit_fails_a_store_that_grants_inside_a_transaction() {
     assert_kit_catches(
         Fault::GrantsInsideTransaction,
@@ -483,6 +485,7 @@ fn kit_fails_a_store_that_grants_inside_a_transaction() {
     );
 }
 
+#[test]
 fn kit_fails_a_store_that_notifies_inside_a_transaction() {
     assert_kit_catches(
         Fault::NotifiesInsideTransaction,
@@ -490,6 +493,7 @@ fn kit_fails_a_store_that_notifies_inside_a_transaction() {
     );
 }
 
+#[test]
 fn conformance_fails_a_store_that_notifies_its_owner_of_a_composition() {
     assert_kit_catches(
         Fault::NotifiesForComposition,
@@ -497,6 +501,7 @@ fn conformance_fails_a_store_that_notifies_its_owner_of_a_composition() {
     );
 }
 
+#[test]
 fn conformance_fails_a_store_that_notifies_its_owner_under_the_lock() {
     assert_kit_catches(
         Fault::NotifiesUnderTheLock,
@@ -505,12 +510,14 @@ fn conformance_fails_a_store_that_notifies_its_owner_under_the_lock() {
 }
 
 /// An owner would retire such a store with a commit it had accepted still queued.
+#[test]
 fn kit_fails_a_store_that_hides_its_queue() {
     assert_kit_catches(Fault::HidesItsQueue, "waiting_grants_are_counted");
 }
 
 /// A store reading `GXFPF_ROUND_NEAREST` as `GXFPF_NEAREST` passes kit
 /// version 2 and fails version 3.
+#[test]
 fn kit_fails_a_store_that_couples_its_point_choices() {
     assert_kit_catches(
         Fault::CouplesPointChoices,
@@ -523,11 +530,13 @@ fn kit_fails_a_store_that_couples_its_point_choices() {
 /// A kit version names the cases a downstream suite certified against: the
 /// version 2 cases fail a store that predates them, and a suite pinned to
 /// version 1 still passes it.
+#[test]
 fn a_pinned_conformance_version_does_not_grow() {
     let failures = text_store_kit::run(&mut FaultyFixture::new(Fault::NotifiesForComposition), 1);
     assert!(failures.is_empty(), "kit v1 grew: {failures:#?}");
 }
 
+#[test]
 fn a_store_failure_before_the_grant_is_reported_and_next_grant_progresses() {
     let mut fixture = FaultyFixture::new(Fault::PanicsBeforeGrant);
     let case = text_store_kit::cases()
@@ -559,6 +568,7 @@ fn a_store_failure_before_the_grant_is_reported_and_next_grant_progresses() {
 /// instead of treating it as the deliberate failure of its own grant. The
 /// store serves every later grant, so a kit that swallowed the first
 /// failure would carry on and pass.
+#[test]
 fn kit_reports_a_store_failure_before_a_deliberately_failing_grant() {
     for case in [
         "a_panicking_grant_releases_the_lock",
@@ -570,6 +580,7 @@ fn kit_reports_a_store_failure_before_a_deliberately_failing_grant() {
     }
 }
 
+#[test]
 fn kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends() {
     assert_kit_catches(
         Fault::NotifiesForComposition,
@@ -577,6 +588,7 @@ fn kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends() {
     );
 }
 
+#[test]
 fn kit_fails_a_store_that_publishes_no_application_edit() {
     for case in [
         "publication_finishes_accepted_writes_and_keeps_the_first_failure",
@@ -589,6 +601,7 @@ fn kit_fails_a_store_that_publishes_no_application_edit() {
 }
 
 /// The report names a payload that is no string instead of dropping it.
+#[test]
 fn kit_names_a_publication_failure_that_is_no_string() {
     let failure = run_case(
         Fault::RaisesOpaquePayloadAfterPublishing,
@@ -610,6 +623,7 @@ fn run_case(fault: Fault, name: &str) -> Result<(), text_store_kit::CaseFailure>
     case.run(&mut FaultyFixture::new(fault))
 }
 
+#[test]
 fn kit_drops_opaque_failure_payloads_and_continues() {
     use std::sync::{
         Arc,
@@ -682,69 +696,4 @@ fn kit_drops_opaque_failure_payloads_and_continues() {
         "the kit dropped both failures' aggregate payloads"
     );
     text_store_kit::assert_conforms(&mut fixture, KIT_VERSION);
-}
-
-#[test]
-fn text_store_kit_matrix() {
-    crate::run_table(
-        "text_store_kit_matrix",
-        &[
-            (
-                "a_store_failure_before_the_grant_is_reported_and_next_grant_progresses",
-                a_store_failure_before_the_grant_is_reported_and_next_grant_progresses as fn(),
-            ),
-            (
-                "kit_drops_opaque_failure_payloads_and_continues",
-                kit_drops_opaque_failure_payloads_and_continues as fn(),
-            ),
-            (
-                "in_memory_store_conforms_to_kit_v1",
-                in_memory_store_conforms_to_kit_v1 as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_grants_inside_a_transaction",
-                kit_fails_a_store_that_grants_inside_a_transaction as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_notifies_inside_a_transaction",
-                kit_fails_a_store_that_notifies_inside_a_transaction as fn(),
-            ),
-            (
-                "conformance_fails_a_store_that_notifies_its_owner_of_a_composition",
-                conformance_fails_a_store_that_notifies_its_owner_of_a_composition as fn(),
-            ),
-            (
-                "conformance_fails_a_store_that_notifies_its_owner_under_the_lock",
-                conformance_fails_a_store_that_notifies_its_owner_under_the_lock as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_couples_its_point_choices",
-                kit_fails_a_store_that_couples_its_point_choices as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_hides_its_queue",
-                kit_fails_a_store_that_hides_its_queue as fn(),
-            ),
-            (
-                "kit_reports_a_store_failure_before_a_deliberately_failing_grant",
-                kit_reports_a_store_failure_before_a_deliberately_failing_grant as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends",
-                kit_fails_a_store_that_notifies_its_owner_when_a_marked_composition_ends as fn(),
-            ),
-            (
-                "kit_fails_a_store_that_publishes_no_application_edit",
-                kit_fails_a_store_that_publishes_no_application_edit as fn(),
-            ),
-            (
-                "kit_names_a_publication_failure_that_is_no_string",
-                kit_names_a_publication_failure_that_is_no_string as fn(),
-            ),
-            (
-                "a_pinned_conformance_version_does_not_grow",
-                a_pinned_conformance_version_does_not_grow as fn(),
-            ),
-        ],
-    );
 }

@@ -91,6 +91,7 @@ fn row(name: &'static str, body: &str, probes: Vec<(i32, i32, [u8; 4], u8)>) -> 
 /// Each branch of the interpreter draws what SVG specifies, within 3/255 per
 /// channel on a gradient and 1/255 on a flat colour; each row's probes tell
 /// the branch from the one it would fall back to.
+#[test]
 pub(crate) fn each_branch_of_the_subset_draws_what_svg_specifies() {
     let linear_t = |px: i32| in_square(px, 16).0;
     let radial_t = |px: i32, py: i32| {

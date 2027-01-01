@@ -52,6 +52,7 @@ impl Drop for FinishedFuture {
     }
 }
 
+#[test]
 fn finished_and_cancelled_futures_preserve_caught_failure_custody() {
     for cancelled in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -99,6 +100,7 @@ fn finished_and_cancelled_futures_preserve_caught_failure_custody() {
 /// capture's destructor panics. That panic is the turn's first failure: the
 /// outer retirement must not read the signal the nested one just set as an
 /// earlier failure and discard it.
+#[test]
 fn nested_cancellation_failure_propagates_from_a_healthy_turn() {
     struct CancelsOnDrop {
         other: Rc<RefCell<Option<Subscription>>>,
@@ -154,6 +156,7 @@ impl Drop for FailingCapture {
 /// A presentation closed in an owner turn that already caught a failure
 /// destroys its queued callback; a panic from the capture's destructor is a
 /// later failure and is discarded, so the turn's own failure stays first.
+#[test]
 fn presentation_close_behind_a_held_failure_discards_a_capture_panic() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -191,6 +194,7 @@ thread_local! {
 /// caught failure leaves the delivery as its last owner; a panic from its
 /// capture's destructor is a later failure and is discarded, not raised out
 /// of `request_frame`.
+#[test]
 fn self_uninstalling_hook_behind_a_held_failure_discards_a_capture_panic() {
     struct SendCapture(std::sync::Arc<std::sync::atomic::AtomicUsize>);
     impl Drop for SendCapture {
@@ -231,6 +235,7 @@ fn self_uninstalling_hook_behind_a_held_failure_discards_a_capture_panic() {
     );
 }
 
+#[test]
 fn callbacks_and_task_polls_refuse_nested_owner_turns() {
     fn refuse(owner: &OwnerFrame, calls: &Cell<usize>) {
         let now = Instant::now();
@@ -293,6 +298,7 @@ impl Future for RemovedFuture {
     }
 }
 
+#[test]
 fn lifecycle_removal_preserves_caught_failure() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -319,6 +325,7 @@ fn lifecycle_removal_preserves_caught_failure() {
     );
 }
 
+#[test]
 fn hook_replacement_preserves_caught_failure() {
     struct Capture(std::sync::Arc<std::sync::atomic::AtomicUsize>);
     impl Drop for Capture {
@@ -351,6 +358,7 @@ fn hook_replacement_preserves_caught_failure() {
     );
 }
 
+#[test]
 fn explicit_task_cancellation_preserves_caught_failure() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -379,6 +387,7 @@ fn explicit_task_cancellation_preserves_caught_failure() {
     );
 }
 
+#[test]
 fn eager_completion_preserves_caught_failure() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -409,131 +418,6 @@ fn eager_completion_preserves_caught_failure() {
     );
 }
 
-#[test]
-fn owner_retirement_custody_contract() {
-    crate::run_table(
-        "owner retirement custody",
-        &[
-            (
-                "active retired post-frame rejection custody",
-                active_retired_post_frame_rejection_custody as fn(),
-            ),
-            (
-                "active retired post-frame rejection is returned",
-                active_retired_post_frame_rejection_is_returned,
-            ),
-            (
-                "healthy closed post-frame rejection returns the callback",
-                healthy_closed_post_frame_rejection_returns_the_callback,
-            ),
-            (
-                "closed scheduler post-frame rejection custody",
-                closed_scheduler_post_frame_rejection_custody,
-            ),
-            (
-                "standalone retired post-frame rejection custody",
-                standalone_retired_post_frame_rejection_custody,
-            ),
-            (
-                "closed background publishes task custody",
-                closed_background_publishes_task_custody as fn(),
-            ),
-            (
-                "closed frame publishes task custody",
-                closed_frame_publishes_task_custody,
-            ),
-            (
-                "closed scheduler keeps cancelled tail",
-                closed_scheduler_keeps_cancelled_tail as fn(),
-            ),
-            (
-                "closed scheduler refused task custody",
-                closed_scheduler_refused_task_custody,
-            ),
-            (
-                "owner drop preserves first failure through terminal release",
-                owner_drop_preserves_first_failure_through_terminal_release,
-            ),
-            (
-                "finished and cancelled future custody",
-                finished_and_cancelled_futures_preserve_caught_failure_custody as fn(),
-            ),
-            (
-                "nested cancellation failure propagates from a healthy turn",
-                nested_cancellation_failure_propagates_from_a_healthy_turn,
-            ),
-            (
-                "presentation close behind a held failure",
-                presentation_close_behind_a_held_failure_discards_a_capture_panic,
-            ),
-            (
-                "self-uninstalling hook behind a held failure",
-                self_uninstalling_hook_behind_a_held_failure_discards_a_capture_panic,
-            ),
-            (
-                "nested callback and task entry",
-                callbacks_and_task_polls_refuse_nested_owner_turns,
-            ),
-            (
-                "lifecycle removal custody",
-                lifecycle_removal_preserves_caught_failure,
-            ),
-            (
-                "wake hook replacement custody",
-                hook_replacement_preserves_caught_failure,
-            ),
-            (
-                "explicit task cancellation custody",
-                explicit_task_cancellation_preserves_caught_failure,
-            ),
-            (
-                "eager completion custody",
-                eager_completion_preserves_caught_failure,
-            ),
-            (
-                "eager pending retirement custody",
-                eager_pending_retirement_preserves_caught_failure,
-            ),
-            (
-                "retired lazy admission custody",
-                retired_lazy_admission_preserves_caught_failure,
-            ),
-            (
-                "retired eager admission custody",
-                retired_eager_admission_preserves_caught_failure,
-            ),
-            (
-                "healthy teardown after completed caught failure",
-                healthy_teardown_after_completed_caught_failure,
-            ),
-            (
-                "recursive retirement shares caught failure",
-                recursive_retirement_shares_caught_failure,
-            ),
-            (
-                "completed retirement ends caller custody",
-                completed_retirement_ends_caller_failure_custody,
-            ),
-            (
-                "standalone frame refusal ends custody",
-                standalone_frame_refusal_ends_custody,
-            ),
-            (
-                "standalone background refusal ends custody",
-                standalone_background_refusal_ends_custody,
-            ),
-            (
-                "standalone failed retirement ends custody",
-                standalone_failed_retirement_ends_custody,
-            ),
-            (
-                "standalone retirement publishes producer custody",
-                standalone_retirement_publishes_producer_custody,
-            ),
-        ],
-    );
-}
-
 fn assert_healthy_post_frame_rejection_retires(handle: &flui_scheduler::PostFrameHandle) {
     let drops = Rc::new(Cell::new(0));
     let capture = RemovedCapture(Rc::clone(&drops));
@@ -550,6 +434,7 @@ fn assert_healthy_post_frame_rejection_retires(handle: &flui_scheduler::PostFram
     );
 }
 
+#[test]
 fn active_retired_post_frame_rejection_custody() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -579,6 +464,7 @@ fn active_retired_post_frame_rejection_custody() {
 
 /// `schedule_or_return` after a caught failure returns the callback, never
 /// run, as a healthy rejection does (ADR-0281).
+#[test]
 fn active_retired_post_frame_rejection_is_returned() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -605,6 +491,7 @@ fn active_retired_post_frame_rejection_is_returned() {
 
 /// A healthy closed queue hands the callback back, unrun and undropped, and
 /// the caller decides; the next healthy rejection still retires normally.
+#[test]
 fn healthy_closed_post_frame_rejection_returns_the_callback() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -642,6 +529,7 @@ impl Drop for RejectingPostFrameCapture {
     }
 }
 
+#[test]
 fn closed_scheduler_post_frame_rejection_custody() {
     let scheduler = UpdateScheduler::new();
     let owner = Rc::new(OwnerFrame::try_new(&scheduler).expect("fresh owner"));
@@ -667,6 +555,7 @@ fn closed_scheduler_post_frame_rejection_custody() {
     assert_healthy_post_frame_rejection_retires(&handle);
 }
 
+#[test]
 fn standalone_retired_post_frame_rejection_custody() {
     let scheduler = UpdateScheduler::new();
     let owner = Rc::new(OwnerFrame::try_new(&scheduler).expect("fresh owner"));
@@ -692,14 +581,17 @@ fn standalone_retired_post_frame_rejection_custody() {
     assert_healthy_post_frame_rejection_retires(&handle);
 }
 
+#[test]
 fn closed_scheduler_keeps_cancelled_tail() {
     closed_scheduler_retirement(false);
 }
 
+#[test]
 fn closed_background_publishes_task_custody() {
     closed_execution_publishes_task_custody(false);
 }
 
+#[test]
 fn closed_frame_publishes_task_custody() {
     closed_execution_publishes_task_custody(true);
 }
@@ -776,6 +668,7 @@ fn closed_execution_publishes_task_custody(frame: bool) {
     }
 }
 
+#[test]
 fn closed_scheduler_refused_task_custody() {
     closed_scheduler_retirement(true);
 }
@@ -844,6 +737,7 @@ fn closed_scheduler_retirement(spawn_refused: bool) {
     assert_healthy_refusal_retires(&owner);
 }
 
+#[test]
 fn owner_drop_preserves_first_failure_through_terminal_release() {
     struct FirstFailure {
         producer: Rc<RefCell<Option<UpdateScheduler>>>,
@@ -894,6 +788,7 @@ fn owner_drop_preserves_first_failure_through_terminal_release() {
     );
 }
 
+#[test]
 fn healthy_teardown_after_completed_caught_failure() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -916,6 +811,7 @@ fn healthy_teardown_after_completed_caught_failure() {
     assert_eq!(drops.get(), 1, "new healthy teardown retires the callback");
 }
 
+#[test]
 fn completed_retirement_ends_caller_failure_custody() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -961,6 +857,7 @@ fn completed_retirement_ends_caller_failure_custody() {
     );
 }
 
+#[test]
 fn recursive_retirement_shares_caught_failure() {
     struct RecursiveRetirement(Weak<OwnerFrame>);
     impl Future for RecursiveRetirement {
@@ -1013,10 +910,12 @@ fn assert_healthy_refusal_retires(owner: &OwnerFrame) {
     );
 }
 
+#[test]
 fn standalone_frame_refusal_ends_custody() {
     standalone_refusal_ends_custody(true);
 }
 
+#[test]
 fn standalone_background_refusal_ends_custody() {
     standalone_refusal_ends_custody(false);
 }
@@ -1047,6 +946,7 @@ fn standalone_refusal_ends_custody(frame: bool) {
     assert_healthy_refusal_retires(&owner);
 }
 
+#[test]
 fn standalone_failed_retirement_ends_custody() {
     struct PanickingFuture;
     impl Future for PanickingFuture {
@@ -1074,6 +974,7 @@ fn standalone_failed_retirement_ends_custody() {
     assert_healthy_refusal_retires(&owner);
 }
 
+#[test]
 fn standalone_retirement_publishes_producer_custody() {
     struct ProducerRemoval {
         owner: Weak<OwnerFrame>,
@@ -1118,14 +1019,17 @@ fn standalone_retirement_publishes_producer_custody() {
     assert_healthy_refusal_retires(&owner);
 }
 
+#[test]
 fn eager_pending_retirement_preserves_caught_failure() {
     retired_task_admission_preserves_caught_failure(0);
 }
 
+#[test]
 fn retired_lazy_admission_preserves_caught_failure() {
     retired_task_admission_preserves_caught_failure(1);
 }
 
+#[test]
 fn retired_eager_admission_preserves_caught_failure() {
     retired_task_admission_preserves_caught_failure(2);
 }

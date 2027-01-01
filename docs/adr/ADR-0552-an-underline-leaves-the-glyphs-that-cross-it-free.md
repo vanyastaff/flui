@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-28
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-painting/tests/skip_ink.rs` directly.
 - **Supersedes:** [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) §1 for the
   fields of `TextDecoration` only (it gains `skip_ink`) and §4 for the length of an underline and an
   overline only (each ran the whole of its stretch)
@@ -93,7 +94,7 @@ over byte ranges (ADR-0310 §5) are found at each paint, as their stretches are.
 
 ### Confirmation
 
-- `flui-painting` table `skip_ink_contract`: `an_underline_leaves_the_ink_that_crosses_it_free` (against
+- `crates/flui-painting/tests/skip_ink.rs`: `an_underline_leaves_the_ink_that_crosses_it_free` (against
   the glyphs' own bitmaps: slanted, thick, centred, cut), `a_line_is_whole_where_it_is_asked_to_be`,
   `letters_that_are_all_tails_keep_a_line`, `a_thick_line_runs_on_under_letters_without_a_tail`,
   `a_line_runs_on_under_scripts_set_close_to_it`, `every_style_leaves_a_tail_free`,

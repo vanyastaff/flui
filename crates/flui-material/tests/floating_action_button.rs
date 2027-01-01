@@ -35,7 +35,8 @@ fn fab_window() -> TestWindow {
 /// `background_color`/`elevation` reaches the mounted `Material` — both the
 /// enabled-default and (per `resolve_elevation`'s doc comment) the disabled
 /// tier of the elevation state chain.
-pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
+#[test]
+fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
     let themed_background = Color::rgb(70, 80, 90);
     let mut theme = ThemeData::light();
     theme.floating_action_button_theme = Some(FabThemeData {
@@ -82,7 +83,8 @@ pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 /// and bottom safe area, with a zero `min_view_padding_bottom`/`min_insets` here (the window's
 /// default `MediaQuery`) — the flat-margin case `scaffold.rs`'s own delegate tests already pin
 /// exactly, repeated here end to end through a real `FloatingActionButton`.
-pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_position() {
+#[test]
+fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_position() {
     let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
@@ -117,7 +119,8 @@ pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_
 /// src/floating_action_button.rs
 /// -            .description(Description::container(SemanticsRole::Button))
 /// ```
-pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
+#[test]
+fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
     use flui_sdk::widgets::Text;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -176,7 +179,8 @@ fn themed_fab(elevation: f64, enabled: bool) -> Theme {
 /// -        ((RenderPhysicalModel::shadow_elevation(elevation),), ())
 /// +        ((elevation,), ())
 /// ```
-pub fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
+#[test]
+fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
     let mut t = Tester::mount_in(themed_fab(f64::NAN, true), fab_window());
     let shadows = |t: &mut Tester| {
         t.frame()
@@ -205,7 +209,8 @@ pub fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
 /// -                ))
 /// +                .elevation(enabled_elevation)
 /// ```
-pub fn hovering_and_pressing_a_fab_repaints_without_building() {
+#[test]
+fn hovering_and_pressing_a_fab_repaints_without_building() {
     let themed = |elevation| themed_fab(elevation, true);
     let shadow = |t: &mut Tester| {
         t.frame()

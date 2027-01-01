@@ -206,16 +206,6 @@ fn trip(flag: &Cell<bool>, message: &str) {
     assert!(!flag.replace(false), "{message}");
 }
 
-fn run_rows(family: &str, rows: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, row) in rows {
-        if flui_foundation::panic::catch(*row).is_err() {
-            failures.push(*name);
-        }
-    }
-    assert!(failures.is_empty(), "{family} rows failed: {failures:?}");
-}
-
 // ============================================================================
 // Scale
 // ============================================================================
@@ -270,7 +260,8 @@ fn scale_on(rig: &Rig) -> (Rc<ScaleGestureRecognizer>, Rc<ScaleLog>) {
 }
 
 /// The binding's native stream reaches the same Scale actor without fake Downs.
-pub(crate) fn scale_recognizes_native_pan_zoom_source_lifecycle() {
+#[test]
+fn scale_recognizes_native_pan_zoom_source_lifecycle() {
     use flui_foundation::geometry::Point;
     use flui_platform::{
         EventTime,
@@ -332,6 +323,7 @@ fn pinch_out(rig: &Rig, a: u64, b: u64) {
     rig.move_to(b, 350.0, 200.0);
 }
 
+#[test]
 fn scale_axis_with_zero_baseline_holds_finite() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -349,6 +341,7 @@ fn scale_axis_with_zero_baseline_holds_finite() {
     assert!((last.vertical_scale - 1.5).abs() < 1e-9);
 }
 
+#[test]
 fn input_barrier_preserves_pinch_contacts_and_continuity() {
     for resampling in [false, true] {
         let rig = Rig::new();
@@ -387,6 +380,7 @@ fn input_barrier_preserves_pinch_contacts_and_continuity() {
     }
 }
 
+#[test]
 fn scale_from_coincident_contacts_stays_finite() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -401,6 +395,7 @@ fn scale_from_coincident_contacts_stays_finite() {
     assert!(log.last_update().scale > 1.0);
 }
 
+#[test]
 fn scale_claims_the_second_contacts_arena() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -422,6 +417,7 @@ fn scale_claims_the_second_contacts_arena() {
     assert_eq!(pans.get(), 0, "the pinch's second contact is the scale's");
 }
 
+#[test]
 fn scale_that_won_its_first_contact_starts_on_the_second() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -435,6 +431,7 @@ fn scale_that_won_its_first_contact_starts_on_the_second() {
     assert!((log.last_update().scale - 1.5).abs() < 1e-9);
 }
 
+#[test]
 fn scale_is_continuous_across_added_and_lifted_contacts() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -466,6 +463,7 @@ fn scale_is_continuous_across_added_and_lifted_contacts() {
     );
 }
 
+#[test]
 fn scale_rotation_keeps_counting_past_half_a_turn() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -495,6 +493,7 @@ fn scale_rotation_keeps_counting_past_half_a_turn() {
     assert!(rotation > PI);
 }
 
+#[test]
 fn scale_start_panic_then_next_gesture() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -513,6 +512,7 @@ fn scale_start_panic_then_next_gesture() {
     assert_eq!(log.ends.borrow().len(), ends + 1);
 }
 
+#[test]
 fn scale_update_and_end_panics_then_next_gesture() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -532,6 +532,7 @@ fn scale_update_and_end_panics_then_next_gesture() {
     assert_eq!(log.ends.borrow().len(), 2);
 }
 
+#[test]
 fn scale_cancel_mid_gesture_then_next_gesture() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -547,6 +548,7 @@ fn scale_cancel_mid_gesture_then_next_gesture() {
     assert!(log.updates.borrow().len() > updates);
 }
 
+#[test]
 fn scale_ended_from_its_start_publishes_no_update() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<ScaleGestureRecognizer>>>> = Rc::default();
@@ -639,6 +641,7 @@ impl GestureRecognizer for Claimant {
     }
 }
 
+#[test]
 fn scale_contact_lost_to_a_competitor_cancels_the_scale() {
     let rig = Rig::new();
     // A claimant that sees only the third contact takes its arena first.
@@ -665,6 +668,7 @@ fn scale_contact_lost_to_a_competitor_cancels_the_scale() {
     assert_eq!(log.starts.get(), 2, "the next gesture starts clean");
 }
 
+#[test]
 fn scale_disposed_from_its_update() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<ScaleGestureRecognizer>>>> = Rc::default();
@@ -698,6 +702,7 @@ fn queue_move(rig: &Rig, pointer: u64, x: f64, y: f64) {
 
 /// Both fingers of a pinch move between two frames: the pinch is measured
 /// once, with both where they went, not once with only the first moved.
+#[test]
 fn a_flush_measures_a_pinch_once_with_every_contact_moved() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -730,6 +735,7 @@ fn a_flush_measures_a_pinch_once_with_every_contact_moved() {
 /// +        self.settle_frame_moves();
 /// +        let mut state = self.gesture_state.borrow_mut();
 /// ```
+#[test]
 fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
     let rig = Rig::new();
     let heard = Rc::new(Cell::new(0));
@@ -779,6 +785,7 @@ fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
 ///          }
 ///          if state.phase == ScalePhase::Started {
 /// ```
+#[test]
 fn a_loss_in_the_frame_of_the_move_begins_no_scale() {
     let rig = Rig::new();
     let arena = rig.binding.arena().clone();
@@ -820,6 +827,7 @@ fn a_loss_in_the_frame_of_the_move_begins_no_scale() {
 /// +        self.settle_frame_moves();
 /// +        let mut first = caught(then);
 /// ```
+#[test]
 fn a_failed_start_from_held_moves_still_lifts_the_finger() {
     let rig = Rig::new();
     let counts = Rc::new(RefCell::new(Vec::new()));
@@ -853,6 +861,7 @@ fn a_failed_start_from_held_moves_still_lifts_the_finger() {
 
 /// A frame the platform reported delivers every event in order, with the
 /// frame open for each, and ends once however many events panic.
+#[test]
 fn a_pointer_frame_delivers_every_event_and_closes_after_a_failure() {
     let rig = Rig::new();
     let arena = rig.binding.arena().clone();
@@ -887,94 +896,6 @@ fn a_pointer_frame_delivers_every_event_and_closes_after_a_failure() {
     assert!(
         !arena.in_pointer_frame(),
         "the frame ended with the failure"
-    );
-}
-
-#[test]
-fn scale_publishes_finite_continuous_values_and_owns_its_contacts() {
-    run_rows(
-        "scale",
-        &[
-            (
-                "input barrier preserves contacts",
-                input_barrier_preserves_pinch_contacts_and_continuity,
-            ),
-            (
-                "native pan zoom lifecycle",
-                scale_recognizes_native_pan_zoom_source_lifecycle as fn(),
-            ),
-            (
-                "extreme finite contacts",
-                scale_measures_extreme_finite_contacts,
-            ),
-            (
-                "three contacts at the largest coordinate",
-                scale_measures_three_contacts_at_the_largest_coordinate,
-            ),
-            (
-                "contacts spanning the whole range",
-                scale_measures_contacts_spanning_the_whole_range,
-            ),
-            (
-                "zero horizontal baseline",
-                scale_axis_with_zero_baseline_holds_finite,
-            ),
-            (
-                "coincident contacts",
-                scale_from_coincident_contacts_stays_finite,
-            ),
-            (
-                "second contact's arena",
-                scale_claims_the_second_contacts_arena,
-            ),
-            (
-                "won first contact by default",
-                scale_that_won_its_first_contact_starts_on_the_second,
-            ),
-            (
-                "added and lifted contacts",
-                scale_is_continuous_across_added_and_lifted_contacts,
-            ),
-            (
-                "rotation past half a turn",
-                scale_rotation_keeps_counting_past_half_a_turn,
-            ),
-            ("start panic", scale_start_panic_then_next_gesture),
-            (
-                "update and end panics",
-                scale_update_and_end_panics_then_next_gesture,
-            ),
-            ("cancel", scale_cancel_mid_gesture_then_next_gesture),
-            (
-                "contact lost to a competitor",
-                scale_contact_lost_to_a_competitor_cancels_the_scale,
-            ),
-            ("dispose from update", scale_disposed_from_its_update),
-            (
-                "ended from its start",
-                scale_ended_from_its_start_publishes_no_update,
-            ),
-            (
-                "a flush measures a pinch once",
-                a_flush_measures_a_pinch_once_with_every_contact_moved,
-            ),
-            (
-                "a cancel in the frame of the move",
-                a_cancel_in_the_frame_of_the_move_begins_no_scale,
-            ),
-            (
-                "a loss in the frame of the move",
-                a_loss_in_the_frame_of_the_move_begins_no_scale,
-            ),
-            (
-                "a failed start from held moves",
-                a_failed_start_from_held_moves_still_lifts_the_finger,
-            ),
-            (
-                "a pointer frame delivers every event",
-                a_pointer_frame_delivers_every_event_and_closes_after_a_failure,
-            ),
-        ],
     );
 }
 
@@ -1039,6 +960,7 @@ fn press(rig: &Rig, pointer: u64, pressures: &[f32]) {
     );
 }
 
+#[test]
 fn sensorless_contacts_never_force_press() {
     for kind in [PointerKind::Mouse, PointerKind::Touch] {
         let rig = Rig::new();
@@ -1063,6 +985,7 @@ fn sensorless_contacts_never_force_press() {
     }
 }
 
+#[test]
 fn force_press_claims_the_arena_before_starting() {
     let rig = Rig::new();
     let taps = Rc::new(Cell::new(0));
@@ -1081,6 +1004,7 @@ fn force_press_claims_the_arena_before_starting() {
     assert_eq!(taps.get(), 0, "a force press that started owns the contact");
 }
 
+#[test]
 fn force_press_start_panic_then_next_press() {
     let rig = Rig::new();
     let (press_rec, log) = press_on(&rig);
@@ -1120,6 +1044,7 @@ fn force_press_start_panic_then_next_press() {
     assert_eq!(log.ends.get(), 2);
 }
 
+#[test]
 fn force_press_start_panic_still_delivers_peak_and_end() {
     let rig = Rig::new();
     let (press_rec, log) = press_on(&rig);
@@ -1161,6 +1086,7 @@ fn force_press_start_panic_still_delivers_peak_and_end() {
     );
 }
 
+#[test]
 fn force_press_cancel_ends_once() {
     let rig = Rig::new();
     let (press_rec, log) = press_on(&rig);
@@ -1190,6 +1116,7 @@ fn force_press_cancel_ends_once() {
     assert_eq!((log.starts.get(), log.ends.get()), (2, 2));
 }
 
+#[test]
 fn force_press_released_from_its_start_publishes_no_peak() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<ForcePressGestureRecognizer>>>> = Rc::default();
@@ -1247,6 +1174,7 @@ fn force_press_released_from_its_start_publishes_no_peak() {
     );
 }
 
+#[test]
 fn force_press_disposed_from_its_start() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<ForcePressGestureRecognizer>>>> = Rc::default();
@@ -1267,47 +1195,6 @@ fn force_press_disposed_from_its_start() {
     *slot.borrow_mut() = Some(recognizer);
     press(&rig, 1, &[0.7, 0.9]);
     assert_eq!(ends.get(), 0, "a disposed force press reports nothing more");
-}
-
-#[test]
-fn force_press_needs_a_sensor_and_the_arena() {
-    run_rows(
-        "force press",
-        &[
-            ("sensor-less 0.5", sensorless_contacts_never_force_press),
-            (
-                "declared constant sensor",
-                declared_constant_pressure_sensor_force_presses,
-            ),
-            (
-                "claims the arena",
-                force_press_claims_the_arena_before_starting,
-            ),
-            ("start panic", force_press_start_panic_then_next_press),
-            (
-                "start panic keeps peak and end",
-                force_press_start_panic_still_delivers_peak_and_end,
-            ),
-            ("cancel", force_press_cancel_ends_once),
-            ("dispose from start", force_press_disposed_from_its_start),
-            (
-                "released from its start",
-                force_press_released_from_its_start_publishes_no_peak,
-            ),
-            (
-                "mouse at full pressure",
-                a_mouse_at_full_pressure_never_force_presses,
-            ),
-            (
-                "touch at constant full pressure",
-                a_touch_at_constant_full_pressure_never_force_presses,
-            ),
-            (
-                "non-finite pressure ignored",
-                force_press_ignores_a_non_finite_pressure_sample,
-            ),
-        ],
-    );
 }
 
 // ============================================================================
@@ -1368,6 +1255,7 @@ fn click(rig: &Rig, x: f64, y: f64) {
     rig.frame();
 }
 
+#[test]
 fn tap_wins_against_a_later_tap_recognizer() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1386,6 +1274,7 @@ fn tap_wins_against_a_later_tap_recognizer() {
     assert_eq!(taps.get(), 0);
 }
 
+#[test]
 fn drag_claims_the_arena_before_starting() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1408,6 +1297,7 @@ fn drag_claims_the_arena_before_starting() {
     assert_eq!(pans.get(), 0, "the competing pan lost the claimed contact");
 }
 
+#[test]
 fn consecutive_clicks_count_up_and_reset() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1424,6 +1314,7 @@ fn consecutive_clicks_count_up_and_reset() {
     assert_eq!(*log.counts.borrow(), [1, 2, 3, 1, 1]);
 }
 
+#[test]
 fn tap_up_panic_then_next_tap() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1438,6 +1329,7 @@ fn tap_up_panic_then_next_tap() {
     assert_eq!(log.count("up"), 2);
 }
 
+#[test]
 fn drag_update_panic_then_drag_continues() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1453,6 +1345,7 @@ fn drag_update_panic_then_drag_continues() {
     assert_eq!(log.count("up"), 1);
 }
 
+#[test]
 fn tap_down_panic_still_starts_and_ends_the_drag() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1473,6 +1366,7 @@ fn tap_down_panic_still_starts_and_ends_the_drag() {
     );
 }
 
+#[test]
 fn tap_down_panic_still_delivers_the_tap_up() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1490,6 +1384,7 @@ fn tap_down_panic_still_delivers_the_tap_up() {
     assert_eq!(*log.events.borrow(), ["down", "up"]);
 }
 
+#[test]
 fn tap_down_admitting_the_next_contact_keeps_the_tap_up() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<TapAndDragGestureRecognizer>>>> = Rc::default();
@@ -1549,6 +1444,7 @@ fn nan_after_down(event: &PointerEvent) -> PointerEvent {
     }
 }
 
+#[test]
 fn tap_drag_publishes_no_non_finite_global_position() {
     let rig = Rig::new();
     let globals: Rc<RefCell<Vec<Offset<f64>>>> = Rc::default();
@@ -1578,6 +1474,7 @@ fn tap_drag_publishes_no_non_finite_global_position() {
     assert!(globals.iter().all(|g| g.is_finite()), "{globals:?}");
 }
 
+#[test]
 fn cancel_mid_drag_cancels_once() {
     let rig = Rig::new();
     let (tad, log) = tap_drag_on(&rig);
@@ -1591,6 +1488,7 @@ fn cancel_mid_drag_cancels_once() {
     assert_eq!(log.count("up"), 1);
 }
 
+#[test]
 fn finite_tap_drag_inputs_cannot_publish_overflowing_motion() {
     for (initial, first, later, measured_history, fail_cancel) in [
         (-f64::MAX, f64::MAX, None, None, false),
@@ -1714,6 +1612,7 @@ fn finite_tap_drag_inputs_cannot_publish_overflowing_motion() {
     }
 }
 
+#[test]
 fn tap_drag_disposed_from_its_drag_start() {
     let rig = Rig::new();
     let slot: Rc<RefCell<Option<Rc<TapAndDragGestureRecognizer>>>> = Rc::default();
@@ -1750,6 +1649,7 @@ fn tap_drag_disposed_from_its_drag_start() {
     assert_eq!(later.get(), 0, "a disposed recogniser reports nothing more");
 }
 
+#[test]
 fn tap_drag_cancelled_from_its_start_recovers() {
     let rig = Rig::new();
     let slot = Rc::new(RefCell::new(
@@ -1796,102 +1696,6 @@ fn tap_drag_cancelled_from_its_start_recovers() {
     );
 }
 
-#[test]
-fn tap_and_drag_resolves_through_the_shared_arena() {
-    run_rows(
-        "tap and drag",
-        &[
-            (
-                "input barrier keeps out-and-back motion",
-                input_barrier_keeps_out_and_back_motion,
-            ),
-            (
-                "queued out-and-back motion",
-                queued_out_and_back_motion_is_a_drag,
-            ),
-            (
-                "coalesced start reentry",
-                coalesced_drag_start_reentry_finishes_the_old_generation,
-            ),
-            (
-                "long press measured excursion",
-                long_press_measured_excursion,
-            ),
-            (
-                "double tap measured excursion",
-                double_tap_measured_excursion,
-            ),
-            ("multi tap measured excursion", multi_tap_measured_excursion),
-            (
-                "multi drag measured excursion",
-                multi_drag_measured_excursion,
-            ),
-            ("tap drag measured excursion", tap_drag_measured_excursion),
-            ("scale measured excursion", scale_measured_excursion),
-            ("tap measured excursion", tap_measured_excursion),
-            ("drag measured excursion", drag_measured_excursion),
-            (
-                "prediction does not admit drag",
-                prediction_does_not_admit_drag,
-            ),
-            (
-                "double tap rejects 39 ms bounce",
-                double_tap_rejects_39ms_bounce,
-            ),
-            (
-                "double tap admits exact 40 ms",
-                double_tap_admits_exact_40ms,
-            ),
-            (
-                "double tap bounce yields no tap",
-                double_tap_bounce_yields_no_tap_of_its_own,
-            ),
-            (
-                "a bounce outliving the first attempt yields no tap",
-                a_bounce_outliving_the_first_attempt_yields_no_tap,
-            ),
-            (
-                "slops in root pixels inside a transform",
-                slops_measure_root_pixels_inside_a_transform,
-            ),
-            ("tap against a tap", tap_wins_against_a_later_tap_recognizer),
-            ("drag against a pan", drag_claims_the_arena_before_starting),
-            ("consecutive clicks", consecutive_clicks_count_up_and_reset),
-            ("tap up panic", tap_up_panic_then_next_tap),
-            ("drag update panic", drag_update_panic_then_drag_continues),
-            (
-                "tap down panic in a drag",
-                tap_down_panic_still_starts_and_ends_the_drag,
-            ),
-            (
-                "tap down panic in a tap",
-                tap_down_panic_still_delivers_the_tap_up,
-            ),
-            (
-                "non-finite global position",
-                tap_drag_publishes_no_non_finite_global_position,
-            ),
-            (
-                "finite endpoints cannot overflow published delta",
-                finite_tap_drag_inputs_cannot_publish_overflowing_motion,
-            ),
-            ("cancel mid drag", cancel_mid_drag_cancels_once),
-            (
-                "tap down admits the next contact",
-                tap_down_admitting_the_next_contact_keeps_the_tap_up,
-            ),
-            (
-                "dispose from drag start",
-                tap_drag_disposed_from_its_drag_start,
-            ),
-            (
-                "cancel from drag start then recover",
-                tap_drag_cancelled_from_its_start_recovers,
-            ),
-        ],
-    );
-}
-
 fn queue_excursion(rig: &Rig, coalesced_packet: bool) {
     let outward = make_move_event_for_id(id(1), Offset::new(200.0, 100.0), PointerKind::Touch)
         .expect("finite excursion");
@@ -1912,6 +1716,7 @@ fn queue_excursion(rig: &Rig, coalesced_packet: bool) {
     rig.frame();
 }
 
+#[test]
 fn prediction_does_not_admit_drag() {
     let rig = Rig::new();
     let starts = Rc::new(Cell::new(0));
@@ -2012,12 +1817,14 @@ fn double_tap_minimum_interval(gap_ms: u64) {
     }
 }
 
+#[test]
 fn double_tap_rejects_39ms_bounce() {
     double_tap_minimum_interval(39);
 }
 
 /// A bounce still down when the first attempt times out keeps its hold until
 /// it lifts: its lift is no tap, though the first tap has fired.
+#[test]
 fn a_bounce_outliving_the_first_attempt_yields_no_tap() {
     use flui_interaction::gesture::DoubleTapGestureRecognizer;
     for kind in [PointerKind::Mouse, PointerKind::Touch] {
@@ -2096,6 +1903,7 @@ fn under_zoom(zoom: f64) -> impl Fn(&PointerEvent) -> PointerEvent + 'static {
 /// Slops are root pixels: inside a 4x zoom a 6 px jitter (24 local px)
 /// still taps, and inside a quarter zoom a 40 px slide (10 local px) still
 /// starts a drag.
+#[test]
 fn slops_measure_root_pixels_inside_a_transform() {
     let rig = Rig::new();
     let taps = Rc::new(Cell::new(0));
@@ -2133,6 +1941,7 @@ fn slops_measure_root_pixels_inside_a_transform() {
 
 /// A bounced second Down is not a second tap: no tap on it wins its contact,
 /// and the first tap arrives once, when the double tap gives it up.
+#[test]
 fn double_tap_bounce_yields_no_tap_of_its_own() {
     use flui_interaction::gesture::DoubleTapGestureRecognizer;
     for kind in [PointerKind::Mouse, PointerKind::Touch] {
@@ -2166,6 +1975,7 @@ fn double_tap_bounce_yields_no_tap_of_its_own() {
         assert!(rig.binding.arena().is_empty(), "{kind:?}");
     }
 }
+#[test]
 fn double_tap_admits_exact_40ms() {
     double_tap_minimum_interval(40);
 }
@@ -2250,15 +2060,19 @@ fn stationary_gesture_measured_excursion(family: &str) {
     }
 }
 
+#[test]
 fn long_press_measured_excursion() {
     stationary_gesture_measured_excursion("long press");
 }
+#[test]
 fn tap_measured_excursion() {
     stationary_gesture_measured_excursion("tap");
 }
+#[test]
 fn double_tap_measured_excursion() {
     stationary_gesture_measured_excursion("double tap");
 }
+#[test]
 fn multi_tap_measured_excursion() {
     stationary_gesture_measured_excursion("multi tap");
 }
@@ -2318,19 +2132,24 @@ fn moving_gesture_measured_excursion(family: &str) {
     }
 }
 
+#[test]
 fn multi_drag_measured_excursion() {
     moving_gesture_measured_excursion("multi drag");
 }
+#[test]
 fn drag_measured_excursion() {
     moving_gesture_measured_excursion("drag");
 }
+#[test]
 fn tap_drag_measured_excursion() {
     moving_gesture_measured_excursion("tap drag");
 }
+#[test]
 fn scale_measured_excursion() {
     moving_gesture_measured_excursion("scale");
 }
 
+#[test]
 fn queued_out_and_back_motion_is_a_drag() {
     for coalesced_packet in [false, true] {
         for drag_first in [false, true] {
@@ -2389,6 +2208,7 @@ fn queued_out_and_back_motion_is_a_drag() {
     }
 }
 
+#[test]
 fn coalesced_drag_start_reentry_finishes_the_old_generation() {
     let rig = Rig::new();
     let starts = Rc::new(Cell::new(0));
@@ -2444,6 +2264,7 @@ fn coalesced_drag_start_reentry_finishes_the_old_generation() {
     );
 }
 
+#[test]
 fn input_barrier_keeps_out_and_back_motion() {
     for resampling in [false, true] {
         let rig = Rig::new();
@@ -2486,6 +2307,7 @@ fn route<R: GestureRecognizer>(recognizer: &R, event: &PointerEvent) {
 
 // The checked pressure boundary refuses a nonfinite reading before it can
 /// publish an update or peak from a stale pressure paired with a new position.
+#[test]
 fn force_press_ignores_a_non_finite_pressure_sample() {
     assert!(
         flui_platform::input::pointer::Pressure::try_new(f32::NAN).is_err(),
@@ -2512,6 +2334,7 @@ fn force_press_ignores_a_non_finite_pressure_sample() {
 
 /// Contacts at large finite coordinates whose centroid is finite still measure:
 /// the scale starts and publishes a finite focal point.
+#[test]
 fn scale_measures_extreme_finite_contacts() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -2539,6 +2362,7 @@ fn scale_measures_extreme_finite_contacts() {
 /// Three contacts at the largest finite coordinate: summing their divided
 /// positions would still overflow, but their centroid is finite, so the scale
 /// starts and its focal point is that centroid.
+#[test]
 fn scale_measures_three_contacts_at_the_largest_coordinate() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -2565,6 +2389,7 @@ fn scale_measures_three_contacts_at_the_largest_coordinate() {
 /// Contacts on both sides of the largest coordinate: each deviation from the
 /// finite centroid exceeds the largest finite value before averaging, yet the
 /// mean deviation is finite, so the scale still measures and starts.
+#[test]
 fn scale_measures_contacts_spanning_the_whole_range() {
     let rig = Rig::new();
     let (_scale, log) = scale_on(&rig);
@@ -2582,6 +2407,7 @@ fn scale_measures_contacts_spanning_the_whole_range() {
 }
 
 /// A platform's synthetic full mouse pressure is represented by no sensor.
+#[test]
 fn a_mouse_at_full_pressure_never_force_presses() {
     let rig = Rig::new();
     let (press_rec, log) = press_on(&rig);
@@ -2601,6 +2427,7 @@ fn a_mouse_at_full_pressure_never_force_presses() {
 }
 
 /// A platform's synthetic full touch pressure is represented by no sensor.
+#[test]
 fn a_touch_at_constant_full_pressure_never_force_presses() {
     let rig = Rig::new();
     let (press_rec, log) = press_on(&rig);
@@ -2621,6 +2448,7 @@ fn a_touch_at_constant_full_pressure_never_force_presses() {
     assert_eq!(log.starts.get(), 0, "a constant pressure is not a sensor");
 }
 
+#[test]
 fn declared_constant_pressure_sensor_force_presses() {
     for kind in [
         PointerKind::Mouse,
@@ -2688,6 +2516,7 @@ fn cancellation_reentry<R: GestureRecognizer + 'static>(make: fn(GestureArena) -
     );
     recognizer.cancel();
 }
+#[test]
 fn cancelled_scale_keeps_other_contacts_competing() {
     let arena = GestureArena::new();
     let scale = ScaleGestureRecognizer::builder(arena.clone()).build();
@@ -2720,24 +2549,18 @@ fn cancelled_scale_keeps_other_contacts_competing() {
     );
     assert_eq!(accepted.get(), 1);
 }
+
 #[test]
-fn cancellation_preserves_reentrant_and_independent_contacts() {
-    run_rows(
-        "cancellation",
-        &[
-            ("force reentry", || {
-                cancellation_reentry(|arena| ForcePressGestureRecognizer::builder(arena).build());
-            }),
-            ("scale reentry", || {
-                cancellation_reentry(|arena| ScaleGestureRecognizer::builder(arena).build());
-            }),
-            ("tap and drag reentry", || {
-                cancellation_reentry(|arena| TapAndDragGestureRecognizer::builder(arena).build());
-            }),
-            (
-                "other scale contacts",
-                cancelled_scale_keeps_other_contacts_competing,
-            ),
-        ],
-    );
+fn force_press_cancellation_reentry() {
+    cancellation_reentry(|arena| ForcePressGestureRecognizer::builder(arena).build());
+}
+
+#[test]
+fn scale_cancellation_reentry() {
+    cancellation_reentry(|arena| ScaleGestureRecognizer::builder(arena).build());
+}
+
+#[test]
+fn tap_and_drag_cancellation_reentry() {
+    cancellation_reentry(|arena| TapAndDragGestureRecognizer::builder(arena).build());
 }

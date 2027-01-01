@@ -70,7 +70,8 @@ fn latest(seen: &Rc<RefCell<Vec<Read>>>) -> Read {
 /// Each frame of a 250 ms keyboard motion builds with the occlusion the
 /// motion names at that frame's vsync, the last at the target; once it
 /// settles the window asks for no more frames.
-pub(crate) fn a_keyboard_motion_lays_out_each_frame_at_its_time() {
+#[test]
+fn a_keyboard_motion_lays_out_each_frame_at_its_time() {
     let (mut host, seen) = reading_host();
     let target = EdgeInsets::new(0.0, 0.0, 336.0, 0.0);
     let keyboard = host.move_keyboard(
@@ -116,7 +117,8 @@ pub(crate) fn a_keyboard_motion_lays_out_each_frame_at_its_time() {
 
 /// A keyboard at rest, the safe area and the system gesture regions each
 /// reach the field the `MediaQuery` names for them in the next frame.
-pub(crate) fn reported_insets_reach_their_media_query_fields() {
+#[test]
+fn reported_insets_reach_their_media_query_fields() {
     let (mut host, seen) = reading_host();
     let safe_area = EdgeInsets::new(47.0, 0.0, 34.0, 0.0);
     let keyboard = EdgeInsets::new(0.0, 0.0, 291.0, 0.0);
@@ -146,7 +148,8 @@ pub(crate) fn reported_insets_reach_their_media_query_fields() {
 /// A keyboard that comes to float over the window publishes its frame as the
 /// `MediaQuery`'s floating keyboard and moves its inset to none, so the
 /// layout keeps its height; hiding it clears the frame.
-pub(crate) fn a_floating_keyboard_reaches_the_media_query_as_a_frame() {
+#[test]
+fn a_floating_keyboard_reaches_the_media_query_as_a_frame() {
     let (mut host, seen) = reading_host();
     let docked = EdgeInsets::new(0.0, 0.0, 291.0, 0.0);
     host.set_window_insets(
@@ -208,7 +211,8 @@ pub(crate) fn a_floating_keyboard_reaches_the_media_query_as_a_frame() {
 /// A window opened while a keyboard floats over it shows the frame in its
 /// first build: the presentation is made from what the window reports as it
 /// opens, with no change to hear of.
-pub(crate) fn a_window_opened_under_a_floating_keyboard_reads_its_frame() {
+#[test]
+fn a_window_opened_under_a_floating_keyboard_reads_its_frame() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 800));
     let frame = Rect::from_xywh(40.0, 300.0, 320.0, 240.0);
     let second = host.open_window(
@@ -254,7 +258,8 @@ impl flui_view::prelude::StatelessView for FloatingKeyboardReader {
 /// A widget that reads only the floating keyboard hears it come, move and
 /// go: the root publishes the frame only while a keyboard floats, and a
 /// widget that found none rebuilds when one starts.
-pub(crate) fn a_widget_reading_only_the_floating_keyboard_hears_it_come_and_go() {
+#[test]
+fn a_widget_reading_only_the_floating_keyboard_hears_it_come_and_go() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(400, 800));
     let seen = Rc::new(RefCell::new(Vec::new()));
     host.attach(&FloatingKeyboardReader {

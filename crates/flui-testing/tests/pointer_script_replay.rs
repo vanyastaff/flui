@@ -45,7 +45,8 @@ fn long_press_probe(timeout: Duration) -> (LaidOut, Rc<Cell<bool>>) {
     (laid, fired)
 }
 
-pub(crate) fn a_long_press_script_held_past_the_deadline_fires_it() {
+#[test]
+fn a_long_press_script_held_past_the_deadline_fires_it() {
     let (mut laid, fired) = long_press_probe(Duration::from_millis(500));
 
     laid.replay(&PointerScript::long_press(
@@ -59,7 +60,8 @@ pub(crate) fn a_long_press_script_held_past_the_deadline_fires_it() {
     );
 }
 
-pub(crate) fn the_same_script_released_before_the_deadline_does_not() {
+#[test]
+fn the_same_script_released_before_the_deadline_does_not() {
     let (mut laid, fired) = long_press_probe(Duration::from_millis(500));
 
     // Byte-for-byte the same event sequence as the test above — only the hold

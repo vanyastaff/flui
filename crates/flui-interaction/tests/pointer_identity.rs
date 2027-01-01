@@ -135,18 +135,23 @@ fn foreign_device_does_not_consume_the_captured_contact(edge: ForeignEdge) {
     });
 }
 
+#[test]
 fn foreign_move_preserves_contact() {
     foreign_device_does_not_consume_the_captured_contact(ForeignEdge::Move);
 }
+#[test]
 fn foreign_up_preserves_contact() {
     foreign_device_does_not_consume_the_captured_contact(ForeignEdge::Up);
 }
+#[test]
 fn foreign_cancel_preserves_contact() {
     foreign_device_does_not_consume_the_captured_contact(ForeignEdge::Cancel);
 }
+#[test]
 fn foreign_button_press_preserves_contact() {
     foreign_device_does_not_consume_the_captured_contact(ForeignEdge::ButtonPress);
 }
+#[test]
 fn foreign_button_release_preserves_contact() {
     foreign_device_does_not_consume_the_captured_contact(ForeignEdge::ButtonRelease);
 }
@@ -194,6 +199,7 @@ fn metadata_change_preserves_contact_and_measured_samples(changed: PointerSource
     });
 }
 
+#[test]
 fn pen_tool_change_keeps_the_same_contact() {
     metadata_change_preserves_contact_and_measured_samples(source(
         11,
@@ -203,12 +209,14 @@ fn pen_tool_change_keeps_the_same_contact() {
     ));
 }
 
+#[test]
 fn role_change_keeps_the_same_contact() {
     metadata_change_preserves_contact_and_measured_samples(
         source(11, PointerKind::Pen { tool: PenTool::Tip }).with_role(PointerRole::Additional),
     );
 }
 
+#[test]
 fn metadata_boundary_failure_preserves_the_newer_delivery_debt() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let handle = lane.dispatch_handle();
@@ -253,6 +261,7 @@ fn metadata_boundary_failure_preserves_the_newer_delivery_debt() {
     });
 }
 
+#[test]
 fn metadata_boundary_reentry_does_not_restore_a_stale_newer_packet() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let handle = lane.dispatch_handle();
@@ -342,6 +351,7 @@ fn metadata_boundary_reentry_does_not_restore_a_stale_newer_packet() {
     });
 }
 
+#[test]
 fn lifecycle_cancel_preserves_the_latest_tool_role_and_time() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let handle = lane.dispatch_handle();
@@ -380,57 +390,4 @@ fn lifecycle_cancel_preserves_the_latest_tool_role_and_time() {
         assert_eq!(binding.active_pointer_count(), 0);
         assert!(!binding.has_pending_motion());
     });
-}
-
-#[test]
-fn pointer_identity_contracts() {
-    let mut failures = Vec::new();
-    for (name, row) in [
-        (
-            "lifecycle_cancel_preserves_the_latest_tool_role_and_time",
-            lifecycle_cancel_preserves_the_latest_tool_role_and_time as fn(),
-        ),
-        (
-            "metadata_boundary_failure_preserves_the_newer_delivery_debt",
-            metadata_boundary_failure_preserves_the_newer_delivery_debt as fn(),
-        ),
-        (
-            "metadata_boundary_reentry_does_not_restore_a_stale_newer_packet",
-            metadata_boundary_reentry_does_not_restore_a_stale_newer_packet,
-        ),
-        (
-            "foreign_move_preserves_contact",
-            foreign_move_preserves_contact as fn(),
-        ),
-        ("foreign_up_preserves_contact", foreign_up_preserves_contact),
-        (
-            "foreign_cancel_preserves_contact",
-            foreign_cancel_preserves_contact,
-        ),
-        (
-            "foreign_button_press_preserves_contact",
-            foreign_button_press_preserves_contact,
-        ),
-        (
-            "foreign_button_release_preserves_contact",
-            foreign_button_release_preserves_contact,
-        ),
-        (
-            "pen_tool_change_keeps_the_same_contact",
-            pen_tool_change_keeps_the_same_contact,
-        ),
-        (
-            "role_change_keeps_the_same_contact",
-            role_change_keeps_the_same_contact,
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "pointer_identity_contracts: {failures:?}"
-    );
 }

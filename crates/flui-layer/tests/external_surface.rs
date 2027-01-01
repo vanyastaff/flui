@@ -50,7 +50,8 @@ fn registry() -> (TextureRegistry, Arc<AtomicUsize>) {
 /// A surface wakes the presentation, goes out once with its texture's id and
 /// its description, and ends as unused when the backend drops it without a
 /// device having taken it.
-pub(crate) fn a_surface_goes_out_once_and_ends_when_the_backend_lets_go() {
+#[test]
+fn a_surface_goes_out_once_and_ends_when_the_backend_lets_go() {
     let (registry, wakes) = registry();
     let texture = registry.register().expect("id");
     let log = ends();
@@ -80,7 +81,8 @@ pub(crate) fn a_surface_goes_out_once_and_ends_when_the_backend_lets_go() {
 /// A texture has one pending frame: a newer surface or image replaces a
 /// waiting surface, which ends unused at once, and a surface replaces a
 /// waiting image.
-pub(crate) fn a_newer_frame_of_either_kind_replaces_a_waiting_surface() {
+#[test]
+fn a_newer_frame_of_either_kind_replaces_a_waiting_surface() {
     let (registry, _) = registry();
     let texture = registry.register().expect("id");
     let log = ends();
@@ -101,7 +103,8 @@ pub(crate) fn a_newer_frame_of_either_kind_replaces_a_waiting_surface() {
 /// Updates folded into held ones keep one entry per texture across the two
 /// kinds, whether taken into the held buffer or merged, and a retirement
 /// drops the held surface, which ends.
-pub(crate) fn held_updates_keep_one_entry_per_texture_across_kinds() {
+#[test]
+fn held_updates_keep_one_entry_per_texture_across_kinds() {
     let (registry, _) = registry();
     let texture = registry.register().expect("id");
     let log = ends();
@@ -140,7 +143,8 @@ pub(crate) fn held_updates_keep_one_entry_per_texture_across_kinds() {
 /// Past eight held entries the fold indexes the held buffer: each texture
 /// still keeps one entry when its new frame is of the other kind, the
 /// replaced surfaces end, and a retirement takes entries of both kinds.
-pub(crate) fn a_large_held_buffer_keeps_one_entry_per_texture_across_kinds() {
+#[test]
+fn a_large_held_buffer_keeps_one_entry_per_texture_across_kinds() {
     let (registry, _) = registry();
     let textures: Vec<_> = (0..12).map(|_| registry.register().expect("id")).collect();
     let log = ends();
@@ -191,7 +195,8 @@ pub(crate) fn a_large_held_buffer_keeps_one_entry_per_texture_across_kinds() {
 }
 
 /// Dropping a registration ends its waiting surface and retires the id.
-pub(crate) fn dropping_the_registration_ends_its_waiting_surface() {
+#[test]
+fn dropping_the_registration_ends_its_waiting_surface() {
     let (registry, _) = registry();
     let texture = registry.register().expect("id");
     let log = ends();
@@ -205,7 +210,8 @@ pub(crate) fn dropping_the_registration_ends_its_waiting_surface() {
 
 /// The end is told once, when the last clone drops: sampled when any device
 /// imported the surface, else the first refusal, else unused.
-pub(crate) fn the_end_reports_what_became_of_the_surface() {
+#[test]
+fn the_end_reports_what_became_of_the_surface() {
     let log = ends();
     let access = SurfaceAccess::begin(nv12(&log));
     let second = access.clone();
@@ -252,7 +258,8 @@ pub(crate) fn the_end_reports_what_became_of_the_surface() {
 /// The end callback is the producer's code: it runs with the registry's lock
 /// released, so it may reach the registry, and its panic is contained, so
 /// the submit that replaced its surface returns and the registry works on.
-pub(crate) fn an_end_callback_may_reach_the_registry_and_its_panic_is_contained() {
+#[test]
+fn an_end_callback_may_reach_the_registry_and_its_panic_is_contained() {
     let (registry, _) = registry();
     let texture = registry.register().expect("id");
     let reached = Arc::new(AtomicUsize::new(0));

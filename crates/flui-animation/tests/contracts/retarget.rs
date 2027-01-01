@@ -462,6 +462,7 @@ proptest! {
     }
 }
 
+#[test]
 fn seam_at_zero() {
     // Two retargets with no time between them: the second starts from the
     // first one's start, at rest.
@@ -486,6 +487,7 @@ fn seam_at_zero() {
 /// A spring retargeted by less than its distance tolerance, from rest, starts
 /// where it is instead of jumping to the target at the seam, remains moving
 /// on the next frame, then reaches exact rest continuously.
+#[test]
 fn a_retarget_within_the_spring_tolerance_starts_at_the_seam() {
     let mode = Mode::Spring {
         omega: 1.0,
@@ -515,6 +517,7 @@ fn a_retarget_within_the_spring_tolerance_starts_at_the_seam() {
 /// not settled, the frame after is, and the finite difference across the
 /// boundary matches the reported velocity there. A spring that snapped onto
 /// its target at the boundary would jump by up to its tolerance instead.
+#[test]
 fn the_spring_rest_boundary_is_c1() {
     let mode = Mode::Spring {
         omega: 10.0,
@@ -567,6 +570,7 @@ fn the_spring_rest_boundary_is_c1() {
     assert_eq!(after.velocity(), [0.0]);
 }
 
+#[test]
 fn seam_on_the_completing_frame() {
     let mut value =
         AnimatedValue::with_motion(0.0_f64, curve_spec(CUBICS[0], 200)).expect("finite motion");
@@ -586,6 +590,7 @@ fn seam_on_the_completing_frame() {
     assert_eq!(value.velocity()[0], 0.0);
 }
 
+#[test]
 fn time_that_does_not_move_forward_samples_the_seam() {
     let mut value = AnimatedValue::with_motion(0.0_f64, MotionSpec::Spring(spring(10.0, 0.5)))
         .expect("finite motion");
@@ -601,6 +606,7 @@ fn time_that_does_not_move_forward_samples_the_seam() {
 
 /// Same target, same spring: the seams are invisible. Reference values from
 /// the closed form `e^{−5t}(cos ω_d t + (5/ω_d) sin ω_d t)`, ω_d = √75.
+#[test]
 fn retargeting_to_the_same_target_is_invisible() {
     let mut value = AnimatedValue::with_motion(1.0_f64, MotionSpec::Spring(spring(10.0, 0.5)))
         .expect("finite motion");
@@ -623,6 +629,7 @@ fn retargeting_to_the_same_target_is_invisible() {
     );
 }
 
+#[test]
 fn a_time_defined_spring_inherits_velocity() {
     use flui_animation::{AnimatedValue as Owner, MotionClock};
     use std::f64::consts::TAU;
@@ -672,6 +679,7 @@ fn a_time_defined_spring_inherits_velocity() {
 }
 
 /// CSS Transitions reversal: `S' = |c(τ)·S + (1 − S)|`, `D' = D·S'`.
+#[test]
 fn reversal_shortens_by_the_eased_fraction() {
     let linear = MotionSpec::Curve {
         duration: Duration::from_millis(200),
@@ -724,6 +732,7 @@ fn reversal_shortens_by_the_eased_fraction() {
 
 /// The controller's scalar retarget reverses by the same rule as
 /// `AnimatedValue`, including a second reversal and a non-reversing goal.
+#[test]
 fn controller_reversal_shortens_by_the_eased_fraction() {
     use flui_animation::Animation;
     let ease = CUBICS[0];
@@ -758,6 +767,7 @@ fn controller_reversal_shortens_by_the_eased_fraction() {
 /// reversal shortens by the factor of the segment that actually ran:
 /// `0.2 s · (0.5·0.005 + 0.995) = 0.1995 s`, not the `0.19975 s` the raw
 /// `S' = 0.0025` would give.
+#[test]
 fn a_floored_reversal_records_the_duration_it_ran() {
     use flui_animation::Animation;
     let expected = 0.1995;
@@ -817,6 +827,7 @@ impl Curve for Tripwire {
 
 /// Reversing into a spring has no curve duration to shorten, so the
 /// interrupted curve (user code) is not sampled for reversal progress.
+#[test]
 fn a_spring_reversal_does_not_sample_the_interrupted_curve() {
     let tripped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -870,6 +881,7 @@ impl Curve for ReplacingCurve {
 
 /// A replacement made from the interrupted curve's velocity callout is seen
 /// before reversal progress is sampled: the displaced curve is not called.
+#[test]
 fn reversal_progress_is_sampled_from_a_current_seam() {
     let displaced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -934,6 +946,7 @@ impl Curve for CountingSlope {
 
 /// A replacement made by the reversal sample is seen before the new segment
 /// is built: the new curve runs only for the admission that commits.
+#[test]
 fn a_replacement_made_by_the_reversal_sample_is_seen_before_the_new_segment() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -973,6 +986,7 @@ fn a_replacement_made_by_the_reversal_sample_is_seen_before_the_new_segment() {
 
 /// A segment whose target is not the reversing-adjusted start runs its full
 /// duration.
+#[test]
 fn a_retarget_elsewhere_runs_the_full_duration() {
     let mut value =
         AnimatedValue::with_motion(0.0_f64, curve_spec(CUBICS[0], 200)).expect("finite motion");
@@ -992,6 +1006,7 @@ fn linear_spec(millis: u64) -> MotionSpec {
     }
 }
 
+#[test]
 fn controller_velocity_boundaries() {
     for reverse in [false, true] {
         for duration in [Duration::ZERO, Duration::from_secs(1)] {
@@ -1051,6 +1066,7 @@ impl Curve for SuppliedSlope {
     }
 }
 
+#[test]
 fn controller_velocity_keeps_representable_products() {
     for (span, slope, duration, playback, expected) in [
         (1e308, 1e-308, Duration::from_nanos(1), 1.0, 1e9),
@@ -1092,6 +1108,7 @@ fn controller_velocity_keeps_representable_products() {
 /// Finite steps whose sum overflows saturate time instead of publishing a
 /// non-finite value, and a spring whose phase or polynomial term overflows
 /// reads as its limit: the target, at rest.
+#[test]
 fn time_steps_that_overflow_publish_the_limit() {
     for spec in [
         MotionSpec::Spring(spring(10.0, 0.5)),
@@ -1114,6 +1131,7 @@ fn time_steps_that_overflow_publish_the_limit() {
 /// A span near the f64 limit over a curve that starts steeper than linear:
 /// `span · slope` alone overflows although the rate `span · slope / duration`
 /// is representable, so the seam is kept instead of snapping.
+#[test]
 fn a_large_span_with_a_steep_start_keeps_its_seam() {
     let mut value = AnimatedValue::with_motion(
         0.0_f64,
@@ -1135,6 +1153,7 @@ fn a_large_span_with_a_steep_start_keeps_its_seam() {
 /// A span near the f64 limit over a short curve: the endpoint rate
 /// `span · slope / duration` is finite although `span / duration` alone is
 /// not, so the run keeps its seam instead of snapping to the target.
+#[test]
 fn a_large_span_over_a_short_curve_keeps_its_seam() {
     let mut value = AnimatedValue::with_motion(
         0.0_f64,
@@ -1155,6 +1174,7 @@ fn a_large_span_over_a_short_curve_keeps_its_seam() {
 
 /// A near-overflow velocity handed to a long curve segment: the Hermite
 /// correction is in range although `excess · duration` alone is not.
+#[test]
 fn a_large_finite_curve_correction_stays_finite() {
     let mut value = AnimatedValue::with_motion(0.0_f64, linear_spec(1)).expect("finite motion");
     value.animate_to(1e305).expect("finite motion");
@@ -1176,6 +1196,7 @@ fn a_large_finite_curve_correction_stays_finite() {
 /// completing frame inherit the same momentum. Ease-in's terminal slope is a
 /// limit (its last control point is the end point), and it arrives at rest as
 /// well instead of at 862 units/s.
+#[test]
 fn a_curve_arrives_with_zero_velocity() {
     let mode = Mode::Curve {
         curve: 0,
@@ -1209,6 +1230,7 @@ fn a_curve_arrives_with_zero_velocity() {
 
 /// A reversal early enough to shorten the segment below a millisecond keeps
 /// the seam's value and velocity.
+#[test]
 fn an_early_reversal_is_continuous() {
     let mode = Mode::Curve {
         curve: 0,
@@ -1227,6 +1249,7 @@ fn an_early_reversal_is_continuous() {
 /// A curve-only change less than a millisecond before the end runs the old
 /// segment's remainder instead of jumping: the one-millisecond floor is for a
 /// configured duration, not for what is left of one.
+#[test]
 fn a_curve_change_just_before_arrival_keeps_its_seam() {
     let to = Mode::Curve {
         curve: 1,
@@ -1257,6 +1280,7 @@ fn a_curve_change_just_before_arrival_keeps_its_seam() {
 }
 /// Assigning a curve its current target leaves the segment running on its
 /// schedule instead of restarting the full duration.
+#[test]
 fn retargeting_a_curve_to_its_target_keeps_its_schedule() {
     let mut value =
         AnimatedValue::with_motion(0.0_f64, curve_spec(CUBICS[0], 200)).expect("finite motion");
@@ -1270,6 +1294,7 @@ fn retargeting_a_curve_to_its_target_keeps_its_schedule() {
     assert_eq!(value.value(), 10.0);
 }
 
+#[test]
 fn fling_across_hands_the_gesture_velocity_to_the_spring() {
     use flui_animation::{Animation, MotionClock, ValueRange};
     for (lower, upper, extent, velocity, expected) in [
@@ -1352,181 +1377,9 @@ fn fling_across_hands_the_gesture_velocity_to_the_spring() {
     assert_eq!(controller.value(), 1.0);
 }
 
-#[test]
-fn retarget_seams() {
-    crate::run_table(&[
-        (
-            "gesture velocity uses the whole controller range",
-            fling_across_hands_the_gesture_velocity_to_the_spring,
-        ),
-        (
-            "controller velocity boundaries",
-            controller_velocity_boundaries,
-        ),
-        (
-            "controller velocity products",
-            controller_velocity_keeps_representable_products,
-        ),
-        ("overflowing rates cancel", overflowing_rates_cancel),
-        (
-            "a_large_retarget_keeps_modest_velocity",
-            a_large_retarget_keeps_modest_velocity,
-        ),
-        (
-            "a_large_arrival_correction_is_weighted_before_scaling",
-            a_large_arrival_correction_is_weighted_before_scaling,
-        ),
-        ("seam_at_zero", seam_at_zero),
-        (
-            "a_retarget_within_the_spring_tolerance_starts_at_the_seam",
-            a_retarget_within_the_spring_tolerance_starts_at_the_seam,
-        ),
-        (
-            "the_spring_rest_boundary_is_c1",
-            the_spring_rest_boundary_is_c1,
-        ),
-        ("seam_on_the_completing_frame", seam_on_the_completing_frame),
-        (
-            "a_curve_change_just_before_arrival_keeps_its_seam",
-            a_curve_change_just_before_arrival_keeps_its_seam,
-        ),
-        (
-            "time_that_does_not_move_forward_samples_the_seam",
-            time_that_does_not_move_forward_samples_the_seam,
-        ),
-        (
-            "retargeting_to_the_same_target_is_invisible",
-            retargeting_to_the_same_target_is_invisible,
-        ),
-        (
-            "a_time_defined_spring_inherits_velocity",
-            a_time_defined_spring_inherits_velocity,
-        ),
-        (
-            "reversal_shortens_by_the_eased_fraction",
-            reversal_shortens_by_the_eased_fraction,
-        ),
-        (
-            "controller_reversal_shortens_by_the_eased_fraction",
-            controller_reversal_shortens_by_the_eased_fraction,
-        ),
-        (
-            "a_floored_reversal_records_the_duration_it_ran",
-            a_floored_reversal_records_the_duration_it_ran,
-        ),
-        (
-            "a_spring_reversal_does_not_sample_the_interrupted_curve",
-            a_spring_reversal_does_not_sample_the_interrupted_curve,
-        ),
-        (
-            "reversal_progress_is_sampled_from_a_current_seam",
-            reversal_progress_is_sampled_from_a_current_seam,
-        ),
-        (
-            "a_replacement_made_by_the_reversal_sample_is_seen_before_the_new_segment",
-            a_replacement_made_by_the_reversal_sample_is_seen_before_the_new_segment,
-        ),
-        (
-            "a_retarget_elsewhere_runs_the_full_duration",
-            a_retarget_elsewhere_runs_the_full_duration,
-        ),
-        (
-            "time_steps_that_overflow_publish_the_limit",
-            time_steps_that_overflow_publish_the_limit,
-        ),
-        (
-            "a_large_span_over_a_short_curve_keeps_its_seam",
-            a_large_span_over_a_short_curve_keeps_its_seam,
-        ),
-        (
-            "a_large_span_with_a_steep_start_keeps_its_seam",
-            a_large_span_with_a_steep_start_keeps_its_seam,
-        ),
-        (
-            "a_large_finite_curve_correction_stays_finite",
-            a_large_finite_curve_correction_stays_finite,
-        ),
-        (
-            "a_curve_arrives_with_zero_velocity",
-            a_curve_arrives_with_zero_velocity,
-        ),
-        (
-            "an_early_reversal_is_continuous",
-            an_early_reversal_is_continuous,
-        ),
-        (
-            "retargeting_a_curve_to_its_target_keeps_its_schedule",
-            retargeting_a_curve_to_its_target_keeps_its_schedule,
-        ),
-    ]);
-}
-
-#[test]
-fn controller_retarget_is_c0_and_c1_at_the_seam() {
-    crate::run_table(&[
-        (
-            "a_failed_tick_keeps_the_published_seam",
-            a_failed_tick_keeps_the_published_seam,
-        ),
-        (
-            "a_failed_tick_preserves_a_pending_playback_rate",
-            a_failed_tick_preserves_a_pending_playback_rate,
-        ),
-        (
-            "a_rate_requested_by_a_source_remains_pending",
-            a_rate_requested_by_a_source_remains_pending,
-        ),
-        (
-            "a_failed_completion_query_keeps_the_published_seam",
-            a_failed_completion_query_keeps_the_published_seam,
-        ),
-        (
-            "retarget_retries_a_changed_sample_without_publishing_stale_velocity",
-            retarget_retries_a_changed_sample_without_publishing_stale_velocity,
-        ),
-        (
-            "a_retarget_inherits_the_reported_velocity_at_any_playback_rate",
-            a_retarget_inherits_the_reported_velocity_at_any_playback_rate,
-        ),
-        ("curve controller seam", controller_curve_seam),
-        ("spring controller seam", controller_spring_seam),
-        (
-            "a_controller_curve_arrives_at_rest",
-            a_controller_curve_arrives_at_rest,
-        ),
-        (
-            "a_controller_spring_arrives_at_rest_independently_of_frames",
-            a_controller_spring_arrives_at_rest_independently_of_frames,
-        ),
-        (
-            "a_controller_spring_enters_and_leaves_rest_continuously",
-            a_controller_spring_enters_and_leaves_rest_continuously,
-        ),
-        (
-            "a_panicking_curve_slope_leaves_the_old_segment_running",
-            a_panicking_curve_slope_leaves_the_old_segment_running,
-        ),
-        (
-            "a_non_finite_controller_retarget_changes_nothing",
-            a_non_finite_controller_retarget_changes_nothing,
-        ),
-        (
-            "a_non_finite_inherited_velocity_changes_nothing",
-            a_non_finite_inherited_velocity_changes_nothing,
-        ),
-        (
-            "a_retarget_from_a_listener_is_ordered_and_lock_free",
-            a_retarget_from_a_listener_is_ordered_and_lock_free,
-        ),
-        (
-            "a_retarget_without_a_clock_settles_at_its_target",
-            a_retarget_without_a_clock_settles_at_its_target,
-        ),
-    ]);
-}
-
 /// Every run kind hands a retarget the velocity `velocity()` reported just
 /// before, at any playback rate, including a repeat's reverse leg.
+#[test]
 fn a_retarget_inherits_the_reported_velocity_at_any_playback_rate() {
     type Start = fn(&AnimationController) -> flui_animation::AnimationRunFuture;
     // (name, start, local seconds sampled): past the first cycle for the
@@ -1579,6 +1432,7 @@ struct FailingQuadratic {
     panic: bool,
 }
 
+#[test]
 fn a_controller_spring_arrives_at_rest_independently_of_frames() {
     use flui_animation::{Animation, MotionClock};
     for zeta in [0.5, 1.0, 4.0] {
@@ -1614,6 +1468,7 @@ fn a_controller_spring_arrives_at_rest_independently_of_frames() {
     }
 }
 
+#[test]
 fn a_controller_spring_enters_and_leaves_rest_continuously() {
     use flui_animation::Animation;
     for zeta in [0.5, 1.0, 4.0] {
@@ -1676,6 +1531,7 @@ fn a_controller_spring_enters_and_leaves_rest_continuously() {
     }
 }
 
+#[test]
 fn a_controller_curve_arrives_at_rest() {
     use flui_animation::Animation;
     for moving in [false, true] {
@@ -1723,6 +1579,7 @@ impl Curve for FailingQuadratic {
     }
 }
 
+#[test]
 fn a_failed_tick_keeps_the_published_seam() {
     use flui_animation::Animation;
     for panic in [false, true] {
@@ -1764,6 +1621,7 @@ fn a_failed_tick_keeps_the_published_seam() {
     }
 }
 
+#[test]
 fn a_failed_tick_preserves_a_pending_playback_rate() {
     use flui_animation::Animation;
     for panic in [false, true] {
@@ -1824,6 +1682,7 @@ impl Curve for RateChangingCurve {
     }
 }
 
+#[test]
 fn a_rate_requested_by_a_source_remains_pending() {
     use flui_animation::Animation;
     let registry = Vsync::new();
@@ -1873,6 +1732,7 @@ impl flui_animation::Simulation for FailingCompletion {
     }
 }
 
+#[test]
 fn a_failed_completion_query_keeps_the_published_seam() {
     use flui_animation::Animation;
     let registry = Vsync::new();
@@ -1936,6 +1796,7 @@ impl Curve for ReplacingSlope {
     }
 }
 
+#[test]
 fn retarget_retries_a_changed_sample_without_publishing_stale_velocity() {
     use flui_animation::{Animation, AnimationError};
     use std::cell::{Cell, RefCell};
@@ -2023,6 +1884,7 @@ impl Curve for PanickingSlope {
     }
 }
 
+#[test]
 fn a_panicking_curve_slope_leaves_the_old_segment_running() {
     use flui_animation::Animation;
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -2047,6 +1909,7 @@ fn a_panicking_curve_slope_leaves_the_old_segment_running() {
     assert!(matches!(poll_run(&mut old), std::task::Poll::Ready(Ok(()))));
 }
 
+#[test]
 fn a_non_finite_controller_retarget_changes_nothing() {
     use flui_animation::{Animation, AnimationError};
     for target in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -2082,6 +1945,7 @@ impl Curve for ConstantSlope {
     }
 }
 
+#[test]
 fn a_non_finite_inherited_velocity_changes_nothing() {
     use flui_animation::{Animation, AnimationError};
     for (slope, duration) in [
@@ -2116,6 +1980,7 @@ fn a_non_finite_inherited_velocity_changes_nothing() {
     }
 }
 
+#[test]
 fn a_retarget_from_a_listener_is_ordered_and_lock_free() {
     use flui_animation::{Animation, AnimationStatus};
     use flui_foundation::Listenable;
@@ -2168,6 +2033,7 @@ fn a_retarget_from_a_listener_is_ordered_and_lock_free() {
     ));
 }
 
+#[test]
 fn a_retarget_without_a_clock_settles_at_its_target() {
     use flui_animation::{Animation, AnimationError};
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
@@ -2190,6 +2056,7 @@ fn a_retarget_without_a_clock_settles_at_its_target() {
     ));
 }
 
+#[test]
 fn controller_curve_seam() {
     use flui_animation::Animation;
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -2215,6 +2082,7 @@ fn controller_curve_seam() {
     );
 }
 
+#[test]
 fn controller_spring_seam() {
     use flui_animation::Animation;
     let owner = AnimationController::builder(Duration::from_secs(1))
@@ -2240,39 +2108,6 @@ fn controller_spring_seam() {
 }
 
 #[test]
-fn controller_retarget_frame_boundaries() {
-    crate::run_table(&[
-        (
-            "same_scalar_spring_target_keeps_the_rest_trajectory",
-            same_scalar_spring_target_keeps_the_rest_trajectory,
-        ),
-        (
-            "repeated_retargets_before_a_frame_share_the_seam",
-            repeated_retargets_before_a_frame_share_the_seam,
-        ),
-        (
-            "retarget_on_the_completing_frame_starts_at_rest",
-            retarget_on_the_completing_frame_starts_at_rest,
-        ),
-        (
-            "a_retarget_after_idle_starts_on_the_next_frame",
-            a_retarget_after_idle_starts_on_the_next_frame,
-        ),
-        (
-            "retarget_after_a_failed_frame_uses_the_published_time",
-            retarget_after_a_failed_frame_uses_the_published_time,
-        ),
-        (
-            "the_frame_after_a_retarget_has_no_hold",
-            the_frame_after_a_retarget_has_no_hold,
-        ),
-        (
-            "retargeting_another_controller_preserves_its_frame_origin",
-            retargeting_another_controller_preserves_its_frame_origin,
-        ),
-    ]);
-}
-
 fn same_scalar_spring_target_keeps_the_rest_trajectory() {
     use flui_animation::{Animation, MotionClock};
     let mut differences = Vec::new();
@@ -2350,6 +2185,7 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
     );
 }
 
+#[test]
 fn repeated_retargets_before_a_frame_share_the_seam() {
     use flui_animation::{Animation, MotionClock};
     let driver = VsyncDriver::new();
@@ -2395,6 +2231,7 @@ fn repeated_retargets_before_a_frame_share_the_seam() {
     ));
 }
 
+#[test]
 fn retarget_on_the_completing_frame_starts_at_rest() {
     use flui_animation::{Animation, MotionClock};
     use flui_foundation::Listenable;
@@ -2436,6 +2273,7 @@ fn retarget_on_the_completing_frame_starts_at_rest() {
     ));
 }
 
+#[test]
 fn a_retarget_after_idle_starts_on_the_next_frame() {
     use flui_animation::{Animation, MotionClock};
     let driver = VsyncDriver::new();
@@ -2460,6 +2298,7 @@ fn a_retarget_after_idle_starts_on_the_next_frame() {
     assert!(controller.value() < 1.0);
 }
 
+#[test]
 fn retarget_after_a_failed_frame_uses_the_published_time() {
     use flui_animation::{Animation, MotionClock};
     for panic in [false, true] {
@@ -2512,6 +2351,7 @@ fn retarget_after_a_failed_frame_uses_the_published_time() {
     }
 }
 
+#[test]
 fn retargeting_another_controller_preserves_its_frame_origin() {
     use flui_animation::{Animation, MotionClock};
     use flui_foundation::Listenable;
@@ -2567,6 +2407,7 @@ fn retargeting_another_controller_preserves_its_frame_origin() {
     }
 }
 
+#[test]
 fn the_frame_after_a_retarget_has_no_hold() {
     use flui_animation::{Animation, MotionClock};
     let driver = VsyncDriver::new();
@@ -2599,6 +2440,7 @@ fn the_frame_after_a_retarget_has_no_hold() {
     );
 }
 
+#[test]
 fn overflowing_rates_cancel() {
     let mut value = AnimatedValue::with_motion(0.0_f64, linear_spec(1000)).expect("finite motion");
     value.animate_to(-2e307).expect("finite target");
@@ -2612,6 +2454,7 @@ fn overflowing_rates_cancel() {
     );
 }
 
+#[test]
 fn a_large_retarget_keeps_modest_velocity() {
     let mut value = AnimatedValue::with_motion(0.0_f64, linear_spec(1000)).expect("finite motion");
     value.animate_to(1.0).expect("finite motion");
@@ -2627,6 +2470,7 @@ fn a_large_retarget_keeps_modest_velocity() {
     );
 }
 
+#[test]
 fn a_large_arrival_correction_is_weighted_before_scaling() {
     let mut value = AnimatedValue::with_motion(
         0.0_f64,

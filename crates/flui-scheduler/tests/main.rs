@@ -44,15 +44,5 @@ mod observer_delivery;
 #[path = "owner_retirement_custody.rs"]
 mod owner_retirement_custody;
 
-/// Runs every case even after one fails, then panics listing the failing case names.
-pub(crate) fn run_table(table: &str, cases: &[(&str, fn())]) {
-    let failed: Vec<&str> = cases
-        .iter()
-        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
-}
-
 #[path = "timer.rs"]
 mod timer;

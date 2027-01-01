@@ -17,6 +17,7 @@ fn bounded(list: &DisplayList) -> Rect<f64> {
 /// A full-canvas fill has no `bounds()` (it is not a layout box), but it
 /// changes every pixel its clip allows, so a damage region built from the
 /// layout answer would leave the rest of the fill stale.
+#[test]
 pub(crate) fn a_color_fill_makes_the_extent_unbounded() {
     let rect = Rect::from_xywh(10.0, 10.0, 20.0, 20.0);
     let list = flui_painting::testing::record(|canvas| {
@@ -53,6 +54,7 @@ pub(crate) fn a_color_fill_makes_the_extent_unbounded() {
 
 /// A mark the font raises over its letter, or hangs below it, takes the ink as
 /// far as it moved.
+#[test]
 pub(crate) fn a_mark_off_the_baseline_takes_the_ink_with_it() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::{TextSpan, TextStyle};
@@ -110,6 +112,7 @@ pub(crate) fn a_mark_off_the_baseline_takes_the_ink_with_it() {
 /// A glyph's ink box is its face's bounds about its pen: it grows with the size of
 /// the text and the constant margin does not, a leaning face reaches as far again on
 /// either side, and a second glyph moves the right edge by the first one's advance.
+#[test]
 pub(crate) fn an_ink_box_is_the_faces_bounds_about_the_pens() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::{FontStyle, TextBaseline, TextSpan, TextStyle};
@@ -177,6 +180,7 @@ pub(crate) fn an_ink_box_is_the_faces_bounds_about_the_pens() {
 /// engine places it (`ShapedRun::placed_glyphs` plus the bitmap's bearings,
 /// drawn by a `FontRasterizer`), not a restatement of how the extent is
 /// computed.
+#[test]
 pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Offset;
@@ -307,6 +311,7 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
 /// adds half), and a shadow reaches 3.5 elevations: three blur sigmas of one
 /// elevation each past a copy offset half an elevation down, the reach of the
 /// GPU's analytic shadow (the layout box adds one elevation).
+#[test]
 pub(crate) fn stroke_and_shadow_extents_cover_their_outsets() {
     let rect = Rect::from_xywh(100.0, 100.0, 50.0, 50.0);
     let stroked = flui_painting::testing::record(|canvas| {
@@ -336,6 +341,7 @@ pub(crate) fn stroke_and_shadow_extents_cover_their_outsets() {
 /// A shadow's blur is carried by the map with its path: under `scale(4, 0.25)` its 3.5 elevations
 /// reach four times as far across and a quarter as far down, whether the scale is the canvas's own
 /// or a layer's above the list.
+#[test]
 pub(crate) fn a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart() {
     use flui_painting::DamageExtent;
 
@@ -379,6 +385,7 @@ pub(crate) fn a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart() {
 /// -        Some(filter) => extent.map(|extent| extent.grown(3.0 * filter.sigma() + 1.0)),
 /// +        Some(_) => extent,
 /// ```
+#[test]
 pub(crate) fn a_mask_filters_extent_holds_its_blur() {
     use flui_foundation::geometry::{Point, RRect, RSuperellipse};
     use flui_painting::DamageExtent;
@@ -557,6 +564,7 @@ pub(crate) fn a_mask_filters_extent_holds_its_blur() {
 /// draws a fill-style `draw_line` at its raw `stroke_width`, and a point as a
 /// circle of half of it, so their extents reach that far too rather than
 /// collapsing to the bare geometry.
+#[test]
 pub(crate) fn fill_style_lines_and_points_reach_their_stroke_width() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::PointMode;
@@ -586,6 +594,7 @@ pub(crate) fn fill_style_lines_and_points_reach_their_stroke_width() {
 /// (ADR-0455 §3), past the two widths a square cap on a corner reaches once the limit passes 4:
 /// a path, a polyline of points and a pie cover their miter tips at limits of 8 and 16, and a
 /// bevelled or rounded join, or a miter under a limit of 4, keeps the two widths.
+#[test]
 pub(crate) fn a_mitred_join_extent_reaches_its_miter_limit() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::{Path, PointMode, StrokeCap, StrokeJoin};
@@ -666,6 +675,7 @@ pub(crate) fn a_mitred_join_extent_reaches_its_miter_limit() {
 /// finite reach that carries an edge past `f64::MAX`, a scale that carries a finite extent past
 /// it, and a reach that grows a finite rect past it. No damage is published with an infinite
 /// edge, which a transform's zero entries would turn into `NaN`.
+#[test]
 pub(crate) fn an_extent_past_the_f64_range_is_unbounded() {
     use flui_foundation::geometry::Point;
     use flui_painting::DamageExtent;
@@ -711,6 +721,7 @@ pub(crate) fn an_extent_past_the_f64_range_is_unbounded() {
 /// An atlas sprite's extent is where the renderer lands it, the sprite's size
 /// at its transform's translation, not the source rect mapped by the
 /// transform (which is where the sprite sits in the image).
+#[test]
 pub(crate) fn atlas_extent_covers_the_sprite_destination() {
     let image = flui_painting::paint::Image::solid_color(64, 64, Color::RED);
     // Two sprites at non-zero atlas source offsets:
@@ -773,6 +784,7 @@ pub(crate) fn atlas_extent_covers_the_sprite_destination() {
 /// This pins the extent the damage producer already reported before the
 /// engine honoured it; it is the damage half of ADR-0099, whose pixels
 /// `flui-engine`'s readbacks pin.
+#[test]
 pub(crate) fn a_bounded_save_layer_extent_is_its_mapped_bounds() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.translate(4.0, 0.0);
@@ -791,6 +803,7 @@ pub(crate) fn a_bounded_save_layer_extent_is_its_mapped_bounds() {
 /// transparent source, the destination factor, coverage folded into the
 /// source against coverage interpolated, and a source over a transparent
 /// destination. The list is complete by construction, so no mode escapes.
+#[test]
 pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
     use flui_painting::paint::{ColorFilter, CoverageClass};
 
@@ -931,6 +944,7 @@ pub(crate) fn every_blend_mode_is_classified_by_its_cpu_blend() {
 /// producer widens a filter layer's footprint by. The blend half,
 /// `ColorFilter::Mode` per blend mode, is
 /// `every_blend_mode_is_classified_by_its_cpu_blend`.
+#[test]
 pub(crate) fn transparent_black_predicates() {
     use flui_painting::paint::{
         BlendMode, ColorAdjustment, ColorFilter, ColorMatrix, FilterAmount, FilterLength,
@@ -999,6 +1013,7 @@ pub(crate) fn transparent_black_predicates() {
 
 /// A border whose sides differ in colour changes the pixels of its outer edge, a side aligned
 /// outside its box included, and one more off an axis-parallel map.
+#[test]
 pub(crate) fn a_border_extent_is_its_outer_edge() {
     use flui_foundation::geometry::DevicePixelRatio;
     use flui_painting::styling::{
@@ -1058,6 +1073,7 @@ pub(crate) fn a_border_extent_is_its_outer_edge() {
 /// +                            .expand(SHADOW_REACH * f64::from(sigma.get())),
 /// +                    ),
 /// ```
+#[test]
 pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
     use flui_foundation::geometry::{Offset, RRect};
     use flui_painting::{BlurSigma, BoxShadowSide};

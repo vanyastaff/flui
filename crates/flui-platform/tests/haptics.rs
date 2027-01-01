@@ -14,6 +14,7 @@ fn built(builder: flui_platform::haptics::HapticPatternBuilder) -> Result<(), Ha
     builder.build().map(drop)
 }
 
+#[test]
 fn unordered_events() {
     let result = built(
         HapticPattern::builder()
@@ -32,6 +33,7 @@ fn unordered_events() {
     );
 }
 
+#[test]
 fn unordered_control_points() {
     let not_increasing = built(
         HapticPattern::builder()
@@ -47,6 +49,7 @@ fn unordered_control_points() {
     assert_eq!(zero_offset, Err(HapticPatternError::Unordered { index: 0 }));
 }
 
+#[test]
 fn non_finite_values() {
     for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(
@@ -62,6 +65,7 @@ fn non_finite_values() {
     }
 }
 
+#[test]
 fn out_of_range_values() {
     for value in [-f32::MIN_POSITIVE, 1.0 + f32::EPSILON, -1.0, 2.0] {
         assert_eq!(
@@ -90,6 +94,7 @@ fn out_of_range_values() {
     }
 }
 
+#[test]
 fn open_envelopes() {
     assert_eq!(
         built(HapticPattern::builder().continuous(ms(0), [(ms(50), 0.1, 0.5)])),
@@ -101,6 +106,7 @@ fn open_envelopes() {
     );
 }
 
+#[test]
 fn too_long_patterns() {
     let max = HapticPattern::MAX_LENGTH;
     assert_eq!(
@@ -126,6 +132,7 @@ fn too_long_patterns() {
     );
 }
 
+#[test]
 fn the_first_error_wins() {
     let result = built(
         HapticPattern::builder()
@@ -135,6 +142,7 @@ fn the_first_error_wins() {
     assert_eq!(result, Err(HapticPatternError::NonFinite));
 }
 
+#[test]
 fn unit_value_boundaries() {
     for (value, admitted) in [
         (0.0, true),
@@ -171,6 +179,7 @@ fn unit_value_boundaries() {
     assert_eq!(Sharpness::try_new(1.0), Some(Sharpness::MAX));
 }
 
+#[test]
 fn a_valid_pattern_keeps_its_events() {
     let pattern = HapticPattern::builder()
         .transient(ms(0), 1.0, 0.25)
@@ -191,25 +200,4 @@ fn a_valid_pattern_keeps_its_events() {
         .build()
         .expect("valid copy");
     assert_eq!(copy, pattern);
-}
-
-#[test]
-fn haptic_pattern_builder_rejects_invalid_patterns() {
-    super::run_table(
-        "haptic pattern builder",
-        &[
-            ("unordered_events", unordered_events),
-            ("unordered_control_points", unordered_control_points),
-            ("non_finite_values", non_finite_values),
-            ("out_of_range_values", out_of_range_values),
-            ("open_envelopes", open_envelopes),
-            ("too_long_patterns", too_long_patterns),
-            ("the_first_error_wins", the_first_error_wins),
-            ("unit_value_boundaries", unit_value_boundaries),
-            (
-                "a_valid_pattern_keeps_its_events",
-                a_valid_pattern_keeps_its_events,
-            ),
-        ],
-    );
 }

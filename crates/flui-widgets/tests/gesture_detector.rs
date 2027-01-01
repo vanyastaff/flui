@@ -1443,15 +1443,18 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
     }
 }
 
-#[test]
-pub(crate) fn authored_settings_replace_active_owners_and_preserve_equal_profiles() {
-    crate::common::cases::run_cases(
-        "authored drag owner replacement",
-        &[
-            ("pan", || authored_drag_owner_replacement(false)),
-            ("horizontal drag", || authored_drag_owner_replacement(true)),
-        ],
-    );
+mod authored_settings_replace_active_owners_and_preserve_equal_profiles {
+    use super::*;
+
+    #[test]
+    fn pan() {
+        authored_drag_owner_replacement(false);
+    }
+
+    #[test]
+    fn horizontal_drag() {
+        authored_drag_owner_replacement(true);
+    }
 }
 
 fn authored_drag_owner_replacement(horizontal: bool) {
@@ -1597,20 +1600,23 @@ fn authored_drag_owner_replacement(horizontal: bool) {
     }
 }
 
-#[test]
-pub(crate) fn authored_settings_retire_tap_candidates_and_deadlines() {
-    crate::common::cases::run_cases(
-        "authored contact owner replacement",
-        &[
-            ("tap", || authored_contact_owner_replacement("tap")),
-            ("long press", || {
-                authored_contact_owner_replacement("long press");
-            }),
-            ("double tap", || {
-                authored_contact_owner_replacement("double tap");
-            }),
-        ],
-    );
+mod authored_settings_retire_tap_candidates_and_deadlines {
+    use super::*;
+
+    #[test]
+    fn tap() {
+        authored_contact_owner_replacement("tap");
+    }
+
+    #[test]
+    fn long_press() {
+        authored_contact_owner_replacement("long press");
+    }
+
+    #[test]
+    fn double_tap() {
+        authored_contact_owner_replacement("double tap");
+    }
 }
 
 fn authored_contact_owner_replacement(family: &'static str) {

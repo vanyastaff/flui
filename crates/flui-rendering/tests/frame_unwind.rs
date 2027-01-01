@@ -245,6 +245,7 @@ fn the_pipeline_kept_its_owner(f: &Fixture) {
 }
 
 /// The paint span opens before the paint phase does.
+#[test]
 fn paint_span_opens() {
     let f = fixture();
     unwinds_under(Trigger::SpanOpens("paint"), || f.run_frame());
@@ -253,6 +254,7 @@ fn paint_span_opens() {
 
 /// The layer count report comes after the paint walk, with the paint phase open. A layout mark
 /// after the unwind is an ordinary one, not a mark made while painting.
+#[test]
 fn paint_report() {
     let f = fixture();
     unwinds_under(
@@ -271,6 +273,7 @@ fn paint_report() {
 }
 
 /// The batch order report comes with the layout batch taken out of the scheduler.
+#[test]
 fn layout_report() {
     let f = fixture();
     unwinds_under(
@@ -284,6 +287,7 @@ fn layout_report() {
 }
 
 /// The layout fixpoint lays out through the cell, outside a whole frame.
+#[test]
 fn layout_root_span_in_the_fixpoint() {
     let f = fixture();
     unwinds_under(Trigger::SpanOpens("layout_root"), || f.cell.run_layout());
@@ -291,6 +295,7 @@ fn layout_root_span_in_the_fixpoint() {
 }
 
 /// The frame drains a handle's mark and wakes the presentation, whose callback panics.
+#[test]
 fn wake_as_the_frame_drains() {
     let f = fixture();
     let armed = Arc::new(AtomicBool::new(false));
@@ -323,6 +328,7 @@ fn wake_as_the_frame_drains() {
 
 /// The dirty root reports its failed child after the boundary beside it has laid out again:
 /// the paint the boundary owes for its new layout must survive the panic.
+#[test]
 fn layout_report_after_a_boundary_laid_out() {
     let f = fixture();
     let wakes = f.cell.with_mut(count_wakes);
@@ -353,24 +359,6 @@ fn layout_report_after_a_boundary_laid_out() {
         "the root, whose layout the panic cut short, lays out again"
     );
     the_pipeline_kept_its_owner(&f);
-}
-
-#[test]
-fn a_frame_that_unwinds_leaves_the_pipeline_its_owner() {
-    crate::run_table(&[
-        ("a paint span that opens", paint_span_opens),
-        ("a paint report", paint_report),
-        ("a layout report", layout_report),
-        (
-            "a layout root span in the fixpoint",
-            layout_root_span_in_the_fixpoint,
-        ),
-        ("a wake as the frame drains", wake_as_the_frame_drains),
-        (
-            "a layout report after a boundary laid out",
-            layout_report_after_a_boundary_laid_out,
-        ),
-    ]);
 }
 
 /// A pass that ends before its frame does leaves the owner as its last finished phase left it
@@ -471,6 +459,7 @@ fn fails_after_a_boundary() -> (PipelineOwner, RenderId, RenderId) {
 
 /// The cell's layout pass fails at a dirty root after a boundary laid out, and the wake that
 /// announces the boundary's paint panics: the error is the first failure and is returned.
+#[test]
 fn an_error_in_the_layout_pass() {
     let (mut owner, _, boundary) = fails_after_a_boundary();
     let woke = wake_panics_once(&mut owner);
@@ -488,6 +477,7 @@ fn an_error_in_the_layout_pass() {
 }
 
 /// The same failure through a single dirty root's layout.
+#[test]
 fn an_error_at_a_dirty_root() {
     let (mut owner, root, _) = fails_after_a_boundary();
     let woke = wake_panics_once(&mut owner);
@@ -502,6 +492,7 @@ fn an_error_at_a_dirty_root() {
 
 /// A subscriber panics in a single dirty root's layout after a boundary laid out: the paint
 /// the boundary owes is announced before the panic goes on.
+#[test]
 fn a_panic_at_a_dirty_root() {
     let text = TextContextHandle::standalone();
     let Tree {
@@ -525,15 +516,6 @@ fn a_panic_at_a_dirty_root() {
         wakes.load(Ordering::SeqCst) > before,
         "the paint the boundary owes is announced"
     );
-}
-
-#[test]
-fn a_layout_pass_announces_its_paint_on_every_exit() {
-    crate::run_table(&[
-        ("an error in the layout pass", an_error_in_the_layout_pass),
-        ("an error at a dirty root", an_error_at_a_dirty_root),
-        ("a panic at a dirty root", a_panic_at_a_dirty_root),
-    ]);
 }
 
 /// The dirty root lays out while its child's first poison report panics. The root's own success

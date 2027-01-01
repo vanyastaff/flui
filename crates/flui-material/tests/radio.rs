@@ -41,7 +41,8 @@ fn themed(radio: Radio<&'static str>) -> Theme {
 /// member by construction (`is_selected` derives from `group_value`), so a node announcing as a
 /// checkbox is announcing the wrong control to assistive technology. The node is read through
 /// the window's agent, from the tree a platform adapter consumes.
-pub fn a_mounted_radio_announces_as_a_radio_button() {
+#[test]
+fn a_mounted_radio_announces_as_a_radio_button() {
     let mut t = Tester::mount_in(
         themed(Radio::new("spring", Some("spring")).on_changed(|_ctx, _| {})),
         radio_window(),
@@ -55,7 +56,8 @@ pub fn a_mounted_radio_announces_as_a_radio_button() {
     t.finish();
 }
 
-pub fn tap_on_an_unselected_radio_fires_on_changed_with_its_own_value() {
+#[test]
+fn tap_on_an_unselected_radio_fires_on_changed_with_its_own_value() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
     let mut t = Tester::mount_in(

@@ -209,6 +209,7 @@ fn competing_value_listener_panics_re_raise_the_first() {
     assert_eq!(payload.text(), Some("first"));
 }
 
+#[test]
 fn panicking_continuation_during_dispose_finishes_the_dispose() {
     let vsync = Vsync::new();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
@@ -240,6 +241,7 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
     );
 }
 
+#[test]
 fn panicking_status_listener_leaves_the_next_frame_ticking() {
     let controller = controller();
     let (log, record) = recorder();
@@ -326,6 +328,7 @@ fn vsync_walk_ticks_the_parent_after_a_panicking_child_registry() {
     assert_eq!(payload.text(), Some("child"));
 }
 
+#[test]
 fn vsync_walk_after_a_panic_ticks_every_controller() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -447,6 +450,7 @@ fn reversing_on_completed_keeps_commit_order() {
     );
 }
 
+#[test]
 fn reentrant_transitions_keep_the_return_to_the_original_status() {
     let mut lifecycle =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -489,6 +493,7 @@ fn reentrant_transitions_keep_the_return_to_the_original_status() {
     lifecycle.dispose();
 }
 
+#[test]
 fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     let mut lifecycle =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
@@ -1546,6 +1551,7 @@ impl Animation<f64> for ObservedTrain {
     }
 }
 
+#[test]
 fn dispose_before_a_hop_detaches_from_both_trains() {
     let current = ObservedTrain::new(0.8);
     let next = ObservedTrain::new(0.3);
@@ -1619,6 +1625,7 @@ fn dispose_before_a_hop_detaches_from_both_trains() {
     );
 }
 
+#[test]
 fn nearby_values_wait_for_their_actual_crossing() {
     for (initial, before_crossing) in [(0.0, 0.25e-6), (1e-6, 0.75e-6)] {
         let current = ObservedTrain::new(0.5e-6);
@@ -1652,6 +1659,7 @@ fn nearby_values_wait_for_their_actual_crossing() {
     }
 }
 
+#[test]
 fn equal_initial_values_adopt_the_next_source() {
     let current = ObservedTrain::new(0.5e-6);
     let next = ObservedTrain::new(0.5e-6);
@@ -1840,6 +1848,7 @@ fn count(counter: &Rc<RefCell<usize>>) -> usize {
     *counter.borrow_mut()
 }
 
+#[test]
 fn set_parent_moves_every_notification_to_the_new_parent_once() {
     let Parents { a, b, .. } = parents();
     let proxy = ProxyAnimation::new(std::rc::Rc::new(a.clone()));
@@ -1918,48 +1927,6 @@ fn reentrant_set_parent_last_commit_wins() {
     );
     c.set_value(0.3).expect("no build is running");
     assert_eq!(count(&values), 3, "the reentrant parent's values arrive");
-}
-
-#[test]
-fn status_delivery_contract() {
-    crate::run_table(&[
-        (
-            "nearby values wait for their actual crossing",
-            nearby_values_wait_for_their_actual_crossing,
-        ),
-        (
-            "equal initial values adopt the next source",
-            equal_initial_values_adopt_the_next_source,
-        ),
-        (
-            "dispose before a hop releases both trains",
-            dispose_before_a_hop_detaches_from_both_trains,
-        ),
-        (
-            "reentrant transitions retain A to B to A and respect subscription admission",
-            reentrant_transitions_keep_the_return_to_the_original_status,
-        ),
-        (
-            "reentrant completion preserves status and outcome order after failure",
-            reentrant_completion_delivers_its_outcome_before_the_next_status,
-        ),
-        (
-            "panicking status listener leaves the next frame ticking",
-            panicking_status_listener_leaves_the_next_frame_ticking,
-        ),
-        (
-            "panicking continuation during dispose finishes the dispose",
-            panicking_continuation_during_dispose_finishes_the_dispose,
-        ),
-        (
-            "vsync walk after a panic ticks every controller",
-            vsync_walk_after_a_panic_ticks_every_controller,
-        ),
-        (
-            "set_parent moves every notification to the new parent once",
-            set_parent_moves_every_notification_to_the_new_parent_once,
-        ),
-    ]);
 }
 
 #[test]

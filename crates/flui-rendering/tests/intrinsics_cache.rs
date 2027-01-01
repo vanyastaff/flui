@@ -248,6 +248,7 @@ fn fixture() -> Fixture {
 // 1. Memoization per level + extent keying
 // ============================================================================
 
+#[test]
 pub(crate) fn intrinsic_walk_memoizes_every_level() {
     let mut f = fixture();
 
@@ -300,6 +301,7 @@ pub(crate) fn intrinsic_walk_memoizes_every_level() {
 
 /// A hot reload can change the code a memoized answer came from, so the reassemble that follows
 /// it discards the cache at every level: the root's, the forwarding box's and the leaf's.
+#[test]
 pub(crate) fn a_reassemble_forgets_a_memoized_intrinsic() {
     let mut f = fixture();
 
@@ -351,6 +353,7 @@ impl tracing::Subscriber for PanicsOnTheReassembleEvent {
 /// reassemble emits. Here the root's hook, the leaf's and the subscriber all panic, and the
 /// root's runs first: the leaf's still runs, no node is left with the cache the reload
 /// outdated, and the panic the reassemble raises is the first one, the root's.
+#[test]
 pub(crate) fn a_panicking_reassemble_hook_leaves_every_node_reassembled() {
     let mut f = fixture();
     f.owner
@@ -399,6 +402,7 @@ pub(crate) fn a_panicking_reassemble_hook_leaves_every_node_reassembled() {
 /// With semantics on, a node's semantics mark wakes the host too. Enabling them queued the
 /// root, so the first such wake is the mid node's: a wake that panics there keeps the leaf
 /// below it from nothing, neither its cleared cache nor its hook, and is the panic raised.
+#[test]
 pub(crate) fn a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics() {
     let mut f = fixture();
     f.owner.set_semantics_enabled(true);

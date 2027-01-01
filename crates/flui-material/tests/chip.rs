@@ -64,7 +64,8 @@ fn container_size(t: &mut Tester) -> Size {
 /// `Chip` and `FilterChip` alike: the avatar sits in the right half, the delete
 /// icon against the left edge, a tap there deletes, and a tap near the right
 /// edge activates the chip.
-pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
+#[test]
+fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
     use flui_material::FilterChip;
     use flui_sdk::foundation::TextDirection;
     use flui_sdk::painting::styling::Color;
@@ -146,7 +147,8 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
 
 /// A label longer than the chip's room is cut to it: the delete icon stays inside the chip and
 /// takes a tap, with and without an avatar, for `Chip` and `FilterChip` alike.
-pub fn a_long_label_leaves_the_delete_icon_inside_the_chip() {
+#[test]
+fn a_long_label_leaves_the_delete_icon_inside_the_chip() {
     use flui_material::FilterChip;
     use flui_sdk::view::{BoxedView, ViewExt};
     use flui_sdk::widgets::SizedBox;
@@ -213,7 +215,8 @@ pub fn a_long_label_leaves_the_delete_icon_inside_the_chip() {
 
 /// The shared root arena the window installs makes the nested delete
 /// target and chip body compete exactly as they do in a production `UiRuntime`.
-pub fn tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap() {
+#[test]
+fn tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap() {
     let presses = Rc::new(RefCell::new(0_u32));
     let deletions = Rc::new(RefCell::new(0_u32));
     let press_counter = Rc::clone(&presses);
@@ -251,7 +254,8 @@ pub fn tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap() {
 /// A disabled chip and its delete icon swallow a contact on either: the presses go to the
 /// window at the delete icon's centre and at a point of the body clear of it, since the
 /// window's agent refuses a tap aimed through a disabled node.
-pub fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
+#[test]
+fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
     let presses = Rc::new(RefCell::new(0_u32));
     let deletions = Rc::new(RefCell::new(0_u32));
     let press_counter = Rc::clone(&presses);
@@ -290,7 +294,8 @@ pub fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
 
 /// A filter chip announces its selection as a toggle button's pressed state,
 /// the state ARIA gives a button, in both directions.
-pub fn a_filter_chip_announces_its_selection_as_pressed() {
+#[test]
+fn a_filter_chip_announces_its_selection_as_pressed() {
     use flui_material::FilterChip;
     use flui_protocol::wire::Checked;
 
@@ -313,7 +318,8 @@ pub fn a_filter_chip_announces_its_selection_as_pressed() {
 /// render object survives the rebuild, so a stateful label, an avatar or a
 /// focused delete button would too. Both chips are rows: `Chip` gains
 /// `on_pressed`, `FilterChip` gains `on_selected`.
-pub fn a_chip_that_gains_or_loses_its_handler_keeps_its_subtree() {
+#[test]
+fn a_chip_that_gains_or_loses_its_handler_keeps_its_subtree() {
     use std::cell::Cell;
 
     use flui_material::FilterChip;
@@ -396,7 +402,8 @@ pub fn a_chip_that_gains_or_loses_its_handler_keeps_its_subtree() {
 /// -        .description(Description::container(SemanticsRole::Button));
 /// +        .enabled(enabled);
 /// ```
-pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
+#[test]
+fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
 
@@ -529,7 +536,8 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
 /// `Localizations` above the chip, "Löschen" under a German one, for `Chip` and `FilterChip`
 /// alike. The button is found by that name alone and its click deletes the chip; the other
 /// language's name finds nothing.
-pub fn a_chip_names_its_delete_button_from_the_localizations() {
+#[test]
+fn a_chip_names_its_delete_button_from_the_localizations() {
     use std::cell::Cell;
 
     use flui_material::FilterChip;
@@ -586,7 +594,8 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
 /// of its leading cell, as Flutter's `_paintCheck` places it (`flutter/flutter@3.50.4
 /// packages/flutter/lib/src/material/chip.dart`), two twenty-fourths of the cell wide: in the
 /// cell of 18 every chip asks for, and in the smaller one a low chip is left.
-pub fn the_check_of_a_filter_chip_fills_three_quarters_of_its_cell() {
+#[test]
+fn the_check_of_a_filter_chip_fills_three_quarters_of_its_cell() {
     use flui_material::FilterChip;
     use flui_painting::paint::PathCommand;
     use flui_sdk::painting::DrawOp;

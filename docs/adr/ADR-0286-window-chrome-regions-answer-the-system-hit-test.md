@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-02)
 - **Date:** 2026-11-02
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-platform/tests/window_chrome_regions.rs` directly.
 - **Amended:** 2026-11-02: §5 and §6, the press takers cut out of a move area and the widgets that
   mark the regions; §7, the Win32 frame. 2026-11-03: §8, the AppKit title bar; §9, a frameless
   window's presses; §10, the X11 window; §11, the Wayland window.
@@ -222,8 +223,11 @@ compositor overrules reads back as the system's. The input capabilities answer `
 
 ### Confirmation
 
-- `chrome_hit_takes_the_last_region_painted_over_the_point` and
-  `a_chrome_region_holds_its_minimum_edges_and_not_its_maximum_ones` in `flui-platform` pin §2.
+- `crates/flui-platform/tests/window_chrome_regions.rs` (`a_title_bar_moves_the_window`,
+  `content_cut_out_of_the_bar_is_the_applications`,
+  `a_border_painted_last_lies_over_the_button`, `the_top_left_corner_is_inside`,
+  `the_bottom_edge_is_outside`, `the_right_edge_is_outside`,
+  `a_cut_out_ends_where_its_rectangle_does`) pins §2.
 - `a_window_honours_the_region_kinds_its_input_capabilities_name` pins §3's per-kind answers.
 - `headless_drops_the_kinds_its_os_does_not_honour` and
   `headless_without_any_kind_refuses_input_regions` in `flui-native` pin the filtering and the

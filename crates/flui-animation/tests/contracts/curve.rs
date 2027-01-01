@@ -257,6 +257,7 @@ fn assert_catalog(property: &str, violates: impl Fn(&SharedCurve, Shape) -> bool
     assert!(offenders.is_empty(), "{property}: {offenders:?}");
 }
 
+#[test]
 fn endpoints_are_exact() {
     assert_catalog("transform(0) != 0 or transform(1) != 1", |curve, _| {
         curve.transform(0.0).to_bits() != 0.0_f64.to_bits()
@@ -264,12 +265,14 @@ fn endpoints_are_exact() {
     });
 }
 
+#[test]
 fn interior_is_finite() {
     assert_catalog("non-finite value inside [0, 1]", |curve, _| {
         grid().any(|t| !curve.transform(t).is_finite())
     });
 }
 
+#[test]
 fn declared_monotone_curves_never_decrease() {
     assert_catalog("monotone curve decreases", |curve, shape| {
         shape == Shape::Monotone
@@ -280,23 +283,13 @@ fn declared_monotone_curves_never_decrease() {
 }
 
 #[test]
-fn curve_catalog_endpoints_and_monotonicity() {
-    crate::run_table(&[
-        ("endpoints are exact", endpoints_are_exact),
-        ("interior is finite", interior_is_finite),
-        (
-            "declared monotone curves never decrease",
-            declared_monotone_curves_never_decrease,
-        ),
-    ]);
-}
-
 fn nan_maps_to_nan() {
     assert_catalog("transform(NaN) is not NaN", |curve, _| {
         !curve.transform(f64::NAN).is_nan()
     });
 }
 
+#[test]
 fn below_zero_is_the_start_value() {
     assert_catalog("t < 0 differs from transform(0)", |curve, _| {
         [-1e-9, -0.5, -1e300, f64::NEG_INFINITY]
@@ -305,24 +298,13 @@ fn below_zero_is_the_start_value() {
     });
 }
 
+#[test]
 fn above_one_is_the_end_value() {
     assert_catalog("t > 1 differs from transform(1)", |curve, _| {
         [1.0 + 1e-9, 1.5, 1e300, f64::INFINITY]
             .into_iter()
             .any(|t| curve.transform(t).to_bits() != curve.transform(1.0).to_bits())
     });
-}
-
-#[test]
-fn curve_input_policy_for_nan_and_out_of_range() {
-    crate::run_table(&[
-        ("NaN maps to NaN", nan_maps_to_nan),
-        (
-            "below zero is the start value",
-            below_zero_is_the_start_value,
-        ),
-        ("above one is the end value", above_one_is_the_end_value),
-    ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -364,6 +346,7 @@ fn assert_css(curve: &dyn Curve, expected: [f64; 5]) {
     }
 }
 
+#[test]
 fn css_ease() {
     assert_css(
         &curves::EASE,
@@ -377,6 +360,7 @@ fn css_ease() {
     );
 }
 
+#[test]
 fn css_ease_in() {
     assert_css(
         &curves::EASE_IN,
@@ -390,6 +374,7 @@ fn css_ease_in() {
     );
 }
 
+#[test]
 fn css_ease_out() {
     assert_css(
         &curves::EASE_OUT,
@@ -403,6 +388,7 @@ fn css_ease_out() {
     );
 }
 
+#[test]
 fn css_ease_in_out() {
     assert_css(
         &curves::EASE_IN_OUT,
@@ -416,6 +402,7 @@ fn css_ease_in_out() {
     );
 }
 
+#[test]
 fn steep_start_cubic() {
     assert_css(
         &Cubic::new(0.05, 0.7, 0.1, 1.0),
@@ -433,6 +420,7 @@ fn steep_start_cubic() {
 /// tangent at s = 0.5, so a solver that stops on the x residual is far off
 /// in y there. Analytic inverse: s = 0.5 + cbrt((x - 0.5) / 4),
 /// y = 3s^2 - 2s^3.
+#[test]
 fn ease_in_out_expo_next_to_its_vertical_tangent() {
     for dx in [1e-6_f64, -1e-6, 9e-7, -9e-7] {
         let x = 0.5 + dx;
@@ -445,21 +433,6 @@ fn ease_in_out_expo_next_to_its_vertical_tangent() {
             (got - want).abs()
         );
     }
-}
-
-#[test]
-fn cubic_bezier_matches_css_reference_values() {
-    crate::run_table(&[
-        ("ease", css_ease),
-        ("ease-in", css_ease_in),
-        ("ease-out", css_ease_out),
-        ("ease-in-out", css_ease_in_out),
-        ("cubic-bezier(0.05, 0.7, 0.1, 1)", steep_start_cubic),
-        (
-            "ease-in-out-expo next to its vertical tangent",
-            ease_in_out_expo_next_to_its_vertical_tangent,
-        ),
-    ]);
 }
 
 proptest! {
@@ -504,6 +477,7 @@ fn penner_elastic_out(period: f64, t: f64) -> f64 {
     2.0_f64.powf(-10.0 * t) * ((t - s) * std::f64::consts::TAU / period).sin() + 1.0
 }
 
+#[test]
 fn elastic_out_reaches_one_without_a_jump() {
     let near = Elastic::new(Ease::Out, 0.4).transform(1.0 - 1e-12);
     assert!(
@@ -512,11 +486,13 @@ fn elastic_out_reaches_one_without_a_jump() {
     );
 }
 
+#[test]
 fn elastic_in_leaves_zero_without_a_jump() {
     let near = Elastic::new(Ease::In, 0.4).transform(1e-12);
     assert!(near.abs() < 1e-9, "elastic in at 1e-12 = {near}");
 }
 
+#[test]
 fn elastic_in_out_is_continuous_at_both_ends() {
     let curve = Elastic::new(Ease::InOut, 0.4);
     let start = curve.transform(1e-12);
@@ -529,6 +505,7 @@ fn elastic_in_out_is_continuous_at_both_ends() {
 }
 
 /// Removing the jump reshapes the curve by less than the jump itself.
+#[test]
 fn elastic_shape_moves_less_than_the_removed_jump() {
     for period in [0.3, 0.4, 0.75] {
         let curve = Elastic::new(Ease::Out, period);
@@ -542,32 +519,11 @@ fn elastic_shape_moves_less_than_the_removed_jump() {
     }
 }
 
-#[test]
-fn elastic_curves_are_continuous_at_endpoints() {
-    crate::run_table(&[
-        (
-            "elastic out reaches one without a jump",
-            elastic_out_reaches_one_without_a_jump,
-        ),
-        (
-            "elastic in leaves zero without a jump",
-            elastic_in_leaves_zero_without_a_jump,
-        ),
-        (
-            "elastic in-out is continuous at both ends",
-            elastic_in_out_is_continuous_at_both_ends,
-        ),
-        (
-            "elastic shape moves less than the removed jump",
-            elastic_shape_moves_less_than_the_removed_jump,
-        ),
-    ]);
-}
-
 // ---------------------------------------------------------------------------
 // SharedCurve equality
 // ---------------------------------------------------------------------------
 
+#[test]
 fn equal_builtin_curves_wrapped_separately_are_equal() {
     assert_eq!(
         SharedCurve::new(curves::EASE_IN),
@@ -592,6 +548,7 @@ fn equal_builtin_curves_wrapped_separately_are_equal() {
     );
 }
 
+#[test]
 fn different_builtin_curves_are_unequal() {
     assert_ne!(
         SharedCurve::new(curves::EASE_IN),
@@ -611,6 +568,7 @@ fn different_builtin_curves_are_unequal() {
     );
 }
 
+#[test]
 fn combinators_of_builtins_compare_by_value() {
     assert_eq!(
         SharedCurve::new(curves::EASE_IN.flipped()),
@@ -655,6 +613,7 @@ fn combinators_of_builtins_compare_by_value() {
 }
 
 /// An invalid split point is a typed error from the checked constructor.
+#[test]
 fn split_try_with_curves_refuses_an_invalid_point() {
     assert_eq!(
         Split::try_with_curves(1.5, Linear, curves::EASE).err(),
@@ -680,6 +639,7 @@ impl Curve for Quadratic {
     }
 }
 
+#[test]
 fn equal_steps_compare_by_value() {
     let steps = || SharedCurve::new(Steps::new(4, JumpAt::End));
     assert_eq!(steps(), steps());
@@ -688,6 +648,7 @@ fn equal_steps_compare_by_value() {
 
 /// A step has no finite derivative at a jump: its slope is 0, also once
 /// erased, never a difference across the jump.
+#[test]
 fn steps_slope_is_zero_through_erasure() {
     let steps = Steps::new(4, JumpAt::End);
     for t in [0.0, 0.25, 0.3, 1.0] {
@@ -710,10 +671,12 @@ impl Curve for DeclaredSlope {
     }
 }
 
+#[test]
 fn erased_custom_curve_keeps_its_slope() {
     assert_eq!(SharedCurve::new(DeclaredSlope).slope(0.5), 2.0);
 }
 
+#[test]
 fn custom_curves_compare_by_identity() {
     let custom = SharedCurve::new(Quadratic);
     assert_eq!(custom, custom.clone());
@@ -743,6 +706,7 @@ impl Curve for CountingCurve {
     }
 }
 
+#[test]
 fn erased_custom_curve_holds_owner_local_state() {
     let evaluations = std::rc::Rc::new(std::cell::Cell::new(0));
     let curve = SharedCurve::new(CountingCurve(evaluations.clone()));
@@ -752,6 +716,7 @@ fn erased_custom_curve_holds_owner_local_state() {
     assert_eq!(clone, curve, "clones share one curve");
 }
 
+#[test]
 fn erased_curves_evaluate_like_the_curve() {
     let pairs: [(SharedCurve, &dyn Curve); 4] = [
         (SharedCurve::new(curves::EASE_IN), &curves::EASE_IN),
@@ -770,49 +735,6 @@ fn erased_curves_evaluate_like_the_curve() {
             assert_eq!(erased.transform(t).to_bits(), curve.transform(t).to_bits());
         }
     }
-}
-
-#[test]
-fn shared_curve_compares_builtins_by_value_and_custom_curves_by_identity() {
-    crate::run_table(&[
-        (
-            "equal built-in curves wrapped separately are equal",
-            equal_builtin_curves_wrapped_separately_are_equal,
-        ),
-        (
-            "different built-in curves are unequal",
-            different_builtin_curves_are_unequal,
-        ),
-        (
-            "combinators of built-ins compare by value",
-            combinators_of_builtins_compare_by_value,
-        ),
-        (
-            "split try_with_curves refuses an invalid point",
-            split_try_with_curves_refuses_an_invalid_point,
-        ),
-        (
-            "custom curves compare by identity",
-            custom_curves_compare_by_identity,
-        ),
-        (
-            "erased curves evaluate like the curve",
-            erased_curves_evaluate_like_the_curve,
-        ),
-        ("equal steps compare by value", equal_steps_compare_by_value),
-        (
-            "steps slope is zero through erasure",
-            steps_slope_is_zero_through_erasure,
-        ),
-        (
-            "erased custom curve keeps its slope",
-            erased_custom_curve_keeps_its_slope,
-        ),
-        (
-            "erased custom curve holds owner-local state",
-            erased_custom_curve_holds_owner_local_state,
-        ),
-    ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -837,6 +759,7 @@ fn assert_close(what: &str, got: f64, want: f64, tolerance: f64) {
     );
 }
 
+#[test]
 fn cubic_slope_matches_polynomial_derivatives() {
     for t in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
         assert_close(&format!("x^2 at {t}"), square().slope(t), 2.0 * t, 1e-6);
@@ -845,6 +768,7 @@ fn cubic_slope_matches_polynomial_derivatives() {
 }
 
 /// Central differences of the independent bisection reference.
+#[test]
 fn cubic_slope_matches_differences_of_the_css_reference() {
     let h = 1e-5;
     for (x1, y1, x2, y2) in [
@@ -874,6 +798,7 @@ fn cubic_slope_matches_differences_of_the_css_reference() {
 /// dy/dx = y'(s)/x'(s) = 6s(1 − s) / (12 (s − 0.5)²). One ulp either side of
 /// the tangent the solved `s` is within the solver's tolerance, but `x'(s)`
 /// there is rounding rather than slope; the slope still matches within 0.1 %.
+#[test]
 fn cubic_slope_is_exact_where_a_difference_is_not() {
     for dx in [
         1e-6_f64,
@@ -898,6 +823,7 @@ fn cubic_slope_is_exact_where_a_difference_is_not() {
 /// quadratic term of `x` dominates and must not be dropped:
 /// `Cubic(0, 1/3, 0.1, 2/3)` has x(s) = 0.7s³ + 0.3s², y(s) = s, so
 /// dy/dx = 1 / (2.1s² + 0.6s) at the parameter solved by bisection.
+#[test]
 fn cubic_slope_near_an_end_keeps_the_quadratic_term() {
     let curve = Cubic::new(0.0, 1.0 / 3.0, 0.1, 2.0 / 3.0);
     for x in [1e-16_f64, 1e-12, 1e-9] {
@@ -925,6 +851,7 @@ fn cubic_slope_near_an_end_keeps_the_quadratic_term() {
 /// `(0, 0)`) makes `x'` and `y'` vanish there together; the slope at that end
 /// is the limit along the middle control leg, `(y2 − y1) / (x2 − x1)`, the
 /// value the slope approaches from inside, not the rounding residue of `x'`.
+#[test]
 fn cubic_slope_at_a_degenerate_end_is_its_limit() {
     for (name, curve, t, inside, want) in [
         ("ease-in at 1", curves::EASE_IN, 1.0, 1.0 - 1e-9, 1.0 / 0.58),
@@ -947,6 +874,7 @@ fn cubic_slope_at_a_degenerate_end_is_its_limit() {
     }
 }
 
+#[test]
 fn default_difference_is_second_order() {
     // Exact for a quadratic, including the one-sided ends.
     for t in [0.0, 1e-5, 0.3, 1.0 - 1e-5, 1.0] {
@@ -959,6 +887,7 @@ fn default_difference_is_second_order() {
     }
 }
 
+#[test]
 fn linear_interval_and_flipped_use_the_chain_rule() {
     for t in [0.0, 0.5, 1.0] {
         assert_close("linear", curves::LINEAR.slope(t), 1.0, 0.0);
@@ -983,6 +912,7 @@ fn linear_interval_and_flipped_use_the_chain_rule() {
     );
 }
 
+#[test]
 fn slope_input_policy() {
     assert_catalog("slope(NaN) is not NaN", |curve, _| {
         !curve.slope(f64::NAN).is_nan()
@@ -999,6 +929,7 @@ fn slope_input_policy() {
 
 /// A small but nonzero `x'(0)` is not a degenerate start: the slope is
 /// `y'(0) / x'(0)`, here exactly 1, not the curvature ratio (about 2).
+#[test]
 fn small_nonzero_endpoint_derivative_is_the_ratio() {
     let curve = Cubic::new(1e-10, 1e-10, 0.5, 1.0);
     assert_close("cubic slope at 0", curve.slope(0.0), 1.0, 1e-6);
@@ -1019,6 +950,7 @@ impl Curve for Steep {
     }
 }
 
+#[test]
 fn narrow_interval_of_a_steep_curve_has_a_finite_slope() {
     let interval = Interval::new(0.5, 0.5 + 1e-5, Steep);
     for t in [0.5, 0.5 + 5e-6, 0.5 + 1e-5] {
@@ -1027,6 +959,7 @@ fn narrow_interval_of_a_steep_curve_has_a_finite_slope() {
     }
 }
 
+#[test]
 fn vertical_tangent_slope_is_finite_and_steep() {
     let slope = curves::EASE_IN_OUT_EXPO.slope(0.5);
     assert!(
@@ -1036,56 +969,6 @@ fn vertical_tangent_slope_is_finite_and_steep() {
 }
 
 #[test]
-fn curve_slope_is_the_derivative_of_transform() {
-    crate::run_table(&[
-        (
-            "nonpositive cubic endpoint slope",
-            nonpositive_cubic_endpoint_slope,
-        ),
-        (
-            "cubic slope matches polynomial derivatives",
-            cubic_slope_matches_polynomial_derivatives,
-        ),
-        (
-            "cubic slope matches differences of the css reference",
-            cubic_slope_matches_differences_of_the_css_reference,
-        ),
-        (
-            "cubic slope is exact where a difference is not",
-            cubic_slope_is_exact_where_a_difference_is_not,
-        ),
-        (
-            "cubic slope near an end keeps the quadratic term",
-            cubic_slope_near_an_end_keeps_the_quadratic_term,
-        ),
-        (
-            "cubic slope at a degenerate end is its limit",
-            cubic_slope_at_a_degenerate_end_is_its_limit,
-        ),
-        (
-            "default difference is second order",
-            default_difference_is_second_order,
-        ),
-        (
-            "linear, interval and flipped use the chain rule",
-            linear_interval_and_flipped_use_the_chain_rule,
-        ),
-        ("slope input policy", slope_input_policy),
-        (
-            "vertical tangent slope is finite and steep",
-            vertical_tangent_slope_is_finite_and_steep,
-        ),
-        (
-            "small nonzero endpoint derivative is the ratio",
-            small_nonzero_endpoint_derivative_is_the_ratio,
-        ),
-        (
-            "narrow interval of a steep curve has a finite slope",
-            narrow_interval_of_a_steep_curve_has_a_finite_slope,
-        ),
-    ]);
-}
-
 fn nonpositive_cubic_endpoint_slope() {
     let curve = Cubic::new(0.0, 1.0 / 3.0, 1.0, 2.0 / 3.0);
     // x(s) = 3s² - 2s³, y(s) = s; solve x independently by bisection.
@@ -1134,6 +1017,7 @@ fn non_finite(error: Result<impl Sized, CurveError>, name: CurveParameter) {
     );
 }
 
+#[test]
 fn cubic_x_outside_the_unit_interval() {
     out_of_range(Cubic::try_new(1.5, 0.0, 0.5, 1.0), CurveParameter::X1);
     out_of_range(Cubic::try_new(0.5, 0.0, -0.1, 1.0), CurveParameter::X2);
@@ -1141,6 +1025,7 @@ fn cubic_x_outside_the_unit_interval() {
     assert_panics("Cubic x2", || Cubic::new(0.5, 0.0, -0.1, 1.0));
 }
 
+#[test]
 fn cubic_non_finite_control_point() {
     non_finite(Cubic::try_new(f64::NAN, 0.0, 0.5, 1.0), CurveParameter::X1);
     non_finite(
@@ -1154,6 +1039,7 @@ fn cubic_non_finite_control_point() {
     assert_panics("Cubic y1", || Cubic::new(0.5, f64::NAN, 0.5, 1.0));
 }
 
+#[test]
 fn cubic_overshooting_y_is_admitted() {
     assert!(Cubic::try_new(0.68, -0.55, 0.265, 1.55).is_ok());
 }
@@ -1171,6 +1057,7 @@ fn finite_everywhere(what: &str, curve: &dyn Curve) {
 
 /// Past `1e6` the solver's coefficients overflow: `f64::MAX` evaluated to
 /// NaN. The admitted extremes evaluate finitely.
+#[test]
 fn cubic_y_beyond_the_admitted_range() {
     out_of_range(
         Cubic::try_new(0.25, f64::MAX, 0.75, f64::MAX),
@@ -1183,6 +1070,7 @@ fn cubic_y_beyond_the_admitted_range() {
 
 /// A huge period overflowed the phase product and a tiny one its quotient,
 /// both to NaN. The admitted extremes evaluate finitely.
+#[test]
 fn elastic_period_beyond_the_admitted_range() {
     out_of_range(
         Elastic::try_new(Ease::Out, f64::MAX),
@@ -1197,6 +1085,7 @@ fn elastic_period_beyond_the_admitted_range() {
 
 /// A control y past the admitted range is blamed on itself, not on a central
 /// midpoint; the extreme admitted y rescales and evaluates finitely.
+#[test]
 fn three_point_control_y_beyond_the_admitted_range() {
     let huge = ThreePointCubic::try_new(
         (0.1, f64::MAX),
@@ -1211,6 +1100,7 @@ fn three_point_control_y_beyond_the_admitted_range() {
     finite_everywhere("ThreePointCubic(y = ±1e6)", &extreme);
 }
 
+#[test]
 fn three_point_midpoint_on_the_boundary() {
     let midpoint =
         ThreePointCubic::try_new((0.0, 0.0), (0.0, 0.0), (1.0, 0.5), (1.0, 1.0), (1.0, 1.0));
@@ -1222,6 +1112,7 @@ fn three_point_midpoint_on_the_boundary() {
     });
 }
 
+#[test]
 fn three_point_control_outside_its_segment() {
     let first =
         ThreePointCubic::try_new((0.6, 0.0), (0.2, 0.0), (0.5, 0.5), (0.6, 1.0), (0.7, 1.0));
@@ -1244,6 +1135,7 @@ fn three_point_control_outside_its_segment() {
     });
 }
 
+#[test]
 fn interval_bounds() {
     out_of_range(Interval::try_new(-0.1, 0.5, Linear), CurveParameter::Begin);
     out_of_range(Interval::try_new(0.2, 1.5, Linear), CurveParameter::End);
@@ -1258,6 +1150,7 @@ fn interval_bounds() {
     assert_panics("Interval reversed", || Interval::new(0.6, 0.4, Linear));
 }
 
+#[test]
 fn elastic_period() {
     out_of_range(Elastic::try_new(Ease::In, 0.0), CurveParameter::Period);
     out_of_range(Elastic::try_new(Ease::Out, -0.4), CurveParameter::Period);
@@ -1270,6 +1163,7 @@ fn elastic_period() {
     assert_panics("ElasticInOut period", || Elastic::new(Ease::InOut, -1.0));
 }
 
+#[test]
 fn error_messages_name_the_parameter() {
     assert_eq!(
         Cubic::try_new(1.5, 0.0, 0.5, 1.0)
@@ -1347,6 +1241,7 @@ fn rejects_numeric_fields<T: serde::de::DeserializeOwned + std::fmt::Debug, cons
     assert_eq!(failure.to_string(), error.to_string());
 }
 
+#[test]
 fn cubic_validation_is_shared_by_construction_paths() {
     for (index, value, expected) in [
         (0, -0.1, range_error(CurveParameter::X1, -0.1)),
@@ -1393,6 +1288,7 @@ fn cubic_validation_is_shared_by_construction_paths() {
     }
 }
 
+#[test]
 fn three_point_validation_is_shared_by_construction_paths() {
     for (point, axis, value, expected) in [
         (2, 0, 1.0, range_error(CurveParameter::MidpointX, 1.0)),
@@ -1480,6 +1376,7 @@ fn three_point_validation_is_shared_by_construction_paths() {
     }
 }
 
+#[test]
 fn interval_validation_is_shared_by_construction_paths() {
     for (begin, end, expected) in [
         (-0.1, 0.5, range_error(CurveParameter::Begin, -0.1)),
@@ -1528,6 +1425,7 @@ fn interval_validation_is_shared_by_construction_paths() {
     }
 }
 
+#[test]
 fn elastic_validation_is_shared_by_construction_paths() {
     for period in [
         0.0,
@@ -1561,66 +1459,6 @@ fn elastic_validation_is_shared_by_construction_paths() {
     }
 }
 
-#[test]
-fn curve_parameters_reject_invalid_input() {
-    crate::run_table(&[
-        (
-            "cubic x outside the unit interval",
-            cubic_x_outside_the_unit_interval,
-        ),
-        (
-            "cubic non-finite control point",
-            cubic_non_finite_control_point,
-        ),
-        (
-            "cubic overshooting y is admitted",
-            cubic_overshooting_y_is_admitted,
-        ),
-        (
-            "three-point midpoint on the boundary",
-            three_point_midpoint_on_the_boundary,
-        ),
-        (
-            "three-point control outside its segment",
-            three_point_control_outside_its_segment,
-        ),
-        ("interval bounds", interval_bounds),
-        (
-            "cubic y beyond the admitted range",
-            cubic_y_beyond_the_admitted_range,
-        ),
-        (
-            "elastic period beyond the admitted range",
-            elastic_period_beyond_the_admitted_range,
-        ),
-        (
-            "three-point control y beyond the admitted range",
-            three_point_control_y_beyond_the_admitted_range,
-        ),
-        ("elastic period", elastic_period),
-        (
-            "error messages name the parameter",
-            error_messages_name_the_parameter,
-        ),
-        (
-            "cubic construction paths",
-            cubic_validation_is_shared_by_construction_paths,
-        ),
-        (
-            "three-point construction paths",
-            three_point_validation_is_shared_by_construction_paths,
-        ),
-        (
-            "interval construction paths",
-            interval_validation_is_shared_by_construction_paths,
-        ),
-        (
-            "elastic construction paths",
-            elastic_validation_is_shared_by_construction_paths,
-        ),
-    ]);
-}
-
 // ---------------------------------------------------------------------------
 // Serde
 // ---------------------------------------------------------------------------
@@ -1646,6 +1484,7 @@ fn rejects<T: serde::de::DeserializeOwned + std::fmt::Debug>(wire: &str, error: 
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn cubic_wire() {
     round_trips(
         &Cubic::new(0.25, 0.1, 0.25, 1.0),
@@ -1658,6 +1497,7 @@ fn cubic_wire() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn three_point_wire() {
     round_trips(
         &curves::EASE_IN_OUT_CUBIC_EMPHASIZED,
@@ -1671,6 +1511,7 @@ fn three_point_wire() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn interval_wire() {
     round_trips(
         &Interval::new(0.2, 0.8, Linear),
@@ -1683,6 +1524,7 @@ fn interval_wire() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn elastic_wire() {
     round_trips(
         &Elastic::new(Ease::Out, 0.3),
@@ -1704,6 +1546,7 @@ fn elastic_wire() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn steps_wire() {
     round_trips(
         &Steps::new(4, JumpAt::Start),
@@ -1719,21 +1562,10 @@ fn steps_wire() {
     );
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn curve_serde_round_trip_keeps_the_wire_format() {
-    crate::run_table(&[
-        ("cubic", cubic_wire),
-        ("three-point cubic", three_point_wire),
-        ("interval", interval_wire),
-        ("elastic", elastic_wire),
-        ("steps", steps_wire),
-    ]);
-}
-
 // ---- steps ------------------------------------------------------------------
 
 /// CSS Easing 1 §2.3.1 `steps()` values, before flag unset, computed by hand.
+#[test]
 fn css_steps_values() {
     let rows: [(Steps, f64, f64); 14] = [
         (Steps::new(4, JumpAt::End), 0.24, 0.0),
@@ -1756,6 +1588,7 @@ fn css_steps_values() {
     }
 }
 
+#[test]
 fn steps_keep_the_curve_contract() {
     for jump in [JumpAt::Start, JumpAt::End, JumpAt::None, JumpAt::Both] {
         let steps = Steps::new(3, jump);
@@ -1767,6 +1600,7 @@ fn steps_keep_the_curve_contract() {
     }
 }
 
+#[test]
 fn steps_reject_invalid_counts() {
     assert!(matches!(
         Steps::try_new(0, JumpAt::End),
@@ -1782,13 +1616,4 @@ fn steps_reject_invalid_counts() {
     assert!(Steps::try_new(2, JumpAt::None).is_ok());
     assert_panics("Steps zero count", || Steps::new(0, JumpAt::End));
     assert_panics("Steps no jump", || Steps::new(1, JumpAt::None));
-}
-
-#[test]
-fn steps_follow_css_easing() {
-    crate::run_table(&[
-        ("CSS values", css_steps_values),
-        ("curve contract", steps_keep_the_curve_contract),
-        ("invalid counts", steps_reject_invalid_counts),
-    ]);
 }

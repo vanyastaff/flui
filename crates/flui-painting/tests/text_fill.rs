@@ -120,6 +120,7 @@ fn close(one: Rect<f64>, other: Rect<f64>) -> bool {
 
 /// A gradient lies over the text of the span that sets it, and of the spans under it: over the
 /// lines as they stand, whatever stands between them, and over nothing where there is no ink.
+#[test]
 pub(crate) fn a_gradient_is_laid_over_the_text_it_was_set_for() {
     type Boxes = fn(&TextPainter) -> Vec<Rect<f64>>;
     const LONG: &str = "Aurora borealis over the northern sea tonight";
@@ -389,6 +390,7 @@ pub(crate) fn a_gradient_is_laid_over_the_text_it_was_set_for() {
 
 /// A new gradient is a repaint, of the root or of a span; one of the root draws the glyphs that
 /// were drawn, moved or in place of a colour.
+#[test]
 pub(crate) fn a_new_gradient_shapes_and_lays_out_nothing() {
     let mut context = TextContext::new(&FontCollection::new());
     let text = |root: TextStyle, child: TextStyle| {
@@ -424,6 +426,7 @@ pub(crate) fn a_new_gradient_shapes_and_lays_out_nothing() {
 
 /// Two trees with one shaping, a gradient over two words and the same gradient over each of
 /// them, are painted each as itself, though the context keeps what it shaped of both.
+#[test]
 pub(crate) fn two_trees_over_one_shaping_keep_their_gradients() {
     let fonts = FontCollection::new();
     let filled = || TextStyle::new().with_gradient(red_to_blue());
@@ -459,6 +462,7 @@ pub(crate) fn two_trees_over_one_shaping_keep_their_gradients() {
 /// Each word is painted with its own fill, and the line under it too: colours that come back
 /// near and far down the text, gradients among them, one that a span has of its parent from far
 /// up it, and words of one colour beside one another, which are one run and one line.
+#[test]
 pub(crate) fn each_word_has_the_fill_of_its_own() {
     type Words = Vec<(String, Option<TextFill>)>;
     let shade = |step: u8| Color::rgb(step * 20, 0, 255 - step * 20);
@@ -526,6 +530,7 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
 
 /// A fill that no text shows, since each span under it has its own, is none: a change of it
 /// alone draws the glyphs there were.
+#[test]
 pub(crate) fn a_fill_no_text_shows_changes_nothing() {
     let mut context = TextContext::new(&FontCollection::new());
     let under = |unseen: TextStyle| {
@@ -548,6 +553,7 @@ pub(crate) fn a_fill_no_text_shows_changes_nothing() {
 
 /// A decoration without a colour of its own is drawn in the gradient of its glyphs, over the
 /// same box; one with a colour is drawn in that.
+#[test]
 pub(crate) fn a_decoration_takes_the_gradient_of_its_glyphs() {
     let mut context = TextContext::new(&FontCollection::new());
     let at = Offset::new(7.0, 11.0);
@@ -604,6 +610,7 @@ pub(crate) fn a_decoration_takes_the_gradient_of_its_glyphs() {
 
 /// A gradient that cannot be drawn over its text is drawn as its most opaque colour, the first
 /// of equals.
+#[test]
 pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
     let clear = Color::rgba(255, 0, 0, 0);
     let two = [Color::RED, Color::BLUE];
@@ -672,6 +679,7 @@ pub(crate) fn a_gradient_that_cannot_be_drawn_paints_its_flat_colour() {
 
 /// Two fills blend as fills: a colour fades into a gradient over its stops, and two gradients
 /// that do not blend change over at the half.
+#[test]
 pub(crate) fn fills_are_interpolated() {
     let (red, blue) = (Color::RED, Color::BLUE);
     let half = |from: Color, to: Color| from.lerp_to(&to, 0.5);
@@ -744,6 +752,7 @@ pub(crate) fn fills_are_interpolated() {
 
 /// A long text paints the blocks in view from the gradient of the whole of it, which an edit
 /// that adds a line makes taller.
+#[test]
 pub(crate) fn a_long_text_is_one_box() {
     let lines: Vec<String> = (0..400)
         .map(|line| format!("line {line} of many"))
@@ -830,6 +839,7 @@ pub(crate) fn a_long_text_is_one_box() {
 
 /// Far down a text, where a block's glyphs are drawn from a place of its own, the gradient
 /// still begins at the top of the text and ends at its bottom.
+#[test]
 pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
     let lines: Vec<String> = (0..400).map(|line| format!("line {line}")).collect();
     let filled = style()
@@ -888,6 +898,7 @@ pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
 /// +            None => Some(Color::BLACK),
 /// +            Some(TextFill::Gradient(_)) => None,
 /// ```
+#[test]
 pub(crate) fn a_colour_given_at_paint_fills_what_names_none() {
     let mut context = TextContext::new(&FontCollection::new());
     let underlined = style().with_decoration(TextDecoration::new(TextDecorationLines::UNDERLINE));

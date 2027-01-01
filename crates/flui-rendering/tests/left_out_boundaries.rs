@@ -41,6 +41,7 @@ fn labelled(stage: &Stage, label: &str) -> RenderId {
 ///
 /// Fails against effect slots counted over the contents of a pass: taking the child out gives
 /// back an index of the opacity in view, whose update then repaints the window.
+#[test]
 pub(crate) fn an_opacity_in_view_is_patched_beside_a_left_out_boundary() {
     let mut strips = Strips::default();
     let in_view = box_node(Mounted::new(RenderOpacity::new(0.5)))
@@ -86,6 +87,7 @@ enum Served {
 ///
 /// Fails against a pass that takes what the hidden boundary's own content slots as slotted: the
 /// inner boundary keeps its record and its node under no parent, and the mark stops at it.
+#[test]
 pub(crate) fn a_boundary_served_alone_and_then_hidden_takes_what_it_slots_along() {
     let mount = |served: Served, top: &Rc<Cell<f64>>| {
         let mut strips = Strips::default();
@@ -160,6 +162,7 @@ enum Hidden {
 ///
 /// Fails against a removal that retires the removed node alone: the scene holds the moved
 /// boundary's node, under no parent, for as long as the boundary lives.
+#[test]
 pub(crate) fn a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves_the_scene() {
     for hidden in [Hidden::BelowTheClip, Hidden::Unpainted] {
         let top = Rc::new(Cell::new(1000.0));
@@ -210,6 +213,7 @@ pub(crate) fn a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves
 ///
 /// Fails against a removal that retires each boundary the removed one's last applied record
 /// names: the scene refuses the patch, which names a node it no longer has.
+#[test]
 pub(crate) fn a_boundary_removed_between_a_pass_and_its_scene_retires_what_the_scene_holds() {
     let mut strips = Strips::default();
     let removed = boundary(
@@ -263,6 +267,7 @@ pub(crate) fn a_boundary_removed_between_a_pass_and_its_scene_retires_what_the_s
 ///
 /// Fails against a pass that takes the removed boundary for the end of the way to the marked one:
 /// the moved boundary is slotted as it was, and the mark below it is dropped.
+#[test]
 pub(crate) fn a_boundary_marked_below_one_that_moves_is_painted_where_it_lands() {
     for (in_view, in_a_boundary) in [(true, false), (true, true), (false, false), (false, true)] {
         let case = format!("in view: {in_view}, in a boundary: {in_a_boundary}");
@@ -309,6 +314,7 @@ pub(crate) fn a_boundary_marked_below_one_that_moves_is_painted_where_it_lands()
 ///
 /// Hangs against a pass that reads where the middle one stood in the frame before: the outer one
 /// is placed below its grandchild, whose parent is still said to stand below the outer one.
+#[test]
 pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
     let list = || {
         drawn(|ctx| {
@@ -363,6 +369,7 @@ pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
 ///
 /// Fails against a queue that keeps the depth of the mark: the inner boundary is served before
 /// the one that slots what is above it, taken for one nothing places, and its mark is dropped.
+#[test]
 pub(crate) fn a_boundary_marked_before_it_came_up_is_painted_before_those_below_it() {
     let list = || {
         drawn(|ctx| {

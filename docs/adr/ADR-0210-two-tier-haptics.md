@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2027-01-01: Decision and Consequences and verification name the haptics test modules and `#[test]` functions directly.
 - **Supersedes:** [ADR-0031](ADR-0031-platform-haptics-capability-and-system-chrome-deferral.md)
   §1–§4 only. ADR-0031 §5, the system chrome deferral, stays in force.
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) (`InputSequenceId`,
@@ -118,8 +119,9 @@ No widget can reach haptics today.
    refresh intervals of the window's display), on the `EventTime` timeline. The sum is a checked
    add: if it overflows, or if it yields the terminal `EventTime` (no representable time lies
    strictly after it, so expiry could never be scheduled), the request (a synthetic or replayed
-   time near the end of the range) is never queued and resolves to `Suppressed` at once; row
-   `deadline_overflow_resolves_without_queueing`, with cases for overflow and for a deadline
+   time near the end of the range) is never queued and resolves to `Suppressed` at once
+   (`overflowing_deadline` and `deadline_at_the_terminal_time` in
+   `crates/flui-interaction/tests/haptics.rs`), for overflow and for a deadline
    equal to the terminal `EventTime`.
    Enqueueing also
    schedules an owner-thread deadline wake through the runtime scheduler, independent of frame
@@ -184,14 +186,16 @@ No widget can reach haptics today.
 
 ## Consequences and verification
 
-- Tests through public API: `haptic_pattern_builder_rejects_invalid_patterns` (each error
+- Tests through public API: `crates/flui-platform/tests/haptics.rs` (each error
   variant and the boundary values of `Intensity`/`Sharpness`);
-  `frame_presented_haptics_play_with_the_frame` (frame requested, ticket matched, deadline →
+  `crates/flui-interaction/tests/haptics.rs` (frame requested, ticket matched, deadline →
   `Suppressed`, drain on hide, occlusion and close, never played late, a visible surface that
   never presents a frame, a request made outside dispatch with no sequence, presentation
   exactly at the deadline plays, ticket exhaustion degrades to `Immediate`);
   `stale_haptic_source_plays_on_the_window_actuator`;
-  `haptics_preference_and_subtree_switch_suppress_both_tiers`; `haptic_degradation_table`, one row
+  `crates/flui-widgets/tests/haptics.rs` (`the_user_preference_suppresses_both_tiers`,
+  `a_switched_off_subtree_suppresses_both_tiers`,
+  `turning_the_switch_back_on_reaches_the_mounted_element`); `haptic_degradation_table`, one row
   set per backend over its pure mapping functions; haptics rows in `assert_backend_conforms`.
 - CI executes the headless backend, the queue, the builder and every backend's mapping table
   (pure functions). Actual vibration runs on a native host only: Windows pen, iOS Core Haptics

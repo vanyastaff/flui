@@ -175,6 +175,7 @@ impl Rig {
     }
 }
 
+#[test]
 fn animation_demand_raises_the_hint() {
     let rig = Rig::new();
     rig.frame();
@@ -192,6 +193,7 @@ fn animation_demand_raises_the_hint() {
     );
 }
 
+#[test]
 fn active_pointer_contact_raises_the_hint() {
     let rig = Rig::new();
     rig.touch(true);
@@ -209,6 +211,7 @@ fn active_pointer_contact_raises_the_hint() {
     );
 }
 
+#[test]
 fn static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline() {
     let rig = Rig::new();
     rig.touch(true);
@@ -243,6 +246,7 @@ fn static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline() {
     assert!(!rig.pending_work());
 }
 
+#[test]
 fn no_hold_arms_without_the_host_capability() {
     let rig = Rig::hosted_by(ScriptedHost::new());
     rig.touch(true);
@@ -257,6 +261,7 @@ fn no_hold_arms_without_the_host_capability() {
     assert!(!rig.pending_work());
 }
 
+#[test]
 fn a_hidden_presentation_releases_at_once_and_is_not_busy() {
     let rig = Rig::new();
     rig.touch(true);
@@ -278,6 +283,7 @@ fn a_hidden_presentation_releases_at_once_and_is_not_busy() {
     );
 }
 
+#[test]
 fn a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item() {
     let fails = Cell::new(true);
     let rig = Rig::hosted_by(ScriptedHost::new().on_frame_rate_demand(move |_, _, _| {
@@ -300,6 +306,7 @@ fn a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item() {
     assert_eq!(rig.demands(), [FrameRateDemand::Active; 2], "and only then");
 }
 
+#[test]
 fn closing_a_presentation_releases_its_delivered_demand() {
     let rig = Rig::new();
     rig.touch(true);
@@ -320,6 +327,7 @@ fn closing_a_presentation_releases_its_delivered_demand() {
     );
 }
 
+#[test]
 fn a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release() {
     let rig = Rig::new();
     rig.touch(true);
@@ -336,46 +344,5 @@ fn a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release() {
         rig.demands(),
         [FrameRateDemand::Active, FrameRateDemand::Idle],
         "the failed item forgot that the window was told Active, so the release never came"
-    );
-}
-
-#[test]
-fn frame_rate_demand_contract() {
-    crate::table_test::run_table(
-        "frame_rate_demand_contract",
-        &[
-            (
-                "animation_demand_raises_the_hint",
-                animation_demand_raises_the_hint as fn(),
-            ),
-            (
-                "active_pointer_contact_raises_the_hint",
-                active_pointer_contact_raises_the_hint as fn(),
-            ),
-            (
-                "static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline",
-                static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline as fn(),
-            ),
-            (
-                "no_hold_arms_without_the_host_capability",
-                no_hold_arms_without_the_host_capability as fn(),
-            ),
-            (
-                "a_hidden_presentation_releases_at_once_and_is_not_busy",
-                a_hidden_presentation_releases_at_once_and_is_not_busy as fn(),
-            ),
-            (
-                "closing_a_presentation_releases_its_delivered_demand",
-                closing_a_presentation_releases_its_delivered_demand as fn(),
-            ),
-            (
-                "a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release",
-                a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release as fn(),
-            ),
-            (
-                "a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item",
-                a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item as fn(),
-            ),
-        ],
     );
 }

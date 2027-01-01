@@ -81,6 +81,7 @@ fn register(
 ///
 /// Fails against a consultation that lets a presentation's panic unwind out
 /// of `ask`.
+#[test]
 fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
     let router = Rc::new(CloseRequestRouter::new());
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
@@ -170,6 +171,7 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
 /// the router hears a refusal, not a panic.
 ///
 /// Fails against a router that reports a handler's panic uncontained.
+#[test]
 fn the_router_contains_the_report_of_a_handlers_panic() {
     let router = CloseRequestRouter::new();
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
@@ -203,6 +205,7 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
 /// Fails against a guard or a router that records the owner's close as the
 /// program's: the quit finds its record there before asking, and staying
 /// open for the owner abandons the quit.
+#[test]
 fn a_refused_owners_close_neither_answers_nor_ends_a_quit() {
     use flui_platform::{SessionEndSupport, TargetPlatform};
     use flui_runtime::owner_turn::{SessionEnd, SettledStep, close_vetoes, settled_steps};
@@ -306,26 +309,5 @@ fn a_refused_owners_close_neither_answers_nor_ends_a_quit() {
     assert_eq!(
         steps(&source, at),
         [SettledStep::Close(at), SettledStep::QuitConsented(at)]
-    );
-}
-
-#[test]
-fn quit_consultation() {
-    crate::table_test::run_table(
-        "quit_consultation",
-        &[
-            (
-                "a_quit_whose_consultation_panics_is_cancelled_and_resumed_once",
-                a_quit_whose_consultation_panics_is_cancelled_and_resumed_once as fn(),
-            ),
-            (
-                "the_router_contains_the_report_of_a_handlers_panic",
-                the_router_contains_the_report_of_a_handlers_panic as fn(),
-            ),
-            (
-                "a_refused_owners_close_neither_answers_nor_ends_a_quit",
-                a_refused_owners_close_neither_answers_nor_ends_a_quit as fn(),
-            ),
-        ],
     );
 }

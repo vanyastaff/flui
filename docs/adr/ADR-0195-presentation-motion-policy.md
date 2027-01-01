@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-09
+- **Revised:** 2027-01-01: Compatibility and evidence names `crates/flui-animation/tests/contracts/motion_clock.rs` directly.
 - **Superseded-by:** [ADR-0192](ADR-0192-accessible-loading-motion.md), loading indicator behavior only;
   [ADR-0218](ADR-0218-motion-override-name.md), the application setting's name only.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
@@ -103,7 +104,13 @@ already-ticked destinations through direct and nested registrations.
 `preserve_repeat_resumes_after_rebinding_under_reduce` checks Preserve after
 an absent or exhausted origin, with fresh and already-ticked Reduce destinations.
 `policy_flips_mid_run` distinguishes an observed Reduce tick from a policy
-superseded before the frame. `simulation_settle_grid` checks analytic friction
+superseded before the frame. The settle-grid tests in
+`crates/flui-animation/tests/contracts/motion_clock.rs`
+(`reduced_friction_reaches_its_analytic_rest`,
+`reduced_spring_reaches_its_exact_endpoint`,
+`reduced_simulation_uses_the_first_finished_grid_sample`,
+`reduced_simulation_uses_the_last_finite_grid_sample`,
+`reduced_non_finite_simulation_keeps_the_published_value`) check analytic friction
 rest, the exact spring endpoint, first completed and last finite grid probes,
 and preservation of the published value when every grid probe is non-finite.
 `preserve_runs_identically_under_any_policy` compares real controllers against

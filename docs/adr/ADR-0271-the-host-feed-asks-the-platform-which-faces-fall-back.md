@@ -5,7 +5,7 @@
 - **Revised:** 2026-12-23 (§1: a script is asked about with its letters where its Unicode block begins with something
   else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's); 2026-12-29 (§4: a text's
   language picks the faces of its Han characters ahead of the answer, ADR-0574); 2026-12-30 (§2: the application's
-  faces end the order)
+  faces end the order); 2027-01-01 (Confirmation names `crates/flui-painting/tests/font_registration.rs` directly)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 only for its clause that
   FLUI's tables are the whole fallback order: the platform's answer now comes first, and the
   tables follow it.
@@ -237,11 +237,11 @@ fallback order is FLUI's tables alone, as today. A test that needs a host answer
 - `the_host_answer_precedes_the_tables` (flui-painting, `fallback_chain`) covers the merge order,
   deduplication, path resolution through `..`, a face the collection lacks, and the colour-face
   exclusion; `a_colour_face_in_a_text_list_moves_to_the_emoji_generic` covers the move.
-- `a_host_fallback_face_draws_a_script_the_tables_miss` (flui-painting, a row of
-  `host_feed_contract`) feeds a hand-built `SystemFallback` that names the Arabic probe face, which
+- `a_host_fallback_face_draws_a_script_the_tables_miss`
+  (`crates/flui-painting/tests/font_registration.rs`) feeds a hand-built `SystemFallback` that names the Arabic probe face, which
   no table names. With the answer the Arabic text shapes in that face; without it, every letter
   is `.notdef`.
-- `a_rescan_swaps_the_fallback_order_between_frames` (same table) installs a new answer through
+- `a_rescan_swaps_the_fallback_order_between_frames` (same module) installs a new answer through
   `FallbackOrder`. Each change raises the generation once, the text measures in the new order, and
   an equal answer changes nothing.
 - `a_new_locale_asks_the_host_again_once`, `a_query_that_panics_leaves_later_locales_served` and

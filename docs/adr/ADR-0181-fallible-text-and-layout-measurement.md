@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-09
+- **Revised:** 2027-01-01: Verification names the painting, rendering and runtime test modules directly.
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
 
@@ -53,9 +54,11 @@ requires another child pass. Accepting the mapped offset with geometry measured
 at the previous offset would publish two different positions in one result.
 The page-resize row asserts the committed child offset as well as scroll metrics.
 
-Public contracts are pinned by `text_contract`, `text_context_contract`,
-`rejected_text_layout_is_fallible_through_queries_and_frames`, and
-`invalid_authored_text_waits_for_changed_input_and_then_presents`. The page rows
+Public contracts are pinned by `crates/flui-painting/tests/{text_layout_pipeline,text_painter_unit,text_context}.rs`,
+`crates/flui-rendering/tests/text_context.rs`, and
+`crates/flui-runtime/tests/contracts/text_frame.rs` (`rejected_text_parks_until_rebuild`,
+`independent_animation_does_not_retry_unchanged_rejected_text`,
+`failure_handler_rebuild_recovers_the_retained_layout`). The page rows
 distinguish an independently successful viewport resize from a rejected viewport
 pass. Regression evidence includes inverse checks of producer validation, ink
 arithmetic, runtime retry parking and fractional-page restoration.

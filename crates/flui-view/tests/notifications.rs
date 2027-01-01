@@ -221,7 +221,8 @@ fn create_tree_and_owner() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>
 // Happy path — listener fires and bubble stops on `true` return
 // ============================================================================
 
-pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
+#[test]
+fn dispatch_notification_calls_handler_and_stops_on_true() {
     // Tree shape: Root[outer-listener] → Inner[middle-listener] → Recorder.
     // The inner listener returns `true`. The outer listener MUST NOT fire.
     // This locks down the "stops on true" semantics.

@@ -3,6 +3,7 @@
 
 use flui_foundation::geometry::Rect;
 
+#[test]
 fn ink_shows_what_it_shares_with_its_clip_or_the_nearest_strip() {
     let clip = Rect::from_ltrb(0.0, 0.0, 100.0, 60.0);
     let ltrb = Rect::from_ltrb;
@@ -63,6 +64,7 @@ fn ink_shows_what_it_shares_with_its_clip_or_the_nearest_strip() {
     );
 }
 
+#[test]
 fn a_pixel_that_touches_the_ink_and_the_clip_touches_what_is_shown() {
     // xorshift64: the same boxes on every run.
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
@@ -92,18 +94,4 @@ fn a_pixel_that_touches_the_ink_and_the_clip_touches_what_is_shown() {
         apart += u32::from(ink.intersect(&clip).is_none());
     }
     assert!(apart > 1_000, "{apart} pixels show ink off the clip");
-}
-
-#[test]
-fn ink_shown_through_a_clip() {
-    crate::run_table(&[
-        (
-            "ink_shows_what_it_shares_with_its_clip_or_the_nearest_strip",
-            ink_shows_what_it_shares_with_its_clip_or_the_nearest_strip,
-        ),
-        (
-            "a_pixel_that_touches_the_ink_and_the_clip_touches_what_is_shown",
-            a_pixel_that_touches_the_ink_and_the_clip_touches_what_is_shown,
-        ),
-    ]);
 }

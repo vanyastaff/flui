@@ -199,8 +199,8 @@ stack is a silent no-op for the same reason.
 
 `Canvas::skew` takes shear factors, mapping `(x, y)` to
 `(x + sx * y, y + sy * x)` before the existing canvas transform. The public
-`shear_factors_map_the_named_axes_in_recorded_commands` row of
-`recording_contract` checks mapped coordinates and the recorded damage extent.
+`shear_factors_map_the_named_axes_in_recorded_commands` test in `tests/recording.rs`
+checks mapped coordinates and the recorded damage extent.
 
 ---
 
@@ -296,7 +296,7 @@ before outstay the ones shaped anew. Three share it. There are at most 65 536 pa
 found by hash; past that many on screen a further text is shaped by each painter of it.
 
 A registration (the collection's generation) and `reclaim` drop them all.
-`shape_cache_contract` holds what a text is found by, the admission, the shared painting,
+`tests/shape_cache.rs` holds what a text is found by, the admission, the shared painting,
 that a kept text lays out what one shaped for its box does, what leaves and what stays, and both
 resets; `a_page_taken_away_leaves_the_context_its_bound_of_texts` (`flui-rendering`) the trim.
 
@@ -335,7 +335,7 @@ value and a field's next key are, is built in its painter's own buffers (`Shapin
 keeps the room they had. Other lines of the same text grow in the buffers they are in too, by more
 than the lines where one ends inside a word, whose parts Parley shapes again beside the whole. A
 paragraph the cache comes to share gives all such room up.
-`text_memory_contract` holds what a text keeps, what a new and a changed one ask of the heap, and
+`tests/text_memory.rs` holds what a text keeps, what a new and a changed one ask of the heap, and
 that the cache counts what it holds.
 
 A paragraph laid out at another width keeps its shaping, unless that was a label. Its lines are added up (ADR-0491): Parley breaks them
@@ -393,7 +393,7 @@ and not as the box. `TextPainter::layout` answers such a width from its cache be
 prepares a span, and asks the heap for nothing under a fixed or linear text sizing;
 under an exact one the sizes the answer stands on are pinned in the attempt that asks
 (decision 14).
-`text_rewrap_contract` holds how often Parley is asked in each case, that a paragraph
+`tests/text_rewrap.rs` holds how often Parley is asked in each case, that a paragraph
 nothing reads allocates nothing at a new width, that a left-aligned one keeps its
 painting, and that every one lays out at every width what a fresh one does.
 
@@ -404,7 +404,7 @@ edit lays out the blocks it touches, and a viewport paints the blocks it shows
 ([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
 Every query answers what a `TextPainter` over the same text answers, but for the glyphs of
 characters without a script that begin a paragraph (ADR-0492 §1), which
-`long_text_contract` holds over generated texts and chains of edits, with the count
+the `long_text` suite holds over generated texts and chains of edits, with the count
 of shapings an edit makes and the order of what the blocks paint. The blocks stay
 out of the shape cache, where a long text would push out what labels share.
 
@@ -446,7 +446,7 @@ every paint field of a style with no `..`, the twin of `layout_affecting_eq`. A
 blur is a `BlurSigma`, finite, non-negative and at most 128 logical pixels; a
 shadow with a non-finite radius or offset, or a transparent colour, records
 nothing. A paint-only `set_text` replaces the backgrounds and shadows with the
-layout kept. `text_paint_attributes_contract` pins each rule.
+layout kept. `tests/text_paint_attributes.rs` pins each rule.
 
 A span's decoration is drawn from its font (ADR-0310). `TextStyle::decoration`
 is paint only: `None` inherits, `TextDecoration::NONE` clears, and the lines,
@@ -473,7 +473,7 @@ resized without placing a line.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
 same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
 underline uses one or the other.
-`text_decorations_contract` and `skip_ink_contract` pin each rule.
+`tests/text_decorations.rs` and `tests/skip_ink.rs` pin each rule.
 
 Carets, selection boxes, word boundaries, line metrics and hit-testing read
 the same `ParagraphLayout`, which the cache keeps beside the paragraph
@@ -568,8 +568,8 @@ returns `None` when that output cannot form an image. Deterministic output per
 key remains a rasterizer obligation: validation proves a complete bitmap, not
 that a later rasterization has the same dimensions or texels.
 
-The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
-`parley_oracle_contract` covers mask/RGBA admission, short and excess buffers,
+The public `tests/parley_oracle.rs` scenarios cover mask/RGBA glyph-image admission,
+short and excess buffers,
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
@@ -642,8 +642,8 @@ cross-crate contract.
 painter layout and measurement queries return a result; successful geometry and
 the painter cache are published only after all required measurements succeed.
 Checks cover the actual backend representation and final metrics, rather than
-assuming finite inputs imply finite arithmetic. The `text_contract` and
-`text_context_contract` tables include narrowing boundaries, derived metric
+assuming finite inputs imply finite arithmetic. The `tests/text_unit.rs` and
+`tests/text_painter_unit.rs` suites include narrowing boundaries, derived metric
 overflow, real aligned-glyph ink bounds and valid recovery after rejection.
 [ADR-0181](../../docs/adr/ADR-0181-fallible-text-and-layout-measurement.md) records
 the consumer and frame contract.
@@ -1011,7 +1011,7 @@ Oklab vectors and converts back through `from_premultiplied_oklab`, which has no
 endpoints to bound by: it keeps a channel outside `0.0..=1.0` and lands one within
 half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
 `flui-animation`). Locked by
-`color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
+`tests/color_lerp.rs`.
 
 A gradient's colours are a `ColorRamp`: one or more stops, in order by the type, with the space and
 the alpha they blend in, Oklab and premultiplied unless the ramp says otherwise
@@ -1044,7 +1044,7 @@ explicit in every build (ADR-0416 §3, ADR-0183).
 Locked by `measurement_follows_the_context_it_is_given`,
 `intrinsic_widths_follow_the_context_they_are_asked_through` and
 `a_registration_on_the_collection_invalidates_the_painter_cache`
-(`tests/text_painter_unit.rs`, rows of `text_context_contract`), and at the
+(`tests/text_painter_unit.rs`), and at the
 UI runtime level by `a_ui_runtime_measures_text_with_the_faces_of_its_own_collection`
 (`crates/flui-runtime/src/ui_runtime/tests/text_context.rs`).
 
@@ -1162,8 +1162,7 @@ time linear in the paragraph's length. A long text that is edited is a `LongText
 whose layouts are blocks of at most 16 paragraphs and 512 bytes, or of one longer
 paragraph, and a query never shapes.
 
-Locked by the table `caret_contract` (`tests/main.rs`, rows in
-`tests/caret_contract.rs`): `a_combining_mark_is_one_hit_target` and
+Locked by `tests/caret_contract.rs`: `a_combining_mark_is_one_hit_target` and
 `a_zwj_family_is_one_hit_target` (per-scalar carets, grapheme hits),
 `rtl_paragraph_carets_run_right_to_left`,
 `mixed_bidi_boxes_carry_their_run_direction`,
@@ -1179,9 +1178,9 @@ pixels, by `selection_highlights_the_second_line` in flui-engine's
 `parley_runs_read_back`. `parley_metrics_round_to_todays_baseline`
 (`tests/parley_metrics_oracle.rs`) pins width, height and the painted
 baseline row against the numbers the cosmic-text layout measured, recorded;
-`measured_lines_are_painted_lines` pins that the measured height is the
+`tests/parley_metrics_oracle.rs` pins that the measured height is the
 painted paragraph's; `an_empty_paragraph_measures_a_line_of_its_style`
-(`text_contract`, `tests/main.rs`) pins the empty paragraph;
+(`tests/text_unit.rs`) pins the empty paragraph;
 `a_face_registered_on_the_collection_reaches_measurement_paint_and_carets`
 (`tests/font_registration.rs`) pins that one registration moves all three.
 
@@ -1373,8 +1372,8 @@ answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),
 `a_missing_path_is_skipped_and_the_feed_completes` and
 `a_source_that_panics_is_skipped_and_the_collection_stays_usable`
-(`src/text_layout/collection/tests.rs`), and the table `host_feed_contract`
-(`tests/font_registration.rs`: one generation step per feed, no host
+(`src/text_layout/collection/tests.rs`), and `tests/font_registration.rs`
+(one generation step per feed, no host
 face added to a family held when the feed starts, the host's answer reaching
 a script no table names, and a rescan swapping the order once per change).
 
@@ -1412,7 +1411,7 @@ it copies each newly registered face into concrete `Arc<[u8]>` storage, retainin
 neither the source's erased `AsRef` vtable nor a borrowed slice into an unloadable
 image. The plugin source can retire after registration.
 `registered_fonts_release_the_source_and_keep_rasterizing`
-(`tests/parley_oracle.rs`, `parley_oracle_contract`) uses the owning rasterizer,
+(`tests/parley_oracle.rs`) uses the owning rasterizer,
 drops a custom font source and then rasterizes its first glyph, checking the
 bitmap and absence of calls back into the retired source.
 
@@ -1425,10 +1424,9 @@ that bound to `f32` rounds it up to the inadmissible coordinate 2^31.
 Baseline rounding, the origin's whole row and the floored vertical offset are added in
 `f64` before checking the final row: large cancelling terms may still place a
 glyph at a valid device row. Bitmap-bearing arithmetic remains the engine's
-responsibility. Public rows `subpixel_split_is_total_across_the_float_domain`,
-`placed_glyphs_omit_unrepresentable_coordinates`,
-`placed_glyphs_keep_representable_extremes_and_hinting` and
-`placed_glyphs_keep_cancelling_vertical_coordinates` in `parley_oracle_contract`
+responsibility. Public tests in `tests/parley_oracle.rs`
+(`placed_glyphs_keep_representable_extremes_and_hinting` and
+`placed_glyphs_keep_cancelling_vertical_coordinates` among them)
 exercise the tuple policy and actual paint-produced paragraph placement.
 The bin and the device row depend on the device transform, which only the replay
 knows. Line breaking retains its wrap cap, while alignment uses the actual
@@ -1527,7 +1525,7 @@ nearest stop.
 the checked `width * height` times its `pixels`' bytes (`Rgba8` when the wire names none),
 including zero-sized images, and an `Rgba16Float` channel must be finite with its alpha in `0.0..=1.0`.
 Serialization preserves the existing dimensions and byte-array representation.
-`deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
+`deserialized_images_validate_rgba_dimensions_and_data` in `tests/value_unit.rs`
 checks rejected lengths and dimensions followed by a valid round trip.
 
 `ImageTransform` and `CubicResampler` deserialization both route through `try_new`:
@@ -1548,8 +1546,8 @@ hint must not replace a polygon's silhouette. `deserialized_paths_keep_geometry_
 checks a triangle carrying another shape's hint, and
 `serialized_factory_paths_preserve_their_shapes` checks exact commands and hints of factory
 shapes and of a rounded rectangle moved before it was read through a lossless value round
-trip, and geometry and containment after a JSON string round trip (both rows of
-`value_contract`, enabled with `serde`). A path whose move was applied to built curves, or
+trip, and geometry and containment after a JSON string round trip (both in
+`tests/value_unit.rs`, enabled with `serde`). A path whose move was applied to built curves, or
 a format that changes floating-point coordinates, may discard the hint even when the
 geometric difference is tiny: no tolerance keeps a hint safe under any later transform, so
 retaining the submitted geometry takes priority over keeping an analytic rendering
@@ -1564,7 +1562,7 @@ zero width to a border whose sides differ. The shared border
 painter applies the same rule to table outer edges. The existing handling of
 zero-width solid borders is unchanged; it is distinct from a hidden style.
 
-`decoration_contract` covers this through
+`tests/decoration_unit.rs` covers this through
 `hidden_uniform_rectangle_borders_do_not_paint`,
 `hidden_uniform_circle_borders_do_not_paint`, `hidden_table_borders_do_not_paint` and
 `hidden_edges_do_not_shorten_visible_neighboring_edges`: positive hidden widths
@@ -1580,7 +1578,7 @@ right colors remain separate output stops at the same position; interpolation
 samples both limits with `slice::partition_point`, rather than approximating a
 left limit with an epsilon. Ordinary stops still merge into one ordered union.
 
-The public `value_contract` rows `gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts`
+The public `tests/value_unit.rs` scenarios `gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts`
 and `nan_gradient_interpolation_is_rejected` cover refusal and the next valid call.
 `an_interpolated_gradient_keeps_its_hard_edges` pins, for each kind, both colors of a red-to-blue
 hard edge interpolated toward black.
@@ -1638,7 +1636,7 @@ extrapolation; `decoration_endpoint_ramp_preserves_stop_limit` keeps a
 renderable endpoint ramp while geometry extrapolates, and
 `decoration_linear_overshoot_resolves_in_small_box` retains directions that
 only become packable after resolving a small box.
-The public `value_contract` rows `gradient_geometry_preserves_overshoot`,
+The public `tests/value_unit.rs` scenarios `gradient_geometry_preserves_overshoot`,
 `decoration_gradient_geometry_preserves_overshoot`,
 `gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts`,
 `gradient_geometry_checks_intermediate_and_output_overflow` and
@@ -1658,7 +1656,7 @@ coordinate space. Invalid entries are ignored individually, so they cannot
 override earlier valid settings. An empty admitted list supplies no override.
 Unknown valid features and axes are interpreted by the font and shaper.
 
-The public `text_contract` rows
+The public `tests/text_unit.rs` scenarios
 `root_word_spacing_reaches_measurement_paint_and_carets` and
 `span_word_spacing_reaches_measurement_paint_and_carets` pin an eight-pixel
 increase across two spaces. `font_features_change_the_measured_and_painted_glyphs`
@@ -1837,8 +1835,8 @@ give an empty path, never NaN geometry. `transform` applies a matrix's 2D
 affine part and refuses perspective and non-finite matrices with `None`,
 because projecting a curve's control points does not project the curve. `lerp`
 morphs only compatible paths (same fill type, same element kinds), with exact
-ends computed as `a·(1−t) + b·t`, and refuses non-finite results. The rows of
-`path_geometry_contract` pin each boundary.
+ends computed as `a·(1−t) + b·t`, and refuses non-finite results. The scenarios of
+`tests/path_geometry.rs` pin each boundary.
 
 ### 25. Rounded polygons run one way, and their morph matches corners by arc length
 

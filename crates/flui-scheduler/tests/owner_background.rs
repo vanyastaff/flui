@@ -10,6 +10,7 @@ use std::task::Poll;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{ExecutionError, Instant, OwnerFrame, UpdateScheduler};
 
+#[test]
 fn background_batches_are_bounded_with_frames_disabled() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -78,6 +79,7 @@ fn background_batches_are_bounded_with_frames_disabled() {
     assert!(!token.is_cancelled());
 }
 
+#[test]
 fn failed_preparation_restores_hook_delivery_and_preserves_ready_work() {
     for hook_present in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -126,6 +128,7 @@ fn failed_preparation_restores_hook_delivery_and_preserves_ready_work() {
     }
 }
 
+#[test]
 fn preparation_generated_demand_survives_the_ready_poll() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -186,6 +189,7 @@ impl Drop for HookCapture {
     }
 }
 
+#[test]
 fn recovery_keeps_first_failure_through_nested_refusal_and_hook_retirement() {
     for hook_fails in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -284,6 +288,7 @@ fn recovery_keeps_first_failure_through_nested_refusal_and_hook_retirement() {
     }
 }
 
+#[test]
 fn healthy_wake_retirement_observes_newly_caught_failure() {
     let scheduler = UpdateScheduler::new();
     let owner = Rc::new(OwnerFrame::try_new(&scheduler).expect("fresh owner"));
@@ -324,6 +329,7 @@ fn healthy_wake_retirement_observes_newly_caught_failure() {
     assert_eq!(owner.pump_background(|| {}), Ok(0));
 }
 
+#[test]
 fn worker_wake_keeps_failed_receipt_across_next_healthy_turn() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -404,6 +410,7 @@ fn worker_wake_keeps_failed_receipt_across_next_healthy_turn() {
     );
 }
 
+#[test]
 fn late_worker_failure_does_not_contaminate_completed_owner_custody() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
@@ -449,42 +456,5 @@ fn late_worker_failure_does_not_contaminate_completed_owner_custody() {
         drops.load(Ordering::SeqCst),
         1,
         "late worker failure has no custody over a new healthy refused preparation"
-    );
-}
-
-#[test]
-fn owner_background_turn_contract() {
-    crate::run_table(
-        "owner_background_turn_contract",
-        &[
-            (
-                "bounded_disabled_frames",
-                background_batches_are_bounded_with_frames_disabled as fn(),
-            ),
-            (
-                "preparation_failure_delivery",
-                failed_preparation_restores_hook_delivery_and_preserves_ready_work,
-            ),
-            (
-                "preparation_generated_demand",
-                preparation_generated_demand_survives_the_ready_poll,
-            ),
-            (
-                "recovery_failure_custody",
-                recovery_keeps_first_failure_through_nested_refusal_and_hook_retirement,
-            ),
-            (
-                "new_failure_during_healthy_wake",
-                healthy_wake_retirement_observes_newly_caught_failure,
-            ),
-            (
-                "worker_receipt_survives_next_admission",
-                worker_wake_keeps_failed_receipt_across_next_healthy_turn,
-            ),
-            (
-                "late_worker_failure_keeps_its_own_custody",
-                late_worker_failure_does_not_contaminate_completed_owner_custody,
-            ),
-        ],
     );
 }

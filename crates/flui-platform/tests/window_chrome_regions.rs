@@ -10,8 +10,6 @@ use flui_platform::input::regions::{
     CaptionButton, ChromeHit, DeviceInputRegion, InputRegionKind, ResizeEdge, chrome_hit,
 };
 
-use super::run_table;
-
 fn region(
     kind: InputRegionKind,
     left: i32,
@@ -49,58 +47,62 @@ fn hit(x: i32, y: i32) -> ChromeHit {
 }
 
 #[test]
-fn chrome_hit_takes_the_last_region_painted_over_the_point() {
-    run_table(
-        "chrome_hit_takes_the_last_region_painted_over_the_point",
-        &[
-            ("a title bar moves the window", || {
-                assert_eq!(hit(50, 20), ChromeHit::Move);
-            }),
-            ("content cut out of the bar is the application's", || {
-                assert_eq!(hit(200, 20), ChromeHit::Content);
-            }),
-            ("a button over the bar is the button", || {
-                assert_eq!(hit(380, 20), ChromeHit::CaptionButton(CaptionButton::Close));
-            }),
-            ("a border painted last lies over the button", || {
-                assert_eq!(hit(380, 2), ChromeHit::Resize(ResizeEdge::Top));
-            }),
-            ("a gesture exclusion is not chrome", || {
-                assert_eq!(hit(10, 20), ChromeHit::Move);
-                assert_eq!(hit(10, 200), ChromeHit::Content);
-            }),
-            ("a point no region holds is content", || {
-                assert_eq!(hit(200, 200), ChromeHit::Content);
-            }),
-            ("no regions is all content", || {
-                assert_eq!(chrome_hit(&[], DevicePoint::new(0, 0)), ChromeHit::Content);
-            }),
-        ],
-    );
+fn a_title_bar_moves_the_window() {
+    assert_eq!(hit(50, 20), ChromeHit::Move);
 }
 
 #[test]
-fn a_chrome_region_holds_its_minimum_edges_and_not_its_maximum_ones() {
-    run_table(
-        "a_chrome_region_holds_its_minimum_edges_and_not_its_maximum_ones",
-        &[
-            ("the top-left corner is inside", || {
-                assert_eq!(hit(0, 9), ChromeHit::Move);
-            }),
-            ("the bottom edge is outside", || {
-                assert_eq!(hit(50, 32), ChromeHit::Content);
-                assert_eq!(hit(50, 31), ChromeHit::Move);
-            }),
-            ("the right edge is outside", || {
-                assert_eq!(hit(400, 20), ChromeHit::Content);
-                assert_eq!(hit(399, 20), ChromeHit::CaptionButton(CaptionButton::Close));
-            }),
-            ("a cut-out ends where its rectangle does", || {
-                assert_eq!(hit(99, 20), ChromeHit::Move);
-                assert_eq!(hit(300, 20), ChromeHit::Move);
-            }),
-        ],
-    );
+fn content_cut_out_of_the_bar_is_the_applications() {
+    assert_eq!(hit(200, 20), ChromeHit::Content);
+}
+
+#[test]
+fn a_button_over_the_bar_is_the_button() {
+    assert_eq!(hit(380, 20), ChromeHit::CaptionButton(CaptionButton::Close));
+}
+
+#[test]
+fn a_border_painted_last_lies_over_the_button() {
+    assert_eq!(hit(380, 2), ChromeHit::Resize(ResizeEdge::Top));
+}
+
+#[test]
+fn a_gesture_exclusion_is_not_chrome() {
+    assert_eq!(hit(10, 20), ChromeHit::Move);
+    assert_eq!(hit(10, 200), ChromeHit::Content);
+}
+
+#[test]
+fn a_point_no_region_holds_is_content() {
+    assert_eq!(hit(200, 200), ChromeHit::Content);
+}
+
+#[test]
+fn no_regions_is_all_content() {
+    assert_eq!(chrome_hit(&[], DevicePoint::new(0, 0)), ChromeHit::Content);
+}
+
+#[test]
+fn the_top_left_corner_is_inside() {
+    assert_eq!(hit(0, 9), ChromeHit::Move);
+}
+
+#[test]
+fn the_bottom_edge_is_outside() {
+    assert_eq!(hit(50, 32), ChromeHit::Content);
+    assert_eq!(hit(50, 31), ChromeHit::Move);
+}
+
+#[test]
+fn the_right_edge_is_outside() {
+    assert_eq!(hit(400, 20), ChromeHit::Content);
+    assert_eq!(hit(399, 20), ChromeHit::CaptionButton(CaptionButton::Close));
+}
+
+#[test]
+fn a_cut_out_ends_where_its_rectangle_does() {
+    assert_eq!(hit(99, 20), ChromeHit::Move);
+    assert_eq!(hit(300, 20), ChromeHit::Move);
 }
 
 #[test]

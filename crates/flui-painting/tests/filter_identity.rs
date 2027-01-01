@@ -22,6 +22,7 @@ fn map(cells: [f64; 6], sampling: ImageSampling) -> ImageFilter {
 }
 
 /// The value of each colour filter that changes nothing, and the ones a step from it.
+#[test]
 pub(crate) fn a_colour_filter_is_an_identity_at_one_value_of_its_kind() {
     let nothing = Color::rgba(90, 40, 200, 0);
     let faint = Color::rgba(90, 40, 200, 1);
@@ -58,6 +59,7 @@ pub(crate) fn a_colour_filter_is_an_identity_at_one_value_of_its_kind() {
 
 /// The same of each image filter: a composition is one where all of its stages are, and a table or
 /// a program never is, whatever it holds.
+#[test]
 pub(crate) fn an_image_filter_is_an_identity_at_one_value_of_its_kind() {
     const STILL: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let length = FilterLength::new;

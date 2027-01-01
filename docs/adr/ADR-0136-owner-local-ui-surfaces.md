@@ -3,9 +3,9 @@
 - **Status:** Accepted (2026-10-28)
 - **Date:** 2026-10-06
 - **Amended:** 2026-10-11 — later accepted owner APIs are distinguished from this record's historical signatures and unadopted proposals.
-- **Revised:** 2026-11-03 — the gates the owner kept when rejecting the thread-boundary ledger
+- **Revised:** 2026-11-03: the gates the owner kept when rejecting the thread-boundary ledger
   are a numbered decision (§3) instead of a clause under "Alternatives rejected", and the title
-  says so.
+  says so. 2027-01-01: Validation names `crates/flui-testing/tests/async_driver.rs` directly.
 - **Superseded-by:** [ADR-0182](ADR-0182-complete-owner-execution.md) for scheduler execution authority and frame-entry API.
 - **Superseded-by:** [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md)
   for the transitional scheduler ownership and split post-frame queues;
@@ -144,7 +144,7 @@ state the gates and the kinds of value that cross.
   refuses a `crosses` kind ADR-0323 §2 does not name.
 - `crates/flui-scheduler/src/async_driver.rs` asserts that an `AsyncDriver` is neither `Send` nor
   `Sync` (`assert_not_impl_any!`).
-- `crates/flui-testing/tests/async_driver.rs` (`owner_local_task_matrix`):
+- `crates/flui-testing/tests/async_driver.rs`:
   `owner_local_future_completes_after_a_worker_wake`,
   `late_completion_after_ui_runtime_drop_drops_captures_on_the_owner`,
   `a_leaked_async_driver_holds_no_task_after_the_ui_runtime`.

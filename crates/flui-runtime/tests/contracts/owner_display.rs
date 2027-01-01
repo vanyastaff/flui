@@ -57,6 +57,7 @@ fn applied_after_pending(updates: &[Option<WindowDisplay>]) -> Option<WindowDisp
     seen.get().expect("the presentation was read")
 }
 
+#[test]
 fn several_changes_before_the_turn_deliver_the_last() {
     let registry = DisplayRegistry::new();
     let (a, b, c) = (
@@ -71,6 +72,7 @@ fn several_changes_before_the_turn_deliver_the_last() {
     );
 }
 
+#[test]
 fn newer_unknown_display_replaces_a_pending_known_one() {
     let registry = DisplayRegistry::new();
     let known = display(&registry, 1, Some(8));
@@ -83,6 +85,7 @@ fn newer_unknown_display_replaces_a_pending_known_one() {
     assert_eq!(applied_after_pending(&[None, Some(known)]), Some(known));
 }
 
+#[test]
 fn a_display_without_a_period_is_applied_as_known_display_with_unknown_period() {
     let registry = DisplayRegistry::new();
     let no_period = display(&registry, 1, None);
@@ -90,27 +93,5 @@ fn a_display_without_a_period_is_applied_as_known_display_with_unknown_period() 
         applied_after_pending(&[Some(no_period)]),
         Some(no_period),
         "a known display with no refresh period is not an unknown display"
-    );
-}
-
-#[test]
-fn window_display_merge_contract() {
-    crate::table_test::run_table(
-        "window_display_merge_contract",
-        &[
-            (
-                "several_changes_before_the_turn_deliver_the_last",
-                several_changes_before_the_turn_deliver_the_last as fn(),
-            ),
-            (
-                "newer_unknown_display_replaces_a_pending_known_one",
-                newer_unknown_display_replaces_a_pending_known_one as fn(),
-            ),
-            (
-                "a_display_without_a_period_is_applied_as_known_display_with_unknown_period",
-                a_display_without_a_period_is_applied_as_known_display_with_unknown_period
-                    as fn(),
-            ),
-        ],
     );
 }

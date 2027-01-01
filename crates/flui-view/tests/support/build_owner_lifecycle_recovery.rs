@@ -76,6 +76,7 @@ impl View for InitPanicView {
     }
 }
 
+#[test]
 fn scoped_child_dependency_panic_is_replaced_without_consuming_foreign_work() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
@@ -161,6 +162,7 @@ fn scoped_child_dependency_panic_is_replaced_without_consuming_foreign_work() {
     }
 }
 
+#[test]
 fn production_layout_builder_contains_a_stateful_descendant_init_panic() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
@@ -227,6 +229,7 @@ fn production_layout_builder_contains_a_stateful_descendant_init_panic() {
     );
 }
 
+#[test]
 fn repartition_walks_each_ancestor_once() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
@@ -254,18 +257,6 @@ fn repartition_walks_each_ancestor_once() {
     assert!(
         BuildOwner::take_layout_scope_hops() <= chain.len(),
         "each element of the chain is walked once, not once per dirty descendant"
-    );
-}
-
-#[test]
-fn build_owner_lifecycle_recovery_matrix() {
-    crate::table_test::run_table(
-        "build_owner_lifecycle_recovery_matrix",
-        &[
-            ("scoped_child_dependency_panic_is_replaced_without_consuming_foreign_work", scoped_child_dependency_panic_is_replaced_without_consuming_foreign_work as fn()),
-            ("production_layout_builder_contains_a_stateful_descendant_init_panic", production_layout_builder_contains_a_stateful_descendant_init_panic as fn()),
-            ("repartition_walks_each_ancestor_once", repartition_walks_each_ancestor_once as fn()),
-        ],
     );
 }
 

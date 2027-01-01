@@ -7,7 +7,6 @@
 //! the morph scales to the surface width, so its painted left, top and scale are
 //! the surface's), what the surface paints, and what is announced or hit.
 
-use crate::common;
 use crate::page_transitions::{EPS, PX, close, ms, sample_of};
 
 use std::cell::RefCell;
@@ -340,6 +339,7 @@ fn eased(raw: f64) -> f64 {
 /// navigator's, the surface has morphed its colour, elevation and corners by
 /// the same progress, and the closed container still holds its place, so what
 /// sits below it does not move.
+#[test]
 fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     let mut rig = rig(ContainerTransition::Fade);
     let marker = sample_of(&mut rig.app, MARKER).expect("the marker is painted");
@@ -430,6 +430,7 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
 
 /// The fade schedules: the closed copy and the open page trade places on the
 /// eased progress, with the dissolve overlapping and the fade through not.
+#[test]
 fn the_transitions_fade_content_on_their_own_schedules() {
     for (transition, closed_end, open_start) in [
         (ContainerTransition::Fade, 0.4, 0.2),
@@ -470,6 +471,7 @@ fn the_transitions_fade_content_on_their_own_schedules() {
 
 /// Closing with a value resolves `on_closed` with it, closing with none
 /// resolves to `None`, and the source comes back each time.
+#[test]
 fn pop_with_a_result_resolves_on_closed() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.open();
@@ -507,6 +509,7 @@ fn pop_with_a_result_resolves_on_closed() {
 
 /// The exit runs the same curve flipped: halfway back the rect is near the
 /// closed rect, where the entrance was near the open one.
+#[test]
 fn the_exit_runs_the_curve_flipped() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.open();
@@ -532,6 +535,7 @@ fn the_exit_runs_the_curve_flipped() {
 
 /// Scrolling the source while the page covers it moves where the exit lands:
 /// the reverse run ends at the new rect, not the one measured at the push.
+#[test]
 fn scrolling_between_push_and_pop_moves_the_reverse_end() {
     let shift = 30.0;
     let mut rig = rig(ContainerTransition::Fade);
@@ -572,6 +576,7 @@ fn scrolling_between_push_and_pop_moves_the_reverse_end() {
 }
 
 /// Under reduced motion both directions settle on their first frame.
+#[test]
 fn reduced_motion_settles_on_the_first_frame() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.app.platform().set_motion(MotionOverride::Reduce);
@@ -595,6 +600,14 @@ fn reduced_motion_settles_on_the_first_frame() {
 /// The closed container is one button; while the page flies neither the frozen
 /// source nor the morph's closed copy is announced, and assistive technology
 /// opens the page with a click.
+///
+/// Red-check: name a node around the button, not the button.
+/// ```diff
+/// src/open_container.rs
+/// -        let mut semantics = Semantics::new().container(!view.tappable);
+/// +        let mut semantics = Semantics::new().container(true);
+/// ```
+#[test]
 fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.app.pump();
@@ -649,6 +662,7 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
 /// With the navigator below the window's origin, the frame the page is pushed
 /// shows the closed content exactly where it sat, never shifted by the
 /// navigator's offset, and the morph then runs from that rect.
+#[test]
 fn the_first_frame_keeps_the_source_in_place_under_an_offset_navigator() {
     let inset = 60.0;
     let mut rig = rig_with(Setup {
@@ -688,6 +702,7 @@ fn the_first_frame_keeps_the_source_in_place_under_an_offset_navigator() {
 /// Under a scale above the navigator, the morph runs from where the source
 /// appears: the scale is applied once, not to the source's on-screen rect a
 /// second time.
+#[test]
 fn a_scaled_navigator_morphs_from_the_source_as_it_appears() {
     let scale = 0.5;
     let mut rig = rig_with(Setup {
@@ -732,6 +747,7 @@ fn a_scaled_navigator_morphs_from_the_source_as_it_appears() {
 /// A custom curve may return any finite value. One that spikes to the edge of
 /// `f64` mid-run must not carry the surface to infinity: it is drawn at the
 /// bounded overshoot, with finite geometry.
+#[test]
 fn a_spiking_curve_keeps_the_geometry_finite() {
     fn spike(t: f64) -> f64 {
         if t > 0.0 && t < 1.0 { 1e308 } else { t }
@@ -761,6 +777,7 @@ fn a_spiking_curve_keeps_the_geometry_finite() {
 /// A zero duration settles the route before the morph mounts, so no animation
 /// tick ever measures its frame: the page must still appear, and be the thing a
 /// tap reaches, instead of staying offstage over a frozen source.
+#[test]
 fn a_zero_duration_opens_at_once() {
     let mut rig = rig_with(Setup {
         duration: Some(Duration::ZERO),
@@ -784,6 +801,7 @@ fn a_zero_duration_opens_at_once() {
 
 /// Under a `Router`, the container opens its page as a popup over the
 /// Router's page, morphs it, and delivers the result.
+#[test]
 fn it_opens_under_a_router() {
     let mut rig = rig_with(Setup {
         router: true,
@@ -814,6 +832,7 @@ fn it_opens_under_a_router() {
 }
 
 /// The closed container takes the keyboard focus, and Enter opens its page.
+#[test]
 fn a_key_opens_the_closed_container() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.app.press_keys(&["Tab"]);
@@ -828,6 +847,7 @@ fn a_key_opens_the_closed_container() {
 /// A container that is not tappable is announced by its label but is no
 /// button: it offers no click, and a tap does not open the page. Its closed
 /// content still opens it through the `OpenAction` it was handed.
+#[test]
 fn an_untappable_container_is_no_button() {
     let mut rig = rig_with(Setup {
         tappable: false,
@@ -855,6 +875,7 @@ fn an_untappable_container_is_no_button() {
 /// While the page is open the source cannot open a second one, whether the
 /// request comes from a tap on the flying surface or from a call that still
 /// reaches the hidden source's action.
+#[test]
 fn the_page_opens_once() {
     let mut rig = rig(ContainerTransition::Fade);
     let action = rig.open.borrow().clone().expect("the closed content built");
@@ -876,52 +897,6 @@ fn the_page_opens_once() {
     rig.app.pump();
     assert_eq!(rig.routes(), 2, "the page opens again once it has closed");
     rig.app.finish();
-}
-
-/// Every `OpenContainer` row.
-///
-/// Red-check: name a node around the button, not the button.
-/// ```diff
-/// src/open_container.rs
-/// -        let mut semantics = Semantics::new().container(!view.tappable);
-/// +        let mut semantics = Semantics::new().container(true);
-/// ```
-pub fn open_container_morph_by_scenario() {
-    common::run_cases(&[
-        (
-            "half time",
-            half_time_rect_is_between_and_the_placeholder_keeps_size,
-        ),
-        (
-            "fade schedules",
-            the_transitions_fade_content_on_their_own_schedules,
-        ),
-        ("pop result", pop_with_a_result_resolves_on_closed),
-        ("flipped exit", the_exit_runs_the_curve_flipped),
-        (
-            "reverse re-measure",
-            scrolling_between_push_and_pop_moves_the_reverse_end,
-        ),
-        ("reduced motion", reduced_motion_settles_on_the_first_frame),
-        (
-            "semantics",
-            the_closed_container_is_a_button_and_one_surface_is_announced,
-        ),
-        ("opens once", the_page_opens_once),
-        ("key", a_key_opens_the_closed_container),
-        ("untappable", an_untappable_container_is_no_button),
-        (
-            "offset navigator",
-            the_first_frame_keeps_the_source_in_place_under_an_offset_navigator,
-        ),
-        ("router", it_opens_under_a_router),
-        ("zero duration", a_zero_duration_opens_at_once),
-        (
-            "scaled navigator",
-            a_scaled_navigator_morphs_from_the_source_as_it_appears,
-        ),
-        ("spiking curve", a_spiking_curve_keeps_the_geometry_finite),
-    ]);
 }
 
 /// The open page is a popup under the hood, but asks nothing: a tap that falls
