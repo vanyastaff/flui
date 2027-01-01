@@ -1379,7 +1379,7 @@ pub(crate) mod motion {
                         );
                         TouchpadGesture::Pinch { focal }
                     } else {
-                        let cursor = self.cursor(event, first);
+                        let cursor = self.cursor(event, first, output);
                         TouchpadGesture::Scroll { cursor }
                     };
                     self.gestures.insert(motion.device, gesture);
@@ -1489,13 +1489,18 @@ pub(crate) mod motion {
 
         /// The touchpad cursor a scroll starts from, placed where it last hovered
         /// when its contact is no longer open.
-        fn cursor(&mut self, event: &Event<'_, '_>, first: &PointerFacts<'_>) -> NativeContact {
+        fn cursor(
+            &mut self,
+            event: &Event<'_, '_>,
+            first: &PointerFacts<'_>,
+            output: &mut Assembled,
+        ) -> NativeContact {
             let cursor = self.cursor.unwrap_or(Cursor {
                 contact: NativeContact(0),
                 position: (f64::from(first.axes.x), f64::from(first.axes.y)),
             });
             // Without its cursor the scroll has no position and delivers nothing.
-            let _ = self.enter_at_rest(event, cursor);
+            output.extend(self.enter_at_rest(event, cursor));
             cursor.contact
         }
     }

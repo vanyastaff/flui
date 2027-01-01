@@ -1,0 +1,8 @@
+### Fixed
+
+- **`flui-native`**: Added `RawSensors::normalize_driver_readings` and applied it to macOS tablet and Windows `WM_POINTER` sensor readings so driver overshoot never cancels active strokes, and negated macOS AppKit `tilt.y` to match Y-down `PenAngles`.
+- **`flui-native`**: Added `HostQueue::enter_and_drain` and routed Android IME `publish_now`, `push_cursor`, and `field_bounds` through it so reentrant store requests are never stranded.
+- **`flui-native`**: Dispatched `PointerEvent::Leave` on Windows `WM_MOUSELEAVE`, cleared `pressed_as`, `keys_taken_by_input_method`, and `pending_high_surrogate` in `InputWindow::cancel_pointers`, and terminated/committed active Windows TSF compositions on focus loss and shutdown.
+- **`flui-native`**: Added `TouchInputState::focus_lost` for iOS scene deactivation, grouped multi-touch batches through `assembly::framed` in `FluiView::dispatch_touches`, paired `textWillChange:` with `textDidChange:` in `ResponderContext::discard_marked_text`, flushed deferred `reloadInputViews` on app-ended composition, and cleared `TextClient::marked` when a store refuses an edit.
+- **`flui-native`**: Ended Wayland touchpad finger scroll on `axis_stop` frames that omit `axis_source`, released X11 `CursorGrab::Locked` on `FocusOut(NotifyGrab)` and `XinputLeave(NotifyGrab)`, and stopped intercepting X11 pointer/Escape events in `Phase::Dropped` while awaiting `XdndFinished`.
+- **`flui-native`**: Fixed Android `file:` URI filtering to be case-insensitive, preserved `PointerEvent::Enter` when opening the Android touchpad cursor contact, and closed hovering offers and cleared `pressed` on Web drag retirement/blur/capture loss.

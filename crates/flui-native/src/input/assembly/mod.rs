@@ -193,6 +193,40 @@ pub struct RawSensors {
     pub contact_size: Option<(f64, f64)>,
 }
 
+impl RawSensors {
+    /// Clamp finite driver-reported sensor ranges (`pressure`,
+    /// `tangential_pressure`, `TiltDegrees`) and wrap `twist_degrees` into
+    /// `[0, 360)`, dropping non-finite readings so benign digitizer calibration
+    /// overshoot never triggers a `DecodeFault` cancellation.
+    #[must_use]
+    pub fn normalize_driver_readings(self) -> Self {
+        Self {
+            pressure: self
+                .pressure
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0)),
+            tangential_pressure: self
+                .tangential_pressure
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(-1.0, 1.0)),
+            angles: self.angles.and_then(|angles| match angles {
+                PenAngles::TiltDegrees { x, y } => {
+                    (x.is_finite() && y.is_finite()).then(|| PenAngles::TiltDegrees {
+                        x: x.clamp(-90.0, 90.0),
+                        y: y.clamp(-90.0, 90.0),
+                    })
+                }
+                other => Some(other),
+            }),
+            twist_degrees: self
+                .twist_degrees
+                .filter(|v| v.is_finite())
+                .map(|v| v.rem_euclid(360.0)),
+            contact_size: self.contact_size,
+        }
+    }
+}
+
 /// One reading of a trackpad gesture component.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GestureReading {

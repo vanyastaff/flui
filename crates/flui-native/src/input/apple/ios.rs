@@ -164,6 +164,29 @@ impl Default for TouchInputState {
 }
 
 impl TouchInputState {
+    /// Cancel all open contacts, trackpad gestures, and transient press state
+    /// when the scene loses focus or moves to the background.
+    pub(crate) fn focus_lost(&mut self) -> Vec<PlatformInput> {
+        let uptime = NSProcessInfo::processInfo().systemUptime();
+        let time = EventTime::from_nanos(
+            Duration::try_from_secs_f64(uptime)
+                .unwrap_or_default()
+                .as_nanos() as u64,
+        );
+        self.pencil_touch = None;
+        self.cursor_button = None;
+        self.indirect = IndirectGestures::default();
+        self.wheel = IndirectGestures::default();
+        self.pressed_as = crate::input::keys::PressedAs::default();
+        let _ = self.scrolling.cancel_surface(SURFACE);
+        self.contacts
+            .cancel_surface(SURFACE, time, NativeCancel::FocusLost)
+            .into_iter()
+            .collect()
+    }
+}
+
+impl TouchInputState {
     /// The key event of a hardware keyboard `UIPress`, with its HID usage.
     pub(crate) fn press(
         &mut self,

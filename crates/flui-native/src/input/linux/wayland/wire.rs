@@ -1143,12 +1143,17 @@ impl SeatAssembly {
                     self.finger_step(device, surface, GesturePhase::Ended, [0.0; 2], time, out);
                 }
             }
+            None if axes.stopped && std::mem::take(&mut self.pointer_state(device).fingers) => {
+                self.finger_step(device, surface, GesturePhase::Ended, [0.0; 2], time, out);
+            }
             Some(AxisSource::Continuous) if axes.turned => {
                 let step = precise_step(None, axes.values);
                 self.scroll(device, surface, None, step, time, out);
             }
             Some(AxisSource::Wheel | AxisSource::WheelTilt) | None
-                if axes.turned || axes.value120.iter().any(Option::is_some) =>
+                if axes.turned
+                    || axes.value120.iter().any(Option::is_some)
+                    || axes.discrete.iter().any(Option::is_some) =>
             {
                 self.scroll(device, surface, None, wheel(&axes), time, out);
             }

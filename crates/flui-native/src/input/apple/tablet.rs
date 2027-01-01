@@ -95,7 +95,8 @@ pub(crate) fn sensors(
 ) -> RawSensors {
     let angles = (tilt_x.is_finite() && tilt_y.is_finite()).then(|| PenAngles::TiltDegrees {
         x: tilt_x.clamp(-1.0, 1.0) * 90.0,
-        y: tilt_y.clamp(-1.0, 1.0) * 90.0,
+        // AppKit `tilt.y` is Y-up (+1.0 toward top of screen); FLUI tilt is Y-down.
+        y: -tilt_y.clamp(-1.0, 1.0) * 90.0,
     });
     RawSensors {
         pressure: pressure.is_finite().then(|| f64::from(pressure)),
@@ -108,6 +109,7 @@ pub(crate) fn sensors(
             .then(|| f64::from(rotation_degrees)),
         contact_size: None,
     }
+    .normalize_driver_readings()
 }
 
 #[cfg(test)]
@@ -165,7 +167,8 @@ mod tests {
         let s = sensors(0.75, -0.25, 0.5, -0.5, 180.0);
         assert_eq!(s.pressure, Some(0.75));
         assert_eq!(s.tangential_pressure, Some(-0.25));
-        assert_eq!(s.angles, Some(PenAngles::TiltDegrees { x: 45.0, y: -45.0 }));
+        // AppKit tilt.y is Y-up (-0.5 toward user); FLUI tilt.y is Y-down (+45 deg).
+        assert_eq!(s.angles, Some(PenAngles::TiltDegrees { x: 45.0, y: 45.0 }));
         assert_eq!(s.twist_degrees, Some(180.0));
 
         let bad = sensors(f32::NAN, f32::INFINITY, f64::NAN, 0.0, f32::NEG_INFINITY);

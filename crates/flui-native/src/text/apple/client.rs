@@ -790,7 +790,10 @@ impl TextClient {
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
-        self.marked.set(!text.is_empty());
+        let wants_marked = !text.is_empty();
+        self.marked.set(wants_marked);
+        let kept_marked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let marked_flag = std::rc::Rc::clone(&kept_marked);
         self.edit(move |session| {
             let target = edit_target(session, replacement);
             let change = match session.replace(target, &text) {
@@ -800,6 +803,7 @@ impl TextClient {
                         ?error,
                         "an input method composition did not fit the document"
                     );
+                    marked_flag.set(session.composition().is_some());
                     return;
                 }
             };
@@ -812,10 +816,14 @@ impl TextClient {
             if let Err(error) = session.set_composition(composition) {
                 tracing::debug!(?error, "an input method composition could not be marked");
             }
+            marked_flag.set(session.composition().is_some());
             if let Err(error) = session.set_selection(selection_in(change, selected)) {
                 tracing::debug!(?error, "the selection inside a composition was refused");
             }
         });
+        if wants_marked && !kept_marked.get() {
+            self.marked.set(false);
+        }
         self.settle_owed_geometry();
     }
 

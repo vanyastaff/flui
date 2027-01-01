@@ -611,7 +611,19 @@ impl TextServices {
         if unchanged {
             return;
         }
-        self.close_document();
+        let outgoing = match &*self.serving.borrow() {
+            Serving::Field(document) => Some(Rc::clone(&document.state.store)),
+            Serving::Nothing | Serving::Shutdown => None,
+        };
+        if let Some(old_store) = outgoing {
+            let ended = self.terminate_composition(&old_store);
+            self.close_document();
+            if !matches!(ended, Some(CompositionEnd::Committed) | None) {
+                self.commit_in_place(old_store);
+            }
+        } else {
+            self.close_document();
+        }
         if let Some(store) = store
             && let Err(error) = self.open_document(store)
         {
@@ -778,10 +790,23 @@ impl TextServices {
     /// Close the document, release the empty one and deactivate TSF for
     /// the window. Idempotent.
     pub(super) fn shutdown(&self) {
+        let outgoing = match &*self.serving.borrow() {
+            Serving::Shutdown => return,
+            Serving::Field(document) => Some(Rc::clone(&document.state.store)),
+            Serving::Nothing => None,
+        };
+        let ended = outgoing
+            .as_ref()
+            .and_then(|old_store| self.terminate_composition(old_store));
         match self.serving.replace(Serving::Shutdown) {
             Serving::Shutdown => return,
             Serving::Field(document) => self.release_document(document),
             Serving::Nothing => {}
+        }
+        if let Some(old_store) = outgoing
+            && !matches!(ended, Some(CompositionEnd::Committed) | None)
+        {
+            self.commit_in_place(old_store);
         }
         #[cfg(test)]
         SHUTDOWN_IN_APARTMENT.set(Some(
