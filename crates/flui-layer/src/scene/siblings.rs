@@ -82,7 +82,7 @@ impl Families {
     }
 
     /// How many blocks the families of one kind take ([`Self::children`]).
-    fn blocks(&self, listed: bool) -> usize {
+    pub(super) fn blocks(&self, listed: bool) -> usize {
         let blocks = if listed { self.taken.1 } else { self.taken.0 };
         // u32 to usize widens on every target FLUI builds for.
         blocks as usize
@@ -258,10 +258,12 @@ fn blocks_over(children: usize) -> usize {
 }
 
 /// The blocks of families, one after another.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Blocks(Vec<Scope>);
 
 impl Blocks {
+    pub(super) const EMPTY: Self = Self(Vec::new());
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }

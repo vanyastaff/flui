@@ -667,16 +667,23 @@ impl SceneVersion {
     /// them.
     #[must_use]
     pub fn region_cull(&self, region: &Region) -> SubtreeCull<'_> {
+        self.region_cull_with(region, SubtreeCullScratch::default())
+    }
+
+    /// As [`Self::region_cull`], in the room `scratch` holds: a walk as deep
+    /// as one before it asks the heap for nothing (ADR-0463 §6). Take the
+    /// room back with [`SubtreeCull::into_scratch`].
+    #[must_use]
+    pub fn region_cull_with(
+        &self,
+        region: &Region,
+        scratch: SubtreeCullScratch,
+    ) -> SubtreeCull<'_> {
         let rects = match region.rects() {
             [_] => SmallVec::new(),
             rects => rects.iter().map(|rect| rect.to_rect()).collect(),
         };
-        SubtreeCull::over(
-            self,
-            region.bounds().to_rect(),
-            rects,
-            SubtreeCullScratch::default(),
-        )
+        SubtreeCull::over(self, region.bounds().to_rect(), rects, scratch)
     }
 
     /// As [`Self::subtree_cull`], in the room `scratch` holds: a walk as deep
