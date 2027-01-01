@@ -14,9 +14,12 @@ use zeno::{
     Vector, Verb,
 };
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use super::color_glyph::ColorImage;
+use super::host_glyphs::HostGlyphs;
 use super::key::{GlyphKey, Synthesis};
 use super::registry::FontRegistry;
 use super::{FieldFineness, GlyphContent, GlyphImage, GlyphRasterizer};
@@ -317,6 +320,10 @@ pub struct FontRasterizer {
     coords: Vec<NormalizedCoord>,
     scratch: Scratch,
     mask_buf: Vec<u8>,
+    /// Who draws the glyphs of a drawn face (ADR-0644).
+    host: Option<Arc<dyn HostGlyphs>>,
+    /// The last image the host drew: a colour glyph is asked for its box and then for its image.
+    last_drawn: Option<(GlyphKey, GlyphImage)>,
     /// [`Self::color_image`]'s answers, emptied when it reaches
     /// [`MAX_CACHED_COLOR_IMAGES`] keys.
     color_images: FxHashMap<GlyphKey, Option<ColorImage>>,
@@ -384,6 +391,33 @@ impl FontRasterizer {
         }
     }
 
+    /// Asks `host` from now on for the glyphs of the faces it draws (ADR-0644). Without one such a glyph
+    /// is not drawn.
+    pub fn set_host_glyphs(&mut self, host: Option<Arc<dyn HostGlyphs>>) {
+        self.host = host;
+        self.last_drawn = None;
+        // What the host had nothing for may be there now.
+        self.color_images.clear();
+    }
+
+    /// Whether `key` is in a face the host draws.
+    fn is_of_the_host(&self, key: GlyphKey) -> bool {
+        (self.fonts.face(key.face())).is_some_and(|face| face.drawn_glyphs().is_some())
+    }
+
+    /// The host's image of `key`, in a face it draws; `None` where it has nothing for it.
+    fn drawn_by_host(&mut self, key: GlyphKey, finest: FieldFineness) -> Option<GlyphImage> {
+        if let Some((last, image)) = &self.last_drawn
+            && *last == key
+        {
+            return Some(image.clone());
+        }
+        let mut room = [0; 4];
+        let glyph = self.fonts.face(key.face())?.drawn_glyphs()?;
+        let glyph = glyph.glyph(key.glyph_id(), &mut room)?;
+        super::drawn::image(self.host.as_deref()?, &glyph, key, finest)
+    }
+
     /// The faces and variation instances this rasterizer can draw.
     #[must_use]
     pub fn fonts(&self) -> &FontRegistry {
@@ -421,6 +455,18 @@ impl FontRasterizer {
             has_svg,
             has_bitmaps,
         } = self.admit(key)?;
+        if self.is_of_the_host(key) {
+            let image = self.drawn_by_host(key, FieldFineness::Once);
+            let image = image.filter(|image| image.content() == GlyphContent::Color)?;
+            let found = ColorImage::Image {
+                left: image.left(),
+                top: image.top(),
+                width: image.width(),
+                height: image.height(),
+            };
+            self.last_drawn = Some((key, image));
+            return Some(found);
+        }
         let glyph_id = GlyphId::from(key.glyph_id());
         // The order `rasterize` tries: the `COLR` paint, an `SVG ` glyph,
         // then a bitmap.
@@ -636,6 +682,9 @@ impl FontRasterizer {
             has_svg,
             has_bitmaps,
         } = self.admit(key)?;
+        if self.is_of_the_host(key) {
+            return self.drawn_by_host(key, finest);
+        }
         let glyph_id = GlyphId::from(key.glyph_id());
         let skrifa_size = Size::new(size);
         let embolden = synthesis.embolden_width(size) / 2.0;

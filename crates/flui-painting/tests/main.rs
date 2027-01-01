@@ -86,6 +86,8 @@ mod damage_extent;
 mod decoration_unit;
 #[path = "dictionary_lines.rs"]
 mod dictionary_lines;
+#[path = "drawn_faces.rs"]
+mod drawn_faces;
 #[path = "flutter_text_corpus.rs"]
 mod flutter_text_corpus;
 

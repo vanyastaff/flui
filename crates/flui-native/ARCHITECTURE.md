@@ -626,6 +626,9 @@ trait depends on `flui-platform` instead.
   since the macOS floor predates it. What two platforms share and can be
   decided without the OS (naming a face by file or family, reading a sample
   around a position) is the model's, tested on every host.
+  A browser names no face and gives no file of one: `fonts::BrowserGlyphs` measures and draws its glyphs one at a
+  time in an `OffscreenCanvas` (`HostGlyphs`, ADR-0644), and answers nothing where what the canvas gives back is not
+  what was drawn.
 - **Clipboard, drag and drop, accessibility and haptics are feature
   directories (ADR-0151 §10).** Each holds its model beside one file per
   platform, and the four are features: a platform file names only its own model,

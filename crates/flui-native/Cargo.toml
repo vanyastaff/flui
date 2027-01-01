@@ -396,6 +396,12 @@ web-sys = { version = "0.3", features = [
     "Document",
     "Element",
     "HtmlCanvasElement",
+    # The browser's faces (`fonts::web`)
+    "ContextAttributes2d",
+    "ImageData",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
+    "TextMetrics",
     "HtmlElement",
     # The semantics host's range inputs
     "HtmlInputElement",

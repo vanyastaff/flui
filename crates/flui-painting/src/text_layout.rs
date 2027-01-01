@@ -18,6 +18,7 @@ use crate::typography::{SpanPaint, TextFill, TextStyle};
 
 mod collection;
 mod context;
+mod drawn_faces;
 pub(crate) mod error;
 pub(crate) mod fallback_chain;
 #[cfg(test)]
