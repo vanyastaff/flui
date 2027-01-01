@@ -175,7 +175,8 @@ fn each_field_type_maps_to_its_value_and_compact_text() {
         ("render link", render_id(12).into_boxed(), "link", "r12"),
         (
             "element link, later generation",
-            ElementId::new_gen(3, nz32(2)).into_boxed(),
+            ElementId::fixture(3, Count::try_from(NonZeroU32::new(2).unwrap()).unwrap())
+                .into_boxed(),
             "link",
             "v3.2",
         ),
@@ -741,7 +742,7 @@ fn sample(padding_left: f64) -> Tree {
             node("RenderFlex", vec![("spacing", 0.0, px, Some(0.0))], None),
             Some(Rect::from_xywh(0.0, 0.0, 360.0, 48.0)),
             Links {
-                element: Some(ElementId::new(10)),
+                element: Some(ElementId::new(10).name()),
                 ..Links::default()
             },
             vec![render_id(2), render_id(4), render_id(5)],
@@ -886,7 +887,7 @@ fn a_snapshot_reads_fields_by_type_and_finds_nodes_by_link_and_kind() {
             .is_none()
     );
     let flex = root
-        .find_by_link(Link::Element(ElementId::new(10)))
+        .find_by_link(Link::Element(ElementId::new(10).name()))
         .expect("the element link");
     assert_eq!(flex.kind, "RenderFlex");
 
@@ -1562,8 +1563,8 @@ fn a_link_prints_and_parses_as_one_text() {
     let layer = Link::Layer(scene_layer(4, 2, Some(3), 37));
     let node = Link::Layer(scene_layer(0, 1, None, 1));
     let links = [
-        (Link::Element(ElementId::new_gen(3, nz32(2))), "v3.2"),
-        (Link::Element(ElementId::new_gen(12, nz32(1))), "v12"),
+        (Link::Element(render_name(3, 2)), "v3.2"),
+        (Link::Element(render_name(12, 1)), "v12"),
         (Link::Render(render_name(12, 4)), "r12.4"),
         (layer, "l37:4.2:3"),
         (node, "l1:0"),

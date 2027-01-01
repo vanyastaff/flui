@@ -1021,14 +1021,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The raster side samples a track ([ADR-0439](adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)), while a follower takes its leader's transform at rest ([ADR-0276](adr/ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)). The text travels and its follower waits at the end; an observer reports that end once.
 - The entry closes when a follower outside the track of its leader is resolved from the track sampled for the frame, with a readback of a frame in the middle of a slide.
 
-### An element id resolves in another element tree
-
-> **Environments:** all · **Who it hurts:** An application with two windows or two UI runtimes whose code keeps an `ElementId` of one and hands it to the other · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `ElementTree::resolve_index` compares a slot's generation alone (`crates/flui-view/src/tree/element_tree.rs`), and every element tree mints from slot 0 at `Generation::FIRST`, so an id of one tree names the node of the same slot and generation in another, as a `RenderId` did before [ADR-0565](adr/ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) sealed it (§6).
-- The element tree's close refuses the removal with a panic where the render slab retires the slot, and a sealed slot carries 33 554 431 counts on a fresh seal and 4 194 304 on the latest lease where the tree has 2³¹ − 1 today, so the record that seals it decides first whether that close retires.
-- The entry closes when `ElementId` is a sealed key over `SealedGenSlots`, with a test that puts an id of another tree to each by-id entry of `BuildOwner`.
-
 ### A partial frame asks about each slot of a long list alone
 
 > **Environments:** all · **Who it hurts:** Apps where a long unclipped list, or a wide grid, holds every row as a boundary, and one repaints · **Parity:** [Quality bar](platform-parity.md#quality-bar)

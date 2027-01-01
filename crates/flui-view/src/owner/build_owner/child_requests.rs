@@ -259,6 +259,7 @@ impl BuildOwner {
         // Inline split-borrow (same pattern as `build_scope` catch_unwind).
         let partitioned_dirty_count = self.partitioned_dirty_count();
         let mut inline_owner = super::super::ElementOwner {
+            tree_seal: &mut self.tree_seal,
             global_keys: &mut self.global_keys,
             global_key_reservations: &mut self.global_key_reservations,
             dirty_elements: &mut self.dirty_elements,

@@ -338,8 +338,13 @@ mod tests {
             &mut second_owner.borrow_mut().element_owner_mut(),
         );
         assert_eq!(
+            first_id.name(),
+            second_id.name(),
+            "two independent trees mint the same initial SlotName"
+        );
+        assert_ne!(
             first_id, second_id,
-            "two independent trees mint the same initial generational ElementId"
+            "two independent trees mint distinct sealed ElementIds (ADR-0636)"
         );
 
         let first_alive = Rc::new(Cell::new(true));

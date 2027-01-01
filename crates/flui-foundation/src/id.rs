@@ -6,24 +6,23 @@
 //! # Architecture
 //!
 //! ```text
-//! RawId (NonZeroUsize) ─► Id<T: Marker> ─► ViewId, RenderId, etc.
-//! ElementId (NonZeroU64, packs u32 index + 31-bit Generation) ─► generational arena key
+//! RawId (NonZeroUsize) -> Id<T: Marker> -> ViewId, LayerId, SemanticsId
+//! GenId<T: GenDomain> (NonZeroU64) -> PlainKey (UiRuntimeId, DataTransferId)
+//!                                  -> SealedKey (RenderId, ElementId)
 //! ```
 //!
 //! # Design Notes
 //!
 //! - `Id<T>` uses `NonZeroUsize` for niche optimization (`Option<Id<T>>` = `Id<T>` size)
-//! - `ElementId` is a DISTINCT generational type: packs `(generation << 32) | index` into a
-//!   `NonZeroU64`. The all-zero pattern stays forbidden, so `Option<ElementId>` niche is preserved.
-//! - `ElementId` does NOT implement `Identifier` (which exposes `get()->Index`, stripping the
-//!   generation). Use `.index()` + `.generation()` for arena operations.
+//! - `RenderId` (ADR-0565) and `ElementId` (ADR-0636) are sealed keys (`GenId` over `SealedKey`):
+//!   12-bit `ArenaSeal` + 25-bit `Count` + 26-bit slot in a `NonZeroU64`.
+//! - Generational and sealed ids do NOT implement `Identifier` (which exposes `get() -> Index`,
+//!   stripping the generation/count). Use `.index()` inside owning trees only.
 //! - Marker traits provide type safety between different ID domains
-//! - Non-element IDs are indices into `Slab` collections (valid until item removed)
 //!
 //! # Examples
 //!
 //! ```rust
-//! use flui_foundation::generation::Generation;
 //! use flui_foundation::{ElementId, RenderId, ViewId};
 //!
 //! // ElementId niche optimization: Option<ElementId> == size of ElementId
@@ -36,11 +35,11 @@
 //! let element = ElementId::new(1);
 //! assert_eq!(element.index(), 0); // 0-based slab index
 //!
-//! // Create from explicit slot + generation
-//! let generation = Generation::FIRST;
-//! let element = ElementId::new_gen(0, generation);
+//! // Create from explicit slot + count (fixture at seal 0)
+//! let count = flui_foundation::generation::Count::FIRST;
+//! let element = ElementId::fixture(0, count);
 //! assert_eq!(element.index(), 0);
-//! assert_eq!(element.generation(), generation);
+//! assert_eq!(element.name().count(), count);
 //!
 //! // Other IDs create from usize (panics if 0)
 //! let render = RenderId::new(2);
@@ -625,6 +624,14 @@ ids! {
         pub type SemanticsId Semantics;
     }
     generational: {
+        /// Element ID - a **sealed** key into the `Element` tree of one owner.
+        ///
+        /// Sealed ([`GenId`] of [`SealedKey`], ADR-0636): each `ElementTree`
+        /// leases a seal from `ELEMENT_SEALS` and compares seal and count on
+        /// every resolve, so a stale id and an id of another owner both miss;
+        /// there is no bare-index `get()`.
+        pub type ElementId Element: SealedKey;
+
         /// Render ID - a **sealed** key into the `RenderObject` tree of one owner.
         ///
         /// `RenderObject`s handle layout and painting. They form a separate tree
@@ -793,6 +800,16 @@ static RENDER_SEALS: SealPool<markers::Render> = SealPool::new();
 impl SealedDomain for markers::Render {
     fn seals() -> &'static SealPool<Self> {
         &RENDER_SEALS
+    }
+}
+
+/// The seal table of the element id domain: one per image, 16 KiB of zeroed
+/// data. Permanent process state that ADR-0097 §2 lists (ADR-0636).
+static ELEMENT_SEALS: SealPool<markers::Element> = SealPool::new();
+
+impl SealedDomain for markers::Element {
+    fn seals() -> &'static SealPool<Self> {
+        &ELEMENT_SEALS
     }
 }
 
@@ -1106,6 +1123,16 @@ const _: () = assert!(
     "a render id is 64 bits (ADR-0565)"
 );
 
+const _: () = assert!(
+    core::mem::size_of::<ElementId>() == core::mem::size_of::<Option<ElementId>>(),
+    "ElementId niche invariant broken: a count must be non-zero"
+);
+
+const _: () = assert!(
+    core::mem::size_of::<ElementId>() == 8,
+    "an element id is 64 bits (ADR-0636)"
+);
+
 // =========================================================================
 // PresentationId — one presentation-runtime incarnation
 // =========================================================================
@@ -1297,176 +1324,6 @@ const _: () = {
 // ElementId — generational arena key for the element tree
 // =========================================================================
 
-/// Generational arena key for the element tree.
-///
-/// Packs a 32-bit slab slot index and a 32-bit non-zero generation into a
-/// single `NonZeroU64` using the layout `(generation << 32) | index`.
-///
-/// # Niche optimisation
-///
-/// The all-zero bit pattern is unreachable: `generation` is a non-zero `Generation`,
-/// so the high 32 bits are never zero. `Option<ElementId>` therefore has the
-/// same size as `ElementId` — the compiler uses 0 as the `None` sentinel.
-///
-/// ```rust
-/// assert_eq!(
-///     std::mem::size_of::<flui_foundation::ElementId>(),
-///     std::mem::size_of::<Option<flui_foundation::ElementId>>(),
-/// );
-/// ```
-///
-/// # Staleness detection
-///
-/// Each slab slot carries a parallel generation counter. When a slot is freed
-/// (eager remove or finalize), its generation is bumped. Any id that was minted
-/// against the old generation now carries a stale generation value and will not
-/// match the slot's current counter, causing all `ElementTree` accessors to
-/// return `None`.
-///
-/// The staleness compare lives **only** inside `ElementTree`'s accessors —
-/// `get` / `get_mut` / `contains` / `remove` / `remove_finalized` all route
-/// through one private `resolve_index`. Call sites outside `ElementTree` must
-/// go through those accessors; they must not call `id.index()` and index the
-/// slab directly.
-///
-/// # No `Identifier` impl
-///
-/// `ElementId` does **not** implement `Identifier`. `Identifier::get()` returns
-/// the raw slab index, stripping the generation and making every `id.get()-1`
-/// call ABA-unsafe. Use `.index()` (0-based slab index) and `.generation()` for
-/// all internal operations; external consumers use the `ElementTree` accessors.
-///
-/// The absence of a bare-index accessor is enforced at compile time: the
-/// generational id has no `get()` (nor `Identifier::zip`/`unzip`):
-///
-/// `tests/ui/element_id_has_no_bare_index.rs` pins the diagnostic (`tests/compiler_guards.rs`).
-///
-/// The owner's slot accessor compiles:
-///
-/// ```
-/// use flui_foundation::{ElementId, Identifier};
-/// let id = ElementId::new(1);
-/// let _ = id.index();
-/// ```
-///
-/// # Wire format
-///
-/// `ElementId` serialises as a `u64` (the packed `NonZeroU64` value). This is a
-/// **wire-format break** from the old `Id<Element>` which serialised as a
-/// `usize`. Element IDs are not persisted in any protocol, so this is acceptable.
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ElementId(core::num::NonZeroU64);
-
-// Compile-time niche assertion: must hold before any production code runs.
-const _: () = assert!(
-    core::mem::size_of::<ElementId>() == core::mem::size_of::<Option<ElementId>>(),
-    "ElementId niche invariant broken: Option<ElementId> is larger than ElementId. \
-     Generation field must be NonZeroU32 so the high 32 bits are never all-zero."
-);
-
-impl ElementId {
-    /// Construct from explicit slab slot index and generation.
-    ///
-    /// The packed value is `(generation << 32) | index`. A [`Generation`] is
-    /// non-zero and at most [`Generation::LAST`], so the value is non-zero and
-    /// its reserved [`DOMAIN_BIT`] is clear.
-    ///
-    /// # Index cap
-    ///
-    /// `index` occupies the low 32 bits, so any value `0..=u32::MAX` packs
-    /// losslessly (`u32::MAX + 1` addressable slots). `ElementTree` enforces
-    /// the bound earlier — `alloc_id` narrows the `usize` slab index via
-    /// `u32::try_from` and panics if a tree ever exceeds `u32::MAX` slots.
-    #[inline]
-    #[must_use]
-    pub fn new_gen(index: u32, generation: Generation) -> Self {
-        Self(pack_generational(index, generation))
-    }
-
-    /// Convenience constructor preserving the 1-based `n` convention used by
-    /// existing call sites: `new(n)` is equivalent to
-    /// `new_gen((n - 1) as u32, Generation::FIRST)`.
-    ///
-    /// This maps 1-based indices to 0-based slab slots with generation = 1
-    /// so that `ElementId::new(1).index() == 0`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `n` is 0 — the 1-based invariant requires `n >= 1`.
-    /// Panics if `n - 1` overflows `u32` (more than `u32::MAX` elements).
-    #[inline]
-    #[track_caller]
-    #[must_use]
-    pub fn new(n: usize) -> Self {
-        assert!(
-            n >= 1,
-            "ElementId::new requires n >= 1 (1-based index); got 0"
-        );
-        let index = u32::try_from(n - 1)
-            .expect("ElementId::new index overflows u32; tree exceeds u32::MAX elements");
-        Self::new_gen(index, Generation::FIRST)
-    }
-
-    /// The 0-based slab slot index packed into this id.
-    ///
-    /// Use this (not a missing `.get()`) when you need the raw slab index for
-    /// `ElementTree`-internal operations. All external consumers must go through
-    /// `ElementTree`'s accessors (`get` / `get_mut` / `contains` / `remove` /
-    /// `remove_finalized`), which perform the generation check before exposing
-    /// the slot.
-    #[inline]
-    #[must_use]
-    pub fn index(self) -> u32 {
-        // The low 32 bits hold the index.
-        (self.0.get() & 0xFFFF_FFFF) as u32
-    }
-
-    /// The generation packed into this id.
-    ///
-    /// A stale id (pointing at a freed-and-reused slot) will have a generation
-    /// that no longer matches the slot's current generation in `ElementTree`.
-    #[inline]
-    #[must_use]
-    pub fn generation(self) -> Generation {
-        packed_generation(self.0)
-    }
-
-    /// The raw packed `NonZeroU64` value. Useful for tracing / logging.
-    #[inline]
-    #[must_use]
-    pub fn as_u64(self) -> u64 {
-        self.0.get()
-    }
-}
-
-impl core::fmt::Debug for ElementId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "ElementId(index={}, generation={})",
-            self.index(),
-            self.generation()
-        )
-    }
-}
-
-impl core::fmt::Display for ElementId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Element({}:{})", self.index(), self.generation())
-    }
-}
-
-// `ElementId` is `Copy` + `Send` + `Sync` (all fields are plain integers).
-// `TreeId` is auto-satisfied via the blanket `impl<T: Identifier> TreeId for T`
-// (but ElementId does NOT implement Identifier — it implements TreeId directly).
-impl TreeId for ElementId {
-    #[inline]
-    fn debug_value(self) -> u64 {
-        self.as_u64()
-    }
-}
-
 // =========================================================================
 // Serde support
 // =========================================================================
@@ -1475,7 +1332,7 @@ impl TreeId for ElementId {
 mod serde_impl {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::{ElementId, Id, Index, Marker, RawId};
+    use super::{Id, Index, Marker, RawId};
 
     impl Serialize for RawId {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -1503,31 +1360,6 @@ mod serde_impl {
             // `from_raw` is infallible and safe: the deserialized
             // `RawId` already upholds the non-zero niche invariant.
             Ok(Self::from_raw(raw))
-        }
-    }
-
-    /// `ElementId` serialises as a `u64` (the packed `NonZeroU64` value).
-    ///
-    /// Wire-format note: this differs from the old `Id<Element>` which
-    /// serialised as a `usize`. Element IDs are not persisted in any external
-    /// protocol, so this break is acceptable.
-    impl Serialize for ElementId {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            self.as_u64().serialize(serializer)
-        }
-    }
-
-    impl<'de> Deserialize<'de> for ElementId {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            let packed = u64::deserialize(deserializer)?;
-            super::decode_generational(packed)
-                .map(ElementId)
-                .ok_or_else(|| {
-                    serde::de::Error::custom(
-                        "ElementId generation field (high 32 bits) must be non-zero \
-                     and leave the reserved domain bit clear",
-                    )
-                })
         }
     }
 }
@@ -1612,28 +1444,9 @@ mod tests {
             crate::panic::catch(|| ElementId::new(0)).expect_err("ElementId::new(0) must panic");
         let message = payload.text().unwrap_or_default();
         assert!(
-            message.contains("ElementId::new requires n >= 1"),
+            message.contains("requires n >= 1"),
             "unexpected panic message: {message}"
         );
-    }
-
-    /// The deserialiser rejects a packed `u64` whose high 32 bits
-    /// (generation) are zero — a tampered/foreign value that could otherwise
-    /// fabricate a generation-0 id that no live slot ever mints.
-    #[cfg(feature = "serde")]
-    fn element_id_serde_rejects_zero_generation() {
-        // index=1, generation=0 → high 32 bits clear.
-        let tampered = 0x0000_0000_0000_0001u64;
-        let err = serde_json::from_str::<ElementId>(&tampered.to_string())
-            .expect_err("generation==0 must be rejected");
-        assert!(
-            err.to_string().contains("generation"),
-            "rejection must cite the generation invariant, got: {err}"
-        );
-
-        // A fully-zero packed value (the `Option` niche / None sentinel) is
-        // likewise not a valid `ElementId`.
-        assert!(serde_json::from_str::<ElementId>("0").is_err());
     }
 
     #[test]
@@ -1645,11 +1458,6 @@ mod tests {
             ),
             ("Option<ElementId> keeps the niche", element_id_niche_size),
             ("ElementId::new(0) panics", element_id_new_zero_panics),
-            #[cfg(feature = "serde")]
-            (
-                "serde rejects a zero generation",
-                element_id_serde_rejects_zero_generation,
-            ),
         ]);
     }
 }

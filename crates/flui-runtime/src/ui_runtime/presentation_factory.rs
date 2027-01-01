@@ -96,6 +96,10 @@ impl PresentationFactory {
             Ok(owner) => owner,
             Err(refusal) => return Err(refused(window, AssemblyRefusal::RenderOwners(refusal))),
         };
+        let element_tree = match flui_view::__runtime::ElementTree::try_new() {
+            Ok(tree) => tree,
+            Err(refusal) => return Err(refused(window, AssemblyRefusal::RenderOwners(refusal))),
+        };
         let (_, presentation_id) = crate::runtime_services::next_identity();
         // A window that has reported no drawable area yet starts at
         // `DevicePixelRatio::ONE`; its first metrics observation sets its
@@ -111,6 +115,7 @@ impl PresentationFactory {
         Ok(PresentationState::new(
             presentation_id,
             pipeline_owner,
+            element_tree,
             Some(device_pixel_ratio),
             window,
             RuntimeCapabilities {

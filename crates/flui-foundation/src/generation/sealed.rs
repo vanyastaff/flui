@@ -356,6 +356,13 @@ impl<T: SealedDomain> SealedGenSlots<T> {
         }
     }
 
+    /// The [`ArenaSeal`] this ledger leased from its domain's table.
+    #[inline]
+    #[must_use]
+    pub const fn arena_seal(&self) -> ArenaSeal {
+        self.lease.seal()
+    }
+
     fn seal(&self) -> u16 {
         self.lease.seal().get()
     }

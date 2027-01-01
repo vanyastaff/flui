@@ -23,12 +23,34 @@ use super::*;
 #[test]
 #[should_panic(expected = "is already claimed by")]
 fn duplicate_global_key_across_presentations_panics_eagerly_naming_both_owners() {
+    #[derive(Clone, flui_view::StatelessView)]
+    struct IsolationLeaf;
+    impl flui_view::StatelessView for IsolationLeaf {
+        fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+            self.clone()
+        }
+    }
+
     let mut ui_runtime = UiRuntime::for_test();
     let b_id = ui_runtime.install_second_presentation_for_test();
 
     let key = flui_view::GlobalKey::<()>::new();
-    let element_in_a = flui_foundation::ElementId::new(1);
-    let element_in_b = flui_foundation::ElementId::new(2);
+    ui_runtime
+        .widgets()
+        .attach_root_widget(&IsolationLeaf)
+        .expect("attach root A");
+    let element_in_a = ui_runtime
+        .widgets()
+        .root_element()
+        .expect("root element A mounted");
+    ui_runtime
+        .presentation_widgets_for_test(b_id)
+        .attach_root_widget(&IsolationLeaf)
+        .expect("attach root B");
+    let element_in_b = ui_runtime
+        .presentation_widgets_for_test(b_id)
+        .root_element()
+        .expect("root element B mounted");
 
     ui_runtime.widgets().with_build_owner_mut(|owner| {
         owner.register_global_key(&key, element_in_a);

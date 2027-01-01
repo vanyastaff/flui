@@ -3,19 +3,19 @@
 
 use std::num::NonZeroU32;
 
-use flui_foundation::generation::Generation;
+use flui_foundation::generation::Count;
 use flui_foundation::panic::catch;
 use flui_foundation::{ElementId, RenderId, SlotIndex, SlotSet};
 
-fn gen_of(raw: u32) -> Generation {
-    Generation::try_from(NonZeroU32::new(raw).expect("non-zero")).expect("below the reserved bit")
+fn count_of(raw: u32) -> Count {
+    Count::try_from(NonZeroU32::new(raw).expect("non-zero")).expect("below the sealed count width")
 }
 
 #[test]
 fn a_reused_slot_is_not_a_member_under_its_old_generation() {
     let mut set = SlotSet::<ElementId>::new();
-    let old = ElementId::new_gen(7, gen_of(1));
-    let reused = ElementId::new_gen(7, gen_of(2));
+    let old = ElementId::fixture(7, count_of(1));
+    let reused = ElementId::fixture(7, count_of(2));
     assert!(set.insert(old));
     assert!(set.contains(old));
     assert!(!set.contains(reused), "the slot alone is not the identity");
@@ -75,9 +75,9 @@ fn an_index_confirms_the_entry_after_a_reorder() {
 #[test]
 fn a_newer_generation_replaces_the_stale_member_of_its_slot() {
     let mut set = SlotSet::<ElementId>::new();
-    let other = ElementId::new_gen(3, gen_of(1));
-    let old = ElementId::new_gen(7, gen_of(1));
-    let reused = ElementId::new_gen(7, gen_of(2));
+    let other = ElementId::fixture(3, count_of(1));
+    let old = ElementId::fixture(7, count_of(1));
+    let reused = ElementId::fixture(7, count_of(2));
     set.insert(other);
     set.insert(old);
     assert!(set.insert(reused), "the reused slot's key is new");
@@ -217,4 +217,66 @@ fn a_shrunk_index_keeps_every_listed_key_and_regrows() {
         0,
         "an index that lists nothing keeps no room"
     );
+}
+
+#[test]
+fn a_shrunk_slot_set_returns_to_linear_mode_and_regrows() {
+    let mut set = SlotSet::<ElementId>::new();
+    for offset in 0..100 {
+        assert!(set.insert(ElementId::new(10_000 + offset)));
+    }
+    let grown = set.capacity();
+    assert!(grown > 10_000, "dense index grew to the highest slot");
+
+    // Remove down to 10 high-slot members (within the linear scan limit).
+    for offset in 10..100 {
+        assert!(set.remove(ElementId::new(10_000 + offset)));
+    }
+    set.shrink();
+    assert_eq!(
+        set.capacity(),
+        10,
+        "dense index is released when members fit in linear mode"
+    );
+    for offset in 0..10 {
+        assert!(set.contains(ElementId::new(10_000 + offset)));
+    }
+    assert!(!set.contains(ElementId::new(10_050)));
+
+    // Growing past the linear limit again re-indexes every member cleanly.
+    for offset in 10..50 {
+        assert!(set.insert(ElementId::new(10_000 + offset)));
+    }
+    assert_eq!(set.len(), 50);
+    for offset in 0..50 {
+        assert!(set.contains(ElementId::new(10_000 + offset)));
+    }
+
+    set.clear();
+    set.shrink();
+    assert_eq!(set.capacity(), 0, "an empty shrunk set keeps no room");
+}
+
+#[test]
+fn a_shrunk_slot_set_above_the_linear_limit_keeps_every_member() {
+    let mut set = SlotSet::<RenderId>::new();
+    for raw in 1..=1_000 {
+        assert!(set.insert(RenderId::new(raw)));
+    }
+    let grown = set.capacity();
+    for raw in 101..=1_000 {
+        assert!(set.remove(RenderId::new(raw)));
+    }
+    set.shrink();
+    assert!(
+        set.capacity() < grown,
+        "room past the highest remaining slot is given back"
+    );
+    assert_eq!(set.len(), 100);
+    for raw in 1..=100 {
+        assert!(set.contains(RenderId::new(raw)));
+    }
+    for raw in 101..=1_000 {
+        assert!(!set.contains(RenderId::new(raw)));
+    }
 }

@@ -20,10 +20,11 @@ beside this one.
 | A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, a generational key over `GenSlots` (ADR-0313), or, for a domain whose ids must resolve in one arena alone, a sealed key over `SealedGenSlots` (ADR-0565) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer, `GenSlots` with an owner check beside the id |
 | Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
 
-**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId` and
-`UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
-`.index()`. `RenderId` is sealed (ADR-0565): its owner's `SealedGenSlots` mints it, a test builds
-`RenderId::fixture(slot, count)`, and outside its owner it is named by `name()`, a `SlotName`.
+**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `UiRuntimeId` and
+`DataTransferId` are plain generational keys: minted with `new_gen(slab_index, generation)`, read
+with `.index()`. `RenderId` (ADR-0565) and `ElementId` (ADR-0636) are sealed: each owner's
+`SealedGenSlots` mints them, a test builds `fixture(slot, count)`, and outside their owner they
+are named by `name()`, a `SlotName`.
 
 ## Rules a reader holds
 

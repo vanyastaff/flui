@@ -322,8 +322,11 @@ fn active_global_key_move_through_build_scope_updates_render_parent_links() {
         1,
         "exactly one active Reparent event expected; got {events:?}",
     );
-    assert_eq!(reparent_events[0].parent, destination.as_u64());
-    assert_eq!(reparent_events[0].from_parent, Some(parent_a.as_u64()));
+    assert_eq!(reparent_events[0].parent, destination.name().as_u64());
+    assert_eq!(
+        reparent_events[0].from_parent,
+        Some(parent_a.name().as_u64())
+    );
 
     pipeline_owner.with(|pipeline| {
         let render_tree = pipeline.render_tree();
@@ -437,7 +440,7 @@ fn a_failed_first_build_emits_the_child_and_then_its_substitute() {
     );
     let emitted: Vec<_> = events
         .iter()
-        .filter(|event| event.parent == root_id.as_u64())
+        .filter(|event| event.parent == root_id.name().as_u64())
         .map(|event| (event.kind, event.slot, event.view_type_id.clone()))
         .collect();
     assert_eq!(emitted, expected);
@@ -611,7 +614,7 @@ fn dropped_children(
     capture(|| owner.build_scope(&mut tree))
         .into_iter()
         .filter(|event| event.kind == ReconcileEventKind::Unmount)
-        .filter(|event| event.parent == root_id.as_u64())
+        .filter(|event| event.parent == root_id.name().as_u64())
         .map(|event| (event.slot, event.child_key, event.view_type_id))
         .collect()
 }

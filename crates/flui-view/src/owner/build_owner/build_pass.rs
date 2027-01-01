@@ -549,7 +549,7 @@ impl BuildOwner {
                 tracing::trace_span!(
                     target: "flui.tree",
                     "element_rebuild",
-                    element = id.as_u64(),
+                    element = id.name().as_u64(),
                     reasons = u64::from(reasons_at_start.bits()),
                 )
                 .entered()

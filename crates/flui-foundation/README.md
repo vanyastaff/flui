@@ -31,8 +31,8 @@ Basic usage:
 use flui_foundation::{ElementId, Key, ChangeNotifier, Listenable};
 use std::rc::Rc;
 
-// Create a generational element-tree key (1-based ctor → 0-based slab index)
-let element_id = ElementId::new(1); // .index() == 0, .generation() == 1
+// Create a sealed element-tree fixture key (1-based ctor -> 0-based slab index, seal 0)
+let element_id = ElementId::new(1); // .index() == 0, .name().count() == 1
 
 // Observable values for reactive UI
 let notifier = ChangeNotifier::new();
@@ -64,11 +64,12 @@ let layer_id = LayerId::zip(slab_index + 1);  // slot 2 → ID 3
 assert_eq!(layer_id.unzip() - 1, slab_index); // ID 3 → slot 2
 let first_view = ViewId::zip(1);              // slot 0 → ID 1
 
-// Generational keys (`ElementId`, and `GenId<T>` aliases `UiRuntimeId`,
-// `DataTransferId`) pack a 32-bit slab index and a 31-bit `Generation` (the top bit is reserved)
-// into a `NonZeroU64`. They do NOT implement `Identifier` (no bare
-// `.get()` that would strip the generation); use `.index()` / `.generation()`.
-let element_id = ElementId::new(1);           // 1-based ctor → index 0, generation 1
+// Generational keys (`GenId<T>` aliases `UiRuntimeId`, `DataTransferId`,
+// `PresentationId`) pack a 32-bit slab index and a 31-bit `Generation` (the top bit is reserved)
+// into a `NonZeroU64`; sealed keys (`RenderId`, `ElementId`) pack a 12-bit seal, 25-bit `Count`,
+// and 26-bit slot. They do NOT implement `Identifier` (no bare `.get()` that would strip the
+// generation/count); use `.index()` inside owning trees only.
+let element_id = ElementId::new(1);           // fixture at seal 0 -> index 0, count 1
 assert_eq!(element_id.index(), 0);
 // A `RenderId` is sealed (ADR-0565): its arena's seal, a `Count` and a 26-bit slot. Only its
 // owner mints one; a test builds a fixture, whose seal 0 names no node of any owner, and the
@@ -99,8 +100,8 @@ any_tree_id(render_id);
 |------|-------|
 | **Plain `Id<T>`**, slab slot + 1 | `ViewId`, `LayerId`, `SemanticsId` |
 | **Minted**, opaque `NonZeroU64` (no slot, no numeric constructor) | `ListenerId`, `FrameCallbackId`, `InputSequenceId` |
-| **Generational** (slab index + generation) | `ElementId`, `UiRuntimeId`, `DataTransferId`, `PresentationId` |
-| **Sealed generational** (seal + count + slab index, ADR-0565) | `RenderId` |
+| **Generational** (slab index + generation) | `UiRuntimeId`, `DataTransferId`, `PresentationId` |
+| **Sealed generational** (seal + count + slab index, ADR-0565, ADR-0636) | `RenderId`, `ElementId` |
 | **Composite** | `PresentationAddress` (a `UiRuntimeId` plus a `PresentationId`) |
 
 ### Keys for Widget Identity
@@ -229,11 +230,12 @@ let index = id.unzip() - 1;                // ID → slab index
 let node = slab.get(index);
 ```
 
-The generational keys (`ElementId`, `UiRuntimeId`, …) do **not**
+The plain generational keys (`UiRuntimeId`, `DataTransferId`, `PresentationId`) do **not**
 follow this 1-based `zip`/`unzip` convention. Mint one with
 `new_gen(slab_index, generation)` and read the slab slot with `.index()`; the
-generation guards against stale ids addressing a reused slot. A `RenderId` has no `new_gen`: its
-owner's `SealedGenSlots` mints it, and a test builds `RenderId::fixture(slot, count)`.
+generation guards against stale ids addressing a reused slot. `RenderId` (ADR-0565) and
+`ElementId` (ADR-0636) are sealed and have no `new_gen`: their owner's `SealedGenSlots` mints
+them, and a test builds `fixture(slot, count)`.
 
 ## Architecture
 
