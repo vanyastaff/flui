@@ -32,7 +32,7 @@ impl FrameClockSource for SampledClock {
 
 /// The workspace's one virtual clock, [`flui_foundation::ManualClock`], is
 /// also a pump's frame clock: a test advances it by hand, so a pump's frame
-/// timestamp — and every `AnimationRegistry` controller ticked at it — is a value the
+/// timestamp, and every `AnimationRegistry` controller ticked at it, is a value the
 /// test controls rather than whatever the wall clock read. It is the clock
 /// `flui-testing`'s headless binding already drives its gesture-arena
 /// deadlines from, so a driver that pumps a UI runtime off the same handle keeps

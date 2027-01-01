@@ -1,4 +1,4 @@
-//! [`AnimationRegistry`] — a shared, restart-aware registry that drives
+//! [`AnimationRegistry`]: a shared, restart-aware registry that drives
 //! [`AnimationController`]s off a single virtual timeline.
 //!
 //! A frame driver (each presentation of a UI runtime, deterministic under
@@ -174,7 +174,7 @@ pub enum AnimationRegistrationError {
 /// reaches its exact deadline without subtracting rounded floating-point times.
 ///
 /// Keyed by the registration id (the `u64` inside [`AnimationRegistration`]) in
-/// [`AnimationRegistryInner::controllers`] rather than carrying its own id — the map key
+/// [`AnimationRegistryInner::controllers`] rather than carrying its own id, the map key
 /// *is* the identity.
 struct RegisteredController {
     controller: AnimationController,

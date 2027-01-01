@@ -248,7 +248,7 @@ pub(crate) type TransitionRegistry = Rc<super::lifecycle::TerminalMap<RouteId, T
 /// **Correction to ADR-0020.** `flui_animation::AnimationRegistry` is not a
 /// ticker provider but a *registry* its presentation's `AnimationRegistryDriver` ticks. So the
 /// seam is not "the navigator is the ticker" but "the navigator owns the `AnimationRegistry` its
-/// routes register with" — which preserves the property that matters: one clock per navigator,
+/// routes register with", which preserves the property that matters: one clock per navigator,
 /// and transitions freeze when the navigator's binding stops ticking.
 ///
 /// `None` when no `AnimationRegistryScope` is above the navigator. There is no wall-clock

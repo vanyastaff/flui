@@ -1484,8 +1484,8 @@ impl RouteHistory {
         self.last_topmost = last;
 
         // Lastly, hand the marked entries to the caller rather than disposing them
-        // inline; `Route::dispose` runs arbitrary teardown — an animation controller, a registry
-        // unregistration, a route below releasing its secondary animation — and none of it
+        // inline; `Route::dispose` runs arbitrary teardown, an animation controller, a registry
+        // unregistration, a route below releasing its secondary animation, and none of it
         // belongs under the history's cell.
         let disposed = to_be_disposed.iter().map(RouteEntry::id).collect();
 

@@ -131,7 +131,7 @@ impl StatefulView for TickerMode {
 pub struct TickerModeState {
     registry: AnimationRegistry,
     /// The ambient registry this one is nested under, and the id it holds
-    /// there. `None` when no `AnimationRegistryScope` is above or admission was refused —
+    /// there. `None` when no `AnimationRegistryScope` is above or admission was refused,
     /// then `build` supplies a detached scope with missing-clock settlement.
     parent: Option<(AnimationRegistry, AnimationRegistration)>,
 }

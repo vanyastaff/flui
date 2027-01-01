@@ -657,7 +657,7 @@ impl AnimationController {
     }
 
     /// One-borrow snapshot for
-    /// [`AnimationRegistry`](crate::animation_registry::AnimationRegistry)'s per-frame walk — see
+    /// [`AnimationRegistry`](crate::animation_registry::AnimationRegistry)'s per-frame walk, see
     /// [`WalkProbe`]'s own doc for the perf rationale.
     ///
     /// `live_running` is `!disposed && run.is_some()` — **not**

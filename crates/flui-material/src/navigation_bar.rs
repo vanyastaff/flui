@@ -203,7 +203,7 @@ impl std::fmt::Debug for NavigationDestination {
 /// icon, whether or not the destination is selected (this is what keeps a
 /// selected destination's icon vertically aligned with its unselected
 /// siblings). Each destination's indicator owns one [`AnimatedValue<f64>`]
-/// — `1.0` selected, `0.0` not — bound to the ambient [`AnimationRegistryScope`], and
+///, `1.0` selected, `0.0` not, bound to the ambient [`AnimationRegistryScope`], and
 /// paints a stadium of that fraction of the full width, centred, so a
 /// selection change expands the newly selected indicator from its centre
 /// while the previous one collapses into its own. Both follow the bar's
