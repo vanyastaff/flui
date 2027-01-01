@@ -12,7 +12,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::SizedBox;
 use flui_widgets::WidgetsApp;
 
-use crate::common::harness::mount;
+use flui_testing::scenario::Tester;
 
 /// A boxed probe closure a [`Capture`] runs against its live
 /// `BuildContext` during `build()` — the same probe shape the
@@ -94,7 +94,7 @@ fn the_declared_languages_are_the_supported_ones() {
             application_locales: declared.map(|tags| tags.iter().map(|tag| locale(tag)).collect()),
             ..MediaQueryData::default()
         };
-        let _mounted = mount(MediaQuery::new(data, app));
+        let t = Tester::mount(MediaQuery::new(data, app));
         let direction = if expected == "ar" {
             TextDirection::Rtl
         } else {
@@ -105,6 +105,7 @@ fn the_declared_languages_are_the_supported_ones() {
             Some((locale(expected), direction)),
             "{declared:?}, {own:?}"
         );
+        t.finish();
     }
 }
 
@@ -149,10 +150,10 @@ fn an_application_is_rebuilt_for_the_languages_it_reads() {
                 },
             )
         };
-        let mut harness = mount(under("fr", "fr"));
+        let mut t = Tester::mount(under("fr", "fr"));
         let mut rebuilt_by = |preferred: &str, declared: &str| {
             let before = builds.get();
-            harness.swap_root(under(preferred, declared));
+            t.replace_root(under(preferred, declared));
             builds.get() > before
         };
         assert_eq!(rebuilt_by("de", "fr"), !forced, "{forced} {lists_its_own}");
@@ -161,6 +162,7 @@ fn an_application_is_rebuilt_for_the_languages_it_reads() {
             !lists_its_own,
             "{forced} {lists_its_own}"
         );
+        t.finish();
     }
 }
 
@@ -193,7 +195,7 @@ pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
             ),
         )
     };
-    let mut harness = mount(tree(Some(vec![arabic.clone()]), Some(Locale::en_us())));
+    let mut t = Tester::mount(tree(Some(vec![arabic.clone()]), Some(Locale::en_us())));
     assert_eq!(captured_value(&captured), Some(Locale::en_us()));
     for (preferred, explicit, expected) in [
         (
@@ -210,13 +212,14 @@ pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
         (Some(vec![Locale::en_us()]), None, Locale::en_us()),
         (None, None, Locale::en_us()),
     ] {
-        harness.swap_root(tree(preferred, explicit));
+        t.replace_root(tree(preferred, explicit));
         assert_eq!(
             captured_value(&captured),
             Some(expected),
             "removing an override reads the latest nearest provider; unknown does not fall through to an outer provider"
         );
     }
+    t.finish();
 }
 
 /// A home page that records the navigator it is built on.
@@ -243,7 +246,7 @@ impl OnNavigator {
 pub(crate) fn home_is_seeded_once_as_the_root_route() {
     let home = OnNavigator(Rc::default());
     let app = WidgetsApp::new(home.clone());
-    let mut harness = mount(app.clone());
+    let mut t = Tester::mount(app.clone());
     let handle = home.handle();
     assert!(handle.is_mounted(), "the navigator must be in the tree");
     assert_eq!(
@@ -258,7 +261,7 @@ pub(crate) fn home_is_seeded_once_as_the_root_route() {
 
     // A rebuild of the same app must not re-seed: seeding lives in
     // `create_state`, which runs once per element lifetime.
-    harness.swap_root(app);
+    t.replace_root(app);
     assert!(
         home.handle().is_same(&handle),
         "the shell kept its navigator"
@@ -268,6 +271,7 @@ pub(crate) fn home_is_seeded_once_as_the_root_route() {
         1,
         "a rebuild must not re-seed the home route"
     );
+    t.finish();
 }
 
 #[test]
@@ -279,7 +283,7 @@ pub(crate) fn builder_only_app_receives_no_routing_and_supplies_the_subtree() {
     let received_none = Rc::new(RefCell::new(None::<bool>));
     let received = Rc::clone(&received_none);
     let (probe, captured) = capture(|_ctx| true);
-    mount(WidgetsApp::with_builder(move |_ctx, child| {
+    let t = Tester::mount(WidgetsApp::with_builder(move |_ctx, child| {
         *received.borrow_mut() = Some(child.is_none());
         probe.clone().boxed()
     }));
@@ -292,4 +296,5 @@ pub(crate) fn builder_only_app_receives_no_routing_and_supplies_the_subtree() {
         captured_value(&captured).is_some(),
         "the builder's subtree must mount"
     );
+    t.finish();
 }

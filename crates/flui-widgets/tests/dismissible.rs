@@ -2,12 +2,9 @@
 //! the finger's speed.
 //!
 //! The drags and their releases are played through the scenario tester.
-//! `dismissal_updates_follow_owner_lifetime` stays on the frame loop of the old harness: it hands
-//! the frame a callback of its own beside the updates, and reads the panic of a late destructor
-//! without failing on it.
-use crate::common::{Registry, in_window, lay_out_animated, tight};
-use flui_animation::Vsync;
+use crate::common::{Registry, in_window, mounted_views};
 use flui_foundation::geometry::{Rect, Size};
+use flui_interaction::ids::PointerId;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
@@ -61,270 +58,321 @@ impl Drop for UpdateCapture {
     }
 }
 
-#[test]
-pub(crate) fn dismissal_updates_follow_owner_lifetime() {
+mod dismissal_updates_follow_owner_lifetime {
+    use super::{UpdateDelivery, updates_follow_owner_lifetime};
+
+    #[test]
+    fn ordered() {
+        updates_follow_owner_lifetime(UpdateDelivery::Ordered);
+    }
+
+    #[test]
+    fn replaced() {
+        updates_follow_owner_lifetime(UpdateDelivery::Replaced);
+    }
+
+    #[test]
+    fn unmounted() {
+        updates_follow_owner_lifetime(UpdateDelivery::Unmounted);
+    }
+
+    #[test]
+    fn capture_replacement() {
+        updates_follow_owner_lifetime(UpdateDelivery::CaptureReplacement);
+    }
+
+    #[test]
+    fn capture_unmounted() {
+        updates_follow_owner_lifetime(UpdateDelivery::CaptureUnmounted);
+    }
+
+    #[test]
+    fn capture_unmounted_competing() {
+        updates_follow_owner_lifetime(UpdateDelivery::CaptureUnmountedCompeting);
+    }
+
+    #[test]
+    fn panicking() {
+        updates_follow_owner_lifetime(UpdateDelivery::Panicking);
+    }
+}
+
+/// A mouse takes the card at 20 and carries it to 100, with no frame between: the contact it holds.
+fn drag_between_frames(t: &mut Tester, contact: u64) -> PointerId {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
+
+    let mouse = PointerId::try_from(contact).expect("nonzero contact");
+    let at = |x| Offset::new(x, 20.0);
+    t.platform().pointer(
+        make_down_event_for_id(mouse, at(20.0), PointerKind::Mouse).expect("a finite place"),
+    );
+    for x in [40.0, 60.0, 80.0, 100.0] {
+        t.platform().pointer(
+            make_move_event_for_id(mouse, at(x), PointerKind::Mouse).expect("a finite place"),
+        );
+    }
+    mouse
+}
+
+fn updates_follow_owner_lifetime(delivery: UpdateDelivery) {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_view::{SignalWriteExt, ViewExt};
     use flui_widgets::SizedBox;
     use std::cell::RefCell;
 
-    for delivery in [
-        UpdateDelivery::Ordered,
-        UpdateDelivery::Replaced,
-        UpdateDelivery::Unmounted,
-        UpdateDelivery::CaptureReplacement,
-        UpdateDelivery::CaptureUnmounted,
-        UpdateDelivery::CaptureUnmountedCompeting,
-        UpdateDelivery::Panicking,
-    ] {
-        let generation = Rc::new(Cell::new(1_u32));
-        let show = Rc::new(Cell::new(true));
-        let delivered = Rc::new(RefCell::new(Vec::new()));
-        let first = Rc::new(Cell::new(true));
-        let retired = Rc::new(Cell::new(0));
-        let capture = matches!(
-            delivery,
-            UpdateDelivery::CaptureReplacement
-                | UpdateDelivery::CaptureUnmounted
-                | UpdateDelivery::CaptureUnmountedCompeting
-        )
-        .then(|| Rc::new(UpdateCapture(Rc::clone(&retired))));
-        let reach = capture
-            .as_ref()
-            .map_or_else(std::rc::Weak::new, Rc::downgrade);
-        let probe = {
-            let generation = Rc::clone(&generation);
-            let show = Rc::clone(&show);
+    let generation = Rc::new(Cell::new(1_u32));
+    let show = Rc::new(Cell::new(true));
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let first = Rc::new(Cell::new(true));
+    let retired = Rc::new(Cell::new(0));
+    let capture = matches!(
+        delivery,
+        UpdateDelivery::CaptureReplacement
+            | UpdateDelivery::CaptureUnmounted
+            | UpdateDelivery::CaptureUnmountedCompeting
+    )
+    .then(|| Rc::new(UpdateCapture(Rc::clone(&retired))));
+    let reach = capture
+        .as_ref()
+        .map_or_else(std::rc::Weak::new, Rc::downgrade);
+    let probe = {
+        let generation = Rc::clone(&generation);
+        let show = Rc::clone(&show);
+        let delivered = Rc::clone(&delivered);
+        let first = Rc::clone(&first);
+        SignalProbe::new(move |ProbeSignals { count, .. }| {
+            if !show.get() {
+                return SizedBox::shrink().boxed();
+            }
+            let generation = generation.get();
+            let capture = (generation == 1).then(|| reach.upgrade()).flatten();
             let delivered = Rc::clone(&delivered);
             let first = Rc::clone(&first);
-            SignalProbe::new(move |ProbeSignals { count, .. }| {
-                if !show.get() {
-                    return SizedBox::shrink().boxed();
-                }
-                let generation = generation.get();
-                let capture = (generation == 1).then(|| reach.upgrade()).flatten();
-                let delivered = Rc::clone(&delivered);
-                let first = Rc::clone(&first);
-                Dismissible::new(crate::common::dismiss_alternatives(), ColoredBox::new(CARD))
-                    .direction(DismissDirection::Horizontal)
-                    .on_update(move |ctx, details| {
-                        let _keep_alive = &capture;
-                        assert!(
-                            !first.replace(false) || !matches!(delivery, UpdateDelivery::Panicking),
-                            "intentional dismissal update panic"
-                        );
-                        delivered.borrow_mut().push((generation, details.progress));
-                        count
-                            .update(ctx, |value| *value += 1)
-                            .expect("update callback has a live writable signal");
-                    })
-                    .boxed()
-            })
-        };
-        let vsync = Vsync::new();
-        // A new root view is how the scope hands its probe to build again.
-        let root = || VsyncScope::new(vsync.clone(), probe.view());
-        let mut app = lay_out_animated(root(), tight(200.0, 200.0), vsync.clone());
-        drop(capture);
-        app.dispatch_pointer_down_with_kind(
-            20.0,
-            20.0,
-            flui_interaction::events::PointerKind::Mouse,
-        );
-        for x in [40.0, 60.0, 80.0, 100.0] {
-            app.dispatch_pointer_move_after(x, 20.0, Duration::from_millis(10));
-        }
-        assert!(delivered.borrow().is_empty(), "updates wait for the frame");
-        assert_eq!(probe.value(), Ok(0));
-        let sibling_retired = Rc::new(Cell::new(0));
-        let healthy_tail = Rc::new(Cell::new(false));
-        if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
-            let sibling = Rc::clone(&sibling_retired);
-            app.post_frame_handle()
-                .schedule(move |_| {
-                    sibling.set(sibling.get() + 1);
-                    panic!("competing post-frame callback panic");
+            Dismissible::new(crate::common::dismiss_alternatives(), ColoredBox::new(CARD))
+                .direction(DismissDirection::Horizontal)
+                .on_update(move |ctx, details| {
+                    let _keep_alive = &capture;
+                    assert!(
+                        !first.replace(false) || !matches!(delivery, UpdateDelivery::Panicking),
+                        "intentional dismissal update panic"
+                    );
+                    delivered.borrow_mut().push((generation, details.progress));
+                    count
+                        .update(ctx, |value| *value += 1)
+                        .expect("update callback has a live writable signal");
                 })
-                .expect("sibling callback is accepted");
-            let healthy = Rc::clone(&healthy_tail);
-            app.post_frame_handle()
-                .schedule(move |_| healthy.set(true))
-                .expect("healthy callback tail is accepted");
+                .boxed()
+        })
+    };
+    // A new root view is how the scope hands its probe to build again.
+    let root = || probe.view();
+    let mut t = in_window(root(), 200, 200);
+    drop(capture);
+    let mouse = drag_between_frames(&mut t, 1);
+    assert!(delivered.borrow().is_empty(), "updates wait for the frame");
+    assert_eq!(probe.value(), Ok(0));
+    let sibling_retired = Rc::new(Cell::new(0));
+    let healthy_tail = Rc::new(Cell::new(false));
+    if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
+        let sibling = Rc::clone(&sibling_retired);
+        t.platform()
+            .post_frame_handle()
+            .schedule(move |_| {
+                sibling.set(sibling.get() + 1);
+                panic!("competing post-frame callback panic");
+            })
+            .expect("sibling callback is accepted");
+        let healthy = Rc::clone(&healthy_tail);
+        t.platform()
+            .post_frame_handle()
+            .schedule(move |_| healthy.set(true))
+            .expect("healthy callback tail is accepted");
+    }
+    match delivery {
+        UpdateDelivery::Ordered => {
+            t.pump();
         }
-        match delivery {
-            UpdateDelivery::Ordered => app.tick(),
-            UpdateDelivery::Replaced => {
+        UpdateDelivery::Replaced => {
+            generation.set(2);
+            t.replace_root(root());
+        }
+        UpdateDelivery::Unmounted => {
+            show.set(false);
+            t.replace_root(root());
+        }
+        UpdateDelivery::Panicking => {
+            let result = flui_foundation::panic::catch(|| {
+                t.pump();
+            });
+            assert!(result.is_err(), "the first callback's panic propagates");
+            t.pump();
+        }
+        UpdateDelivery::CaptureReplacement
+        | UpdateDelivery::CaptureUnmounted
+        | UpdateDelivery::CaptureUnmountedCompeting => {
+            if matches!(delivery, UpdateDelivery::CaptureReplacement) {
                 generation.set(2);
-                app.pump_widget(root());
-            }
-            UpdateDelivery::Unmounted => {
+            } else {
                 show.set(false);
-                app.pump_widget(root());
             }
-            UpdateDelivery::Panicking => {
-                let result = flui_foundation::panic::catch(|| app.tick());
-                assert!(result.is_err(), "the first callback's panic propagates");
-                app.tick();
-            }
-            UpdateDelivery::CaptureReplacement
-            | UpdateDelivery::CaptureUnmounted
-            | UpdateDelivery::CaptureUnmountedCompeting => {
-                if matches!(delivery, UpdateDelivery::CaptureReplacement) {
-                    generation.set(2);
-                } else {
-                    show.set(false);
-                }
-                let (result, log) = flui_testing::log_capture::capture(|| {
-                    flui_foundation::panic::catch(|| {
-                        app.pump_widget(root());
-                    })
-                });
-                let reports: Vec<_> = log
-                    .records()
-                    .iter()
-                    .filter(|record| {
-                        record.message
-                            == "lifecycle panic contained; frame continued for this presentation"
-                    })
-                    .collect();
-                if matches!(delivery, UpdateDelivery::CaptureReplacement) {
-                    result.expect("lifecycle substitution completes the frame");
-                    assert_eq!(
-                        reports.len(),
-                        1,
-                        "capture retirement is reported once: {log}"
-                    );
-                    assert_eq!(
-                        reports[0].field("panic_message"),
-                        Some("intentional dismissal capture retirement panic"),
-                        "capture retirement remains the authoritative failure: {log}"
-                    );
-                    assert_eq!(reports[0].field("hook"), Some("Update"));
-                } else if matches!(delivery, UpdateDelivery::CaptureUnmounted) {
-                    // The unmounted view is the capture's last holder, and is freed once the
-                    // frame is out: its destructor fails no frame (ADR-0541 §4).
-                    result.expect("a late destructor stops no frame");
-                    assert!(reports.is_empty(), "no lifecycle hook failed: {log}");
-                    let late = app.take_destructor_panics();
-                    let [panic] = late.as_slice() else {
-                        panic!("it is reported once: {late:?}");
-                    };
-                    assert!(panic.destroyed.contains("Dismissible"), "{panic}");
-                    assert_eq!(
-                        panic.message,
-                        "intentional dismissal capture retirement panic"
-                    );
-                } else {
-                    // Queued updates own the retired event source until their final post-frame
-                    // callback drops it. The updates are accepted when the frame publishes the
-                    // moves, after the competing sibling: the sibling fails first and the
-                    // updates are its accepted tail.
-                    let payload = result.expect_err("the sibling's panic propagates");
-                    assert_eq!(payload.text(), Some("competing post-frame callback panic"));
-                    assert!(
-                        reports.is_empty(),
-                        "unmount did not substitute an actor: {log}"
-                    );
-                }
+            let (result, log) = flui_testing::log_capture::capture(|| {
+                flui_foundation::panic::catch(|| {
+                    t.replace_root(root());
+                })
+            });
+            let reports: Vec<_> = log
+                .records()
+                .iter()
+                .filter(|record| {
+                    record.message
+                        == "lifecycle panic contained; frame continued for this presentation"
+                })
+                .collect();
+            if matches!(delivery, UpdateDelivery::CaptureReplacement) {
+                result.expect("lifecycle substitution completes the frame");
                 assert_eq!(
-                    app.count_elements_by_view_type::<Dismissible>(),
-                    0,
-                    "the retired or substituted actor cannot deliver accepted updates: {log}"
+                    reports.len(),
+                    1,
+                    "capture retirement is reported once: {log}"
                 );
-                if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
-                    assert_eq!(sibling_retired.get(), 1);
-                    assert_eq!(retired.get(), 0, "first failure precedes its accepted tail");
-                    assert!(!healthy_tail.get());
-                    let result = flui_foundation::panic::catch(|| app.tick());
-                    let payload = result.expect_err("the accepted updates run on the next frame");
-                    assert_eq!(
-                        payload.text(),
-                        Some("intentional dismissal capture retirement panic")
-                    );
-                    assert!(
-                        healthy_tail.get(),
-                        "the healthy tail accepted before the updates ran"
-                    );
-                }
-                assert_eq!(retired.get(), 1, "the last capture retires exactly once");
-                app.tick();
-                if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
-                    assert!(
-                        healthy_tail.get(),
-                        "healthy accepted work survives both failures"
-                    );
-                }
+                assert_eq!(
+                    reports[0].field("panic_message"),
+                    Some("intentional dismissal capture retirement panic"),
+                    "capture retirement remains the authoritative failure: {log}"
+                );
+                assert_eq!(reports[0].field("hook"), Some("Update"));
+            } else if matches!(delivery, UpdateDelivery::CaptureUnmounted) {
+                // The unmounted view is the capture's last holder, and is freed once the
+                // frame is out: its destructor fails no frame (ADR-0541 §4).
+                result.expect("a late destructor stops no frame");
+                assert!(reports.is_empty(), "no lifecycle hook failed: {log}");
+                let late = t.take_destructor_panics();
+                let [panic] = late.as_slice() else {
+                    panic!("it is reported once: {late:?}");
+                };
+                assert!(panic.destroyed.contains("Dismissible"), "{panic}");
+                assert_eq!(
+                    panic.message,
+                    "intentional dismissal capture retirement panic"
+                );
+            } else {
+                // Queued updates own the retired event source until their final post-frame
+                // callback drops it. The updates are accepted when the frame publishes the
+                // moves, after the competing sibling: the sibling fails first and the
+                // updates are its accepted tail.
+                let payload = result.expect_err("the sibling's panic propagates");
+                assert_eq!(payload.text(), Some("competing post-frame callback panic"));
+                assert!(
+                    reports.is_empty(),
+                    "unmount did not substitute an actor: {log}"
+                );
+            }
+            assert_eq!(
+                mounted_views::<Dismissible>(&mut t),
+                0,
+                "the retired or substituted actor cannot deliver accepted updates: {log}"
+            );
+            if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
+                assert_eq!(sibling_retired.get(), 1);
+                assert_eq!(retired.get(), 0, "first failure precedes its accepted tail");
+                assert!(!healthy_tail.get());
+                let result = flui_foundation::panic::catch(|| {
+                    t.pump();
+                });
+                let payload = result.expect_err("the accepted updates run on the next frame");
+                assert_eq!(
+                    payload.text(),
+                    Some("intentional dismissal capture retirement panic")
+                );
+                assert!(
+                    healthy_tail.get(),
+                    "the healthy tail accepted before the updates ran"
+                );
+            }
+            assert_eq!(retired.get(), 1, "the last capture retires exactly once");
+            t.pump();
+            if matches!(delivery, UpdateDelivery::CaptureUnmountedCompeting) {
+                assert!(
+                    healthy_tail.get(),
+                    "healthy accepted work survives both failures"
+                );
             }
         }
-        let expected: &[f64] = match delivery {
-            UpdateDelivery::Unmounted
-            | UpdateDelivery::CaptureReplacement
+    }
+    let expected: &[f64] = match delivery {
+        UpdateDelivery::Unmounted
+        | UpdateDelivery::CaptureReplacement
+        | UpdateDelivery::CaptureUnmounted
+        | UpdateDelivery::CaptureUnmountedCompeting => &[],
+        UpdateDelivery::Panicking => &[0.2, 0.3, 0.4],
+        _ => &[0.1, 0.2, 0.3, 0.4],
+    };
+    let actual = delivered.borrow();
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "accepted updates remain ordered: {actual:?}"
+    );
+    for ((callback, progress), expected) in actual.iter().zip(expected) {
+        assert_eq!(
+            *callback,
+            if matches!(
+                delivery,
+                UpdateDelivery::Replaced | UpdateDelivery::CaptureReplacement
+            ) {
+                2
+            } else {
+                1
+            }
+        );
+        assert!(
+            (progress - expected).abs() < 1e-9,
+            "progress {progress}, expected {expected}"
+        );
+    }
+    assert_eq!(
+        probe.value(),
+        Ok(expected.len() as u32),
+        "each update has a writable EventContext"
+    );
+    drop(actual);
+    if matches!(
+        delivery,
+        UpdateDelivery::CaptureReplacement
             | UpdateDelivery::CaptureUnmounted
-            | UpdateDelivery::CaptureUnmountedCompeting => &[],
-            UpdateDelivery::Panicking => &[0.2, 0.3, 0.4],
-            _ => &[0.1, 0.2, 0.3, 0.4],
-        };
+            | UpdateDelivery::CaptureUnmountedCompeting
+    ) {
+        generation.set(2);
+        show.set(true);
+        t.replace_root(root());
+        t.platform()
+            .pointer(flui_interaction::events::make_cancel_event_for_id(
+                mouse,
+                flui_interaction::events::PointerKind::Mouse,
+            ));
+        drag_between_frames(&mut t, 2);
+        t.pump();
         let actual = delivered.borrow();
         assert_eq!(
             actual.len(),
-            expected.len(),
-            "accepted updates remain ordered: {actual:?}"
+            4,
+            "fresh input works after capture retirement"
         );
-        for ((callback, progress), expected) in actual.iter().zip(expected) {
-            assert_eq!(
-                *callback,
-                if matches!(
-                    delivery,
-                    UpdateDelivery::Replaced | UpdateDelivery::CaptureReplacement
-                ) {
-                    2
-                } else {
-                    1
-                }
-            );
-            assert!(
-                (progress - expected).abs() < 1e-9,
-                "progress {progress}, expected {expected}"
-            );
+        for ((callback, progress), expected) in actual.iter().zip([0.1, 0.2, 0.3, 0.4]) {
+            assert_eq!(*callback, 2, "only the remounted callback receives input");
+            assert!((progress - expected).abs() < 1e-9);
         }
-        assert_eq!(
-            probe.value(),
-            Ok(expected.len() as u32),
-            "each update has a writable EventContext"
-        );
-        drop(actual);
-        if matches!(
-            delivery,
-            UpdateDelivery::CaptureReplacement
-                | UpdateDelivery::CaptureUnmounted
-                | UpdateDelivery::CaptureUnmountedCompeting
-        ) {
-            generation.set(2);
-            show.set(true);
-            app.pump_widget(root());
-            app.dispatch_pointer_cancel();
-            app.dispatch_pointer_down_with_kind(
-                20.0,
-                20.0,
-                flui_interaction::events::PointerKind::Mouse,
-            );
-            for x in [40.0, 60.0, 80.0, 100.0] {
-                app.dispatch_pointer_move_after(x, 20.0, Duration::from_millis(10));
-            }
-            app.tick();
-            let actual = delivered.borrow();
-            assert_eq!(
-                actual.len(),
-                4,
-                "fresh input works after capture retirement"
-            );
-            for ((callback, progress), expected) in actual.iter().zip([0.1, 0.2, 0.3, 0.4]) {
-                assert_eq!(*callback, 2, "only the remounted callback receives input");
-                assert!((progress - expected).abs() < 1e-9);
-            }
-            assert_eq!(probe.value(), Ok(4));
-            assert_eq!(retired.get(), 1, "recovery cannot retire the capture again");
-        }
+        assert_eq!(probe.value(), Ok(4));
+        assert_eq!(retired.get(), 1, "recovery cannot retire the capture again");
+    }
+    if matches!(
+        delivery,
+        UpdateDelivery::Panicking | UpdateDelivery::CaptureUnmountedCompeting
+    ) {
+        t.finish_unchecked("a callback of the test panicked out of a step");
+    } else {
+        t.finish();
     }
 }
 

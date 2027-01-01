@@ -1437,3 +1437,41 @@ fn an_identifier_on_a_lifted_and_a_published_node_blames_the_lifted_one_alone() 
     drop(missed);
     t.finish();
 }
+
+/// A window with text services says that a field takes input and what the field is, as one whose
+/// input method is only told of it does, and the services reach the field's own text.
+#[test]
+fn text_services_edit_the_focused_field_through_its_store() {
+    use flui_interaction::focus::FocusNode;
+    use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming, SelectionUi};
+    use flui_testing::text_store_host::StoreHostCall;
+    use flui_widgets::{EditableText, Semantics, TextEditingController};
+
+    let controller = TextEditingController::with_text("a");
+    let node = FocusNode::with_debug_label("field");
+    let mut t = Tester::mount_in(
+        Semantics::new()
+            .label("Name")
+            .child(EditableText::new(controller.clone(), Rc::clone(&node))),
+        TestWindow::new(WindowSpec::default()).text_services(SelectionUi::Field),
+    );
+    assert!(!t.platform().takes_text(), "no field has the focus");
+    assert_eq!(t.platform().text_field_status(), None);
+
+    let _ = node.request_focus();
+    t.pump();
+    assert!(t.platform().takes_text());
+    let services = t.platform().text_services();
+    assert_eq!(services.calls().last(), Some(&StoreHostCall::Focus));
+    let store = services.focused_store().expect("the field is served");
+    assert_eq!(t.platform().text_field_status(), Some(store.status()));
+    let outcome = store.request_lock(
+        LockGrant::read_write(|session| {
+            session.insert_at_selection("日").expect("in range");
+        }),
+        LockTiming::Sync,
+    );
+    assert_eq!(outcome, Ok(LockOutcome::Granted));
+    assert_eq!(controller.text(), "a日");
+    t.finish();
+}

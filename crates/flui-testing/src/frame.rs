@@ -40,7 +40,7 @@ use std::panic::Location;
 use flui_foundation::generation::SlotName;
 use flui_foundation::geometry::{Matrix4, RRect, Rect};
 use flui_foundation::{ElementId, PopupId, RenderId};
-use flui_layer::{SceneBackground, TrackTime};
+use flui_layer::{Layer, SceneBackground, TrackTime};
 use flui_painting::paint::{Clip, ImageFilter};
 use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
@@ -172,6 +172,25 @@ where
                 .host()
                 .and_then(|host| host.sink().layer_tree()),
         )
+    }
+
+    /// What `read` takes of each layer of the scene the window presented last, depth first: for what a
+    /// layer holds that has no read of its own here. A layer is read as it was composited; where one is
+    /// on a track, its own read ([`transforms`](Self::transforms), [`opacities`](Self::opacities))
+    /// says where that stands. Empty when no scene was presented.
+    #[must_use]
+    pub fn read_layers<T>(&self, mut read: impl FnMut(&Layer) -> Option<T>) -> Vec<T> {
+        let host = self.tester.connection().host();
+        host.and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| {
+                let mut taken = Vec::new();
+                let mut left = vec![tree.root()];
+                while let Some(id) = left.pop() {
+                    taken.extend(tree.layer(id).and_then(&mut read));
+                    left.extend(tree.children(id).unwrap_or_default().iter().rev());
+                }
+                taken
+            })
     }
 
     /// The matrix of every transform layer of the scene the window presented last, depth first,

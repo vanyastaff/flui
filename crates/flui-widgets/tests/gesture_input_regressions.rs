@@ -12,7 +12,6 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
 use flui_platform::TargetPlatform;
-use flui_platform::input::pointer::PointerButton;
 use flui_platform::text::store::SelectionUi;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerButton as WireButton;
@@ -29,8 +28,6 @@ use flui_widgets::{
     TextEditingController, Transform, ValueListenableBuilder, WidgetStates, WidgetStatesController,
     WidgetsApp,
 };
-
-use crate::common::harness::{mount, mount_with_selection_ui_on};
 
 #[test]
 fn selection_area_no_menu_mid_secondary_click_preserves_secondary_tap() {
@@ -205,25 +202,27 @@ fn editable_text_ignores_back_forward_buttons_and_ends_drag_on_chorded_primary_r
     {
         let controller = TextEditingController::with_text("alpha beta gamma");
         let focus = FocusNode::with_debug_label("back button field");
-        let mut harness = mount(
+        let mut t = Tester::mount(crate::common::named_field(
             SizedBox::new(300.0, 40.0).child(
                 EditableText::new(controller.clone(), Rc::clone(&focus))
                     .text_style(TextStyle::default().with_font_size(16.0)),
             ),
-        );
+        ));
         let _ = focus.request_focus();
         controller.set_caret_byte_offset(0);
-        harness.tick();
+        t.pump();
 
-        harness.dispatch_pointer_down_with_button(80.0, 12.0, PointerButton::BACK);
-        harness.dispatch_pointer_up(80.0, 12.0);
-        harness.tick();
+        let mouse = HeldPointer::mouse();
+        mouse.press_button(&mut t, LogicalPoint::new(80.0, 12.0), WireButton::Back);
+        mouse.release_button(&mut t, WireButton::Back);
+        t.pump();
 
         assert_eq!(
             controller.selection(),
             0..0,
             "BACK mouse button must not move caret or select text"
         );
+        t.finish();
     }
 
     // Subcase B: releasing PRIMARY while SECONDARY is held must end selection drag.
@@ -277,7 +276,7 @@ fn editable_text_platform_selection_takeover_clears_drag_before_read_only_toggle
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let read_only_view = Rc::clone(&read_only);
 
-    let mut harness = mount_with_selection_ui_on(
+    let mut t = Tester::mount_in(
         ValueListenableBuilder::new(Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>, {
             let controller = controller.clone();
             let focus = Rc::clone(&focus);
@@ -291,37 +290,39 @@ fn editable_text_platform_selection_takeover_clears_drag_before_read_only_toggle
                     .boxed()
             }
         }),
-        TargetPlatform::iOS,
-        SelectionUi::Platform,
+        TestWindow::new(WindowSpec::new(300, 40).platform(TargetPlatform::iOS))
+            .text_services(SelectionUi::Platform),
     );
-    harness.tick();
+    t.pump();
 
     // Pointer Down focuses the field, activating platform_selection mid-press.
-    harness.dispatch_pointer_down(2.0, 12.0);
-    harness.tick();
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, LogicalPoint::new(2.0, 12.0));
+    t.pump();
     assert!(
         focus.has_primary_focus(),
         "precondition: down focused the field"
     );
-    harness.dispatch_pointer_up(2.0, 12.0);
-    harness.tick();
+    mouse.release(&mut t);
+    t.pump();
 
     // Toggle read_only(true) while focused so platform_selection turns off and
     // the field's own pointer handlers return.
     read_only.set(true);
     rebuild.notify();
-    harness.tick();
+    t.pump();
     controller.set_caret_byte_offset(0);
-    harness.tick();
+    t.pump();
 
     // A fresh press at the right end of the text must move the caret (not deadlocked).
-    harness.dispatch_pointer_down(200.0, 12.0);
-    harness.dispatch_pointer_up(200.0, 12.0);
-    harness.tick();
+    mouse.press(&mut t, LogicalPoint::new(200.0, 12.0));
+    mouse.release(&mut t);
+    t.pump();
     assert!(
         controller.caret_byte_offset() > 0,
         "pointer input must not be deadlocked by stale selection_drag after PlatformSelection takeover"
     );
+    t.finish();
 }
 
 #[test]

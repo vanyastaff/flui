@@ -314,3 +314,56 @@ pub fn drawn_image_sizes(
         })
         .collect()
 }
+
+/// A field in a window whose input method reads and edits it through its store, as the text
+/// services of Windows, macOS and iOS do. `platform` is the one whose conventions it follows.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn served_on(
+    view: impl flui_view::IntoView,
+    platform: impl Into<Option<flui_platform::TargetPlatform>>,
+) -> flui_testing::scenario::Tester {
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+
+    let mut spec = WindowSpec::default();
+    if let Some(platform) = platform.into() {
+        spec = spec.platform(platform);
+    }
+    let window =
+        TestWindow::new(spec).text_services(flui_platform::text::store::SelectionUi::Field);
+    Tester::mount_in(view, window)
+}
+
+/// [`served_on`], in a window that follows no platform's conventions.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn served(view: impl flui_view::IntoView) -> flui_testing::scenario::Tester {
+    served_on(view, None)
+}
+
+/// Whether the last frame drew `text` as a text of its own.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+pub fn shows(t: &mut flui_testing::scenario::Tester, text: &str) -> bool {
+    !texts_at(t, text).is_empty()
+}
+
+/// `field` with a name, as an application gives each of its fields one.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn named_field(field: impl flui_view::IntoView) -> flui_widgets::Semantics {
+    flui_widgets::Semantics::new().label("Field").child(field)
+}
