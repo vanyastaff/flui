@@ -27,6 +27,8 @@ mod build_totals;
 mod child_payload_recovery;
 #[path = "child_views.rs"]
 mod child_views;
+#[path = "computed_values.rs"]
+mod computed_values;
 #[path = "creation_site.rs"]
 mod creation_site;
 #[path = "dense_reconcile_containment.rs"]

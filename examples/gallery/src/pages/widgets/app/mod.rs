@@ -8,6 +8,7 @@ mod inherited_theme_capture;
 mod keep_screen_on;
 mod map;
 mod native_view;
+mod signal_builder;
 mod video_view;
 mod web_view;
 
@@ -24,6 +25,7 @@ const PAGES: &[&Page] = &[
     &inherited_theme_capture::PAGE,
     &map::PAGE,
     &native_view::PAGE,
+    &signal_builder::PAGE,
     &web_view::PAGE,
     &video_view::PAGE,
 ];

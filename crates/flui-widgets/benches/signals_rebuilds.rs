@@ -250,7 +250,7 @@ impl StatelessView for ListB {
 }
 
 /// B: the form root reads nothing; each field subscribes individually. The
-/// "Save" cell reads every field (a derived value is ADR-0075's subject), so
+/// "Save" cell reads every field itself, with no computed value (ADR-0640), so
 /// it rebuilds on any keystroke in both variants.
 #[derive(Clone, Debug, StatelessView)]
 struct FormB {

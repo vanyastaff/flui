@@ -339,6 +339,15 @@ impl Ledger {
             .and_then(|source| source.value.as_ref())
     }
 
+    /// Puts `value` in place of what the source at `index` holds, which the caller drops outside
+    /// the graph borrow.
+    pub(super) fn replace_value(&mut self, index: u32, value: SourceValue) -> Option<SourceValue> {
+        self.sources
+            .get_mut(index as usize)
+            .filter(|source| source.live)
+            .and_then(|source| source.value.replace(value))
+    }
+
     /// The owner of the source at `index`.
     pub(super) fn owner(&self, index: u32) -> Option<ElementId> {
         self.sources
