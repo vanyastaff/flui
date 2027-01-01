@@ -434,6 +434,7 @@ impl Reactive {
             return Err((SignalError::OwnerClosed, value));
         }
         if let Some(computed) = inner.running_compute() {
+            drop(inner);
             tracing::warn!(
                 target: "flui.signals",
                 ?computed,
@@ -1187,6 +1188,7 @@ impl Reactive {
         let inner = self.inner.borrow();
         self.check(&inner, slot)?;
         if let Some(computed) = inner.running_compute() {
+            drop(inner);
             tracing::warn!(
                 target: "flui.signals",
                 slot = ?slot,

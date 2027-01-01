@@ -70,13 +70,19 @@ the ledger, which wakes its readers in that same fan-out.
 ### §3 What the closure may do, and what its failure does
 
 The closure, `PartialEq` and the destructors run with nothing of the graph borrowed. A write or a
-creation inside it is `SignalError::WrittenDuringCompute` or `CreatedDuringCompute`, in every graph
-of the UI runtime. A value that reads itself gets `SignalError::Reentrant`.
+creation from any of them is `SignalError::WrittenDuringCompute` or `CreatedDuringCompute`, in every
+graph of the UI runtime: a destructor that wrote a source would make its value run without end. A
+source may be released there; a value keeps no edge to a slot that left.
 
-A run that panics keeps the edges of the last run and adds those it reached. It marks its readers
-once, so each meets the panic in its own build, where an `ErrorView` stands in for it. A read of a
-failed value runs it again. The next result after a failure reaches the readers even when it equals
-the one before the failure. A graph read that panicked subscribes its reader (`read_typed`).
+A value that reads itself gets `SignalError::Reentrant`. A refused read adds no edge, so a closure
+that goes on after that error is not told when the cycle ends.
+
+A run that panics keeps the edges of the last run and joins to them those it reached. It marks its
+readers once, so each meets the panic in its own build, where an `ErrorView` stands in for it. A
+read of a failed value runs it again. The next result after a failure reaches the readers even when
+it equals the one before the failure. A graph read that panicked subscribes its reader
+(`read_typed`). A panic of the old value's destructor in the drain is logged, since the new value is
+in place and nobody meets it again.
 
 ### §4 One selected key
 

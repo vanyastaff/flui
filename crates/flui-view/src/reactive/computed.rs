@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::panic::{FirstPanic, catch, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, discard_payload};
 use flui_foundation::read_scope::{
     FieldSet, ReadScope, ReadSignal, ReaderSink, ScopeRef, Signal, SignalError, SignalSlot,
 };
@@ -51,7 +51,7 @@ enum State {
 /// One source a computed value read.
 #[derive(Clone, Copy)]
 struct SourceRead {
-    source: u32,
+    source: SignalSlot,
     fields: FieldSet,
     /// Where the source's list of readers names this read.
     at: u32,
@@ -88,7 +88,7 @@ struct Node {
 }
 
 /// What a computed value's run read, in order.
-type ReadList = SmallVec<[(u32, FieldSet); 8]>;
+type ReadList = SmallVec<[(SignalSlot, FieldSet); 8]>;
 
 /// The computed values of one graph and the edges between sources.
 #[derive(Default)]
@@ -97,6 +97,8 @@ pub(super) struct ComputedValues {
     readers: FxHashMap<u32, Readers>,
     /// Values an element reads that a write left behind, for the next fan-out.
     listed: Vec<u32>,
+    /// The number of sources released: what was found by its place before one may have moved.
+    releases: u64,
     /// The number of runs started.
     runs: u64,
 }
@@ -108,6 +110,14 @@ pub(super) enum Listed {
     Nothing,
     /// A computed value waits. `fresh`: none did before.
     Pending { fresh: bool },
+}
+
+/// How far the reads of a value are verified.
+#[derive(Default)]
+struct Progress {
+    read: usize,
+    /// [`ComputedValues::releases`] when `read` was counted.
+    releases: u64,
 }
 
 /// What stands between a value and being current.
@@ -243,7 +253,7 @@ impl ComputedValues {
 
     /// What the value at `index` needs next; `from` is the read to look at first, moved past the
     /// one returned. A value whose reads are all current becomes current.
-    fn next_step(&mut self, index: u32, from: &mut usize) -> Step {
+    fn next_step(&mut self, index: u32, from: &mut Progress) -> Step {
         let Some(node) = self.nodes.get(&index) else {
             return Step::Current;
         };
@@ -253,10 +263,17 @@ impl ComputedValues {
             State::Outdated | State::Failed => return Step::Run,
             State::Unverified => {}
         }
-        while let Some(read) = node.reads.get(*from) {
-            *from += 1;
-            if self.is_behind(read.source) {
-                return Step::Verify(read.source);
+        if from.releases != self.releases {
+            // A source left, and the reads behind it moved.
+            *from = Progress {
+                read: 0,
+                releases: self.releases,
+            };
+        }
+        while let Some(read) = node.reads.get(from.read) {
+            from.read += 1;
+            if self.is_behind(read.source.index()) {
+                return Step::Verify(read.source.index());
             }
         }
         if let Some(node) = self.nodes.get_mut(&index) {
@@ -273,9 +290,9 @@ impl ComputedValues {
         }
     }
 
-    /// A run of `run` read `fields` of the source at `index`.
-    fn note_read(&mut self, run: u64, index: u32, fields: FieldSet, reads: &mut ReadList) {
-        let readers = self.readers.entry(index).or_default();
+    /// The run numbered `run` read `fields` of `source`.
+    fn note_read(&mut self, run: u64, source: SignalSlot, fields: FieldSet, reads: &mut ReadList) {
+        let readers = self.readers.entry(source.index()).or_default();
         if readers.run == run {
             reads[readers.place as usize].1 |= fields;
             return;
@@ -283,33 +300,47 @@ impl ComputedValues {
         readers.run = run;
         readers.place =
             u32::try_from(reads.len()).expect("BUG: a run reads fewer than u32::MAX sources");
-        reads.push((index, fields));
+        reads.push((source, fields));
     }
 
-    /// Makes `reads` what the value at `index` depends on. `keep`: the run did not finish, so
-    /// what the last one read stays too.
-    fn set_reads(&mut self, index: u32, reads: &ReadList, keep: bool) {
+    /// Names each source of `reads` once: a value that was worked out inside the run took the
+    /// marks that hold a second read to the first. `keep`: the run did not finish, so what the
+    /// last one read stays ahead of them.
+    fn join_reads(&mut self, index: u32, reads: &mut ReadList, keep: bool) {
+        self.runs += 1;
+        let run = self.runs;
+        let mut joined = ReadList::new();
+        if keep && let Some(node) = self.nodes.get(&index) {
+            let held: ReadList = node.reads.iter().map(|r| (r.source, r.fields)).collect();
+            for (source, fields) in held {
+                self.note_read(run, source, fields, &mut joined);
+            }
+        }
+        for &(source, fields) in reads.iter() {
+            self.note_read(run, source, fields, &mut joined);
+        }
+        *reads = joined;
+    }
+
+    /// Makes `reads`, each source once, what the value at `index` depends on.
+    fn set_reads(&mut self, index: u32, reads: &ReadList) {
         let Some(node) = self.nodes.get(&index) else {
             return;
         };
-        let same = if keep {
-            node.reads.len()
-        } else {
-            node.reads
-                .iter()
-                .zip(reads)
-                .take_while(|(held, read)| (held.source, held.fields) == **read)
-                .count()
-        };
-        let skipped = if keep { 0 } else { same };
+        let same = node
+            .reads
+            .iter()
+            .zip(reads)
+            .take_while(|(held, read)| (held.source, held.fields) == **read)
+            .count();
         while self.nodes.get(&index).is_some_and(|n| n.reads.len() > same) {
             self.drop_last_read(index);
         }
-        for &(source, fields) in &reads[skipped..] {
+        for &(source, fields) in &reads[same..] {
             let Some(node) = self.nodes.get_mut(&index) else {
                 return;
             };
-            let list = &mut self.readers.entry(source).or_default().list;
+            let list = &mut self.readers.entry(source.index()).or_default().list;
             let place = |len: usize| {
                 u32::try_from(len).expect("BUG: a graph holds fewer than u32::MAX reads")
             };
@@ -332,7 +363,7 @@ impl ComputedValues {
         let Some(read) = self.nodes.get_mut(&index).and_then(|n| n.reads.pop()) else {
             return;
         };
-        let Some(readers) = self.readers.get_mut(&read.source) else {
+        let Some(readers) = self.readers.get_mut(&read.source.index()) else {
             return;
         };
         readers.list.swap_remove(read.at as usize);
@@ -343,10 +374,10 @@ impl ComputedValues {
         }
         if self
             .readers
-            .get(&read.source)
+            .get(&read.source.index())
             .is_some_and(|readers| readers.list.is_empty())
         {
-            self.readers.remove(&read.source);
+            self.readers.remove(&read.source.index());
         }
     }
 
@@ -354,6 +385,7 @@ impl ComputedValues {
     /// they are, as its elements do; a computed value gives its closure back, for the caller to
     /// drop outside the graph's borrow.
     pub(super) fn release(&mut self, index: u32) -> Option<Compute> {
+        self.releases += 1;
         if let Some(readers) = self.readers.remove(&index) {
             for reader in readers.list {
                 self.forget_read(reader);
@@ -377,7 +409,7 @@ impl ComputedValues {
         let at = reader.at as usize;
         node.reads.swap_remove(at);
         if let Some(moved) = node.reads.get(at).copied()
-            && let Some(readers) = self.readers.get_mut(&moved.source)
+            && let Some(readers) = self.readers.get_mut(&moved.source.index())
         {
             readers.list[moved.at as usize].at = reader.at;
         }
@@ -424,7 +456,7 @@ impl ReaderSink for RunReads<'_> {
         if self.graph.check(&inner, slot).is_ok() {
             inner
                 .computed
-                .note_read(self.run, slot.index(), fields, &mut self.reads.borrow_mut());
+                .note_read(self.run, slot, fields, &mut self.reads.borrow_mut());
         }
     }
 }
@@ -524,7 +556,7 @@ impl Reactive {
     ///
     /// [`SignalError::Reentrant`] when its own closure is what asks.
     pub(super) fn bring_up_to_date(&self, index: u32) -> Result<(), SignalError> {
-        let mut from = 0;
+        let mut from = Progress::default();
         loop {
             let step = self.inner.borrow_mut().computed.next_step(index, &mut from);
             match step {
@@ -542,7 +574,7 @@ impl Reactive {
                         self.inner.borrow_mut().computed.set_outdated(index);
                     }
                     if let Err(caught) = verified {
-                        discard_payload(caught.into_payload());
+                        self.leave_to_readers(source, caught);
                     }
                 }
             }
@@ -554,19 +586,27 @@ impl Reactive {
     /// leaves the old value and marks the readers once, so that each meets the panic in its own
     /// build or run; a later change of a source runs it again.
     fn run_compute(&self, index: u32) {
-        let (slot, compute, held, was_told, run) = {
+        let (slot, compute, held, was_told, run, releases) = {
             let mut inner = self.inner.borrow_mut();
             let Some(held) = inner.ledger.value(index).cloned() else {
                 return;
             };
             inner.computed.runs += 1;
             let run = inner.computed.runs;
+            let releases = inner.computed.releases;
             let Some(node) = inner.computed.nodes.get_mut(&index) else {
                 return;
             };
             let was_told = node.state == State::Failed;
             node.state = State::Running;
-            (node.slot, Rc::clone(&node.compute), held, was_told, run)
+            (
+                node.slot,
+                Rc::clone(&node.compute),
+                held,
+                was_told,
+                run,
+                releases,
+            )
         };
         let scope = ComputeScope {
             run: RunReads {
@@ -576,16 +616,22 @@ impl Reactive {
             },
         };
         let mut first = FirstPanic::new();
-        let outcome = {
-            let _computing = self.enter_compute(slot);
-            first.contain(|| compute(&scope, &held))
-        };
-        let reads = scope.run.reads.into_inner();
+        let _computing = self.enter_compute(slot);
+        let outcome = first.contain(|| compute(&scope, &held));
+        let mut reads = scope.run.reads.into_inner();
         let (retired, unused, admission) = {
             let mut inner = self.inner.borrow_mut();
             if inner.generation_matches(&slot) {
                 let failed = outcome.is_none();
-                inner.computed.set_reads(index, &reads, failed);
+                if inner.computed.releases != releases {
+                    // A source that left while the closure ran has no edge: its slot may be
+                    // another's by now.
+                    reads.retain(|(source, _)| inner.generation_matches(source));
+                }
+                if failed || inner.computed.runs != run {
+                    inner.computed.join_reads(index, &mut reads, failed);
+                }
+                inner.computed.set_reads(index, &reads);
                 let next = outcome.flatten();
                 let mut changed = next.is_some();
                 if let Some(node) = inner.computed.nodes.get_mut(&index) {
@@ -614,12 +660,30 @@ impl Reactive {
             admission.admit();
         }
         // The held cell goes before the retired one, so that the value's destructor runs in one
-        // place.
+        // place. Writes are still refused here: one from a destructor would make the value run
+        // again for as long as it writes.
         first.contain(|| drop(held));
         first.contain(|| drop(retired));
         first.contain(|| drop(unused));
         first.contain(|| drop(compute));
         raise_held(first);
+    }
+
+    /// Lets go of a panic the drain or a verification met. A value that failed raises it again in
+    /// each build or run that reads it. A value that is current holds its new result, and it was
+    /// the old one whose destructor panicked: nobody meets that again, so it is reported.
+    fn leave_to_readers(&self, index: u32, caught: CaughtPanic) {
+        if !self.inner.borrow().computed.is_behind(index) {
+            drop(catch(|| {
+                tracing::error!(
+                    target: "flui.signals",
+                    slot = index,
+                    panic = caught.text(),
+                    "a computed value was replaced, and the destructor of the old one panicked"
+                );
+            }));
+        }
+        discard_payload(caught.into_payload());
     }
 
     /// Brings every computed value an element reads up to date, so that the fan-out that follows
@@ -635,9 +699,7 @@ impl Reactive {
                 return;
             };
             if let Err(caught) = catch(|| self.bring_up_to_date(index)) {
-                // The readers are marked: each raises the panic in its own build, where an
-                // `ErrorView` stands in for it.
-                discard_payload(caught.into_payload());
+                self.leave_to_readers(index, caught);
             }
         }
     }

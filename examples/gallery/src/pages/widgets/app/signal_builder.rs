@@ -104,7 +104,9 @@ impl ViewState<Tables> for TablesState {
             ))
             .boxed()
         });
-        Row::new(tables.collect::<Vec<_>>()).spacing(8.0)
+        Wrap::new(tables.collect::<Vec<_>>())
+            .spacing(8.0)
+            .run_spacing(8.0)
     }
 }
 

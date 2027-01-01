@@ -817,7 +817,8 @@ the computed values behind its source (`ComputedValues::source_changed`) and run
 (`Reactive::lend_current`) or the drain ahead of its fan-out (`Reactive::settle_computed`) works a
 value out. Two rules hold it together: what reads a value that is behind is behind too, so a walk
 stops there, and a value an element reads that is behind stands in `listed` until the next fan-out.
-`tests/computed_values.rs::a_random_graph_answers_as_if_everything_was_worked_out_anew` checks both.
+`tests/computed_values.rs::a_random_graph_answers_as_if_everything_was_worked_out_anew` checks the
+first, and the builds counted in `crates/flui-widgets/tests/computed_and_selected.rs` the second.
 
 ### Writes open through a WriterSource
 

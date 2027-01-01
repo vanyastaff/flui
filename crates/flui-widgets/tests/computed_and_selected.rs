@@ -254,3 +254,56 @@ fn a_signal_read_in_a_signal_builder_leaves_the_page_around_it_alone() {
     assert_eq!((page_builds.get(), part_builds.get()), (1, 2));
     window.finish();
 }
+
+#[test]
+fn an_element_whose_first_read_failed_shows_the_value_once_it_is_good() {
+    let (mut window, signals, writer) = window();
+    let divisor = signals.signal(0_u32);
+    let share = signals.computed(move |s| 12 / divisor.get(s));
+    let shown = Shown::new(move |ctx| share.get(ctx).to_string());
+    window.replace_root(shown.clone());
+    window.pump();
+    assert_eq!(shown.builds.get(), 1);
+
+    writer
+        .write(|ctx| divisor.set(ctx, 4))
+        .expect("the signal is live");
+    window.pump();
+
+    assert_eq!(shown.builds.get(), 2);
+    window.finish();
+}
+
+#[test]
+fn a_computed_value_leaves_with_the_element_that_made_it() {
+    #[derive(Clone, StatefulView)]
+    struct Owner;
+    struct OwnerState {
+        count: Signal<u32>,
+        half: ReadSignal<u32>,
+    }
+    impl StatefulView for Owner {
+        type State = OwnerState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> OwnerState {
+            let count = ctx.signal(8_u32);
+            let half = ctx.computed(move |s| count.get(s) / 2);
+            OwnerState { count, half }
+        }
+    }
+    impl ViewState<Owner> for OwnerState {
+        fn build(&self, _view: &Owner, ctx: &dyn BuildContext) -> impl IntoView {
+            Text::new(format!("{} of {}", self.half.get(ctx), self.count.get(ctx)))
+        }
+    }
+    let (mut window, signals, _writer) = window();
+    let before = signals.live_slot_count();
+    window.replace_root(Owner);
+    window.pump();
+    assert_eq!(signals.live_slot_count(), before + 2);
+
+    window.replace_root(SizedBox::square(1.0));
+    window.pump();
+
+    assert_eq!(signals.live_slot_count(), before);
+    window.finish();
+}

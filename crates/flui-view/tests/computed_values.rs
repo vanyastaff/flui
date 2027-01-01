@@ -410,3 +410,165 @@ fn an_old_value_whose_destructor_panics_gives_way_to_the_new_one() {
     assert!(dropped.is_err(), "the destructor's panic is raised");
     assert_eq!(read(), Ok(2), "the new value was in place before it");
 }
+
+#[test]
+fn a_source_read_on_both_sides_of_a_nested_run_is_one_read() {
+    let graph = Graph::new();
+    let source = graph.signals.signal(1_u32);
+    let inner = graph.signals.computed(move |s| source.get(s) * 10);
+    let outer = graph.signals.computed(move |s| {
+        let before = source.try_get(s).unwrap_or(0);
+        let inner = inner.try_get(s).unwrap_or(0);
+        before + inner + source.try_get(s).unwrap_or(0)
+    });
+    assert_eq!(graph.read(outer), 12);
+
+    graph.signals.release(source.slot());
+
+    assert_eq!(graph.read(outer), 12);
+    graph.signals.release(outer.slot());
+}
+
+#[test]
+fn a_source_of_a_value_that_failed_again_and_again_is_released_cleanly() {
+    let graph = Graph::new();
+    let source = graph.signals.signal(0_u32);
+    let share = graph.signals.computed(move |s| 12 / source.get(s));
+    for _ in 0..3 {
+        assert!(flui_foundation::panic::catch(|| graph.read(share)).is_err());
+    }
+
+    graph.signals.release(source.slot());
+
+    graph.signals.release(share.slot());
+    assert_eq!(graph.signals.live_slot_count(), 0);
+}
+
+/// A closure that releases a source moves the reads behind it; each is still verified.
+#[test]
+fn a_source_released_while_a_value_is_verified_hides_no_change() {
+    let graph = Graph::new();
+    let (a, b) = (graph.signals.signal(1_u32), graph.signals.signal(1_u32));
+    let first: Rc<Cell<Option<ReadSignal<u32>>>> = Rc::default();
+    let (inside, signals) = (Rc::clone(&first), graph.signals.clone());
+    let fleeting = graph.signals.computed(move |s| {
+        let a = a.get(s);
+        if a == 2 {
+            signals.release(inside.get().expect("set before the first read").slot());
+        }
+        a
+    });
+    first.set(Some(fleeting));
+    let steady = graph.signals.computed(move |s| b.get(s) * 10);
+    let sum = graph
+        .signals
+        .computed(move |s| fleeting.try_get(s).unwrap_or(0) + steady.get(s));
+    assert_eq!(graph.read(sum), 11);
+
+    graph.set(a, 2);
+    graph.set(b, 2);
+
+    assert_eq!(graph.read(sum), 20, "the change of `steady` is not missed");
+}
+
+#[test]
+fn a_slot_released_during_a_run_wakes_nobody_for_its_next_source() {
+    let graph = Graph::new();
+    let fleeting = graph.signals.signal(1_u32);
+    let signals = graph.signals.clone();
+    let (value, runs) = graph.counted(move |s| {
+        let read = fleeting.try_get(s).unwrap_or(0);
+        signals.release(fleeting.slot());
+        read
+    });
+    assert_eq!(graph.read(value), 1);
+
+    let next = graph.signals.signal(5_u32);
+    assert_eq!(next.slot().index(), fleeting.slot().index());
+    graph.set(next, 6);
+
+    assert_eq!((graph.read(value), runs.get()), (1, 1));
+}
+
+#[test]
+fn a_value_whose_source_failed_at_its_first_read_hears_of_the_good_one() {
+    let graph = Graph::new();
+    let divisor = graph.signals.signal(0_u32);
+    let share = graph.signals.computed(move |s| 12 / divisor.get(s));
+    // Goes on after the panic, so it is current and only its edge can wake it.
+    let shown = graph.signals.computed(move |s| {
+        flui_foundation::panic::catch(|| share.get(s)).map_or_else(
+            |caught| {
+                flui_foundation::panic::discard_payload(caught.into_payload());
+                "no share".to_owned()
+            },
+            |share| share.to_string(),
+        )
+    });
+    assert_eq!(graph.read(shown), "no share");
+
+    graph.set(divisor, 4);
+
+    assert_eq!(graph.read(shown), "3");
+}
+
+#[test]
+fn a_destructor_of_the_old_value_writes_nothing() {
+    struct Writes {
+        value: u32,
+        write: Rc<dyn Fn() -> Result<(), SignalError>>,
+        seen: Rc<RefCell<Vec<Result<(), SignalError>>>>,
+    }
+    impl PartialEq for Writes {
+        fn eq(&self, other: &Self) -> bool {
+            self.value == other.value
+        }
+    }
+    impl Drop for Writes {
+        fn drop(&mut self) {
+            let outcome = (self.write)();
+            self.seen.borrow_mut().push(outcome);
+        }
+    }
+    let graph = Graph::new();
+    let source = graph.signals.signal(1_u32);
+    let writer = graph.writer.clone();
+    let write: Rc<dyn Fn() -> Result<(), SignalError>> =
+        Rc::new(move || writer.write(|ctx| source.update(ctx, |value| *value += 1)));
+    let seen = Rc::default();
+    let told = Rc::clone(&seen);
+    let value = graph.signals.computed(move |s| Writes {
+        value: source.get(s),
+        write: Rc::clone(&write),
+        seen: Rc::clone(&told),
+    });
+    let read = || value.peek(&graph.signals, |value| value.value);
+    assert_eq!(read(), Ok(1));
+    graph.set(source, 5);
+
+    assert_eq!(read(), Ok(5));
+
+    let index = value.slot().index();
+    assert_eq!(
+        *seen.borrow(),
+        [Err(SignalError::WrittenDuringCompute { index })]
+    );
+}
+
+#[test]
+fn a_value_of_one_window_writes_no_signal_of_another() {
+    let shared = flui_view::__runtime::BuildInProgress::new();
+    let mut owners = [BuildOwner::new(), BuildOwner::new()];
+    for owner in &mut owners {
+        owner.set_build_in_progress(shared.clone());
+    }
+    let [one, other] = &owners;
+    let elsewhere = other.signal_graph().signal(1_u32);
+    let writer = other.writer_source();
+    let value = one
+        .signal_graph()
+        .computed(move |_| writer.write(|ctx| elsewhere.set(ctx, 2)).is_err());
+
+    assert_eq!(value.peek(one.signal_graph(), |refused| *refused), Ok(true));
+    assert_eq!(elsewhere.peek(other.signal_graph(), |kept| *kept), Ok(1));
+}
