@@ -12,6 +12,7 @@
 
 use std::rc::Rc;
 
+use flui_layer::StaysWithin;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::SliverConstraints;
 use flui_rendering::virtualization::Virtualizer;
@@ -106,15 +107,34 @@ impl StickyRows {
         constraints: &SliverConstraints,
     ) -> f64 {
         let natural = virtualizer.offset_of(header);
-        let extent = stored_extent(virtualizer, header);
+        natural
+            .max(leading_edge(constraints))
+            .min(self.last_offset(header, virtualizer))
+            .max(natural)
+    }
+
+    /// Where `header` ends where the next one begins, or where the list ends.
+    fn last_offset(&self, header: usize, virtualizer: &Virtualizer) -> f64 {
         let end = match self.header_after(header) {
             Some(next) if next < virtualizer.len() => virtualizer.offset_of(next),
             _ => virtualizer.total_extent().value(),
         };
-        natural
-            .max(leading_edge(constraints))
-            .min(end - extent)
-            .max(natural)
+        end - stored_extent(virtualizer, header)
+    }
+
+    /// Where `header` keeps its place at the leading edge while the rows scroll on from under
+    /// `constraints`.
+    pub(super) fn stays(
+        &self,
+        header: usize,
+        virtualizer: &Virtualizer,
+        constraints: &SliverConstraints,
+    ) -> StaysWithin {
+        let leading = leading_edge(constraints);
+        StaysWithin::new(
+            virtualizer.offset_of(header) - leading,
+            self.last_offset(header, virtualizer) - leading,
+        )
     }
 }
 

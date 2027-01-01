@@ -3032,30 +3032,30 @@ impl RenderBox for CountsPaints {
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
 /// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/child_sized_header.rs
-/// -        pass.show_in_own_space(0);
+/// -        pass.show_in_own_space(0, kept_place::pinned(&constraints));
 /// +        pass.show(0, None);
 /// ```
 /// ```diff
 /// src/sliver/sliver_persistent_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.core.stays);
 /// +        ctx.paint_child();
 /// ```
 /// ```diff
 /// src/sliver/sliver_persistent_header.rs
 /// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.core.stays);
 /// +        ctx.paint_child();
 /// ```
 #[test]

@@ -17,6 +17,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::generation::Count;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_layer::TransformTrack;
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 use smallvec::SmallVec;
@@ -322,6 +323,8 @@ impl ScopeReach {
 pub(super) struct FragmentReach {
     drawn: Drawn,
     measurable: bool,
+    /// See [`Walked::keeps_place`].
+    keeps_place: bool,
     cull: Cull,
     /// What was outside each open scope: what was drawn so far and the clips around it.
     open: SmallVec<[(Drawn, Cull, ScopeReach); 4]>,
@@ -360,6 +363,7 @@ impl FragmentReach {
         Self {
             drawn: Drawn::NOTHING,
             measurable: true,
+            keeps_place: false,
             cull: own.inside(outside),
             open: SmallVec::new(),
             own,
@@ -380,10 +384,21 @@ impl FragmentReach {
     /// Adds a child, of which a walk of it there learned `walked`.
     pub(super) fn add_child(&mut self, walked: Walked) {
         self.measurable &= walked.measurable;
+        if walked.keeps_place {
+            self.holds_kept_place();
+        }
         self.drawn.add(Drawn {
             all: walked.reach,
             shown: walked.shown,
         });
+    }
+
+    /// Notes that a child which keeps its place while the space scrolls is drawn where the replay
+    /// stands. A space that the fragment itself moves has its own scroll, or none.
+    pub(super) fn holds_kept_place(&mut self) {
+        let in_move =
+            |(_, _, scope): &(Drawn, Cull, ScopeReach)| matches!(scope, ScopeReach::Moved(_));
+        self.keeps_place |= !self.open.iter().any(in_move);
     }
 
     /// Notes that what was drawn where the replay stands is not what a measure of it draws.
@@ -406,6 +421,22 @@ impl FragmentReach {
     /// Opens a scope that moves what is drawn in it by `by`.
     pub(super) fn open_move(&mut self, by: Offset) {
         self.open(ScopeReach::Moved(by));
+    }
+
+    /// Opens a scope that moves what is drawn in it by `by`, and on along `track`: what that brings
+    /// under the clips is shown.
+    pub(super) fn open_scroll(&mut self, by: Offset, track: Option<&TransformTrack>) {
+        self.open_move(by);
+        if let Cull::To(seen) = &mut self.cull
+            && let Some(offsets) = track.and_then(TransformTrack::scrolls_over)
+        {
+            *seen = Rect::from_ltrb(
+                seen.left() - offsets.right(),
+                seen.top() - offsets.bottom(),
+                seen.right() - offsets.left(),
+                seen.bottom() - offsets.top(),
+            );
+        }
     }
 
     /// Whether the scope opened last is one of [`Self::open_move`].
@@ -475,6 +506,7 @@ impl FragmentReach {
             reach,
             shown,
             measurable: self.measurable,
+            keeps_place: self.keeps_place,
         }
     }
 }
@@ -498,6 +530,10 @@ pub(super) struct Walked {
     /// whose content has to be served to be bounded, the filled box of a node whose
     /// paint panicked, or a run whose painter read back what it drew.
     pub(super) measurable: bool,
+    /// Whether it holds a child that keeps its place while the space around the subtree scrolls
+    /// (ADR-0637 §3): its layer follows the track of that scroll, which the stretch of the subtree is
+    /// then bound to.
+    pub(super) keeps_place: bool,
 }
 
 impl Walked {
@@ -507,6 +543,7 @@ impl Walked {
             reach,
             shown: reach.shows_through(cull).then_some(reach),
             measurable: true,
+            keeps_place: false,
         }
     }
 
@@ -680,6 +717,8 @@ impl ReachCache {
         let learned = self.standing(child, owes)?;
         Some(Walked {
             measurable: !learned.paint_only,
+            // It is asked of a child that is left out, which holds nothing.
+            keeps_place: false,
             ..Walked::of(reach_at(learned.rect()?, origin), cull)
         })
     }
@@ -972,6 +1011,7 @@ mod tests {
             reach: above,
             shown: Some(above),
             measurable: false,
+            keeps_place: false,
         };
         fragment.add_child(slotted);
         assert_eq!(fragment.finish(false), slotted);
@@ -1009,6 +1049,7 @@ mod tests {
             reach: Reach::Nothing,
             shown: Some(Reach::Nothing),
             measurable: false,
+            keeps_place: false,
         });
         fragment.close();
         assert_eq!(fragment.finish(false).shown, Some(Reach::Nothing));

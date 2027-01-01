@@ -493,7 +493,7 @@ fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
 /// ```diff
 /// /crates/flui-objects/src/sliver/child_sized_header.rs
 /// -        // It stands still while the space around it scrolls (ADR-0622 §5).
-/// -        ctx.paint_child_in_own_space();
+/// -        ctx.paint_child_in_own_space(self.stays);
 /// +        ctx.paint_child();
 /// ```
 #[test]

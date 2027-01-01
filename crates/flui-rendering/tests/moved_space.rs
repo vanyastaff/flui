@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset, Point, Rect, Size};
 use flui_foundation::{Single, Variable};
+use flui_layer::StaysWithin;
 use flui_objects::RenderColoredBox;
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
@@ -84,7 +85,7 @@ impl RenderBox for Scrolls {
             line(ctx, 3.0);
             for row in 0..ctx.child_count() {
                 if self.children_apart {
-                    ctx.paint_child_in_own_space(row);
+                    ctx.paint_child_in_own_space(row, StaysWithin::ALWAYS);
                 } else {
                     ctx.paint_child(row);
                 }
@@ -497,8 +498,8 @@ fn a_boundary_inside_a_row_knows_the_space_it_stands_in_after_a_scroll() {
 /// Red-check: measure the child at the origin of its space.
 /// ```diff
 /// src/pipeline/owner/paint/measure.rs
-/// -                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
-/// +                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, Some(Default::default())),
+/// -                    FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, None),
+/// +                    FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, Some(Default::default())),
 /// ```
 #[test]
 fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
@@ -507,7 +508,7 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
             let draw = move |ctx: &mut PaintContext<'_, Variable>| {
                 for child in 0..ctx.child_count() {
                     if apart {
-                        ctx.paint_child_in_own_space(child);
+                        ctx.paint_child_in_own_space(child, StaysWithin::ALWAYS);
                     } else {
                         ctx.paint_child(child);
                     }

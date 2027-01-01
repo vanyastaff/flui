@@ -276,7 +276,7 @@ pub(super) fn standing(
     moment: Moment,
 ) -> (Option<Sweep>, Option<Matrix4>) {
     match (transform.track(), moment) {
-        (Some(track), Moment::At(at)) if !track.is_settled(at) => {
+        (Some(track), Moment::At(at)) if !track.is_at_rest(at) => {
             (None, Some(transform.sample(at).0))
         }
         (Some(_), Moment::Any) => match transform.swept() {

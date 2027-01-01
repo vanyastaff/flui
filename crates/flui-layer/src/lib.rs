@@ -125,9 +125,10 @@ pub use texture_registry::{
 };
 pub use track::{
     BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, DecorationTrack,
-    LensMix, LensTrack, LineFigure, LineTrack, LitLine, LitPart, MeshTrack, MotionTrack, PhaseKeys,
-    PhaseLeg, RepeatTrack, Spring, SpringTrack, TrackCadence, TrackError, TrackSample,
-    TrackSettled, TrackTicks, TrackTime, TransformTrack, inset_shape,
+    LensMix, LensTrack, LineFigure, LineTrack, LitLine, LitPart, MeshTrack, MotionTrack, PathTrack,
+    PhaseKeys, PhaseLeg, RepeatTrack, ScrollRange, ScrollTrack, Spring, SpringTrack, StaysWithin,
+    TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
+    inset_shape,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

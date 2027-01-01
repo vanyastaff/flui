@@ -207,14 +207,15 @@ impl TransformLayer {
     /// Transforms the subtree by `base` and then by `track`, a motion in the layer's parent's
     /// space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix
     /// it comes to rest at, `base` under the track's resting matrix, and its
-    /// [`motion`](Self::motion) is moving; [`sample`](Self::sample) answers both at a time. A
+    /// [`motion`](Self::motion) is moving, but for a scroll, which goes by whole device pixels; [`sample`](Self::sample) answers both at a time. A
     /// track given as an `Arc` is shared, so a render object states the one it holds again
     /// without allocating.
     #[must_use]
     pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self {
+        let track = track.into();
         Self {
-            stored: StoredTransform::new(base, Motion::Moving),
-            track: Some(track.into()),
+            stored: StoredTransform::new(base, Motion::when(!track.is_on_grid())),
+            track: Some(track),
         }
     }
 
@@ -267,7 +268,7 @@ impl TransformLayer {
             None => (base, self.motion()),
             Some(track) => (
                 track.matrix_at(at) * base,
-                Motion::when(!track.is_settled(at)),
+                Motion::when(!track.is_on_grid() && !track.is_settled(at)),
             ),
         }
     }

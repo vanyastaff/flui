@@ -9,10 +9,13 @@
 //! to the offset stay with `RenderViewport` and `RenderShrinkWrappingViewport`;
 //! what one pass accumulates is a [`PassRecord`] each of them defines.
 
+use std::sync::Arc;
+
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, snap_device};
+use flui_foundation::geometry::{Axis, DevicePixelRatio};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Unit};
+use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TransformTrack};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -28,6 +31,7 @@ use flui_rendering::{
 };
 
 use super::subscribed_offset::SubscribedOffset;
+use super::way::{CacheExtents, WayAhead};
 
 /// How many correction passes a viewport tries per child before it commits
 /// the last one.
@@ -158,6 +162,15 @@ pub(super) fn scrolled_by(axis_direction: AxisDirection, scroll_offset: f64) -> 
     }
 }
 
+/// The track that moves content scrolled along `axis_direction` by `track`, if one does.
+pub(super) fn scrolled_track(
+    axis_direction: AxisDirection,
+    track: Option<&Arc<ScrollTrack>>,
+) -> Option<Arc<TransformTrack>> {
+    let along = scrolled_by(axis_direction, 1.0);
+    track.map(|track| Arc::new(TransformTrack::scrolled(Arc::clone(track), along)))
+}
+
 /// Per-child sliver constraint fields that vary during a viewport walk.
 #[derive(Debug, Clone, Copy)]
 struct ChildSliverLayoutFields {
@@ -226,52 +239,6 @@ pub(super) fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<
     }
 }
 
-/// The ends of the scroll range a viewport published last. The end of the content is the one
-/// position laid out off the device grid.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ScrollRange {
-    min: f64,
-    max: f64,
-}
-
-impl ScrollRange {
-    /// The range of a viewport that has published none: every position is within it.
-    pub(super) const UNKNOWN: Self = Self {
-        min: f64::NEG_INFINITY,
-        max: f64::INFINITY,
-    };
-
-    pub(super) const fn new(min: f64, max: f64) -> Self {
-        Self { min, max }
-    }
-
-    pub(super) const fn min(self) -> f64 {
-        self.min
-    }
-
-    pub(super) const fn max(self) -> f64 {
-        self.max
-    }
-
-    /// Where a viewport lays out its content for an offset of `pixels`: at the nearest whole
-    /// device pixel of `ratio`, so that content moves by whole device pixels while it scrolls
-    /// (ADR-0425 §6). An offset at an end stays there, so that the last row meets the viewport's
-    /// end, and no other crosses an end the snap would carry it over, from within or from past it.
-    pub(super) fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64 {
-        if pixels == self.min || pixels == self.max {
-            return pixels;
-        }
-        let snapped = ratio.from_device_px(snap_device(ratio.to_device_px(pixels)));
-        if pixels < self.min {
-            snapped.min(self.min)
-        } else if pixels > self.max {
-            snapped.max(self.max)
-        } else {
-            snapped.max(self.min).min(self.max)
-        }
-    }
-}
-
 /// The state both viewports of slivers hold and the operations that read it the same way
 /// in each; `L` is the viewport's [`PassRecord`].
 #[derive(Debug)]
@@ -303,6 +270,8 @@ pub(super) struct ViewportCore<O, L> {
     committed_clips: CommittedClipGeometry,
     /// The scroll range the last attempt published, which the next one is laid out within.
     pub(super) range: ScrollRange,
+    /// The rows laid out along the path of the run that scrolls it.
+    pub(super) way: WayAhead,
 }
 
 impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
@@ -325,6 +294,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
             range: ScrollRange::UNKNOWN,
+            way: WayAhead::default(),
         }
     }
 
@@ -401,6 +371,25 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             CacheExtentStyle::Pixel => self.cache_extent.max(0.0),
             CacheExtentStyle::Viewport => (self.cache_extent * main_axis_extent).max(0.0),
         }
+    }
+
+    /// Hands the offset the track its content follows, now that the pass over `path` is accepted with
+    /// rows `laid_out` past the edges.
+    pub(super) fn follow_path(
+        &mut self,
+        path: Option<PathTrack>,
+        laid_out: CacheExtents,
+        ratio: DevicePixelRatio,
+    ) {
+        let pixels = self.scroll.offset.pixels();
+        let track = self.way.commit(path, pixels, laid_out, self.range, ratio);
+        self.scroll.offset.commit_track(track);
+    }
+
+    /// Has the content stand where a pass that was not accepted left it.
+    pub(super) fn follow_no_path(&mut self) {
+        self.way.stand();
+        self.scroll.offset.commit_track(None);
     }
 
     /// Makes the spare record the one a new pass writes, keeping the last
@@ -643,8 +632,13 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             SliverPaintOrder::FirstIsTop => ctx.paint_children_reverse(),
             SliverPaintOrder::LastIsTop => ctx.paint_children(),
         };
-        let paint_children =
-            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
+        let paint_children = |ctx: &mut PaintContext<'_, Variable>| match scrolled_track(
+            self.axis_direction,
+            self.way.track(),
+        ) {
+            Some(track) => ctx.in_scrolled_space(by, track, in_order),
+            None => ctx.in_moved_space(by, in_order),
+        };
 
         if self.layout.has_visual_overflow() && self.clip_behavior != Clip::None {
             let clip_rect = Rect::from_origin_size(Point::ZERO, ctx.size());

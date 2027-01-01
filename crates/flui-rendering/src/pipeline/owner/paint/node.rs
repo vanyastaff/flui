@@ -382,7 +382,7 @@ impl PipelineOwner {
         parent: &RenderNode,
         (slot, offset): (usize, Option<Offset>),
     ) -> Option<Rect> {
-        let (_, child) = self.shown_child(parent_id, parent, slot)?;
+        let (_, child) = self.shown_child(parent_id, parent, slot, false)?;
         let at = offset.unwrap_or_else(|| child.offset());
         let there = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
         Some(there.translate_offset(at))
@@ -396,6 +396,7 @@ impl PipelineOwner {
         parent_id: RenderId,
         parent: &RenderNode,
         slot: usize,
+        is_scrolled: bool,
     ) -> Option<(RenderId, &RenderNode)> {
         let children = parent.children();
         let Some(&child_id) = children.get(slot) else {
@@ -424,7 +425,11 @@ impl PipelineOwner {
         let out_of_view = child
             .as_sliver()
             .and_then(|entry| entry.state().geometry())
-            .is_some_and(|geometry| !geometry.visible);
+            // A track may bring one that is laid out past the edge into view: the clips say how far.
+            .is_some_and(|geometry| {
+                let is_cached = geometry.paint_extent == 0.0 && geometry.cache_extent > 0.0;
+                !geometry.visible && !(is_scrolled && is_cached)
+            });
         (!out_of_view).then_some((child_id, child))
     }
 }

@@ -4,9 +4,11 @@ use std::{
     cell::RefCell,
     fmt::Debug,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use flui_foundation::{ChangeNotifier, Subscription};
+use flui_layer::{PathTrack, ScrollTrack};
 
 /// The direction of a scroll, relative to the positive scroll offset axis.
 ///
@@ -104,6 +106,18 @@ pub trait ViewportOffset: Debug {
     /// This method should change the `pixels` value by `correction`, but
     /// without calling the notification callbacks.
     fn correct_by(&mut self, correction: f64);
+
+    /// The way the run that moves `pixels` goes on from here, which the viewport lays rows out along
+    /// (ADR-0637 §2); `None` where nothing moves it, or nobody can tell.
+    fn path_ahead(&self) -> Option<PathTrack> {
+        None
+    }
+
+    /// Told by the viewport after each layout: what moves its content until the next one, `None`
+    /// where the content stands.
+    fn commit_track(&mut self, track: Option<Arc<ScrollTrack>>) {
+        let _ = track;
+    }
 
     /// The direction in which the user is trying to change `pixels`.
     fn user_scroll_direction(&self) -> ScrollDirection;

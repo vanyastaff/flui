@@ -53,7 +53,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
-    MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
+    MeshTrack, MotionTrack, PictureMotionLayer, StaysWithin, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -128,7 +128,7 @@ pub enum FragmentOp {
 
     /// Splice point for child `index`'s subtree at its laid-out offset, under a transform layer that
     /// holds the place ([`PaintContext::paint_child_in_own_space`]).
-    ChildInOwnSpace(usize),
+    ChildInOwnSpace(usize, StaysWithin),
 
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
     /// balanced by a matching [`Self::Pop`]. Inline: no scope is larger than
@@ -143,7 +143,7 @@ pub enum FragmentOp {
     /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
     /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
     /// [`Self::Pop`].
-    PushMove(Offset),
+    PushMove(Offset, Option<Arc<TransformTrack>>),
 
     /// Closes the innermost open scope.
     Pop,
@@ -683,9 +683,9 @@ impl FragmentRecorder {
     }
 
     /// Opens a space moved by `by`, and answers where the node stood in the one around it.
-    fn push_move(&mut self, by: Offset) -> Offset {
+    fn push_move(&mut self, by: Offset, track: Option<Arc<TransformTrack>>) -> Offset {
         self.seal();
-        self.ops.push(FragmentOp::PushMove(by));
+        self.ops.push(FragmentOp::PushMove(by, track));
         self.open_scopes += 1;
         let stood = self.origin;
         self.origin = stood - by;
@@ -733,9 +733,9 @@ impl FragmentRecorder {
         }
     }
 
-    fn child_in_own_space(&mut self, index: usize) {
+    fn child_in_own_space(&mut self, index: usize, within: StaysWithin) {
         self.seal();
-        self.ops.push(FragmentOp::ChildInOwnSpace(index));
+        self.ops.push(FragmentOp::ChildInOwnSpace(index, within));
     }
 
     /// Finishes recording, sealing any open run.
@@ -1216,7 +1216,28 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             f(self);
             return;
         }
-        let stood = self.rec.push_move(by);
+        let stood = self.rec.push_move(by, None);
+        f(self);
+        self.rec.pop_move(stood);
+    }
+
+    /// Paints as [`Self::in_moved_space`] does, in a space that the raster side moves on along
+    /// `track`, the scroll of a viewport's content ([`TransformTrack::scrolled`], ADR-0637 §3).
+    ///
+    /// What the track brings into the clips around the space is painted with what they show now,
+    /// slivers that only the cache laid out among it. What keeps its place in the window meanwhile is
+    /// painted with [`Self::paint_child_in_own_space`].
+    pub fn in_scrolled_space(
+        &mut self,
+        by: Offset,
+        track: Arc<TransformTrack>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        if !by.is_finite() {
+            f(self);
+            return;
+        }
+        let stood = self.rec.push_move(by, Some(track));
         f(self);
         self.rec.pop_move(stood);
     }
@@ -1256,19 +1277,22 @@ impl PaintContext<'_, Single> {
     }
 
     /// Splices the single child at its laid-out offset, in a space of its own: one transform layer
-    /// holds its place, and none of it is in the recordings.
+    /// holds its place, and none of it is in the recordings. `within` says over which stretch of the
+    /// scroll around it the child keeps its place in the window.
     ///
     /// For a child that moves in the space it is painted in while it stays as it is: what a sliver
     /// keeps at the edge of a viewport moves against the content the viewport scrolls. The child
     /// keeps its recording wherever it moves, and only the layer changes (ADR-0622 §5). It costs a
-    /// layer, so a child that moves with its siblings is better in a space with them.
+    /// layer, so a child that moves with its siblings is better in a space with them, and one whose
+    /// `within` does not hold where it is now is in theirs, until the raster side scrolls it
+    /// ([`Self::in_scrolled_space`]): then the layer holds its place in the window over `within`.
     ///
     /// A repaint boundary and a child under a transform its parent gives have a layer of their own that
     /// holds the place, and a child at the origin has none to hold: those are painted as by
-    /// [`Self::paint_child`].
-    pub fn paint_child_in_own_space(&mut self) {
+    /// [`Self::paint_child`], while nothing scrolls the space.
+    pub fn paint_child_in_own_space(&mut self, within: StaysWithin) {
         if self.child_count > 0 {
-            self.rec.child_in_own_space(0);
+            self.rec.child_in_own_space(0, within);
         }
     }
 }
@@ -1299,9 +1323,9 @@ impl PaintContext<'_, Variable> {
 
     /// Splices child `index` at its laid-out offset, in a space of its own: see
     /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
-    pub fn paint_child_in_own_space(&mut self, index: usize) {
+    pub fn paint_child_in_own_space(&mut self, index: usize, within: StaysWithin) {
         if index < self.child_count {
-            self.rec.child_in_own_space(index);
+            self.rec.child_in_own_space(index, within);
         }
     }
 
@@ -1364,10 +1388,10 @@ mod tests {
                 FragmentOp::Unmeasured => "unmeasured",
                 FragmentOp::Children(_)
                 | FragmentOp::ChildAt { .. }
-                | FragmentOp::ChildInOwnSpace(_) => "child",
+                | FragmentOp::ChildInOwnSpace(..) => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
-                FragmentOp::PushMove(_) => "push_move",
+                FragmentOp::PushMove(..) => "push_move",
                 FragmentOp::Pop => "pop",
             })
             .collect();

@@ -207,6 +207,11 @@ impl ItemEffects {
         }
     }
 
+    /// Whether items are shown as they are laid out.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// `geometry` as a sliver with these effects reports it: one with an effect may show an item
     /// past its viewport's edge however short its content is, so the viewport clips it.
     pub(super) fn over(&self, geometry: SliverGeometry) -> SliverGeometry {

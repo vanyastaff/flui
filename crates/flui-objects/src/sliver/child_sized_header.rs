@@ -90,6 +90,7 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::panic::Obligation;
 use flui_foundation::{Arity, Single, Variable};
+use flui_layer::StaysWithin;
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry, child_paint_offset},
@@ -103,6 +104,7 @@ use flui_rendering::{
 use super::floating_header_state::{
     FloatingHeaderSnapConfiguration, FloatingHeaderState, SnapAction, SnapCommand,
 };
+use super::kept_place;
 use crate::shown::{PartsBuilder, SliverParts};
 
 /// What a child-sized header's last layout decided for its child to read: its minimum and
@@ -353,6 +355,8 @@ fn inspect_header_layout(out: &mut Fields<'_>, measured: bool, frame: &HeaderFra
 #[derive(Debug)]
 pub struct RenderPinnedHeaderSliver {
     frame: HeaderFrameRecord,
+    /// Where the last layout has the header keep its place.
+    stays: StaysWithin,
     /// Whether the last layout measured the child, not a stand-in. A layout clears it first, so
     /// one that returns an error leaves it false.
     measured: bool,
@@ -364,6 +368,7 @@ impl RenderPinnedHeaderSliver {
     pub fn new(frame: HeaderFrameRecord) -> Self {
         Self {
             frame,
+            stays: StaysWithin::ALWAYS,
             measured: false,
         }
     }
@@ -419,6 +424,7 @@ impl RenderSliver for RenderPinnedHeaderSliver {
             child_extent,
         );
         ctx.position_child(0, offset);
+        self.stays = kept_place::pinned(&constraints);
         if self.measured {
             self.frame.commit(HeaderLayout {
                 min_extent: child_extent,
@@ -431,7 +437,7 @@ impl RenderSliver for RenderPinnedHeaderSliver {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         // It stands still while the space around it scrolls (ADR-0622 §5).
-        ctx.paint_child_in_own_space();
+        ctx.paint_child_in_own_space(self.stays);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -496,6 +502,8 @@ pub struct RenderSliverFloatingHeader {
     frame: HeaderFrameRecord,
     floating: FloatingHeaderState,
     snap_mode: FloatingHeaderSnapMode,
+    /// Where the last layout has the header keep its place.
+    stays: StaysWithin,
     /// The child's extent at the last layout, which a settle snaps against.
     extent: f64,
     /// Whether the last layout measured the child, not a stand-in. A layout clears it first, so
@@ -514,6 +522,7 @@ impl RenderSliverFloatingHeader {
             frame,
             floating,
             snap_mode: FloatingHeaderSnapMode::default(),
+            stays: StaysWithin::ALWAYS,
             extent: 0.0,
             measured: false,
         }
@@ -659,6 +668,7 @@ impl RenderSliver for RenderSliverFloatingHeader {
             extent,
         );
         ctx.position_child(0, offset);
+        self.stays = kept_place::floating(&constraints, effective);
         if self.measured {
             self.frame.commit(HeaderLayout {
                 min_extent: 0.0,
@@ -671,7 +681,7 @@ impl RenderSliver for RenderSliverFloatingHeader {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         // It stands or slides while the space around it scrolls (ADR-0622 §5).
-        ctx.paint_child_in_own_space();
+        ctx.paint_child_in_own_space(self.stays);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -804,7 +814,7 @@ impl RenderSliverResizingHeader {
             child_extent,
         );
         ctx.position_child(0, offset);
-        pass.show_in_own_space(0);
+        pass.show_in_own_space(0, kept_place::pinned(&constraints));
         self.measured = min_measure.is_some() && max_measure.is_some();
         if self.measured {
             self.frame.commit(HeaderLayout {
