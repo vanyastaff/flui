@@ -262,11 +262,11 @@ fn a_value_that_panicked_is_worked_out_after_its_source_changed() {
 #[test]
 fn a_released_value_leaves_its_sources_and_drops_its_closure() {
     let graph = Graph::new();
-    let held = Rc::new(());
+    let held = Rc::new(7_u32);
     let source = graph.signals.signal(1_u32);
     let captured = Rc::clone(&held);
     let value = graph.signals.computed(move |s| {
-        let _captured = &captured;
+        assert_eq!(*captured, 7);
         source.get(s)
     });
     let behind = graph
@@ -361,4 +361,52 @@ fn a_random_graph_answers_as_if_everything_was_worked_out_anew() {
             }
         }
     }
+}
+
+#[test]
+fn a_value_released_by_its_own_closure_is_gone_and_leaves_no_edge() {
+    let graph = Graph::new();
+    let source = graph.signals.signal(1_u32);
+    let itself: Rc<Cell<Option<ReadSignal<u32>>>> = Rc::default();
+    let (inside, signals) = (Rc::clone(&itself), graph.signals.clone());
+    let value = graph.signals.computed(move |s| {
+        let itself = inside.get().expect("set before the first read");
+        signals.release(itself.slot());
+        source.get(s)
+    });
+    itself.set(Some(value));
+
+    assert!(matches!(
+        value.peek(&graph.signals, |_| ()),
+        Err(SignalError::Released { .. })
+    ));
+
+    // The slot goes to another value, which the old one's reads do not wake.
+    let (next, runs) = graph.counted(|_| 5_u32);
+    assert_eq!(next.slot().index(), value.slot().index());
+    assert_eq!(graph.read(next), 5);
+    graph.set(source, 2);
+    assert_eq!((graph.read(next), runs.get()), (5, 1));
+}
+
+#[test]
+fn an_old_value_whose_destructor_panics_gives_way_to_the_new_one() {
+    #[derive(PartialEq)]
+    struct Brittle(u32);
+    impl Drop for Brittle {
+        fn drop(&mut self) {
+            assert_ne!(self.0, 1, "the first value breaks");
+        }
+    }
+    let graph = Graph::new();
+    let source = graph.signals.signal(1_u32);
+    let value = graph.signals.computed(move |s| Brittle(source.get(s)));
+    let read = || value.peek(&graph.signals, |value| value.0);
+    assert_eq!(read(), Ok(1));
+    graph.set(source, 2);
+
+    let dropped = flui_foundation::panic::catch(read);
+
+    assert!(dropped.is_err(), "the destructor's panic is raised");
+    assert_eq!(read(), Ok(2), "the new value was in place before it");
 }

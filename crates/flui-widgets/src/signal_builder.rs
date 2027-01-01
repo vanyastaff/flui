@@ -6,6 +6,9 @@ use flui_foundation::CreationSite;
 use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt};
 
+/// What [`SignalBuilder::new`] keeps of its closure: shared, since a view is cloned.
+type PartBuilder = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+
 /// Builds its child in an element of its own, so a signal read through the `ctx` it hands
 /// `builder` rebuilds this child and nothing around it.
 ///
@@ -31,7 +34,7 @@ use flui_view::{BoxedView, IntoView, ViewExt};
 /// of its own, whose fields are compared, is the better form where that happens often.
 #[derive(Clone, StatelessView)]
 pub struct SignalBuilder {
-    builder: Rc<dyn Fn(&dyn BuildContext) -> BoxedView>,
+    builder: PartBuilder,
     #[view(site)]
     site: CreationSite,
 }

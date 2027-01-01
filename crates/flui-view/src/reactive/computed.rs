@@ -530,7 +530,10 @@ impl Reactive {
             match step {
                 Step::Current => return Ok(()),
                 Step::Running => return Err(SignalError::Reentrant { index }),
-                Step::Run => return self.run_compute(index),
+                Step::Run => {
+                    self.run_compute(index);
+                    return Ok(());
+                }
                 Step::Verify(source) => {
                     // A source that cannot be brought up to date fails again under the closure
                     // that reads it, which is where its panic belongs.
@@ -550,16 +553,16 @@ impl Reactive {
     /// becomes what it depends on, and a changed value marks its readers. A run that panics
     /// leaves the old value and marks the readers once, so that each meets the panic in its own
     /// build or run; a later change of a source runs it again.
-    fn run_compute(&self, index: u32) -> Result<(), SignalError> {
+    fn run_compute(&self, index: u32) {
         let (slot, compute, held, was_told, run) = {
             let mut inner = self.inner.borrow_mut();
             let Some(held) = inner.ledger.value(index).cloned() else {
-                return Ok(());
+                return;
             };
             inner.computed.runs += 1;
             let run = inner.computed.runs;
             let Some(node) = inner.computed.nodes.get_mut(&index) else {
-                return Ok(());
+                return;
             };
             let was_told = node.state == State::Failed;
             node.state = State::Running;
@@ -617,7 +620,6 @@ impl Reactive {
         first.contain(|| drop(unused));
         first.contain(|| drop(compute));
         raise_held(first);
-        Ok(())
     }
 
     /// Brings every computed value an element reads up to date, so that the fan-out that follows

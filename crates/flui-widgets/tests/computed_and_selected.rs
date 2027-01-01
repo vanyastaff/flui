@@ -9,11 +9,12 @@ use flui_view::{Reactive, SelectedKey, WriterSource};
 use flui_widgets::prelude::*;
 
 type Calls = Rc<Cell<u32>>;
+type ShowText = Rc<dyn Fn(&dyn BuildContext) -> String>;
 
 /// Shows what `show` makes of the context, and counts its builds.
 #[derive(Clone, StatelessView)]
 struct Shown {
-    show: Rc<dyn Fn(&dyn BuildContext) -> String>,
+    show: ShowText,
     builds: Calls,
 }
 
@@ -225,13 +226,13 @@ fn a_signal_read_in_a_signal_builder_leaves_the_page_around_it_alone() {
     #[derive(Clone, StatelessView)]
     struct Page {
         count: Signal<u32>,
-        page_builds: Calls,
-        part_builds: Calls,
+        built: Calls,
+        part_built: Calls,
     }
     impl StatelessView for Page {
         fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-            self.page_builds.set(self.page_builds.get() + 1);
-            let (count, builds) = (self.count, Rc::clone(&self.part_builds));
+            self.built.set(self.built.get() + 1);
+            let (count, builds) = (self.count, Rc::clone(&self.part_built));
             SignalBuilder::new(move |ctx| {
                 builds.set(builds.get() + 1);
                 Text::new(count.get(ctx).to_string())
@@ -240,8 +241,8 @@ fn a_signal_read_in_a_signal_builder_leaves_the_page_around_it_alone() {
     }
     window.replace_root(Page {
         count,
-        page_builds: Rc::clone(&page_builds),
-        part_builds: Rc::clone(&part_builds),
+        built: Rc::clone(&page_builds),
+        part_built: Rc::clone(&part_builds),
     });
     window.pump();
 
