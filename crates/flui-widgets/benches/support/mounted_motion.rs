@@ -1,19 +1,15 @@
 //! Shared mounted-frame fixture for timing and allocation observations.
 //! Scene inspection and frame telemetry allocate; keep them outside measurement.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Curve, Linear, SharedCurve, Vsync, curves};
+use flui_animation::{Curve, Linear, SharedCurve, curves};
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::Layer;
 use flui_painting::{DrawOp, styling::Color};
-use flui_rendering::pipeline::PipelineOwner;
 use flui_testing::fixture::SharedSignal;
-use flui_testing::widgets::{LaidOut, lay_out_animated, tight};
-use flui_view::ViewExt;
-use flui_view::environment::VsyncScope;
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_view::{View, ViewExt};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimatedContainer, AnimatedOpacity, ScrollController, ScrollView, SingleChildScrollView,
@@ -148,131 +144,98 @@ pub(super) struct CellSample {
     opacity: f64,
 }
 
-#[derive(Default, Debug)]
+/// What the tree and the pipeline did over some frames.
+#[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct FrameWork {
-    pub(super) frames: u64,
     pub(super) submitted: u64,
     pub(super) builds: usize,
     pub(super) layout_roots: u64,
 }
 
 impl FrameWork {
+    /// Run one frame of `host` and count what it did. The reading itself asks the heap: an
+    /// allocation or timing window runs `host.pump` alone.
+    pub(super) fn of_next_frame(host: &mut HeadlessHost) -> Self {
+        let submits = host.sink().submits();
+        let report = host.pump_reported(FRAME);
+        Self {
+            submitted: host.sink().submits() - submits,
+            builds: report.build.elements_built,
+            layout_roots: report.pipeline.layout_roots,
+        }
+    }
+
     pub(super) fn add(&mut self, other: Self) {
-        self.frames += other.frames;
         self.submitted += other.submitted;
         self.builds += other.builds;
         self.layout_roots += other.layout_roots;
     }
 }
 
-pub(super) struct FrameSnapshot {
-    frames: u64,
-    builds: usize,
-    submitted: u64,
-    layout_roots: u64,
+/// A window of 800 by 600 that shows `root` and collects semantics, its first frames presented.
+fn mounted(root: &(impl View + Clone)) -> HeadlessHost {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
+    host.attach(root).expect("a fresh window takes a root");
+    host.enable_semantics();
+    for _ in 0..2 {
+        let _outcome = host.pump(FRAME);
+    }
+    host
 }
 
 pub(super) struct MountedMotion {
-    pub(super) laid: LaidOut,
+    pub(super) host: HeadlessHost,
     target: SharedSignal<bool>,
-    builds: Rc<BuildCounter>,
-}
-
-#[derive(Default)]
-struct BuildCounter(Cell<usize>);
-
-impl flui_foundation::observe::TreeObserver for BuildCounter {
-    fn element_rebuilt(&self, _event: &flui_foundation::observe::ElementRebuilt) {
-        self.0.set(self.0.get() + 1);
-    }
 }
 
 impl MountedMotion {
     pub(super) fn new(count: usize, workload: Workload) -> Self {
         assert!((1..=1000).contains(&count));
         let target = SharedSignal::new(false);
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                Population {
-                    count,
-                    workload,
-                    target: target.clone(),
-                },
-            ),
-            tight(800.0, 600.0),
-            vsync,
-        );
-        laid.enable_semantics();
-        laid.tick();
-        Self {
-            laid,
-            target,
-            builds: Rc::default(),
-        }
+        let host = mounted(&Population {
+            count,
+            workload,
+            target: target.clone(),
+        });
+        Self { host, target }
     }
 
-    /// Count completed builds through the existing tree-observation contract.
-    /// Installed only for untimed verification; timing fixtures have no observer.
-    pub(super) fn observe_builds(&mut self) {
-        let observer = self.builds.clone();
-        self.laid
-            .with_build_owner_mut(|owner| owner.set_tree_observer(observer));
+    /// The author's update, which the next frame admits.
+    pub(super) fn flip_target(&self) {
+        self.target.update(|target| *target = !*target);
     }
 
     /// Author update plus its admission frame. A newly admitted generation can
     /// establish its time origin on the following frame; steady setup primes it.
     pub(super) fn retarget(&mut self) {
-        self.target.update(|target| *target = !*target);
-        self.laid.tick();
+        self.flip_target();
+        let _outcome = self.host.pump(FRAME);
     }
 
     /// Identical fresh interior runs: settle old motion, admit the next target,
     /// establish its origin, then advance 400 ms before measuring 32 x 17 ms.
     /// Setup and completion belong outside the steady-frame interval.
     pub(super) fn prepare_active(&mut self) {
-        self.laid.pump_for(RUN + Duration::from_secs(1));
+        self.finish_run();
         self.retarget();
-        self.laid.tick();
-        self.laid.pump_for(Duration::from_millis(400));
+        let _outcome = self.host.pump(FRAME);
+        let _outcome = self.host.pump(Duration::from_millis(400));
     }
 
-    pub(super) fn work_before(&self) -> FrameSnapshot {
-        FrameSnapshot {
-            frames: self.laid.binding_scheduler().frame_count(),
-            builds: self.builds.0.get(),
-            submitted: self.laid.painted_frame_count(),
-            layout_roots: self
-                .laid
-                .pipeline_owner()
-                .with(PipelineOwner::layout_roots_total),
-        }
-    }
-
-    pub(super) fn work_since(&mut self, before: FrameSnapshot) -> FrameWork {
-        let frames = self.laid.binding_scheduler().frame_count() - before.frames;
-        FrameWork {
-            frames,
-            submitted: self.laid.painted_frame_count() - before.submitted,
-            builds: self.builds.0.get() - before.builds,
-            layout_roots: self
-                .laid
-                .pipeline_owner()
-                .with(PipelineOwner::layout_roots_total)
-                - before.layout_roots,
-        }
+    /// Jump past the end of the run under way, in one frame.
+    pub(super) fn finish_run(&mut self) {
+        let _outcome = self.host.pump(RUN + Duration::from_secs(1));
     }
 
     /// Fixture transforms are translations. Apply picture and ancestor offsets
     /// to inspect actual committed screen bounds, rather than authored positions.
     pub(super) fn scene(&self) -> Vec<CellSample> {
-        painted_cells(&self.laid)
+        painted_cells(&self.host)
     }
 }
 
-fn painted_cells(laid: &LaidOut) -> Vec<CellSample> {
-    let tree = laid.layer_tree().expect("submitted scene");
+fn painted_cells(host: &HeadlessHost) -> Vec<CellSample> {
+    let tree = host.sink().layer_tree().expect("submitted scene");
     let mut cells = Vec::new();
     for (id, node) in tree.iter() {
         let Layer::Picture(picture) = node.layer() else {
@@ -332,14 +295,13 @@ fn painted_cells(laid: &LaidOut) -> Vec<CellSample> {
 /// Real controller commands, cancellation hook and viewport publication.
 /// A marker stays visible throughout the measured 20%..47.2% scroll interval.
 pub(super) struct MountedScroll {
-    pub(super) laid: LaidOut,
+    pub(super) host: HeadlessHost,
     controller: ScrollController,
 }
 
 impl MountedScroll {
     pub(super) fn new() -> Self {
         let controller = ScrollController::new();
-        let vsync = Vsync::new();
         let marker = Positioned::new(
             Semantics::new()
                 .container(true)
@@ -350,27 +312,20 @@ impl MountedScroll {
         .top(500.0)
         .width(10.0)
         .height(10.0);
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                SingleChildScrollView::new()
-                    .controller(controller.clone())
-                    .child(SizedBox::new(800.0, 5000.0).child(Stack::new(vec![marker.boxed()]))),
-            ),
-            tight(800.0, 600.0),
-            vsync,
+        let host = mounted(
+            &SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(800.0, 5000.0).child(Stack::new(vec![marker.boxed()]))),
         );
-        laid.enable_semantics();
-        laid.tick();
-        Self { laid, controller }
+        Self { host, controller }
     }
 
     pub(super) fn prepare_active(&mut self) {
         self.controller.jump_to(0.0).expect("no build is running");
-        self.laid.tick();
+        let _outcome = self.host.pump(FRAME);
         self.animate();
-        self.laid.tick();
-        self.laid.pump_for(Duration::from_millis(400));
+        let _outcome = self.host.pump(FRAME);
+        let _outcome = self.host.pump(Duration::from_millis(400));
     }
 
     pub(super) fn pixels(&self) -> f64 {
@@ -381,18 +336,18 @@ impl MountedScroll {
         self.controller
             .animate_to(1000.0, RUN, SharedCurve::new(curves::LINEAR))
             .expect("no build is running");
-        self.laid.tick();
+        let _outcome = self.host.pump(FRAME);
     }
 
     pub(super) fn interrupt(&mut self) {
         self.controller
             .jump_to(self.pixels())
             .expect("no build is running");
-        self.laid.tick();
+        let _outcome = self.host.pump(FRAME);
     }
 
     pub(super) fn assert_marker(&self) {
-        let cells = painted_cells(&self.laid);
+        let cells = painted_cells(&self.host);
         assert_eq!(cells.len(), 1, "one painted scroll marker");
         // A scroll position is drawn on a whole pixel (ADR-0425).
         let expected = Rect::from_ltwh(0.0, 500.0 - self.pixels().round(), 10.0, 10.0);
@@ -410,21 +365,16 @@ impl MountedScroll {
 
 pub(super) fn verify_scroll() {
     let mut scroll = MountedScroll::new();
-    let builds = Rc::new(BuildCounter::default());
-    scroll
-        .laid
-        .with_build_owner_mut(|owner| owner.set_tree_observer(builds.clone()));
     let mut submitted = 0;
     for _ in 0..3 {
         scroll.prepare_active();
         scroll.assert_marker();
         for _ in 0..BATCH {
-            let before = scroll.laid.painted_frame_count();
             let pixels = scroll.pixels();
-            scroll.laid.pump_for(FRAME);
+            let work = FrameWork::of_next_frame(&mut scroll.host);
             assert!(scroll.pixels() > pixels, "active scroll advances");
-            assert_eq!(scroll.laid.painted_frame_count() - before, 1);
-            submitted += 1;
+            assert_eq!(work.submitted, 1, "every active frame submits a scene");
+            submitted += work.submitted;
             scroll.assert_marker();
         }
     }
@@ -437,7 +387,7 @@ pub(super) fn verify_scroll() {
         "admission preserves the accepted position"
     );
     for _ in 0..3 {
-        scroll.laid.pump_for(FRAME);
+        let _outcome = scroll.host.pump(FRAME);
     }
     assert!(
         scroll.pixels() > before,
@@ -448,14 +398,9 @@ pub(super) fn verify_scroll() {
     let stopped = scroll.pixels();
     scroll.interrupt();
     scroll.assert_marker();
-    let idle_paints = scroll.laid.painted_frame_count();
-    let idle_builds = builds.0.get();
-    let idle_layout = scroll
-        .laid
-        .pipeline_owner()
-        .with(PipelineOwner::layout_roots_total);
+    let mut idle = FrameWork::default();
     for _ in 0..8 {
-        scroll.laid.pump_for(FRAME);
+        idle.add(FrameWork::of_next_frame(&mut scroll.host));
         assert_eq!(
             scroll.pixels(),
             stopped,
@@ -463,18 +408,14 @@ pub(super) fn verify_scroll() {
         );
         scroll.assert_marker();
     }
-    assert_eq!(scroll.laid.painted_frame_count(), idle_paints);
-    assert_eq!(builds.0.get(), idle_builds);
     assert_eq!(
-        scroll
-            .laid
-            .pipeline_owner()
-            .with(PipelineOwner::layout_roots_total),
-        idle_layout
+        idle,
+        FrameWork::default(),
+        "a cancelled run asks for nothing"
     );
     scroll.prepare_active();
     let before = scroll.pixels();
-    scroll.laid.pump_for(FRAME);
+    let _outcome = scroll.host.pump(FRAME);
     assert!(
         scroll.pixels() > before,
         "new command recovers after cancellation"

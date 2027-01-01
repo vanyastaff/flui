@@ -191,6 +191,6 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
   `asking_again_finds_a_lock_the_system_never_let_go`;
   `one_scenes_unlock_leaves_the_other_scenes_lock`. Which lifecycle steps let go is read at
   `IOSWindow::apply_lifecycle`, with no test of its own.
-- A region's cursor reaches the window: `mouse_region_cursor_reaches_the_window_through_the_ui_runtime`
+- A region's cursor reaches the window: `the_window_shows_the_cursor_of_the_region_under_the_mouse`
   and `a_refused_image_cursor_shows_the_arrow`
-  (`crates/flui-testing/tests/runtime_driver.rs`).
+  (`crates/flui-testing/tests/window_services.rs`).

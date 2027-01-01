@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use flui_animation::{MotionOverride, Vsync};
 use flui_foundation::geometry::{Bounds, DevicePixelRatio};
+use flui_foundation::inspect::{self, SnapshotError, SnapshotNode, SnapshotQuery};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
@@ -47,6 +48,7 @@ use super::tester::Tester;
 use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
 use crate::host::{
     FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
+    UnshownFrame,
 };
 use crate::text_store_host::RecordingTextStoreHost;
 use crate::window_commands::AdmitAndApply as _;
@@ -75,6 +77,21 @@ where
     Headless<S>: Target,
 {
     tester: &'t mut Tester<Headless<S>>,
+}
+
+/// A tree of the window that [`TestPlatform::snapshot`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SnapshotTree {
+    /// The elements the views mounted, the root scopes of the runtime included: each is named by
+    /// its view and links to its render object.
+    Elements,
+    /// The committed render objects, each linked to the semantics node it contributes to while
+    /// semantics is enabled.
+    Render,
+    /// The layers of the scene last presented. A boundary keeps its id across the frames that
+    /// leave it alone.
+    Layers,
 }
 
 impl<S> std::fmt::Debug for TestPlatform<'_, S>
@@ -473,6 +490,35 @@ where
         })
     }
 
+    /// A typed snapshot of one of the window's trees, its facts and fields kept as values and its
+    /// nodes linked across the trees. The same trees as an agent reads them, in text, are
+    /// [`Tester::inspect_widget_tree`](super::Tester::inspect_widget_tree) and
+    /// [`Tester::inspect_render_tree`](super::Tester::inspect_render_tree).
+    ///
+    /// # Errors
+    ///
+    /// [`SnapshotError::Gone`] when the query starts at a node that has left the tree, and
+    /// [`SnapshotError::Empty`] when the window has no such tree yet.
+    #[track_caller]
+    pub fn snapshot(
+        &mut self,
+        tree: SnapshotTree,
+        query: SnapshotQuery,
+    ) -> Result<SnapshotNode, SnapshotError> {
+        self.query("platform.snapshot", |host| match tree {
+            SnapshotTree::Elements => host.ui_runtime().widgets().inspect_elements(query),
+            SnapshotTree::Render => host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .ok_or(SnapshotError::Empty)?
+                .inspect_render(query),
+            SnapshotTree::Layers => {
+                inspect::snapshot(host.sink().version().ok_or(SnapshotError::Empty)?, query)
+            }
+        })
+    }
+
     /// Hands `plant` the owner of the window's builds, for the fault a test plants there before the
     /// widgets under test are mounted, such as a request for a frame that fails or a post-frame
     /// queue that refuses.
@@ -514,6 +560,23 @@ where
                 .command_sender()
                 .request_reassemble()
                 .expect("BUG: a mounted window takes commands");
+        })
+    }
+
+    /// Makes the window collect semantics from its next frame, as when assistive technology
+    /// connects. A window with an agent collects them from its first, for the agent to read.
+    #[track_caller]
+    pub fn enable_semantics(&mut self) -> &mut Self {
+        self.report("platform.enable_semantics", |host| host.enable_semantics())
+    }
+
+    /// Leaves the next `frames` frames unshown for the reason `how` names, as a surface does that
+    /// cannot take them: each renders, the window goes on showing what it showed, and the
+    /// application recovers as `how` says. 0 shows every frame again.
+    #[track_caller]
+    pub fn leave_unshown(&mut self, frames: u32, how: UnshownFrame) -> &mut Self {
+        self.report("platform.leave_unshown", |host| {
+            host.leave_unshown(frames, how);
         })
     }
 

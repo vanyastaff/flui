@@ -5,14 +5,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::geometry::Size;
 use flui_testing::FrameReport;
-use flui_testing::perf::{Cost, measure};
-use flui_testing::widgets::{LaidOut, lay_out, loose};
+use flui_testing::fixture::Constrain;
+use flui_testing::perf::Cost;
+use flui_testing::scenario::{TestWindow, Tester};
 use flui_view::{RebuildHandle, RebuildReason, Signal};
 use flui_widgets::prelude::*;
 use flui_widgets::{Column, SizedBox};
 
-use super::{FRAME, baseline, counter};
+use super::{Bench, baseline, counter, work};
 
 const SCREENS: usize = 3;
 const CELLS_PER_SCREEN: usize = 200;
@@ -127,33 +129,31 @@ impl ViewState<SetStateScreens> for SetStateScreensState {
     }
 }
 
-/// Pumps a few changes before the window, so each window's buffers are grown.
-fn warm(laid: &mut LaidOut, change: &mut impl FnMut(u32)) {
-    for i in 0..CHANGES {
-        change(1 + i % 2);
-        laid.pump_report(FRAME);
-    }
+/// `screens` as large as their cells ask, which is taller than the window.
+fn unbounded(screens: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(4096.0, 4096.0)).child(screens)
 }
 
-fn changes(laid: &mut LaidOut, mut change: impl FnMut(u32)) -> (FrameReport, Cost) {
-    warm(laid, &mut change);
-    measure(|| {
-        let mut total = FrameReport::default();
+/// What [`CHANGES`] changes cost once as many before them grew the buffers they use.
+fn changes(mut t: Bench, mut change: impl FnMut(u32)) -> (FrameReport, Cost) {
+    let mut each = |t: &mut Bench| {
         for i in 0..CHANGES {
             change(1 + i % 2);
-            total += &laid.pump_report(FRAME);
+            t.pump();
         }
-        total
-    })
+    };
+    each(&mut t);
+    let changes = t.measure(each);
+    t.finish();
+    work(&changes)
 }
 
 fn signal_changes() -> (FrameReport, Cost) {
-    let mut laid = lay_out(SizedBox::square(1.0), loose(4096.0));
-    let graph = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
-    let unit = graph.signal(1u32);
-    laid.pump_widget(SignalScreens { unit });
-    let writer = laid.with_build_owner_mut(|owner| owner.writer_source());
-    changes(&mut laid, |value| {
+    let mut t = Tester::mount_unobserved(SizedBox::square(1.0), TestWindow::default());
+    let unit = t.platform().signals().signal(1u32);
+    t.replace_root(unbounded(SignalScreens { unit }));
+    let writer = t.platform().writer();
+    changes(t, |value| {
         writer
             .write(|ctx| unit.set(ctx, value))
             .expect("the setting is alive");
@@ -162,13 +162,11 @@ fn signal_changes() -> (FrameReport, Cost) {
 
 fn set_state_changes() -> (FrameReport, Cost) {
     let setting = ParentSetting::default();
-    let mut laid = lay_out(
-        SetStateScreens {
-            setting: setting.clone(),
-        },
-        loose(4096.0),
-    );
-    changes(&mut laid, |value| setting.set(value))
+    let screens = SetStateScreens {
+        setting: setting.clone(),
+    };
+    let t = Tester::mount_unobserved(unbounded(screens), TestWindow::default());
+    changes(t, |value| setting.set(value))
 }
 
 /// A write to a signal of 600 readers and its frame build the 600 cells and their

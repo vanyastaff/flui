@@ -14,11 +14,10 @@ use std::time::Duration;
 
 use flui_devtools::{Capture, FrameStats, Phase, PhaseTiming, Profiler, ProfilerConfig};
 use flui_objects::RenderSizedBox;
-use flui_sdk::animation::Vsync;
-use flui_sdk::geometry::Size;
-use flui_sdk::rendering::BoxConstraints;
+use flui_rendering::pipeline::PipelineOwner;
+use flui_sdk::foundation::RenderId;
 use flui_sdk::view::{RenderView, View};
-use flui_testing::widgets::{LaidOut, lay_out_animated};
+use flui_testing::scenario::{FRAME, Headless, Tester, Unobserved, WindowSpec};
 use tracing::Dispatch;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -61,10 +60,24 @@ impl View for Leaf {
     }
 }
 
-/// `Leaf` mounted on a headless UI runtime at 64×64, whose frames also tick
-/// `vsync`. Mounting runs the runtime's first frame.
-fn leaf(vsync: Vsync) -> LaidOut {
-    lay_out_animated(Leaf, BoxConstraints::tight(Size::new(64.0, 64.0)), vsync)
+/// The window a profile is taken of: no agent reads it, so its frames are the application's own.
+type Window = Tester<Headless<Unobserved>>;
+
+/// `Leaf` in a window of 64 by 64. Mounting runs the runtime's first frame.
+fn leaf() -> Window {
+    Tester::mount_unobserved(Leaf, WindowSpec::new(64, 64))
+}
+
+/// The render object at the root of the window's tree.
+fn root_of(t: &mut Window) -> RenderId {
+    let pipeline = t.platform().pipeline_owner();
+    let root = pipeline.with(PipelineOwner::root_id);
+    root.expect("a mounted window has a root")
+}
+
+/// Whether the last frame painted.
+fn painted(t: &mut Window) -> bool {
+    t.frame().report().pipeline.nodes_painted > 0
 }
 
 /// A capture and the default profiler over it.
@@ -91,20 +104,21 @@ fn a_real_frame_reaches_the_profiler_with_its_phases() {
     let mounted = tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
         // Mounting is a frame the runtime drives: it builds, lays out and
         // paints the tree, so it is profiled like any other frame.
-        let mut laid = leaf(Vsync::new());
+        let mut t = leaf();
         assert!(
-            laid.did_paint_last_frame(),
+            t.frame().layer_tree().is_some(),
             "the mount frame must commit a paint"
         );
         let mounted = profiler.frame_history();
 
         // Dirty the root and pump again: this frame paints.
-        let root = laid.root();
-        laid.pipeline_owner()
+        let root = root_of(&mut t);
+        t.platform()
+            .pipeline_owner()
             .with_mut(|owner| owner.mark_needs_paint(root));
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         assert!(
-            laid.did_paint_last_frame(),
+            painted(&mut t),
             "marking the root dirty must make the pump paint"
         );
         mounted
@@ -150,13 +164,12 @@ fn a_real_animation_reaches_the_profiler_with_its_work() {
         let (capture, profiler) = profiled();
         let subscriber = tracing_subscriber::registry().with(capture.layer());
         tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-            let vsync = Vsync::new();
-            let mut laid = leaf(vsync.clone());
-            let owner =
-                AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+            let mut t = leaf();
+            let vsync = t.platform().vsync();
+            let owner = AnimationController::builder(FRAME * 2).build_on(Some(&vsync));
             let controller = owner.controller();
-            let pipeline = laid.pipeline_owner();
-            let root = laid.root();
+            let pipeline = t.platform().pipeline_owner();
+            let root = root_of(&mut t);
             let delivered = Rc::clone(&notifications);
             let _listening = controller.listen(Rc::new(move || {
                 delivered.set(delivered.get() + 1);
@@ -177,23 +190,24 @@ fn a_real_animation_reaches_the_profiler_with_its_work() {
                         flui_sdk::animation::RepeatSpec::new(
                             flui_sdk::animation::RepeatMode::Restart,
                         )
-                        .period(Duration::from_millis(100))
+                        .period(FRAME * 2)
                         .iterations(flui_sdk::animation::Iterations::Finite(1)),
                     )
                     .expect("finite repeat"),
                 _ => unreachable!(),
             };
-            laid.pump_for(Duration::ZERO);
-            laid.pump_for(Duration::from_millis(50));
+            t.pump_for(Duration::ZERO);
+            t.pump();
             if source == "spring" {
                 assert!(controller.value() > 0.0 && controller.value() < 1.0);
             } else {
-                assert!((controller.value() - 0.5).abs() < 1e-9);
+                assert!(
+                    (controller.value() - 0.5).abs() < 1e-9,
+                    "half way: {}",
+                    controller.value()
+                );
             }
-            assert!(
-                laid.did_paint_last_frame(),
-                "the animation listener must produce paint"
-            );
+            assert!(painted(&mut t), "the animation listener must produce paint");
             assert!(notifications.get() >= 2);
             assert!(controller.is_animating());
             let frame = profiler.frame_stats().expect("real pumped frame");
@@ -207,9 +221,9 @@ fn a_real_animation_reaches_the_profiler_with_its_work() {
                     "a real progressing animation must profile {phase:?}: {frame:?}"
                 );
             }
-            laid.pump_for(Duration::from_secs(5));
+            t.pump_for(Duration::from_secs(5));
             assert!(run.is_complete());
-            laid.pump_for(Duration::from_millis(50));
+            t.pump();
             let idle = profiler.frame_stats().expect("idle frame");
             assert!(idle.phase(Phase::AnimationSampling).is_none());
             assert!(idle.phase(Phase::AnimationListeners).is_none());
@@ -225,11 +239,10 @@ fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
     let (capture, profiler) = profiled();
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let mut outer = leaf(Vsync::new());
-        let inner_vsync = Vsync::new();
-        let mut inner = leaf(inner_vsync.clone());
-        let owner =
-            AnimationController::builder(Duration::from_millis(100)).build_on(Some(&inner_vsync));
+        let mut outer = leaf();
+        let mut inner = leaf();
+        let inner_vsync = inner.platform().vsync();
+        let owner = AnimationController::builder(FRAME * 2).build_on(Some(&inner_vsync));
         let controller = owner.controller().clone();
         let run = controller.forward().expect("inner run");
         inner.pump_for(Duration::ZERO);
@@ -237,14 +250,25 @@ fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
         let nested = Rc::clone(&inner);
         let previous_frames = profiler.frame_history().len();
         outer
+            .platform()
             .post_frame_handle()
             .schedule(move |_| {
-                nested.borrow_mut().pump_for(Duration::from_millis(50));
-                assert!((controller.value() - 0.5).abs() < 1e-9);
+                nested.borrow_mut().pump();
+                assert!(
+                    (controller.value() - 0.5).abs() < 1e-9,
+                    "half way: {}",
+                    controller.value()
+                );
                 assert!(!run.is_complete());
             })
             .expect("nested runtime callback");
-        outer.pump_for(Duration::from_millis(16));
+        // A post-frame callback asks for no frame; the one it runs in is asked for.
+        outer
+            .platform()
+            .post_frame_handle()
+            .schedule_frame()
+            .expect("the presentation is alive");
+        outer.pump();
         // Keep foreign owners alive through the outer frame: cancellation in
         // its post-frame callback would be real outer delivery work.
         drop(owner);
@@ -270,8 +294,7 @@ fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
 
 #[test]
 fn a_runtime_driven_fade_reaches_the_profiler() {
-    use flui_sdk::animation::{Animation, AnimationController, Vsync};
-    use flui_sdk::rendering::BoxConstraints;
+    use flui_sdk::animation::{Animation, AnimationController};
     use flui_sdk::widgets::{FadeTransition, SizedBox};
     use std::rc::Rc;
 
@@ -279,21 +302,23 @@ fn a_runtime_driven_fade_reaches_the_profiler() {
     let (capture, profiler) = profiled();
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let registry = Vsync::new();
-        let owner =
-            AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
+        let mut t = leaf();
+        let vsync = t.platform().vsync();
+        let owner = AnimationController::builder(FRAME * 2).build_on(Some(&vsync));
         let controller = owner.controller();
-        let mut laid = flui_testing::widgets::lay_out_animated(
+        t.replace_root(
             FadeTransition::new(Rc::new(controller.clone())).child(SizedBox::new(32.0, 32.0)),
-            BoxConstraints::tight(flui_sdk::geometry::Size::new(64.0, 64.0)),
-            registry,
         );
         let run = controller.forward().expect("runtime fade");
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(50));
-        assert!((controller.value() - 0.5).abs() < 1e-9);
-        assert!((laid.opacity(laid.root()) - 0.5).abs() < 1e-9);
-        assert!(laid.did_paint_last_frame());
+        t.pump_for(Duration::ZERO);
+        t.pump();
+        assert!(
+            (controller.value() - 0.5).abs() < 1e-9,
+            "half way: {}",
+            controller.value()
+        );
+        assert_eq!(t.frame().opacities(), [0.5]);
+        assert!(painted(&mut t));
         let frame = profiler.frame_stats().expect("runtime frame");
         for phase in [
             Phase::AnimationTick,
@@ -303,7 +328,7 @@ fn a_runtime_driven_fade_reaches_the_profiler() {
             assert!(frame.phase(phase).is_some(), "runtime {phase:?}: {frame:?}");
         }
         assert!(frame.phase(Phase::Paint).is_some());
-        laid.pump_for(Duration::from_millis(50));
+        t.pump();
         assert!(run.is_complete());
     });
 }
@@ -368,14 +393,14 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
             spans: Arc::clone(&retained),
         });
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let mut laid = leaf(Vsync::new());
-        let root = laid.root();
-        laid.pipeline_owner().with_mut(|owner| {
+        let mut t = leaf();
+        let root = root_of(&mut t);
+        t.platform().pipeline_owner().with_mut(|owner| {
             owner.mark_needs_layout(root);
             owner.mark_needs_paint(root);
         });
         armed.store(true, Ordering::Relaxed);
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         armed.store(false, Ordering::Relaxed);
         let original = profiler.frame_stats().expect("rendered frame");
         let current_is_complete =
@@ -395,13 +420,19 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
             );
         }
         work_for(original.duration() + Duration::from_millis(20));
-        laid.post_frame_handle()
+        t.platform()
+            .post_frame_handle()
             .schedule(move |_| {
                 let spans = std::mem::take(&mut *retained.lock());
                 drop(spans);
             })
             .expect("retire old rendering spans");
-        laid.pump_for(Duration::from_millis(16));
+        // A post-frame callback asks for no frame; the one it runs in is asked for.
+        t.platform()
+            .post_frame_handle()
+            .schedule_frame()
+            .expect("the presentation is alive");
+        t.pump();
         let later = profiler.frame_stats().expect("later idle frame");
         assert_eq!(
             (current_is_complete, later.phase(Phase::Paint).is_none()),
@@ -421,26 +452,32 @@ fn application_frame_names_do_not_hide_real_animation_work() {
         .with(tracing_subscriber::layer::Identity::new())
         .with(capture.layer());
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let mut laid = leaf(Vsync::new());
-        let controller = AnimationController::builder(Duration::from_millis(100)).build();
+        let mut t = leaf();
+        let controller = AnimationController::builder(FRAME * 2).build();
         let run = controller.forward().expect("manual run");
-        laid.post_frame_handle()
+        t.platform()
+            .post_frame_handle()
             .schedule(move |_| {
                 let frame = tracing::Span::current();
                 {
                     let _reentered = frame.enter();
                 }
                 let _application = tracing::debug_span!(target: "application", "frame").entered();
-                controller.tick_at(Duration::from_millis(50));
-                assert!((controller.value() - 0.5).abs() < 1e-9);
+                controller.tick_at(FRAME);
+                assert!(
+                    (controller.value() - 0.5).abs() < 1e-9,
+                    "half way: {}",
+                    controller.value()
+                );
                 assert!(!run.is_complete());
             })
             .expect("animation callback");
         // A post-frame callback asks for no frame; the one it runs in is asked for.
-        laid.post_frame_handle()
+        t.platform()
+            .post_frame_handle()
             .schedule_frame()
             .expect("the presentation is alive");
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         let frame = profiler.frame_stats().expect("scheduler frame");
         for phase in [Phase::AnimationSampling, Phase::AnimationListeners] {
             assert!(frame.phase(phase).is_some(), "{phase:?}: {frame:?}");
@@ -479,11 +516,11 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
     let (capture, profiler) = profiled();
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let vsync = Vsync::new();
-        let mut laid = leaf(vsync.clone());
+        let mut t = leaf();
+        let vsync = t.platform().vsync();
         let retained = Rc::new(RefCell::new(None));
         let source_time = Rc::new(Cell::new(Duration::ZERO));
-        let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+        let owner = AnimationController::builder(FRAME * 2).build_on(Some(&vsync));
         let controller = owner.controller();
         let run = controller
             .animate_to_curved(
@@ -492,10 +529,14 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
                 RetainingCurve(Rc::clone(&retained), Rc::clone(&source_time)),
             )
             .expect("curved run");
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(50));
+        t.pump_for(Duration::ZERO);
+        t.pump();
         assert!(!run.is_complete());
-        assert!((controller.value() - 0.5).abs() < 1e-9);
+        assert!(
+            (controller.value() - 0.5).abs() < 1e-9,
+            "half way: {}",
+            controller.value()
+        );
         let frame = profiler.frame_stats().expect("sampled frame");
         let sampling = frame.phase(Phase::AnimationSampling);
         let current_is_correct = sampling.is_some_and(|phase| {
@@ -504,7 +545,8 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
         assert!(retained.borrow().is_some());
         controller.stop().expect("stop before the next frame");
         assert!(run.is_canceled());
-        laid.post_frame_handle()
+        t.platform()
+            .post_frame_handle()
             .schedule(move |_| {
                 let span = retained
                     .borrow_mut()
@@ -513,7 +555,12 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
                 let _late_entry = span.enter();
             })
             .expect("release retained span in next frame");
-        laid.pump_for(Duration::from_millis(16));
+        // A post-frame callback asks for no frame; the one it runs in is asked for.
+        t.platform()
+            .post_frame_handle()
+            .schedule_frame()
+            .expect("the presentation is alive");
+        t.pump();
         let next = profiler.frame_stats().expect("next frame");
         assert_eq!(
             (
@@ -604,10 +651,10 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
             ..boundary.clone()
         });
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let vsync = Vsync::new();
-        let mut laid = leaf(vsync.clone());
+        let mut t = leaf();
+        let vsync = t.platform().vsync();
         let retained = Rc::new(RefCell::new(None));
-        let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+        let owner = AnimationController::builder(FRAME * 2).build_on(Some(&vsync));
         let controller = owner.controller();
         let run = controller
             .animate_to_curved(1.0, None, RetainingCurve(Rc::clone(&retained)))
@@ -628,10 +675,14 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
                 delivered.set(delivered.get() + 1);
             }
         }));
-        laid.pump_for(Duration::ZERO);
+        t.pump_for(Duration::ZERO);
         boundary.armed.store(true, Ordering::Relaxed);
-        laid.pump_for(Duration::from_millis(50));
-        assert!((controller.value() - 0.5).abs() < 1e-9);
+        t.pump();
+        assert!(
+            (controller.value() - 0.5).abs() < 1e-9,
+            "half way: {}",
+            controller.value()
+        );
         assert!(!run.is_complete());
         assert_eq!(calls.get(), 1);
         let frame = profiler.frame_stats().expect("same scheduler frame");
@@ -875,8 +926,6 @@ fn a_real_frame_is_judged_against_the_period_its_scheduler_reports() {
 #[test]
 fn a_real_runtime_frame_is_partitioned_and_exported() {
     use flui_devtools::{Timeline, TimelineEventKind};
-    use flui_sdk::animation::Vsync;
-    use flui_sdk::rendering::BoxConstraints;
     use flui_sdk::widgets::SizedBox;
 
     flui_testing::log_capture::disarm_interest_cache();
@@ -884,12 +933,8 @@ fn a_real_runtime_frame_is_partitioned_and_exported() {
     let timeline = Timeline::over(&capture);
     let subscriber = tracing_subscriber::registry().with(capture.layer());
     tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
-        let mut laid = flui_testing::widgets::lay_out_animated(
-            SizedBox::new(32.0, 32.0),
-            BoxConstraints::tight(flui_sdk::geometry::Size::new(64.0, 64.0)),
-            Vsync::new(),
-        );
-        laid.pump_for(Duration::from_millis(16));
+        let mut t = Tester::mount_unobserved(SizedBox::new(32.0, 32.0), WindowSpec::new(64, 64));
+        t.pump();
     });
     timeline.record_instant("app work");
 

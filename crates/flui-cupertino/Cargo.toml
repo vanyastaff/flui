@@ -29,7 +29,7 @@ tracing = { workspace = true }
 flui-painting = { workspace = true }
 # The scenario tester (`flui_testing::scenario`), the kits the tests and the `perf` target
 # read beside it (fixtures, frame costs, heap counts, baselines), and the signal probe
-# `tests/common/mod.rs` re-exports (`flui_testing::widgets::SignalProbe`); a dev edge only, so
+# `tests/common/mod.rs` re-exports (`flui_testing::fixture::SignalProbe`); a dev edge only, so
 # the normal build never links the test driver.
 flui-testing = { workspace = true }
 # The render object types a test reads a frame through (`Tester::frame`, `Frame::only::<R>`,

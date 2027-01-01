@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [setting_600_readers_signal]
-allocated_bytes = 269120
-allocations = 2417
+allocated_bytes = 268800
+allocations = 2412
 builds_run = 4800
 damage_full = 0
 damage_rects = 0
@@ -16,9 +16,9 @@ layers_produced = 0
 layers_reused = 0
 layout_passes = 4
 layout_roots = 4
-nodes_laid_out = 2420
+nodes_laid_out = 2424
 nodes_measured = 0
-nodes_painted = 2432
+nodes_painted = 2436
 paragraphs_shaped = 0
 reallocations = 0
 render_objects_created = 0

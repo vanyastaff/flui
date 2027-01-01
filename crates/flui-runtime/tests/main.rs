@@ -152,10 +152,6 @@ mod input_tap;
 mod io_runtime;
 #[path = "contracts/motion_tracks.rs"]
 mod motion_tracks;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "contracts/not_shown_retry.rs"]
 mod not_shown_retry;
 #[path = "contracts/numeric_text_answers.rs"]
