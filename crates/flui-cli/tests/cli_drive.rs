@@ -10,7 +10,7 @@ use flui_foundation::testing::eventually;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use flui_driver::pixels::read_png;
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::peer::{Peer, TOKEN};
+use crate::harness::{flui_process, ndjson_events};
 
 /// A project directory with an app's endpoint bound in it.
 fn app() -> (TempDir, UnixListener) {
@@ -30,7 +31,7 @@ fn app() -> (TempDir, UnixListener) {
 }
 
 fn flui_drive(dir: &Path, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
+    flui_process()
         .current_dir(dir)
         .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
         .env("FLUI_AGENT_TOKEN", TOKEN)
@@ -48,10 +49,7 @@ fn text(bytes: &[u8]) -> String {
 
 /// Each line of the command's standard output, as `--json` writes it.
 fn events(output: &Output) -> Vec<Value> {
-    text(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("a line of JSON"))
-        .collect()
+    ndjson_events(&output.stdout)
 }
 
 /// The role the client asked for in its hello.
@@ -394,7 +392,7 @@ fn a_hold_is_refused_with_the_capability_that_would_keep_it() {
 #[test]
 fn without_an_app_the_command_says_how_to_start_one() {
     let project = TempDir::new().expect("a directory");
-    let output = Command::new(env!("CARGO_BIN_EXE_flui"))
+    let output = flui_process()
         .current_dir(project.path())
         .env_remove("FLUI_AGENT_ENDPOINT")
         .env_remove("FLUI_AGENT_TOKEN")
@@ -485,7 +483,7 @@ fn a_reload_is_asked_of_the_run_that_builds_the_app() {
 fn an_answer_nobody_reads_to_its_end_is_no_failure() {
     let answered = |stdout: Stdio, is_read: bool| {
         let (project, listener) = app();
-        let mut call = Command::new(env!("CARGO_BIN_EXE_flui"))
+        let mut call = flui_process()
             .current_dir(project.path())
             .env("FLUI_AGENT_ENDPOINT", project.path().join("agent.sock"))
             .env("FLUI_AGENT_TOKEN", TOKEN)

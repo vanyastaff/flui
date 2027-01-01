@@ -7,7 +7,7 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
 use std::time::Duration;
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::cli_drive_session::command;
 use super::cli_drive_session::{Project, Session, satisfied, succeeded};
 use super::peer::Peer;
+use crate::harness::{flui_process, write_file};
 
 /// The app's window and its one button, which another run names by other handles, and what a tap on
 /// it does.
@@ -195,9 +196,8 @@ fn a_session_becomes_a_test_that_finds_what_was_named_by_handle() {
         "no package is here: {nowhere}"
     );
     let manifest = "[package]\nname = \"shop\"\nedition = \"2024\"\n[workspace]\n";
-    std::fs::write(project.dir.path().join("Cargo.toml"), manifest).expect("a manifest");
-    std::fs::create_dir(project.dir.path().join("src")).expect("a directory");
-    std::fs::write(project.dir.path().join("src/main.rs"), "fn main() {}").expect("a binary");
+    write_file(project.dir.path().join("Cargo.toml"), manifest);
+    write_file(project.dir.path().join("src/main.rs"), "fn main() {}");
     let to_file = [&codegen[..], &["-o", "buy.rs"]].concat();
     let written = succeeded(project.drive(&[&["--json"], &to_file[..]].concat()));
     let event: Value = serde_json::from_slice(&written.stdout).expect("an event");
@@ -392,7 +392,7 @@ fn an_interrupted_session_does_not_wait_for_an_app_that_hangs() {
 
 /// `flui mcp` with `args`, over `project`'s app.
 fn serve(project: &Project, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
+    flui_process()
         .current_dir(project.dir.path())
         .env_remove("FLUI_AGENT_ENDPOINT")
         .env_remove("FLUI_AGENT_TOKEN")

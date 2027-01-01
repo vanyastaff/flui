@@ -1,10 +1,12 @@
 //! What `flui drive trace show` prints of a trace, which needs no app: here one written by hand.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+use crate::harness::{flui_process, write_file};
 
 /// The names of the evidence files, by what they hold.
 const BEFORE: &str =
@@ -27,7 +29,6 @@ fn node(depth: usize, id: &str, role: &str, more: Value) -> Value {
 /// opens a dialog.
 fn write_trace(dir: &Path, rows: &[Value]) {
     let trace = dir.join(TRACE);
-    std::fs::create_dir_all(trace.join("evidence")).expect("a directory");
     let tree = |nodes: Vec<Value>| json!({ "truncated": false, "nodes": nodes }).to_string();
     let window = || node(0, "e1", "window", json!({ "window": "w1" }));
     let buy = |actions: Value, x: i32| {
@@ -59,9 +60,9 @@ fn write_trace(dir: &Path, rows: &[Value]) {
         ),
         node(1, "e8", "dialog", json!({ "name": "Thanks" })),
     ]);
-    std::fs::write(trace.join(BEFORE), before).expect("the first tree");
-    std::fs::write(trace.join(AFTER), after).expect("the second tree");
-    std::fs::write(trace.join(PICTURE), "a picture").expect("the picture");
+    write_file(trace.join(BEFORE), before);
+    write_file(trace.join(AFTER), after);
+    write_file(trace.join(PICTURE), "a picture");
     let header = json!({
         "flui_trace": 2, "protocol": "0.1", "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": "shop" }, "privacy": "keep_text",
@@ -70,7 +71,7 @@ fn write_trace(dir: &Path, rows: &[Value]) {
     });
     let rows = std::iter::once(&header).chain(rows);
     let text = rows.fold(String::new(), |text, row| format!("{text}{row}\n"));
-    std::fs::write(trace.join("trace.jsonl"), text).expect("the rows");
+    write_file(trace.join("trace.jsonl"), text);
 }
 
 fn command(seq: u64, t_ms: u64, method: &str, params: Value) -> Value {
@@ -125,7 +126,7 @@ fn shopping() -> Vec<Value> {
 }
 
 fn show(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
+    flui_process()
         .current_dir(dir)
         .args(["drive", "trace", "show", TRACE])
         .args(args)
@@ -411,7 +412,7 @@ fn a_trace_in_a_directory_of_any_name_is_shown_as_an_event() {
     let name = OsStr::from_bytes(b"buy-\xff.flui-trace");
     std::fs::rename(project.path().join(TRACE), project.path().join(name)).expect("another name");
     for step in [&[][..], &["--step", "1"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_flui"))
+        let output = flui_process()
             .current_dir(project.path())
             .args(["--json", "drive", "trace", "show"])
             .arg(name)

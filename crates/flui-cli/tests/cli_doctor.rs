@@ -3,13 +3,7 @@
 //! Human-mode narration goes to stderr (see `src/ui.rs`); stdout is reserved
 //! for machine output (`--json`) and must stay clean in every mode.
 
-use assert_cmd::Command;
-use assert_cmd::cargo::cargo_bin_cmd;
-
-/// Get a command for the `flui` binary.
-fn flui() -> Command {
-    cargo_bin_cmd!("flui")
-}
+use crate::harness::{flui, ndjson_events, write_file};
 
 /// `--json` must produce nothing but NDJSON on stdout: every line parses,
 /// each carries an `event`, there is at least one `doctor.check` and
@@ -41,18 +35,15 @@ fn doctor_json_stdout_is_pure_ndjson() {
 fn project(files: &[(&str, &[u8])]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temporary directory");
     for (path, contents) in files {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
-        std::fs::write(path, contents).expect("the file");
+        write_file(dir.path().join(path), contents);
     }
     dir
 }
 
 /// The `doctor.check` events of a `--json` run, by id and path.
 fn checks(stdout: &[u8]) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an NDJSON line"))
+    ndjson_events(stdout)
+        .into_iter()
         .filter(|event| event["event"] == "doctor.check")
         .collect()
 }

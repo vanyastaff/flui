@@ -66,6 +66,7 @@ mod cli_test_goldens;
 mod cli_test_processes;
 #[path = "cli_test_watch.rs"]
 mod cli_test_watch;
+mod harness;
 #[path = "../src/hold.rs"]
 mod hold;
 mod peer;

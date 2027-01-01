@@ -11,9 +11,10 @@
 //! ```
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+use crate::harness::repo_root;
 
 /// The hand-written source, relative to the repository root.
 const SOURCE: &str = "platform-support.toml";
@@ -34,10 +35,6 @@ const GRADLE_TEMPLATE: &str = "crates/flui-cli/templates/platforms/android/gradl
 /// What a reader runs after editing `platform-support.toml`.
 const BLESS_COMMAND: &str =
     "FLUI_BLESS=1 cargo nextest run -p flui-cli --test cli_it -E 'test(platform_floor)'";
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(repo_root().join(path))

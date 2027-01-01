@@ -10,9 +10,12 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::Value;
 use tempfile::TempDir;
+
+#[cfg(unix)]
+use crate::harness::flui_process;
+use crate::harness::{ndjson_events, write_file};
 
 /// A package `app` with no dependencies that holds `files`, each a path and its content.
 pub(crate) fn package(files: &[(&str, &str)]) -> TempDir {
@@ -23,9 +26,7 @@ pub(crate) fn package(files: &[(&str, &str)]) -> TempDir {
         .iter()
         .chain(files)
     {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("its directory");
-        std::fs::write(path, content).expect("a file");
+        write_file(dir.path().join(path), content);
     }
     dir
 }
@@ -83,7 +84,7 @@ pub(crate) fn text(value: &Value) -> &str {
 /// `flui` in `package`, which builds into the package's own `target` and is told nothing by the shell of
 /// goldens, CI or the threads of a test.
 pub(crate) fn flui(package: &Path) -> assert_cmd::Command {
-    let mut flui = cargo_bin_cmd!("flui");
+    let mut flui = crate::harness::flui();
     flui.current_dir(package)
         .env("CARGO_TARGET_DIR", package.join("target"));
     for variable in [
@@ -111,10 +112,7 @@ pub(crate) fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> 
         .output()
         .expect("flui runs");
     Run {
-        events: String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("an event: {line}")))
-            .collect(),
+        events: ndjson_events(&output.stdout),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         code: output.status.code(),
     }
@@ -200,7 +198,7 @@ fn an_interrupted_run_stops_its_tests_and_says_what_ran() {
         "src/lib.rs",
         &format!("#[test]\nfn a_passes() {{}}\n{HANGS}"),
     )]);
-    let mut flui = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+    let mut flui = flui_process()
         .current_dir(package.path())
         .args(["--json", "test", "-j", "1"])
         .stdout(Stdio::piped())
@@ -240,7 +238,7 @@ fn an_interrupted_run_stops_its_tests_and_says_what_ran() {
 #[test]
 fn a_test_does_not_outlive_a_killed_flui() {
     let package = package(&[("src/lib.rs", HANGS)]);
-    let mut flui = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+    let mut flui = flui_process()
         .current_dir(package.path())
         .args(["--json", "test"])
         .stdout(Stdio::null())
@@ -493,7 +491,7 @@ fn a_passed_tests_output_is_shown_when_asked() {
         "#[test]\nfn passes() {\n    println!(\"from a passed test\");\n}\n",
     )]);
     for (args, is_shown) in [(&[][..], false), (&["--", "--show-output"], true)] {
-        let output = cargo_bin_cmd!("flui")
+        let output = crate::harness::flui()
             .current_dir(package.path())
             .arg("test")
             .args(args)
@@ -601,7 +599,7 @@ fn the_harness_chooses_tests_by_its_own_flags() {
         (&[], &["--skip"], 2, ""),
         (&[], &["--test-threads=0"], 2, ""),
     ] {
-        let output = cargo_bin_cmd!("flui")
+        let output = crate::harness::flui()
             .current_dir(package.path())
             .args(json)
             .args(["test", "--"])
@@ -672,17 +670,12 @@ fn package_run_through(runner: &str, files: &[(&str, &str)]) -> TempDir {
     use std::os::unix::fs::PermissionsExt as _;
 
     let package = package(files);
-    let write = |path: &str, content: &str| {
-        let path = package.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("its directory");
-        std::fs::write(&path, content).expect("a file");
-        path
-    };
-    write(
-        ".cargo/config.toml",
+    write_file(
+        package.path().join(".cargo/config.toml"),
         "[target.'cfg(unix)']\nrunner = [\"tools/runner.sh\", \"a word\"]\n",
     );
-    let script = write("tools/runner.sh", &format!("#!/bin/sh\n{runner}"));
+    let script = package.path().join("tools/runner.sh");
+    write_file(&script, format!("#!/bin/sh\n{runner}"));
     std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).expect("its mode");
     package
 }
@@ -809,7 +802,7 @@ fn a_run_is_interrupted_before_its_tests_start() {
     let listing = package_run_through(waits, &[("src/lib.rs", "#[test]\nfn passes() {}\n")]);
     for (package, during) in [(building, "a build"), (listing, "a list")] {
         // In a group of its own, as a shell starts it: Ctrl-C reaches the whole group.
-        let flui = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+        let flui = flui_process()
             .current_dir(package.path())
             .args(["--json", "test"])
             .process_group(0)

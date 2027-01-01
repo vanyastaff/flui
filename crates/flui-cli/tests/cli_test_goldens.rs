@@ -10,6 +10,9 @@ use flui_foundation::testing::references::{Candidate, PENDING, ReferenceRun};
 use serde_json::json;
 
 use super::cli_test_processes::{flui, package, run, run_with};
+#[cfg(unix)]
+use crate::harness::flui_process;
+use crate::harness::{ndjson_events, write_file};
 
 /// A test that holds two frames: `new.png`, which has no picture, and one `kept.png` of its own.
 const HOLDS: &str = r#"
@@ -270,10 +273,8 @@ fn a_review_without_a_reader_lists_what_waits_and_fails() {
     }
     let (code, said, events) = review(Some("true"), &["--json"]);
     assert_eq!(code, Some(1), "{said}");
-    let events = String::from_utf8(events).expect("text");
-    let change = events
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an event"))
+    let change = ndjson_events(&events)
+        .into_iter()
         .find(|event| event["event"] == "test.candidate")
         .expect("the change");
     assert_eq!(change["summary"], "it moved 8 down");
@@ -287,28 +288,26 @@ fn a_review_without_a_reader_lists_what_waits_and_fails() {
 fn a_review_tells_a_slot_it_cannot_read() {
     let app = package(&[]);
     let slot = store(app.path()).join("00000000000000aa/00000000000000bb");
-    std::fs::create_dir_all(&slot).expect("a slot");
-    std::fs::write(slot.join("change"), "format\t2\n").expect("a record");
+    write_file(slot.join("change"), "format\t2\n");
     let output = flui(app.path())
         .args(["--json", "test", "--review"])
         .output()
         .expect("flui runs");
     let said = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{said}");
-    let events = String::from_utf8(output.stdout).expect("text");
+    let events = ndjson_events(&output.stdout);
     let told = events
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an event"))
+        .iter()
         .find(|event| event["event"] == "test.unreadable")
         .expect("the slot");
     let told_slot = told["slot"].as_str().expect("a path");
     assert!(Path::new(told_slot).ends_with("00000000000000aa/00000000000000bb"));
     let reason = told["reason"].as_str().expect("a reason");
     assert!(reason.contains("format"), "{reason}");
-    let error = events.lines().last().expect("an event");
+    let error = events.last().expect("an event").to_string();
     assert!(
         error.contains("1 slot of the store cannot be read"),
-        "{events}"
+        "{events:?}"
     );
 }
 
@@ -523,7 +522,7 @@ fn an_interrupted_accept_says_what_it_took() {
         ids.extend(listed);
     }
 
-    let mut accept = Command::new(assert_cmd::cargo::cargo_bin!("flui"));
+    let mut accept = flui_process();
     accept
         .current_dir(app.path())
         .env("CARGO_TARGET_DIR", app.path().join("target"))
@@ -544,12 +543,8 @@ fn an_interrupted_accept_says_what_it_took() {
     let output = accept.wait_with_output().expect("flui ends");
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(130), "{error}");
-    let events = String::from_utf8(output.stdout).expect("text");
-    let told = events
-        .lines()
-        .next()
-        .expect("the answer goes before the error");
-    let told: serde_json::Value = serde_json::from_str(told).expect("an event");
+    let events = ndjson_events(&output.stdout);
+    let told = events.first().expect("the answer goes before the error");
     let done = told["result"]["done"].as_array().expect("what was taken");
     let failed = told["result"]["failed"].as_array().expect("what was not");
     assert_ne!(
@@ -651,11 +646,7 @@ fn a_model_is_shown_what_waits_and_takes_it_where_it_may() {
             .write_stdin(lines.collect::<String>())
             .output()
             .expect("flui runs");
-        let answers = String::from_utf8(output.stdout).expect("text");
-        let answers = answers
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("JSON"));
-        let answers: Vec<serde_json::Value> = answers.collect();
+        let answers = ndjson_events(&output.stdout);
         assert_eq!(answers.len(), 3, "{answers:?}");
         let tools = answers[1]["result"]["tools"]
             .as_array()

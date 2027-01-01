@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::cli_live_agent::{
     CounterTarget, Edits, connect, count, counter_project, flui, launch, on_the_desktop,
 };
+use crate::harness::ndjson_events;
 
 /// `flui check` of `project`, built into `target_dir`.
 fn check(project: &Path, target_dir: &Path, args: &[&str]) -> Output {
@@ -88,9 +89,8 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     let checked = check(&project, target.dir(), &args);
     let said = String::from_utf8_lossy(&checked.stderr);
     assert_eq!(checked.status.code(), Some(1), "{said}");
-    let report = String::from_utf8_lossy(&checked.stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("each line is an event"))
+    let report = ndjson_events(&checked.stdout)
+        .into_iter()
         .find(|event| event["event"] == "check.report")
         .unwrap_or_else(|| panic!("no check.report: {said}"));
 
@@ -184,9 +184,8 @@ fn a_check_tells_what_stays_in_memory() {
         std::fs::write(&lib, app).expect("save the counter");
         let checked = check(&project, target.dir(), &["--json", "--for", "15s"]);
         let said = String::from_utf8_lossy(&checked.stderr);
-        let report = String::from_utf8_lossy(&checked.stdout)
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("each line is an event"))
+        let report = ndjson_events(&checked.stdout)
+            .into_iter()
             .find(|event| event["event"] == "check.report")
             .unwrap_or_else(|| panic!("no check.report: {said}"));
         (
