@@ -191,7 +191,6 @@ impl BuildOwner {
         for inactive in &self.inactive_elements {
             self.collect_elements_to_unmount(tree, inactive.id(), &mut elements_to_unmount);
         }
-        tree.preflight_unmount(&elements_to_unmount);
 
         // Take ownership of inactive elements to avoid borrow conflicts.
         // `mem::take` snapshots the queue before the unmount sweep so
@@ -239,6 +238,7 @@ impl BuildOwner {
         // build-time tree handle is absent.
         let partitioned_dirty_count = self.partitioned_dirty_count();
         let mut element_owner = super::super::ElementOwner {
+            tree_seal: &mut self.tree_seal,
             global_keys: &mut self.global_keys,
             global_key_reservations: &mut self.global_key_reservations,
             dirty_elements: &mut self.dirty_elements,

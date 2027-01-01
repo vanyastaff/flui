@@ -12,9 +12,9 @@
 //! comes back as a live id.
 //!
 //! An arena closes a slot at its release: where the arena owns its
-//! circulation (a free list it re-lists at release), the closed slot stays
-//! off the list; where the storage owns circulation (the element tree's
-//! slab), the release is refused before any mutation and the occupant stays.
+//! circulation (a free list it re-lists at release, as in `RenderTree`,
+//! `ElementTree` and the signal arena), the closed slot stays off the list
+//! and never mints again.
 //!
 //! The peek and the commit are separate: the release's preflight
 //! ([`GenSlots::peek`]) happens before the release runs user code — an

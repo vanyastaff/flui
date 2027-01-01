@@ -398,7 +398,7 @@ impl BuildOwner {
                     if !element_alive || !render_alive {
                         tracing::debug!(
                             ?render_id,
-                            element = entry.element.as_u64(),
+                            element = entry.element.name().as_u64(),
                             element_alive,
                             render_alive,
                             "service_layout_builders: pruning stale layout-builder entry"

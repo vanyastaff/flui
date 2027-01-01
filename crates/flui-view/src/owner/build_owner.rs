@@ -170,6 +170,11 @@ pub struct BuildOwner {
     /// [`ElementOwner`](super::ElementOwner) split-borrow.
     pub(crate) tree_observer: Option<Rc<dyn flui_foundation::observe::TreeObserver>>,
 
+    /// The seal of the [`ElementTree`] this owner drives, bound when paired
+    /// with a tree (ADR-0635). Once set, by-id methods refuse ids carrying any
+    /// other seal or fixture seal 0.
+    tree_seal: Option<flui_foundation::generation::ArenaSeal>,
+
     /// Lifecycle-hook panics caught and contained by a per-child
     /// containment seam this frame, waiting to be drained by
     /// [`Self::take_recovered_panics`]. `pub(crate)` for the
@@ -454,6 +459,7 @@ impl BuildOwner {
             keep_alive: super::KeepAliveHolds::default(),
             unmount_hooks: super::UnmountHooks::default(),
             tree_observer: None,
+            tree_seal: None,
             recovered_panics: Vec::new(),
             lifecycle_panic_handoff: Cell::new(LifecyclePanicHandoff::Disarmed),
             #[cfg(debug_assertions)]
@@ -499,6 +505,21 @@ impl BuildOwner {
         owner
     }
 
+    /// Binds this owner to the [`ArenaSeal`] of its [`ElementTree`] (ADR-0635).
+    #[inline]
+    pub(crate) fn bind_tree_seal(&mut self, seal: flui_foundation::generation::ArenaSeal) {
+        self.tree_seal.get_or_insert(seal);
+    }
+
+    /// Whether `id` belongs to the [`ElementTree`] bound to this owner.
+    ///
+    /// An unbound standalone `BuildOwner` accepts any id (for isolated unit
+    /// tests); once paired with a tree, only ids carrying that tree's seal pass.
+    #[inline]
+    pub(crate) fn owns_element(&self, id: ElementId) -> bool {
+        self.tree_seal.is_none_or(|seal| id.seal() == Some(seal))
+    }
+
     /// Schedule an element for rebuild.
     ///
     /// Elements are processed in depth order (shallowest first) so parent
@@ -507,7 +528,13 @@ impl BuildOwner {
     /// queued element's authoritative tree depth from its node before draining
     /// (see `rekey_dirty_depths`), so a caller that
     /// only knows the sibling slot index cannot mis-order the drain.
+    ///
+    /// A foreign [`ElementId`] belonging to another [`ElementTree`] is ignored
+    /// without queuing or waking the scheduler (ADR-0635).
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
+        if !self.owns_element(id) {
+            return;
+        }
         self.external_inbox.note_local_admission();
         let newly_queued = self
             .dirty_reasons
@@ -577,6 +604,7 @@ impl BuildOwner {
             global_key_scope: &mut self.global_key_scope,
             owner_tag: self.owner_tag,
             tree_observer: &mut self.tree_observer,
+            tree_seal: &mut self.tree_seal,
             recovered_panics: &mut self.recovered_panics,
             element_counts: &self.element_counts,
             build_profiles: &self.build_profiles,
@@ -624,6 +652,9 @@ impl BuildOwner {
     /// scheduling state through this diagnostic API.
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
+        if !self.owns_element(element) {
+            return None;
+        }
         let mut pending = self.dirty_reasons.get(element);
         let external = self.external_inbox.get(element);
         let marked = self.reactive.pending_reasons(element);
@@ -1618,9 +1649,9 @@ mod tests {
         settle_initial_builds(&mut tree, &mut owner);
         // The child's slot under a generation no live element holds: what a handle of an element
         // that held the slot names once that element has left.
-        let left = ElementId::new_gen(
+        let left = ElementId::fixture(
             child.index(),
-            child.generation().next().expect("a second generation"),
+            child.name().count().next().expect("a second count"),
         );
         assert!(tree.get(left).is_none());
 

@@ -210,7 +210,7 @@ impl TestKey {
     }
 }
 fn element(slot: u32) -> ElementId {
-    ElementId::new_gen(slot, flui_foundation::generation::Generation::FIRST)
+    ElementId::fixture(slot, flui_foundation::generation::Count::FIRST)
 }
 fn with_scope(f: impl FnOnce(&GlobalKeyScope)) {
     SCOPE.with(|scope| f(scope.borrow().as_ref().expect("installed scope")));

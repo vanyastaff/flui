@@ -151,6 +151,8 @@ impl UiRuntime {
         let pipeline_owner = render_owners
             .build(text.clone())
             .map_err(UiRuntimeError::RenderOwners)?;
+        let element_tree =
+            flui_view::__runtime::ElementTree::try_new().map_err(UiRuntimeError::RenderOwners)?;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
         // and command sender use. This is the edge an async completion travels:
@@ -193,6 +195,7 @@ impl UiRuntime {
         let presentation = PresentationState::new(
             presentation_id,
             pipeline_owner,
+            element_tree,
             device_pixel_ratio,
             window,
             RuntimeCapabilities {

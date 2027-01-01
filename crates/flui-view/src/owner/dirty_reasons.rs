@@ -61,7 +61,8 @@ impl DirtyReasons {
     #[inline]
     pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
         if let Some(position) = self.index.occupant(&self.entries, id, Self::key_of) {
-            if self.entries[position].0.generation() > id.generation() {
+            let existing = self.entries[position].0;
+            if existing.seal() != id.seal() || existing.name().count() > id.name().count() {
                 return false;
             }
             self.entries[position] = (id, reasons);
@@ -128,10 +129,10 @@ mod tests {
             both.contains(RebuildReason::StateChange) && both.contains(RebuildReason::SignalChange)
         );
 
-        // The slot of `first`, under another generation.
-        let next = ElementId::new_gen(
+        // The slot of `first`, under another count.
+        let next = ElementId::fixture(
             first.index(),
-            first.generation().next().expect("a second generation"),
+            first.name().count().next().expect("a second count"),
         );
         assert_eq!(table.get(next), None);
         assert!(table.add(next, reasons(RebuildReason::ParentUpdate)));
@@ -154,9 +155,9 @@ mod tests {
     fn an_id_older_than_the_queued_occupant_of_its_slot_leaves_its_entry() {
         let mut table = DirtyReasons::default();
         let left = ElementId::new(5);
-        let now = ElementId::new_gen(
+        let now = ElementId::fixture(
             left.index(),
-            left.generation().next().expect("a second generation"),
+            left.name().count().next().expect("a second count"),
         );
         assert!(table.add(now, reasons(RebuildReason::StateChange)));
         assert!(!table.add(left, reasons(RebuildReason::ParentUpdate)));

@@ -9,6 +9,9 @@
   arena keeps a `SealedGenSlots` that mints from its lease's floor and closes a slot at
   `Count::LAST`, and a resolve compares seal and count. `GenSlots` with its `Release`, the peek
   and the commit, and the other rows of §3, remain in force
+- **Superseded-by:** [ADR-0635](ADR-0635-an-element-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+  for §2 and §3 for the element tree row only: `ElementTree` keeps a `SealedGenSlots` and retires
+  an exhausted slot instead of refusing its removal with a panic
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §4 (the counter ids'
   issuance stays `flui_foundation`, the `IdMint` family); [ADR-0209](ADR-0209-nested-scroll-connection.md)
   (the input sequence's id and the mint contract it rests on);

@@ -223,8 +223,8 @@ pub(crate) fn active_to_active_reparent_emits_from_parent_and_preserves_state() 
         "exactly one active Reparent event expected; got {events:?}",
     );
     let reparent = reparent_events[0];
-    assert_eq!(reparent.parent, parent_b.as_u64());
-    assert_eq!(reparent.from_parent, Some(parent_a.as_u64()));
+    assert_eq!(reparent.parent, parent_b.name().as_u64());
+    assert_eq!(reparent.from_parent, Some(parent_a.name().as_u64()));
     assert_eq!(reparent.child_key, Some(key_hash));
 
     let mount_or_unmount = events
@@ -237,7 +237,9 @@ pub(crate) fn active_to_active_reparent_emits_from_parent_and_preserves_state() 
         })
         // The keyed child displaces the unkeyed leaf parent B built earlier;
         // that unmount is B's own child, not the migrated subtree.
-        .filter(|event| event.parent != parent_b.as_u64() || event.child_key == Some(key_hash))
+        .filter(|event| {
+            event.parent != parent_b.name().as_u64() || event.child_key == Some(key_hash)
+        })
         .count();
     assert_eq!(
         mount_or_unmount, 0,

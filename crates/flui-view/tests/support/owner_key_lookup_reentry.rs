@@ -107,7 +107,7 @@ fn scope() -> GlobalKeyScope {
     SCOPE.with(|slot| slot.borrow().as_ref().expect("installed scope").clone())
 }
 fn element(slot: u32) -> ElementId {
-    ElementId::new_gen(slot, flui_foundation::generation::Generation::FIRST)
+    ElementId::fixture(slot, flui_foundation::generation::Count::FIRST)
 }
 fn owner(shared: &GlobalKeyScope) -> BuildOwner {
     let mut result = BuildOwner::new();

@@ -191,6 +191,7 @@ pub struct ElementOwner<'a> {
     /// `&mut` is load-bearing: the panic-detach policy clears the slot from
     /// inside the emission helper.
     pub(crate) tree_observer: &'a mut Option<Rc<dyn flui_foundation::observe::TreeObserver>>,
+    pub(crate) tree_seal: &'a mut Option<flui_foundation::generation::ArenaSeal>,
 
     /// Lifecycle-hook panics caught by a per-child containment seam this
     /// frame. Committed records use [`Self::push_recovered_panic`]; armed
