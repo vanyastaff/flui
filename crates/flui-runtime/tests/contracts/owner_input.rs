@@ -59,22 +59,9 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
         true,
         true,
     );
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (160, 80)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(160, 80),
     );
     let _ = field.request_focus();
     assert!(
@@ -529,8 +516,7 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
         runtime
             .attach_root_widget(&region)
             .expect("the root attaches");
-        let mut sink =
-            crate::motion_tracks::Cadences(Vec::new(), flui_runtime::sink::TracksDrawn::OnCadence);
+        let mut sink = crate::motion_tracks::small();
         let address = PresentationAddress {
             ui_runtime_id: runtime.id(),
             presentation_id: runtime.presentation_id(),
@@ -773,23 +759,10 @@ fn accessibility_input_reaches_the_semantics_owner() {
                 .child(SizedBox::new(10.0, 10.0)),
         )))
         .expect("mount");
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let mut runtime = runtime;
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
     );
     let node = |label: &str| {
         bridge
@@ -1101,22 +1074,9 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
         true,
         true,
     );
-    struct Sink;
-    impl flui_runtime::sink::FrameSink for Sink {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            _: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
     );
     let address = owner
         .publication(owner.prepare_runtime(runtime))

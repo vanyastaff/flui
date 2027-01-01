@@ -840,7 +840,7 @@ mod tests {
         let primary = runtime.presentation_id();
         let secondary = runtime.install_second_presentation_for_test();
         for id in [primary, secondary] {
-            let _ = runtime.take_redraw_pending_for_test(id);
+            let _ = runtime.probe().take_redraw_pending(id);
         }
 
         PendingWindowState::from_observation(WindowObservation::Brightness(Brightness::Dark))
@@ -854,8 +854,8 @@ mod tests {
                 &|_| {},
             );
 
-        assert_eq!(runtime.take_redraw_pending_for_test(secondary), Some(true));
-        assert_eq!(runtime.take_redraw_pending_for_test(primary), Some(false));
+        assert_eq!(runtime.probe().take_redraw_pending(secondary), Some(true));
+        assert_eq!(runtime.probe().take_redraw_pending(primary), Some(false));
     }
 
     #[test]

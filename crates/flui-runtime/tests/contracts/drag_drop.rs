@@ -216,43 +216,12 @@ fn receiver_into(
     }
 }
 
-struct Sink;
-
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
-/// A sink that answers every frame with its verdict.
-struct Answering(SubmitVerdict);
-
-impl flui_runtime::sink::FrameSink for Answering {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.0
-    }
-}
-
 /// A host whose frames are drawn, through a sink that answers them with `verdict`.
 fn framing(verdict: SubmitVerdict) -> ScriptedHost {
     ScriptedHost::new().on_frame(move |_, _, runtime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Answering(verdict),
+            &mut flui_runtime::testing::ScriptedSink::always(verdict),
         );
     })
 }
@@ -341,7 +310,7 @@ fn publish_at(
 ) -> (Vec<PresentationDispatcher>, PresentationAddress) {
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let address = owner
@@ -431,7 +400,7 @@ fn world_on<V: flui_view::View + Clone + 'static>(
     mount(&mut runtime, secondary, second);
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-        &mut Sink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
     mount(&mut runtime, primary, first);
     let handle = runtime.drag_handle();

@@ -44,11 +44,13 @@ fn duplicate_global_key_across_presentations_panics_eagerly_naming_both_owners()
         .root_element()
         .expect("root element A mounted");
     ui_runtime
-        .presentation_widgets_for_test(b_id)
+        .probe()
+        .widgets(b_id)
         .attach_root_widget(&IsolationLeaf)
         .expect("attach root B");
     let element_in_b = ui_runtime
-        .presentation_widgets_for_test(b_id)
+        .probe()
+        .widgets(b_id)
         .root_element()
         .expect("root element B mounted");
 
@@ -62,7 +64,8 @@ fn duplicate_global_key_across_presentations_panics_eagerly_naming_both_owners()
     // in production) -- mounting the SAME key here must conflict
     // eagerly, never silently succeed in a second, private scope.
     ui_runtime
-        .presentation_widgets_for_test(b_id)
+        .probe()
+        .widgets(b_id)
         .with_build_owner_mut(|owner| {
             owner.register_global_key(&key, element_in_b);
         });

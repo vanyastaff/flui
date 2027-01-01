@@ -47,7 +47,8 @@ pub(crate) fn attach_root_widget_bootstraps_shared_render_tree() {
         .expect("attach succeeds");
     assert!(
         ui_runtime
-            .pipeline_for_test()
+            .probe()
+            .pipeline()
             .with(|owner| owner.root_id().is_some()),
         "UiRuntime must pass its PipelineOwner to the widgets binding so the \
          root render tree bootstraps; without it the window renders nothing",
@@ -245,7 +246,7 @@ pub(crate) fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() 
         "the first frame presents"
     );
     let nodes = || {
-        ui_runtime.pipeline_for_test().with(|pipeline| {
+        ui_runtime.probe().pipeline().with(|pipeline| {
             pipeline
                 .semantics_owner()
                 .expect("semantics is enabled")

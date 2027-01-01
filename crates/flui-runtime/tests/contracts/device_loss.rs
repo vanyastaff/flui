@@ -24,39 +24,15 @@ use flui_platform::input::pointer::{
 use flui_runtime::frame_failure::{
     DeviceRecovery, FailureDisposition, FrameFailureHandler, FrameFailureKind,
 };
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
-
-/// A sink whose device is lost until the test says otherwise.
-struct Device {
-    lost: bool,
-    submits: usize,
-}
-
-impl FrameSink for Device {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.submits += 1;
-        if self.lost {
-            SubmitVerdict::DeviceLost
-        } else {
-            SubmitVerdict::Presented
-        }
-    }
-}
 
 struct Lost {
     runtime: UiRuntime,
     wakes: Arc<AtomicUsize>,
     reports: Rc<RefCell<Vec<(DeviceRecovery, FailureDisposition)>>>,
-    device: Device,
+    device: ScriptedSink,
     clock: ManualClock,
 }
 
@@ -90,14 +66,14 @@ impl Lost {
             runtime,
             wakes,
             reports,
-            device: Device {
-                lost: true,
-                submits: 0,
-            },
+            device: ScriptedSink::always(SubmitVerdict::DeviceLost).with_size(400, 400),
             clock,
         };
         assert!(!lost.run_frame(), "the lost device shows nothing");
-        assert_eq!(lost.device.submits, 1, "the first frame reached the device");
+        assert_eq!(
+            lost.device.submit_calls, 1,
+            "the first frame reached the device"
+        );
         lost
     }
 
@@ -221,10 +197,10 @@ fn a_given_up_rebuild_holds_frames_until_the_application_asks_again() {
     );
 
     lost.runtime.note_primary_device_recovery(None);
-    lost.device.lost = false;
-    let submits = lost.device.submits;
+    lost.device.answer_from_now(SubmitVerdict::Presented);
+    let submits = lost.device.submit_calls;
     assert!(lost.run_frame(), "the rebuilt device shows the whole tree");
-    assert_eq!(lost.device.submits, submits + 1);
+    assert_eq!(lost.device.submit_calls, submits + 1);
 }
 
 /// A dead renderer is reported once, even over a rebuild already given up,
@@ -259,10 +235,10 @@ fn a_dead_renderer_is_reported_once_and_its_frames_go_on() {
         "the death asks for the one frame that commits the dropped frame's tree"
     );
     // The dead renderer answers it without drawing, as the host's sink does.
-    lost.device.lost = false;
-    let submits = lost.device.submits;
+    lost.device.answer_from_now(SubmitVerdict::Presented);
+    let submits = lost.device.submit_calls;
     let _shown = lost.run_frame();
-    assert_eq!(lost.device.submits, submits + 1, "that frame is run");
+    assert_eq!(lost.device.submit_calls, submits + 1, "that frame is run");
     let reported = lost.reports().len();
     lost.runtime
         .note_primary_device_recovery(Some(DeviceRecovery::Dead));
@@ -287,9 +263,9 @@ fn a_dead_renderer_is_reported_once_and_its_frames_go_on() {
         lost.runtime.has_pending_work(),
         "work asked for after the death runs a frame"
     );
-    let submits = lost.device.submits;
+    let submits = lost.device.submit_calls;
     let _shown = lost.run_frame();
-    assert_eq!(lost.device.submits, submits + 1, "that frame is run");
+    assert_eq!(lost.device.submit_calls, submits + 1, "that frame is run");
     assert_eq!(lost.reports().len(), reported, "and reports nothing");
 }
 
@@ -351,7 +327,7 @@ fn a_dropped_frames_retry_is_due_work_and_a_repaint_is_tree_work() {
 #[test]
 fn a_pointer_move_is_input_work_and_neither_tree_nor_due_work() {
     let mut lost = Lost::new();
-    lost.device.lost = false;
+    lost.device.answer_from_now(SubmitVerdict::Presented);
     lost.wait_out_the_backoff();
     assert!(lost.run_frame(), "the retried frame presents");
     assert!(
@@ -443,7 +419,7 @@ impl Frozen {
                 flui_interaction::focus::KeyEventResult::Handled
             }),
         );
-        lost.device.lost = false;
+        lost.device.answer_from_now(SubmitVerdict::Presented);
         lost.wait_out_the_backoff();
         assert!(lost.run_frame(), "the button is on screen");
         Self {
@@ -697,14 +673,17 @@ fn text_and_an_assistive_action_ask_for_a_device() {
 #[test]
 fn a_held_tap_is_dropped_and_a_dead_renderer_unfreezes() {
     let mut window = Frozen::shown();
-    window.lost.device.lost = true;
+    window
+        .lost
+        .device
+        .answer_from_now(SubmitVerdict::DeviceLost);
     window.lost.runtime.mark_primary_needs_full_repaint();
     window.lost.run_frame();
     window.down();
     window.up();
     assert_eq!(window.taps.get(), 0, "held for the commit");
     window.give_up();
-    window.lost.device.lost = false;
+    window.lost.device.answer_from_now(SubmitVerdict::Presented);
     window.return_the_device();
     assert_eq!(window.taps.get(), 0);
 
@@ -727,7 +706,10 @@ fn what_is_held_at_the_give_up_leaves_no_hover_and_no_contact() {
     window.lost.runtime.mark_primary_needs_full_repaint();
     window.lost.run_frame();
     assert_eq!(window.hovers.get(), 1);
-    window.lost.device.lost = true;
+    window
+        .lost
+        .device
+        .answer_from_now(SubmitVerdict::DeviceLost);
     window.lost.runtime.mark_primary_needs_full_repaint();
     window.lost.run_frame();
     let (press, second) = a_press_and_a_second_button();
@@ -736,7 +718,7 @@ fn what_is_held_at_the_give_up_leaves_no_hover_and_no_contact() {
     )));
     window.send(PlatformInput::Pointer(PointerEvent::Down(press)));
     window.give_up();
-    window.lost.device.lost = false;
+    window.lost.device.answer_from_now(SubmitVerdict::Presented);
     window.return_the_device();
     assert_eq!(window.hovers.get(), 0);
     window.send(second);

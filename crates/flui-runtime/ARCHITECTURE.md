@@ -382,7 +382,7 @@ host.
   state (`UiRuntime::owner_frame`, which returns `OwnerFrame`) is `testing` only,
   so a host has no way to
   draw a frame, or end one, except the pump. Tests of the draw step alone
-  reach it through `render_frame_for_test` and `draw_frame`, both under
+  reach it through `RuntimeProbe::render_frame` and `draw_frame`, both under
   `testing`. `trybuild_ui::ui_tests` checks the private draw-step diagnostic
   from a host caller and compiles a valid pump caller. It also rejects moving
   a clone from `RenderingBinding::root_pipeline_owner` to another thread while
@@ -474,8 +474,8 @@ host.
   `SemanticsHost::ensure_semantics`,
   `ExecutionServices::with_limits`/`owns_default_pools`/`default_pools_started`,
   the announce/event delivery, the UI runtime's
-  `for_test` constructors and `*_for_test` probes such as
-  `text_context_for_test`, the `testing` doubles),
+  `for_test` constructors, what `UiRuntime::probe` answers and the other
+  items of `flui_runtime::testing`),
   compile only under `cfg(test)` or the `testing` feature, which only
   dev edges and the headless test driver `flui-testing` enable (it is a
   test-only crate, reached by applications through dev edges or the facade's

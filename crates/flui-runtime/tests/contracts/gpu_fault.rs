@@ -10,40 +10,18 @@ use std::sync::Arc;
 
 use flui_foundation::{FrameEpoch, GpuFault, PresentationAddress};
 use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
-use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
+use flui_runtime::sink::{FrameSettlement, Settled, SubmitVerdict};
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
 
 /// A sink that answers each frame inline with `verdict` and the fault the
 /// GPU raised for it, or queues it when `verdict` is `Queued`.
-struct Refuses {
-    verdict: SubmitVerdict,
-    fault: Option<GpuFault>,
-    epochs: Vec<FrameEpoch>,
-}
-
-impl Refuses {
-    fn new(verdict: SubmitVerdict, fault: Option<GpuFault>) -> Self {
-        Self {
-            verdict,
-            fault,
-            epochs: Vec::new(),
-        }
-    }
-}
-
-impl FrameSink for Refuses {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        self.verdict
-    }
-
-    fn take_gpu_fault(&mut self) -> Option<GpuFault> {
-        self.fault
-    }
+fn refusing(verdict: SubmitVerdict, fault: Option<GpuFault>) -> ScriptedSink {
+    let mut sink = ScriptedSink::always(verdict)
+        .holding(std::num::NonZeroUsize::MIN)
+        .with_size(400, 400);
+    sink.gpu_fault = fault;
+    sink
 }
 
 /// What a report said: its kind, with the fault of a `GpuFault`, and its
@@ -82,7 +60,7 @@ fn runtime_with_reports() -> (UiRuntime, Reported) {
 
 /// Pumps a frame `frame` refresh periods after now, so each pump of a test
 /// is past the backoff of the one before.
-fn pump(runtime: &mut UiRuntime, sink: &mut Refuses, frame: u32) {
+fn pump(runtime: &mut UiRuntime, sink: &mut ScriptedSink, frame: u32) {
     let now = web_time::Instant::now() + std::time::Duration::from_secs(u64::from(frame) + 1);
     let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), sink);
 }
@@ -136,7 +114,7 @@ fn each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count() {
         ),
     ] {
         let (mut runtime, reports) = runtime_with_reports();
-        let mut sink = Refuses::new(verdict, Some(fault));
+        let mut sink = refusing(verdict, Some(fault));
         for frame in 0..frames {
             pump(&mut runtime, &mut sink, frame);
         }
@@ -150,7 +128,7 @@ fn each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count() {
 #[test]
 fn a_settlement_carrying_a_gpu_fault_delivers_gpu_fault() {
     let (mut runtime, reports) = runtime_with_reports();
-    let mut sink = Refuses::new(SubmitVerdict::Queued, None);
+    let mut sink = refusing(SubmitVerdict::Queued, None);
     pump(&mut runtime, &mut sink, 0);
     let [epoch] = sink.epochs[..] else {
         panic!("one frame was submitted, got {:?}", sink.epochs);
@@ -177,7 +155,7 @@ fn a_settlement_carrying_a_gpu_fault_delivers_gpu_fault() {
 #[test]
 fn a_refused_frame_without_a_fault_reports_no_gpu_fault() {
     let (mut runtime, reports) = runtime_with_reports();
-    let mut sink = Refuses::new(SubmitVerdict::Retry, None);
+    let mut sink = refusing(SubmitVerdict::Retry, None);
     pump(&mut runtime, &mut sink, 0);
     assert_eq!(sink.epochs.len(), 1, "the frame reached the sink");
     assert_eq!(&reports.borrow()[..], []);
@@ -191,7 +169,7 @@ fn a_refused_frame_without_a_fault_reports_no_gpu_fault() {
 #[test]
 fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
     let (mut runtime, reports) = runtime_with_reports();
-    let mut sink = Refuses::new(SubmitVerdict::Presented, None);
+    let mut sink = refusing(SubmitVerdict::Presented, None);
     for frame in 0..3 {
         runtime.mark_primary_needs_full_repaint();
         pump(&mut runtime, &mut sink, frame);
@@ -313,13 +291,13 @@ fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
     // Case 1: no later clean shown frame (`later_clean_shown == false`).
     {
         let (mut runtime, reports) = runtime_with_reports();
-        let mut shown = Refuses::new(SubmitVerdict::Presented, None);
+        let mut shown = refusing(SubmitVerdict::Presented, None);
         runtime.mark_primary_needs_full_repaint();
         pump(&mut runtime, &mut shown, 0);
         let [epoch1] = shown.epochs[..] else {
             panic!("one shown frame expected");
         };
-        let mut failing = Refuses::new(SubmitVerdict::Retry, Some(GpuFault::Internal));
+        let mut failing = refusing(SubmitVerdict::Retry, Some(GpuFault::Internal));
         runtime.mark_primary_needs_full_repaint();
         for frame in [1, 2] {
             pump(&mut runtime, &mut failing, frame);
@@ -356,7 +334,7 @@ fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
     // (`later_clean_shown == true`), followed by live synchronous failures.
     {
         let (mut runtime, reports) = runtime_with_reports();
-        let mut shown = Refuses::new(SubmitVerdict::Presented, None);
+        let mut shown = refusing(SubmitVerdict::Presented, None);
         for frame in 0..2 {
             runtime.mark_primary_needs_full_repaint();
             pump(&mut runtime, &mut shown, frame);
@@ -364,7 +342,7 @@ fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
         let [epoch1, _epoch2] = shown.epochs[..] else {
             panic!("two shown frames expected");
         };
-        let mut failing = Refuses::new(SubmitVerdict::Retry, Some(GpuFault::Internal));
+        let mut failing = refusing(SubmitVerdict::Retry, Some(GpuFault::Internal));
         for frame in [2, 3] {
             runtime.mark_primary_needs_full_repaint();
             pump(&mut runtime, &mut failing, frame);

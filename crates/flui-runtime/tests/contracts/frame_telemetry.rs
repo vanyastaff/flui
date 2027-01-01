@@ -5,25 +5,10 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use flui_foundation::ManualClock;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_testing::log_capture::{CapturedRecord, capture};
-
-struct Sink;
-
-impl FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
 
 fn runtime(clock: &ManualClock, fonts: &flui_painting::FontCollection) -> UiRuntime {
     let runtime = UiRuntime::try_new(
@@ -60,8 +45,16 @@ fn frames_of_two_ui_runtimes_name_their_runtime() {
     let mut second = runtime(&clock, &fonts);
 
     let ((), log) = capture(|| {
-        assert!(first.pump(&mut clock, &mut Sink).presented());
-        assert!(second.pump(&mut clock, &mut Sink).presented());
+        assert!(
+            first
+                .pump(&mut clock, &mut ScriptedSink::always_presents())
+                .presented()
+        );
+        assert!(
+            second
+                .pump(&mut clock, &mut ScriptedSink::always_presents())
+                .presented()
+        );
     });
     let events = frame_events(log.records());
     assert_eq!(
@@ -105,57 +98,29 @@ fn frames_of_two_ui_runtimes_name_their_runtime() {
     assert_eq!(first_event.2.as_deref(), Some("1"), "a frame is its number");
 }
 
+/// The time [`timed_sink`] answers for a frame before it is recorded.
+const AHEAD_US: u64 = 77;
+
 /// A sink that presents each frame and, like a GPU slot, hands back its first frame's
 /// GPU time once a later frame was submitted, plus one time for a frame this
 /// runtime never made. After its second frame it also answers, ahead of time,
 /// for the epoch the next frame will be stamped with: the order a queued frame
 /// meets when its time is read back before its settlement is drained.
-#[derive(Default)]
-struct TimedSink {
-    submitted: Vec<flui_foundation::FrameEpoch>,
-    answered: usize,
-}
+fn timed_sink() -> ScriptedSink {
+    use flui_foundation::{FrameEpoch, GpuFrameTime};
+    use std::time::Duration;
 
-/// The time [`TimedSink`] answers for a frame before it is recorded.
-const AHEAD_US: u64 = 77;
-
-impl FrameSink for TimedSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.submitted.push(epoch);
-        SubmitVerdict::Presented
-    }
-
-    fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
-        let finished = self.submitted.len().saturating_sub(1).min(1);
-        for &epoch in &self.submitted[self.answered..finished] {
-            into.push(flui_foundation::GpuFrameTime::new(
-                epoch,
-                std::time::Duration::from_micros(250),
-            ));
-        }
-        if finished > self.answered {
-            into.push(flui_foundation::GpuFrameTime::new(
-                flui_foundation::FrameEpoch::from_raw(9_999),
-                std::time::Duration::from_micros(1),
-            ));
-        }
-        if self.submitted.len() == 2 {
-            let next = self.submitted[1].get() + 1;
-            into.push(flui_foundation::GpuFrameTime::new(
-                flui_foundation::FrameEpoch::from_raw(next),
-                std::time::Duration::from_micros(AHEAD_US),
-            ));
-        }
-        self.answered = self.answered.max(finished);
-    }
+    ScriptedSink::always_presents()
+        .with_size(400, 400)
+        .with_gpu_times(|submitted, into| {
+            if let &[first, second] = submitted {
+                into.push(GpuFrameTime::new(first, Duration::from_micros(250)));
+                let stranger = FrameEpoch::from_raw(9_999);
+                into.push(GpuFrameTime::new(stranger, Duration::from_micros(1)));
+                let next = FrameEpoch::from_raw(second.get() + 1);
+                into.push(GpuFrameTime::new(next, Duration::from_micros(AHEAD_US)));
+            }
+        })
 }
 
 /// A frame's GPU time reaches the runtime after the frame's own telemetry was
@@ -180,7 +145,7 @@ fn a_frames_gpu_time_is_traced_once_it_arrives() {
     let mut clock = ManualClock::new();
     let fonts = flui_painting::FontCollection::new();
     let mut runtime = runtime(&clock, &fonts);
-    let mut sink = TimedSink::default();
+    let mut sink = timed_sink();
 
     let ((), log) = capture(|| {
         for _ in 0..3 {
@@ -190,8 +155,8 @@ fn a_frames_gpu_time_is_traced_once_it_arrives() {
         }
     });
     assert_eq!(
-        sink.submitted[2].get(),
-        sink.submitted[1].get() + 1,
+        sink.epochs[2].get(),
+        sink.epochs[1].get() + 1,
         "the sink's guess of the next epoch held"
     );
     let frames = frame_events(log.records());
@@ -216,7 +181,7 @@ fn a_frames_gpu_time_is_traced_once_it_arrives() {
     );
     assert_eq!(
         timed[0].field("epoch"),
-        Some(sink.submitted[0].get().to_string().as_str())
+        Some(sink.epochs[0].get().to_string().as_str())
     );
     assert_eq!(
         timed[0].field("ui_runtime_id"),
@@ -238,38 +203,6 @@ fn a_frames_gpu_time_is_traced_once_it_arrives() {
     );
 }
 
-/// A sink that refuses its first frame for a retry and panics the first time
-/// the runtime asks for its GPU times.
-#[derive(Default)]
-struct PanickingTimesSink {
-    submitted: usize,
-    asked: usize,
-}
-
-impl FrameSink for PanickingTimesSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.submitted += 1;
-        if self.submitted == 1 {
-            SubmitVerdict::Retry
-        } else {
-            SubmitVerdict::Presented
-        }
-    }
-
-    fn take_gpu_times(&mut self, _: &mut Vec<flui_foundation::GpuFrameTime>) {
-        self.asked += 1;
-        assert!(self.asked > 1, "the sink's GPU times failed");
-    }
-}
-
 /// A sink that panics handing out its GPU times leaves its frame's tail to
 /// run: the retry its refusal asked for still comes, and the panic resumes
 /// after the tail (ADR-0388).
@@ -286,7 +219,13 @@ fn a_sink_that_panics_handing_out_gpu_times_still_gets_its_retry() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("timed"))
         .expect("mount text");
-    let mut sink = PanickingTimesSink::default();
+    let mut asked = 0;
+    let mut sink = ScriptedSink::fails_once_then_presents(SubmitVerdict::Retry)
+        .with_size(400, 400)
+        .with_gpu_times(move |_, _| {
+            asked += 1;
+            assert!(asked > 1, "the sink's GPU times failed");
+        });
     let mut now = web_time::Instant::now();
 
     now += std::time::Duration::from_millis(16);
@@ -295,9 +234,9 @@ fn a_sink_that_panics_handing_out_gpu_times_still_gets_its_retry() {
     });
     let payload = failure.expect_err("the sink's panic resumes after the frame");
     assert_eq!(payload.text(), Some("the sink's GPU times failed"));
-    assert_eq!(sink.submitted, 1);
+    assert_eq!(sink.submit_calls, 1);
 
     now += std::time::Duration::from_millis(16);
     let _ = runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut sink);
-    assert_eq!(sink.submitted, 2, "the refused frame was retried");
+    assert_eq!(sink.submit_calls, 2, "the refused frame was retried");
 }

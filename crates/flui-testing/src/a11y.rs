@@ -626,7 +626,7 @@ pub enum InvokeActionError {
 ///
 /// The decoded request goes to the door production passes,
 /// `PresentationState::dispatch_semantics_action`, through
-/// [`UiRuntime::dispatch_semantics_action_for_test`] (ADR-0424 §7): its two
+/// [`RuntimeProbe::dispatch_semantics_action`](flui_runtime::testing::RuntimeProbe::dispatch_semantics_action) (ADR-0424 §7): its two
 /// closing checks, the resolution, the tap regions told of an activation, and
 /// the handler, run with no pipeline borrow held. No step is sequenced here.
 ///
@@ -659,7 +659,9 @@ pub(crate) fn invoke_semantics_action(
     request: accesskit::ActionRequest,
 ) -> Result<ActionOutcome, InvokeActionError> {
     let translated = cell.with(|owner| owner.decode_semantics_action(&request))?;
-    Ok(ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?)
+    Ok(ui_runtime
+        .probe()
+        .dispatch_semantics_action(presentation, translated)?)
 }
 
 /// Whether `node` is one of a presentation's announcer nodes.

@@ -1,11 +1,12 @@
 //! The frame path's facts on a window's time line (ADR-0603 §3): what a sink timed of a frame,
 //! and a segment whose frame was not shown.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::{
-    FrameEpoch, FrameTiming, GpuPassTime, GpuPassTimes, ManualClock, RasterStep, RasterSteps,
-    StepSpan,
+    FrameTiming, GpuPassTime, GpuPassTimes, ManualClock, RasterStep, RasterSteps, StepSpan,
 };
 use flui_protocol::method;
 use flui_protocol::perf::PerfStartParams;
@@ -18,7 +19,6 @@ use flui_protocol::wire::ActionName;
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
-use crate::sink::FrameSink;
 
 fn shown() -> (UiRuntime, LeasedWindow) {
     let clock = ManualClock::new();
@@ -68,54 +68,26 @@ fn facts(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Vec<FrameFact> {
     journal(ui_runtime, window, TimelineJournal::Frames).frames
 }
 
-/// A sink that answers each frame with `verdict` and, while told to, times it: the steps of a
-/// frame are ready with its verdict, its GPU passes once the next frame was handed over.
-struct TimingSink {
-    verdict: SubmitVerdict,
-    /// What the runtime said before each frame.
-    told: Vec<bool>,
-    epochs: Vec<FrameEpoch>,
-    submitted_at: Vec<flui_scheduler::Instant>,
-    stepped: usize,
-    passed: usize,
-    asked: usize,
-}
-
-impl TimingSink {
-    fn answering(verdict: SubmitVerdict) -> Self {
-        Self {
-            verdict,
-            told: Vec::new(),
-            epochs: Vec::new(),
-            submitted_at: Vec::new(),
-            stepped: 0,
-            passed: 0,
-            asked: 0,
-        }
-    }
-}
-
-impl FrameSink for TimingSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn keep_frame_timings(&mut self, keep: bool) {
-        self.told.push(keep);
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        self.submitted_at.push(flui_scheduler::Instant::now());
-        self.verdict
-    }
-
-    fn take_frame_timings(&mut self, into: &mut Vec<FrameTiming>) {
-        self.asked += 1;
-        for place in self.stepped..self.epochs.len() {
-            let began = self.submitted_at[place];
+/// A sink that answers each frame with `verdict` and, when asked, times it: the steps of a
+/// frame are ready with its verdict, its GPU passes once the next frame was handed over. Beside
+/// it, how often it was asked.
+fn timing_sink(verdict: SubmitVerdict) -> (ScriptedSink, Rc<Cell<usize>>) {
+    let submitted_at = Rc::new(RefCell::new(Vec::new()));
+    let handed = Rc::clone(&submitted_at);
+    let asked = Rc::new(Cell::new(0));
+    let asks = Rc::clone(&asked);
+    let (mut stepped, mut passed) = (0, 0);
+    let sink = ScriptedSink::new(move |_, _| {
+        handed.borrow_mut().push(flui_scheduler::Instant::now());
+        verdict
+    })
+    .with_frame_timings(move |submitted, into| {
+        asks.set(asks.get() + 1);
+        let submitted_at = submitted_at.borrow();
+        for place in stepped..submitted.len() {
+            let began = submitted_at[place];
             into.push(FrameTiming::Steps(RasterSteps::new(
-                self.epochs[place],
+                submitted[place],
                 vec![
                     StepSpan::new(RasterStep::Record, began, Duration::from_micros(500)),
                     StepSpan::new(
@@ -126,12 +98,12 @@ impl FrameSink for TimingSink {
                 ],
             )));
         }
-        self.stepped = self.epochs.len();
-        let finished = self.epochs.len().saturating_sub(1);
-        for place in self.passed..finished {
+        stepped = submitted.len();
+        let finished = submitted.len().saturating_sub(1);
+        for place in passed..finished {
             into.push(FrameTiming::Passes(GpuPassTimes::new(
-                self.epochs[place],
-                self.submitted_at[place],
+                submitted[place],
+                submitted_at[place],
                 vec![GpuPassTime::new(
                     "scene",
                     Duration::from_micros(10),
@@ -140,11 +112,12 @@ impl FrameSink for TimingSink {
                 true,
             )));
         }
-        self.passed = finished;
-    }
+        passed = finished;
+    });
+    (sink, asked)
 }
 
-fn timed_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut TimingSink) {
+fn timed_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut ScriptedSink) {
     tap(ui_runtime, window);
     let now = flui_scheduler::Instant::now();
     let _presented = ui_runtime
@@ -157,16 +130,16 @@ fn timed_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut TimingS
 #[test]
 fn a_frames_raster_steps_and_gpu_passes_are_facts_of_its_epoch() {
     let (ui_runtime, window) = shown();
-    let mut sink = TimingSink::answering(SubmitVerdict::Presented);
+    let (mut sink, asked) = timing_sink(SubmitVerdict::Presented);
     timed_frame(&ui_runtime, &window, &mut sink);
-    assert_eq!(sink.told, [false], "no span asked for a time line");
-    assert_eq!(sink.asked, 0, "and nothing is taken for nobody");
+    assert_eq!(sink.keeps_timings, [false], "no span asked for a time line");
+    assert_eq!(asked.get(), 0, "and nothing is taken for nobody");
 
     start(&ui_runtime, &window);
     timed_frame(&ui_runtime, &window, &mut sink);
     timed_frame(&ui_runtime, &window, &mut sink);
-    assert_eq!(sink.told, [false, true, true]);
-    assert_eq!(sink.asked, 2);
+    assert_eq!(sink.keeps_timings, [false, true, true]);
+    assert_eq!(asked.get(), 2);
 
     let facts = facts(&ui_runtime, &window);
     let of = |kind: FrameFactKind| -> Vec<&FrameFact> {
@@ -233,8 +206,12 @@ fn a_frames_raster_steps_and_gpu_passes_are_facts_of_its_epoch() {
 
     stop(&ui_runtime, &window);
     timed_frame(&ui_runtime, &window, &mut sink);
-    assert_eq!(sink.told.last(), Some(&false), "the last span went");
-    assert_eq!(sink.asked, 2);
+    assert_eq!(
+        sink.keeps_timings.last(),
+        Some(&false),
+        "the last span went"
+    );
+    assert_eq!(asked.get(), 2);
 }
 
 /// A segment whose frame the sink did not show still has its entry of work, and the epoch it
@@ -243,7 +220,7 @@ fn a_frames_raster_steps_and_gpu_passes_are_facts_of_its_epoch() {
 fn a_segment_that_presents_nothing_has_its_entry() {
     let (ui_runtime, window) = shown();
     start(&ui_runtime, &window);
-    let mut sink = TimingSink::answering(SubmitVerdict::NotShown);
+    let (mut sink, _) = timing_sink(SubmitVerdict::NotShown);
     timed_frame(&ui_runtime, &window, &mut sink);
 
     let work = journal(&ui_runtime, &window, TimelineJournal::Work).work;

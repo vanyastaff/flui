@@ -23,28 +23,11 @@ use flui_runtime::owner::{OwnerHost, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
 use flui_runtime::settledness::{HostHalf, TURNS_AT_ONE_INSTANT, Unsettled};
-use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
-use flui_runtime::testing::ScriptedHost;
+use flui_runtime::sink::{FrameSettlement, Settled, SubmitVerdict};
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
-
-/// A sink that shows every frame.
-struct Shown;
-
-impl FrameSink for Shown {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (40, 40)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
 
 /// A hook that serves and keeps nothing: the host vends the window itself.
 struct Serving;
@@ -184,7 +167,10 @@ fn run_until_idle(
             wake.saturating_duration_since(clock.now())
         });
         clock.advance(next);
-        let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+        let _ = runtime.pump(
+            &mut SampledClock(clock.now()),
+            &mut ScriptedSink::always_presents().with_size(40, 40),
+        );
         half = Unsettled::new(clock.now());
         runtime.unsettled(&mut half);
         if half.is_empty() {
@@ -376,7 +362,10 @@ fn a_runtime_whose_host_composes_no_half_answers_runtime_only_and_never_idle() {
         .expect("the inbox has room");
     let _ = runtime.drain_owner_inbox();
     clock.advance(Duration::from_millis(16));
-    let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+    let _ = runtime.pump(
+        &mut SampledClock(clock.now()),
+        &mut ScriptedSink::always_presents().with_size(40, 40),
+    );
     let outcome = frames
         .try_take()
         .expect("the frame it counted answered it")
@@ -525,23 +514,11 @@ fn the_headless_host_answers_wait_settled_and_wait_frames_with_both_halves() {
     assert_eq!(outcome.scope, SettleScope::Complete);
 }
 
-/// A sink that queues every frame and keeps its epoch, as a host with a raster thread does.
-#[derive(Default)]
-struct Queueing(Vec<flui_foundation::FrameEpoch>);
-
-impl FrameSink for Queueing {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (40, 40)
-    }
-
-    fn submit(
-        &mut self,
-        epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.0.push(epoch);
-        SubmitVerdict::Queued
-    }
+/// A sink that leaves each frame in flight, as a threaded raster side does.
+fn queueing() -> ScriptedSink {
+    ScriptedSink::always(SubmitVerdict::Queued)
+        .holding(std::num::NonZeroUsize::MIN)
+        .with_size(40, 40)
 }
 
 /// A queued frame settles by a call outside any turn, as a native runner's raster side makes
@@ -558,7 +535,7 @@ fn a_queued_frame_s_settlement_answers_a_settled_wait_with_no_turn_after_it() {
         presentation_id: runtime.presentation_id(),
     };
     let mut settled = wait_until(&window, Condition::Settled, 30_000);
-    let mut sink = Queueing::default();
+    let mut sink = queueing();
 
     // Turns at each wake, every queued frame settled after its turn, until nothing is listed.
     let mut emptied_by_a_settlement = false;
@@ -571,7 +548,7 @@ fn a_queued_frame_s_settlement_answers_a_settled_wait_with_no_turn_after_it() {
         let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
         let mut after_turn = Unsettled::new(clock.now());
         runtime.unsettled(&mut after_turn);
-        for epoch in sink.0.drain(..) {
+        for epoch in sink.epochs.drain(..) {
             let applied = runtime.settle_frame(FrameSettlement::new(
                 address,
                 epoch,
@@ -635,10 +612,10 @@ fn names_a_frame(listed: &[(UnsettledReason, ClearedBy, Option<WindowId>)]) -> b
 fn a_presentation_whose_sink_is_full_is_named_for_no_frame() {
     let clock = ManualClock::new();
     let (mut runtime, _held, window) = mounted_runtime(&clock, true);
-    let mut sink = Queueing::default();
+    let mut sink = queueing();
     clock.advance(Duration::from_millis(16));
     let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
-    assert_eq!(sink.0.len(), 1, "the frame is in flight");
+    assert_eq!(sink.epochs.len(), 1, "the frame is in flight");
     runtime.request_redraw();
 
     let named = listed(&runtime, &clock);
@@ -671,15 +648,17 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
     );
     // The raster side does not move an indicator whose durations the host scales: a ticker does.
     let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
-    runtime.apply_system_preferences_for_test(SystemPreferences::default().with_motion(slowed));
+    runtime
+        .probe()
+        .apply_system_preferences(SystemPreferences::default().with_motion(slowed));
     runtime
         .attach_root_widget(&flui_widgets::ActivityIndicator::new())
         .expect("mount an indicator that turns for ever");
     let mut half = Unsettled::new(clock.now());
-    let mut sink = Queueing::default();
+    let mut sink = queueing();
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
     let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
-    assert_eq!(sink.0.len(), 1, "the frame is in flight");
+    assert_eq!(sink.epochs.len(), 1, "the frame is in flight");
 
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing);
     assert!(
@@ -692,7 +671,7 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
         ui_runtime_id: runtime.id(),
         presentation_id: runtime.presentation_id(),
     };
-    let drawn = FrameSettlement::new(address, sink.0[0], SubmitVerdict::Presented);
+    let drawn = FrameSettlement::new(address, sink.epochs[0], SubmitVerdict::Presented);
     assert_eq!(runtime.settle_frame(drawn), Settled::Applied);
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
     assert_eq!(half.wake(), Some(clock.now()));
@@ -714,10 +693,10 @@ fn a_floor_the_host_does_not_owe_is_neither_listed_nor_woken_for() {
             mounted_runtime_built(&clock, Arc::new(|| {}), move |services| {
                 services.composes_host_half().with_floor_owed(move |_| owed)
             });
-        let mut sink = Queueing::default();
+        let mut sink = queueing();
         clock.advance(Duration::from_millis(16));
         let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
-        assert_eq!(sink.0.len(), 1, "the frame is in flight");
+        assert_eq!(sink.epochs.len(), 1, "the frame is in flight");
 
         let mut half = Unsettled::new(clock.now());
         runtime.unsettled(&mut half);
@@ -757,7 +736,10 @@ fn an_agent_frame_drives_a_frame_only_of_a_window_that_can_be_seen() {
     let _wait = frames_that_hold_out(&window);
     let turn = |runtime: &mut UiRuntime| {
         clock.advance(Duration::from_millis(16));
-        let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+        let _ = runtime.pump(
+            &mut SampledClock(clock.now()),
+            &mut ScriptedSink::always_presents().with_size(40, 40),
+        );
     };
     // The redraw flag, whether the half wakes at once, and the causes it lists.
     let asked = |runtime: &UiRuntime| {
@@ -971,7 +953,7 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
         let frames = frames_that_hold_out(&window);
         let mut until = wait_until(&window, missing(), 10);
         until.register(&panicking_waker(WAKER_PANIC));
-        let mut sink = Queueing::default();
+        let mut sink = queueing();
         clock.advance(Duration::from_millis(16));
         let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
         assert!(
@@ -980,7 +962,7 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
             row.name
         );
         let epoch = *sink
-            .0
+            .epochs
             .last()
             .unwrap_or_else(|| panic!("{}: the turn queued a frame", row.name));
 
@@ -1062,7 +1044,10 @@ fn an_owner_dispatch_answers_the_settled_waits_of_a_host_without_a_half() {
     let host = {
         let clock = clock.clone();
         ScriptedHost::new().on_frame(move |host, _, runtime| {
-            let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+            let _ = runtime.pump(
+                &mut SampledClock(clock.now()),
+                &mut ScriptedSink::always_presents().with_size(40, 40),
+            );
             if waker.was_woken() {
                 host.mark("answered inside a dispatch");
             }
@@ -1147,7 +1132,10 @@ fn a_turn_is_judged_settled_after_its_late_destructors_ran() {
     runtime.enter(|runtime| runtime.widgets().detach_root_widget());
     let mut turn = |settled: &mut AgentAnswer<WaitOutcome>| {
         clock.advance(Duration::from_millis(16));
-        let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Shown);
+        let _ = runtime.pump(
+            &mut SampledClock(clock.now()),
+            &mut ScriptedSink::always_presents().with_size(40, 40),
+        );
         settled.try_take()
     };
     assert!(

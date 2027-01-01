@@ -29,7 +29,8 @@ fn two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given() {
     for ui_runtime in [&a, &b] {
         assert!(
             ui_runtime
-                .text_context_for_test()
+                .probe()
+                .text_context()
                 .with(|text| FontCollection::ptr_eq(text.fonts(), &fonts)),
             "a ui_runtime's text context must be built over the app's collection"
         );
@@ -95,13 +96,14 @@ fn show_text(ui_runtime: &UiRuntime, text: &str) {
 /// How many measurements the UI runtime's own text context was lent for.
 fn lends(ui_runtime: &UiRuntime) -> u64 {
     ui_runtime
-        .text_context_for_test()
+        .probe()
+        .text_context()
         .with(|text| flui_painting::testing::text_context_lends(text))
 }
 
 /// Marks the UI runtime's paragraph for layout, as a text change would.
 fn dirty_the_paragraph(ui_runtime: &UiRuntime) {
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let paragraph = owner
             .render_tree()
             .iter()
@@ -154,7 +156,7 @@ fn every_presentation_pipeline_holds_the_ui_runtimes_text_context() {
     let _b = ui_runtime.install_presentation(presentation_b);
 
     assert_eq!(ui_runtime.presentations.len(), 2);
-    let ui_runtime_text = ui_runtime.text_context_for_test().clone();
+    let ui_runtime_text = ui_runtime.probe().text_context().clone();
     for presentation in ui_runtime.presentations.iter() {
         let lent = presentation
             .pipeline()
@@ -186,7 +188,7 @@ fn probe_paragraph_width(ui_runtime: &UiRuntime) -> f64 {
     let _ = ui_runtime.draw_frame(BoxConstraints::tight(flui_foundation::geometry::Size::new(
         400.0, 300.0,
     )));
-    ui_runtime.pipeline_for_test().with(|owner| {
+    ui_runtime.probe().pipeline().with(|owner| {
         let paragraph = owner
             .render_tree()
             .iter()
@@ -261,7 +263,7 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
     let overlay_ids = paragraph_blob_ids(overlay.commands());
     assert!(!overlay_ids.is_empty(), "the readout carries shaped labels");
 
-    let ui_runtime_ids = ui_runtime.text_context_for_test().with(|text| {
+    let ui_runtime_ids = ui_runtime.probe().text_context().with(|text| {
         let spans = [("GPU FPS Frame ms 0123456789.=_ ".into(), None)];
         let shaped = text
             .shape(&flui_painting::parley_text::ParagraphSpec::new(

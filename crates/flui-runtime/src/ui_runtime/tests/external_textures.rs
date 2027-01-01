@@ -208,11 +208,13 @@ fn mounted(placement: Placement) -> Fixture {
     );
     let ui_runtime = UiRuntime::for_test_with_window(Rc::clone(&window));
     let graph = ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .with_build_owner(|owner| owner.signal_graph().clone());
     let shown = graph.signal(1_u32);
     let writer = ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
     let shared = Shared::default();
     ui_runtime

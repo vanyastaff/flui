@@ -266,7 +266,7 @@ fn a_panic_while_reading_the_facts_is_the_owners_and_answers_platform_first() {
         )))
         .expect("the inbox has room");
 
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     let unwound =
         flui_foundation::panic::catch(|| pipeline.with_mut(|_| ui_runtime.drain_commands()));
     assert!(
@@ -377,7 +377,7 @@ fn a_render_object_that_panics_in_the_hit_test_answers_platform_before_the_owner
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 ui_runtime.presentation_id(),
                 &Stack::new(vec![
                     RawButton::new(Text::new("Press"))

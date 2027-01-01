@@ -54,14 +54,12 @@ impl StatelessView for LeavesAContest {
 }
 
 fn contender_of(ui_runtime: &UiRuntime, id: PresentationId) -> Rc<Stays> {
-    ui_runtime
-        .presentation_widgets_for_test(id)
-        .with_build_owner(|owner| {
-            Rc::new(Stays {
-                writer: owner.writer_source(),
-                won: owner.signal_graph().signal(false),
-            })
+    ui_runtime.probe().widgets(id).with_build_owner(|owner| {
+        Rc::new(Stays {
+            writer: owner.writer_source(),
+            won: owner.signal_graph().signal(false),
         })
+    })
 }
 
 fn arena_of(ui_runtime: &UiRuntime, id: PresentationId) -> GestureArena {
@@ -86,7 +84,7 @@ pub(crate) fn a_contest_a_build_leaves_is_settled_in_its_turn() {
             saw_the_win: Rc::default(),
         };
         ui_runtime
-            .attach_root_widget_to_for_test(id, &view)
+            .attach_root_widget_to(id, &view)
             .expect("the root attaches");
         let (mut clock, mut sink) = (ManualClock::new(), ScriptedSink::always_presents());
         assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
@@ -145,7 +143,8 @@ pub(crate) fn a_contest_left_outside_a_frame_is_settled_in_a_background_turn() {
         ui_runtime.pump_background();
         assert!(due.fired.get());
         let won = ui_runtime
-            .presentation_widgets_for_test(id)
+            .probe()
+            .widgets(id)
             .with_build_owner(|owner| stays.won.peek(owner.signal_graph(), |won| *won));
         assert_eq!(won, Ok(true), "from a deadline: {from_a_deadline}");
     }

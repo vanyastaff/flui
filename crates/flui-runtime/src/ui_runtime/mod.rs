@@ -141,6 +141,8 @@ mod late_fault;
 mod navigation;
 pub(crate) mod popups;
 mod presentations;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod probe;
 mod pump;
 mod recording;
 mod sampling;

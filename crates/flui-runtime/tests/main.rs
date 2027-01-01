@@ -178,6 +178,8 @@ mod owner_publication;
 mod owner_registry;
 #[path = "contracts/owner_sampling.rs"]
 mod owner_sampling;
+#[path = "contracts/painted_text.rs"]
+mod painted_text;
 #[path = "contracts/quit_consultation.rs"]
 mod quit_consultation;
 #[path = "contracts/recovered_panic_context.rs"]

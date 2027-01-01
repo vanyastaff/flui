@@ -873,7 +873,8 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
 /// The scene version `ui_runtime`'s window holds.
 fn held_version(ui_runtime: &crate::app::ui_runtime::UiRuntime) -> flui_layer::SceneVersionId {
     ui_runtime
-        .presentation_scene_totals_for_test(ui_runtime.active_presentation_for_test())
+        .probe()
+        .scene_totals(ui_runtime.presentation_id())
         .expect("no frame holds the scene")
         .version
 }
@@ -1116,7 +1117,7 @@ pub(super) fn slot_of(
 ) -> RasterSlot {
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     attach_window(&shared, at);
     RasterSlot {
@@ -1157,7 +1158,7 @@ fn window_with_a_texture() -> (
     use flui_widgets::{Align, ColoredBox, Padding, SizedBox, Texture};
 
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
-    let presentation = ui_runtime.active_presentation_for_test();
+    let presentation = ui_runtime.presentation_id();
     let registry = ui_runtime
         .texture_registry(presentation)
         .expect("the window's registry");
@@ -1325,7 +1326,7 @@ fn a_refused_window_costs_no_texture_frame() {
         assert_ne!(held_version(&ui_runtime), refused, "{refusal:?}");
         assert!(
             ui_runtime
-                .texture_registry(ui_runtime.active_presentation_for_test())
+                .texture_registry(ui_runtime.presentation_id())
                 .expect("the window's registry")
                 .take_updates()
                 .is_empty(),
@@ -2570,7 +2571,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
     // The first frame's render is held, so the second queues behind it
@@ -2679,7 +2680,7 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
             .expect("the root attaches");
         let at = PresentationAddress {
             ui_runtime_id: ui_runtime.id(),
-            presentation_id: ui_runtime.active_presentation_for_test(),
+            presentation_id: ui_runtime.presentation_id(),
         };
         (ui_runtime, at)
     };
@@ -2770,7 +2771,7 @@ fn a_threaded_frame_that_did_not_present_counts_toward_the_first_reveal() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) = threaded_host_at(at, None);
     slots.script_render(ScriptedAnswer::Fail(EngineError::DeviceLost));
@@ -2855,7 +2856,7 @@ fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, _wakes) =
         threaded_host_over(Arc::new(CompositorPaced(FakeWindow::new(1))), at, None);
@@ -3138,7 +3139,7 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
         .expect("the root attaches");
     let at = PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
-        presentation_id: ui_runtime.active_presentation_for_test(),
+        presentation_id: ui_runtime.presentation_id(),
     };
     let (shared, slots, wakes) = threaded_host_at(at, None);
     let closed = Arc::new(FakeWindow::new(2));
@@ -3314,7 +3315,7 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
     assert_eq!(downs.get(), 2, "a later down reaches the window at once");
     ui_runtime.update_window_visibility(id, false);
     assert!(
-        ui_runtime.presentation_hidden_for_test(id) == Some(true),
+        ui_runtime.probe().is_hidden(id) == Some(true),
         "the lifecycle change reached the window"
     );
     render.release();

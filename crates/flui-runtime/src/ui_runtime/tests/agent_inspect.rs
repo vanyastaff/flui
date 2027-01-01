@@ -120,7 +120,7 @@ fn each_tree_answers_with_its_own_handles() {
 #[test]
 fn a_rooted_render_inspection_finds_the_node_its_link_names() {
     let (ui_runtime, window) = shown();
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     let (root, child) = pipeline.with(|owner| {
         let root = owner.root_id().expect("the counter has a root");
         let child = *owner
@@ -343,7 +343,7 @@ fn runtime_with_a_panicking_render_object(
     let ui_runtime = new_runtime(wake).expect("runtime");
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 ui_runtime.presentation_id(),
                 &Stack::new(vec![
                     Text::new("Press").into_view().boxed(),

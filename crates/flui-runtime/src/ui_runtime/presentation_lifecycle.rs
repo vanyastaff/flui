@@ -1050,7 +1050,7 @@ mod tests {
     fn window_execution_suspension_cancels_real_pointer_before_public_notification() {
         let (ui_runtime, _a, b) = two_presentations();
         ui_runtime
-            .attach_root_widget_to_for_test(b, &flui_widgets::SizedBox::new(10.0, 10.0))
+            .attach_root_widget_to(b, &flui_widgets::SizedBox::new(10.0, 10.0))
             .expect("root");
         let ui_runtime = Rc::new(ui_runtime);
         ui_runtime.enter(|ui_runtime| {
@@ -1386,7 +1386,8 @@ mod tests {
         let heard = Rc::new(RefCell::new(Vec::<AppLifecycleState>::new()));
         let heard_by_subscriber = Rc::clone(&heard);
         let (_, _subscription) = ui_runtime
-            .presentation_widgets_for_test(id)
+            .probe()
+            .widgets(id)
             .with_build_owner(flui_view::__runtime::BuildOwner::lifecycle_handle)
             .expect("presentation lifecycle handle")
             .subscribe(move |state| heard_by_subscriber.borrow_mut().push(state))

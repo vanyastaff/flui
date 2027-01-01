@@ -127,7 +127,8 @@ fn an_action_that_dirtied_nothing_still_reads_back_after_a_frame() {
     let root = owner.insert(node);
     owner.set_root(Some(root));
     ui_runtime
-        .pipeline_for_test()
+        .probe()
+        .pipeline()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())

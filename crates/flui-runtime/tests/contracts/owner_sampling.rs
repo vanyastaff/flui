@@ -275,7 +275,10 @@ impl PendingDeadlineEffects {
         if pending {
             self.pumps.set(self.pumps.get() + 1);
             let mut clock = self.clock.clone();
-            let _ = runtime.pump(&mut clock, &mut SamplingSink);
+            let _ = runtime.pump(
+                &mut clock,
+                &mut flui_runtime::testing::ScriptedSink::always_presents(),
+            );
         }
     }
 }
@@ -1201,22 +1204,6 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     assert_eq!(reports.borrow_mut().len(), 1);
 }
 
-struct SamplingSink;
-
-impl flui_runtime::sink::FrameSink for SamplingSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
 thread_local! {
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
     static PENDING_RUNTIME: RefCell<Option<Weak<UiRuntime>>> = const { RefCell::new(None) };
@@ -1303,7 +1290,10 @@ fn queued_render_invalidation_is_observed_without_foreign_work() {
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("first root");
-    let _ = runtime.pump(&mut clock, &mut SamplingSink);
+    let _ = runtime.pump(
+        &mut clock,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
+    );
     assert!(
         !runtime.has_pending_work(),
         "a real frame settles the first tree"
@@ -1314,7 +1304,10 @@ fn queued_render_invalidation_is_observed_without_foreign_work() {
         .attach_root_widget(&flui_widgets::SizedBox::square(20.0))
         .expect("replacement root");
     clock.advance(Duration::from_millis(20));
-    let _ = runtime.pump(&mut clock, &mut SamplingSink);
+    let _ = runtime.pump(
+        &mut clock,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
+    );
     assert!(
         !runtime.has_pending_work(),
         "replacement frame settles unrelated work"
@@ -1358,7 +1351,10 @@ fn queued_render_invalidation_is_observed_without_foreign_work() {
 
     let runtime = Rc::get_mut(&mut runtime).expect("the native host exclusively owns its runtime");
     clock.advance(Duration::from_millis(20));
-    let _ = runtime.pump(&mut clock, &mut SamplingSink);
+    let _ = runtime.pump(
+        &mut clock,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
+    );
     assert!(
         !runtime.has_pending_work(),
         "the real frame retires the stale request"
@@ -1378,7 +1374,10 @@ fn queued_render_invalidation_is_observed_without_foreign_work() {
         "fresh accepted work is visible without executing its notifier"
     );
     clock.advance(Duration::from_millis(20));
-    let _ = runtime.pump(&mut clock, &mut SamplingSink);
+    let _ = runtime.pump(
+        &mut clock,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
+    );
     assert!(
         !runtime.has_pending_work(),
         "the next real frame completes fresh work"

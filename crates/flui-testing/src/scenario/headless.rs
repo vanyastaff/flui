@@ -436,9 +436,7 @@ impl<S> Headless<S> {
             return None;
         }
         let window = host.primary_window().presentation_id();
-        let pipeline = runtime
-            .presentation_widgets_for_test(window)
-            .pipeline_owner()?;
+        let pipeline = runtime.probe().widgets(window).pipeline_owner()?;
         let parted = pipeline.with_mut(PipelineOwner::stale_semantics)?;
         UnpassedCheck::try_from_check(Check::new(
             "semantics",
