@@ -771,10 +771,9 @@ fn harness_decorated_sliver_paints_where_its_position_says() {
 
 /// The rectangle a decorated sliver keeps over a child whose layout fails. An error the walk
 /// hands back ends the pass with no rectangle kept, and the next layout that succeeds keeps it
-/// again. A failure the walk turns into a stand-in, a panic included, hands the sliver zero
-/// geometry in the pass that fails, which paints no decoration; a later pass that serves the
-/// poisoned child the geometry it last committed covers it over the constraints that served
-/// geometry was computed under, so the decoration covers what the child paints even after a scroll.
+/// again. A failure the walk turns into a stand-in, a panic included, serves the geometry the child
+/// last committed, in the frame that fails and in later ones. The decoration covers it over the
+/// constraints that geometry was computed under, so also what the child paints after a scroll.
 #[test]
 fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
     const PIXELS: f64 = 30.0;
@@ -828,9 +827,10 @@ fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 continue;
             }
             assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
-            assert!(
-                blue_rects(&drawn(&run)).is_empty(),
-                "{case}: no decoration over the stand-in"
+            assert_eq!(
+                blue_rects(&drawn(&run)),
+                vec![whole],
+                "{case}: the decoration covers the box as it fails"
             );
             let decorated_id = run.id("decorated");
             run.update::<Mounted<RenderDecoratedSliver>>(decorated_id, |_| {});

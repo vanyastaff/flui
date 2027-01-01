@@ -61,7 +61,8 @@ render objects' chunks, effects with equal layers, in the same scopes. What the 
 part, how far it reaches and what it reads, has to equal what the last one reported. Then the
 chunks that differ are the whole change, and the marks above the part are cleared.
 
-A boundary is painted by a walk as before when that does not hold, and when one of these does:
+Where only the reach is another, the part around it is tried (ADR-0643 §4). A boundary is painted by a
+walk as before when none holds, and when one of these does:
 
 - the boundary changed itself, or no settled stretch lies between it and what changed;
 - its record is stale, or the pass before unwound;
@@ -94,12 +95,13 @@ one stream by the redrawn entries alone.
   80 and 1131 µs, and paints the changed render object alone.
 - Good, because nothing is asked of a render object: a mark and the two contents decide.
 - Good, because nothing new is kept per node.
-- Neutral, because a part that reaches farther than it did, as a shadow that grows, still walks its
-  boundary.
+- Neutral, because a part that reaches farther than it did, as a shadow that grows, is painted with
+  the ones around it until one reaches as far as before ([ADR-0643](ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md)
+  §4), and where none does its boundary is walked.
 - Bad, because `BoundaryContent::entries` no longer gives `&[Entry]`, and a read of an entry by
   position searches the redrawn ones.
-- Neutral, because a change that lays out marks up to its relayout boundary, and its paint is still a
-  walk from there.
+- Neutral, because a change that lays out is painted so only where its layout ends below the relayout
+  boundary ([ADR-0643](ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md)).
 
 ### Confirmation
 
@@ -132,8 +134,3 @@ one stream by the redrawn entries alone.
 
 - Good, because a repaint of any kind gains.
 - Bad, because the cost still grows with the siblings: a tenth of it is 100 µs at 3000 rows.
-
-## More information
-
-Revisit §1 when a layout marks less than its relayout boundary: the same part then serves a text that
-changed in place.

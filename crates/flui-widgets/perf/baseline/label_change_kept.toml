@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [label_change_kept]
-allocated_bytes = 1400
-allocations = 16
+allocated_bytes = 2168
+allocations = 20
 builds_run = 8
 damage_full = 0
 damage_rects = 1
@@ -15,12 +15,12 @@ frames_produced = 4
 hit_test_nodes_visited = 0
 instructions = 381827
 layers_produced = 4
-layers_reused = 0
+layers_reused = 4
 layout_passes = 4
 layout_roots = 4
-nodes_laid_out = 12
+nodes_laid_out = 4
 nodes_measured = 0
-nodes_painted = 24
+nodes_painted = 8
 paragraphs_shaped = 0
 reallocations = 0
 render_objects_created = 0

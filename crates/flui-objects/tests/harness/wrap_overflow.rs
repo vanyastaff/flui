@@ -1517,9 +1517,9 @@ fn harness_wrap_keeps_its_split_over_a_stand_in() {
             "{case}"
         );
         assert_eq!(
-            !clips(&run),
-            (shown, hidden) != before,
-            "{case}: the overflow answer is written with the split"
+            clips(&run),
+            matches!(poisoned, Poisoned::Indicator),
+            "{case}: the wrap clips where it shows the stand-in"
         );
     }
 

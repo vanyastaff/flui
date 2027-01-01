@@ -241,8 +241,8 @@ fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range() {
         run.owner_mut().mark_needs_layout(fixed);
         run.relayout();
         let laid_out = run.owner().counters().nodes_laid_out - before;
-        let above_the_builder = if kind == 2 { 2 } else { 3 };
-        assert_eq!(laid_out, above_the_builder, "{case}: down to the box");
+
+        assert_eq!(laid_out, 1, "{case}: the box alone");
     }
 }
 

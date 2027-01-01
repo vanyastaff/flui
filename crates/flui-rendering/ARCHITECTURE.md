@@ -1210,7 +1210,8 @@ before a queued boundary is walked, `PipelineOwner::paint_in_place` (`pipeline/o
 render objects marked in it. For each it walks the innermost settled stretch over the highest one that changed itself,
 at the spot the stretch names, into a content of its own. Where that holds what stood there but for its chunks, and
 the walk reports the same reach, the boundary is published with those chunks replaced (`SceneWriter::with_chunks`)
-and the marks above are cleared. Otherwise the boundary is walked, and the walk takes over each part painted until
+and the marks above are cleared. Where only the reach is another, the part around it is tried, up to eight of them.
+Otherwise the boundary is walked, and the walk takes over each part painted until
 then (`adopt_part`), whose marks stand until it does. The content of a frame whose root is no boundary is patched as a
 boundary's.
 
@@ -1219,6 +1220,21 @@ which leaves a change out of a boundary another change was painted in place for.
 is in no `Spot`, as for a stretch taken over.
 
 **Tests:** `tests/painted_in_place.rs`; `random_edits::a_retained_scene_is_a_fresh_one_after_random_edits`.
+
+### A layout begins at the changed render object and ends where a size stays
+
+**Rule ([ADR-0643](../../docs/adr/ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md)):**
+before a batch lays out its relayout boundaries, `PipelineOwner::lay_out_from_origins`
+(`pipeline/owner/layout_from_origins.rs`) lays out each render object that asked for a layout (`LayoutOrigins`)
+alone, under the constraints it holds. Where its size comes out as it was, the layout marks above it are cleared and the
+batch passes the boundary by; where it does not, its parent is next.
+
+**What breaks it:** something a parent's layout takes from a child that is neither its size nor one of the three
+that leave a flag on each box they went through: a line (`RenderFlags::LINE_READ`), an intrinsic or dry answer
+(`RenderFlags::ANSWER_TAKEN`) and an earlier of two sizes (`RenderFlags::SIZED_AGAIN`). A new kind of read needs
+its own. So does a new way to queue a boundary with no mark below it: it calls `LayoutOrigins::give_up`.
+
+**Tests:** `tests/layout_from_origins.rs`.
 
 ### What a node scrolls is painted in a space that moves
 
@@ -1254,14 +1270,14 @@ node's live accumulated position.
 
 **Why that holds:** the `mark_needs_layout` flag walk sets `NEEDS_LAYOUT` on
 every ancestor up to the relayout boundary, so a flagged node cannot take the
-constraints-cache short-circuit — the enclosing repaint boundary re-enters
-layout and is recorded as having laid out (`pipeline/owner/layout.rs`), and if
-the relayout boundary sits below the boundary that owns the record, the
-dirty-root mark (a once-per-walk paint mark rather than a per-object one)
-walks up to it too. Either
+constraints-cache short-circuit. The layout begins at that boundary or at a node
+below it (ADR-0643), and no node outside what it lays out moves. An enclosing
+repaint boundary it lays out is recorded as having laid out
+(`pipeline/owner/layout.rs`); where the layout begins below the boundary that owns
+the record, the paint mark of the node it begins at walks up to it. Either
 route enqueues `Repaint`, which upgrades the `LayerUpdate` entry the setter
 queued (`PaintQueue::enqueue` never downgrades). So any same-frame layout
-change inside a boundary — anything that could move the node — reaches it one
+change inside a boundary, anything that could move the node, reaches it one
 way or the other, and the patch path is simply unreachable with a stale
 origin.
 

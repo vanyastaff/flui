@@ -35,6 +35,7 @@ use crate::storage::RenderTree;
 
 use super::{
     dirty::{DirtyNode, DirtySets, PaintEntry, PaintKind},
+    layout_origins::{LayoutOrigins, MOST_ORIGINS},
     notifier::SharedNotifier,
 };
 
@@ -139,6 +140,9 @@ pub(super) struct DirtyTracker {
     /// Rejected layout retains its work until a live layout invalidation.
     blocked_layout: Option<RenderId>,
 
+    /// Where the marks behind the layout queue began.
+    layout_origins: LayoutOrigins,
+
     /// The layout batch buffer, lent out per `run_layout` pass and returned.
     layout_batch: Vec<DirtyNode>,
 
@@ -206,6 +210,7 @@ impl DirtyTracker {
             layout_walk_epoch: 1,
             is_asked_from_outside: false,
             blocked_layout: None,
+            layout_origins: LayoutOrigins::default(),
             layout_batch: Vec::new(),
             notifier,
         }
@@ -348,6 +353,12 @@ impl DirtyTracker {
                 };
                 if current == id {
                     self.invalidate_layout_premise();
+                    // While the walks run, the boundary of the mark is in the batch after this one.
+                    if self.is_laying_out {
+                        self.layout_origins.give_up();
+                    } else {
+                        self.layout_origins.push(id);
+                    }
                 }
                 if epoch != 0 && node.links().layout_walk() == epoch {
                     #[cfg(debug_assertions)]
@@ -365,12 +376,14 @@ impl DirtyTracker {
                 // intrinsic queries). Each ancestor visited clears its own
                 // cache the same way, so the escalation chains exactly as
                 // far as the cached dependencies go and no further.
-                let had_cached_queries = node.clear_layout_cache();
+                // A node asked for an answer that was not kept, or laid out more
+                // than once by its parent, tells past its boundary the same way.
+                let is_past_boundary = node.clear_layout_cache() || node.tells_past_a_boundary();
                 if epoch != 0 {
                     node.links_mut().set_layout_walk(epoch);
                 }
                 let is_boundary =
-                    (node.is_relayout_boundary() && !had_cached_queries) || parent.is_none();
+                    (node.is_relayout_boundary() && !is_past_boundary) || parent.is_none();
                 let depth = node.depth() as usize;
                 (is_boundary, depth, parent)
             };
@@ -515,6 +528,7 @@ impl DirtyTracker {
     pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
         self.is_asked_from_outside |= !self.is_laying_out;
         self.invalidate_layout_premise();
+        self.layout_origins.give_up();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {
             &mut self.mid_layout_marks.needs_layout
@@ -783,6 +797,7 @@ impl DirtyTracker {
     pub(super) fn evict(&mut self, removed_ids: &SlotSet<RenderId>) {
         self.forget_layout_walks();
         self.dirty.evict(removed_ids);
+        self.layout_origins.evict(removed_ids);
         self.mid_layout_marks.evict(removed_ids);
         if self
             .blocked_layout
@@ -798,6 +813,7 @@ impl DirtyTracker {
         self.dirty.clear();
         self.mid_layout_marks.clear();
         self.semantics_layouts.clear();
+        self.layout_origins = LayoutOrigins::default();
         self.blocked_layout = None;
     }
 
@@ -931,6 +947,11 @@ impl DirtyTracker {
         batch
     }
 
+    /// Where the marks behind the next batch began; nothing where that is not known of all.
+    pub(super) fn take_layout_origins(&mut self) -> smallvec::SmallVec<[RenderId; MOST_ORIGINS]> {
+        self.layout_origins.take()
+    }
+
     /// Returns a batch taken by [`Self::take_layout_batch_shallow_first`] so
     /// its allocation serves the next pass.
     pub(super) fn recycle_layout_batch(&mut self, batch: Vec<DirtyNode>) {
@@ -940,6 +961,7 @@ impl DirtyTracker {
     /// Retains an aborted batch. Authored rejection waits for changed input;
     /// stale measurement remains runnable against input already accepted.
     pub(super) fn retain_layout_batch(&mut self, batch: &[DirtyNode], wait_for_input: bool) {
+        self.layout_origins.give_up();
         for &node in batch {
             self.dirty.needs_layout.push(node);
         }

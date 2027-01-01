@@ -934,9 +934,8 @@ fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
 
         // A layout that fails: an error the walk hands back ends the frame and leaves the record
         // empty, so nothing is hit or published; an error the walk turns into a stand-in, and a
-        // panic, hand the clip a zero stand-in geometry, over which the shape is empty, and a
-        // later pass serves the poisoned child's last committed geometry, which the clip shows
-        // as the pipeline serves it, at every clip behaviour.
+        // panic, serve the last committed geometry of the box that failed, in that frame and in the
+        // later ones, which the clip shows as the pipeline serves it, at every clip behaviour.
         for (failure, clip) in [
             (Failure::Recoverable, Clip::HardEdge),
             (Failure::Unrecoverable, Clip::HardEdge),
@@ -988,13 +987,11 @@ fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                 continue;
             }
             assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
-            assert!(!hits(&run, "failing", middle), "{case}: not hit");
-            // The empty shape cuts the child from the semantics walk. At `Clip::None` nothing
-            // cuts the zero-area container above the poisoned box, so semantics publishes it.
+            assert!(hits(&run, "failing", middle), "{case}: hit as served");
             assert_eq!(
-                published(&run, "failing").is_some(),
-                clip == Clip::None,
-                "{case}: published"
+                published(&run, "failing"),
+                Some((bounds, false)),
+                "{case}: published as served"
             );
             // Any relayout of the clip: the poisoned child is skipped and serves its last size.
             run.update::<Mounted<RenderSliverClipRect>>(clip_id, |_| {});
