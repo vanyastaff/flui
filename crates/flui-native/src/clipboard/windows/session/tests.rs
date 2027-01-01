@@ -58,7 +58,7 @@ fn only_an_owner_that_did_not_render_in_time_answers_timeout() {
 #[test]
 fn a_writes_text_is_encoded_straight_into_its_memory() {
     for text in ["", "plain", "a \u{1F980} crab"] {
-        let prepared = Prepared::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory for it");
+        let prepared = PreparedFormat::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory for it");
         let expected: Vec<u8> = text
             .encode_utf16()
             .chain(std::iter::once(0))

@@ -424,7 +424,7 @@ at the laid-out size: a layer that appears, goes or collapses is a mark for pain
 for the layer. Paint, hit test, semantics and coordinates read that one record. A track is dropped only
 when it has settled where the sample stands.
 
-Hooks that draw or measure read `Shown<'_, T> { node, size }` with `child_rect(slot)` and
+Hooks that draw or measure read `LaidOutNode<'_, T> { node, size }` with `child_rect(slot)` and
 `child_line(slot, kind)`, of a type with `#[keeps(G)]` `kept()`, and of a sliver with `Through<Kept>`
 `laid()`: the committed run and nothing of a draft.
 

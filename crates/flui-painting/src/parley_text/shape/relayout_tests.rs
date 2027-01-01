@@ -7,7 +7,7 @@ use flui_foundation::TextDirection;
 
 use parley::Layout;
 
-use super::{Dropped, ParagraphLayout, ParagraphSpec, Unpainted};
+use super::{NoBrush, ParagraphLayout, ParagraphSpec, ReusableShaping};
 use crate::text_layout::{FontCollection, TextContext};
 
 type Spans = Vec<(SharedText, Option<TextStyle>)>;
@@ -75,7 +75,7 @@ fn letters_set_closer_are_asked_at_each_breaking() {
         shaped.layout_mut().break_all_lines(None);
         (steps_back, shaped.steps_back(), shaped.laid_out().clone())
     };
-    let space = |layout: &Layout<Unpainted>| {
+    let space = |layout: &Layout<NoBrush>| {
         layout
             .lines()
             .flat_map(|line| line.runs())
@@ -226,7 +226,7 @@ fn a_painted_paragraph_shares_its_shaping_text() {
     let narrow = ctx
         .relayout(
             &spec(&words, 60.0),
-            Some(Dropped::Shaping(layout)),
+            Some(ReusableShaping::Shaping(layout)),
             super::Purpose::Measure,
         )
         .expect("the fixture breaks again");
@@ -261,7 +261,7 @@ fn a_layout_of_other_spans_is_shaped_again() {
         let after = ctx
             .relayout(
                 &spec(wanted, 90.0),
-                Some(Dropped::Shaping(before)),
+                Some(ReusableShaping::Shaping(before)),
                 super::Purpose::Measure,
             )
             .expect("the fixture shapes");
@@ -281,7 +281,7 @@ fn a_layout_of_other_spans_is_shaped_again() {
     let after = ctx
         .relayout(
             &wide,
-            Some(Dropped::Shaping(before)),
+            Some(ReusableShaping::Shaping(before)),
             super::Purpose::Measure,
         )
         .expect("the fixture shapes");
@@ -305,7 +305,7 @@ fn a_layout_the_cache_holds_is_broken_from_a_copy() {
     let after = ctx
         .relayout(
             &spec(&text, 90.0),
-            Some(Dropped::Shaping(held)),
+            Some(ReusableShaping::Shaping(held)),
             super::Purpose::Measure,
         )
         .expect("the fixture shapes");

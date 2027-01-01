@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::guard::NavigationCause;
-use super::parked::{Parked, opening_of_one_branch};
+use super::parked::{ParkedEntries, opening_of_one_branch};
 use super::placement::StartedRuns;
 use super::restore::SavedLevel;
 use super::routable::Routable;
@@ -189,7 +189,7 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             };
             self.runs.borrow_mut().extend(started);
-            self.parked.borrow_mut().push(Parked {
+            self.parked.borrow_mut().push(ParkedEntries {
                 branched,
                 branch,
                 entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),

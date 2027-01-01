@@ -6,7 +6,7 @@ use flui_layer::SceneNodeId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::PipelineOwner;
-use super::records::Refreshed;
+use super::records::RefreshOutcome;
 
 /// The nodes a finishing pass retires, each once, and the boundaries whose records go with them.
 #[derive(Debug, Default)]
@@ -61,15 +61,15 @@ impl Retiring {
     pub(super) fn drop_records(
         &mut self,
         owner: &PipelineOwner,
-        records: &mut FxHashMap<RenderId, Option<Refreshed>>,
+        records: &mut FxHashMap<RenderId, Option<RefreshOutcome>>,
         slotted: &mut FxHashSet<SceneNodeId>,
     ) {
         while let Some(id) = self.boundaries.pop() {
             let staged = records.insert(id, None).flatten();
             let committed = owner.boundary_records.get(&id);
             let below = match &staged {
-                Some(Refreshed::Repainted(record)) => &record.children[..],
-                Some(Refreshed::Patched { .. }) | None => {
+                Some(RefreshOutcome::Repainted(record)) => &record.children[..],
+                Some(RefreshOutcome::Patched { .. }) | None => {
                     committed.map_or(&[][..], |record| &record.children[..])
                 }
             };

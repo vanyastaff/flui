@@ -23,7 +23,7 @@ use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::covered_part::{Bound, CoveredPart};
+use super::covered_part::{CoverBound, CoveredPart};
 use super::shown::{LaidParagraph, ShownContent, is_document_text, shown_end};
 use super::{SelectableEntry, SelectionModel};
 
@@ -46,7 +46,7 @@ struct Standing {
 /// A text at its place in the order, with its plain text as of now and
 /// the byte its laid-out text ends at: a line limit can show less than the
 /// whole text, and the keys move only through what is shown.
-pub(super) struct Ordered {
+pub(super) struct OrderedText {
     pub(super) entry: Rc<SelectableEntry>,
     /// The entry's index in the registry.
     pub(super) index: usize,
@@ -59,7 +59,7 @@ pub(super) struct Ordered {
     standing: Option<Standing>,
 }
 
-impl Ordered {
+impl OrderedText {
     /// The position at `byte` of this text.
     pub(super) fn at(&self, byte: usize) -> DocumentPosition {
         DocumentPosition::new(self.entry.anchor.clone(), byte)
@@ -68,17 +68,17 @@ impl Ordered {
 
 /// The part of one text a selection covers: the text's place in the order, the bytes of the part
 /// and what bounds it.
-pub(super) struct Covered {
+pub(super) struct CoveredText {
     pub(super) rank: usize,
     /// The bytes between the two bounds.
     whole: Range<usize>,
     /// Those of them the layout of the text shows.
     pub(super) range: Range<usize>,
-    from: Bound,
-    to: Bound,
+    from: CoverBound,
+    to: CoverBound,
 }
 
-impl Covered {
+impl CoveredText {
     /// The part, for the entry of its text to hold.
     pub(super) fn part(&self) -> CoveredPart {
         CoveredPart::new(self.from.clone(), self.to.clone(), self.whole.clone())
@@ -114,13 +114,13 @@ pub(super) enum StepSize {
 /// The texts of an area, in the order a reader takes them: each nested text follows
 /// its host, by its ordinal.
 pub(super) struct ReadingOrder {
-    texts: Vec<Ordered>,
+    texts: Vec<OrderedText>,
 }
 
 impl std::ops::Deref for ReadingOrder {
-    type Target = [Ordered];
+    type Target = [OrderedText];
 
-    fn deref(&self) -> &[Ordered] {
+    fn deref(&self) -> &[OrderedText] {
         &self.texts
     }
 }
@@ -345,7 +345,7 @@ impl ReadingOrder {
         &self,
         anchor: &DocumentPosition,
         focus: &DocumentPosition,
-    ) -> Option<(Vec<Covered>, bool)> {
+    ) -> Option<(Vec<CoveredText>, bool)> {
         let place = |at: &DocumentPosition| Some((self.rank_of(at)?, at.byte()));
         let (anchor, focus) = (place(anchor)?, place(focus)?);
         let path = |(rank, byte)| self.path(rank, byte);
@@ -370,20 +370,20 @@ impl ReadingOrder {
                 }
             }
             let (start, from) = match start {
-                None => (0, Bound::Edge),
-                Some(End::In(byte)) => (edge(byte), Bound::At(byte)),
-                Some(End::Beside(nested, byte)) => (byte + CHARACTER, Bound::Beside(nested)),
+                None => (0, CoverBound::Edge),
+                Some(End::In(byte)) => (edge(byte), CoverBound::At(byte)),
+                Some(End::Beside(nested, byte)) => (byte + CHARACTER, CoverBound::Beside(nested)),
             };
             let (end, to) = match end {
-                None => (text.text.len(), Bound::Edge),
-                Some(End::In(byte)) => (edge(byte), Bound::At(byte)),
-                Some(End::Beside(nested, byte)) => (byte, Bound::Beside(nested)),
+                None => (text.text.len(), CoverBound::Edge),
+                Some(End::In(byte)) => (edge(byte), CoverBound::At(byte)),
+                Some(End::Beside(nested, byte)) => (byte, CoverBound::Beside(nested)),
             };
             if start > end {
                 return None;
             }
             let shown = start.min(text.shown);
-            Some(Covered {
+            Some(CoveredText {
                 rank,
                 whole: start..end,
                 range: shown..end.min(text.shown).max(shown),
@@ -396,7 +396,7 @@ impl ReadingOrder {
 
     /// Where the bytes `parts` cover of the presented texts start and end, each as a text's place
     /// and a byte of it; `None` where they cover none.
-    fn bounds(&self, parts: &[Covered]) -> Option<((usize, usize), (usize, usize))> {
+    fn bounds(&self, parts: &[CoveredText]) -> Option<((usize, usize), (usize, usize))> {
         let filled = || {
             parts
                 .iter()
@@ -409,7 +409,7 @@ impl ReadingOrder {
 
     /// Whether the text at `rank` stands in a placeholder that `parts` cover: its host highlights the
     /// whole of it, also once there is room for a line that a line limit cuts now.
-    fn is_highlighted_by_its_host(&self, rank: usize, parts: &[Covered]) -> bool {
+    fn is_highlighted_by_its_host(&self, rank: usize, parts: &[CoveredText]) -> bool {
         self[rank].standing.is_some_and(|standing| {
             parts.iter().any(|part| {
                 part.rank == standing.host
@@ -421,7 +421,7 @@ impl ReadingOrder {
 
     /// Whether the text of `part` is selected: it is presented and, where it is nested, some of its
     /// bytes are in the part. One with no host needs none, as a blank line of a copy.
-    fn is_selected(&self, part: &Covered) -> bool {
+    fn is_selected(&self, part: &CoveredText) -> bool {
         let text = &self[part.rank];
         text.presented && (text.standing.is_none() || !part.range.is_empty())
     }
@@ -429,8 +429,8 @@ impl ReadingOrder {
     /// The selected text of `parts`: a line break between two texts with no host, and a nested
     /// text's at its placeholder, whose character is left out. Two texts one placeholder presents have a
     /// space between them.
-    fn joined(&self, parts: &[Covered]) -> String {
-        let mut by_rank: Vec<Option<&Covered>> = vec![None; self.len()];
+    fn joined(&self, parts: &[CoveredText]) -> String {
+        let mut by_rank: Vec<Option<&CoveredText>> = vec![None; self.len()];
         for part in parts.iter().filter(|part| self.is_selected(part)) {
             by_rank[part.rank] = Some(part);
         }
@@ -452,7 +452,13 @@ impl ReadingOrder {
         text
     }
 
-    fn write(&self, rank: usize, parts: &[Option<&Covered>], writes: &[bool], into: &mut String) {
+    fn write(
+        &self,
+        rank: usize,
+        parts: &[Option<&CoveredText>],
+        writes: &[bool],
+        into: &mut String,
+    ) {
         let own = &self[rank].text;
         let mut left = parts[rank].map_or(0..0, |part| part.range.clone());
         let take = |range: Range<usize>, into: &mut String| {
@@ -491,7 +497,7 @@ impl ReadingOrder {
 /// The parts of an area's texts a selection covers, in the order they were read in.
 pub(super) struct Coverage {
     pub(super) order: ReadingOrder,
-    parts: Vec<Covered>,
+    parts: Vec<CoveredText>,
     /// Whether the selection's focus reads before its anchor.
     pub(super) backward: bool,
 }
@@ -518,7 +524,7 @@ impl Coverage {
     /// has none, since the host highlights the whole of the placeholder. A nested text that is not
     /// shown has its own, which shows once the text does, and an empty one its own for the words it
     /// is given later.
-    pub(super) fn highlighted(&self) -> impl Iterator<Item = &Covered> {
+    pub(super) fn highlighted(&self) -> impl Iterator<Item = &CoveredText> {
         self.parts.iter().filter(|part| {
             !self
                 .order
@@ -614,7 +620,7 @@ impl Nesting<'_> {
 
 /// `entries` in order, each nested text after its host: as `laid_out` orders them, or as they are
 /// where no layout can be read.
-fn in_order(entries: &[Rc<SelectableEntry>], laid_out: Option<&LaidOut<'_>>) -> Vec<Ordered> {
+fn in_order(entries: &[Rc<SelectableEntry>], laid_out: Option<&LaidOut<'_>>) -> Vec<OrderedText> {
     let presented: Vec<bool> = (0..entries.len())
         .map(|index| laid_out.is_none_or(|laid_out| laid_out.presents(index)))
         .collect();
@@ -668,7 +674,7 @@ fn in_order(entries: &[Rc<SelectableEntry>], laid_out: Option<&LaidOut<'_>>) -> 
         }
         let text = entry.text.borrow().clone();
         let shown = laid_out.and_then(|laid_out| shown_end(laid_out.owner, &entry.subtree));
-        texts.push(Ordered {
+        texts.push(OrderedText {
             entry: Rc::clone(entry),
             index,
             shown: shown.unwrap_or(text.len()).min(text.len()),

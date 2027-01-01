@@ -23,8 +23,8 @@ impl WindowContext {
     pub(crate) fn cursor_grab(&self) -> flui_platform::CursorGrab {
         match self.pointer_hold.get() {
             None => flui_platform::CursorGrab::None,
-            Some(super::cursor::Held::Confined) => flui_platform::CursorGrab::Confined,
-            Some(super::cursor::Held::Locked { .. }) => flui_platform::CursorGrab::Locked,
+            Some(super::cursor::PointerHold::Confined) => flui_platform::CursorGrab::Confined,
+            Some(super::cursor::PointerHold::Locked { .. }) => flui_platform::CursorGrab::Locked,
         }
     }
 
@@ -79,7 +79,7 @@ impl WindowContext {
         let Some(held) = self.pointer_hold.take() else {
             return false;
         };
-        let locked = matches!(held, super::cursor::Held::Locked { .. });
+        let locked = matches!(held, super::cursor::PointerHold::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));

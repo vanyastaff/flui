@@ -12,7 +12,7 @@ use super::cutting::LinesInABox;
 
 use super::label::LabelRow;
 use super::{
-    Hyphenated, KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced,
+    Hyphenated, KeptLines, NoBrush, ParagraphLayout, allocated, break_width, is_balanced,
     narrowest_width, one_break_per_crlf, trim_hard_breaks,
 };
 use crate::display_list::InkBox;
@@ -23,7 +23,7 @@ use crate::typography::TextWrap;
 /// What other widths make of a laid-out paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-pub(crate) enum Moved {
+pub(crate) enum RewidthOutcome {
     /// Its lines end and stand where they did: what it was painted as paints it still.
     Nothing,
     /// Its lines end or stand elsewhere. What was read off them before goes, and then
@@ -36,7 +36,7 @@ pub(crate) enum Moved {
 
 /// Lines that were counted and that the shaping's own layout does not hold.
 #[derive(Debug)]
-pub(super) struct Counted {
+pub(super) struct CountedLines {
     pub(super) ends: Arc<LineEnds>,
     /// How many the text breaks into, or more than are kept where some are left out.
     pub(super) total: usize,
@@ -47,12 +47,12 @@ pub(super) struct Counted {
     /// How far past what is seen of a line the whitespace it ends with may hang.
     pub(super) hang: f32,
     /// The layout that holds them, made at the first read of where they stand; a label has its own.
-    placed: OnceLock<Box<Layout<Unpainted>>>,
+    placed: OnceLock<Box<Layout<NoBrush>>>,
     /// What those of a label ink, once it is asked.
     pub(super) ink: OnceLock<Option<InkBox>>,
 }
 
-impl Counted {
+impl CountedLines {
     /// The same lines, in no layout.
     pub(super) fn to_measure(&self) -> Self {
         Self {
@@ -72,14 +72,14 @@ impl ParagraphLayout {
     /// `max_width`, both valid, in a box `max_height` high at most, as laying its spans out
     /// would. It shapes nothing and places nothing.
     ///
-    /// [`Moved::Unknown`] for a paragraph that is justified, or whose lines sums do not tell
-    /// ([`LineEnds::lines_at`]), unless hard breaks alone end them.
+    /// [`RewidthOutcome::Unknown`] for a paragraph that is justified, or whose lines sums do not
+    /// tell ([`LineEnds::lines_at`]), unless hard breaks alone end them.
     pub(crate) fn move_to_box(
         &mut self,
         min_width: f32,
         max_width: Option<f32>,
         max_height: Option<f32>,
-    ) -> Moved {
+    ) -> RewidthOutcome {
         let truncated = self.is_truncated();
         let box_width = break_width(max_width);
         let alignment_width = self.allocated(min_width, box_width, self.lines.reach);
@@ -100,12 +100,12 @@ impl ParagraphLayout {
         let width = self.broken_at(box_width);
         if stand && self.stable_widths.move_to(width) {
             self.alignment_width = alignment_width;
-            return Moved::Nothing;
+            return RewidthOutcome::Nothing;
         }
         if stand && let Some(stable_widths) = self.widths_it_fits(width) {
             self.stable_widths = stable_widths;
             self.alignment_width = alignment_width;
-            return Moved::Nothing;
+            return RewidthOutcome::Nothing;
         }
         if !stand
             && self.shaping.label().is_some()
@@ -115,17 +115,17 @@ impl ParagraphLayout {
             self.stable_widths = stable_widths;
             self.alignment_width = alignment_width;
             self.forget_lines();
-            return Moved::Lines;
+            return RewidthOutcome::Lines;
         }
         if self.cut_again(min_width, box_width) {
-            return Moved::Lines;
+            return RewidthOutcome::Lines;
         }
         if self.alignment != Some(Alignment::Justify)
             && self.count_lines(min_width, box_width, width)
         {
-            Moved::Lines
+            RewidthOutcome::Lines
         } else {
-            Moved::Unknown
+            RewidthOutcome::Unknown
         }
     }
 
@@ -240,7 +240,7 @@ impl ParagraphLayout {
             .as_ref()
             .map_or(0, |cutting| cutting.lines.len());
         let hang = ends.hang_at_an_edge(lines.hang);
-        let counted = Counted {
+        let counted = CountedLines {
             ends,
             total: lines.total,
             width,
@@ -377,7 +377,7 @@ impl ParagraphLayout {
     /// The layout that holds the paragraph's lines, for what reads where they
     /// stand: a painting, a caret, a hit test; `None` where a [`Label`](super::Label) does. Read
     /// from now on, they are placed as the paragraph moves to its next widths.
-    pub(in crate::parley_text) fn parley_lines(&self) -> Option<&Layout<Unpainted>> {
+    pub(in crate::parley_text) fn parley_lines(&self) -> Option<&Layout<NoBrush>> {
         let layout = self.shaping.layout()?;
         self.read.store(true, Ordering::Relaxed);
         let Some(counted) = &self.counted else {
@@ -429,7 +429,9 @@ impl ParagraphLayout {
 
     /// What is held of lines that were counted beside the table they were counted from, in bytes.
     pub(in crate::parley_text) fn counted_bytes(&self) -> usize {
-        self.counted.as_ref().map_or(0, |_| size_of::<Counted>())
+        self.counted
+            .as_ref()
+            .map_or(0, |_| size_of::<CountedLines>())
     }
 
     /// Whether no line the box ends is left out of the kept ones.

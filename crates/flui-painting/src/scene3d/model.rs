@@ -50,7 +50,7 @@ pub(super) struct ModelParts {
     /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`.
-    pub(super) held: Vec<Held>,
+    pub(super) held: Vec<InstanceMotion>,
     pub(super) skins: Vec<Skin>,
     /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
     pub(super) weights: Vec<(usize, MorphWeights3d)>,
@@ -60,15 +60,15 @@ pub(super) struct ModelParts {
 
 /// What moves an instance of a model.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Held {
-    pub(super) by: Followed,
+pub(super) struct InstanceMotion {
+    pub(super) by: InstanceAnchor,
     /// Which of the weights of the model shape its mesh.
     pub(super) weights: Option<usize>,
 }
 
 /// What puts an instance of a model in its place.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Followed {
+pub(super) enum InstanceAnchor {
     /// The node that holds it.
     Node(usize),
     /// The joints of a skin, whatever node holds it.
@@ -182,10 +182,10 @@ impl ModelParts {
         let poses: Vec<Option<SkinPose3d>> = poses.collect();
         let places = self.held.iter().map(|held| {
             let place = match held.by {
-                Followed::Node(node) => {
+                InstanceAnchor::Node(node) => {
                     is_drawable(&transforms[node]).then_some((transforms[node], None))
                 }
-                Followed::Skin(skin) => {
+                InstanceAnchor::Skin(skin) => {
                     let pose = poses[skin].clone();
                     pose.map(|pose| (Matrix4::IDENTITY, Some(pose)))
                 }

@@ -15,10 +15,10 @@ use flui_platform::SettledFrames;
 use web_time::Instant;
 
 use super::presented::{Answer, Completion, PresentCount, PresentsInFlight, shows};
-use super::resize_sync::Drawn;
+use super::resize_sync::DrawnFrame;
 use crate::owner::chain_presents::ChainPresents;
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait};
+use crate::owner::frame_lead::{ChainState, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_turns::{Awaits, FrameTurns};
 
@@ -131,7 +131,7 @@ impl WindowPresents {
     /// to the refresh, and numbers them its own way, still finds each on time. The renderer
     /// spaces those of a chain that waits for none itself. The longer interval of an energy saver
     /// is not kept here, as no host keeps it where it hears of no present (ADR-0518).
-    pub(crate) fn on_frame_started(&mut self, begun: Begun, now: Instant) {
+    pub(crate) fn on_frame_started(&mut self, begun: FrameStart, now: Instant) {
         self.turns.on_frame_started(begun.start, now);
         let refresh = begun.pace.map_or(UNKNOWN_REFRESH, FramePace::refresh);
         self.next_after = Some(now + refresh * 9 / 10);
@@ -149,7 +149,7 @@ impl WindowPresents {
         now: Instant,
     ) -> FrameHold {
         let chain = self.in_flight.chain().filter(|_| awaits);
-        let asked = Asked {
+        let asked = StartQuery {
             chain: chain.map_or(ChainState::Unawaited, |chain| {
                 chain.state(self.turns.on_their_way())
             }),
@@ -235,18 +235,18 @@ impl WindowPresents {
     /// no more, with those before still to present, or refused this one, and then another
     /// follows; or where it had no work, and then the last it drew is what it shows, or has yet
     /// to, if the renderer failed at that one.
-    pub(crate) fn drawn_since(&self, drawn: u64, asks: bool) -> Drawn {
+    pub(crate) fn drawn_since(&self, drawn: u64, asks: bool) -> DrawnFrame {
         if self.drawn == drawn && (asks || self.turns.newest_sent().is_some()) {
-            return Drawn::NotYet;
+            return DrawnFrame::NotYet;
         }
         self.became_of_last()
     }
 
     /// What became of the frame the window drew last.
-    pub(crate) fn became_of_last(&self) -> Drawn {
+    pub(crate) fn became_of_last(&self) -> DrawnFrame {
         match self.last_drawn {
             Some(frame) => self.became_of(frame),
-            None => Drawn::By(self.on_its_way()),
+            None => DrawnFrame::By(self.on_its_way()),
         }
     }
 
@@ -254,20 +254,20 @@ impl WindowPresents {
     /// ended without a present is shown by what the window showed before it, if it changed
     /// nothing, or by the frame sent after it. With none there the window has yet to draw what
     /// it was to show.
-    pub(crate) fn became_of(&self, frame: FrameStamp) -> Drawn {
+    pub(crate) fn became_of(&self, frame: FrameStamp) -> DrawnFrame {
         if self.turns.is_on_its_way(frame) {
-            return Drawn::By(Some(OnItsWay::Frame(frame)));
+            return DrawnFrame::By(Some(OnItsWay::Frame(frame)));
         }
         if self.presented_shows(frame) {
             let present = self.in_flight.that_shows(frame);
-            return Drawn::By(present.map(OnItsWay::Present));
+            return DrawnFrame::By(present.map(OnItsWay::Present));
         }
         if self.unchanged.is_some_and(|last| shows(last, frame)) {
-            return Drawn::By(self.in_flight.on_its_way().map(OnItsWay::Present));
+            return DrawnFrame::By(self.in_flight.on_its_way().map(OnItsWay::Present));
         }
         match self.turns.sent_after(frame) {
-            Some(next) => Drawn::By(Some(OnItsWay::Frame(next))),
-            None => Drawn::NotYet,
+            Some(next) => DrawnFrame::By(Some(OnItsWay::Frame(next))),
+            None => DrawnFrame::NotYet,
         }
     }
 
@@ -521,14 +521,14 @@ mod tests {
     /// ```
     /// ```diff
     /// src/window/linux/x11/window_presents.rs
-    /// -Some(next) => Drawn::By(Some(OnItsWay::Frame(next))),
-    /// +Some(next) => Drawn::By(self.in_flight.on_its_way().map(OnItsWay::Present)),
+    /// -Some(next) => DrawnFrame::By(Some(OnItsWay::Frame(next))),
+    /// +Some(next) => DrawnFrame::By(self.in_flight.on_its_way().map(OnItsWay::Present)),
     /// ```
     #[test]
     fn a_resize_waits_for_the_present_of_its_frame() {
         let mut window = Window::of(FrameLatency::Balanced);
-        let by_present = |nth| Drawn::By(Some(present(nth)));
-        let by_frame = |epoch| Drawn::By(Some(OnItsWay::Frame(frame(epoch))));
+        let by_present = |nth| DrawnFrame::By(Some(present(nth)));
+        let by_frame = |epoch| DrawnFrame::By(Some(OnItsWay::Frame(frame(epoch))));
         let became = |window: &Window, epoch| window.presents.became_of(frame(epoch));
         assert_eq!(window.presents.on_its_way(), None, "the first is shown");
         window.presents.sent(frame(2));
@@ -547,10 +547,10 @@ mod tests {
         // One that failed is not what the one before it shows.
         window.presents.sent(frame(4));
         let _ = window.presents.settled(SettledFrames::Undrawn(frame(4)));
-        assert_eq!(became(&window, 4), Drawn::NotYet);
+        assert_eq!(became(&window, 4), DrawnFrame::NotYet);
         window.shows(4);
-        assert_eq!(became(&window, 4), Drawn::NotYet, "that one is shown");
-        assert_eq!(became(&window, 3), Drawn::By(None), "it is shown");
+        assert_eq!(became(&window, 4), DrawnFrame::NotYet, "that one is shown");
+        assert_eq!(became(&window, 3), DrawnFrame::By(None), "it is shown");
         window.presents_frame(5);
         assert_eq!(became(&window, 4), by_present(5), "the next shows it");
 
@@ -560,7 +560,7 @@ mod tests {
         window.presents.sent(frame(7));
         assert_eq!(became(&window, 6), by_present(5));
         window.shows(5);
-        assert_eq!(became(&window, 6), Drawn::By(None), "that is shown");
+        assert_eq!(became(&window, 6), DrawnFrame::By(None), "that is shown");
         window.presents_frame(7);
 
         // One that the frame sent after it replaced is shown by that frame.
@@ -583,50 +583,66 @@ mod tests {
     /// ```diff
     /// src/window/linux/x11/window_presents.rs
     /// -self.became_of_last()
-    /// +Drawn::By(self.on_its_way())
+    /// +DrawnFrame::By(self.on_its_way())
     /// ```
     #[test]
     fn a_frame_that_drew_nothing_is_not_answered_by_those_before_it() {
         let mut window = Window::of(FrameLatency::Balanced);
         let drawn = |window: &Window, before, asks| window.presents.drawn_since(before, asks);
         let first = window.presents.drawn();
-        assert_eq!(drawn(&window, first, false), Drawn::By(None), "it is shown");
-        assert_eq!(drawn(&window, first, true), Drawn::NotYet, "it was refused");
+        assert_eq!(
+            drawn(&window, first, false),
+            DrawnFrame::By(None),
+            "it is shown"
+        );
+        assert_eq!(
+            drawn(&window, first, true),
+            DrawnFrame::NotYet,
+            "it was refused"
+        );
 
         window.presents.sent(frame(2));
-        let second = Drawn::By(Some(OnItsWay::Frame(frame(2))));
+        let second = DrawnFrame::By(Some(OnItsWay::Frame(frame(2))));
         assert_eq!(drawn(&window, first, false), second);
         assert_eq!(drawn(&window, first, true), second, "it animates");
         let full = window.presents.drawn();
-        assert_eq!(drawn(&window, full, false), Drawn::NotYet);
+        assert_eq!(drawn(&window, full, false), DrawnFrame::NotYet);
         window.presents_frame(2);
-        let presented = Drawn::By(Some(present(2)));
+        let presented = DrawnFrame::By(Some(present(2)));
         assert_eq!(drawn(&window, first, false), presented, "drawn meanwhile");
         assert_eq!(drawn(&window, full, false), presented, "nothing to draw");
-        assert_eq!(drawn(&window, full, true), Drawn::NotYet, "it was refused");
+        assert_eq!(
+            drawn(&window, full, true),
+            DrawnFrame::NotYet,
+            "it was refused"
+        );
         window.presents_frame(2);
-        assert_eq!(drawn(&window, full, true), Drawn::NotYet, "a tick");
+        assert_eq!(drawn(&window, full, true), DrawnFrame::NotYet, "a tick");
 
         // The renderer failed at it before the handler returned, and tries again later: a
         // frame with no work meanwhile does not say that the window is as it should be.
         window.presents.sent(frame(3));
         let _ = window.presents.settled(SettledFrames::Undrawn(frame(3)));
-        assert_eq!(drawn(&window, full, false), Drawn::NotYet, "it failed");
+        assert_eq!(drawn(&window, full, false), DrawnFrame::NotYet, "it failed");
         let failed = window.presents.drawn();
-        assert_eq!(drawn(&window, failed, false), Drawn::NotYet, "no work");
+        assert_eq!(drawn(&window, failed, false), DrawnFrame::NotYet, "no work");
 
         // The next is drawn on the window's thread, which sends none, and changes nothing;
         // the ticks of an animation in it are no frames.
         let _ = (window.presents).settled(SettledFrames::Unchanged(frame(4)));
-        let before = Drawn::By(Some(present(3)));
+        let before = DrawnFrame::By(Some(present(3)));
         assert_eq!(drawn(&window, failed, true), before, "as the one before");
         let unchanged = window.presents.drawn();
         window.presents_frame(4);
-        assert_eq!(drawn(&window, unchanged, true), Drawn::NotYet, "a tick");
+        assert_eq!(
+            drawn(&window, unchanged, true),
+            DrawnFrame::NotYet,
+            "a tick"
+        );
 
         // A scene plugin's has no stamp, and is drawn before the handler returns.
         window.presents_scene();
-        let plugin = Drawn::By(Some(present(5)));
+        let plugin = DrawnFrame::By(Some(present(5)));
         assert_eq!(drawn(&window, unchanged, true), plugin, "it animates");
     }
 
@@ -637,6 +653,10 @@ mod tests {
         foreign.presenting(Some(frame(1)), Some(0), Instant::now(), ms(1));
         assert_eq!(foreign.on_its_way(), None);
         foreign.sent(frame(2));
-        assert_eq!(foreign.became_of(frame(1)), Drawn::By(None), "it was made");
+        assert_eq!(
+            foreign.became_of(frame(1)),
+            DrawnFrame::By(None),
+            "it was made"
+        );
     }
 }

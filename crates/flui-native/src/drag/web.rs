@@ -344,7 +344,7 @@ const FILES_TYPE: &str = "Files";
 
 /// One announced representation, before and after the drop.
 #[cfg(target_arch = "wasm32")]
-enum Held {
+enum AnnouncedItem {
     /// Hovering: where it will come from.
     Announced(DomSource),
     /// Copied out at the drop.
@@ -363,7 +363,7 @@ struct Offers {
     /// The answer each live offer's target last cached.
     feedback: FxHashMap<DataTransferId, DropFeedback>,
     /// What each live offer holds, by representation index.
-    held: FxHashMap<DataTransferId, Vec<Held>>,
+    held: FxHashMap<DataTransferId, Vec<AnnouncedItem>>,
 }
 
 /// The platform's HTML drag-and-drop transport (see the module doc).
@@ -394,9 +394,10 @@ impl WebTransfer {
         let mut offers = self.offers.borrow_mut();
         let id = offers.table.mint(Arc::clone(&representations));
         offers.feedback.insert(id, DropFeedback::default());
-        offers
-            .held
-            .insert(id, sources.into_iter().map(Held::Announced).collect());
+        offers.held.insert(
+            id,
+            sources.into_iter().map(AnnouncedItem::Announced).collect(),
+        );
         DataTransferOffer::new(id, representations)
     }
 
@@ -420,7 +421,7 @@ impl WebTransfer {
             held.iter()
                 .enumerate()
                 .filter_map(|(index, held)| match held {
-                    Held::Announced(source) => Some((index, source.clone())),
+                    AnnouncedItem::Announced(source) => Some((index, source.clone())),
                     _ => None,
                 })
                 .collect()
@@ -434,18 +435,20 @@ impl WebTransfer {
         };
         // DOM reads run outside the borrow: a getter can reach page script.
         let files = transfer.files();
-        let read: Vec<(usize, Held)> = sources
+        let read: Vec<(usize, AnnouncedItem)> = sources
             .into_iter()
             .map(|(index, source)| {
                 let held = match source {
                     DomSource::Data(dom_type) => match transfer.get_data(&dom_type) {
-                        Ok(text) => Held::Payload(payload_of(&representations[index].format, text)),
-                        Err(_) => Held::Missing,
+                        Ok(text) => {
+                            AnnouncedItem::Payload(payload_of(&representations[index].format, text))
+                        }
+                        Err(_) => AnnouncedItem::Missing,
                     },
                     DomSource::File(at) => files
                         .as_ref()
                         .and_then(|files| files.get(u32::try_from(at).ok()?))
-                        .map_or(Held::Missing, Held::File),
+                        .map_or(AnnouncedItem::Missing, AnnouncedItem::File),
                 };
                 (index, held)
             })
@@ -512,8 +515,8 @@ impl DragTransport for WebTransfer {
                         index: representation,
                     }));
                 }
-                Some(Held::Payload(payload)) => Found::Payload(payload.clone()),
-                Some(Held::File(file)) => {
+                Some(AnnouncedItem::Payload(payload)) => Found::Payload(payload.clone()),
+                Some(AnnouncedItem::File(file)) => {
                     // The format the file was announced as, image or bytes.
                     let format = offers
                         .table
@@ -530,7 +533,7 @@ impl DragTransport for WebTransfer {
                 }
                 // Before the drop the browser keeps the data from every
                 // page; a missing one was announced but not delivered.
-                Some(Held::Announced(_) | Held::Missing) => {
+                Some(AnnouncedItem::Announced(_) | AnnouncedItem::Missing) => {
                     return TransferRequest::ready(Err(TransferError::SourceGone));
                 }
             }

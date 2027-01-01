@@ -80,7 +80,7 @@ impl Tail {
 
     /// What `arena` gained since; `None` where it lost some of what it had, as a segment that was
     /// replaced did.
-    pub(super) fn added<T: Covering>(self, arena: &[T]) -> Option<Added<'_, T>> {
+    pub(super) fn added<T: Covering>(self, arena: &[T]) -> Option<AddedElements<'_, T>> {
         let fresh = arena.get(self.len..)?;
         let grown = match self.len.checked_sub(1) {
             Some(last) => {
@@ -94,7 +94,7 @@ impl Tail {
             }
             None => None,
         };
-        Some(Added { grown, fresh })
+        Some(AddedElements { grown, fresh })
     }
 
     /// Takes back what `arena` gained since.
@@ -118,14 +118,14 @@ impl Tail {
 
 /// What a chunk added to an arena of covering elements.
 #[derive(Debug)]
-pub(super) struct Added<'a, T> {
+pub(super) struct AddedElements<'a, T> {
     /// The element before the chunk where the chunk lengthened it, and the range it covers for the
     /// chunk.
     pub(super) grown: Option<(&'a T, Range<usize>)>,
     fresh: &'a [T],
 }
 
-impl<T: Covering> Added<'_, T> {
+impl<T: Covering> AddedElements<'_, T> {
     /// Each element and the range it covers for the chunk through `capture`, in a vector of exactly
     /// their number: a recording holds no spare room, and an arena the chunk left alone allocates
     /// nothing. `None` where one is not captured.

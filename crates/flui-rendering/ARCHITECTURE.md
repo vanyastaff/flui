@@ -516,7 +516,7 @@ keeps neither the run nor a paragraph's glyphs, and nothing enters the content; 
 painted, and taken out through `FragmentComposer::leave_out` when no part of it showed. A drawing whose
 painter states how far it reaches (`PaintContext::draw_within`) is not run by a measure, which takes the
 bound for its extent, as a paint does. What shows is
-decided run by run (`Walked::shown`), not by the reach of the whole, which may be the wider one a
+decided run by run (`WalkReport::shown`), not by the reach of the whole, which may be the wider one a
 measure answers. So the content depends on the tree alone, not on which paints came before, which is
 what `Tester::recompute` compares. A subtree that holds a repaint boundary, or anything else the
 scene reads besides its pixels, cannot be measured and is painted. What a measure reads of a caller's
@@ -793,7 +793,7 @@ scene node through `SceneWriter::with_effects`, sharing the entry stream
 (`refresh_boundary` in `src/pipeline/owner/paint.rs`, `layer_patch` in `paint/layer_updates.rs`),
 with the node still an ordinary non-boundary and nothing repainted. The pass
 stages only the new content and the boundary's placement
-(`Refreshed::Patched`); the committed record keeps every other field. The pass settles every queued
+(`RefreshOutcome::Patched`); the committed record keeps every other field. The pass settles every queued
 update as a patch or a paint before it serves a boundary (`settle_layer_updates`), so a boundary below
 one whose patch is refused is placed by that paint and not by the reach its record had
 (`a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has`).
@@ -1534,7 +1534,7 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `Held`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `ResolvedId`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 

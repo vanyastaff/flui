@@ -21,7 +21,7 @@ use super::{Presence, StatusError};
 pub struct StatusFeed(Arc<CrossThreadMutex<State>>);
 
 /// One choice, as the system tells it.
-pub(crate) enum Told {
+pub(crate) enum ChoiceReport {
     Chosen {
         id: MenuEntryId,
         token: Option<ForwardToken>,
@@ -35,7 +35,7 @@ pub(crate) enum Told {
 }
 
 struct State {
-    told: VecDeque<Told>,
+    told: VecDeque<ChoiceReport>,
     /// Where the icon is, until the application heard it.
     presence: Option<Presence>,
     /// The picture of the menu that is open now.
@@ -79,16 +79,16 @@ impl StatusFeed {
     pub fn chosen(&self, id: MenuEntryId, token: Option<ForwardToken>) {
         self.tell(|state| {
             if state.told.len() < Self::MAX_WAITING {
-                state.told.push_back(Told::Chosen {
+                state.told.push_back(ChoiceReport::Chosen {
                     id,
                     token,
                     at: Instant::now(),
                     open: state.open.clone(),
                 });
-            } else if let Some(Told::Missed(missed)) = state.told.back_mut() {
+            } else if let Some(ChoiceReport::Missed(missed)) = state.told.back_mut() {
                 *missed = missed.saturating_add(1);
             } else {
-                state.told.push_back(Told::Missed(1));
+                state.told.push_back(ChoiceReport::Missed(1));
             }
         });
     }
@@ -154,7 +154,7 @@ impl StatusFeed {
 
     /// What was chosen since this was asked last, and the picture of the menu that
     /// is open now: both as they were at one moment.
-    pub(crate) fn take(&self) -> (VecDeque<Told>, Option<MenuPicture>) {
+    pub(crate) fn take(&self) -> (VecDeque<ChoiceReport>, Option<MenuPicture>) {
         let mut state = self.0.lock();
         (std::mem::take(&mut state.told), state.open.clone())
     }
@@ -207,6 +207,6 @@ mod tests {
         }
         let state = feed.0.lock();
         assert_eq!(state.told.len(), StatusFeed::MAX_WAITING + 1);
-        assert!(matches!(state.told.back(), Some(Told::Missed(5))));
+        assert!(matches!(state.told.back(), Some(ChoiceReport::Missed(5))));
     }
 }

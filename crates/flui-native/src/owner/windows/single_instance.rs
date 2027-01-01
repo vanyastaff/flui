@@ -2,7 +2,7 @@
 //! the first process of an application holds a mutex
 //! and serves a named pipe, both named by its app id and the user's session;
 //! a later one, finding the mutex, hands the first the right to come to the
-//! foreground and what its own launch opens ([`Forwarded`], the pipe's
+//! foreground and what its own launch opens ([`ForwardedLaunch`], the pipe's
 //! frame), and starts no platform.
 //!
 //! The mutex and the pipe grant the current user alone (a DACL of their
@@ -41,7 +41,7 @@ use windows::core::HSTRING;
 use super::control::{OwnerMessages, OwnerPost, OwnerWindow};
 use crate::RefusedLinks;
 use crate::executor::NativeExecutor;
-pub(crate) use crate::owner::single_instance::frame::Forwarded;
+pub(crate) use crate::owner::single_instance::frame::ForwardedLaunch;
 use crate::owner::single_instance::frame::{self, Answer, AnswerKind, FrameError};
 use crate::owner::single_instance::{HOLD, Inbox, MAX_WAITING, OwnerWake, hand_on_forwarded};
 use crate::process::TokenIdentity;
@@ -85,7 +85,7 @@ pub(crate) enum Claim {
 pub(crate) struct FirstInstance {
     /// The task that serves the pipe; the pipe goes when it ends.
     serving: tokio::task::JoinHandle<()>,
-    inbox: Arc<Inbox<Forwarded>>,
+    inbox: Arc<Inbox<ForwardedLaunch>>,
     /// The mutex, closed after the task is told to end.
     _mutex: OwnedHandle,
     /// The runtime the pipe is served on, kept while the instance lives:
@@ -310,7 +310,7 @@ fn pipe_instance(name: &str, sddl: &str, first: bool) -> std::io::Result<NamedPi
 pub(crate) fn claim(
     executor: &NativeExecutor,
     name: &str,
-    launch: Option<&Forwarded>,
+    launch: Option<&ForwardedLaunch>,
 ) -> std::io::Result<Claim> {
     let session = session_id()?;
     let me = TokenIdentity::current()?;
@@ -504,7 +504,7 @@ async fn serve(
     mut server: NamedPipeServer,
     name: String,
     sddl: String,
-    inbox: Arc<Inbox<Forwarded>>,
+    inbox: Arc<Inbox<ForwardedLaunch>>,
     executor: NativeExecutor,
 ) {
     let answering = Arc::new(tokio::sync::Semaphore::new(MAX_WAITING));
@@ -571,7 +571,7 @@ async fn serve(
 async fn answer(
     mut pipe: NamedPipeServer,
     connected_at: Instant,
-    inbox: Arc<Inbox<Forwarded>>,
+    inbox: Arc<Inbox<ForwardedLaunch>>,
     _room: tokio::sync::OwnedSemaphorePermit,
     _executor: NativeExecutor,
 ) {
@@ -611,12 +611,12 @@ async fn answer(
 
 /// The launch a later process wrote on `pipe`: its length is checked before
 /// the body is read.
-async fn read_launch(pipe: &mut NamedPipeServer) -> Result<Forwarded, ReadError> {
+async fn read_launch(pipe: &mut NamedPipeServer) -> Result<ForwardedLaunch, ReadError> {
     let mut prefix = [0_u8; 4];
     pipe.read_exact(&mut prefix).await?;
     let mut body = vec![0_u8; frame::body_len(prefix)?];
     pipe.read_exact(&mut body).await?;
-    Ok(Forwarded::decode(&body)?)
+    Ok(ForwardedLaunch::decode(&body)?)
 }
 
 #[cfg(test)]
@@ -626,7 +626,7 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    use super::{Claim, Forwarded, claim};
+    use super::{Claim, ForwardedLaunch, claim};
     use crate::executor::NativeExecutor;
     use crate::owner::launch_arguments::launched_by;
 
@@ -647,7 +647,7 @@ mod tests {
     fn a_second_process_forwards_its_launch_and_ends() {
         if let Ok(name) = std::env::var(SECOND_NAME) {
             let arguments = std::env::var(SECOND_ARGUMENTS).unwrap_or_default();
-            let launch = Forwarded::of_launch(launched_by(
+            let launch = ForwardedLaunch::of_launch(launched_by(
                 arguments
                     .lines()
                     .map(OsString::from)
@@ -662,7 +662,7 @@ mod tests {
             return;
         }
         let name = format!("dev.flui.SingleInstanceTest.{}", std::process::id());
-        let bare = || Forwarded::of_launch(launched_by(Vec::new()));
+        let bare = || ForwardedLaunch::of_launch(launched_by(Vec::new()));
         let executor = NativeExecutor::own();
         let Claim::First(first) =
             claim(&executor, &name, Some(&bare())).expect("the mutex is made")
@@ -718,7 +718,7 @@ mod tests {
         // One whose link the application does not open is taken all the same,
         // and its process hears why.
         let claimed = std::thread::scope(|scope| {
-            let link = Forwarded::of_launch(launched_by(vec!["other:x".into()]));
+            let link = ForwardedLaunch::of_launch(launched_by(vec!["other:x".into()]));
             let (executor, name) = (&executor, &name);
             let claiming = scope.spawn(move || claim(executor, name, Some(&link)));
             eventually(

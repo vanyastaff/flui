@@ -9,13 +9,13 @@ use flui_protocol::{error::ErrorCode, error::ErrorObject, window::Screenshot};
 use serde_json::Value;
 
 /// A request's answer.
-pub(super) struct Answered {
+pub(super) struct RequestAnswer {
     pub(super) value: Value,
     /// The payload the value announces.
     pub(super) payload: Option<Frame>,
 }
 
-impl From<Value> for Answered {
+impl From<Value> for RequestAnswer {
     fn from(value: Value) -> Self {
         Self {
             value,
@@ -31,7 +31,10 @@ pub(super) struct Payloads {
 }
 
 /// A capture as the conversation answers it: its pixels follow, numbered by `payloads`.
-pub(super) fn capture(shot: Screenshot, payloads: &mut Payloads) -> Result<Answered, ErrorObject> {
+pub(super) fn capture(
+    shot: Screenshot,
+    payloads: &mut Payloads,
+) -> Result<RequestAnswer, ErrorObject> {
     let failed = |why: String| {
         ErrorObject::new(
             ErrorCode::Platform,
@@ -51,7 +54,7 @@ pub(super) fn capture(shot: Screenshot, payloads: &mut Payloads) -> Result<Answe
     let id = BlobId::new(payloads.sent);
     let (shot, bytes) = shot.announced(id);
     let value = serde_json::to_value(shot).map_err(|error| failed(error.to_string()))?;
-    Ok(Answered {
+    Ok(RequestAnswer {
         value,
         payload: Some(Frame::Payload { id, bytes }),
     })

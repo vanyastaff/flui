@@ -15,7 +15,7 @@ use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out
 use super::holders::Feature;
 use super::id::{NodeKey, SceneVersionId};
 use super::table::Spares;
-use super::unmoved::{Unmoved, UnmovedScratch};
+use super::unmoved::{UnmovedCheck, UnmovedScratch};
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
@@ -596,7 +596,7 @@ pub(crate) fn texture_damage(
 /// follower on its chain, hides in one version alone has moved. One hidden in both is compared with
 /// no clip consulted, since the stored bounds hold it where it would stand.
 ///
-/// With `facts.share` a follower [`Unmoved`] holds is passed over without being resolved.
+/// With `facts.share` a follower [`UnmovedCheck`] holds is passed over without being resolved.
 fn moved_followers(
     base: &VersionInner,
     next: &VersionInner,
@@ -617,7 +617,7 @@ fn moved_followers(
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    let mut unmoved = Unmoved::new(base, next, changes, unmoved);
+    let mut unmoved = UnmovedCheck::new(base, next, changes, unmoved);
     for node in next.holders.of(Feature::Follower) {
         let content = next.record(node).map(NodeRecord::content);
         for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {

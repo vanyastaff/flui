@@ -345,7 +345,7 @@ impl fmt::Debug for MintIdentity {
 
 /// The provider's side of something the host keeps for it under a token:
 /// dropping it records the release and wakes the host, which reads
-/// [`Released`] at its next owner turn. Owner thread; the drop runs no
+/// [`ReleasableHolder`] at its next owner turn. Owner thread; the drop runs no
 /// user code and no JNI.
 struct Holder {
     token: ResultToken,
@@ -356,10 +356,10 @@ struct Holder {
 
 /// The host's side of a [`Holder`].
 #[derive(Debug)]
-struct Released(Rc<Cell<bool>>);
+struct ReleasableHolder(Rc<Cell<bool>>);
 
 impl Holder {
-    fn new(token: ResultToken, mint: MintIdentity, wake: Rc<dyn Fn()>) -> (Self, Released) {
+    fn new(token: ResultToken, mint: MintIdentity, wake: Rc<dyn Fn()>) -> (Self, ReleasableHolder) {
         let held = Rc::new(Cell::new(true));
         (
             Self {
@@ -368,7 +368,7 @@ impl Holder {
                 held: Rc::clone(&held),
                 wake,
             },
-            Released(held),
+            ReleasableHolder(held),
         )
     }
 }
@@ -388,7 +388,7 @@ impl fmt::Debug for Holder {
     }
 }
 
-impl Released {
+impl ReleasableHolder {
     fn get(&self) -> bool {
         !self.0.get()
     }
@@ -403,7 +403,7 @@ pub struct ResultIntent(Holder);
 
 /// The host's side of a [`ResultIntent`]: whether the provider still holds it.
 #[derive(Debug)]
-pub struct ResultIntentHold(Released);
+pub struct ResultIntentHold(ReleasableHolder);
 
 impl ResultIntent {
     /// The request whose answer carried it.
@@ -436,7 +436,7 @@ pub struct ResultTicket(Holder);
 /// The host's side of a [`ResultTicket`]: whether the provider still holds
 /// it.
 #[derive(Debug)]
-pub struct ResultTicketHold(Released);
+pub struct ResultTicketHold(ReleasableHolder);
 
 impl ResultTicket {
     /// The request it claims.

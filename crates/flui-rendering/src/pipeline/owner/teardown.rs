@@ -12,7 +12,7 @@
 
 use flui_foundation::RenderId;
 
-use crate::storage::Held;
+use crate::storage::ResolvedId;
 
 use super::PipelineOwner;
 use super::removed_nodes::RemovedNodes;
@@ -30,7 +30,7 @@ pub(super) struct Teardown {
     /// (ADR-0565 §2).
     ///
     /// [`RenderTree::set_in_teardown`]: crate::storage::RenderTree::set_in_teardown
-    members: Vec<Held>,
+    members: Vec<ResolvedId>,
 }
 
 impl Teardown {

@@ -40,7 +40,7 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, WM_RENDERFORMAT};
 
-use super::session::{CONCEALMENT_FORMATS, EXCLUDE, FAIL_NEXT_PREPARE, Prepared, registered};
+use super::session::{CONCEALMENT_FORMATS, EXCLUDE, FAIL_NEXT_PREPARE, PreparedFormat, registered};
 use super::*;
 use crate::clipboard::cf_html;
 use crate::clipboard::lane::MAX_WAITING;
@@ -127,7 +127,8 @@ impl Drop for ClipboardTest {
                         return false;
                     }
                     attempt.into_iter().all(|(format, bytes)| {
-                        Prepared::try_new(format, &bytes).is_ok_and(|prepared| prepared.hand_over())
+                        PreparedFormat::try_new(format, &bytes)
+                            .is_ok_and(|prepared| prepared.hand_over())
                     })
                 }
             });
@@ -479,7 +480,7 @@ unsafe extern "system" fn late_renderer(
                 ));
                 let wide: Vec<u16> = RENDERED.encode_utf16().chain(std::iter::once(0)).collect();
                 let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-                if let Ok(prepared) = Prepared::try_new(CF_UNICODETEXT.0 as u32, &bytes) {
+                if let Ok(prepared) = PreparedFormat::try_new(CF_UNICODETEXT.0 as u32, &bytes) {
                     // SAFETY: Win32 holds the clipboard open for the renderer
                     // while it answers `WM_RENDERFORMAT`, which is what
                     // `hand_over` asks.
@@ -808,10 +809,11 @@ fn copy_from_another_window(text: &'static str) {
             EmptyClipboard().expect("the clipboard empties");
             for name in CONCEALMENT_FORMATS {
                 let format = registered(name).expect("a registered format");
-                let marker = Prepared::try_new(format, &EXCLUDE.to_le_bytes()).expect("memory");
+                let marker =
+                    PreparedFormat::try_new(format, &EXCLUDE.to_le_bytes()).expect("memory");
                 assert!(marker.hand_over(), "a marker lands");
             }
-            let text = Prepared::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory");
+            let text = PreparedFormat::utf16(CF_UNICODETEXT.0 as u32, text).expect("memory");
             assert!(text.hand_over(), "the text lands");
             let _ = CloseClipboard();
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window);
@@ -1008,7 +1010,7 @@ fn files_cross_the_clipboard_in_the_form_explorer_takes() {
 
     let foreign = crate::drag::file_drop::encode(&file).expect("a local file");
     submit(Task::Look(Box::new(move || {
-        let prepared = super::session::Prepared::try_new(files, &foreign).expect("memory");
+        let prepared = super::session::PreparedFormat::try_new(files, &foreign).expect("memory");
         // SAFETY: a look runs on the clipboard thread inside its open session,
         // which is emptied here before the memory is handed over.
         unsafe {

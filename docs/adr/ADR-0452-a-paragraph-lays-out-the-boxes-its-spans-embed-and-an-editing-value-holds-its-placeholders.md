@@ -88,7 +88,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A placeholder is shaped as the glyph of U+FFFC, with no style | `for_each_authored` (`crates/flui-painting/src/text_painter/measure.rs:407`, the placeholder at `:433`), whose documentation says the caller tracks positions separately (`:361`) |
 | The shaper is given no box, and every reader of a placed line passes over one | `ParagraphSpec` has spans, sizes and a box and no inline boxes (`crates/flui-painting/src/parley_text/shape.rs:58`); `PositionedLayoutItem::InlineBox` is skipped by the kept line's glyph runs (`parley_text/shape/kept_line.rs:105`), by the test for one line height (`parley_text/line_ends.rs:631`) and by the check of placed geometry (`shape.rs:1257`) |
 | A shaped text is kept under a key that names every field of its spec, in three parts: what it is shaped from, the rules that end and place its lines, and its box | `TextKey::of` destructures `ParagraphSpec` with no rest pattern (`parley_text/shape_cache.rs:445` to `:461`); `LineRules` (`:426`), `BoxSides` (`:438`) |
-| A shaping is moved to another box without being shaped again: its lines are added up from a table of line ends, or Parley breaks them where the text has no table | ADR-0491; `Start::Lines` and `Start::Shaping` (`shape.rs:1036`, `:1039`), `Held::InAnotherBox` and `Held::ByOtherRules` (`shape_cache.rs:398`, `:401`); `text_context_rebreaks` counts Parley's breakings (`crates/flui-painting/src/testing.rs:103`) |
+| A shaping is moved to another box without being shaped again: its lines are added up from a table of line ends, or Parley breaks them where the text has no table | ADR-0491; `Start::Lines` and `Start::Shaping` (`shape.rs:1036`, `:1039`), `CacheLookup::InAnotherBox` and `CacheLookup::ByOtherRules` (`shape_cache.rs:398`, `:401`); `text_context_rebreaks` counts Parley's breakings (`crates/flui-painting/src/testing.rs:103`) |
 | A text of one glyph run on one line is kept as a label, without Parley's layout | ADR-0533; `Label::of` takes one span and one glyph run (`parley_text/shape/label.rs:85`, `:93`, `:102`) |
 | An ellipsis hides one range of a line, at its start, its middle or its end, and the shaping holds the whole text | ADR-0503 §3 and §6; `holds_whole` compares the spans alone (`shape.rs:403`) |
 | One shaping of a text is one Parley build, or two where a weight is synthesized, and the counter counts it once | `shape_spans` (`shape.rs:1582`, the count at `:1590`) calls `shape_spans_spaced` (`:1626`) at `:1612` and, with the advances of a synthetic bold, again at `:1620`; `text_context_shapings` (`testing.rs:94`) |
@@ -445,7 +445,7 @@ those of the kept shaping, which holds them as it holds the text (`:414`). How l
 where its baseline lies and how it is aligned end and place the lines and shape nothing, so
 they are hashed with `LineRules` (`:426`) and `BoxSides` (`:438`), and compared with the boxes
 of the kept layout. A text the
-cache keeps that is asked for with other sizes is so `Held::ByOtherRules` (`:401`): only its
+cache keeps that is asked for with other sizes is so `CacheLookup::ByOtherRules` (`:401`): only its
 shaping is the paragraph's.
 
 **A box is built in every pass.** The boxes are pushed where the builder is made, in
@@ -551,7 +551,7 @@ rectangles of §4 have a `None` before a rectangle, and no reader may stop at th
 A box cut by `max_lines` with no ellipsis is below the kept lines and has no rectangle.
 
 **A box that changes its size.** A layout dropped because a placeholder's dimensions changed
-is one whose shaping is the next layout's (`Dropped::Shaping`, `shape.rs:1015`).
+is one whose shaping is the next layout's (`ReusableShaping::Shaping`, `shape.rs:1015`).
 `holds_whole` (`shape.rs:403`) hands it on when its spans are the new spec's and its boxes
 stand at the new spec's offsets. Where every box has the size, baseline and alignment it
 had, the layout is moved to its box as on `main` (`Start::Lines`, `:1036`). Where one differs,
@@ -614,7 +614,7 @@ second list. `layout` returns early today when the fonts, the sizing and the box
 committed ones or the layout moves to the new box (`measurement.rs:55` to `:58`); the
 measurement's boxes join that test, each compared with the layout's as the `f32` it holds.
 Where they differ the early return is not taken, and `commit_layout` hands the committed
-layout on as `Dropped::Shaping` (`measure.rs:46`, `:65`), which is the branch §3's edit starts
+layout on as `ReusableShaping::Shaping` (`measure.rs:46`, `:65`), which is the branch §3's edit starts
 from. A setter that changes the spans still drops the layout.
 
 **The rectangles are read from the layout.** They are built the first time one is asked,
@@ -1447,7 +1447,7 @@ The field's view is no holder either: it hands the render object the text and th
 placeholders (`EditableTextRenderView`, `field_view.rs`), and their contents only build children.
 
 What the store told the platform is no holder: the record of what was last reported and the
-snapshot a publication freezes (`Told`, `text_store.rs`) are the text alone. A platform's document
+snapshot a publication freezes (`PlatformText`, `text_store.rs`) are the text alone. A platform's document
 has characters and no placeholder, so nothing of a value is read there, and a field no input method
 is attached to reports nothing: a value kept there would keep the contents of chips the field let
 go for as long as the field is mounted.
@@ -1770,7 +1770,7 @@ handed a value with placeholders shows them, in every catalog that wraps the fie
 | What of a nested text is shown, and where | The render objects around it: every paragraph up to the area's content answers for its child (`InlineParts::shows`) and for its clip | The test for a host that is a text of the area, beside a walk that asked for excluded subtrees alone | One module of the selection area (`shown.rs`) derives both at each read, over `PipelineOwner::presents_to_semantics` and the clips of the paragraphs around the text; the order, the copy, the pointer and the keys read it (§6) |
 | The part of a text a selection covers | The area's selection: two ends | The bytes each entry kept for its paragraph to highlight, written when the selection changed | `CoveredPart` (`covered_part.rs`) in each entry: what bounds the part, and the bytes derived from that, the text and the nested texts' places each time one of them changes (§6) |
 | The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` of the `original` a session opened with (`text_store.rs:596`), the change owed to `on_changed` (`:791`); the text the field's view hands the render object (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); a session's working copy (`text_store.rs:599`), the last reported document (`:226`) and a publication's snapshot (`:123`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, the text and each placeholder's id and content, shared and copied on a write (§10); a step's stretches hold their placeholders, ids and contents. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The working copy, the last reported document, the publication's snapshot and the text of the field's view are text alone. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
-| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | The working copy is compared with the value the lock opened with, ids included, to decide a write-back (`:604`). The mirror and the snapshot hold the text alone (`Told`), which is what the comparison that tells the platform (`:511`) reads (§10) |
+| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | The working copy is compared with the value the lock opened with, ids included, to decide a write-back (`:604`). The mirror and the snapshot hold the text alone (`PlatformText`), which is what the comparison that tells the platform (`:511`) reads (§10) |
 | What a session wrote, by place | The session of one lock: `Replaced`, written by `Doc::replace` alone (§10) | None: each write is applied to the text and forgotten | Read once, when the lock is released, to make the replaces of the original value; dropped with the session, also one whose generation is stale |
 | A placeholder's id and its content | The value the pair was minted into: `insert_placeholder` makes the pair, and no method changes either half | None on `main`. What this record keeps out is a table of the application's keyed by the id (option 18) | The key of the field's child (§11), derived in each build; the pair again in each holder of the handle and in each step of the history that removed or inserted the chip, which share the one content behind its `Rc` (§9, §10); a value cloned or set into another controller, which holds the same pair. The content is dropped with its last holder (§12) |
 

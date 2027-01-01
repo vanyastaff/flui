@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 
-use super::call_point::{Called, HandlerSlot, call, install};
+use super::call_point::{CallOutcome, HandlerSlot, call, install};
 
 /// A registered keyboard layout callback.
 type Callback = Box<dyn FnMut()>;
@@ -29,7 +29,7 @@ impl LayoutCallback {
     /// The layout changed: call the callback, if one is registered. Its panic
     /// is the caller's to fold into its turn.
     #[must_use = "a callback's panic is the turn's failure: resume or contain it"]
-    pub(crate) fn changed(&self) -> Called<()> {
+    pub(crate) fn changed(&self) -> CallOutcome<()> {
         call(self, |callback| callback())
     }
 
@@ -73,7 +73,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{Called, LayoutCallback};
+    use super::{CallOutcome, LayoutCallback};
 
     /// Counts its calls and its drop.
     fn counting(calls: &Rc<Cell<u32>>, dropped: &Rc<Cell<bool>>) -> Box<dyn FnMut()> {
@@ -93,15 +93,15 @@ mod tests {
         let (first_calls, first_dropped) = (Rc::default(), Rc::default());
         let (second_calls, second_dropped) = (Rc::default(), Rc::default());
         slot.register(counting(&first_calls, &first_dropped));
-        assert!(matches!(slot.changed(), Called::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
         slot.register(counting(&second_calls, &second_dropped));
         assert!(first_dropped.get(), "the replaced callback was kept");
-        assert!(matches!(slot.changed(), Called::Returned(())));
-        assert!(matches!(slot.changed(), Called::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
         assert_eq!((first_calls.get(), second_calls.get()), (1, 2));
         slot.release();
         assert!(second_dropped.get());
-        assert!(matches!(slot.changed(), Called::Vacant));
+        assert!(matches!(slot.changed(), CallOutcome::Vacant));
     }
 
     /// A callback that panics stays registered, its panic comes back to the
@@ -118,12 +118,12 @@ mod tests {
                 std::panic::panic_any("layout");
             }
         }));
-        let Called::Panicked(failure) = slot.changed() else {
+        let CallOutcome::Panicked(failure) = slot.changed() else {
             panic!("the callback's panic was not returned");
         };
         let payload = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
         assert_eq!(payload.text(), Some("layout"));
-        assert!(matches!(slot.changed(), Called::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
         assert_eq!(calls.get(), 2);
 
         let replacing = Rc::downgrade(&slot);
@@ -134,8 +134,8 @@ mod tests {
                 slot.register(counting(&calls_in, &dropped_in));
             }
         }));
-        assert!(matches!(slot.changed(), Called::Returned(())));
-        assert!(matches!(slot.changed(), Called::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
+        assert!(matches!(slot.changed(), CallOutcome::Returned(())));
         assert_eq!(
             newest_calls.get(),
             1,

@@ -22,8 +22,10 @@ use super::{
     effect_layers::{EffectSlots, scope_layer},
     kept_chunks::PreviousChunks,
     own_reach::OwnReach,
-    reach::{Reach, Walked},
-    records::{BoundaryRecord, FrameRecord, Placed, RecordedFollowers, Refreshed, StagedScene},
+    reach::{Reach, WalkReport},
+    records::{
+        BoundaryRecord, FrameRecord, RecordedFollowers, RefreshOutcome, SlotPlacement, StagedScene,
+    },
     scratch::{ComposerScratch, EffectSlotPool},
     stretches::{Around, PaintSerial, Place, Spot, Stretch},
 };
@@ -114,7 +116,7 @@ impl BoundaryBuild {
     pub(super) fn into_record(
         self,
         node: SceneNodeId,
-        placed: Placed,
+        placed: SlotPlacement,
         reach: Reach,
         effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
@@ -145,7 +147,7 @@ impl BoundaryBuild {
 
 /// What became of the slot of a boundary ([`FragmentComposer::slot`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Slotted {
+pub(super) enum SlotOutcome {
     /// It is the first of the content.
     Once,
     /// It replaces the slot of an earlier paint: the pass placed the boundary there, so it is
@@ -450,9 +452,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// neither is held to be painted whatever the clips are.
     pub(super) fn boundary_reach(&self, owner: &PipelineOwner, id: RenderId) -> Reach {
         match self.staged.records.get(&id) {
-            Some(Some(Refreshed::Repainted(record))) => record.reach,
+            Some(Some(RefreshOutcome::Repainted(record))) => record.reach,
             Some(None) => Reach::Pinned,
-            Some(Some(Refreshed::Patched { .. })) | None => owner
+            Some(Some(RefreshOutcome::Patched { .. })) | None => owner
                 .boundary_records
                 .get(&id)
                 .map_or(Reach::Pinned, |record| record.reach),
@@ -501,14 +503,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 self.work.retaken.insert(id);
             }
             match self.staged.records.remove(&id) {
-                Some(Some(Refreshed::Repainted(mut record))) => {
+                Some(Some(RefreshOutcome::Repainted(mut record))) => {
                     for (_, node) in &record.children {
                         self.work.slotted.remove(node);
                     }
                     self.work.reuse_lists(&mut record);
                 }
                 // A patched content slots what its committed record does.
-                Some(Some(Refreshed::Patched { .. })) => {
+                Some(Some(RefreshOutcome::Patched { .. })) => {
                     if let Some(record) = owner.boundary_records.get(&id) {
                         for (_, node) in &record.children {
                             self.work.slotted.remove(node);
@@ -537,9 +539,9 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// The node of a boundary served this pass.
     pub(super) fn node_of(&self, owner: &PipelineOwner, id: RenderId) -> Option<SceneNodeId> {
         match self.staged.records.get(&id) {
-            Some(Some(Refreshed::Repainted(record))) => Some(record.node),
+            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.node),
             Some(None) => None,
-            Some(Some(Refreshed::Patched { .. })) | None => {
+            Some(Some(RefreshOutcome::Patched { .. })) | None => {
                 owner.boundary_records.get(&id).map(|record| record.node)
             }
         }
@@ -547,16 +549,16 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Stages what the pass made of `id`; the placement it carries, the
     /// committed one for a patched content, replaces any staged before.
-    pub(super) fn stage_record(&mut self, id: RenderId, refreshed: Refreshed) {
+    pub(super) fn stage_record(&mut self, id: RenderId, refreshed: RefreshOutcome) {
         self.staged.placed.remove(&id);
         self.staged.records.insert(id, Some(refreshed));
     }
 
     /// The placement a repaint staged for `id` this pass, if any.
-    pub(super) fn staged_placed(&self, id: RenderId) -> Option<Placed> {
+    pub(super) fn staged_placed(&self, id: RenderId) -> Option<SlotPlacement> {
         match self.staged.records.get(&id) {
-            Some(Some(Refreshed::Repainted(record))) => Some(record.placed),
-            Some(Some(Refreshed::Patched { placed, .. })) => Some(*placed),
+            Some(Some(RefreshOutcome::Repainted(record))) => Some(record.placed),
+            Some(Some(RefreshOutcome::Patched { placed, .. })) => Some(*placed),
             _ => self.staged.placed.get(&id).copied(),
         }
     }
@@ -565,7 +567,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     pub(super) fn repainted(&self, id: RenderId) -> bool {
         matches!(
             self.staged.records.get(&id),
-            Some(Some(Refreshed::Repainted(_)))
+            Some(Some(RefreshOutcome::Repainted(_)))
         )
     }
 
@@ -574,7 +576,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.slotted.contains(&node)
     }
 
-    pub(super) fn stage_placed(&mut self, id: RenderId, placed: Placed) {
+    pub(super) fn stage_placed(&mut self, id: RenderId, placed: SlotPlacement) {
         match self.staged.records.get_mut(&id) {
             Some(Some(refreshed)) => *refreshed.placed_mut() = placed,
             _ => {
@@ -602,7 +604,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// keeps the last, or the last that shows where a group shows nothing of a later one: the place
     /// the presented nodes and the input regions count it at, but where a clip hides a later one whole. The slot of the
     /// other goes when the content ends, so that until then no index into it moves.
-    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) -> Slotted {
+    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) -> SlotOutcome {
         self.seal_picture();
         let ComposerScratch {
             builds,
@@ -616,7 +618,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let at = build.builder.slot(node);
         child_lists.push(&mut build.children, (id, node));
         if slotted.insert(node) {
-            return Slotted::Once;
+            return SlotOutcome::Once;
         }
         let entries = build.builder.entries();
         let earlier = (0..at.get()).rev().find_map(|earlier| {
@@ -627,14 +629,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         // One that a patched content keeps, from which the boundary moved here, is no slot of this
         // content.
         let Some(earlier) = earlier else {
-            return Slotted::Once;
+            return SlotOutcome::Once;
         };
         if build.builder.is_faded_out(at) && !build.builder.is_faded_out(earlier) {
             build.given_up.push(at);
-            Slotted::StandsElsewhere
+            SlotOutcome::StandsElsewhere
         } else {
             build.given_up.push(earlier);
-            Slotted::Again
+            SlotOutcome::Again
         }
     }
 
@@ -684,7 +686,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         spot: Spot,
         (start, open): (Place, Option<u64>),
         around: Around,
-        walked: Walked,
+        walked: WalkReport,
     ) {
         // The last run of the subtree is one of another paint than any run after it, which would
         // seal it: sealed here, it is counted with the subtree.

@@ -34,14 +34,14 @@ pub struct Arguments {
     /// As the app reads them.
     params: Value,
     /// `None` when they name no handle, so any run may answer.
-    meant: Option<Meant>,
+    meant: Option<TargetRun>,
     change: Change,
     repeats: bool,
 }
 
 /// The run a call is meant for, by a handle it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Meant {
+struct TargetRun {
     run: RunMark,
     /// The handle, as the caller wrote it.
     handle: String,
@@ -76,7 +76,7 @@ impl Arguments {
     }
 }
 
-impl Meant {
+impl TargetRun {
     /// The refusal to make the call in another run. It does not name that run: a reader would write
     /// it behind the handle it has.
     fn refusal(&self) -> ErrorObject {
@@ -107,7 +107,7 @@ impl Row {
     /// Why `params` are not the method's, or name no one run: a handle with no mark, handles of two
     /// runs, or a place of a run they do not name.
     pub fn read(&self, mut params: Value) -> Result<Arguments, String> {
-        let mut meant: Option<Meant> = None;
+        let mut meant: Option<TargetRun> = None;
         for place in WireSchema::of_the_protocol().handles(self.name, false, &params) {
             let Some(Value::String(place)) = params.pointer_mut(&place) else {
                 continue;
@@ -131,7 +131,7 @@ impl Row {
                     ));
                 }
                 Some(_) => {}
-                None => meant = Some(Meant { run, handle, kind }),
+                None => meant = Some(TargetRun { run, handle, kind }),
             }
         }
         if meant.is_none()

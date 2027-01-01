@@ -106,7 +106,7 @@ pub use computed::ComputeScope;
 use computed::{Compute, ComputedValues, Listed};
 
 mod ledger;
-use ledger::{Ledger, Marked, SourceValue};
+use ledger::{Ledger, MarkOutcome, SourceValue};
 
 mod model;
 pub use model::{FieldWriteExt, ModelWrite, ModelWriteExt};
@@ -827,11 +827,11 @@ impl Reactive {
         let mut inner = self.inner.borrow_mut();
         self.check(&inner, source).ok()?;
         match inner.ledger.mark(source.index(), fields) {
-            Marked::Pending { fresh } => {
+            MarkOutcome::Pending { fresh } => {
                 self.flags.marked.set(true);
                 Some(fresh)
             }
-            Marked::Unread => None,
+            MarkOutcome::Unread => None,
         }
     }
 
@@ -1369,12 +1369,12 @@ impl Reactive {
         let marked = inner.ledger.mark(index, fields);
         let listed = inner.computed.source_changed(index, fields, &inner.ledger);
         let fresh = match (marked, listed) {
-            (Marked::Unread, Listed::Nothing) => return (false, None),
-            (Marked::Pending { fresh: marked }, Listed::Pending { fresh: listed }) => {
+            (MarkOutcome::Unread, Listed::Nothing) => return (false, None),
+            (MarkOutcome::Pending { fresh: marked }, Listed::Pending { fresh: listed }) => {
                 marked || listed
             }
-            (Marked::Pending { fresh }, Listed::Nothing)
-            | (Marked::Unread, Listed::Pending { fresh }) => fresh,
+            (MarkOutcome::Pending { fresh }, Listed::Nothing)
+            | (MarkOutcome::Unread, Listed::Pending { fresh }) => fresh,
         };
         self.flags.marked.set(true);
         let admission = inner.admission.clone().map(|to| Admission { to, fresh });

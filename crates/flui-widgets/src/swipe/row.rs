@@ -100,12 +100,12 @@ impl RowGeometry {
 /// The edge of a row its content uncovers: the leading one when the content
 /// moved toward the reading end (or down), the trailing one the other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Uncovered {
+pub(crate) enum UncoveredEdge {
     Leading,
     Trailing,
 }
 
-impl Uncovered {
+impl UncoveredEdge {
     /// The edge a row whose content sits at `offset` uncovers; `None` at
     /// rest.
     pub(crate) fn at(offset: f64) -> Option<Self> {
@@ -124,12 +124,12 @@ impl Uncovered {
 pub(crate) fn edge_strip(
     axis: Axis,
     direction: TextDirection,
-    edge: Uncovered,
+    edge: UncoveredEdge,
     length: Option<f64>,
     child: BoxedView,
 ) -> BoxedView {
     let strip = Positioned::new(child);
-    let leading = edge == Uncovered::Leading;
+    let leading = edge == UncoveredEdge::Leading;
     let strip = match axis {
         Axis::Vertical => {
             let strip = strip.left(0.0).right(0.0);
@@ -179,9 +179,9 @@ pub(crate) struct UncoverWatch {
 impl UncoverWatch {
     pub(crate) fn new(controller: &AnchoredDragController<Stop>, rebuild: RebuildHandle) -> Self {
         let watched = controller.clone();
-        let shown = Cell::new(Uncovered::at(controller.offset()));
+        let shown = Cell::new(UncoveredEdge::at(controller.offset()));
         let subscription = controller.offset_listenable().listen(Rc::new(move || {
-            let edge = Uncovered::at(watched.offset());
+            let edge = UncoveredEdge::at(watched.offset());
             if shown.replace(edge) != edge {
                 rebuild.schedule(RebuildReason::AnimationTick);
             }

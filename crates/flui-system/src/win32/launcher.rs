@@ -75,7 +75,7 @@ pub(crate) struct HeldFile {
 
 /// What a trash operation did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Trashed {
+pub(crate) enum TrashOutcome {
     /// The item is in the recycle bin.
     Done,
     /// The user or the system called it off (the user declined to delete
@@ -100,7 +100,7 @@ pub(crate) trait ShellSystem: Send + Sync + 'static {
     fn reveal(&self, path: &Path) -> Result<(), i32>;
 
     /// Move `path` to the recycle bin.
-    fn trash(&self, path: &Path, owner: Option<Owner>) -> Result<Trashed, i32>;
+    fn trash(&self, path: &Path, owner: Option<Owner>) -> Result<TrashOutcome, i32>;
 }
 
 /// The launch error a shell call's `code` means.
@@ -172,8 +172,8 @@ pub(super) fn open_uri(
 /// Move `path` to the recycle bin; an operation called off is refused.
 pub(super) fn trash(system: &dyn ShellSystem, path: &Path, owner: Option<Owner>) -> LaunchResult {
     match system.trash(path, owner).map_err(launch_error)? {
-        Trashed::Done => Ok(()),
-        Trashed::Aborted => Err(LaunchError::Denied),
+        TrashOutcome::Done => Ok(()),
+        TrashOutcome::Aborted => Err(LaunchError::Denied),
     }
 }
 
@@ -411,7 +411,7 @@ impl ShellSystem for Shell {
         revealed.map_err(|error| os_code(error.code()))
     }
 
-    fn trash(&self, path: &Path, owner: Option<Owner>) -> Result<Trashed, i32> {
+    fn trash(&self, path: &Path, owner: Option<Owner>) -> Result<TrashOutcome, i32> {
         let code = |error: windows::core::Error| os_code(error.code());
         // SAFETY: the operation is created and used on this apartment thread
         // only; every call is a checked method of it, each argument live for
@@ -439,9 +439,9 @@ impl ShellSystem for Shell {
             operation.DeleteItem(&item, None).map_err(code)?;
             operation.PerformOperations().map_err(code)?;
             if operation.GetAnyOperationsAborted().map_err(code)?.as_bool() {
-                Ok(Trashed::Aborted)
+                Ok(TrashOutcome::Aborted)
             } else {
-                Ok(Trashed::Done)
+                Ok(TrashOutcome::Done)
             }
         }
     }
@@ -459,7 +459,7 @@ mod tests {
     use flui_platform::{SystemFailure, UnsupportedReason};
 
     use super::{
-        Shell, ShellSystem, Trashed, WindowsLauncher, foreground_recipient, held_name,
+        Shell, ShellSystem, TrashOutcome, WindowsLauncher, foreground_recipient, held_name,
         launch_error, open_document, open_uri, trash,
     };
     use crate::testing::win32::{FakeShell, TestOwner};
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn a_trash_called_off_is_refused_and_shell_codes_name_their_errors() {
         let aborted = FakeShell {
-            trashed: Ok(Trashed::Aborted),
+            trashed: Ok(TrashOutcome::Aborted),
             ..FakeShell::holding(r"C:\unused")
         };
         assert_eq!(

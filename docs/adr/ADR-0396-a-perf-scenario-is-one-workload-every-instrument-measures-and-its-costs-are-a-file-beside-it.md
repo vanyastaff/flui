@@ -206,7 +206,7 @@ names are stabilised once the framework's own scenarios have run on it.
   on a baseline file with no record.
 - `perf.yml`'s `perf-gates` job: `FLUI_PERF_INSTRUCTIONS=callgrind` and `FLUI_PERF_BASELINE=check` on its
   release run, which fails on a window that collects nothing.
-- `let_underscore_drop` denied in each `perf` target, so a `Held` cannot be dropped before the
+- `let_underscore_drop` denied in each `perf` target, so a `BaselineHold` cannot be dropped before the
   scenario's assertions.
 
 ## Pros and cons of the options

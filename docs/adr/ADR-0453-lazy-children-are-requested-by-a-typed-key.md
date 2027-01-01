@@ -516,7 +516,7 @@ and `take_pending_retain_bands` are removed.
      demand nobody read.
    - **`take` answers `None` in a building service.** No pass committed since the last `take`,
      which a host in the set contradicts unless another caller took the demand through the
-     object (§3). The service answers `Served::Settled` and the id leaves the set: the keys
+     object (§3). The service answers `ServiceResult::Settled` and the id leaves the set: the keys
      that caller took are its to build, and the next pass of the object asks for what is
      still absent.
    - **No manager is registered for the id.** The id stays in the set while its node lives, and

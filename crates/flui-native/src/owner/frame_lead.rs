@@ -62,7 +62,7 @@ pub(crate) enum ChainState {
 
 /// What a host knows as it asks whether a window's next frame starts.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Asked {
+pub(crate) struct StartQuery {
     pub(crate) chain: ChainState,
     /// When a refresh of the window's display began, the newest told of. It may lie a
     /// little ahead.
@@ -367,7 +367,7 @@ struct GivenLead {
 
 /// A frame that started, until so many more did.
 #[derive(Clone, Copy, Debug)]
-struct Started {
+struct StartedFrame {
     ticket: Ticket,
     /// The refresh it is to be seen at, moved on where it missed it.
     due: Instant,
@@ -405,9 +405,9 @@ struct Wait {
 struct Plan {
     due: Option<Instant>,
     planned: Option<Instant>,
-    /// [`Started::given`].
+    /// [`StartedFrame::given`].
     given: Option<GivenLead>,
-    /// [`Started::after_late`].
+    /// [`StartedFrame::after_late`].
     after_late: bool,
     after_rest: bool,
 }
@@ -415,7 +415,7 @@ struct Plan {
 /// Since when a frame could start.
 #[derive(Clone, Copy, Debug)]
 struct Ready {
-    /// [`Asked::wanted`].
+    /// [`StartQuery::wanted`].
     wanted: Instant,
     /// [`Wait::freed`].
     freed: Option<Instant>,
@@ -443,7 +443,7 @@ const NO_REFRESH: Plan = Plan {
 pub(crate) struct FrameLead {
     needs: Needs,
     unseen: Unseen,
-    /// [`Asked::taken_before`], in steps, as the last frame asked.
+    /// [`StartQuery::taken_before`], in steps, as the last frame asked.
     taken_before: usize,
     /// What the first two come to, in steps; `None` until the time of a frame is told.
     lead: Option<usize>,
@@ -457,7 +457,7 @@ pub(crate) struct FrameLead {
     /// When the chain last let go of a present, which is a refresh too, where that is known.
     let_go: Option<Instant>,
     /// The last frames, the oldest first: those whose time may not have been told yet.
-    started: SmallVec<[Started; UNTOLD]>,
+    started: SmallVec<[StartedFrame; UNTOLD]>,
     /// The refresh the last frame was to be seen at.
     last_due: Option<Instant>,
     /// How many refreshes before its own a frame starts, at most since the last rest
@@ -572,7 +572,7 @@ impl FrameLead {
     /// The chain says how many refreshes from now the last frame is seen, and the next one
     /// is for the refresh after that. A frame that is still in the chain a refresh after it
     /// was due was late.
-    pub(crate) fn asked(&mut self, asked: Asked, now: Instant) -> Option<Instant> {
+    pub(crate) fn asked(&mut self, asked: StartQuery, now: Instant) -> Option<Instant> {
         self.plan = None;
         let (mut presents, room, shown) = match asked.chain {
             ChainState::Holds { presents, room } => (presents, room, None),
@@ -890,7 +890,7 @@ impl FrameLead {
             if self.started.len() == UNTOLD {
                 self.started.remove(0);
             }
-            self.started.push(Started {
+            self.started.push(StartedFrame {
                 ticket,
                 due,
                 given,
@@ -955,7 +955,7 @@ impl FrameLead {
 
     /// How long the frame `started` took is told, and whether it was late: that is known once
     /// the next one starts.
-    fn settle_frame(&mut self, started: Started) {
+    fn settle_frame(&mut self, started: StartedFrame) {
         let Some(steps) = started.took else {
             return;
         };
@@ -1200,7 +1200,7 @@ mod tests {
                 } else {
                     (told(self.counted), slept.then_some(at(now)))
                 };
-                let asked = Asked {
+                let asked = StartQuery {
                     chain: match (called, taken.or(self.counted)) {
                         (Some(called), Some(_)) if room => ChainState::Shows {
                             seen: at(if presents == 0 {
@@ -2117,7 +2117,7 @@ mod tests {
         wanted: Option<Instant>,
         now: Instant,
     ) -> Option<Instant> {
-        let asked = Asked {
+        let asked = StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: presents < 2,
@@ -2192,7 +2192,7 @@ mod tests {
     fn what_the_system_takes_is_no_part_of_a_frames_time() {
         let ms = Duration::from_millis;
         let (mut lead, refresh) = learned(ms(3));
-        let asked = |room| Asked {
+        let asked = |room| StartQuery {
             chain: ChainState::Holds { presents: 1, room },
             refreshed: Some(refresh),
             left: None,
@@ -2273,7 +2273,7 @@ mod tests {
             let (mut lead, refresh) = learned(Duration::from_millis(3));
             let rested = refresh + REFRESH * 5;
             let now = rested + Duration::from_millis(1);
-            let asked = Asked {
+            let asked = StartQuery {
                 chain: ChainState::Shows { seen: refresh },
                 refreshed: Some(rested),
                 left: None,
@@ -2316,7 +2316,7 @@ mod tests {
     #[test]
     fn a_frame_after_a_rest_waits_for_what_the_renderer_drew() {
         let rests = |lead: &mut FrameLead, presents, told, now| {
-            let asked = Asked {
+            let asked = StartQuery {
                 chain: ChainState::Holds {
                     presents,
                     room: true,
@@ -2698,7 +2698,7 @@ mod tests {
                 asks(&mut lead, 0, Some(refresh), None, now);
                 let start = lead.start_frame(false, Some(pace)).expect("measured");
                 let missed = refresh + pace.interval();
-                let asked = Asked {
+                let asked = StartQuery {
                     taken_before: pace.refresh() * u32::from(sooner),
                     ..at_once(1, false, missed)
                 };
@@ -2773,8 +2773,8 @@ mod tests {
     }
 
     /// What a window that wants its frame right away asks with.
-    fn at_once(presents: u32, drawn_between: bool, refreshed: Instant) -> Asked {
-        Asked {
+    fn at_once(presents: u32, drawn_between: bool, refreshed: Instant) -> StartQuery {
+        StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: presents < 2,
@@ -2842,7 +2842,7 @@ mod tests {
         assert!(!lead.awaits_chain(), "time alone ends the wait");
         assert!(asks(&mut lead, 1, None, None, refresh) > Some(refresh));
         assert!(lead.awaits_chain(), "a present that leaves it is a refresh");
-        let asked = Asked {
+        let asked = StartQuery {
             chain: ChainState::Unawaited,
             refreshed: Some(refresh),
             left: None,

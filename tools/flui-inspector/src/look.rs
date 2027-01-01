@@ -8,11 +8,11 @@ use tokio::sync::Notify;
 
 use crate::subject::Scene;
 use crate::timeline::ChosenFrame;
-use crate::tree::{Listed, Pick, TreeKind};
+use crate::tree::{ListedNodes, Pick, TreeKind};
 
 /// What a person chose, to be told all of it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Chosen {
+pub(crate) enum ChosenItem {
     /// A node of one of the trees.
     Node(Pick),
     /// One of the app's last frames.
@@ -89,8 +89,8 @@ pub(crate) struct Look {
     /// The tree that is listed.
     pub(crate) tree: Signal<TreeKind>,
     /// Which widgets are listed; the other trees are listed whole.
-    pub(crate) widgets: Signal<Listed>,
-    pub(crate) chosen: Signal<Option<Chosen>>,
+    pub(crate) widgets: Signal<ListedNodes>,
+    pub(crate) chosen: Signal<Option<ChosenItem>>,
     /// How often a person chose: what they did after one choice is not taken for what they did
     /// after another, even where both chose the same.
     pub(crate) choices: Signal<u64>,
@@ -111,13 +111,13 @@ impl Look {
     pub(crate) fn at(
         ctx: &dyn LifecycleContext,
         tree: TreeKind,
-        chosen: Option<Chosen>,
+        chosen: Option<ChosenItem>,
         absent: &'static str,
     ) -> Self {
         Self {
             scene: ctx.signal(SceneNow::Absent(absent)),
             tree: ctx.signal(tree),
-            widgets: ctx.signal(Listed::Own),
+            widgets: ctx.signal(ListedNodes::Own),
             chosen: ctx.signal(chosen),
             choices: ctx.signal(0),
             pointed: ctx.signal(None),
@@ -141,7 +141,7 @@ impl Look {
     pub(crate) fn choose(
         &self,
         ctx: &mut EventContext<'_>,
-        chosen: Option<Chosen>,
+        chosen: Option<ChosenItem>,
     ) -> Result<(), SignalError> {
         self.chosen.set_if_changed(ctx, chosen)?;
         let choices = self.choices.peek(ctx, |choices| *choices)?;
@@ -162,7 +162,7 @@ impl Look {
         node: Option<Pick>,
     ) -> Result<(), SignalError> {
         if self.is_here(ctx)? {
-            self.choose(ctx, node.map(Chosen::Node))?;
+            self.choose(ctx, node.map(ChosenItem::Node))?;
         }
         Ok(())
     }
@@ -170,8 +170,8 @@ impl Look {
     /// The node that is chosen, for a view that shows where it is.
     pub(crate) fn chosen_node(&self, ctx: &dyn BuildContext) -> Option<Pick> {
         match self.chosen.get(ctx)? {
-            Chosen::Node(node) => Some(node),
-            Chosen::Frame(_) => None,
+            ChosenItem::Node(node) => Some(node),
+            ChosenItem::Frame(_) => None,
         }
     }
 

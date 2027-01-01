@@ -592,7 +592,7 @@ impl Tessellator {
             paint.stroke_cap,
             self.fill_tolerance(),
         )?;
-        if let dash::Cut::Solid(reason) = cut {
+        if let dash::DashPieces::Solid(reason) = cut {
             self.dashed_strokes_drawn_solid = self.dashed_strokes_drawn_solid.saturating_add(1);
             tracing::debug!(
                 ?reason,

@@ -8,7 +8,7 @@ use super::{
     super::{
         command_ir::DrawRun,
         command_ir::DrawSegment,
-        state_stack::{Fitted, GpuStateStack, NotSnapped},
+        state_stack::{GpuStateStack, GridRect, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, RecordTarget, ShaderGeometry,
@@ -122,7 +122,7 @@ pub(super) fn affine_rect_instance(
 
 /// The four device corners of a fitted rectangle, clockwise from the top
 /// left: the four-vertex route's rectangle on the grid (ADR-0425 §4).
-fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4] {
+fn fitted_corners(fitted: &crate::record::state_stack::GridRect) -> [Point<f64>; 4] {
     let device = fitted.device();
     [
         Point::new(device.left(), device.top()),
@@ -967,7 +967,7 @@ impl DrawBatcher {
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
+        placed: Result<(GridRect, GridRect), NotSnapped>,
         paint: &Paint,
     ) -> bool {
         super::bands::solid_source_over(paint)
@@ -988,7 +988,7 @@ impl DrawBatcher {
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
-        placed: Result<(Fitted, Fitted), NotSnapped>,
+        placed: Result<(GridRect, GridRect), NotSnapped>,
         paint: &Paint,
     ) {
         let Some(ring) = super::rings::ring_path(&outer, &inner, placed) else {

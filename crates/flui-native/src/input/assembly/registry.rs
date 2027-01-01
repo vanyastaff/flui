@@ -426,7 +426,7 @@ pub const MAX_TOUCHES: usize = 32;
 
 /// What a validated reading measured.
 #[derive(Debug, Clone, Copy)]
-struct Measured {
+struct ReadingMeasure {
     time: EventTime,
     position: Option<(PointerPosition, RawPoint)>,
     sample: Option<PointerSample>,
@@ -868,7 +868,7 @@ impl ContactRegistry {
         choice: ClockChoice,
         floor: Option<EventTime>,
         fallback: Option<(PointerPosition, RawPoint)>,
-    ) -> Result<Measured, DecodeFault> {
+    ) -> Result<ReadingMeasure, DecodeFault> {
         let time = self
             .clock
             .stamp(reading.time, choice)
@@ -889,7 +889,7 @@ impl ContactRegistry {
         let sample = position
             .map(|(position, _)| sample(time, position, reading))
             .transpose()?;
-        Ok(Measured {
+        Ok(ReadingMeasure {
             time,
             position,
             sample,

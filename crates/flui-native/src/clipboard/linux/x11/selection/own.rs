@@ -29,7 +29,7 @@ use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode, Sele
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::super::command::{Generation, Name};
-use super::super::connection::{Replied, reply_within};
+use super::super::connection::{ReplyOutcome, reply_within};
 use super::atoms::{Atoms, MAX_NAME, Names};
 use super::report::Diagnostic;
 use super::representation::{Body, Representation};
@@ -130,7 +130,7 @@ impl Encodings {
 }
 
 /// What the application owns a selection with, and since when.
-pub(super) struct Owned {
+pub(super) struct SelectionOwnership {
     pub(super) content: Content,
     pub(super) time: xproto::Timestamp,
 }
@@ -139,7 +139,7 @@ impl Selection {
     /// The offer the application owns the selection with, if any.
     pub(super) fn offered(&self) -> Option<Generation> {
         match self.owned {
-            Some(Owned {
+            Some(SelectionOwnership {
                 content: Content::Offered(offer),
                 ..
             }) => Some(offer),
@@ -227,28 +227,28 @@ impl Selections {
                 .set_selection_owner(self.window, atom, time)?;
             let cookie = self.connection.get_selection_owner(atom)?;
             let replied = reply_within(&self.connection, cookie)?;
-            if matches!(replied, Replied::Late | Replied::Stopping) {
+            if matches!(replied, ReplyOutcome::Late | ReplyOutcome::Stopping) {
                 // Whether it took is unknown: it is given back at the same
                 // time, which the server carries out in order.
                 self.connection.set_selection_owner(NONE, atom, time)?;
             }
             match replied {
-                Replied::Reply(reply) if reply.owner == self.window => Ok(()),
-                Replied::Reply(_) => {
+                ReplyOutcome::Reply(reply) if reply.owner == self.window => Ok(()),
+                ReplyOutcome::Reply(_) => {
                     // A client took it at a later time than ours.
                     self.diagnostics.push(Diagnostic::TakenBeforeOwned);
                     Err(ClipboardError::Unavailable)
                 }
-                Replied::Late => {
+                ReplyOutcome::Late => {
                     self.diagnostics.push(Diagnostic::ServerLate);
                     Err(ClipboardError::Timeout)
                 }
-                Replied::Stopping => Err(ClipboardError::Gone),
+                ReplyOutcome::Stopping => Err(ClipboardError::Gone),
             }
         };
         let selection = self.split(name).3;
         if written.is_ok() {
-            selection.owned = Some(Owned { content, time });
+            selection.owned = Some(SelectionOwnership { content, time });
         } else if !unnamed {
             selection.owned = None;
             if let Content::Offered(offer) = content {
@@ -305,7 +305,7 @@ impl Selections {
             return Ok(());
         };
         // The server took it away, as far as anyone can tell.
-        if !matches!(self.still_owned(name)?, Replied::Reply(true)) {
+        if !matches!(self.still_owned(name)?, ReplyOutcome::Reply(true)) {
             self.lost(name);
         }
         Ok(())
@@ -314,26 +314,26 @@ impl Selections {
     /// Whether the window owns selection `name` as far as the server says,
     /// or owns nothing to lose; a server that did not say in time is
     /// reported.
-    pub(super) fn still_owned(&mut self, name: Name) -> Result<Replied<bool>, ReplyOrIdError> {
+    pub(super) fn still_owned(&mut self, name: Name) -> Result<ReplyOutcome<bool>, ReplyOrIdError> {
         let (connection, window, _, selection) = self.split(name);
         if selection.owned.is_none() {
-            return Ok(Replied::Reply(true));
+            return Ok(ReplyOutcome::Reply(true));
         }
         let cookie = connection.get_selection_owner(selection.atom)?;
         Ok(match reply_within(connection, cookie)? {
-            Replied::Reply(reply) => Replied::Reply(reply.owner == window),
-            Replied::Late => {
+            ReplyOutcome::Reply(reply) => ReplyOutcome::Reply(reply.owner == window),
+            ReplyOutcome::Late => {
                 self.diagnostics.push(Diagnostic::ServerLate);
-                Replied::Late
+                ReplyOutcome::Late
             }
-            Replied::Stopping => Replied::Stopping,
+            ReplyOutcome::Stopping => ReplyOutcome::Stopping,
         })
     }
 
     /// Another client took selection `name`: the ownership ends, and an
     /// offer that held it is lost.
     pub(super) fn lost(&mut self, name: Name) {
-        if let Some(Owned {
+        if let Some(SelectionOwnership {
             content: Content::Offered(offer),
             ..
         }) = self.split(name).3.owned.take()
@@ -354,7 +354,7 @@ impl Selections {
         entry: ExpiredEntry,
     ) -> Result<ExpiredClear, ReplyOrIdError> {
         let held = match &self.clipboard.owned {
-            Some(Owned {
+            Some(SelectionOwnership {
                 content: Content::Text(encodings),
                 time,
             }) => encodings.entry.map(|held| (held, *time)),
@@ -364,7 +364,7 @@ impl Selections {
             return Ok(ExpiredClear::NotHeld);
         };
         let owned = self.still_owned(Name::Clipboard)?;
-        if matches!(owned, Replied::Reply(false)) {
+        if matches!(owned, ReplyOutcome::Reply(false)) {
             self.lost(Name::Clipboard);
             return Ok(ExpiredClear::NotHeld);
         }
@@ -375,9 +375,9 @@ impl Selections {
         connection.set_selection_owner(NONE, clipboard.atom, time)?;
         connection.flush()?;
         Ok(match owned {
-            Replied::Reply(_) => ExpiredClear::Cleared,
-            Replied::Late => ExpiredClear::Failed(ClipboardError::Timeout),
-            Replied::Stopping => ExpiredClear::Failed(ClipboardError::Gone),
+            ReplyOutcome::Reply(_) => ExpiredClear::Cleared,
+            ReplyOutcome::Late => ExpiredClear::Failed(ClipboardError::Timeout),
+            ReplyOutcome::Stopping => ExpiredClear::Failed(ClipboardError::Gone),
         })
     }
 

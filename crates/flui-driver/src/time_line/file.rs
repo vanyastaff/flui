@@ -91,7 +91,7 @@ struct About {
 
 /// An event as it is read; its arguments are read by its category.
 #[derive(Deserialize)]
-struct Told<'a> {
+struct TraceEvent<'a> {
     #[serde(borrow)]
     name: Cow<'a, str>,
     #[serde(default, borrow)]
@@ -519,7 +519,7 @@ fn time(us: f64) -> Result<f64, String> {
 }
 
 /// The arguments of `event`.
-fn args<'a, A: Deserialize<'a>>(event: &Told<'a>) -> Result<A, String> {
+fn args<'a, A: Deserialize<'a>>(event: &TraceEvent<'a>) -> Result<A, String> {
     let args = event.args.ok_or("it has no arguments")?;
     serde_json::from_str(args.get()).map_err(|why| why.to_string())
 }
@@ -547,7 +547,7 @@ impl<'de> Deserialize<'de> for Reading {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut events: A) -> Result<Reading, A::Error> {
                 let mut read = Reading::default();
-                while let Some(event) = events.next_element::<Told<'de>>()? {
+                while let Some(event) = events.next_element::<TraceEvent<'de>>()? {
                     read.take(&event).map_err(|why| {
                         de::Error::custom(format_args!("the event `{}`: {why}", event.name))
                     })?;
@@ -561,7 +561,7 @@ impl<'de> Deserialize<'de> for Reading {
 
 impl Reading {
     /// Takes in `event`; one for the viewers alone has no category.
-    fn take(&mut self, event: &Told<'_>) -> Result<(), String> {
+    fn take(&mut self, event: &TraceEvent<'_>) -> Result<(), String> {
         if event.cat.is_empty() {
             return Ok(());
         }

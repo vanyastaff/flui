@@ -24,9 +24,9 @@ use x11rb::errors::ReplyOrIdError;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::super::connection::{Replied, reply_within};
+use super::super::connection::{ReplyOutcome, reply_within};
 use super::close::CLOSE_TIMEOUT;
-use super::own::{Content, Owned};
+use super::own::{Content, SelectionOwnership};
 use super::request::MAX_CONVERSIONS;
 use super::{Phase, Selections};
 
@@ -141,7 +141,7 @@ impl Selections {
     /// `MULTIPLE` it reads them all with may name.
     pub(super) fn saved_targets(&self) -> Vec<xproto::Atom> {
         let mut targets = match &self.clipboard.owned {
-            Some(Owned {
+            Some(SelectionOwnership {
                 content: Content::Text(encodings),
                 ..
             }) => encodings.targets(&self.atoms),
@@ -172,8 +172,8 @@ impl Selections {
             .connection
             .get_selection_owner(self.atoms.clipboard_manager)?;
         Ok(match reply_within(&self.connection, owner)? {
-            Replied::Reply(reply) => Some(reply.owner).filter(|owner| *owner != NONE),
-            Replied::Late | Replied::Stopping => None,
+            ReplyOutcome::Reply(reply) => Some(reply.owner).filter(|owner| *owner != NONE),
+            ReplyOutcome::Late | ReplyOutcome::Stopping => None,
         })
     }
 

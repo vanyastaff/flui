@@ -24,7 +24,7 @@ use flui_platform::{
 
 #[cfg(any(target_os = "macos", test))]
 use super::read_and_wait;
-use super::{Queued, Requests, ServedClipboard, Task, clear_before_exit, refuse, report};
+use super::{QueuedRequest, Requests, ServedClipboard, Task, clear_before_exit, refuse, report};
 use crate::host::{ExpiredClear, ExpiredEntry};
 
 /// What serves one clipboard. Only the thread locks it, one request at a
@@ -66,7 +66,7 @@ fn start() -> Option<Requests<Shared>> {
 /// The thread's body. Everything it runs for a request, the drop of the
 /// clipboard's last handle included, is contained: a thread that died would
 /// answer every clipboard of the process `Gone` from then on.
-fn serve(requests: &Receiver<Queued<Shared>>) {
+fn serve(requests: &Receiver<QueuedRequest<Shared>>) {
     while let Ok(request) = requests.recv() {
         let Some((clipboard, turn)) = request.take_turn(Instant::now()) else {
             continue;

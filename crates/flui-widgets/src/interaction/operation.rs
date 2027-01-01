@@ -39,7 +39,7 @@ pub(super) enum Availability {
 
 /// Whether an action is being asked for its [`Availability`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Asked {
+enum AvailabilityQuery {
     #[default]
     No,
     Now,
@@ -50,30 +50,30 @@ enum Asked {
 /// Asks one action, for one that watches it. The action is the application's code, and may tell of a change from
 /// within its own answer: the watcher that asks at each such word would ask without end.
 #[derive(Debug, Default)]
-pub(crate) struct Asker(Cell<Asked>);
+pub(crate) struct Asker(Cell<AvailabilityQuery>);
 
 impl Asker {
     /// What `answer` gives now, or none where it is being asked already. An action that tells of a change from
     /// within its answer may give the answer from before it: it is asked once more then, and no third time.
     pub(crate) fn ask<T>(&self, answer: impl Fn() -> T) -> Option<T> {
         /// Asked for as long as it lives, also where the action panics.
-        struct Asking<'a>(&'a Cell<Asked>);
+        struct Asking<'a>(&'a Cell<AvailabilityQuery>);
         impl Drop for Asking<'_> {
             fn drop(&mut self) {
-                self.0.set(Asked::No);
+                self.0.set(AvailabilityQuery::No);
             }
         }
 
-        if self.0.get() != Asked::No {
-            self.0.set(Asked::AndTold);
+        if self.0.get() != AvailabilityQuery::No {
+            self.0.set(AvailabilityQuery::AndTold);
             return None;
         }
         let _asking = Asking(&self.0);
-        self.0.set(Asked::Now);
+        self.0.set(AvailabilityQuery::Now);
         let first = answer();
         Some(match self.0.get() {
-            Asked::AndTold => answer(),
-            Asked::Now | Asked::No => first,
+            AvailabilityQuery::AndTold => answer(),
+            AvailabilityQuery::Now | AvailabilityQuery::No => first,
         })
     }
 }

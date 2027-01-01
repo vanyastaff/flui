@@ -86,7 +86,7 @@ pub(crate) fn compile_graph(
     if passes.is_empty() {
         return Ok(());
     }
-    let declared = Declared {
+    let declared = DeclaredGraph {
         textures,
         passes,
         reads,
@@ -102,13 +102,13 @@ pub(crate) fn compile_graph(
 
 /// A graph as it was declared.
 #[derive(Clone, Copy)]
-struct Declared<'a> {
+struct DeclaredGraph<'a> {
     textures: &'a [TextureNode],
     passes: &'a [PassNode],
     reads: &'a [TextureHandle],
 }
 
-impl<'a> Declared<'a> {
+impl<'a> DeclaredGraph<'a> {
     /// The textures `pass` reads.
     fn reads(self, pass: &PassNode) -> &'a [TextureHandle] {
         &self.reads[pass.reads.clone()]
@@ -134,7 +134,7 @@ impl<'a> Declared<'a> {
 impl CompileScratch {
     /// Builds the edges from each pass to those before it whose texture it reads or writes over, in
     /// declaration order: every predecessor's index is below the pass's own.
-    fn link_passes(&mut self, declared: Declared<'_>) -> Result<(), CompileError> {
+    fn link_passes(&mut self, declared: DeclaredGraph<'_>) -> Result<(), CompileError> {
         self.last_writer.clear();
         self.last_writer.resize(declared.textures.len(), None);
         self.pred_edges.clear();
@@ -171,7 +171,7 @@ impl CompileScratch {
     }
 
     /// Marks the passes an exported texture depends on, in one walk from the last pass back.
-    fn cull_passes(&mut self, declared: Declared<'_>) {
+    fn cull_passes(&mut self, declared: DeclaredGraph<'_>) {
         self.live_pass.clear();
         self.live_pass.resize(declared.passes.len(), false);
         for (texture, writer) in declared.textures.iter().zip(&self.last_writer) {
@@ -194,7 +194,7 @@ impl CompileScratch {
     /// Notes the first and the last step that touches each texture. The passes that are left run in
     /// declaration order: replay encodes passes in the order the lowering declared them, and
     /// liveness, aliasing and the load and store operations hold for that order.
-    fn note_touches(&mut self, declared: Declared<'_>) {
+    fn note_touches(&mut self, declared: DeclaredGraph<'_>) {
         for touched in [&mut self.first_touch_step, &mut self.last_touch_step] {
             touched.clear();
             touched.resize(declared.textures.len(), None);
@@ -210,7 +210,7 @@ impl CompileScratch {
     }
 
     /// Schedules the passes that are left, each with what its attachments load and store.
-    fn schedule_passes(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+    fn schedule_passes(&mut self, declared: DeclaredGraph<'_>, out: &mut Schedule) {
         self.has_initialized.clear();
         self.has_initialized.resize(declared.textures.len(), false);
         for (pass_idx, pass) in declared.passes.iter().enumerate() {
@@ -256,7 +256,7 @@ impl CompileScratch {
 
     /// Places each transient texture in a physical one of its description that is free from its first
     /// step on, a new one where none is.
-    fn place_transients(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+    fn place_transients(&mut self, declared: DeclaredGraph<'_>, out: &mut Schedule) {
         for (texture, (first, last)) in
             (self.first_touch_step.iter().zip(&self.last_touch_step)).enumerate()
         {

@@ -25,7 +25,7 @@
   `window.environment`); §2's verbs `enter_text` and `scroll_until` and §5's `Tester::semantics`
   (`type_text`, `scroll_until_visible` and `snapshot`: a verb that sends one method has its
   member's name); and the method name `audit.a11y` in §3 and §5 (`audit.screen`), only.
-  `settle`, `Settled` and `wait_settled` stand.
+  `settle`, `StillFrame` and `wait_settled` stand.
 - **Related:** [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers the golden
   seam of §6 keeps); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (a test's frame is
   `UiRuntime::pump`); [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §4 (an
@@ -548,7 +548,7 @@ trait for them.
 
 ### §6. A golden is the product renderer's frame on one named adapter
 
-`Settled<'_, C>` is the only receiver of `golden`, so a pixel check of a frame that is still
+`StillFrame<'_, C>` is the only receiver of `golden`, so a pixel check of a frame that is still
 moving cannot be written, and the receiver of the `audit` that judges a frame held still.
 `Tester::audit` is the same audit on any connection, of the frame last presented, which it names
 (§5): a device has no clock to hold, and its screen is audited where it rests. Only a virtual
@@ -558,9 +558,9 @@ that give one need `C: VirtualClock`: `Tester::settle`, when the list of §3 emp
 running causes named, so a screen with a repeating animation (an activity or progress indicator)
 has a golden and an audit at a stated instant and no test-only switch in the widget. On any
 connection `Tester::wait_settled()` is the `wait.settled` of §3 and returns the frame number it
-was answered on and its `SettleScope`, not a `Settled`.
+was answered on and its `SettleScope`, not a `StillFrame`.
 
-`golden` exists on `Settled<'_, Headless<S>>`, which renders the frame's layer tree with the
+`golden` exists on `StillFrame<'_, Headless<S>>`, which renders the frame's layer tree with the
 engine's own `HeadlessRenderer`. `flui-testing` is in tier K, above `flui-engine`'s tier R, and
 tier K may not reach the engine, nor the engine name a crate above it. So the seam (`Rasterize`,
 a layer tree and the time its tracks are drawn at in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
@@ -726,7 +726,7 @@ link-time test registry; a testing crate beside `flui-testing`.
 ### Confirmation
 
 - The compiler: `Tester::tap(&Find<Many>)`, `Frame` on a generic `C: Connection`, `pump_for` and
-  `settle` on a `Driver`, and `golden` on anything but `Settled<'_, Headless<_>>` are compile-fail
+  `settle` on a `Driver`, and `golden` on anything but `StillFrame<'_, Headless<_>>` are compile-fail
   fixtures of `flui-testing`.
 - clippy: `deprecated` on the old forms with the `#[expect]` marker of §8, until the last one is
   deleted.

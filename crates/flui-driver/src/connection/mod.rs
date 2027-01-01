@@ -252,19 +252,19 @@ impl PendingReply {
     ///
     /// [`Error::Protocol`] for a line that is not one of the protocol's, and for a payload that
     /// is not the one the answer announced.
-    pub(crate) fn hear(&mut self, frame: Frame) -> Result<Heard> {
+    pub(crate) fn hear(&mut self, frame: Frame) -> Result<AppFrame> {
         let bytes = match (frame, self.announced.take()) {
             (Frame::Line(bytes), None) => bytes,
             (Frame::Payload { id, bytes }, Some((result, blob)))
                 if blob.id == id && blob.bytes == bytes.len() as u64 =>
             {
-                return Ok(Heard::Answer(Ok(Reply {
+                return Ok(AppFrame::Answer(Ok(Reply {
                     result,
                     payload: Some(bytes),
                 })));
             }
             // A late answer's payload: nobody waits for either.
-            (Frame::Payload { .. }, None) => return Ok(Heard::Other),
+            (Frame::Payload { .. }, None) => return Ok(AppFrame::Other),
             (_, Some((_, blob))) => {
                 return Err(Error::Protocol {
                     message: format!(
@@ -284,9 +284,9 @@ impl PendingReply {
                 .is_some_and(|waiting| *id == RequestId::Number(waiting))
         };
         Ok(match line {
-            ServerLine::Hello { hello } => Heard::Hello(hello),
-            ServerLine::Queued { queued } if waited(&queued) => Heard::Queued,
-            ServerLine::Event(event) => Heard::Event(event),
+            ServerLine::Hello { hello } => AppFrame::Hello(hello),
+            ServerLine::Queued { queued } if waited(&queued) => AppFrame::Queued,
+            ServerLine::Event(event) => AppFrame::Event(event),
             ServerLine::Answered { id, result } if waited(&id) => {
                 // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
                 let blob = result
@@ -294,24 +294,26 @@ impl PendingReply {
                     .and_then(|blob| BlobRef::deserialize(blob).ok());
                 if let Some(blob) = blob {
                     self.announced = Some((result, blob));
-                    return Ok(Heard::Other);
+                    return Ok(AppFrame::Other);
                 }
-                Heard::Answer(Ok(Reply::from(result)))
+                AppFrame::Answer(Ok(Reply::from(result)))
             }
             ServerLine::Failed {
                 id: Some(id),
                 error,
-            } if waited(&id) => Heard::Answer(Err(Error::from_wire(error))),
+            } if waited(&id) => AppFrame::Answer(Err(Error::from_wire(error))),
             // A refusal that answers no request: of the hello, or of a line that was not a
             // request, which while a request is out is that request.
-            ServerLine::Failed { id: None, error } => Heard::Answer(Err(Error::from_wire(error))),
-            _ => Heard::Other,
+            ServerLine::Failed { id: None, error } => {
+                AppFrame::Answer(Err(Error::from_wire(error)))
+            }
+            _ => AppFrame::Other,
         })
     }
 }
 
 /// What one frame from the app means to a caller.
-pub(crate) enum Heard {
+pub(crate) enum AppFrame {
     /// The answer to the hello.
     Hello(Box<HelloReply>),
     /// The request waited for is queued for its window.

@@ -25,12 +25,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::level::{LevelHost, NestedValue, RootLevel, RouteValue};
-use super::parked::Parked;
+use super::parked::ParkedEntries;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared, blank_route};
 use super::run::{
-    EntryKey, EntryRoute, LevelPage, PageContent, RunKey, RunPath, RunPlacement, RunRecord,
-    RunScopeData, ShellContent, ShellRoute, Shown,
+    EntryKey, EntryRoute, LevelPage, PageContent, PageContents, RunKey, RunPath, RunPlacement,
+    RunRecord, RunScopeData, ShellContent, ShellRoute,
 };
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::lifecycle::Terminal;
@@ -104,7 +104,7 @@ pub(super) type StartedRuns = Vec<(RunKey, RunRecord)>;
 /// The pages an edit places, built before it commits, each under what it
 /// shows: a route's `Clone`, `to_path` or label that panics while they are
 /// built leaves the stack and every navigator as they were.
-pub(super) type PreparedPages = FxHashMap<Shown, EntryPage>;
+pub(super) type PreparedPages = FxHashMap<PageContents, EntryPage>;
 
 /// What an edit drops beside the entries it took off the stack: the records of
 /// the runs that left, the parked entries that left, then the results of the
@@ -244,14 +244,14 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn level_page(
         &self,
         placement: Option<&dyn RunPlacement>,
-        shown: Shown,
+        shown: PageContents,
         route: &Rc<R>,
     ) -> EntryPage {
         match (placement, shown) {
-            (_, Shown::Shell(run)) => self.shell_page(placement, run, route),
-            (None, Shown::Entry(key)) => self.page(key, route),
-            (_, Shown::Blank) => unreachable!("BUG: no entry is shown by the blank page"),
-            (Some(placement), Shown::Entry(key)) => {
+            (_, PageContents::Shell(run)) => self.shell_page(placement, run, route),
+            (None, PageContents::Entry(key)) => self.page(key, route),
+            (_, PageContents::Blank) => unreachable!("BUG: no entry is shown by the blank page"),
+            (Some(placement), PageContents::Entry(key)) => {
                 let page = Terminal::new(placement.page());
                 let entry_route = Rc::new(EntryRoute::new(
                     self.this.clone(),
@@ -488,7 +488,7 @@ impl<R: Routable> RouterShared<R> {
             .pages
             .borrow()
             .iter()
-            .find(|(_, shown)| **shown == Shown::Shell(run))
+            .find(|(_, shown)| **shown == PageContents::Shell(run))
             .map(|(id, _)| *id);
         let host = self.entries_in(run).first().and_then(|entry| {
             let level = entry.runs.iter().position(|held| *held == run)?;
@@ -515,8 +515,8 @@ impl<R: Routable> RouterShared<R> {
         entries: &[RouterEntry<R>],
         level: Option<RunKey>,
         depth: usize,
-    ) -> Vec<(Shown, Rc<R>)> {
-        let mut shown: Vec<(Shown, Rc<R>)> = Vec::new();
+    ) -> Vec<(PageContents, Rc<R>)> {
+        let mut shown: Vec<(PageContents, Rc<R>)> = Vec::new();
         for entry in entries {
             if level.is_some() && entry.runs.get(depth - 1).copied() != level {
                 continue;
@@ -540,7 +540,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// What the navigator of `level` (`None`: the outer one) shows, bottom
     /// to top, each with the route its page is built from.
-    fn desired(&self, level: Option<RunKey>) -> Vec<(Shown, Rc<R>)> {
+    fn desired(&self, level: Option<RunKey>) -> Vec<(PageContents, Rc<R>)> {
         let depth = match level {
             None => 0,
             Some(run) => match self.runs.borrow().get(&run) {
@@ -555,7 +555,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// The pages of this router present on `navigator`, bottom to top.
-    fn shown_on(&self, navigator: &NavigatorHandle) -> Vec<(RouteId, Shown)> {
+    fn shown_on(&self, navigator: &NavigatorHandle) -> Vec<(RouteId, PageContents)> {
         let ids = navigator.present_route_ids();
         let pages = self.pages.borrow();
         ids.into_iter()
@@ -566,7 +566,9 @@ impl<R: Routable> RouterShared<R> {
     /// The blank page the outer navigator shows while the stack is empty.
     pub(super) fn blank_page(&self) -> Option<RouteId> {
         let pages = self.pages.borrow();
-        let blank = pages.iter().find(|(_, shown)| **shown == Shown::Blank);
+        let blank = pages
+            .iter()
+            .find(|(_, shown)| **shown == PageContents::Blank);
         blank.map(|(id, _)| *id)
     }
 
@@ -765,7 +767,7 @@ impl<R: Routable> RouterShared<R> {
         {
             return;
         }
-        let pages: Vec<(Shown, EntryPage)> = desired[current.len()..]
+        let pages: Vec<(PageContents, EntryPage)> = desired[current.len()..]
             .iter()
             .map(|(shown, route)| (*shown, self.level_page(Some(&*placement), *shown, route)))
             .collect();
@@ -871,7 +873,7 @@ impl<R: Routable> RouterShared<R> {
             for id in &leaving {
                 pages.remove(id);
             }
-            pages.extend(ids.into_iter().map(|id| (id, Shown::Blank)));
+            pages.extend(ids.into_iter().map(|id| (id, PageContents::Blank)));
         });
         true
     }
@@ -942,7 +944,7 @@ impl<R: Routable> RouterShared<R> {
             // A page that is here, a shell whose tabs the edit went to from over
             // other pages, stays as it is: what is under it is replaced there,
             // the popups of the pages that leave with them.
-            let at = |shown: Shown| {
+            let at = |shown: PageContents| {
                 current[common..]
                     .iter()
                     .position(|(_, have)| *have == shown)
@@ -965,7 +967,7 @@ impl<R: Routable> RouterShared<R> {
             if built {
                 continue;
             }
-            let mut page = |shown: Shown| {
+            let mut page = |shown: PageContents| {
                 prepared
                     .remove(&shown)
                     .expect("BUG: every page added was built above")
@@ -1018,7 +1020,7 @@ impl<R: Routable> RouterShared<R> {
             let below: Vec<EntryPage> = below.iter().map(|(shown, _)| page(*shown)).collect();
             let top = page(top.0);
             let leaving: Vec<RouteId> = current[common..].iter().map(|(id, _)| *id).collect();
-            let added: Vec<Shown> = added.iter().map(|(shown, _)| *shown).collect();
+            let added: Vec<PageContents> = added.iter().map(|(shown, _)| *shown).collect();
             navigator.replace_tail(keep, below, top, |ids| {
                 let mut pages = self.pages.borrow_mut();
                 for id in &leaving {
@@ -1047,7 +1049,7 @@ impl<R: Routable> RouterShared<R> {
         &self,
         entries: Vec<RouterEntry<R>>,
         started: StartedRuns,
-        parked: Vec<Parked<R>>,
+        parked: Vec<ParkedEntries<R>>,
         result: Option<(EntryKey, Box<dyn AwaitedResult>)>,
     ) -> (Retired<R>, RouterRetiredValues<RouterEntry<R>>) {
         let replaced = self.hold_parked(parked);
@@ -1137,7 +1139,9 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             }
             told.push(run);
-            let shell = pages.iter().find(|(_, it)| **it == Shown::Shell(run));
+            let shell = pages
+                .iter()
+                .find(|(_, it)| **it == PageContents::Shell(run));
             if let Some((&shell, _)) = shell {
                 if !kept.iter().any(|(held, _)| *held == shell) {
                     let mut inside = PagesInside::new();
@@ -1175,7 +1179,7 @@ impl<R: Routable> RouterShared<R> {
         run: RunKey,
         old: &[RouterEntry<R>],
         released: &[(RunKey, RunRecord)],
-        pages: &FxHashMap<RouteId, Shown>,
+        pages: &FxHashMap<RouteId, PageContents>,
         inside: &mut PagesInside,
     ) {
         Self::pages_under(run, old, released, pages, inside);
@@ -1198,7 +1202,7 @@ impl<R: Routable> RouterShared<R> {
         run: RunKey,
         old: &[RouterEntry<R>],
         released: &[(RunKey, RunRecord)],
-        pages: &FxHashMap<RouteId, Shown>,
+        pages: &FxHashMap<RouteId, PageContents>,
         inside: &mut PagesInside,
     ) {
         let record = released.iter().find(|(key, _)| *key == run);
@@ -1225,7 +1229,7 @@ impl<R: Routable> RouterShared<R> {
             let Some(shown) = pages.get(&id) else {
                 continue;
             };
-            if let Shown::Shell(inner) = shown {
+            if let PageContents::Shell(inner) = shown {
                 Self::pages_under(*inner, old, released, pages, inside);
             }
             inside.push(Inside::Page(navigator.downgrade(), id));

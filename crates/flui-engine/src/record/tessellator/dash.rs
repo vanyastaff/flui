@@ -11,7 +11,7 @@
 //!
 //! A pattern that is not valid, more dashes than [`MAX_DASH_SEGMENTS`] or
 //! more interval ends than [`MAX_DASH_INTERVAL_TRANSITIONS`] make the stroke
-//! draw solid, which the caller counts and traces ([`Cut::Solid`]).
+//! draw solid, which the caller counts and traces ([`DashPieces::Solid`]).
 
 use std::ops::Range;
 
@@ -43,7 +43,7 @@ pub(crate) enum SolidDash {
 
 /// What [`DashCut::cut`] produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cut {
+pub(crate) enum DashPieces {
     /// [`DashCut::events`] holds the dashes.
     Dashes,
     /// The stroke draws solid, for this reason.
@@ -135,7 +135,7 @@ struct Walk<'a> {
 }
 
 impl DashCut {
-    /// The dashes the last [`Self::cut`] that returned [`Cut::Dashes`] wrote.
+    /// The dashes the last [`Self::cut`] that returned [`DashPieces::Dashes`] wrote.
     pub(crate) fn events(&self) -> &[PathEvent] {
         &self.events
     }
@@ -153,7 +153,7 @@ impl DashCut {
         pattern: &DashPattern,
         cap: StrokeCap,
         tolerance: f32,
-    ) -> Result<Cut, TessellationError> {
+    ) -> Result<DashPieces, TessellationError> {
         self.events.clear();
         if self.events.capacity() > MAX_DASH_SEGMENTS * 8 {
             self.events.shrink_to(MAX_DASH_SEGMENTS * 4);
@@ -163,7 +163,7 @@ impl DashCut {
             self.first_dash.shrink_to(256);
         }
         if !pattern.is_valid() {
-            return Ok(Cut::Solid(SolidDash::InvalidPattern));
+            return Ok(DashPieces::Solid(SolidDash::InvalidPattern));
         }
         self.intervals.clear();
         if self.intervals.capacity() > 1024 {
@@ -241,10 +241,10 @@ impl DashCut {
             if let Some(reason) = outcome {
                 self.events.clear();
                 self.first_dash.clear();
-                return Ok(Cut::Solid(reason));
+                return Ok(DashPieces::Solid(reason));
             }
         }
-        Ok(Cut::Dashes)
+        Ok(DashPieces::Dashes)
     }
 
     /// The interval the walk starts in and what is left of it, `phase` into

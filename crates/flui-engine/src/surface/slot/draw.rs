@@ -8,7 +8,7 @@ use flui_layer::{DamageRegion, Scene, SceneBackground};
 use flui_platform::SurfaceTarget;
 use flui_platform::native_view::NativeViewsOfFrame;
 
-use super::{Configured, FontReset, SlotDevice, WindowSlot};
+use super::{FontReset, SlotDevice, SurfaceSettings, WindowSlot};
 use crate::{
     blit::SurfaceBlitter,
     device::{
@@ -28,7 +28,7 @@ use crate::{
     surface::{
         acquire::{Acquire, SwapchainTexture},
         layers::{DRAWN_WITHIN, LayeredChains, wait_for_gpu},
-        present::{Acquired, AfterPresent, SwapchainFrame, acquire_surface_texture_with},
+        present::{AcquireOutcome, AfterPresent, SwapchainFrame, acquire_surface_texture_with},
         swap_chain::{swap_chain_statistics, tell_host},
     },
 };
@@ -207,7 +207,7 @@ impl WindowSlot {
         };
         let shows_alpha = !layer.is_covered
             && (layer.always_shows_alpha
-                || (self.configured.as_ref()).is_some_and(Configured::shows_alpha));
+                || (self.configured.as_ref()).is_some_and(SurfaceSettings::shows_alpha));
         underway.owes_views = true;
         if !shows_alpha {
             self.target
@@ -232,7 +232,7 @@ impl WindowSlot {
             || self
                 .configured
                 .as_ref()
-                .is_some_and(Configured::needs_intermediate)
+                .is_some_and(SurfaceSettings::needs_intermediate)
     }
 
     /// How the frame `draw` names is drawn over what the window shows; `None` while
@@ -281,11 +281,11 @@ impl WindowSlot {
         );
         draw.clock.since(RasterStep::Present, started);
         match acquired {
-            Ok(Acquired::Texture(output, after_present)) => {
+            Ok(AcquireOutcome::Texture(output, after_present)) => {
                 *lent = Some(output);
                 Ok(Some(after_present))
             }
-            Ok(Acquired::Occluded) => Ok(None),
+            Ok(AcquireOutcome::Occluded) => Ok(None),
             Err(error) => {
                 // A surface is made on the thread the window system serves,
                 // which the executor may not be on, so the owner makes the

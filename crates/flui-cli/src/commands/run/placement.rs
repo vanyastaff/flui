@@ -60,7 +60,7 @@ pub(crate) struct Placement {
 
 /// A file an edit changed that is not a source of the reloadable crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Changed {
+pub(crate) enum NonSourceChange {
     /// Another file a reloadable crate's build read (`include_str!`, a
     /// generated source).
     Read { path: PathBuf },
@@ -164,7 +164,7 @@ pub(crate) struct Version {
 /// build to succeed.
 #[derive(Debug)]
 #[must_use = "a placement is staged only once its build succeeds"]
-pub(crate) struct Placed {
+pub(crate) struct PendingEdit {
     pub(crate) placement: Placement,
     /// The changed bodies a kept value runs as they were (ADR-0394 §4): what a reassemble of
     /// this edit does not apply. Empty at a higher tier, which applies every body.
@@ -180,7 +180,7 @@ pub(crate) struct Placer {
     staged: Shapes,
     /// The other files changed since the build staged last, by edits whose
     /// build failed.
-    held: Vec<Changed>,
+    held: Vec<NonSourceChange>,
     last: Option<Version>,
 }
 
@@ -200,9 +200,9 @@ impl Placer {
     pub(crate) fn place(
         &self,
         sources: Shapes,
-        changed: &[Changed],
+        changed: &[NonSourceChange],
         requested: Option<Tier>,
-    ) -> Placed {
+    ) -> PendingEdit {
         let mut placement = Placement {
             tier: Tier::Reassemble,
             reason: Reason::Bodies,
@@ -240,10 +240,10 @@ impl Placer {
         }
         for change in self.held.iter().chain(changed) {
             match change {
-                Changed::Read { path } => {
+                NonSourceChange::Read { path } => {
                     raise(Tier::Restart, Reason::Unplaced { file: path.clone() });
                 }
-                Changed::Dependency { path } => raise(
+                NonSourceChange::Dependency { path } => raise(
                     Tier::ProcessRestart,
                     Reason::Dependency { file: path.clone() },
                 ),
@@ -257,7 +257,7 @@ impl Placer {
         } else {
             Vec::new()
         };
-        Placed {
+        PendingEdit {
             placement,
             kept,
             shapes: sources,
@@ -272,7 +272,7 @@ impl Placer {
     ///
     /// The session staged more builds, or more restarts, than a version can
     /// count.
-    pub(crate) fn stage(&mut self, placed: Placed) -> Result<Version, VersionsExhausted> {
+    pub(crate) fn stage(&mut self, placed: PendingEdit) -> Result<Version, VersionsExhausted> {
         let version = match self.last {
             None => Version {
                 layout: 1,
@@ -297,7 +297,7 @@ impl Placer {
     /// crate's sources, so the build that next succeeds is placed with them:
     /// the sources themselves are compared whole, the other files only by
     /// the saves that named them.
-    pub(crate) fn hold(&mut self, changed: Vec<Changed>) {
+    pub(crate) fn hold(&mut self, changed: Vec<NonSourceChange>) {
         for change in changed {
             if !self.held.contains(&change) {
                 self.held.push(change);
@@ -421,14 +421,14 @@ declare_items!(Counter);
             Edit::Removed => placer.place(Shapes::default(), &[], None),
             Edit::Read => placer.place(
                 body(),
-                &[Changed::Read {
+                &[NonSourceChange::Read {
                     path: PathBuf::from("assets/strings.txt"),
                 }],
                 None,
             ),
             Edit::Dependency(file) => placer.place(
                 body(),
-                &[Changed::Dependency {
+                &[NonSourceChange::Dependency {
                     path: PathBuf::from(file),
                 }],
                 None,
@@ -727,7 +727,7 @@ declare_items!(Counter);
     #[test]
     fn a_failed_build_s_other_files_are_placed_with_the_next_build() {
         let mut placer = Placer::new(counter_shapes(COUNTER));
-        placer.hold(vec![Changed::Dependency {
+        placer.hold(vec![NonSourceChange::Dependency {
             path: PathBuf::from("types/src/lib.rs"),
         }]);
         let body = COUNTER.replacen("+= 1", "+= 2", 1);

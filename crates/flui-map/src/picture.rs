@@ -4,7 +4,7 @@ use crate::grid::Cell;
 
 /// One picture of the list, drawn over what goes before it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Drawn {
+pub(crate) struct DrawnPicture {
     /// Whose picture, and where all of it lies.
     pub(crate) cell: Cell,
     /// The part of it that is drawn.
@@ -69,7 +69,7 @@ pub(crate) fn compose(
     cells: &[Cell],
     see_through: bool,
     here: impl Fn(Cell) -> Option<f32>,
-    drawn: &mut Vec<Drawn>,
+    drawn: &mut Vec<DrawnPicture>,
 ) {
     drawn.clear();
     if !see_through {
@@ -85,7 +85,7 @@ pub(crate) fn compose(
             let part = Part::of(cell, cell.level - above.level);
             match drawn.iter_mut().find(|it| it.cell == above) {
                 Some(stands_in) => stands_in.part = stands_in.part.with(part),
-                None => drawn.push(Drawn {
+                None => drawn.push(DrawnPicture {
                     cell: above,
                     part,
                     alpha: 1.0,
@@ -101,7 +101,7 @@ pub(crate) fn compose(
             drawn.extend(
                 (cell.below().into_iter())
                     .filter(|&below| here(below).is_some())
-                    .map(|cell| Drawn {
+                    .map(|cell| DrawnPicture {
                         cell,
                         part: Part::WHOLE,
                         alpha: 1.0,
@@ -110,7 +110,7 @@ pub(crate) fn compose(
         }
     }
     drawn.extend(cells.iter().filter_map(|&cell| {
-        here(cell).map(|alpha| Drawn {
+        here(cell).map(|alpha| DrawnPicture {
             cell,
             part: Part::WHOLE,
             alpha,
@@ -126,15 +126,15 @@ mod tests {
         Cell { level, column, row }
     }
 
-    fn whole(cell: Cell, alpha: f32) -> Drawn {
-        Drawn {
+    fn whole(cell: Cell, alpha: f32) -> DrawnPicture {
+        DrawnPicture {
             cell,
             part: Part::WHOLE,
             alpha,
         }
     }
 
-    fn composed(cells: &[Cell], see_through: bool, here: &[(Cell, f32)]) -> Vec<Drawn> {
+    fn composed(cells: &[Cell], see_through: bool, here: &[(Cell, f32)]) -> Vec<DrawnPicture> {
         let mut drawn = vec![whole(cell(0, 0, 0), 1.0)];
         let of = |cell| here.iter().find(|it| it.0 == cell).map(|it| it.1);
         compose(cells, see_through, of, &mut drawn);
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(
             composed(&FOUR, false, &here),
             [
-                Drawn {
+                DrawnPicture {
                     cell: above,
                     part: Part {
                         deeper: 2,

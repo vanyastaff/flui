@@ -77,7 +77,7 @@ pub enum SeatHold {
     Settled,
 }
 
-struct Frozen {
+struct FrozenSeat {
     size: Size,
     include_child: bool,
     hold: SeatHold,
@@ -98,7 +98,7 @@ pub struct FlightSeat {
     anchor: SubtreeAnchor,
     /// Weak render access, so a measurement cannot keep the presentation alive.
     owner: RefCell<Option<WeakPipelineCell>>,
-    frozen: RefCell<Option<Frozen>>,
+    frozen: RefCell<Option<FrozenSeat>>,
 }
 
 impl Drop for FlightSeat {
@@ -208,7 +208,7 @@ impl FlightSeat {
     /// stays offstage so its state survives, and `false` for a destination.
     pub fn freeze(&self, hold: SeatHold, include_child: bool) -> Option<Size> {
         let size = self.size()?;
-        let previous = self.frozen.replace(Some(Frozen {
+        let previous = self.frozen.replace(Some(FrozenSeat {
             size,
             include_child,
             hold,

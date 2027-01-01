@@ -224,13 +224,13 @@ struct RunTag {
 /// Where a run takes the leaf.
 enum Course {
     /// To an offset: a wheel's easing, a programmatic animation.
-    To(Aimed),
+    To(ScrollRun),
     /// Where a release (a fling, a snap, a settle) comes to rest.
     Release(Release),
 }
 
 /// A run to an offset.
-struct Aimed {
+struct ScrollRun {
     /// The value the run ends with, an offset of the viewport it started in.
     last: f64,
     /// The way the leaf goes, in a viewport this long.
@@ -378,7 +378,7 @@ struct Residual {
 }
 
 /// Where a leaf stood as its position last notified, in a viewport of some length.
-struct Told {
+struct NotifiedPosition {
     metrics: ScrollMetrics,
     snap: Option<SharedSnapPolicy>,
 }
@@ -425,7 +425,7 @@ pub(crate) struct ScrollOwner {
     /// The offset and the extents the position last notified with, and the snap policy it was placed
     /// under, which tell whether new extents
     /// moved what this leaf rests on ([`settle_at_new_extents`](Self::settle_at_new_extents)).
-    told: Cell<Option<Told>>,
+    told: Cell<Option<NotifiedPosition>>,
     /// The key that holds the keyboard sequence open.
     keyboard: RefCell<Option<KeyHold>>,
     /// The drag autoscrolling this leaf, and the sequence its frames step.
@@ -1205,7 +1205,7 @@ impl ScrollOwner {
         // Where the run takes the leaf from the offset shown: along its way to a target, or by its own
         // step, to its value less what participants took.
         let pixels = self.controller.pixels();
-        let ends_at = |aimed: &Aimed| shown.offset_from_viewport(aimed.last, run.viewport);
+        let ends_at = |aimed: &ScrollRun| shown.offset_from_viewport(aimed.last, run.viewport);
         let (course, delta) = match &run.course {
             // The value of a curve that arrives early stands at its end while layout goes on.
             Course::To(aimed) if value == last && !is_in_step(value, ends_at(aimed)) => (None, 0.0),
@@ -1463,7 +1463,7 @@ impl ScrollOwner {
         if position.cached_page().is_none() {
             let now = ScrollMetrics::from(&position);
             let snap = self.snap();
-            let told = Told { metrics: now, snap };
+            let told = NotifiedPosition { metrics: now, snap };
             let before = self.told.replace(Some(told));
             if let Some(before) = &before
                 && !is_followed
@@ -1481,7 +1481,7 @@ impl ScrollOwner {
     /// that was elsewhere, as a jump puts it, stays where it is.
     fn settle_at_new_extents(
         self: &Rc<Self>,
-        before: &Told,
+        before: &NotifiedPosition,
         now: &ScrollMetrics,
         failure: &mut FirstPanic,
     ) {
@@ -1651,7 +1651,7 @@ impl ScrollOwner {
     fn course_to(&self, target: f64, asked: f64) -> Course {
         let shown = self.controller.position();
         let extents = (shown.min_scroll_extent(), shown.max_scroll_extent());
-        Course::To(Aimed {
+        Course::To(ScrollRun {
             last: target,
             way: Cell::new((
                 Way::new(
@@ -1667,7 +1667,7 @@ impl ScrollOwner {
 
     /// The way of a run from the offset shown, in the viewport and the content as layout left them
     /// ([`Way::laid_out`]).
-    fn way_laid_out(&self, aimed: &Aimed) -> Way {
+    fn way_laid_out(&self, aimed: &ScrollRun) -> Way {
         let shown = self.controller.position();
         let (way, viewport) = aimed.way.get();
         let way = way

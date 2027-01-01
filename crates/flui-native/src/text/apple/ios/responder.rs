@@ -48,7 +48,9 @@ use objc2_ui_kit::{
     UITextRange, UITextSelectionRect, UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
 
-use super::super::client::{DocumentChange, InputContext, MarkedText, TextClient, Typed};
+use super::super::client::{
+    DocumentChange, InputContext, MarkedText, TextClient, TypedTextOutcome,
+};
 use super::super::input_traits::{KeyboardTraits, keyboard_traits};
 use super::super::selection_rects::{SelectionRect, gesture_begins};
 use super::positions;
@@ -399,7 +401,7 @@ define_class!(
             os_entry("FluiTextInputView insertText:", (), AfterPanic::Answer(|()| ()), || {
                 let typed = self.client().type_text(text.to_string());
                 self.reload_if_owed();
-                if typed == Typed::Return {
+                if typed == TypedTextOutcome::Return {
                     self.press(NamedKey::Enter, Code::Enter);
                 }
             });

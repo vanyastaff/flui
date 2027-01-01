@@ -18,7 +18,7 @@ use crate::autostart::AutostartCapability;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability};
 use crate::grant::GrantCapability;
 use crate::notifications::NotificationCapability;
-use crate::offer::{Offer, Offered};
+use crate::offer::{Offer, OfferedCapability};
 use crate::os::OsCapability;
 use crate::quick_actions::QuickActionCapability;
 use crate::secrets::SecretCapability;
@@ -43,8 +43,9 @@ pub(crate) enum Provision<C: Capability> {
     Refused(UnsupportedReason),
 }
 
-impl<C: Offered> Provision<C> {
-    /// `provider` answers for `C`. Does not build where [`Offered`] says this system has no `C`.
+impl<C: OfferedCapability> Provision<C> {
+    /// `provider` answers for `C`. Does not build where [`OfferedCapability`] says this system has
+    /// no `C`.
     pub(crate) fn provided(provider: impl CapabilityProvider<C>) -> Self {
         const {
             assert!(
@@ -55,7 +56,8 @@ impl<C: Offered> Provision<C> {
         Self::Provided(Box::new(provider))
     }
 
-    /// This system has no `C`, for the reason [`Offered`] gives. Does not build where it has one.
+    /// This system has no `C`, for the reason [`OfferedCapability`] gives. Does not build where it
+    /// has one.
     #[cfg_attr(
         any(windows, target_os = "macos"),
         expect(dead_code, reason = "Windows and macOS provide every service")

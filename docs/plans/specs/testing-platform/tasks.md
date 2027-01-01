@@ -174,7 +174,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - **Опыт:** E5, E10.
 - **Проверка:** несовпадение пишет diff; упавший прогон ничего не переснимает; адаптер, который
   отличается от названного, даёт `CannotVerify`; compile-fail на `golden` вне
-  `Settled<'_, Headless<_>>`; ссылка на полный прогон в теле PR.
+  `StillFrame<'_, Headless<_>>`; ссылка на полный прогон в теле PR.
 
 ### TP21. Устойчивость
 

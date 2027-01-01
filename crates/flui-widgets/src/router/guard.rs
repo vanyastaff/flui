@@ -153,7 +153,7 @@ impl Redirects {
 }
 
 /// The first entry among those an edit adds that the guard does not admit.
-pub(super) struct Stopped<R> {
+pub(super) struct RefusedEntry<R> {
     /// Its place among them.
     pub(super) at: usize,
     /// Where the guard sends the edit; `None` when it refuses the entry.
@@ -161,7 +161,7 @@ pub(super) struct Stopped<R> {
 }
 
 /// What a push or a replacement puts on the stack once the guard admits it.
-pub(super) struct Admitted<R> {
+pub(super) struct AdmittedEntry<R> {
     pub(super) route: Rc<R>,
     /// What is parked for the branch `route` is the root of, bottom to top: it
     /// comes back in place of `route`.
@@ -211,18 +211,18 @@ impl<R: Routable> RouterShared<R> {
         from: Option<&R>,
         added: impl IntoIterator<Item = &'a R>,
         cause: NavigationCause,
-    ) -> Option<Stopped<R>> {
+    ) -> Option<RefusedEntry<R>> {
         let _deciding = Deciding::begin(&self.deciding);
         for (at, to) in added.into_iter().enumerate() {
             match guard(&Navigation { from, to, cause }) {
                 Guard::Allow => {}
                 Guard::Redirect(route) => {
-                    return Some(Stopped {
+                    return Some(RefusedEntry {
                         at,
                         redirect: Some(route),
                     });
                 }
-                Guard::Refuse => return Some(Stopped { at, redirect: None }),
+                Guard::Refuse => return Some(RefusedEntry { at, redirect: None }),
             }
         }
         None
@@ -239,7 +239,7 @@ impl<R: Routable> RouterShared<R> {
         mut within: Option<RunKey>,
         cause: NavigationCause,
         awaited: bool,
-    ) -> Result<Admitted<R>, RouterError> {
+    ) -> Result<AdmittedEntry<R>, RouterError> {
         let guard = self.guard();
         let from = self.top_entry().map(|top| top.route);
         let mut redirects = Redirects::default();
@@ -259,18 +259,18 @@ impl<R: Routable> RouterShared<R> {
             });
             match decided {
                 None => {
-                    return Ok(Admitted {
+                    return Ok(AdmittedEntry {
                         route,
                         returning,
                         within,
                     });
                 }
-                Some(Stopped { at, redirect: None }) => {
+                Some(RefusedEntry { at, redirect: None }) => {
                     return Err(RouterError::Refused {
                         to: added[at].to_path(),
                     });
                 }
-                Some(Stopped {
+                Some(RefusedEntry {
                     redirect: Some(to), ..
                 }) => {
                     redirects.follow(|| route.to_path(), to.to_path())?;
@@ -354,7 +354,7 @@ impl<R: Routable> RouterShared<R> {
                 continue;
             }
             match stopped {
-                Stopped {
+                RefusedEntry {
                     at: 0,
                     redirect: None,
                 } => {
@@ -362,12 +362,12 @@ impl<R: Routable> RouterShared<R> {
                         to: stack.0[0].route.to_path(),
                     });
                 }
-                Stopped { at, redirect: None } => {
+                RefusedEntry { at, redirect: None } => {
                     let refused = RetiredValues(stack.0.split_off(at));
                     drop(refused);
                     return Ok(std::mem::take(&mut stack.0));
                 }
-                Stopped {
+                RefusedEntry {
                     redirect: Some(to), ..
                 } => {
                     let top = stack.0.last();

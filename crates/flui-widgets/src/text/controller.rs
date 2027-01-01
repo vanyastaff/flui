@@ -23,7 +23,7 @@ use super::editing_text::{
     EditingSnapshot, EditingText, InsertPlaceholderError, MARK_LEN, Orphans, Placeholder,
     PlaceholderContent, PlaceholderId,
 };
-use super::replaced::Replaced;
+use super::replaced::ReplacedRanges;
 
 // ============================================================================
 // ControllerInner
@@ -205,7 +205,7 @@ pub(super) struct ControllerInner {
     /// What undo and redo put back.
     history: EditHistory,
     /// What was written since the history last heard of the value, over the value it knows.
-    pub(super) since: Replaced,
+    pub(super) since: ReplacedRanges,
     /// What the write under way let go of, for the call that made it to drop.
     orphans: Orphans,
 }
@@ -253,7 +253,7 @@ pub(super) struct SessionWrite {
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
     /// [`ControllerInner::since`] with what the session wrote.
-    pub(super) since: Replaced,
+    pub(super) since: ReplacedRanges,
 }
 
 /// The in-progress IME composition: its byte range into
@@ -520,7 +520,7 @@ impl TextEditingController {
                 composing: None,
                 generation: EditGeneration::FIRST,
                 revision: 0,
-                since: Replaced::default(),
+                since: ReplacedRanges::default(),
                 orphans: Orphans::default(),
             })),
             notifier: Rc::new(ChangeNotifier::new()),
@@ -1576,7 +1576,7 @@ mod tests {
                 caret_hidden,
                 origin: String::new(),
             }),
-            since: Replaced::default(),
+            since: ReplacedRanges::default(),
         };
         assert!(controller.write_session(generation, write).is_some());
     }

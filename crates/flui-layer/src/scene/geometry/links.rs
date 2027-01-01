@@ -6,7 +6,7 @@ use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
 use super::camera::{Camera, FLAT_GRID};
-use super::followers::Unresolved;
+use super::followers::UnresolvedReason;
 use super::reach::{Reach, mapped, translated};
 use crate::damage::sweep::Sweep;
 use crate::layer::{Layer, TransformLayer, TransformMotion};
@@ -294,7 +294,7 @@ pub(super) fn standing(
 pub(super) fn layer_links<'v>(
     layer: &'v Layer,
     at: Option<Address>,
-    follows: Option<Result<Matrix4, Unresolved>>,
+    follows: Option<Result<Matrix4, UnresolvedReason>>,
     moment: Moment,
     out: &mut Links<'v>,
 ) {
@@ -609,7 +609,7 @@ mod tests {
             let answers: &[_] = match layer {
                 Layer::Follower(_) => &[
                     Some(Ok(Matrix4::translation(5.0, 0.0, 0.0))),
-                    Some(Err(Unresolved::Hidden)),
+                    Some(Err(UnresolvedReason::Hidden)),
                 ],
                 _ => &[None],
             };

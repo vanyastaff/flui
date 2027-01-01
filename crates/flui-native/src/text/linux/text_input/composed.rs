@@ -4,7 +4,7 @@
 //! The input method and the field each hold the word being composed, and learn of
 //! each other's changes late: a `done` is on its way while the application ends the
 //! composition, and a store may hold an edit back until its frame ends, past other
-//! edits and past the focus. A [`Composed`] is shared by all that is about one such
+//! edits and past the focus. A [`CompositionSlot`] is shared by all that is about one such
 //! word: the edits of the `done`s sent toward it and the completion that ends it. So
 //! each edit knows, whenever it runs and whatever has the focus by then, whether the
 //! word stands in the field already.
@@ -20,7 +20,7 @@ use super::Pending;
 
 /// One word the input method composes, or the gap before the next one.
 #[derive(Debug, Default)]
-pub(super) struct Composed(Cell<Fate>);
+pub(super) struct CompositionSlot(Cell<Fate>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Fate {
@@ -36,7 +36,7 @@ enum Fate {
     Ended,
 }
 
-impl Composed {
+impl CompositionSlot {
     /// Whether the field composes it, or is about to.
     pub(super) fn is_open(&self) -> bool {
         matches!(self.0.get(), Fate::Sent | Fate::InField)

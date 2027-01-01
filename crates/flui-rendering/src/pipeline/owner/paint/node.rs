@@ -18,18 +18,18 @@ use crate::storage::RenderNode;
 
 /// What a walk does with a node it reached.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Entered {
+pub(super) enum NodeStep {
     /// Nothing is recorded: the node draws nothing, or what it would draw is not known.
     Passed(Reach),
     /// Its box is filled: its paint panicked.
     Hole,
     /// It records its fragment.
-    Records(Owed),
+    Records(NodeChanges),
 }
 
 /// What happened to a node since it was last painted.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Owed {
+pub(super) struct NodeChanges {
     /// Whether it owed paint, for itself or for a node below it.
     pub(super) paint: bool,
     /// Whether the node itself changed: a layout of it, a paint mark of it, a
@@ -48,7 +48,7 @@ pub(super) enum RecordedFor {
 
 /// The fragment a node recorded, in the pass's buffer of operations.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Recorded {
+pub(super) struct RecordedFragment {
     pub(super) start: usize,
     pub(super) end: usize,
     /// What the walk reads of the node's own effects.
@@ -70,7 +70,7 @@ impl PipelineOwner {
         node_id: RenderId,
         render_node: &RenderNode,
         inputs: &PaintInputs<'_>,
-    ) -> Entered {
+    ) -> NodeStep {
         // Reached, whatever happens below: the early returns for skip-paint,
         // pending layout and invisible slivers are all decisions the descent
         // MADE about this node, not evidence it never got here.
@@ -151,7 +151,7 @@ impl PipelineOwner {
         // Layout runs before paint in the pipeline, so this guards descendant-error and partial-frame
         // paths where a poisoned layout left the flag set.
         if render_node.needs_layout() {
-            return Entered::Passed(Reach::Pinned);
+            return NodeStep::Passed(Reach::Pinned);
         }
 
         // Sliver visibility cull: a sliver with zero paint extent and none in the cache
@@ -168,7 +168,7 @@ impl PipelineOwner {
             .geometry_sliver()
             .is_some_and(|geometry| !geometry.visible && !is_past_the_edge(&geometry))
         {
-            return Entered::Passed(Reach::Nothing);
+            return NodeStep::Passed(Reach::Nothing);
         }
 
         // A node whose paint panicked is painted again only for an
@@ -196,7 +196,7 @@ impl PipelineOwner {
             }
         };
         if hole {
-            return Entered::Hole;
+            return NodeStep::Hole;
         }
         // Fully transparent subtree: skip recording entirely. Children
         // keep whatever dirty flags they carry; the residue scan in
@@ -215,16 +215,16 @@ impl PipelineOwner {
                 if self.paint_poison.contains(node_id) {
                     composer.work.caught.recover(node_id);
                 }
-                return Entered::Passed(Reach::Nothing);
+                return NodeStep::Passed(Reach::Nothing);
             }
             Ok(false) => {}
             Err(panic) => {
                 let (kind, site) = (render_node.kind(), PaintPanicSite::Paint);
                 composer.work.caught.catch(self, node_id, kind, site, panic);
-                return Entered::Hole;
+                return NodeStep::Hole;
             }
         }
-        Entered::Records(Owed {
+        NodeStep::Records(NodeChanges {
             paint: owes_paint,
             own: own_invalidation,
         })
@@ -248,7 +248,7 @@ impl PipelineOwner {
         render_node: &RenderNode,
         site: PaintSite,
         recorded_for: RecordedFor,
-    ) -> Option<Recorded> {
+    ) -> Option<RecordedFragment> {
         let children = render_node.children().len();
         // Record the node's fragment. paint_raw sees ONLY the recorder and
         // the node's text source (sans-IO): no tree access, no layer access,
@@ -370,7 +370,7 @@ impl PipelineOwner {
              from state read at paint time instead of re-marking",
         );
 
-        Some(Recorded {
+        Some(RecordedFragment {
             start,
             end,
             own,

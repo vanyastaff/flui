@@ -70,14 +70,14 @@ struct ClipboardSession {
 
 /// The open clipboard at one request's turn, with the thread's record of the
 /// last expiring entry that landed.
-pub(super) struct Opened<'thread> {
+pub(super) struct ClipboardTurn<'thread> {
     session: ClipboardSession,
     expiring: &'thread mut ExpiringRecord<Stamp>,
     /// The write that landed in this session, stamped once it is closed.
-    landed: Option<Landed>,
+    landed: Option<CommittedWrite>,
 }
 
-impl<'thread> Opened<'thread> {
+impl<'thread> ClipboardTurn<'thread> {
     /// Open the clipboard with `owner`; `None` if another window holds it open.
     pub(super) fn try_new(
         owner: HWND,
@@ -102,7 +102,7 @@ impl<'thread> Opened<'thread> {
     }
 }
 
-impl Opened<'_> {
+impl ClipboardTurn<'_> {
     fn payload(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
         for format in ask.formats() {
             let found = match format {
@@ -122,7 +122,7 @@ impl Opened<'_> {
     }
 }
 
-impl ServedClipboard for Opened<'_> {
+impl ServedClipboard for ClipboardTurn<'_> {
     fn read_text(&mut self) -> ClipboardRead {
         let text = self.session.text(admit_text)?;
         text.map_or(Ok(None), host_text)
@@ -140,7 +140,7 @@ impl ServedClipboard for Opened<'_> {
         // A write that failed before `EmptyClipboard` left the clipboard as it
         // was; one that failed after moved the sequence number, which the
         // recorded entry then misses.
-        self.landed = Some(Landed(entry));
+        self.landed = Some(CommittedWrite(entry));
         Ok(())
     }
 
@@ -181,9 +181,9 @@ impl Stamp {
 
 /// A write that landed and the entry it makes when it expires, stamped once
 /// its session closed.
-struct Landed(Option<ClipboardEntryId>);
+struct CommittedWrite(Option<ClipboardEntryId>);
 
-impl Landed {
+impl CommittedWrite {
     /// Record the write's entry in `expiring` with the clipboard's stamp
     /// after the close. A clipboard the window no longer owns lost the entry
     /// to another process already, and nothing is recorded.
@@ -237,7 +237,7 @@ impl ClipboardSession {
         clippy::unused_self,
         reason = "the session is the proof that this thread holds the clipboard open"
     )]
-    fn data(&self, format: u32) -> Result<Option<Locked<'_>>, ClipboardError> {
+    fn data(&self, format: u32) -> Result<Option<LockedMemory<'_>>, ClipboardError> {
         // SAFETY: plain FFI calls with no pointer arguments of ours, made while
         // `self` holds the clipboard open on this thread; both are checked.
         let handle = unsafe {
@@ -255,14 +255,14 @@ impl ClipboardSession {
         // SAFETY: a handle `GetClipboardData` returned for a format whose data
         // is global memory, which is every format this module reads. It stays
         // the clipboard's and is not freed before `EmptyClipboard` or
-        // `CloseClipboard`, both of which need the session `Locked` borrows.
+        // `CloseClipboard`, both of which need the session `LockedMemory` borrows.
         // A size or a lock that fails answers zero or null.
         let (start, len) = unsafe { (GlobalLock(global), GlobalSize(global)) };
         let Some(start) = NonNull::new(start.cast::<u8>()) else {
             tracing::warn!(format, "failed to lock the clipboard's data");
             return Err(ClipboardError::Unavailable);
         };
-        Ok(Some(Locked {
+        Ok(Some(LockedMemory {
             global,
             start,
             len,
@@ -330,7 +330,7 @@ impl ClipboardSession {
         &self,
         name: &str,
         limits: TransferLimits,
-    ) -> Result<Option<Locked<'_>>, ClipboardError> {
+    ) -> Result<Option<LockedMemory<'_>>, ClipboardError> {
         let Ok(format) = registered(name) else {
             return Ok(None);
         };
@@ -361,7 +361,7 @@ impl ClipboardSession {
         let mut formats = Vec::with_capacity(CONCEALMENT_FORMATS.len() + 1 + extra.len());
         if concealed {
             for name in CONCEALMENT_FORMATS {
-                formats.push(Prepared::try_new(
+                formats.push(PreparedFormat::try_new(
                     registered(name)?,
                     &EXCLUDE.to_le_bytes(),
                 )?);
@@ -369,21 +369,21 @@ impl ClipboardSession {
         }
         // Encoded straight into the clipboard's memory: the request's text
         // is the one other copy, and it goes before the clipboard is emptied.
-        formats.push(Prepared::utf16(TEXT, &text)?);
+        formats.push(PreparedFormat::utf16(TEXT, &text)?);
         drop(text);
         for payload in extra {
             let prepared = match payload {
-                TransferPayload::Text(text) => Prepared::utf16(TEXT, &text)?,
-                TransferPayload::Html(markup) => Prepared::html(&markup)?,
+                TransferPayload::Text(text) => PreparedFormat::utf16(TEXT, &text)?,
+                TransferPayload::Html(markup) => PreparedFormat::html(&markup)?,
                 TransferPayload::Custom { mime, bytes } if is_html(&mime) => {
-                    Prepared::html(&String::from_utf8_lossy(&bytes))?
+                    PreparedFormat::html(&String::from_utf8_lossy(&bytes))?
                 }
                 TransferPayload::Custom { mime, bytes } => {
-                    let list = Prepared::try_new(registered(format_name(&mime))?, &bytes)?;
+                    let list = PreparedFormat::try_new(registered(format_name(&mime))?, &bytes)?;
                     let is_files = is_uri_list(&mime);
                     let payload = TransferPayload::Custom { mime, bytes };
                     if is_files && let Some(files) = file_drop::encode(&payload) {
-                        formats.push(Prepared::try_new(FILES, &files)?);
+                        formats.push(PreparedFormat::try_new(FILES, &files)?);
                     }
                     list
                 }
@@ -426,14 +426,14 @@ impl Drop for ClipboardSession {
 /// whoever wrote it: its bytes are untrusted, and only as many as the
 /// allocation has are ever reached. The lock is a count that the drop gives
 /// back, a panicking subscriber's unwinding included.
-struct Locked<'session> {
+struct LockedMemory<'session> {
     global: HGLOBAL,
     start: NonNull<u8>,
     len: usize,
     _session: PhantomData<&'session ClipboardSession>,
 }
 
-impl Locked<'_> {
+impl LockedMemory<'_> {
     fn bytes(&self) -> &[u8] {
         // SAFETY: `start` is what `GlobalLock` answered for `global`, whose
         // `len` bytes `GlobalSize` counted; the lock is held until `self`
@@ -443,7 +443,7 @@ impl Locked<'_> {
     }
 }
 
-impl Drop for Locked<'_> {
+impl Drop for LockedMemory<'_> {
     fn drop(&mut self) {
         // SAFETY: matches the `GlobalLock` this value was made from. The result
         // is discarded: it cannot tell "unlocked, success" from failure without
@@ -544,7 +544,7 @@ pub(super) const CONCEALMENT_FORMATS: [&str; 3] = [
 /// The DWORD each of [`CONCEALMENT_FORMATS`] holds: zero, "not allowed".
 pub(super) const EXCLUDE: u32 = 0;
 
-/// A test's switch that makes the next [`Prepared::try_new`] fail, as an
+/// A test's switch that makes the next [`PreparedFormat::try_new`] fail, as an
 /// exhausted global heap does.
 #[cfg(test)]
 pub(super) static FAIL_NEXT_PREPARE: std::sync::atomic::AtomicBool =
@@ -552,12 +552,12 @@ pub(super) static FAIL_NEXT_PREPARE: std::sync::atomic::AtomicBool =
 
 /// One format's bytes in global memory, ours until the clipboard takes it:
 /// dropped unhanded, the memory is freed.
-pub(super) struct Prepared {
+pub(super) struct PreparedFormat {
     format: u32,
     global: HGLOBAL,
 }
 
-impl Prepared {
+impl PreparedFormat {
     /// Copy `bytes` into new global memory for `format`.
     pub(super) fn try_new(format: u32, bytes: &[u8]) -> Result<Self, ClipboardError> {
         Self::filled(format, bytes.len(), |memory| memory.copy_from_slice(bytes))
@@ -642,7 +642,7 @@ impl Prepared {
     }
 }
 
-impl Drop for Prepared {
+impl Drop for PreparedFormat {
     fn drop(&mut self) {
         // SAFETY: the memory was never handed to the clipboard, so it is ours
         // and freed once. The result is discarded because the wrapper maps

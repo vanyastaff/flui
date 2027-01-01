@@ -6,7 +6,7 @@ use parley::fontique::{Collection, FamilyId};
 use parley::style::{FontFamily, FontFamilyName, GenericFamily, StyleProperty};
 use smallvec::SmallVec;
 
-use super::Unpainted;
+use super::NoBrush;
 use crate::display_list::{GenericFamily as Generic, ShapedFamily};
 use crate::text_layout::font_resolve::{Family, resolve_families};
 use crate::typography::TextStyle;
@@ -34,7 +34,7 @@ pub(super) fn families_of<'a, 'c>(
 pub(super) fn family<'a>(
     collection: &mut Collection,
     style: Option<&'a TextStyle>,
-) -> StyleProperty<'a, Unpainted> {
+) -> StyleProperty<'a, NoBrush> {
     let families: SmallVec<[Family<'a>; 4]> = families_of(collection, style).collect();
     let mut faces: SmallVec<[FamilyId; 4]> = SmallVec::new();
     let mut names: SmallVec<[FontFamilyName<'a>; 1]> = SmallVec::new();

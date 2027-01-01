@@ -17,7 +17,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::http::{HttpUrl, KeptHead};
 use sha2::{Digest as _, Sha256};
 
-use self::file::Appended;
+use self::file::AppendOutcome;
 
 /// The longest body that is kept.
 pub(super) const LONGEST: usize = 16 * 1024 * 1024;
@@ -64,7 +64,7 @@ impl Name {
 
 /// An answer that was found: its head and its whole body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Found {
+pub(super) struct CachedAnswer {
     pub(super) head: KeptHead,
     pub(super) body: Vec<u8>,
     pub(super) digest: BodyDigest,
@@ -97,7 +97,7 @@ pub struct KeptAnswers {
 
 #[derive(Default)]
 struct State {
-    taken: Taken,
+    taken: FolderUsage,
     /// The answers being renewed behind one that went first.
     #[expect(
         clippy::disallowed_types,
@@ -108,7 +108,7 @@ struct State {
 
 /// The bytes in the folder, as far as this process knows.
 #[derive(Clone, Copy, Default)]
-enum Taken {
+enum FolderUsage {
     /// To be listed by the next write.
     #[default]
     Unknown,
@@ -149,7 +149,7 @@ impl KeptAnswers {
     }
 
     /// What is kept under `name`; a file that is not whole is removed.
-    pub(super) fn look(&self, name: Name) -> Option<Found> {
+    pub(super) fn look(&self, name: Name) -> Option<CachedAnswer> {
         let path = name.in_folder(self.folder()?);
         let opened = match file::read(&path) {
             Ok(Some(opened)) => opened,
@@ -203,10 +203,10 @@ impl KeptAnswers {
     pub(super) fn renew(&self, name: Name, head: &KeptHead, digest: BodyDigest) -> Option<u64> {
         let path = name.in_folder(self.folder()?);
         match file::append_head(&path, head, digest) {
-            Ok(Appended::Behind(bytes)) => return Some(bytes),
-            Ok(Appended::ToAnother) => {}
+            Ok(AppendOutcome::Behind(bytes)) => return Some(bytes),
+            Ok(AppendOutcome::ToAnother) => {}
             // The next request loads it anew.
-            Ok(Appended::Full) => self.remove(name),
+            Ok(AppendOutcome::Full) => self.remove(name),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => said(Err(error), "a kept answer is not renewed"),
         }
@@ -241,8 +241,8 @@ impl KeptAnswers {
         }
         let removed = self.folder().map_or(Ok(()), remove_all);
         let taken = &mut self.state.lock().taken;
-        if let Taken::Known(_) = taken {
-            *taken = Taken::Unknown;
+        if let FolderUsage::Known(_) = taken {
+            *taken = FolderUsage::Unknown;
         }
         removed
     }
@@ -266,15 +266,17 @@ impl KeptAnswers {
         {
             let taken = &mut self.state.lock().taken;
             match taken {
-                Taken::BeingListed(since) => {
+                FolderUsage::BeingListed(since) => {
                     *since = since.saturating_add(written);
                     return;
                 }
-                Taken::Known(known) if known.saturating_add(written) <= self.limit => {
+                FolderUsage::Known(known) if known.saturating_add(written) <= self.limit => {
                     *known += written;
                     return;
                 }
-                Taken::Unknown | Taken::Known(_) => *taken = Taken::BeingListed(0),
+                FolderUsage::Unknown | FolderUsage::Known(_) => {
+                    *taken = FolderUsage::BeingListed(0);
+                }
             }
         }
         // Outside the lock, and by one thread: the others leave their bytes.
@@ -282,11 +284,13 @@ impl KeptAnswers {
         let mut state = self.state.lock();
         state.taken = match (listed, state.taken) {
             // What came while it was listed may be counted twice, never not at all.
-            (Ok(taken), Taken::BeingListed(since)) => Taken::Known(taken.saturating_add(since)),
-            (Ok(taken), _) => Taken::Known(taken),
+            (Ok(taken), FolderUsage::BeingListed(since)) => {
+                FolderUsage::Known(taken.saturating_add(since))
+            }
+            (Ok(taken), _) => FolderUsage::Known(taken),
             (Err(error), _) => {
                 said(Err(error), "the kept answers are not listed");
-                Taken::Unknown
+                FolderUsage::Unknown
             }
         };
     }

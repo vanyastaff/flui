@@ -53,9 +53,9 @@ impl DataProtection {
 }
 
 /// Bytes a call wrote and left to its caller, freed as this drops.
-struct Written(CRYPT_INTEGER_BLOB);
+struct CalleeBuffer(CRYPT_INTEGER_BLOB);
 
-impl Written {
+impl CalleeBuffer {
     fn bytes(&self) -> &[u8] {
         if self.0.pbData.is_null() {
             return &[];
@@ -66,7 +66,7 @@ impl Written {
     }
 }
 
-impl Drop for Written {
+impl Drop for CalleeBuffer {
     fn drop(&mut self) {
         if self.0.pbData.is_null() {
             return;
@@ -108,7 +108,7 @@ impl Seal for DataProtection {
     fn seal(&self, name: &SecretName, secret: &SecretBytes) -> Result<Vec<u8>, SecretError> {
         let purpose = self.purpose(name);
         let (plain, purpose) = (blob(secret.expose()), blob(&purpose));
-        let mut sealed = Written(CRYPT_INTEGER_BLOB::default());
+        let mut sealed = CalleeBuffer(CRYPT_INTEGER_BLOB::default());
         // SAFETY: the blobs name slices that outlive the call, which only
         // reads them; the description is a literal; `sealed` takes the memory
         // the call allocates.
@@ -130,7 +130,7 @@ impl Seal for DataProtection {
     fn open(&self, name: &SecretName, sealed: &[u8]) -> Result<SecretBytes, SecretError> {
         let purpose = self.purpose(name);
         let (closed, purpose) = (blob(sealed), blob(&purpose));
-        let mut opened = Written(CRYPT_INTEGER_BLOB::default());
+        let mut opened = CalleeBuffer(CRYPT_INTEGER_BLOB::default());
         // SAFETY: as in `seal`; no description is asked for.
         unsafe {
             CryptUnprotectData(

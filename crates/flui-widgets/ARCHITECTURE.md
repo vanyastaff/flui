@@ -1798,7 +1798,7 @@ copies nothing, and an edit copies the text and the list once when another holde
 value. An application's content lives in the value and in the steps of the history that can bring it
 back, so nothing of the application's is keyed by the id. Its `Drop` is application code: what a write lets go
 of is kept in `Orphans` and dropped once no borrow of the controller or of the store is held. What the
-store told the platform (`Told`, `text/text_store.rs`) is text alone: a field that is not focused
+store told the platform (`PlatformText`, `text/text_store.rs`) is text alone: a field that is not focused
 reports nothing, and a value kept there would keep the contents of placeholders the field let go. The
 view the field hands its element (`EditableTextRenderView`) is text and offsets for the same reason:
 an element drops its last view inside its own update.
@@ -3607,12 +3607,12 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   `build` and lifecycle hook runs through `commit_model`, a
   `flui_foundation::panic::commit` that queues the release of what the model
   retired before the change runs: the nodes, rows, animations and rosters the
-  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  model lets go of are kept by `RetiredModelValues` (`retired.rs`) and released once the
   borrow ends, whether the change returned or panicked, each on its own, so a
   `Drop` that panics finds the expansion, the roster and its edit number
   already in step, and the first panic resumes after every release. A value
   the model may still hand on (the rows and levels of a walk, a copy of the
-  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  rows, the node of a new animation) is held (`HeldValue`), so a panic that unwinds
   past it keeps it for that release and drops it nowhere else. A walk clones
   no node: it tells the nodes it met apart by their hash and their rows.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,
@@ -4579,7 +4579,7 @@ stays is not asked about.
 `admit_opening` runs it over what the Router opens with, in `create_state`. What
 it does not admit of a link or a restored stack is cut, or replaced by the
 floor once. When it does not admit the floor the stack is empty: the outer
-navigator shows one page recorded as `Shown::Blank`, which stands for no entry,
+navigator shows one page recorded as `PageContents::Blank`, which stands for no entry,
 so every read of the stack answers nothing, no pop moves it, and the first
 admitted edit replaces it. `RouterHandle::location` and `current` answer an
 `Option` for that state alone.

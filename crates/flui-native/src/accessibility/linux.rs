@@ -40,7 +40,7 @@ use accesskit::TreeUpdate;
 use flui_foundation::geometry::Bounds;
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation, Handed};
+use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation, OfferedUpdate};
 use crate::host::ScreenBounds;
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
@@ -59,7 +59,7 @@ use flui_semantics::{
 /// without a bus.
 trait AtSpiAdapter: Send {
     /// Let the adapter take `handed` if an assistive technology is attached.
-    fn publish(&mut self, handed: Handed<'_>);
+    fn publish(&mut self, handed: OfferedUpdate<'_>);
 
     /// Whether the window is the active one.
     fn window_focused(&mut self, focused: bool);
@@ -71,7 +71,7 @@ trait AtSpiAdapter: Send {
 }
 
 impl AtSpiAdapter for accesskit_unix::Adapter {
-    fn publish(&mut self, handed: Handed<'_>) {
+    fn publish(&mut self, handed: OfferedUpdate<'_>) {
         // A factory: with nobody listening nothing is copied.
         self.update_if_active(move || handed.take());
     }
@@ -284,7 +284,7 @@ mod tests {
     struct ToldLog(Arc<CrossThreadMutex<Told>>);
 
     impl AtSpiAdapter for ToldLog {
-        fn publish(&mut self, _: Handed<'_>) {}
+        fn publish(&mut self, _: OfferedUpdate<'_>) {}
 
         fn window_focused(&mut self, focused: bool) {
             self.0.lock().focus.push(focused);

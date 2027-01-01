@@ -315,7 +315,7 @@ fn short_type(type_name: Option<&'static str>) -> &'static str {
 }
 
 /// A retained contest with the identity observations name it by.
-struct Tracked {
+struct TrackedContest {
     contest: GestureContest,
     report: ContestReport,
 }
@@ -351,7 +351,7 @@ impl<T> Numbering<T> {
 
 struct Model {
     capacity: usize,
-    contests: VecDeque<Tracked>,
+    contests: VecDeque<TrackedContest>,
     members: Numbering<ObservedMember>,
     nodes: Numbering<ObservedComposition>,
 }
@@ -467,7 +467,7 @@ impl Model {
         if self.contests.len() == self.capacity {
             self.contests.pop_front();
         }
-        self.contests.push_back(Tracked {
+        self.contests.push_back(TrackedContest {
             contest,
             report: ContestReport {
                 pointer: contest.pointer(),

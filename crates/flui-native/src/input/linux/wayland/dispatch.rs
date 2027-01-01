@@ -206,7 +206,7 @@ fn queue(wires: &mut Vec<Wire>, wire: Wire) {
 type WindowScale = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// A window the input delivers to.
-struct Attached {
+struct AttachedWindow {
     id: WindowId,
     surface: WlSurface,
     delivery: Rc<WindowDelivery>,
@@ -376,7 +376,7 @@ impl TextRecorder for Recorder {
 pub(super) struct Shared {
     recorder: Rc<Recorder>,
     objects: RefCell<Objects>,
-    windows: RefCell<Vec<Attached>>,
+    windows: RefCell<Vec<AttachedWindow>>,
     /// Shared with each window's delivery, which reads the devices present in
     /// it.
     delivering: Rc<RefCell<Delivering>>,
@@ -1277,7 +1277,7 @@ impl WaylandInput for SeatInput {
         }
         let mut windows = self.shared.windows.borrow_mut();
         windows.retain(|held| held.id != window.id);
-        windows.push(Attached {
+        windows.push(AttachedWindow {
             id: window.id,
             surface: window.surface,
             delivery: window.delivery,

@@ -12,8 +12,8 @@ use smallvec::SmallVec;
 use super::super::PipelineOwner;
 use super::child_order::PaintedChildren;
 use super::composer::FragmentComposer;
-use super::node::{Entered, Recorded, RecordedFor};
-use super::reach::{Cull, FragmentReach, Reach, ScopeReach, Walked};
+use super::node::{NodeStep, RecordedFor, RecordedFragment};
+use super::reach::{Cull, FragmentReach, Reach, ScopeReach, WalkReport};
 use super::{PaintInputs, PaintSite, Standing, painted_box};
 use crate::context::FragmentOp;
 use crate::storage::RenderNode;
@@ -22,7 +22,7 @@ use crate::storage::RenderNode;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Look {
     /// The clips hide all of it: this is what a walk of it learned.
-    Hidden(Walked),
+    Hidden(WalkReport),
     /// It may show.
     MayShow,
     /// It may show, and what was learned of it spent the paint flags of the nodes below it.
@@ -86,7 +86,7 @@ impl PipelineOwner {
         node_id: RenderId,
         site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> Walked {
+    ) -> WalkReport {
         ensure_stack(|| self.measure_subtree_impl(composer, node_id, site, inputs))
     }
 
@@ -96,11 +96,11 @@ impl PipelineOwner {
         node_id: RenderId,
         site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> Walked {
+    ) -> WalkReport {
         let cull = site.cull;
-        let pinned = Walked::of(Reach::Pinned, cull);
+        let pinned = WalkReport::of(Reach::Pinned, cull);
         let Some(render_node) = self.render_tree.get(node_id) else {
-            return Walked::of(Reach::Nothing, cull);
+            return WalkReport::of(Reach::Nothing, cull);
         };
         // The reaches kept of its children may be learned again here.
         composer.work.reach.blocks.forget(node_id);
@@ -111,9 +111,9 @@ impl PipelineOwner {
             return pinned;
         }
         match self.enter_node(composer, node_id, render_node, inputs) {
-            Entered::Passed(reach) => return Walked::of(reach, cull),
-            Entered::Hole => return pinned,
-            Entered::Records(_) => {}
+            NodeStep::Passed(reach) => return WalkReport::of(reach, cull),
+            NodeStep::Hole => return pinned,
+            NodeStep::Records(_) => {}
         }
         let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Measure);
         let Some(recorded) = recorded else {
@@ -122,7 +122,7 @@ impl PipelineOwner {
         composer.note_measured();
         // Plain values of the framework: a clip target is resolved to its path by now.
         composer.work.own_effects.clear();
-        let Recorded {
+        let RecordedFragment {
             start,
             end,
             own,
@@ -253,7 +253,7 @@ impl PipelineOwner {
         site: PaintSite,
         children: usize,
         inputs: &PaintInputs<'_>,
-    ) -> Walked {
+    ) -> WalkReport {
         let PaintSite { origin, cull, .. } = site;
         if children <= 1 || cull == Cull::Open {
             composer.work.reach.forget(child_id);

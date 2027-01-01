@@ -95,7 +95,7 @@ pub(crate) fn open_shared(
         .map(|path| {
             let opened =
                 super::opened::open(path).map_err(|error| file_error(error.raw_os_error()))?;
-            if opened.held != super::opened::Held::File {
+            if opened.held != super::opened::PathContents::File {
                 return Err(not_a_file());
             }
             let name = opened.file_name().ok_or_else(not_a_file)?;

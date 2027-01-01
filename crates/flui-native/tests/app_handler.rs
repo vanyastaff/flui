@@ -54,9 +54,9 @@ fn the_quit_is_heard_once() {
 /// the platform stopped.
 /// ```diff
 /// src/owner/app_delivery.rs
-/// -let Asked { answer, after } = self.question(<dyn AppHandler>::quit_asked);
-/// +let Asked { after, .. } = self.question(<dyn AppHandler>::quit_asked);
-/// +let answer = Called::Returned(QuitAnswer::Quit);
+/// -let QuestionOutcome { answer, after } = self.question(<dyn AppHandler>::quit_asked);
+/// +let QuestionOutcome { after, .. } = self.question(<dyn AppHandler>::quit_asked);
+/// +let answer = CallOutcome::Returned(QuitAnswer::Quit);
 /// ```
 #[test]
 fn a_quit_the_user_asks_for_is_the_handlers_to_decide() {

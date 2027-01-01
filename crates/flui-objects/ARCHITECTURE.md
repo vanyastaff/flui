@@ -847,7 +847,7 @@ units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrore
 logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
 movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
 scale does not compile. The node works the track of its matrices out over its size once
-(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
+(`FittedTrack`), at rest once no corner is an eighth of a logical pixel from where it stops
 (`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
 widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
 so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size

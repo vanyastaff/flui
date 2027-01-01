@@ -255,19 +255,19 @@ impl<V> Track<V> for Infallible {
 pub struct Tracked<V: ReadOff, T = Infallible> {
     source: Rc<dyn Animation<V::Of>>,
     value: V,
-    drawn: Drawn<T>,
+    drawn: DrawnTrack<T>,
     subscription: Option<Subscription>,
 }
 
 /// The track of a field, drawn until it settles.
 #[derive(Debug, Clone)]
-struct Drawn<T> {
+struct DrawnTrack<T> {
     track: Option<T>,
     /// Whether `track` was drawn to its end.
     settled: bool,
 }
 
-impl<T> Drawn<T> {
+impl<T> DrawnTrack<T> {
     const fn new(track: Option<T>) -> Self {
         Self {
             track,
@@ -286,7 +286,7 @@ impl<T> Drawn<T> {
     }
 }
 
-impl<T: PartialEq> Drawn<T> {
+impl<T: PartialEq> DrawnTrack<T> {
     /// Whether `next` states the track this one does. One drawn to its end is not drawn again.
     fn states_the_same(&self, next: &Self) -> bool {
         self.track == next.track
@@ -312,7 +312,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
         Self {
             source,
             value,
-            drawn: Drawn::new(None),
+            drawn: DrawnTrack::new(None),
             subscription: None,
         }
     }
@@ -320,7 +320,7 @@ impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
     #[must_use]
     pub fn with_track(mut self, track: Option<T>) -> Self {
-        self.drawn = Drawn::new(track);
+        self.drawn = DrawnTrack::new(track);
         self
     }
 

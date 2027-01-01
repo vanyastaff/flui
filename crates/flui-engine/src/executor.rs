@@ -139,7 +139,7 @@ impl RasterPlacement {
 
 use self::{
     device_health::{DeviceRebuilds, FailedRebuild},
-    draw::Drawn,
+    draw::DrawResult,
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
@@ -403,13 +403,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // The slot owes a full repaint whatever the outcome, a shown one included:
         // the screen shows a scene the slot's frames never described.
         let answer = match drawn {
-            Drawn::Shown { outcome, .. } => Ok(outcome),
-            Drawn::NotShown => Ok(PresentOutcome::NotShown),
-            Drawn::Refused { error, loss, .. } => {
+            DrawResult::Shown { outcome, .. } => Ok(outcome),
+            DrawResult::NotShown => Ok(PresentOutcome::NotShown),
+            DrawResult::Refused { error, loss, .. } => {
                 surface_lost(&mut held.inbox.lock(), &mut held.applied, loss);
                 Err(error)
             }
-            Drawn::Panicked { payload, .. } => {
+            DrawResult::Panicked { payload, .. } => {
                 hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
                 Ok(PresentOutcome::NotShown)
             }

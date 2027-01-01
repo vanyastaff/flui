@@ -9,7 +9,7 @@ use super::{CheckedWindow, DeviceProbe};
 use crate::{
     device::{
         DeviceRequestId, DeviceWaker, GpuDevice,
-        backend::{Attempt, BackendRefusal, Refused, Walk},
+        backend::{Attempt, AttemptRefusal, BackendRefusal, Walk},
         request::DEVICE_REQUEST_DEADLINE,
     },
     error::{Error, Result},
@@ -315,7 +315,7 @@ impl SurfaceStep {
                 if !self.listed.adapters.is_empty() {
                     return (self.any(), Some(surface));
                 }
-                Refused::new(
+                AttemptRefusal::new(
                     BackendRefusal::NoAdapter,
                     "no adapter presents to the window",
                 )
@@ -359,12 +359,12 @@ impl Candidates {
     async fn list(
         attempt: Attempt,
         display: &Arc<dyn DisplayConnection>,
-    ) -> std::result::Result<Self, Refused> {
+    ) -> std::result::Result<Self, AttemptRefusal> {
         let instance = super::instance_for(attempt, display);
         let mut adapters = instance.enumerate_adapters(attempt.backends).await;
         adapters.retain(|adapter| serves(attempt, adapter.get_info().device_type));
         if adapters.is_empty() {
-            return Err(Refused::new(
+            return Err(AttemptRefusal::new(
                 BackendRefusal::NoAdapter,
                 "the backend lists no adapter",
             ));
@@ -378,8 +378,8 @@ impl Candidates {
     }
 
     /// The device of the first adapter that gives one, or the last refusal.
-    async fn device(self) -> std::result::Result<GpuDevice, Refused> {
-        let mut last = Refused::new(BackendRefusal::NoAdapter, "no adapter was chosen");
+    async fn device(self) -> std::result::Result<GpuDevice, AttemptRefusal> {
+        let mut last = AttemptRefusal::new(BackendRefusal::NoAdapter, "no adapter was chosen");
         for adapter in self.adapters {
             match super::device_of(&self.instance, adapter, self.attempt).await {
                 Ok(device) => return Ok(device),

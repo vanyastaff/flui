@@ -9,7 +9,7 @@ use super::{
     GlbError,
     buffers::{Buffers, MAX_VECTORS},
     json::{JsonObject, JsonValue, whole_number},
-    nodes::Placed,
+    nodes::PlacedNodes,
 };
 
 /// Vectors, weights and times all the animations of a file may hold together: an hour of a hundred nodes
@@ -24,7 +24,7 @@ const MAX_ANIMATION_VECTORS: usize = MAX_VECTORS;
 pub(super) fn read_animations(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-    placed: &Placed,
+    placed: &PlacedNodes,
 ) -> Result<Vec<Motion>, GlbError> {
     let mut source = KeySource {
         buffers,
@@ -43,7 +43,7 @@ pub(super) fn read_animations(
 
 fn read_motion(
     animation: &JsonObject,
-    placed: &Placed,
+    placed: &PlacedNodes,
     source: &mut KeySource<'_>,
 ) -> Result<Motion, GlbError> {
     let list = |name| animation.get(name).and_then(JsonValue::as_arr);

@@ -18,7 +18,7 @@ use super::{Child, Route, nest_value};
 use crate::hygiene::local;
 
 /// What the `#[nest]` variants add to the expansion.
-pub(super) struct Generated {
+pub(super) struct NestExpansion {
     /// `fn __nest_site`, inside `impl Routable`; empty without a `#[nest]`
     /// variant, which keeps the trait's default.
     pub(super) nest_site: TokenStream,
@@ -26,13 +26,13 @@ pub(super) struct Generated {
     pub(super) impls: TokenStream,
 }
 
-pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Generated {
+pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> NestExpansion {
     let nests: Vec<&Route<'_>> = routes
         .iter()
         .filter(|route| route.child.is_some())
         .collect();
     if nests.is_empty() {
-        return Generated {
+        return NestExpansion {
             nest_site: TokenStream::new(),
             impls: TokenStream::new(),
         };
@@ -58,7 +58,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         .filter(|route| route.fields.is_empty() && only_nest_of_its_child(route, &nests))
         .map(|route| from_impl(name, route, widgets));
     let branched = (routes.len() == nests.len()).then(|| branched_impl(name, &nests, widgets));
-    Generated {
+    NestExpansion {
         nest_site: quote! {
             fn __nest_site(&self) -> ::core::option::Option<#widgets::__derive::NestSite<Self>> {
                 match self {

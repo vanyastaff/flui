@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::explore::Exploring;
 use super::flag::Flags;
 use super::notation;
-use super::trace::{Kept, TraceTask};
+use super::trace::{TraceRequest, TraceTask};
 use flui_driver::rows::schema::{Shape, plain};
 use flui_driver::rows::{ROWS, Row};
 
@@ -40,7 +40,7 @@ pub(crate) enum Task {
     /// Makes one call.
     Call(Call),
     /// Keeps a connection for the commands after it, until it is closed.
-    StartSession(Kept),
+    StartSession(TraceRequest),
     /// Uses the app until something goes wrong.
     Explore(Box<Exploring>),
     /// Writes the trace of a session as a test, or does it again.
@@ -178,7 +178,7 @@ fn start_command() -> Command {
              go. It runs until `flui drive session close`, Ctrl-C or the end of the app, and holds \
              the app's driver's seat meanwhile.",
         );
-    Kept::augment_args(command)
+    TraceRequest::augment_args(command)
 }
 
 /// The command that explores the app.
@@ -284,7 +284,7 @@ impl FromArgMatches for Task {
         }
         let (member, matches) = matches.subcommand().ok_or_else(missing)?;
         if group == SESSION && member == START {
-            return Kept::from_arg_matches(matches).map(Self::StartSession);
+            return TraceRequest::from_arg_matches(matches).map(Self::StartSession);
         }
         let row = members(group)
             .find(|row| command_name(row) == member)

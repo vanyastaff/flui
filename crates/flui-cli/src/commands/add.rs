@@ -81,7 +81,7 @@ impl Target {
 
 /// The `add.done` event.
 #[derive(Debug, Serialize)]
-struct Added<'a> {
+struct AddDoneEvent<'a> {
     capability: &'a str,
     #[serde(rename = "crate")]
     crate_name: &'a str,
@@ -125,7 +125,7 @@ pub(crate) fn execute(name: &str) -> CliResult<()> {
     let snapshot = Snapshot::take(&[manifest.as_path(), lock.as_std_path()])?;
     let changed = !target.linked();
     let added = apply(&target, &manifest, &dir).and_then(|()| describe(&dir, &target));
-    let Described {
+    let CrateDescription {
         plugin,
         android,
         apple,
@@ -139,7 +139,7 @@ pub(crate) fn execute(name: &str) -> CliResult<()> {
         }
     };
     let snippet = format!(".plugin({}::{plugin}::default())", target.prefix());
-    report(&Added {
+    report(&AddDoneEvent {
         capability: name,
         crate_name: target.crate_name(),
         feature: match &target {
@@ -495,7 +495,7 @@ fn enable_feature(manifest: &str, key: &str, feature: &str) -> Result<String, St
 }
 
 /// What [`describe`] reads of the linked crate.
-struct Described {
+struct CrateDescription {
     plugin: PluginPath,
     /// Its declarations in the application's Android build.
     android: Declarations,
@@ -510,7 +510,7 @@ struct Described {
 /// graph resolves the crate through its own edges, so an application that
 /// links one version for Android and another for iOS reads each; the host's
 /// graph counts for the plugin of a crate only the desktop links.
-fn describe(dir: &Path, target: &Target) -> CliResult<Described> {
+fn describe(dir: &Path, target: &Target) -> CliResult<CrateDescription> {
     let crate_name = target.crate_name();
     let refused = |reason: String| CliError::InvalidConfig {
         file: format!("{crate_name}'s Cargo.toml"),
@@ -573,14 +573,14 @@ fn describe(dir: &Path, target: &Target) -> CliResult<Described> {
             "no build of the application, for Android, iOS or {host}, links `{crate_name}`"
         ))
     })?;
-    Ok(Described {
+    Ok(CrateDescription {
         plugin,
         android,
         apple,
     })
 }
 
-fn report(added: &Added<'_>) {
+fn report(added: &AddDoneEvent<'_>) {
     ui::emit("add.done", added);
     let what = match added.feature {
         Some(feature) => format!("`{feature}` ({})", added.crate_name),

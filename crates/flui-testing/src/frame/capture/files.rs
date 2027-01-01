@@ -125,8 +125,8 @@ impl FrameCapture {
             move |source| CaptureWriteError::Io { path, source }
         };
         let earlier = match held_capture(directory).map_err(io(directory))? {
-            Held::Capture(files) => files,
-            Held::Foreign(entry) => {
+            DirectoryContents::Capture(files) => files,
+            DirectoryContents::Foreign(entry) => {
                 return Err(CaptureWriteError::Foreign {
                     directory: directory.to_path_buf(),
                     entry,
@@ -275,7 +275,7 @@ fn seam_file(directory: &Path, seam: Seam) -> PathBuf {
 }
 
 /// What a directory [`FrameCapture::write`] is asked to write to holds.
-enum Held {
+enum DirectoryContents {
     /// A capture, its header first and then the seam files the header lists that exist; none
     /// for an empty or missing directory.
     Capture(Vec<PathBuf>),
@@ -286,26 +286,26 @@ enum Held {
 /// What `directory` holds: the capture its header lists, or the first entry, by name, that is
 /// no part of one. A header in another form makes the header itself that entry, and files with
 /// no header make the first of them that entry.
-fn held_capture(directory: &Path) -> io::Result<Held> {
+fn held_capture(directory: &Path) -> io::Result<DirectoryContents> {
     let entries = entries(directory)?;
     let Some(first) = entries.first() else {
-        return Ok(Held::Capture(Vec::new()));
+        return Ok(DirectoryContents::Capture(Vec::new()));
     };
     let header = directory.join(HEADER);
     if !entries.contains(&header) {
-        return Ok(Held::Foreign(first.clone()));
+        return Ok(DirectoryContents::Foreign(first.clone()));
     }
     if !fs::symlink_metadata(&header)?.is_file() {
-        return Ok(Held::Foreign(header));
+        return Ok(DirectoryContents::Foreign(header));
     }
     let Ok((_, seams)) = parse_header(&fs::read_to_string(&header)?) else {
-        return Ok(Held::Foreign(header));
+        return Ok(DirectoryContents::Foreign(header));
     };
     if let Some(entry) = unlisted(directory, &seams)? {
-        return Ok(Held::Foreign(entry));
+        return Ok(DirectoryContents::Foreign(entry));
     }
     let listed = seams.iter().map(|seam| seam_file(directory, *seam));
-    Ok(Held::Capture(
+    Ok(DirectoryContents::Capture(
         std::iter::once(header)
             .chain(listed.filter(|file| entries.contains(file)))
             .collect::<Vec<PathBuf>>(),

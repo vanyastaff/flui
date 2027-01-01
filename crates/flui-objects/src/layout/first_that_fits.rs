@@ -153,7 +153,7 @@ enum Choice {
 
 /// What the last committed layout shows: the child's slot and its baselines, where it lies.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shown {
+struct VisibleChild {
     slot: usize,
     /// Alphabetic and ideographic, in the order of [`BASELINES`]; a non-finite one is left out.
     baselines: [Option<f64>; 2],
@@ -177,7 +177,7 @@ pub struct RenderFirstThatFits {
     axes: FitAxes,
     /// What the last committed layout shows: `None` before a layout, after one that failed or
     /// whose size the walk refused, and with no children.
-    shown: Option<Shown>,
+    shown: Option<VisibleChild>,
 }
 
 impl RenderFirstThatFits {
@@ -238,7 +238,7 @@ impl RenderFirstThatFits {
     fn lay_out(
         &self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
-    ) -> RenderResult<(Size, Option<Shown>)> {
+    ) -> RenderResult<(Size, Option<VisibleChild>)> {
         let incoming = *ctx.constraints();
         let choice = self
             .axes
@@ -259,7 +259,7 @@ impl RenderFirstThatFits {
         }
         Ok((
             incoming.constrain(child_size),
-            Some(Shown { slot, baselines }),
+            Some(VisibleChild { slot, baselines }),
         ))
     }
 }

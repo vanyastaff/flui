@@ -13,10 +13,10 @@ use flui_painting::{LineMesh, WeakLineMesh};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::gpu_pages::{self, Held, PageGpu, PageUploads, Shelf, Span};
+use super::gpu_pages::{self, PageGpu, PageUploads, Shelf, ShelfContents, Span};
 use crate::resources::{
     generation::{Generation, GenerationMint},
-    memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    memory::{DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder},
     recency::{EntryId, RecencyList},
 };
 
@@ -25,7 +25,7 @@ const DRAWS_KEPT: u64 = 120;
 
 /// The points and triangles of a mesh on their way to the GPU or there.
 #[derive(Debug)]
-struct Placed {
+struct MeshUpload {
     mesh: WeakLineMesh,
     address: usize,
     span: Span,
@@ -47,7 +47,7 @@ pub(crate) struct LinePlace {
 /// The meshes on the GPU, from the least to the most recently drawn.
 #[derive(Debug)]
 pub(crate) struct LineCache {
-    recency: RecencyList<Placed>,
+    recency: RecencyList<MeshUpload>,
     by_address: FxHashMap<usize, EntryId>,
     points: Shelf,
     triangles: Shelf,
@@ -62,8 +62,8 @@ impl LineCache {
         Self {
             recency: RecencyList::new(),
             by_address: FxHashMap::default(),
-            points: Shelf::new(Held::Points),
-            triangles: Shelf::new(Held::Indices),
+            points: Shelf::new(ShelfContents::Points),
+            triangles: Shelf::new(ShelfContents::Indices),
             generations: GenerationMint::default(),
             now: DrawTick::from_count(0),
             dropped: DroppedBytes::default(),
@@ -94,7 +94,7 @@ impl LineCache {
             }
             placed
         };
-        let slot = self.recency.push_newest(Placed {
+        let slot = self.recency.push_newest(MeshUpload {
             mesh: mesh.downgrade(),
             address,
             span,
@@ -144,11 +144,11 @@ impl LineCache {
     pub(crate) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
         let points =
             (self.points).prepare(uploads, "line mesh page bytes", |device, capacity| {
-                gpu_pages::buffer(device, Held::Points, capacity)
+                gpu_pages::buffer(device, ShelfContents::Points, capacity)
             })?;
         let resource = "area mesh page bytes";
         let triangles = (self.triangles).prepare(uploads, resource, |device, capacity| {
-            gpu_pages::buffer(device, Held::Indices, capacity)
+            gpu_pages::buffer(device, ShelfContents::Indices, capacity)
         })?;
         Ok(points + triangles)
     }
@@ -172,12 +172,12 @@ impl LineCache {
         on_page(&self.triangles, self.at(place)?.triangles?)
     }
 
-    fn at(&self, place: LinePlace) -> Option<&Placed> {
+    fn at(&self, place: LinePlace) -> Option<&MeshUpload> {
         (self.recency.peek(place.slot)).filter(|placed| placed.generation == place.generation)
     }
 
     fn held(&self) -> u64 {
-        let entries = self.recency.len() * RecencyList::<Placed>::NODE_BYTES;
+        let entries = self.recency.len() * RecencyList::<MeshUpload>::NODE_BYTES;
         (self.points.bytes())
             .saturating_add(self.triangles.bytes())
             .saturating_add(entries as u64)
@@ -236,9 +236,9 @@ impl MemoryHolder for LineCache {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let held = self.held();
         while held.saturating_sub(self.held()) < need
@@ -251,7 +251,7 @@ impl MemoryHolder for LineCache {
             self.recency.release();
             self.by_address = FxHashMap::default();
         }
-        Evicted {
+        EvictionResult {
             bytes: held.saturating_sub(self.held()),
         }
     }

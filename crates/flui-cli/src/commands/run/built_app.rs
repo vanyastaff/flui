@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use flui_driver::Launch;
 
-use super::process_restart::{Built, build_staged};
+use super::process_restart::{StagedBuild, build_staged};
 use super::staged::Staging;
 use super::{
     BuildOf, application_target, desktop_build, launch, require_one_instance, select_unit,
@@ -43,7 +43,7 @@ pub(in crate::commands) struct BuiltApp {
     package: String,
     /// The directory of that package.
     directory: PathBuf,
-    built: Built,
+    built: StagedBuild,
     environment: Vec<(OsString, OsString)>,
     /// The directory of the project, which it is started in.
     root: PathBuf,

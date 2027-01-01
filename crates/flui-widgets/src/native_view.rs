@@ -129,7 +129,7 @@ impl std::fmt::Debug for NativeView {
 /// The state of a [`NativeView`]: the view the window made for it.
 pub struct NativeViewState {
     stands: SubtreeAnchor,
-    heard: Rc<Heard>,
+    heard: Rc<ViewChange>,
 }
 
 impl std::fmt::Debug for NativeViewState {
@@ -141,7 +141,7 @@ impl std::fmt::Debug for NativeViewState {
 }
 
 /// What the window's word of the view changes.
-struct Heard {
+struct ViewChange {
     /// Empty in a window that shows no such view.
     view: OnceCell<WindowNativeView>,
     /// The view's stop in the page's focus.
@@ -159,7 +159,7 @@ struct Heard {
     writer: WriterSource,
 }
 
-impl Heard {
+impl ViewChange {
     fn hear(&self, event: NativeViewEvent) {
         let on_event = self.on_event.borrow().clone();
         match event {
@@ -192,7 +192,7 @@ impl Heard {
 /// The keyboard is in one of two places the system keeps apart, the interface and the view, and
 /// the page's focus is on the view's stop while it is in the view. A view out of sight has none:
 /// its stop may have the page's focus, and the keyboard comes with the frame that shows the view.
-impl Heard {
+impl ViewChange {
     /// The page's focus came to the stop, or left it. A widget of the placeholder may have it,
     /// which is under the stop and no business of the view's.
     fn focus_moved(&self) {
@@ -261,12 +261,12 @@ fn open(
     ctx: &dyn LifecycleContext,
     source: &NativeViewSource,
     stands: &SubtreeAnchor,
-    heard: &Rc<Heard>,
+    heard: &Rc<ViewChange>,
 ) -> Result<WindowNativeView, NativeViewError> {
     let window = ctx.window().ok_or_else(|| {
         NativeViewError::Platform("the interface is shown in no window".to_owned())
     })?;
-    let heard: Weak<Heard> = Rc::downgrade(heard);
+    let heard: Weak<ViewChange> = Rc::downgrade(heard);
     let opened = window.open_native_view(source.clone(), stands.clone(), move |event| {
         if let Some(heard) = heard.upgrade() {
             heard.hear(event);
@@ -283,7 +283,7 @@ impl StatefulView for NativeView {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let stands = SubtreeAnchor::new();
-        let heard = Rc::new(Heard {
+        let heard = Rc::new(ViewChange {
             view: OnceCell::new(),
             stop: RefCell::new(self.stop()),
             has_keyboard: Cell::new(false),

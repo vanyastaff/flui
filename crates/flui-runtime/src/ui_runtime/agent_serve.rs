@@ -14,7 +14,7 @@
 //! # What a handler may leave
 //!
 //! The table names the one kind of hold a method plays through, sets or makes (ADR-0421 §3). Its
-//! handler is given that hold of the call's lease as [`Held`], and [`Held`] of [`hold::Nothing`] where
+//! handler is given that hold of the call's lease as [`LeaseHold`], and [`LeaseHold`] of [`hold::Nothing`] where
 //! the method leaves nothing: the dispatch compiles only when the kind the handler asks for is the
 //! one the table names.
 //!
@@ -66,7 +66,7 @@ use super::agent_environment;
 use super::agent_input;
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
-use super::agent_lease::{Held, Kind, hold};
+use super::agent_lease::{Kind, LeaseHold, hold};
 use super::agent_log;
 use crate::build_overlay::UnknownBuildState;
 use crate::presentation::PresentationState;
@@ -118,8 +118,8 @@ pub(super) struct ServeContext<'a, T, K = hold::Nothing> {
     /// failure, resumed once the request is answered.
     pub(super) caught: FirstPanic,
     /// The hold its row names, of the lease the call was asked through, and no other of it.
-    pub(super) held: Held<'a, K>,
-    /// That lease, whose end answers what the call parks. It opens no hold: a [`Held`] is made by
+    pub(super) held: LeaseHold<'a, K>,
+    /// That lease, whose end answers what the call parks. It opens no hold: a [`LeaseHold`] is made by
     /// the dispatch alone.
     pub(super) lease: LeaseId,
     /// The role the lease was opened in.
@@ -191,7 +191,7 @@ pub(super) trait Annotate: WindowMethod {
 pub(super) struct Annotations<'a, K> {
     presentation: &'a PresentationState,
     /// The hold the row names, of the lease the call was asked through.
-    held: Held<'a, K>,
+    held: LeaseHold<'a, K>,
 }
 
 impl Annotations<'_, hold::Overlay> {

@@ -7,7 +7,7 @@ use super::measuring::Mode;
 use crate::display_list::{ClipBox, DamageExtent, TransformRefusal};
 
 /// A bounded drawing under way on a canvas. It ends as this drops, so by a panic too.
-struct Bounded<'canvas> {
+struct BoundedDrawing<'canvas> {
     canvas: &'canvas mut Canvas,
     bound: DamageExtent,
     /// Where in the list its commands begin.
@@ -25,7 +25,7 @@ struct Bounded<'canvas> {
     drawn_blind: bool,
 }
 
-impl<'canvas> Bounded<'canvas> {
+impl<'canvas> BoundedDrawing<'canvas> {
     fn begin(canvas: &'canvas mut Canvas, bound: DamageExtent) -> Self {
         let saves = canvas.save_stack.len();
         Self {
@@ -53,7 +53,7 @@ impl<'canvas> Bounded<'canvas> {
     }
 }
 
-impl Drop for Bounded<'_> {
+impl Drop for BoundedDrawing<'_> {
     fn drop(&mut self) {
         if !self.stands() {
             return;
@@ -151,7 +151,7 @@ impl Canvas {
             self.refuse_non_finite_draw();
             return;
         }
-        let drawing = Bounded::begin(self, bound);
+        let drawing = BoundedDrawing::begin(self, bound);
         draw(&mut *drawing.canvas);
         debug_assert!(
             drawing.stands(),
@@ -170,7 +170,7 @@ impl Canvas {
 }
 
 #[cfg(debug_assertions)]
-impl Bounded<'_> {
+impl BoundedDrawing<'_> {
     /// Panics where a command of the drawing surely inks outside `bounds`.
     fn refuse_ink_outside(&self, bounds: Rect<f64>) {
         // Under a clip or a layer opened before the drawing, what leaves the bound may be hidden.

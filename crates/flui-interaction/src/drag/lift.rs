@@ -7,7 +7,9 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationId, PressId};
 use flui_platform::transfer::drag::{DragError, DragMoment, OsDragRequest};
 
-use super::escalation::{Decided, Offered, decide, leave_window, os_plan, os_request};
+use super::escalation::{
+    EscalationRequest, SessionOffer, decide, leave_window, os_plan, os_request,
+};
 use super::owner::{DragHandle, DragOwner, DragSession, DragStart, Siblings, admit_start};
 use super::sessions::{DragPhase, Entry, LiftAnswer, OsStart, SessionRef, Shared, WeakShared};
 use crate::binding::GestureBinding;
@@ -19,7 +21,7 @@ use crate::close::ClosePanic;
 pub struct PreparedDrag {
     shared: WeakShared,
     entry: Entry,
-    offered: Offered,
+    offered: SessionOffer,
 }
 
 impl std::fmt::Debug for PreparedDrag {
@@ -86,7 +88,7 @@ impl DragHandle {
         let Some(plan) = plan else {
             return Ok(None);
         };
-        let offered = Offered::try_new(&plan, key, &entry.data)?;
+        let offered = SessionOffer::try_new(&plan, key, &entry.data)?;
         Ok(Some(PreparedDrag {
             shared: Rc::downgrade(&shared),
             entry,
@@ -159,7 +161,7 @@ fn lift_running(
             return None;
         }
     };
-    let Decided {
+    let EscalationRequest {
         pending,
         tracker,
         parts,

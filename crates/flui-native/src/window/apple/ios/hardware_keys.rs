@@ -11,7 +11,7 @@ use objc2_ui_kit::UIPress;
 
 use super::FluiView;
 use crate::input::apple::ios_keys::KeyboardField;
-use crate::input::apple::ios_keys::{Fired, PressPhase};
+use crate::input::apple::ios_keys::{PressPhase, RepeatTick};
 use crate::owner::apple::ios::NativeOwner;
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
@@ -135,10 +135,10 @@ impl FluiView {
         let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
         let now = web_time::Instant::now();
         let fired = (self.ivars().hardware_keys.borrow_mut().held).fired(at, now, time);
-        if fired != Fired::Stale {
+        if fired != RepeatTick::Stale {
             self.arm_key_repeat();
         }
-        if let Fired::Repeat(event) = fired {
+        if let RepeatTick::Repeat(event) = fired {
             self.pin_for_native_callback();
             self.with_input_frame(|| {
                 self.delivery()

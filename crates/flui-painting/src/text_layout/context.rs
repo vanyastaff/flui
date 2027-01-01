@@ -8,7 +8,7 @@ use std::fmt;
 use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FontCollection;
-use crate::parley_text::Unpainted;
+use crate::parley_text::NoBrush;
 use crate::typography::{SharedText, TextStyle};
 
 /// How many moderate trims a loaded font file may go unused before one drops it.
@@ -39,13 +39,13 @@ pub struct TextContext {
     #[cfg(any(test, feature = "testing"))]
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
-    pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
+    pub(crate) layout_ctx: parley::LayoutContext<NoBrush>,
     /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
     /// that fits, and they stay for the next text.
-    pub(crate) working_layout: Option<Box<parley::Layout<Unpainted>>>,
+    pub(crate) working_layout: Option<Box<parley::Layout<NoBrush>>>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
-    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
+    pub(crate) style_scratch: Vec<parley::StyleProperty<'static, NoBrush>>,
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,

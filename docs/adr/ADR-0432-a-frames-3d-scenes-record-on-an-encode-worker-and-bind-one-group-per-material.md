@@ -81,7 +81,7 @@ pub(crate) trait SideRecording: Send + 'static {
 pub(crate) struct EncodeWorker<J: SideRecording> { /* tickets, in-flight count, thread */ }
 impl<J: SideRecording> EncodeWorker<J> {
     pub(crate) fn dispatch(&mut self, device: &wgpu::Device, recording: J) -> Result<Ticket, J>;
-    pub(crate) fn join(&mut self, ticket: Ticket) -> Result<Recorded<J>, CaughtPanic>;
+    pub(crate) fn join(&mut self, ticket: Ticket) -> Result<JoinedRecording<J>, CaughtPanic>;
 }
 ```
 

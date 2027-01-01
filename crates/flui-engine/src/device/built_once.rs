@@ -10,7 +10,7 @@ use crate::device::frame_errors;
 
 /// How a thread came by the object it asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Found {
+pub(crate) enum ObjectOrigin {
     /// It was there.
     Ready,
     /// Another thread was building it, and this one waited.
@@ -64,15 +64,15 @@ impl<T: Send> Drop for Turn<'_, T> {
 
 impl<T: Clone + Send> BuiltOnce<T> {
     /// The object, built by `build` where the place holds none.
-    pub(crate) fn get_or_build(&self, build: impl FnOnce() -> T) -> (T, Found) {
-        let mut found = Found::Ready;
+    pub(crate) fn get_or_build(&self, build: impl FnOnce() -> T) -> (T, ObjectOrigin) {
+        let mut found = ObjectOrigin::Ready;
         {
             let mut place = self.place.lock();
             loop {
                 match &*place {
                     Place::Holds(built) => return (built.clone(), found),
                     Place::Building => {
-                        found = Found::Awaited;
+                        found = ObjectOrigin::Awaited;
                         self.ended.wait(&mut place);
                         // Whoever waits for this thread sees the other get on.
                         crate::pulse::beat();
@@ -92,7 +92,7 @@ impl<T: Clone + Send> BuiltOnce<T> {
             turn.built = Some(built.clone());
         }
         drop(turn);
-        (built, Found::Built)
+        (built, ObjectOrigin::Built)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -130,14 +130,14 @@ impl<T: Clone + Send> BuiltOnce<T> {
 
 /// Objects found by what they are made from, each built once. A clone names the same table.
 #[derive(Debug)]
-pub(crate) struct Interned<K: Send, T: Send> {
+pub(crate) struct InternTable<K: Send, T: Send> {
     /// ADR-0323 §2's `handle`, held for a lookup and never while an object is built.
     places: Arc<CrossThreadMutex<Places<K, T>>>,
 }
 
 type Places<K, T> = FxHashMap<K, Arc<BuiltOnce<T>>>;
 
-impl<K: Send, T: Send> Clone for Interned<K, T> {
+impl<K: Send, T: Send> Clone for InternTable<K, T> {
     fn clone(&self) -> Self {
         Self {
             places: Arc::clone(&self.places),
@@ -145,7 +145,7 @@ impl<K: Send, T: Send> Clone for Interned<K, T> {
     }
 }
 
-impl<K: Send, T: Send> Default for Interned<K, T> {
+impl<K: Send, T: Send> Default for InternTable<K, T> {
     fn default() -> Self {
         Self {
             places: Arc::new(CrossThreadMutex::new(FxHashMap::default())),
@@ -153,15 +153,15 @@ impl<K: Send, T: Send> Default for Interned<K, T> {
     }
 }
 
-impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
+impl<K: Eq + Hash + Send, T: Clone + Send> InternTable<K, T> {
     /// The object made from `key`, built by `build` the first time any thread asks for it.
     ///
     /// A key whose object the device refused goes with it: the keys of what is made from a
     /// refused part name that part, and each try makes another.
-    pub(crate) fn get_or_build(&self, key: K, build: impl FnOnce() -> T) -> (T, Found) {
+    pub(crate) fn get_or_build(&self, key: K, build: impl FnOnce() -> T) -> (T, ObjectOrigin) {
         let place = Arc::clone(self.places.lock().entry(key).or_default());
         let answer = place.get_or_build(build);
-        if answer.1 == Found::Built && place.is_empty() {
+        if answer.1 == ObjectOrigin::Built && place.is_empty() {
             drop(place);
             // One held by a thread that waits for it, or builds, stays.
             let unused: Vec<_> = self
@@ -222,7 +222,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::{BuiltOnce, Found, Interned};
+    use super::{BuiltOnce, InternTable, ObjectOrigin};
     use crate::{device::domain::DeviceDomain, pulse::Pulse, tests::support};
 
     /// The threads that asked meanwhile come to their wait for the one that builds.
@@ -249,7 +249,7 @@ mod tests {
     /// ```
     #[test]
     fn threads_that_ask_for_one_pipeline_get_the_one_that_was_built() {
-        let table = Interned::<&str, u32>::default();
+        let table = InternTable::<&str, u32>::default();
         let builds = AtomicU32::new(0);
         let together = Barrier::new(4);
         let answers = thread::scope(|threads| {
@@ -266,9 +266,14 @@ mod tests {
             asking.map(|thread| thread.join().expect("no build panics"))
         });
         assert_eq!(answers.map(|(object, _)| object), [10; 4]);
-        let built = answers.iter().filter(|(_, found)| *found == Found::Built);
+        let built = answers
+            .iter()
+            .filter(|(_, found)| *found == ObjectOrigin::Built);
         assert_eq!(built.count(), 1, "{answers:?}");
-        assert_eq!(table.get_or_build("pipeline", || 0), (10, Found::Ready));
+        assert_eq!(
+            table.get_or_build("pipeline", || 0),
+            (10, ObjectOrigin::Ready)
+        );
     }
 
     /// wgpu hands out an invalid pipeline where the device refused it. The thread that built it
@@ -290,21 +295,27 @@ mod tests {
             support::refused_allocation(&device);
             "refused"
         });
-        assert_eq!(refused, ("refused", Found::Built));
+        assert_eq!(refused, ("refused", ObjectOrigin::Built));
         assert_eq!(place.get(), None);
-        assert_eq!(place.get_or_build(|| "whole"), ("whole", Found::Built));
-        assert_eq!(place.get_or_build(|| "late"), ("whole", Found::Ready));
+        assert_eq!(
+            place.get_or_build(|| "whole"),
+            ("whole", ObjectOrigin::Built)
+        );
+        assert_eq!(
+            place.get_or_build(|| "late"),
+            ("whole", ObjectOrigin::Ready)
+        );
     }
 
     /// A layout or a module the device refuses is another handle at each try, and what is made
     /// from it has a key of its own: a table that kept those keys would grow with every try.
     ///
-    /// Red-check: leave the empty places in `Interned::get_or_build` and there are
+    /// Red-check: leave the empty places in `InternTable::get_or_build` and there are
     /// three; take every place that is empty and the thread that waits builds a
     /// pipeline nobody finds.
     /// ```diff
     /// src/device/built_once.rs
-    /// -        if answer.1 == Found::Built && place.is_empty() {
+    /// -        if answer.1 == ObjectOrigin::Built && place.is_empty() {
     /// +        if false {
     /// ```
     /// ```diff
@@ -316,13 +327,13 @@ mod tests {
     fn a_refused_object_leaves_no_key_behind() {
         let (device, queue) = support::noop_device_and_queue();
         let _domain = DeviceDomain::new(Arc::clone(&device), queue);
-        let table = Interned::<u32, u32>::default();
+        let table = InternTable::<u32, u32>::default();
         for refused in 0..3 {
             let (_, found) = table.get_or_build(refused, || {
                 support::refused_allocation(&device);
                 refused
             });
-            assert_eq!(found, Found::Built);
+            assert_eq!(found, ObjectOrigin::Built);
         }
         assert!(table.places.lock().is_empty());
 
@@ -331,8 +342,8 @@ mod tests {
             support::refused_allocation(&device);
             8
         });
-        assert_eq!(awaited.get_or_build(|| 7), (7, Found::Built));
-        assert_eq!(table.get_or_build(7, || 0), (7, Found::Ready));
+        assert_eq!(awaited.get_or_build(|| 7), (7, ObjectOrigin::Built));
+        assert_eq!(table.get_or_build(7, || 0), (7, ObjectOrigin::Ready));
     }
 
     /// A build that unwinds leaves its place to the next that asks, one that waits for it
@@ -357,7 +368,7 @@ mod tests {
                 assert!(unwound.is_err());
             });
             begun.recv().expect("the build begins");
-            assert_eq!(place.get_or_build(|| 2), (2, Found::Built));
+            assert_eq!(place.get_or_build(|| 2), (2, ObjectOrigin::Built));
         });
         assert_eq!(place.get(), Some(2));
     }
@@ -390,7 +401,7 @@ mod tests {
                 begun.recv().expect("the build begins");
                 place.get_or_build(|| ()).1
             });
-            let waited = found == Found::Awaited;
+            let waited = found == ObjectOrigin::Awaited;
             assert_eq!(own.beat_since(asked), waited);
             waited
         });

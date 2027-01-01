@@ -11,7 +11,7 @@ use x11rb::NONE;
 use x11rb::errors::{ReplyError, ReplyOrIdError};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, SelectionRequestEvent};
 
-use super::super::connection::{Replied, reply_within};
+use super::super::connection::{ReplyOutcome, reply_within};
 use super::Selections;
 use super::report::Diagnostic;
 use super::representation::Representation;
@@ -99,12 +99,12 @@ impl Selections {
             2 * MAX_CONVERSIONS,
         )?;
         let pairs = match reply_within(&self.connection, cookie) {
-            Ok(Replied::Reply(pairs)) => pairs,
-            Ok(Replied::Late) => {
+            Ok(ReplyOutcome::Reply(pairs)) => pairs,
+            Ok(ReplyOutcome::Late) => {
                 self.diagnostics.push(Diagnostic::ServerLate);
                 return Ok(Err(NotHeard::Refused));
             }
-            Ok(Replied::Stopping) => return Ok(Err(NotHeard::Refused)),
+            Ok(ReplyOutcome::Stopping) => return Ok(Err(NotHeard::Refused)),
             Err(ReplyError::X11Error(error)) => return Ok(Err(NotHeard::by(&error))),
             Err(ReplyError::ConnectionError(error)) => return Err(error.into()),
         };

@@ -92,7 +92,7 @@ impl Spans {
 
 /// What the pages of one shelf hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Held {
+pub(crate) enum ShelfContents {
     /// The pieces of tiles.
     Pieces,
     /// The corners of tiles.
@@ -104,7 +104,7 @@ pub(crate) enum Held {
     Points,
 }
 
-impl Held {
+impl ShelfContents {
     /// The bytes of one element.
     pub(crate) const fn each(self) -> u32 {
         match self {
@@ -181,7 +181,7 @@ pub(crate) enum PageGpu {
 
 impl PageGpu {
     /// Writes `bytes`, elements of `held`, into the page from element `start` on.
-    fn write(&self, held: Held, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
+    fn write(&self, held: ShelfContents, queue: &wgpu::Queue, start: u32, bytes: &[u8]) {
         match self {
             Self::Sheet { texture, .. } => write_texels(queue, texture, start, bytes),
             Self::Buffer(buffer) => {
@@ -205,7 +205,7 @@ struct Page {
 }
 
 impl Page {
-    fn bytes(&self, held: Held) -> u64 {
+    fn bytes(&self, held: ShelfContents) -> u64 {
         u64::from(self.spans.capacity) * u64::from(held.each())
     }
 
@@ -213,7 +213,7 @@ impl Page {
     /// that took.
     fn make(
         &mut self,
-        held: Held,
+        held: ShelfContents,
         uploads: &mut PageUploads<'_>,
         resource: &'static str,
         make: impl Fn(&wgpu::Device, u32) -> PageGpu,
@@ -246,7 +246,7 @@ impl Span {
 /// The pages of one kind.
 #[derive(Debug)]
 pub(crate) struct Shelf {
-    held: Held,
+    held: ShelfContents,
     pages: Vec<Option<Page>>,
     /// The bytes staged in the pages.
     staged: u64,
@@ -255,7 +255,7 @@ pub(crate) struct Shelf {
 }
 
 impl Shelf {
-    pub(crate) const fn new(held: Held) -> Self {
+    pub(crate) const fn new(held: ShelfContents) -> Self {
         Self {
             held,
             pages: Vec::new(),
@@ -421,8 +421,8 @@ impl Shelf {
 }
 
 /// A page of buffer that holds `capacity` elements of `held`.
-pub(crate) fn buffer(device: &wgpu::Device, held: Held, capacity: u32) -> PageGpu {
-    let usage = if held == Held::Indices {
+pub(crate) fn buffer(device: &wgpu::Device, held: ShelfContents, capacity: u32) -> PageGpu {
+    let usage = if held == ShelfContents::Indices {
         wgpu::BufferUsages::INDEX
     } else {
         wgpu::BufferUsages::VERTEX
@@ -438,7 +438,7 @@ pub(crate) fn buffer(device: &wgpu::Device, held: Held, capacity: u32) -> PageGp
 /// Writes `bytes`, whole texels, into `sheet` from texel `start` on, row
 /// after row.
 fn write_texels(queue: &wgpu::Queue, sheet: &wgpu::Texture, start: u32, bytes: &[u8]) {
-    let each = Held::Pieces.each();
+    let each = ShelfContents::Pieces.each();
     let (mut at, mut rest) = (start, bytes);
     while !rest.is_empty() {
         let texels = rest.len() as u32 / each;
@@ -502,18 +502,27 @@ mod tests {
 
     #[test]
     fn pages_double_until_they_stay_and_hold_what_is_larger_than_their_step() {
-        let first = Held::Vertices.first_capacity();
-        assert_eq!(Held::Vertices.capacity_for(1, 0), Some(first));
-        assert_eq!(Held::Vertices.capacity_for(1, 3), Some(first << 3));
-        let largest = Held::Vertices.largest_capacity();
-        assert_eq!(Held::Vertices.capacity_for(1, 40), Some(first << DOUBLINGS));
-        assert_eq!(Held::Vertices.capacity_for(first + 1, 0), Some(first + 1));
-        assert_eq!(Held::Vertices.capacity_for(largest, 0), Some(largest));
+        let first = ShelfContents::Vertices.first_capacity();
+        assert_eq!(ShelfContents::Vertices.capacity_for(1, 0), Some(first));
+        assert_eq!(ShelfContents::Vertices.capacity_for(1, 3), Some(first << 3));
+        let largest = ShelfContents::Vertices.largest_capacity();
+        assert_eq!(
+            ShelfContents::Vertices.capacity_for(1, 40),
+            Some(first << DOUBLINGS)
+        );
+        assert_eq!(
+            ShelfContents::Vertices.capacity_for(first + 1, 0),
+            Some(first + 1)
+        );
+        assert_eq!(
+            ShelfContents::Vertices.capacity_for(largest, 0),
+            Some(largest)
+        );
         assert!(largest > first << DOUBLINGS, "a long path has its own page");
-        assert_eq!(Held::Vertices.capacity_for(largest + 1, 0), None);
+        assert_eq!(ShelfContents::Vertices.capacity_for(largest + 1, 0), None);
         // A sheet is whole rows.
         assert_eq!(
-            Held::Pieces.capacity_for(2 * SHEET_WIDTH + 1, 0),
+            ShelfContents::Pieces.capacity_for(2 * SHEET_WIDTH + 1, 0),
             Some(3 * SHEET_WIDTH)
         );
     }
@@ -533,12 +542,12 @@ mod tests {
 
     #[test]
     fn a_shelf_counts_what_is_free_in_its_pages() {
-        let mut shelf = Shelf::new(Held::Indices);
+        let mut shelf = Shelf::new(ShelfContents::Indices);
         let mut dropped = DroppedBytes::default();
         assert_eq!(shelf.free_bytes(), 0);
         let first = shelf.place(&[0; 12]).expect("room for three");
         let _second = shelf.place(&[0; 40]).expect("room for ten");
-        let page = u64::from(Held::Indices.first_capacity()) * 4;
+        let page = u64::from(ShelfContents::Indices.first_capacity()) * 4;
         assert_eq!(shelf.free_bytes(), page - 52);
         shelf.release(first, &mut dropped);
         assert_eq!(shelf.free_bytes(), page - 40);

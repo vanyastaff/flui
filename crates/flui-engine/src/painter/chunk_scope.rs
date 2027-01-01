@@ -163,7 +163,7 @@ impl FramePainter {
         policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
         use crate::record::cache::{
-            Admission, AmbientKey, CachePolicy, CaptureWindow, Kept, RasterKey,
+            Admission, AmbientKey, CachePolicy, CachedRecording, CaptureWindow, RasterKey,
         };
         self.capture_window = None;
         if policy == CachePolicy::Bypass
@@ -191,13 +191,13 @@ impl FramePainter {
         // Whether the chunk is captured now, whatever its admission says.
         let mut again = false;
         let kept = match self.recording_cache.kept(&key, shown, origin) {
-            Kept::Here(recording) => Some(recording),
-            Kept::Nothing => None,
+            CachedRecording::Here(recording) => Some(recording),
+            CachedRecording::Nothing => None,
             // It stands at two places of this frame further apart than a window:
             // the recording stays the first one's.
-            Kept::Elsewhere { drawn: true } => return self.record_settled(None),
+            CachedRecording::Elsewhere { drawn: true } => return self.record_settled(None),
             // It scrolled out of its window, and is drawn frame after frame.
-            Kept::Elsewhere { drawn: false } => {
+            CachedRecording::Elsewhere { drawn: false } => {
                 self.recording_cache.remove(&key);
                 again = true;
                 None

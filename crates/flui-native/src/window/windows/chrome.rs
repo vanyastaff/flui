@@ -140,7 +140,7 @@ pub(crate) const AUTO_HIDE_BAR_REVEAL: i32 = 2;
 
 /// A maximized window, as `WM_NCCALCSIZE` measures its client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Maximized {
+pub(crate) struct MaximizedFrame {
     /// How far the window hangs its frame off the monitor on each side: the
     /// sizing frame's thickness at the window's DPI.
     pub(crate) frame_overhang: i32,
@@ -157,15 +157,15 @@ pub(crate) struct Maximized {
 /// the caption and the top border go, so the client reaches the window's top.
 ///
 /// A maximized window's client is the work area: it hangs its frame off the
-/// monitor by [`Maximized::frame_overhang`], so its client starts that far
+/// monitor by [`MaximizedFrame::frame_overhang`], so its client starts that far
 /// down, and it stands [`AUTO_HIDE_BAR_REVEAL`] back from each edge that
 /// holds an auto-hide app bar, so the bar can still be revealed there.
 pub(crate) const fn app_title_bar_client(
     proposed: Edges,
     defaulted: Edges,
-    maximized: Option<Maximized>,
+    maximized: Option<MaximizedFrame>,
 ) -> Edges {
-    let Some(Maximized {
+    let Some(MaximizedFrame {
         frame_overhang,
         auto_hide,
     }) = maximized
@@ -375,7 +375,7 @@ mod tests {
             bottom: 1080,
         };
         let maximized = |auto_hide| {
-            Some(Maximized {
+            Some(MaximizedFrame {
                 frame_overhang: 8,
                 auto_hide,
             })

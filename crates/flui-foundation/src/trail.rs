@@ -521,7 +521,7 @@ macro_rules! mark {
 pub fn __mark(text: fmt::Arguments<'_>) {
     let place = Location::caller();
     // Written before the event: a subscriber takes text, and no value's `Debug` runs inside it.
-    let text = Bounded::write(|out| out.write_fmt(text));
+    let text = BoundedText::write(|out| out.write_fmt(text));
     tracing::info!(target: MARK_TARGET, at = %place, "{text}");
 }
 
@@ -530,7 +530,7 @@ pub fn __mark(text: fmt::Arguments<'_>) {
 #[track_caller]
 pub fn __mark_values(values: &[(&str, &dyn fmt::Debug)]) {
     let place = Location::caller();
-    let text = Bounded::write(|out| {
+    let text = BoundedText::write(|out| {
         for (at, (name, value)) in values.iter().enumerate() {
             let comma = if at == 0 { "" } else { ", " };
             write!(out, "{comma}{name} = {value:?}")?;
@@ -542,9 +542,9 @@ pub fn __mark_values(values: &[(&str, &dyn fmt::Debug)]) {
 
 /// Text cut at [`MARK_TEXT_BYTES`]: past it the writer refuses, so a value as large as a document
 /// is not written out to be thrown away.
-struct Bounded(String);
+struct BoundedText(String);
 
-impl Bounded {
+impl BoundedText {
     fn write(text: impl FnOnce(&mut Self) -> fmt::Result) -> String {
         let mut out = Self(String::new());
         // The one refusal is the bound's, said by the mark after the text; a value whose `Debug`
@@ -556,7 +556,7 @@ impl Bounded {
     }
 }
 
-impl fmt::Write for Bounded {
+impl fmt::Write for BoundedText {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let room = MARK_TEXT_BYTES.saturating_sub(self.0.len());
         if text.len() <= room {
@@ -571,7 +571,7 @@ impl fmt::Write for Bounded {
 /// `text` as a mark keeps it: whole, or cut at [`MARK_TEXT_BYTES`].
 #[must_use]
 pub fn mark_text(text: fmt::Arguments<'_>) -> String {
-    Bounded::write(|out| out.write_fmt(text))
+    BoundedText::write(|out| out.write_fmt(text))
 }
 
 #[cfg(test)]

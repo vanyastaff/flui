@@ -131,12 +131,12 @@ pub(super) fn first_responder_in(view: &UIView) -> Option<Retained<UIView>> {
 
 /// Has the views moved at once until it is dropped, inside a rotation's animation too: the hole is
 /// where the frame has it from the start.
-struct Unanimated {
+struct AnimationSuppressor {
     were_enabled: bool,
     main: MainThreadMarker,
 }
 
-impl Unanimated {
+impl AnimationSuppressor {
     fn new(main: MainThreadMarker) -> Self {
         let were_enabled = UIView::areAnimationsEnabled(main);
         UIView::setAnimationsEnabled(false, main);
@@ -144,7 +144,7 @@ impl Unanimated {
     }
 }
 
-impl Drop for Unanimated {
+impl Drop for AnimationSuppressor {
     fn drop(&mut self) {
         UIView::setAnimationsEnabled(self.were_enabled, self.main);
     }
@@ -283,7 +283,7 @@ impl WindowViews {
     /// Answers [`SurfaceTarget::native_views_settled`](flui_platform::SurfaceTarget), in the
     /// transaction the frame was presented in.
     pub(super) fn settled(&self, presented: bool) {
-        let _at_once = Unanimated::new(self.window.root.mtm());
+        let _at_once = AnimationSuppressor::new(self.window.root.mtm());
         self.window.view.native_views_settled();
         if presented {
             // They keep the last picture on the screen, and with it what a view is to show through.

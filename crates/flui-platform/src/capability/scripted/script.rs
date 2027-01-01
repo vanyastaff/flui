@@ -241,7 +241,7 @@ struct ScriptCell<R: fmt::Debug + 'static, A: 'static> {
 
 /// A request the script has not answered yet: the request, and the resolver
 /// it is answered through.
-struct Held<R, A> {
+struct PendingRequest<R, A> {
     request: Rc<R>,
     resolver: Resolver<A>,
 }
@@ -254,9 +254,9 @@ struct Due<R, A> {
 }
 
 /// The one owner of what the script holds (see [`Pending`]).
-type Requests<R, A> = Pending<EntryId, Held<R, A>, Due<R, A>>;
-type RequestEvent<R, A> = Event<EntryId, Held<R, A>, Due<R, A>>;
-type RequestEffect<R, A> = Effect<EntryId, Held<R, A>, Due<R, A>>;
+type Requests<R, A> = Pending<EntryId, PendingRequest<R, A>, Due<R, A>>;
+type RequestEvent<R, A> = Event<EntryId, PendingRequest<R, A>, Due<R, A>>;
+type RequestEffect<R, A> = Effect<EntryId, PendingRequest<R, A>, Due<R, A>>;
 
 struct ScriptState<R, A> {
     steps: VecDeque<Step<R, A>>,
@@ -610,7 +610,7 @@ where
         }
         let mut first = FirstPanic::new();
         if let Some((id, request)) =
-            self.start_answering(Event::Arrived(id, Held { request, resolver }))
+            self.start_answering(Event::Arrived(id, PendingRequest { request, resolver }))
         {
             let _ = contained(&mut first, |first| self.answer_request(id, request, first));
         }
@@ -650,14 +650,14 @@ where
         id: EntryId,
         first: &mut FirstPanic,
         run: impl FnOnce() -> T,
-    ) -> Ran<T> {
+    ) -> CodeRunOutcome<T> {
         let outcome = first.contain(run);
         match (self.is_answering(id), outcome) {
-            (true, Some(value)) => Ran::Done(value),
-            (true, None) => Ran::Panicked,
+            (true, Some(value)) => CodeRunOutcome::Done(value),
+            (true, None) => CodeRunOutcome::Panicked,
             (false, outcome) => {
                 first.retire(outcome);
-                Ran::Withdrawn
+                CodeRunOutcome::Withdrawn
             }
         }
     }
@@ -674,7 +674,7 @@ where
     fn drop_while_answering<T>(&self, id: EntryId, first: &mut FirstPanic, value: T) -> bool {
         !matches!(
             self.while_answering(id, first, || drop(value)),
-            Ran::Withdrawn
+            CodeRunOutcome::Withdrawn
         )
     }
 
@@ -704,12 +704,12 @@ where
             match (still_asked, accepted) {
                 // Withdrawn by the matcher or by its clone's drop: the
                 // matcher's step is not used up.
-                (false, _) | (_, Ran::Withdrawn) => {
+                (false, _) | (_, CodeRunOutcome::Withdrawn) => {
                     let _ = self.drop_while_answering(id, first, candidates);
                     return false;
                 }
-                (true, Ran::Done(false)) => {}
-                (true, Ran::Done(true)) => {
+                (true, CodeRunOutcome::Done(false)) => {}
+                (true, CodeRunOutcome::Done(true)) => {
                     let step = {
                         let mut state = self.cell.state.borrow_mut();
                         let position = state.steps.iter().position(|step| step.id == step_id);
@@ -735,7 +735,7 @@ where
                         return self.answer(id, request, answer, first);
                     }
                 }
-                (true, Ran::Panicked) => {
+                (true, CodeRunOutcome::Panicked) => {
                     if self.drop_while_answering(id, first, candidates) {
                         self.keep_for_test(id);
                     }
@@ -748,13 +748,13 @@ where
             let value = self.while_answering(id, first, || otherwise(request));
             let still_asked = self.drop_while_answering(id, first, otherwise);
             return match (still_asked, value) {
-                (true, Ran::Done(value)) => self.finish(id, value, first),
-                (true, Ran::Panicked) => {
+                (true, CodeRunOutcome::Done(value)) => self.finish(id, value, first),
+                (true, CodeRunOutcome::Panicked) => {
                     self.keep_for_test(id);
                     false
                 }
                 // Withdrawn by the standing answer or by its clone's drop.
-                (false, value) | (_, value @ Ran::Withdrawn) => {
+                (false, value) | (_, value @ CodeRunOutcome::Withdrawn) => {
                     let _ = self.drop_while_answering(id, first, value);
                     false
                 }
@@ -803,8 +803,8 @@ where
     /// piece of the test's code runs contained: the observers, the value's
     /// `Drop` (the resolver drops it when its completion is gone) and the
     /// request's.
-    fn deliver(&self, held: Held<R, A>, value: A, first: &mut FirstPanic) {
-        let Held { request, resolver } = held;
+    fn deliver(&self, held: PendingRequest<R, A>, value: A, first: &mut FirstPanic) {
+        let PendingRequest { request, resolver } = held;
         let observers = self.cell.state.borrow().observers.clone();
         for observe in observers {
             first.contain(|| observe(&request, Some(&value)));
@@ -817,7 +817,7 @@ where
     }
 
     /// End the request unanswered, after every observer heard it.
-    fn end_unanswered(&self, held: Held<R, A>, first: &mut FirstPanic) {
+    fn end_unanswered(&self, held: PendingRequest<R, A>, first: &mut FirstPanic) {
         let observers = self.cell.state.borrow().observers.clone();
         for observe in observers {
             first.contain(|| observe(&held.request, None));
@@ -903,12 +903,12 @@ where
             Reply::Value(value) => self.finish(id, value, first),
             Reply::Computed(compute) => {
                 match self.while_answering(id, first, || compute(request)) {
-                    Ran::Done(value) => self.finish(id, value, first),
-                    Ran::Panicked => {
+                    CodeRunOutcome::Done(value) => self.finish(id, value, first),
+                    CodeRunOutcome::Panicked => {
                         self.keep_for_test(id);
                         false
                     }
-                    Ran::Withdrawn => false,
+                    CodeRunOutcome::Withdrawn => false,
                 }
             }
             Reply::Abandon => {
@@ -921,7 +921,7 @@ where
 
 /// What became of one piece of the test's code run while a request's answer
 /// was made ([`Script::while_answering`]).
-enum Ran<T> {
+enum CodeRunOutcome<T> {
     /// It returned this, and the request is still being answered.
     Done(T),
     /// It panicked (the panic is kept), and the request is still being

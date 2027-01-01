@@ -27,7 +27,7 @@ use crate::input::assembly::{
     NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime, decode,
 };
 use crate::input::control_click::ControlClick;
-use crate::input::keys::{Followed, LostUnderCommand};
+use crate::input::keys::{KeyEffect, LostUnderCommand};
 use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
 use flui_platform::DispatchEventResult;
 use icu_normalizer::{ComposingNormalizerBorrowed, properties::CanonicalCombiningClassMapBorrowed};
@@ -231,9 +231,9 @@ impl CanvasKeys for KeyRoute {
         }
         let followed = match (&self.lost_under_command, &input) {
             (Some(lost), PlatformInput::Keyboard(key)) => lost.borrow_mut().follow(key),
-            _ => Followed::After(Vec::new()),
+            _ => KeyEffect::After(Vec::new()),
         };
-        let Followed::After(owed) = followed else {
+        let KeyEffect::After(owed) = followed else {
             return;
         };
         for release in owed {

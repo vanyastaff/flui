@@ -131,7 +131,7 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test
   reads it.
 - **Shape, second task.** `SliverParts` lands with every lazy sliver `main` has:
-  `RenderSliverCarousel` moves from its private `Shown` table, and `RenderSliverList`,
+  `RenderSliverCarousel` moves from its private table of shown items, and `RenderSliverList`,
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
   `PinnedChildren::is_pinned_slot` in `paint` and `hit_test`. Each announces the slots
   `PinnedChildren::lay_out` lays out on its pass; `slots`, `is_pinned_slot` and `clear_slots` are
@@ -956,7 +956,7 @@ test that rules it out; R12 lists the tests.
    nothing: the binding refuses it before it is a contact, as it does a down refused for
    identities or the pointer cap. A hit test the tree could not answer builds no record.
    `PointerSequences` removes a route in three functions, `detach`, `drain` and `admit` when
-   it replaces one, and each hands the route out only through `Removed::end`, which commits
+   it replaces one, and each hands the route out only through `RemovedRoute::end`, which commits
    how the contact ended; the removers and `end` are `#[must_use]`, and a value bound and
    dropped is what the table test, one row per caller, is for. In a close the regions are one
    step of `retire_closed`, after the arena's drain and in its mode: a close that preserves a

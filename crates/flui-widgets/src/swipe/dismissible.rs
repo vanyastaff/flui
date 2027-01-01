@@ -44,7 +44,7 @@ use flui_view::{
 use flui_view::{KeepAliveHandle, KeepAliveLease};
 
 use super::row::{
-    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, Uncovered, nothing_behind,
+    ContactOrigin, OutWatch, RowGeometry, Stop, UncoverWatch, UncoveredEdge, nothing_behind,
 };
 use crate::interaction::{CommandHandle, ContactAdmission, GestureAlternatives};
 use crate::scroll::{
@@ -1055,9 +1055,9 @@ impl DismissibleState {
             .boxed();
         // Mounted while the card is away from rest, rebuilt when it crosses
         // to the other side; the slide itself rebuilds nothing.
-        let background = match Uncovered::at(controller.offset()) {
-            Some(Uncovered::Leading) => view.background.clone(),
-            Some(Uncovered::Trailing) => view
+        let background = match UncoveredEdge::at(controller.offset()) {
+            Some(UncoveredEdge::Leading) => view.background.clone(),
+            Some(UncoveredEdge::Trailing) => view
                 .secondary_background
                 .clone()
                 .or_else(|| view.background.clone()),

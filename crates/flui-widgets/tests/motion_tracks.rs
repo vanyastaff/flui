@@ -509,7 +509,7 @@ pub(crate) fn a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown
 /// drawn.
 /// ```diff
 /// /crates/flui-objects/src/proxy/animated_opacity.rs
-/// -        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
+/// -        .skip_paint(|node| OpacityPaint::of(node.opacity.reading()) == OpacityPaint::Nothing)
 /// +        .skip_paint(|node| *node.opacity.value() == 0.0)
 /// ```
 /// ```diff

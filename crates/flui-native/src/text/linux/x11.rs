@@ -42,7 +42,7 @@ use web_time::Instant;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{self, ConnectionExt as _, NotifyDetail, NotifyMode};
 
-use super::input_context::{ANSWER_TIMEOUT, KeyHold, Told, chars_before, deletion};
+use super::input_context::{ANSWER_TIMEOUT, KeyHold, SentSurroundingText, chars_before, deletion};
 use super::text_input::{ChangeCause, ContentType, LastWord, TextInputClient, TextInputWire};
 use crate::executor::NativeExecutor;
 use crate::host::Text;
@@ -61,7 +61,7 @@ mod xim;
 #[cfg(feature = "testing")]
 pub(crate) use self::xim::server_bytes_decode_or_are_refused;
 
-use bus::{Bus, ContextId, Heard, Reach, Request};
+use bus::{Bus, BusEvent, ContextId, Reach, Request};
 use fence::Fences;
 
 /// How soon what the bus had no room for is sent again.
@@ -148,9 +148,9 @@ type Locate = Box<dyn Fn(Bounds<f64>) -> Option<(i32, i32, i32, i32)>>;
 
 /// What a window's client states of its field and the bus has not taken yet, in order.
 #[derive(Debug, Default)]
-struct Stated(VecDeque<Request>);
+struct PendingFieldState(VecDeque<Request>);
 
-impl Stated {
+impl PendingFieldState {
     /// Add `request`, in place of the one before that it makes old: the last of its
     /// kind is all the input method needs, so these are a few however long the bus is
     /// behind.
@@ -178,9 +178,9 @@ struct BusWire {
     /// What the client stated since its last `commit`, behind what the bus had no
     /// room for then, which the owner sends again in its turn. Until the daemon
     /// answers a focus among them, what it sends stays the field's before.
-    stated: RefCell<Stated>,
+    stated: RefCell<PendingFieldState>,
     /// The surrounding text last stated, which a deletion counts in.
-    told: RefCell<Told>,
+    told: RefCell<SentSurroundingText>,
     /// The input method's preedit as it last sent it, which every batch
     /// states again: a commit or a deletion leaves it as it was.
     preedit: RefCell<(String, i32)>,
@@ -215,7 +215,7 @@ impl BusWire {
     fn send(&self) {
         let mut stated = self.stated.borrow_mut();
         if self.lost.get() {
-            *stated = Stated::default();
+            *stated = PendingFieldState::default();
         }
         self.bus.send_all(self.context.get(), &mut stated.0);
     }
@@ -271,7 +271,7 @@ impl TextInputWire for BusWire {
 
     fn set_surrounding_text(&self, text: &str, cursor: usize, anchor: usize) {
         let (cursor_chars, anchor_chars) = (chars_before(text, cursor), chars_before(text, anchor));
-        *self.told.borrow_mut() = Told {
+        *self.told.borrow_mut() = SentSurroundingText {
             text: text.to_owned(),
             cursor,
             anchor,
@@ -381,7 +381,7 @@ fn locate(
 // ============================================================================
 
 /// A window as the input method reaches it.
-struct Attached {
+struct AttachedWindow {
     window: WindowRef,
     text: Rc<WindowText>,
     wire: Rc<BusWire>,
@@ -390,7 +390,7 @@ struct Attached {
 }
 
 struct Ime {
-    windows: Vec<Attached>,
+    windows: Vec<AttachedWindow>,
     hold: KeyHold<X11Key>,
     /// The window with the keyboard's focus.
     focused: Option<WindowId>,
@@ -398,15 +398,15 @@ struct Ime {
 }
 
 impl Ime {
-    fn by_xid(&self, xid: xproto::Window) -> Option<&Attached> {
+    fn by_xid(&self, xid: xproto::Window) -> Option<&AttachedWindow> {
         self.windows.iter().find(|held| held.window.xid == xid)
     }
 
-    fn by_id(&self, id: WindowId) -> Option<&Attached> {
+    fn by_id(&self, id: WindowId) -> Option<&AttachedWindow> {
         self.windows.iter().find(|held| held.window.id == id)
     }
 
-    fn by_context(&self, context: ContextId) -> Option<&Attached> {
+    fn by_context(&self, context: ContextId) -> Option<&AttachedWindow> {
         self.windows
             .iter()
             .find(|held| held.wire.context.get() == context)
@@ -600,7 +600,7 @@ impl X11Ime {
             // The keys the old context still holds go as typed too.
             ime.hold.release_where(|key| key.window.id == id);
             wire.fences.settle();
-            wire.stated.replace(Stated::default());
+            wire.stated.replace(PendingFieldState::default());
             wire.forget_preedit();
             Some((old, next, wire, client))
         });
@@ -630,9 +630,9 @@ impl X11Ime {
     }
 
     /// Apply what the bus heard, taken at `now`.
-    fn apply(&self, heard: Heard, now: Instant, failure: &mut FirstPanic) {
+    fn apply(&self, heard: BusEvent, now: Instant, failure: &mut FirstPanic) {
         let context = heard.context();
-        if let Heard::Spilled(_) = heard {
+        if let BusEvent::Spilled(_) = heard {
             // The context's stream has a gap: it goes as one that left a key
             // unanswered.
             let window = self.ime(|ime| ime.by_context(context).map(|held| held.window.id));
@@ -644,7 +644,7 @@ impl X11Ime {
         let mut forward = None;
         let target = self.ime(|ime| {
             match &heard {
-                Heard::Forward(_, key) => {
+                BusEvent::Forward(_, key) => {
                     // A key the input method sends while it decides on one
                     // the window typed is that key's effect: it is typed,
                     // and the key it answers counts as taken however the
@@ -663,7 +663,7 @@ impl X11Ime {
                     }
                     return None;
                 }
-                Heard::Answer(_, ticket, taken) => {
+                BusEvent::Answer(_, ticket, taken) => {
                     // A key the input method took before it answered the
                     // field's last focus made its edit for the field
                     // before, which reached none (a Tab it let through
@@ -677,7 +677,7 @@ impl X11Ime {
                         .answer(*ticket, *taken && (current || forwarded), now);
                     return None;
                 }
-                Heard::Lost(_) => {
+                BusEvent::Lost(_) => {
                     let held = ime.by_context(context)?;
                     held.wire.lost.set(true);
                     held.wire.focused.set(false);
@@ -687,11 +687,11 @@ impl X11Ime {
                     // Its client hears it leave, below.
                     return client.map(|client| (client, wire));
                 }
-                Heard::Fenced(_, fence) => {
+                BusEvent::Fenced(_, fence) => {
                     ime.by_context(context)?.wire.fences.answer(*fence);
                     return None;
                 }
-                Heard::Ready(_) => return None,
+                BusEvent::Ready(_) => return None,
                 _ => {}
             }
             let held = ime.by_context(context)?;
@@ -720,7 +720,7 @@ impl X11Ime {
         let Some((client, wire)) = target else {
             return;
         };
-        if matches!(heard, Heard::Lost(_)) {
+        if matches!(heard, BusEvent::Lost(_)) {
             // The input method went: the composition it made ends in the
             // field, before the keys it held go as typed, which a field
             // still composing would not take.
@@ -736,13 +736,13 @@ impl X11Ime {
             return;
         }
         match heard {
-            Heard::Commit(_, text) => {
+            BusEvent::Commit(_, text) => {
                 failure.contain(|| client.commit_string(&*wire, Some(text)));
             }
-            Heard::Preedit(_, text, caret) => {
+            BusEvent::Preedit(_, text, caret) => {
                 *wire.preedit.borrow_mut() = (text, caret);
             }
-            Heard::Delete(_, offset, chars) => {
+            BusEvent::Delete(_, offset, chars) => {
                 let Some((before, after)) = deletion(&wire.told.borrow(), offset, chars) else {
                     tracing::debug!(
                         offset,
@@ -761,16 +761,16 @@ impl X11Ime {
                     failure.contain(|| client.commit_string(&*wire, Some(String::new())));
                 }
             }
-            Heard::StateAsked(_) => {
+            BusEvent::StateAsked(_) => {
                 failure.contain(|| client.state_asked(&*wire));
                 return;
             }
-            Heard::Ready(_)
-            | Heard::Answer(..)
-            | Heard::Forward(..)
-            | Heard::Fenced(..)
-            | Heard::Lost(_)
-            | Heard::Spilled(_) => return,
+            BusEvent::Ready(_)
+            | BusEvent::Answer(..)
+            | BusEvent::Forward(..)
+            | BusEvent::Fenced(..)
+            | BusEvent::Lost(_)
+            | BusEvent::Spilled(_) => return,
         }
         // The batch states the preedit as it stands and applies at once.
         let (text, caret) = wire.preedit.borrow().clone();
@@ -807,7 +807,7 @@ impl LoopText for X11Ime {
                 bus: Arc::clone(&self.bus),
                 locate,
                 stated: RefCell::default(),
-                told: RefCell::new(Told::default()),
+                told: RefCell::new(SentSurroundingText::default()),
                 preedit: RefCell::new((String::new(), 0)),
                 commits: Cell::new(0),
                 last_word: RefCell::default(),
@@ -824,7 +824,7 @@ impl LoopText for X11Ime {
                 .iter()
                 .position(|held| held.window.xid == window.xid);
             let replaced = index.map(|index| ime.windows.remove(index));
-            ime.windows.push(Attached {
+            ime.windows.push(AttachedWindow {
                 window,
                 text,
                 wire,

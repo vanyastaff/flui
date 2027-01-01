@@ -620,8 +620,8 @@ impl Morph {
     /// The morph from `start` (`t = 0`) to `end` (`t = 1`).
     #[must_use]
     pub fn new(start: &RoundedPolygon, end: &RoundedPolygon) -> Self {
-        let first = Measured::new(start);
-        let second = Measured::new(end);
+        let first = MeasuredOutline::new(start);
+        let second = MeasuredOutline::new(end);
         let mapper = ProgressMap::new(&first, &second);
         let cut = mapper.map(0.0);
         let first_cubics = first.cubics;
@@ -725,12 +725,12 @@ struct CornerMark {
 }
 
 /// An outline measured by arc length, with its corners placed on it.
-struct Measured {
+struct MeasuredOutline {
     cubics: Vec<MeasuredCubic>,
     corners: Vec<CornerMark>,
 }
 
-impl Measured {
+impl MeasuredOutline {
     fn new(polygon: &RoundedPolygon) -> Self {
         let count: usize = polygon.features.iter().map(|f| f.cubics().len()).sum();
         let bounds = polygon.bounds();
@@ -844,7 +844,7 @@ struct ProgressMap {
 }
 
 impl ProgressMap {
-    fn new(first: &Measured, second: &Measured) -> Self {
+    fn new(first: &MeasuredOutline, second: &MeasuredOutline) -> Self {
         let mut candidates = Vec::with_capacity(first.corners.len() * second.corners.len());
         for (i, a) in first.corners.iter().enumerate() {
             for (j, b) in second.corners.iter().enumerate() {

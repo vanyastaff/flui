@@ -13,7 +13,7 @@ use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::layer::Layer;
 
-/// The working sets of [`Unmoved`], kept between patches.
+/// The working sets of [`UnmovedCheck`], kept between patches.
 #[derive(Debug, Default)]
 pub(super) struct UnmovedScratch {
     /// The nodes the patch left where they were, with what stands over them, under no follower.
@@ -23,14 +23,14 @@ pub(super) struct UnmovedScratch {
 }
 
 /// Tells the followers of `next` that `changes` cannot have moved.
-pub(super) struct Unmoved<'p> {
+pub(super) struct UnmovedCheck<'p> {
     base: &'p VersionInner,
     next: &'p VersionInner,
     changes: &'p Changes<'p>,
     scratch: &'p mut UnmovedScratch,
 }
 
-impl<'p> Unmoved<'p> {
+impl<'p> UnmovedCheck<'p> {
     pub(super) fn new(
         base: &'p VersionInner,
         next: &'p VersionInner,

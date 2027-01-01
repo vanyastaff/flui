@@ -177,7 +177,7 @@ const MAX_HANDED: usize = 16;
 
 /// A target the engine was handed.
 #[derive(Debug)]
-struct Handed {
+struct HandedTarget {
     target: PageTarget,
     /// The application asks for it no more, and for nothing in its place.
     is_given_up: bool,
@@ -197,7 +197,7 @@ pub(super) struct Passage {
     is_taken: bool,
     /// What the engine was handed and did not ask about yet, the oldest first. It asks in the middle
     /// of the call or turns later, in this order, and about one it dropped never.
-    handed: VecDeque<Handed>,
+    handed: VecDeque<HandedTarget>,
     last: NavigationId,
     /// The application's navigation, until its document came.
     own: Option<NavigationId>,
@@ -265,7 +265,7 @@ impl Passage {
         if self.handed.len() == MAX_HANDED {
             self.handed.pop_front();
         }
-        self.handed.push_back(Handed {
+        self.handed.push_back(HandedTarget {
             target: self.target.clone(),
             is_given_up: false,
         });

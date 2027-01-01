@@ -205,7 +205,7 @@ struct HeldEntry {
 
 /// What [`PoisonedEntries::poison`] made of an unwind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Poisoned {
+pub(crate) enum PoisonOutcome {
     /// An entry the slot did not hold.
     New(EntryPlace),
     /// One it held, which was tried again.
@@ -318,13 +318,13 @@ impl PoisonedEntries {
     ///
     /// A frame draws again after each answer but `None`, and each holds one entry more or is the
     /// one entry tried in vain, so a frame takes at most [`MOST_HELD`] draws and two.
-    pub(crate) fn poison(&mut self, scene: &SceneVersion) -> Option<Poisoned> {
+    pub(crate) fn poison(&mut self, scene: &SceneVersion) -> Option<PoisonOutcome> {
         let place = EntryPlace::of(scene, self.recording.take()?)?;
         if let Some(held) = self.held.get_mut(&place) {
             held.panicked_on = PanickedOn::ThisFrame;
             held.waits_since = None;
             self.tried_in_vain = true;
-            return Some(Poisoned::Again(place));
+            return Some(PoisonOutcome::Again(place));
         }
         if self.held.len() >= MOST_HELD {
             self.held.retain(|place, _| place.is_in(scene));
@@ -340,7 +340,7 @@ impl PoisonedEntries {
                 met_in: self.frame,
             },
         );
-        Some(Poisoned::New(place))
+        Some(PoisonOutcome::New(place))
     }
 
     /// Whether the image a frame drew lacks an entry the next full frame of the same scene may

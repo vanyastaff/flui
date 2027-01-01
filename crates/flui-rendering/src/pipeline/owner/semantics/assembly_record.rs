@@ -1,6 +1,6 @@
 //! What the last semantics pass did, read by tests that hold a pass's cost.
 
-use super::{Assembled, PipelineOwner, SemanticsChild, regions::AssemblyRegions};
+use super::{AssembledSemantics, PipelineOwner, SemanticsChild, regions::AssemblyRegions};
 
 /// What one semantics pass that assembled a tree did for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct SemanticsAssembly {
 }
 
 impl SemanticsAssembly {
-    pub(super) fn of(assembled: &Assembled<'_>, regions: &AssemblyRegions<'_>) -> Self {
+    pub(super) fn of(assembled: &AssembledSemantics<'_>, regions: &AssemblyRegions<'_>) -> Self {
         // A built tree is as deep as the render tree that formed it, so the walk has a stack of
         // its own.
         let mut built = 0;

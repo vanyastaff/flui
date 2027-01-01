@@ -124,14 +124,14 @@ pub struct OpenedFile {
     /// What the file is called where it came from.
     name: Option<String>,
     /// What keeps the file reachable at `path`, shared by the clones.
-    access: Option<Arc<dyn Held>>,
+    access: Option<Arc<dyn FileAccess>>,
 }
 
 /// What an [`OpenedFile`] holds to keep its file reachable: an open
 /// descriptor; it is released by its `Drop`.
-trait Held: Send + Sync + 'static {}
+trait FileAccess: Send + Sync + 'static {}
 
-impl<T: Send + Sync + 'static> Held for T {}
+impl<T: Send + Sync + 'static> FileAccess for T {}
 
 impl OpenedFile {
     /// The file at `path`, called by its file name.

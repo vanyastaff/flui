@@ -170,7 +170,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each has grown by what the
   run sent, so the answer comes with the input and not at the next poll, and no entry is read,
   however long the session. All of it is `ran`; part of it, or none, is `may_have_run`, naming what
-  arrived of what was sent. `Expected` counts by the app's own rule, the same on every platform: a
+  arrived of what was sent. `ExpectedDelivery` counts by the app's own rule, the same on every platform: a
   text counts its UTF-16 code units, whether keys typed it, an input method committed it or the
   platform wrote it into the field, a password field included, and the keys that typed it are not
   counted beside it; a pointer's moves count nothing; and what a press and a release of a key count
@@ -715,7 +715,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   row with it. Ways are known from state to state and from screen to screen: the first bring the
   search back to a basket of three with something left to do in it, the second serve an app that never
   shows the same state twice. An app without the trail is led by its screens and their states alone.
-- **What is left alone is held before each step, not in the choice of it** (`Run::take_guarded`). A list
+- **What is left alone is held before each step, not in the choice of it** (`RunningApp::take_guarded`). A list
   being shortened or replayed was never chosen on the screen it now meets, so the rule stands where every
   step passes, at each frame the step waits, against the tree of that frame: the focus for a key, and for a
   pointer the point the agent says it would aim at. The act itself waits for nothing. A list with a step

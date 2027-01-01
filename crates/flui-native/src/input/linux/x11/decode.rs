@@ -281,7 +281,7 @@ pub struct HierarchyInfo {
 
 /// Which kind of device a hierarchy change takes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gone {
+enum RemovedDevice {
     Master,
     Slave,
 }
@@ -307,16 +307,16 @@ impl HierarchyInfo {
     /// What the change takes away, if it takes this device: a removal
     /// says which kind in its flag, and a disabled device, which the
     /// server still lists, in its use.
-    fn gone(self) -> Option<Gone> {
+    fn gone(self) -> Option<RemovedDevice> {
         if self.flags & Self::MASTER_REMOVED != 0 {
-            Some(Gone::Master)
+            Some(RemovedDevice::Master)
         } else if self.flags & Self::SLAVE_REMOVED != 0 {
-            Some(Gone::Slave)
+            Some(RemovedDevice::Slave)
         } else if self.flags & Self::DEVICE_DISABLED != 0 {
             Some(if self.device_use == Self::MASTER_POINTER {
-                Gone::Master
+                RemovedDevice::Master
             } else {
-                Gone::Slave
+                RemovedDevice::Slave
             })
         } else {
             None
@@ -380,7 +380,7 @@ pub struct Target {
 
 /// A slave pointer the decoder knows.
 #[derive(Debug, Clone)]
-struct Known {
+struct KnownPointer {
     role: DeviceRole,
     /// Its label, for a touch screen or a pen; a cursor's contacts are
     /// its master's.
@@ -455,7 +455,7 @@ pub struct X11Pointers {
     contacts: ContactRegistry,
     /// The earlier motions of a move, in buffers kept from one to the next.
     batch: MoveBatch,
-    devices: FxHashMap<XiSlave, Known>,
+    devices: FxHashMap<XiSlave, KnownPointer>,
     masters: FxHashMap<XiMaster, Master>,
     /// The last value of each scroll valuator, by device and number.
     scrolled: FxHashMap<(XiSlave, u16), f64>,
@@ -560,13 +560,17 @@ impl X11Pointers {
         mut query: impl FnMut(u16) -> Option<DeviceDescription>,
         time: EventTime,
     ) -> DeviceChanges {
-        let gone = |wanted: Gone| {
+        let gone = |wanted: RemovedDevice| {
             change
                 .iter()
                 .filter(move |info| info.gone() == Some(wanted))
         };
-        let slaves: Vec<XiSlave> = gone(Gone::Slave).map(|info| XiSlave(info.id)).collect();
-        let masters: Vec<XiMaster> = gone(Gone::Master).map(|info| XiMaster(info.id)).collect();
+        let slaves: Vec<XiSlave> = gone(RemovedDevice::Slave)
+            .map(|info| XiSlave(info.id))
+            .collect();
+        let masters: Vec<XiMaster> = gone(RemovedDevice::Master)
+            .map(|info| XiMaster(info.id))
+            .collect();
         let mut out = self.removed(&slaves, &masters, time);
         let mut asked = 0;
         for info in change.iter().filter(|info| info.arrived()) {
@@ -675,7 +679,7 @@ impl X11Pointers {
         }
         self.devices.insert(
             slave,
-            Known {
+            KnownPointer {
                 role,
                 label,
                 axes: first_valuators(&device.axes),

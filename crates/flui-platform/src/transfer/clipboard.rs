@@ -173,12 +173,12 @@ pub enum ClipboardError {
 pub struct ClipboardWrite {
     text: String,
     extra: Vec<TransferPayload>,
-    kept: Kept,
+    kept: KeptEntry,
 }
 
 /// How the clipboard keeps a write's entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kept {
+enum KeptEntry {
     /// Like any other entry.
     Ordinary,
     /// Out of history and sync.
@@ -197,7 +197,7 @@ impl ClipboardWrite {
         Self {
             text: Into::<String>::into(text),
             extra: Vec::new(),
-            kept: Kept::Ordinary,
+            kept: KeptEntry::Ordinary,
         }
     }
 
@@ -229,8 +229,8 @@ impl ClipboardWrite {
     /// expiring.
     #[must_use]
     pub fn concealed(mut self) -> Self {
-        if self.kept == Kept::Ordinary {
-            self.kept = Kept::Concealed;
+        if self.kept == KeptEntry::Ordinary {
+            self.kept = KeptEntry::Concealed;
         }
         self
     }
@@ -251,7 +251,7 @@ impl ClipboardWrite {
     /// never reissued.
     #[must_use]
     pub fn expires_after(mut self, after: ClipboardExpiry) -> Self {
-        self.kept = Kept::Expiring {
+        self.kept = KeptEntry::Expiring {
             after,
             entry: ClipboardEntryId::mint(),
         };
@@ -268,15 +268,15 @@ impl ClipboardWrite {
     /// concealed write, or an expiring one.
     #[must_use]
     pub fn is_concealed(&self) -> bool {
-        self.kept != Kept::Ordinary
+        self.kept != KeptEntry::Ordinary
     }
 
     /// How long the entry lives, for an expiring write.
     #[must_use]
     pub fn expiry(&self) -> Option<ClipboardExpiry> {
         match self.kept {
-            Kept::Expiring { after, .. } => Some(after),
-            Kept::Ordinary | Kept::Concealed => None,
+            KeptEntry::Expiring { after, .. } => Some(after),
+            KeptEntry::Ordinary | KeptEntry::Concealed => None,
         }
     }
 
@@ -285,8 +285,8 @@ impl ClipboardWrite {
     #[must_use]
     pub fn entry(&self) -> Option<ClipboardEntryId> {
         match self.kept {
-            Kept::Expiring { entry, .. } => Some(entry),
-            Kept::Ordinary | Kept::Concealed => None,
+            KeptEntry::Expiring { entry, .. } => Some(entry),
+            KeptEntry::Ordinary | KeptEntry::Concealed => None,
         }
     }
 

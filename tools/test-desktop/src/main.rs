@@ -115,9 +115,9 @@ mod windows_desktop {
     }
 
     /// A process or thread handle closed when it goes out of scope.
-    struct Owned(HANDLE);
+    struct OwnedHandle(HANDLE);
 
-    impl Drop for Owned {
+    impl Drop for OwnedHandle {
         fn drop(&mut self) {
             // SAFETY: the handle came from `CreateProcessW` and is closed once, here.
             let _closed = unsafe { CloseHandle(self.0) };
@@ -218,8 +218,8 @@ mod windows_desktop {
                 &raw mut process,
             )
         }?;
-        let child = Owned(process.hProcess);
-        drop(Owned(process.hThread));
+        let child = OwnedHandle(process.hProcess);
+        drop(OwnedHandle(process.hThread));
         // The child shares this console, so Ctrl+C reaches it; this process ignores it and
         // waits for the child to end instead of leaving it behind. Set only now: a child
         // inherits the flag, and the test must keep Ctrl+C as a test started without this

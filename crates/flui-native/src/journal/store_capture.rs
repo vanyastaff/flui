@@ -218,7 +218,7 @@ impl TextStore for JournaledStore {
         };
         // Every lock that runs unrecorded, for whatever reason, leaves the
         // recording without the document it leaves behind.
-        let forget = Unrecorded {
+        let forget = UnrecordedLock {
             document: Rc::clone(&self.document),
             held: Rc::clone(&self.held),
         };
@@ -375,12 +375,12 @@ impl LockTap {
 
 /// What a lock that runs unrecorded (no sink wants it, the store is
 /// protected, or the journal's own calls failed) has to forget.
-struct Unrecorded {
+struct UnrecordedLock {
     document: Rc<Cell<HeldDocument>>,
     held: Rc<RefCell<Option<StoreDocument>>>,
 }
 
-impl Unrecorded {
+impl UnrecordedLock {
     fn forget(&self) {
         forget_document(&self.document, &self.held);
     }

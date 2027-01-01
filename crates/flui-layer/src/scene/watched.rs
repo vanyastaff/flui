@@ -63,12 +63,12 @@ struct Over {
     /// The slot that names it in its parent's content; `None` for the root.
     slot: Option<Address>,
     /// What its content holds on the way to a watched leader, by entry.
-    holds: BTreeMap<EntryIndex, Held>,
+    holds: BTreeMap<EntryIndex, WatchedPathEntry>,
 }
 
 /// What an entry on the way to a watched leader is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
+enum WatchedPathEntry {
     /// The leader.
     Leader(LayerLink),
     /// The slot of a node over one.
@@ -211,23 +211,23 @@ impl WatchedLeaders {
         let Some(over) = self.nodes.get_mut(&node) else {
             return;
         };
-        let to = |held: Held| held.entry_in(node, content, after);
+        let to = |held: WatchedPathEntry| held.entry_in(node, content, after);
         if over.holds.iter().all(|(&at, &held)| to(held) == Some(at)) {
             return;
         }
-        let holds: BTreeMap<EntryIndex, Held> = std::mem::take(&mut over.holds)
+        let holds: BTreeMap<EntryIndex, WatchedPathEntry> = std::mem::take(&mut over.holds)
             .into_values()
             .filter_map(|held| Some((to(held)?, held)))
             .collect();
         for (&entry, &held) in &holds {
             let at = Address { node, entry };
             match held {
-                Held::Leader(link) => {
+                WatchedPathEntry::Leader(link) => {
                     if let Some(place) = self.leaders.watched.get_mut(&link) {
                         *place = Place::Under(at);
                     }
                 }
-                Held::Child(child) => {
+                WatchedPathEntry::Child(child) => {
                     if let Some(child) = self.nodes.get_mut(&child) {
                         child.slot = Some(at);
                     }
@@ -274,7 +274,7 @@ impl WatchedLeaders {
             };
             for held in over.holds.into_values() {
                 held.mark(&mut self.leaders, &mut self.walk);
-                if let Held::Leader(link) = held
+                if let WatchedPathEntry::Leader(link) = held
                     && let Some(place) = self.leaders.watched.get_mut(&link)
                 {
                     *place = Place::Nowhere;
@@ -282,7 +282,7 @@ impl WatchedLeaders {
             }
         }
         if let Some(slot) = slot {
-            self.let_go(slot, Held::Child(node));
+            self.let_go(slot, WatchedPathEntry::Child(node));
         }
     }
 
@@ -294,7 +294,7 @@ impl WatchedLeaders {
                 self.each_time.insert(link);
                 return;
             }
-            Place::Under(at) => (at, Held::Leader(link)),
+            Place::Under(at) => (at, WatchedPathEntry::Leader(link)),
         };
         loop {
             let entry = match self.nodes.entry(at.node) {
@@ -312,7 +312,7 @@ impl WatchedLeaders {
             let Some(slot) = slot else {
                 return;
             };
-            held = Held::Child(at.node);
+            held = WatchedPathEntry::Child(at.node);
             at = slot;
         }
     }
@@ -324,13 +324,13 @@ impl WatchedLeaders {
             Place::ReadEachTime => {
                 self.each_time.remove(&link);
             }
-            Place::Under(at) => self.let_go(at, Held::Leader(link)),
+            Place::Under(at) => self.let_go(at, WatchedPathEntry::Leader(link)),
         }
     }
 
     /// Takes `held` from the node that held it at `at`, and drops the node where no watched
     /// leader stands under it any more, and each node over it that is left so.
-    fn let_go(&mut self, mut at: Address, mut held: Held) {
+    fn let_go(&mut self, mut at: Address, mut held: WatchedPathEntry) {
         while let Entry::Occupied(mut entry) = self.nodes.entry(at.node) {
             let over = entry.get_mut();
             // Another may be at the entry since: the node's content was painted again.
@@ -343,7 +343,7 @@ impl WatchedLeaders {
             let Some(slot) = entry.remove().slot else {
                 return;
             };
-            held = Held::Child(at.node);
+            held = WatchedPathEntry::Child(at.node);
             at = slot;
         }
     }
@@ -358,7 +358,7 @@ impl Leaders {
     }
 }
 
-impl Held {
+impl WatchedPathEntry {
     /// Marks the leader, or puts the node in `walk`.
     fn mark(self, leaders: &mut Leaders, walk: &mut Vec<NodeKey>) {
         match self {

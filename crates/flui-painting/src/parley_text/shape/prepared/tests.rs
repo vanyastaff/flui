@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use flui_foundation::TextDirection;
 
 use crate::parley_text::shape::label::tests::answers;
-use crate::parley_text::shape::{Dropped, ParagraphLayout, ParagraphSpec, Purpose};
+use crate::parley_text::shape::{ParagraphLayout, ParagraphSpec, Purpose, ReusableShaping};
 use crate::text_layout::{FontCollection, TextContext};
 use crate::typography::{
     BaselineShift, FontFeature, FontStyle, FontWeight, Hyphens, OpenTypeTag, SharedText, TextAlign,
@@ -391,7 +391,7 @@ fn a_label_in_a_known_style_moves_to_other_boxes() {
         let spec = ask(ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr));
         let moved = page
             .context
-            .relayout(&spec, Some(Dropped::Shaping(held)), Purpose::Commit)
+            .relayout(&spec, Some(ReusableShaping::Shaping(held)), Purpose::Commit)
             .expect("the fixture lays out");
         let parley = TextContext::new(page.context.fonts())
             .relayout(&spec, None, Purpose::Measure)

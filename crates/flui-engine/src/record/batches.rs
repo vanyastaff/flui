@@ -383,33 +383,33 @@ fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
 }
 
 /// What [`for_each_draw`] meets: the draws of a segment, or a path shadow on its own.
-enum Drawn<'a> {
+enum DrawGroup<'a> {
     Segment(&'a mut SealedSegment),
     PathShadow(&'a PathShadowOp),
 }
 
 /// Calls `visit` with every segment and every path shadow in `items`, in order, those of nested
 /// groups and surfaces included.
-fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
+fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(DrawGroup<'_>)) {
     for item in items {
         match item {
-            DrawItem::Segment(segment) => visit(Drawn::Segment(segment)),
-            DrawItem::PathShadow(op) => visit(Drawn::PathShadow(op)),
+            DrawItem::Segment(segment) => visit(DrawGroup::Segment(segment)),
+            DrawItem::PathShadow(op) => visit(DrawGroup::PathShadow(op)),
             DrawItem::OpacityLayer(layer) => {
                 for_each_draw(&mut layer.items, visit);
-                visit(Drawn::Segment(&mut layer.final_segment));
+                visit(DrawGroup::Segment(&mut layer.final_segment));
             }
             DrawItem::Filter(op) => {
                 for_each_draw(&mut op.items, visit);
                 // Its draws are among those of the filter that holds its picture.
                 if !op.is_held_by_another() {
-                    visit(Drawn::Segment(&mut op.input));
+                    visit(DrawGroup::Segment(&mut op.input));
                 }
             }
             DrawItem::Spatial(op) => {
                 for surface in op.payload.surfaces_mut() {
                     for_each_draw(&mut surface.items, visit);
-                    visit(Drawn::Segment(&mut surface.final_segment));
+                    visit(DrawGroup::Segment(&mut surface.final_segment));
                 }
             }
             DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => {}
@@ -421,7 +421,7 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
 /// groups and surfaces included.
 fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
     for_each_draw(items, &mut |drawn| {
-        if let Drawn::Segment(segment) = drawn {
+        if let DrawGroup::Segment(segment) = drawn {
             visit(segment);
         }
     });
@@ -435,7 +435,7 @@ pub(crate) fn for_each_lasting_tiles(
     visit: &mut impl FnMut(EntryId, Generation),
 ) {
     for_each_draw(items, &mut |drawn| match drawn {
-        Drawn::Segment(segment) => {
+        DrawGroup::Segment(segment) => {
             for path in segment.hard_tile_batches() {
                 visit(path.slot, path.generation);
             }
@@ -443,7 +443,7 @@ pub(crate) fn for_each_lasting_tiles(
                 visit(path.slot, path.generation);
             }
         }
-        Drawn::PathShadow(op) => {
+        DrawGroup::PathShadow(op) => {
             if let Silhouette::Tiles {
                 slot, generation, ..
             } = op.silhouette

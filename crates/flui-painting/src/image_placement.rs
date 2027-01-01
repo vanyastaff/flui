@@ -185,7 +185,7 @@ impl ImagePlacement {
 
 /// A fitted image: the decoded source region and its logical tile.
 #[derive(Debug, Clone, Copy)]
-struct Placed {
+struct PlacedImage {
     src: Rect<f64>,
     tile: Rect<f64>,
 }
@@ -228,7 +228,7 @@ fn fitted(
     rect: Rect<f64>,
     pixels: Size<f64>,
     natural: Size<f64>,
-) -> Option<Placed> {
+) -> Option<PlacedImage> {
     if !valid_rect(rect) {
         return None;
     }
@@ -258,7 +258,7 @@ fn fitted(
     );
     // A finite alignment far outside [-1, 1] can overflow either offset; no
     // texel or tile of such a placement is representable.
-    (valid_rect(src) && valid_rect(tile)).then_some(Placed { src, tile })
+    (valid_rect(src) && valid_rect(tile)).then_some(PlacedImage { src, tile })
 }
 
 #[expect(
@@ -270,12 +270,12 @@ fn paint_fitted(
     rect: Rect<f64>,
     image: &Image,
     pixels: Size<f64>,
-    placed: Placed,
+    placed: PlacedImage,
     repeat: ImageRepeat,
     filter: Option<ColorFilter>,
     paint: Option<&Paint>,
 ) {
-    let Placed { src, tile } = placed;
+    let PlacedImage { src, tile } = placed;
     let repeat = if tile == rect {
         ImageRepeat::NoRepeat
     } else {

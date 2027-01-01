@@ -90,7 +90,7 @@ fn judge_each(
         &params.rules
     };
     let settle = params.effective_settle();
-    let mut merged = Merged::default();
+    let mut merged = MergedReports::default();
     for &scale in scales {
         connection.call::<EmulationSetPreferences>(EmulationParams::new(
             params.window,
@@ -152,7 +152,7 @@ impl Defect {
 
 /// The reports of the scales run so far, as one.
 #[derive(Default)]
-struct Merged {
+struct MergedReports {
     /// Each defect once.
     defects: Vec<Defect>,
     /// The most findings one scale left out of its report.
@@ -165,7 +165,7 @@ struct Merged {
     skipped: Vec<(TextScale, String)>,
 }
 
-impl Merged {
+impl MergedReports {
     fn skip(&mut self, scale: TextScale, reason: String) {
         self.skipped.push((scale, reason));
     }

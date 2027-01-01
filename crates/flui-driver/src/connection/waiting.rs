@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::events::Event;
 use flui_protocol::framing::Frame;
 
-use super::{Call, Heard, PendingReply, Reply, broken_off, cancel_line, unanswered};
+use super::{AppFrame, Call, PendingReply, Reply, broken_off, cancel_line, unanswered};
 use crate::error::{Error, Result};
 
 /// How long a call its caller stopped waiting for waits for the app to say whether it had begun:
@@ -102,19 +102,19 @@ pub(crate) fn answer(
         }
         match wire.receive(patience.next_look()) {
             Ok(Some(frame)) => match awaited.hear(frame)? {
-                Heard::Answer(answer) => return answer,
-                Heard::Queued => {
+                AppFrame::Answer(answer) => return answer,
+                AppFrame::Queued => {
                     if let Some(queued) = queued.take() {
                         queued.tell();
                     }
                 }
-                Heard::Event(event) => wire.keep(event),
-                Heard::Hello(_) => {
+                AppFrame::Event(event) => wire.keep(event),
+                AppFrame::Hello(_) => {
                     return Err(Error::Protocol {
                         message: "the app said hello again".into(),
                     });
                 }
-                Heard::Other => {}
+                AppFrame::Other => {}
             },
             Ok(None) if patience.is_over() => break,
             Ok(None) => {}

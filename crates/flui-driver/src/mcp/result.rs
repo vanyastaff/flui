@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::budget::Budget;
 use super::image;
-use super::session::{Answer, Lost, News, Picture};
+use super::session::{Answer, News, Picture, SessionLoss};
 use crate::rows::Row;
 
 /// The key a result says in that its connection replaced one that broke.
@@ -127,15 +127,15 @@ fn text(text: impl Into<String>) -> Value {
 
 /// What a model is told once after its connection broke: true with no record of what it held,
 /// since the app lets go of a lease that ends (ADR-0421 §2).
-fn said_of(lost: Lost, lists_holds: bool) -> String {
+fn said_of(lost: SessionLoss, lists_holds: bool) -> String {
     let holds: Vec<&str> = Hold::ALL.iter().map(|hold| hold.name()).collect();
     let holds = holds.join(", ");
     let mut said = match lost {
-        Lost::Connection => format!(
+        SessionLoss::Connection => format!(
             "The connection to the app broke and was replaced. The app released everything the \
              earlier one held ({holds}). It is the same app: handles read before are still good."
         ),
-        Lost::App => format!(
+        SessionLoss::App => format!(
             "The app was replaced since the last call: nothing held in the one before ({holds}) is \
              left, and a handle read from that one is refused. Read the window again."
         ),

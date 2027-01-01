@@ -32,7 +32,7 @@ use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use web_time::Instant;
 
-use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
+use super::{AppFrame, Call, Events, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
 use crate::launch::HeadlessLaunch;
 
@@ -127,9 +127,9 @@ impl InProcess {
         let mut hello = None;
         let mut refused = None;
         connection.run(0, &mut PendingReply::default(), |heard| match heard {
-            Heard::Hello(reply) => hello = Some(reply),
-            Heard::Answer(Err(error)) => refused = Some(error),
-            Heard::Answer(Ok(_)) | Heard::Queued | Heard::Event(_) | Heard::Other => {}
+            AppFrame::Hello(reply) => hello = Some(reply),
+            AppFrame::Answer(Err(error)) => refused = Some(error),
+            AppFrame::Answer(Ok(_)) | AppFrame::Queued | AppFrame::Event(_) | AppFrame::Other => {}
         })?;
         if let Some(error) = refused.or_else(|| connection.gone()) {
             return Err(error);
@@ -172,7 +172,7 @@ impl InProcess {
         &mut self,
         frames: u32,
         awaited: &mut PendingReply,
-        mut heard: impl FnMut(Heard),
+        mut heard: impl FnMut(AppFrame),
     ) -> Result<()> {
         self.send(ToApp::Run { frames })?;
         self.elapsed = self
@@ -181,7 +181,7 @@ impl InProcess {
         loop {
             match self.from_app.recv() {
                 Ok(FromApp::Frame(frame)) => match awaited.hear(frame)? {
-                    Heard::Event(event) => self.events.push(event),
+                    AppFrame::Event(event) => self.events.push(event),
                     other => heard(other),
                 },
                 Ok(FromApp::Ran) => return Ok(()),
@@ -221,18 +221,18 @@ impl Transport for InProcess {
             let mut answer = None;
             let mut broken = None;
             self.run(frames, &mut awaited, |heard| match heard {
-                Heard::Answer(outcome) => answer = Some(outcome),
-                Heard::Queued => {
+                AppFrame::Answer(outcome) => answer = Some(outcome),
+                AppFrame::Queued => {
                     if let Some(queued) = queued.take() {
                         queued.tell();
                     }
                 }
-                Heard::Hello(_) => {
+                AppFrame::Hello(_) => {
                     broken = Some(Error::Protocol {
                         message: "the app said hello again".into(),
                     });
                 }
-                Heard::Event(_) | Heard::Other => {}
+                AppFrame::Event(_) | AppFrame::Other => {}
             })?;
             if let Some(error) = broken {
                 return Err(error);

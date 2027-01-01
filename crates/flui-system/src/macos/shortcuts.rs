@@ -439,7 +439,7 @@ pub(super) fn layout_changed<S: HotKeySystem>(
 ) {
     /// What a binding gave up: the places of the keys that moved, and
     /// which of its shortcuts were bound before.
-    struct Moved {
+    struct MovedKeys {
         binding: Rc<Binding>,
         places: Vec<usize>,
         was_bound: Vec<bool>,
@@ -468,16 +468,16 @@ pub(super) fn layout_changed<S: HotKeySystem>(
                 }
             }
             drop(keys);
-            Moved {
+            MovedKeys {
                 binding,
                 places,
                 was_bound,
             }
         })
-        .collect::<Vec<Moved>>();
+        .collect::<Vec<MovedKeys>>();
     drop(layout);
 
-    for Moved {
+    for MovedKeys {
         binding,
         places,
         was_bound,
@@ -989,12 +989,12 @@ mod appkit {
     }
 
     /// Unregisters a binding's hot keys when dropped.
-    struct Registered {
+    struct HotKeyRegistration {
         hot_keys: Rc<HotKeys>,
         binding: Rc<Binding>,
     }
 
-    impl Drop for Registered {
+    impl Drop for HotKeyRegistration {
         fn drop(&mut self) {
             if let Some(system) = self.hot_keys.installed() {
                 unbind(&self.hot_keys.table, system, &self.binding);
@@ -1032,7 +1032,7 @@ mod appkit {
                 shortcuts,
                 &feed,
             ) {
-                Some(binding) => ShortcutHold::new(Registered {
+                Some(binding) => ShortcutHold::new(HotKeyRegistration {
                     hot_keys: Rc::clone(&self.hot_keys),
                     binding,
                 }),

@@ -537,7 +537,7 @@ pub(crate) fn public_folder(frame: JniFrame, kind: &str) -> jni::errors::Result<
 
 /// One UI runtime's way to Android, read with its first provider.
 #[derive(Default)]
-struct Loaded(RefCell<Option<Arc<Java>>>);
+struct AndroidAccess(RefCell<Option<Arc<Java>>>);
 
 /// Whether a provider calls the crate's own Java classes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -564,7 +564,7 @@ fn host<C: Capability>(
     let activity = ctx
         .activity()
         .ok_or_else(|| refused(UnsupportedReason::NotYetOnThisHost))?;
-    let loaded = ctx.runtime_local::<Loaded>();
+    let loaded = ctx.runtime_local::<AndroidAccess>();
     let cached = loaded.0.borrow().clone();
     let java = match cached {
         Some(java) => java,

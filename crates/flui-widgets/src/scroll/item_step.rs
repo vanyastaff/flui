@@ -108,10 +108,10 @@ const WHOLE_DETENT: f64 = 1.0 / 240.0;
 /// The part of a detent a high-resolution wheel has turned since the last
 /// step it made, and what it was turned on.
 #[derive(Default)]
-pub(super) struct CarriedDetents(Cell<Option<Carried>>);
+pub(super) struct CarriedDetents(Cell<Option<WheelRemainder>>);
 
 #[derive(Clone, Copy)]
-struct Carried {
+struct WheelRemainder {
     source: WheelSource,
     /// The target the parts were turned from.
     base: f64,
@@ -139,7 +139,7 @@ impl CarriedDetents {
         } else {
             sum.trunc()
         };
-        self.0.set(Some(Carried {
+        self.0.set(Some(WheelRemainder {
             source,
             base,
             detents: sum - whole,
@@ -154,8 +154,11 @@ impl CarriedDetents {
 
     /// The steps `add` counted went to the target `base`.
     pub(super) fn moved_to(&self, base: f64) {
-        self.0
-            .set(self.0.get().map(|carried| Carried { base, ..carried }));
+        self.0.set(
+            self.0
+                .get()
+                .map(|carried| WheelRemainder { base, ..carried }),
+        );
     }
 
     /// Carry nothing.

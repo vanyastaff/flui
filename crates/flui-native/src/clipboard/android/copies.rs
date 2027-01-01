@@ -101,7 +101,7 @@ impl Copies {
 /// not name it is seen, and at the time its expiring write set, whatever the
 /// clipboard holds by then.
 #[derive(Debug)]
-pub(super) struct Served {
+pub(super) struct ServedCopies {
     copies: Copies,
     /// Whether the folder holds no copy but [`Self::landed`], as far as this
     /// process knows: an earlier one may have left some.
@@ -112,7 +112,7 @@ pub(super) struct Served {
     expiring: Option<(ClipboardEntryId, String)>,
 }
 
-impl Served {
+impl ServedCopies {
     pub(super) fn new(folder: PathBuf, authority: String) -> Self {
         Self {
             copies: Copies { folder, authority },
@@ -270,7 +270,7 @@ mod tests {
     }
 
     /// The names of the copies on the disk.
-    fn on_disk(served: &Served) -> Vec<String> {
+    fn on_disk(served: &ServedCopies) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&served.copies.folder)
             .into_iter()
             .flatten()
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_secrets_files_go_at_its_time() {
         let root = tempfile::tempdir().expect("a folder");
-        let mut served = Served::new(root.path().to_owned(), "app.clips".to_owned());
+        let mut served = ServedCopies::new(root.path().to_owned(), "app.clips".to_owned());
         let png = [media("image/png", b"secret")];
         let (secret, other) = (entry(), entry());
         for which in [ExpiredEntry::Entry(secret), ExpiredEntry::Any] {
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn a_copy_no_clip_names_is_removed() {
         let root = tempfile::tempdir().expect("a folder");
-        let fresh = || Served::new(root.path().to_owned(), "app.clips".to_owned());
+        let fresh = || ServedCopies::new(root.path().to_owned(), "app.clips".to_owned());
         let png = [media("image/png", b"picture")];
         let earlier = fresh();
         let (clip, orphan) = (earlier.store(&png), earlier.store(&png));

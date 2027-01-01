@@ -314,7 +314,7 @@ Where a line may end beside the places of UAX #14 is a list found once at the sh
 [ADR-0631](../../docs/adr/ADR-0631-a-word-is-parted-by-the-patterns-of-its-language-and-korean-breaks-between-words-where-a-text-asks.md)):
 inside a word, with a hyphen, under `Hyphens::Auto`, and not inside a word of Korean under `WordBreak::KeepHangul`.
 The text is not changed. Parley is told by `set_line_break_override`, whose function gets two characters and no
-place, so `Told` counts the pairs it is called for; `LineEnds` and `ClusterEnds` read the same list. The hyphen of a
+place, so `BreakHints` counts the pairs it is called for; `LineEnds` and `ClusterEnds` read the same list. The hyphen of a
 parted word has no glyph of the text to stand for, so it is drawn past the last one.
 
 A text in one style, left to right, a glyph a cluster or for a ligature's letters, is kept as a `Label`
@@ -380,7 +380,7 @@ the font does, since a line edge shapes the letters beside it on their own.
 Balanced lines (`TextWrap::Balance`, ADR-0581) are the lines of a narrower box: `parley_text/shape/balance.rs`
 finds its width, where the paragraph is laid out with Parley's breaker (`balanced_width`) and where it is moved
 to another box with sums (`ParagraphLayout::count_lines`). `StableWidths` speaks of the box, not of the width
-the lines are broken at, which `Counted::width` holds. It reaches down to the balanced width for lines that are
+the lines are broken at, which `CountedLines::width` holds. It reaches down to the balanced width for lines that are
 counted alone: they are all as high, where others may be balanced in one box and too high in the next.
 
 An indent (`TextIndent`, ADR-0584) takes its room from the lines it names: a line ends where it is wider than
@@ -477,7 +477,7 @@ record before the paragraph, line-throughs after, as rectangles or paths of the
 existing vocabulary (`text_painter/decoration.rs`); a pattern of more than 4096
 steps, or finer than its coordinates can place, draws solid.
 Underlines and overlines are recorded in runs that leave the glyphs crossing them free
-(ADR-0552): `Ruled::along` asks `ParagraphLayout::ink_within` (`parley_text/shape/line_ink.rs`) for
+(ADR-0552): `RuledStretch::along` asks `ParagraphLayout::ink_within` (`parley_text/shape/line_ink.rs`) for
 the ink in the band of each line, which `glyphs::OutlineSpans` reads off the outlines, and
 `SpanDecor` keeps the runs with the layout.
 A canvas that only measures is told a box that holds the backgrounds and the decorations of a paragraph whose lines
@@ -1509,7 +1509,7 @@ letters to the user, so the ligature cannot be one stop; an even split is the
 only position the face gives no reason to prefer against. Parley reports a
 ligature's components as clusters of their own, sharing its advance, and
 `caret.rs` places those clusters; a cluster that still spans several scalars
-is sliced in proportion to its bytes (`Placed::x_at`).
+is sliced in proportion to its bytes (`PlacedCluster::x_at`).
 
 **Accepted trade-off:** the removed text spike measured its `arabic_mixed`
 corpus as 406 glyphs on Parley and 407 on cosmic-text (ADR-0092 gate 2). Both

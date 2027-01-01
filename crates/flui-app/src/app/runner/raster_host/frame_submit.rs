@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use super::{PendingFrame, Placed, RasterHost, SlotTurn};
+use super::{PendingFrame, PlacedExecutor, RasterHost, SlotTurn};
 
 use flui_engine::{
     executor::{FrameStatus, RasterCommand, RasterOutcome, SendOutcome},
@@ -199,7 +199,7 @@ impl RasterHost {
     /// [`SubmitVerdict::QueuedReplacing`] naming the frame it took the place
     /// of, which never settles and is no longer held (ADR-0305 §4).
     fn queue(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         mut frame: PendingFrame,
         receipt: SendOutcome,
@@ -234,7 +234,7 @@ impl RasterHost {
     /// what the screen now holds; `None` when nothing settled it and nothing
     /// refuses it.
     pub(super) fn settle_one(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         frame: PendingFrame,
         settled: Option<FrameStatus>,

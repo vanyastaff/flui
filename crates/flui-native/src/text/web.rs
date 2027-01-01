@@ -720,7 +720,7 @@ mod input {
 
     /// The focused field: its store, the surface mirroring it, and the
     /// surface's listeners.
-    struct Attached {
+    struct AttachedField {
         store: Rc<dyn TextStore>,
         surface: Rc<Surface>,
         _listeners: Vec<CanvasListener>,
@@ -748,7 +748,7 @@ mod input {
         /// Whether this browser has `EditContext`, decided when the window
         /// opens.
         edit_context: bool,
-        attached: RefCell<Option<Attached>>,
+        attached: RefCell<Option<AttachedField>>,
         /// The requests made while the host is inside a call into a store.
         queue: HostQueue<MirrorHostOp>,
         retired: Cell<bool>,
@@ -1257,7 +1257,7 @@ mod input {
         /// Take the served field's surface down.
         fn detach(&self) {
             let attached = self.attached.borrow_mut().take();
-            let Some(Attached {
+            let Some(AttachedField {
                 store,
                 surface,
                 _listeners: listeners,
@@ -1370,7 +1370,7 @@ mod input {
             store: &Rc<dyn TextStore>,
             text: &str,
             selection: Selection,
-        ) -> Result<Attached, JsValue> {
+        ) -> Result<AttachedField, JsValue> {
             let selected = selection.range();
             let context =
                 create_edit_context(text, as_u32(selected.start()), as_u32(selected.end()))?;
@@ -1439,7 +1439,7 @@ mod input {
             }
             listeners.extend(self.viewport_listeners()?);
             attach_edit_context(self.canvas.unchecked_ref(), context.as_ref())?;
-            Ok(Attached {
+            Ok(AttachedField {
                 store: Rc::clone(store),
                 surface: Rc::new(Surface::Context(context)),
                 _listeners: listeners,
@@ -1525,7 +1525,7 @@ mod input {
             selection: Selection,
             element: EditorElement,
             hidden: bool,
-        ) -> Result<Attached, JsValue> {
+        ) -> Result<AttachedField, JsValue> {
             // The hidden editor's hints are its state's (`set_hidden_state`,
             // written by `attach`); the semantics host's field is filled as a
             // native field of its purpose.
@@ -1627,7 +1627,7 @@ mod input {
             if self.page_focus_is(self.canvas.as_ref()) {
                 focus_unscrolled(element.html());
             }
-            Ok(Attached {
+            Ok(AttachedField {
                 store: Rc::clone(store),
                 surface: Rc::new(Surface::Editor {
                     element,

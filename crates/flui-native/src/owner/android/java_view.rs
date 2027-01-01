@@ -45,7 +45,7 @@ use super::EditorState;
 use super::bridge_slot::BridgeSlot;
 use super::main_thread;
 use super::native_call::{ClearsPending, EnvSlot, jni_native};
-use super::view_install::{Installed, Released, ViewHost, ViewInstall};
+use super::view_install::{InstallOutcome, ReleaseOutcome, ViewHost, ViewInstall};
 use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::AndroidApi;
 
@@ -418,17 +418,17 @@ impl JavaView {
     /// overtook tells nobody. Java main thread only.
     fn install(self: &Arc<Self>) {
         match self.installation.install(self) {
-            Installed::Ready => {
+            InstallOutcome::Ready => {
                 self.push_event(ViewEvent::Installed(Ok(())));
                 tracing::info!(target: "flui_native::android", "FluiView is installed");
             }
-            Installed::Refused { error, handle_kept } => {
+            InstallOutcome::Refused { error, handle_kept } => {
                 self.push_event(ViewEvent::Installed(Err(ViewMissing::Refused {
                     error,
                     handle_kept,
                 })));
             }
-            Installed::Detached => {}
+            InstallOutcome::Detached => {}
         }
     }
 
@@ -442,7 +442,7 @@ impl JavaView {
         };
         self.push_event(ViewEvent::Installed(Err(ViewMissing::StoppedShort {
             failure: format!("{failure:?}"),
-            handle_kept: released == Released::Kept,
+            handle_kept: released == ReleaseOutcome::Kept,
         })));
     }
 
@@ -696,7 +696,7 @@ impl JavaView {
     pub(super) fn detach(self: &Arc<Self>) {
         let this = Arc::clone(self);
         main_thread::run(&self.app, "FluiView.detach", move || {
-            if this.installation.detach(&this) == Some(Released::Kept) {
+            if this.installation.detach(&this) == Some(ReleaseOutcome::Kept) {
                 tracing::warn!(
                     target: "flui_native::android",
                     "FluiView did not detach; its handle is kept"

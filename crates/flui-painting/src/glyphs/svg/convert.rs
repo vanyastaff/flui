@@ -131,9 +131,14 @@ pub(super) fn convert(text: &str, glyph_id: u16, upem: u16) -> Converted<SvgGlyp
         // The root as the glyph element: visited, at depth 1.
         converter.visit()?;
         converter.depth = 1;
-        converter.container(root, to_glyph, &Inherited::default(), ROOT_GEOMETRY)?;
+        converter.container(
+            root,
+            to_glyph,
+            &InheritedPresentation::default(),
+            ROOT_GEOMETRY,
+        )?;
     } else {
-        converter.element(glyph, to_glyph, &Inherited::default())?;
+        converter.element(glyph, to_glyph, &InheritedPresentation::default())?;
     }
     let Converter {
         ops,
@@ -209,7 +214,7 @@ fn root_transform(root: Node<'_, '_>, em: f32) -> Converted<Affine2d> {
 
 /// What an element inherits of its ancestors' presentation.
 #[derive(Clone, Debug)]
-struct Inherited<'a> {
+struct InheritedPresentation<'a> {
     fill: PaintSpec<'a>,
     fill_opacity: f32,
     fill_rule: zeno::Fill,
@@ -222,7 +227,7 @@ struct Inherited<'a> {
     clip_rule: zeno::Fill,
 }
 
-impl Default for Inherited<'_> {
+impl Default for InheritedPresentation<'_> {
     fn default() -> Self {
         Self {
             fill: PaintSpec::Color(SvgColor::Rgba([0, 0, 0, 255])),
@@ -316,7 +321,10 @@ fn properties<'a>(node: Node<'a, '_>, geometry: &[&str]) -> Converted<Properties
 impl<'a> Properties<'a> {
     /// The properties applied over `parent`: what `node`'s children inherit,
     /// and what it sets for itself.
-    fn apply(&self, parent: &Inherited<'a>) -> Converted<(Inherited<'a>, Local<'a>)> {
+    fn apply(
+        &self,
+        parent: &InheritedPresentation<'a>,
+    ) -> Converted<(InheritedPresentation<'a>, Local<'a>)> {
         let mut inherited = parent.clone();
         let mut local = Local {
             transform: Affine2d::IDENTITY,
@@ -445,7 +453,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
-        parent: &Inherited<'a>,
+        parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
         self.visit()?;
         if !node.is_element() || node.tag_name().namespace() != Some(SVG_NS) {
@@ -467,7 +475,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
-        parent: &Inherited<'a>,
+        parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
         let name = node.tag_name().name();
         match name {
@@ -488,7 +496,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
-        parent: &Inherited<'a>,
+        parent: &InheritedPresentation<'a>,
         geometry: &[&str],
     ) -> Converted<()> {
         let (inherited, local) = properties(node, geometry)?.apply(parent)?;
@@ -565,7 +573,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
-        parent: &Inherited<'a>,
+        parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
         let (inherited, local) = properties(node, &["x", "y", "width", "height"])?.apply(parent)?;
         if local.hidden || local.opacity <= 0.0 {
@@ -595,7 +603,7 @@ impl<'a, 'input> Converter<'a, 'input> {
         &mut self,
         node: Node<'a, 'input>,
         to_glyph: Affine2d,
-        parent: &Inherited<'a>,
+        parent: &InheritedPresentation<'a>,
     ) -> Converted<()> {
         let (inherited, local) = properties(node, shape_geometry(node))?.apply(parent)?;
         if local.hidden || local.opacity <= 0.0 {
@@ -728,7 +736,7 @@ impl<'a, 'input> Converter<'a, 'input> {
             return Err(unsupported(SvgFeature::Element));
         }
         let (inherited, local) =
-            properties(clip, &["clipPathUnits"])?.apply(&Inherited::default())?;
+            properties(clip, &["clipPathUnits"])?.apply(&InheritedPresentation::default())?;
         if local.clip.is_some() || local.opacity < 1.0 {
             return Err(unsupported(SvgFeature::Attribute));
         }

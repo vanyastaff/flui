@@ -824,14 +824,14 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
 /// (none over the caret).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -                Some(Shown::Caret | Shown::CaretToolbar) => caret,
-/// +                Some(Shown::Caret | Shown::CaretToolbar) => false,
+/// -                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => caret,
+/// +                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => false,
 /// ```
 /// Red-check: show it with a handle under the caret (one follower too many).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -                Shown::CaretToolbar
-/// +                Shown::Caret
+/// -                ShownHandles::CaretToolbar
+/// +                ShownHandles::Caret
 /// ```
 #[test]
 pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {

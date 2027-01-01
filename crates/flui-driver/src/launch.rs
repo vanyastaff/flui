@@ -230,7 +230,7 @@ impl Launch {
     }
 
     /// Start the app at `executable` with a fresh endpoint and token.
-    pub(crate) fn spawn(&self, executable: &Path) -> Result<Launched> {
+    pub(crate) fn spawn(&self, executable: &Path) -> Result<LaunchedApp> {
         let place = EndpointPlace::new()?;
         let token = launch_token()?;
         let mut command = Command::new(executable);
@@ -248,7 +248,7 @@ impl Launch {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
         let endpoint = place.address.clone();
-        Ok(Launched {
+        Ok(LaunchedApp {
             endpoint,
             token,
             process: AppProcess::spawn(command, Some(place))?,
@@ -293,7 +293,7 @@ impl fmt::Debug for Launch {
 }
 
 /// A started app: its process, and where its agent listens.
-pub(crate) struct Launched {
+pub(crate) struct LaunchedApp {
     pub(crate) process: AppProcess,
     pub(crate) endpoint: String,
     pub(crate) token: String,

@@ -19,14 +19,14 @@ use super::exchange::Exchange;
 /// time its server speaks: a chunk that arrives costs the watchdog nothing.
 #[derive(Default)]
 pub(super) struct Watchdog {
-    state: CrossThreadMutex<Watched>,
+    state: CrossThreadMutex<WatchList>,
     changed: CrossThreadCondvar,
     #[cfg(test)]
     pub(super) fail_next_spawn: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
-struct Watched {
+struct WatchList {
     /// When each exchange is looked at next, the soonest first.
     looks: BTreeSet<(Instant, u64)>,
     exchanges: FxHashMap<u64, (Instant, Weak<Exchange>)>,
@@ -37,7 +37,7 @@ struct Watched {
     closed: bool,
 }
 
-impl Watched {
+impl WatchList {
     /// Has exchange `id` looked at at `next`, or never again.
     fn set(&mut self, id: u64, next: Option<Instant>) {
         let Some((at, _)) = self.exchanges.get_mut(&id) else {
@@ -78,7 +78,7 @@ impl Drop for Watch {
 }
 
 impl Watchdog {
-    fn lock(&self) -> CrossThreadMutexGuard<'_, Watched> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, WatchList> {
         self.state.lock()
     }
 

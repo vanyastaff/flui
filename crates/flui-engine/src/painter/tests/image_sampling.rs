@@ -1155,7 +1155,7 @@ fn high_quality_minified_along_one_axis_reads_as_medium() {
 /// ```diff
 /// src/record/texel_read.rs
 /// -        if sampling.cubic && footprint.largest() < 0.999 {
-/// +        if sampling.cubic && !matches!(sampling.minified, Minified::Trilinear { .. }) && footprint.largest() < 0.999 {
+/// +        if sampling.cubic && !matches!(sampling.minified, MinifyFilter::Trilinear { .. }) && footprint.largest() < 0.999 {
 /// ```
 #[test]
 fn high_quality_reads_the_cubic_over_a_ktx2_image() {

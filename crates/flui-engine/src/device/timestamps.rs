@@ -175,7 +175,7 @@ impl LastStamps {
 
 /// What one encoded or submitted frame of an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamped {
+struct TimestampedFrame {
     epoch: FrameEpoch,
     /// The arm generation the frame was encoded under: its pass scopes are
     /// read back only while the ring is still under it.
@@ -206,9 +206,9 @@ enum Use {
     /// Encoded into a frame not submitted yet. An entry still here when the
     /// slot's next frame begins belonged to a frame that never reported its
     /// submission, and gets a new readback.
-    Encoded(Stamped),
+    Encoded(TimestampedFrame),
     /// Submitted with its frame: its readback maps once the GPU finished.
-    Submitted(Stamped),
+    Submitted(TimestampedFrame),
 }
 
 struct Entry {
@@ -216,7 +216,7 @@ struct Entry {
     readback: wgpu::Buffer,
     mapped: Arc<AtomicU8>,
     in_use: Use,
-    drawn: Arc<Drawn>,
+    drawn: Arc<DrawnPasses>,
     last: LastStamps,
     /// The label of each pass of the last frame encoded while somebody read single passes.
     labels: Vec<&'static str>,
@@ -242,7 +242,7 @@ impl Entry {
 
     /// Frees the entry with a readback no mapping can still reach: the old
     /// one may be mapped or about to be, by a callback wgpu kept or dropped.
-    /// A pass of the frame still being recorded marks the old [`Drawn`].
+    /// A pass of the frame still being recorded marks the old [`DrawnPasses`].
     fn reclaim(&mut self, device: &wgpu::Device) {
         self.readback = readback_buffer(device);
         self.mapped = Arc::new(AtomicU8::new(MAP_PENDING));
@@ -259,9 +259,9 @@ pub(crate) struct TimedFrame(usize);
 /// Which passes of a frame issued a draw, by pair. A pass sets its bit as it
 /// ends, on whichever thread recorded it.
 #[derive(Debug, Default)]
-struct Drawn([AtomicU64; PASS_PAIRS.div_ceil(64)]);
+struct DrawnPasses([AtomicU64; PASS_PAIRS.div_ceil(64)]);
 
-impl Drawn {
+impl DrawnPasses {
     fn mark(&self, pair: usize) {
         if let Some(word) = self.0.get(pair / 64) {
             word.fetch_or(1 << (pair % 64), Ordering::Relaxed);
@@ -290,7 +290,7 @@ pub(crate) struct PassStamps {
     first: u32,
     used: u32,
     overflowed: bool,
-    drawn: Arc<Drawn>,
+    drawn: Arc<DrawnPasses>,
     /// The label of each pass, kept while somebody reads single passes.
     labels: Option<Vec<&'static str>>,
 }
@@ -326,7 +326,7 @@ pub(crate) struct PassStamp {
     queries: wgpu::QuerySet,
     begin: u32,
     pair: usize,
-    drawn: Arc<Drawn>,
+    drawn: Arc<DrawnPasses>,
 }
 
 impl PassStamp {
@@ -348,7 +348,7 @@ impl PassStamp {
 /// ran within `stamped`'s frame: those whose pair is a time, in the order they
 /// began.
 fn pass_times(
-    stamped: Stamped,
+    stamped: TimestampedFrame,
     submitted_at: web_time::Instant,
     passes: impl Iterator<Item = (&'static str, u64, u64)>,
     period_ns: f64,
@@ -515,7 +515,7 @@ impl GpuTimestamps {
             .entries
             .iter()
             .position(|entry| entry.in_use == Use::Free)?;
-        self.entries[index].in_use = Use::Encoded(Stamped {
+        self.entries[index].in_use = Use::Encoded(TimestampedFrame {
             epoch,
             generation: self.generation,
             passes: 0,
@@ -753,7 +753,7 @@ impl GpuTimestamps {
     /// frame has to tell, and keeps the values it read for the entry's next
     /// frames to tell their stamps from. A frame that wrote a query whose
     /// last value is not known publishes nothing.
-    fn read(&mut self, index: usize, stamped: Stamped, resolved: &[u8]) {
+    fn read(&mut self, index: usize, stamped: TimestampedFrame, resolved: &[u8]) {
         let queries = 2 * stamped.passes as usize;
         let last = &mut self.entries[index].last;
         if !stamped.faulted && queries <= last.known {
@@ -772,7 +772,7 @@ impl GpuTimestamps {
     fn span(
         &self,
         index: usize,
-        stamped: Stamped,
+        stamped: TimestampedFrame,
         resolved: &[u8],
         previous: &[u64],
     ) -> Option<(u64, u64)> {
@@ -798,7 +798,7 @@ impl GpuTimestamps {
     fn publish_stamps(
         &mut self,
         index: usize,
-        stamped: Stamped,
+        stamped: TimestampedFrame,
         resolved: &[u8],
         previous: &[u64],
     ) {
@@ -872,7 +872,7 @@ impl GpuTimestamps {
                 resolved[pair * 16 + 8..pair * 16 + 16]
                     .copy_from_slice(&(begin + 500).to_le_bytes());
             }
-            let stamped = Stamped {
+            let stamped = TimestampedFrame {
                 epoch,
                 generation: self.generation,
                 passes,

@@ -122,7 +122,7 @@ impl ScreenSettings {
 
     /// The double-click interval the manager's settings name now; none where
     /// they name none, or no manager runs.
-    fn read(&self, settings: u32) -> Result<Option<Duration>, Refused> {
+    fn read(&self, settings: u32) -> Result<Option<Duration>, LeaveReason> {
         let Some(manager) = self.manager.get() else {
             return Ok(None);
         };
@@ -138,13 +138,15 @@ impl ScreenSettings {
             )
             .map_err(ReplyError::from)
             .and_then(x11rb::cookie::Cookie::reply)
-            .map_err(Refused::Unread)?;
+            .map_err(LeaveReason::Unread)?;
         // It has published nothing yet.
         if reply.value.is_empty() {
             return Ok(None);
         }
         match integer(&reply.value, DOUBLE_CLICK_TIME)? {
-            Some(millis) => (double_click_of(millis).map(Some)).ok_or(Refused::Interval(millis)),
+            Some(millis) => {
+                (double_click_of(millis).map(Some)).ok_or(LeaveReason::Interval(millis))
+            }
             None => Ok(None),
         }
     }
@@ -152,7 +154,7 @@ impl ScreenSettings {
 
 /// Why the settings leave the interval they named before.
 #[derive(Debug, thiserror::Error)]
-enum Refused {
+enum LeaveReason {
     #[error("the manager's settings cannot be read: {0}")]
     Unread(ReplyError),
     #[error("the manager's settings are cut short or hold a type nobody knows")]
@@ -225,9 +227,9 @@ impl LoopSettings for ScreenSettings {
 ///
 /// # Errors
 ///
-/// [`Refused::Malformed`] when the value is cut short before the setting, holds
+/// [`LeaveReason::Malformed`] when the value is cut short before the setting, holds
 /// a type nobody knows, or has the setting as another type.
-fn integer(settings: &[u8], name: &[u8]) -> Result<Option<i32>, Refused> {
+fn integer(settings: &[u8], name: &[u8]) -> Result<Option<i32>, LeaveReason> {
     let mut fields = Fields::of(settings)?;
     // The serial of the whole.
     fields.card32()?;
@@ -245,23 +247,23 @@ fn integer(settings: &[u8], name: &[u8]) -> Result<Option<i32>, Refused> {
                     return Ok(Some(value));
                 }
             }
-            _ if is_it => return Err(Refused::Malformed),
+            _ if is_it => return Err(LeaveReason::Malformed),
             1 => {
                 let length = fields.card32()?;
-                fields.padded(usize::try_from(length).map_err(|_| Refused::Malformed)?)?;
+                fields.padded(usize::try_from(length).map_err(|_| LeaveReason::Malformed)?)?;
             }
             // A colour: four 16-bit channels.
             2 => {
                 fields.take::<8>()?;
             }
-            _ => return Err(Refused::Malformed),
+            _ => return Err(LeaveReason::Malformed),
         }
     }
     Ok(None)
 }
 
 /// The fields of an `_XSETTINGS_SETTINGS` value, in the byte order it names. Each fails with
-/// [`Refused::Malformed`] past the value's end.
+/// [`LeaveReason::Malformed`] past the value's end.
 struct Fields<'a> {
     rest: &'a [u8],
     big_endian: bool,
@@ -269,23 +271,26 @@ struct Fields<'a> {
 
 impl<'a> Fields<'a> {
     /// The fields after the byte order and its padding.
-    fn of(settings: &'a [u8]) -> Result<Self, Refused> {
+    fn of(settings: &'a [u8]) -> Result<Self, LeaveReason> {
         match settings.split_first_chunk() {
             Some(([order @ (0 | 1), _, _, _], rest)) => Ok(Self {
                 rest,
                 big_endian: *order == 1,
             }),
-            _ => Err(Refused::Malformed),
+            _ => Err(LeaveReason::Malformed),
         }
     }
 
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], Refused> {
-        let (field, rest) = self.rest.split_first_chunk().ok_or(Refused::Malformed)?;
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], LeaveReason> {
+        let (field, rest) = self
+            .rest
+            .split_first_chunk()
+            .ok_or(LeaveReason::Malformed)?;
         self.rest = rest;
         Ok(*field)
     }
 
-    fn card16(&mut self) -> Result<u16, Refused> {
+    fn card16(&mut self) -> Result<u16, LeaveReason> {
         let field = self.take()?;
         Ok(if self.big_endian {
             u16::from_be_bytes(field)
@@ -294,7 +299,7 @@ impl<'a> Fields<'a> {
         })
     }
 
-    fn card32(&mut self) -> Result<u32, Refused> {
+    fn card32(&mut self) -> Result<u32, LeaveReason> {
         let field = self.take()?;
         Ok(if self.big_endian {
             u32::from_be_bytes(field)
@@ -304,10 +309,10 @@ impl<'a> Fields<'a> {
     }
 
     /// `length` bytes, and past them what fills their last four.
-    fn padded(&mut self, length: usize) -> Result<&'a [u8], Refused> {
+    fn padded(&mut self, length: usize) -> Result<&'a [u8], LeaveReason> {
         let field = self.rest.get(..length);
         let rest = (length.checked_next_multiple_of(4)).and_then(|end| self.rest.get(end..));
-        let (field, rest) = field.zip(rest).ok_or(Refused::Malformed)?;
+        let (field, rest) = field.zip(rest).ok_or(LeaveReason::Malformed)?;
         self.rest = rest;
         Ok(field)
     }

@@ -199,10 +199,10 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
     let min_sdk = min_sdk_assignments(script)
         .into_iter()
         .find_map(|stated| match stated {
-            Stated::Property => None,
-            Stated::Literal(literal) if literal == facts.min_sdk => None,
-            Stated::Literal(literal) => Some(literal.to_string()),
-            Stated::Unverified(expression) => Some(expression),
+            GradleAssignment::Property => None,
+            GradleAssignment::Literal(literal) if literal == facts.min_sdk => None,
+            GradleAssignment::Literal(literal) => Some(literal.to_string()),
+            GradleAssignment::Unverified(expression) => Some(expression),
         });
     if let Some(stated) = min_sdk {
         return Some(format!(
@@ -215,10 +215,10 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
     let application_id = application_id_assignments(script)
         .into_iter()
         .find_map(|stated| match stated {
-            Stated::Property => None,
-            Stated::Literal(literal) if literal == facts.application_id => None,
-            Stated::Literal(literal) => Some(format!("\"{literal}\"")),
-            Stated::Unverified(expression) => Some(expression),
+            GradleAssignment::Property => None,
+            GradleAssignment::Literal(literal) if literal == facts.application_id => None,
+            GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
+            GradleAssignment::Unverified(expression) => Some(expression),
         });
     if let Some(stated) = application_id {
         return Some(format!(
@@ -232,10 +232,10 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
         version_code_assignments(script)
             .into_iter()
             .find_map(|stated| match stated {
-                Stated::Property => None,
-                Stated::Literal(literal) if literal == facts.version_code => None,
-                Stated::Literal(literal) => Some(literal.to_string()),
-                Stated::Unverified(expression) => Some(expression),
+                GradleAssignment::Property => None,
+                GradleAssignment::Literal(literal) if literal == facts.version_code => None,
+                GradleAssignment::Literal(literal) => Some(literal.to_string()),
+                GradleAssignment::Unverified(expression) => Some(expression),
             });
     if let Some(stated) = version_code {
         return Some(format!(
@@ -249,10 +249,10 @@ fn refusal(script: &str, facts: &GradleFacts<'_>) -> Option<String> {
         version_name_assignments(script)
             .into_iter()
             .find_map(|stated| match stated {
-                Stated::Property => None,
-                Stated::Literal(literal) if literal == facts.version_name => None,
-                Stated::Literal(literal) => Some(format!("\"{literal}\"")),
-                Stated::Unverified(expression) => Some(expression),
+                GradleAssignment::Property => None,
+                GradleAssignment::Literal(literal) if literal == facts.version_name => None,
+                GradleAssignment::Literal(literal) => Some(format!("\"{literal}\"")),
+                GradleAssignment::Unverified(expression) => Some(expression),
             });
     if let Some(stated) = version_name {
         return Some(format!(
@@ -393,7 +393,7 @@ fn states(line: &str, property: &str) -> bool {
 
 /// What one assignment in a Gradle build script states.
 #[derive(Debug, PartialEq, Eq)]
-enum Stated<T> {
+enum GradleAssignment<T> {
     /// It reads the property `flui build` writes.
     Property,
     /// A literal value.
@@ -403,7 +403,7 @@ enum Stated<T> {
     Unverified(String),
 }
 
-impl<T> Stated<T> {
+impl<T> GradleAssignment<T> {
     /// What `value`, the right-hand side of an assignment, states: the read
     /// of `property` written as `read` (spaces aside), a literal `literal`
     /// accepts, or neither.
@@ -420,41 +420,41 @@ impl<T> Stated<T> {
 
 /// Every minimum-SDK declaration in a Gradle build script, in order, as
 /// [`assignments`] finds them under `minSdk` and `minSdkVersion`.
-fn min_sdk_assignments(script: &str) -> Vec<Stated<u32>> {
+fn min_sdk_assignments(script: &str) -> Vec<GradleAssignment<u32>> {
     let read = format!("providers.gradleProperty(\"{PROPERTY}\").get().toInt()");
     assignments(script, "minSdk", Some("Version"))
         .into_iter()
-        .map(|value| Stated::of(&value, &read, |value| value.parse().ok()))
+        .map(|value| GradleAssignment::of(&value, &read, |value| value.parse().ok()))
         .collect()
 }
 
 /// Every `applicationId` declaration in a Gradle build script, in order, as
 /// [`assignments`] finds them; a literal is a plain string literal.
-fn application_id_assignments(script: &str) -> Vec<Stated<String>> {
+fn application_id_assignments(script: &str) -> Vec<GradleAssignment<String>> {
     let read = format!("providers.gradleProperty(\"{APPLICATION_ID_PROPERTY}\").get()");
     assignments(script, "applicationId", None)
         .into_iter()
-        .map(|value| Stated::of(&value, &read, string_literal))
+        .map(|value| GradleAssignment::of(&value, &read, string_literal))
         .collect()
 }
 
 /// Every `versionCode` declaration in a Gradle build script, in order, as
 /// [`assignments`] finds them.
-fn version_code_assignments(script: &str) -> Vec<Stated<u32>> {
+fn version_code_assignments(script: &str) -> Vec<GradleAssignment<u32>> {
     let read = format!("providers.gradleProperty(\"{VERSION_CODE_PROPERTY}\").get().toInt()");
     assignments(script, "versionCode", None)
         .into_iter()
-        .map(|value| Stated::of(&value, &read, |value| value.parse().ok()))
+        .map(|value| GradleAssignment::of(&value, &read, |value| value.parse().ok()))
         .collect()
 }
 
 /// Every `versionName` declaration in a Gradle build script, in order, as
 /// [`assignments`] finds them; a literal is a plain string literal.
-fn version_name_assignments(script: &str) -> Vec<Stated<String>> {
+fn version_name_assignments(script: &str) -> Vec<GradleAssignment<String>> {
     let read = format!("providers.gradleProperty(\"{VERSION_NAME_PROPERTY}\").get()");
     assignments(script, "versionName", None)
         .into_iter()
-        .map(|value| Stated::of(&value, &read, string_literal))
+        .map(|value| GradleAssignment::of(&value, &read, string_literal))
         .collect()
 }
 
@@ -625,7 +625,7 @@ fn literal_length(code: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        GradleFacts, Path, PathBuf, Profile, Stated, application_id_assignments,
+        GradleAssignment, GradleFacts, Path, PathBuf, Profile, application_id_assignments,
         command_properties, min_sdk_assignments, ndk_assignments, refusal, restate_all,
         state_project, version_code_assignments, version_name_assignments,
     };
@@ -696,60 +696,63 @@ mod tests {
             }
         }
         for (script, expected) in [
-            ("        minSdk = 21\n", vec![Stated::Literal(21)]),
+            ("        minSdk = 21\n", vec![GradleAssignment::Literal(21)]),
             (
                 "        minSdk = 23 // minimum supported API\n",
-                vec![Stated::Literal(23)],
+                vec![GradleAssignment::Literal(23)],
             ),
             (
                 "        minSdk = providers.gradleProperty(\"flui.minSdk\").get().toInt()\n",
-                vec![Stated::Property],
+                vec![GradleAssignment::Property],
             ),
             (
                 "        minSdk = libs.versions.minSdk.get().toInt()\n",
-                vec![Stated::Unverified(
+                vec![GradleAssignment::Unverified(
                     "libs.versions.minSdk.get().toInt()".to_owned(),
                 )],
             ),
             (
                 "        minSdk = providers.gradleProperty(\"flui.minSdk\").get().toInt()\n\
                  \x20       minSdk = 23\n",
-                vec![Stated::Property, Stated::Literal(23)],
+                vec![GradleAssignment::Property, GradleAssignment::Literal(23)],
             ),
             (
                 "    defaultConfig { minSdk = 23 }\n",
-                vec![Stated::Literal(23)],
+                vec![GradleAssignment::Literal(23)],
             ),
             (
                 "        minSdkVersion 21\n        minSdkVersion(22); targetSdk = 35\n",
-                vec![Stated::Literal(21), Stated::Literal(22)],
+                vec![GradleAssignment::Literal(21), GradleAssignment::Literal(22)],
             ),
             (
                 "        /* minSdk = 1 */ minSdk = 26 // minSdk = 2\n",
-                vec![Stated::Literal(26)],
+                vec![GradleAssignment::Literal(26)],
             ),
-            ("        minSdk.set(23)\n", vec![Stated::Literal(23)]),
+            (
+                "        minSdk.set(23)\n",
+                vec![GradleAssignment::Literal(23)],
+            ),
             (
                 "    defaultConfig { this.minSdk = 23 }\n",
-                vec![Stated::Literal(23)],
+                vec![GradleAssignment::Literal(23)],
             ),
             (
                 "android.defaultConfig.minSdk = 23\n",
-                vec![Stated::Literal(23)],
+                vec![GradleAssignment::Literal(23)],
             ),
             (
                 "android.defaultConfig.minSdkVersion 21\n",
-                vec![Stated::Literal(21)],
+                vec![GradleAssignment::Literal(21)],
             ),
             (
                 "android.defaultConfig.minSdk.set(libs.versions.min.get().toInt())\n",
-                vec![Stated::Unverified(
+                vec![GradleAssignment::Unverified(
                     "libs.versions.min.get().toInt()".to_owned(),
                 )],
             ),
             (
                 "        minSdk += 3\n",
-                vec![Stated::Unverified("+= 3".to_owned())],
+                vec![GradleAssignment::Unverified("+= 3".to_owned())],
             ),
             (
                 "val floor = android.defaultConfig.minSdk ?: 21\n\
@@ -759,27 +762,27 @@ mod tests {
             ),
             (
                 include_str!("../../templates/platforms/android/build.gradle.kts"),
-                vec![Stated::Property],
+                vec![GradleAssignment::Property],
             ),
             (
                 "excludes += \"META-INF/*\"\nminSdk = 30\n",
-                vec![Stated::Literal(30)],
+                vec![GradleAssignment::Literal(30)],
             ),
             (
                 "url = uri(\"https://repo.example\"); minSdk = 30\n",
-                vec![Stated::Literal(30)],
+                vec![GradleAssignment::Literal(30)],
             ),
             (
                 "val s = \"a \\\" // b\"; minSdk = 30 // minSdk = 31\n",
-                vec![Stated::Literal(30)],
+                vec![GradleAssignment::Literal(30)],
             ),
             (
                 "val s = \"\"\"/* \" */ // \"\"\"; minSdk = 30 /* \" */\nval slash = '/'\n",
-                vec![Stated::Literal(30)],
+                vec![GradleAssignment::Literal(30)],
             ),
             (
                 "// don't read \"this\nminSdk = 30 // it's \"30\nminSdk = 31\n",
-                vec![Stated::Literal(30), Stated::Literal(31)],
+                vec![GradleAssignment::Literal(30), GradleAssignment::Literal(31)],
             ),
             ("        targetSdk = 35\n", vec![]),
         ] {
@@ -796,8 +799,8 @@ mod tests {
     /// and the property's own name are not assignments.
     #[test]
     fn gradle_states_the_package_once() {
-        let literal = |id: &str| Stated::Literal(id.to_owned());
-        let unverified = |expression: &str| Stated::Unverified(expression.to_owned());
+        let literal = |id: &str| GradleAssignment::Literal(id.to_owned());
+        let unverified = |expression: &str| GradleAssignment::Unverified(expression.to_owned());
         let mut failures = Vec::new();
         for (script, expected) in [
             (
@@ -810,7 +813,7 @@ mod tests {
             ),
             (
                 "        applicationId = providers.gradleProperty(\"flui.applicationId\").get()\n",
-                vec![Stated::Property],
+                vec![GradleAssignment::Property],
             ),
             (
                 "        applicationId = \"com.example.$flavor\"\n",
@@ -834,7 +837,7 @@ mod tests {
             ),
             (
                 include_str!("../../templates/platforms/android/build.gradle.kts"),
-                vec![Stated::Property],
+                vec![GradleAssignment::Property],
             ),
         ] {
             let found = application_id_assignments(script);
@@ -1143,12 +1146,12 @@ mod tests {
             (
                 "the template's versionCode",
                 format!("{:?}", version_code_assignments(template)),
-                format!("{:?}", [Stated::<u32>::Property]),
+                format!("{:?}", [GradleAssignment::<u32>::Property]),
             ),
             (
                 "the template's versionName",
                 format!("{:?}", version_name_assignments(template)),
-                format!("{:?}", [Stated::<String>::Property]),
+                format!("{:?}", [GradleAssignment::<String>::Property]),
             ),
             (
                 "the template's NDK",

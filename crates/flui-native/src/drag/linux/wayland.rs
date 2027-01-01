@@ -207,7 +207,7 @@ impl Offer {
 
 /// A request for one representation.
 #[derive(Debug)]
-struct Wanted {
+struct RepresentationRequest {
     id: DataTransferId,
     mime: String,
     kind: Kind,
@@ -248,7 +248,7 @@ struct State {
     /// The fetches reading, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
-    waiting: VecDeque<Wanted>,
+    waiting: VecDeque<RepresentationRequest>,
     /// The fetches' tickets. Exhausted, it starts no fetch: a request that
     /// gets no ticket is answered as one whose `receive` could not be made.
     tickets: IdMint<NonZeroU64>,
@@ -292,7 +292,10 @@ impl State {
                 after.gone(completer);
             }
         }
-        let (stale, kept): (VecDeque<Wanted>, VecDeque<Wanted>) = std::mem::take(&mut self.waiting)
+        let (stale, kept): (
+            VecDeque<RepresentationRequest>,
+            VecDeque<RepresentationRequest>,
+        ) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|wanted| wanted.id == id);
         self.waiting = kept;
@@ -364,7 +367,7 @@ impl State {
 /// loop, whose turn answers the request and starts the next waiting fetch
 /// ([`SeatDrag::deliver`]). It holds one outcome per fetch at most, so
 /// [`MAX_TRANSFERS`]; once the drag is released it keeps none.
-struct Fetched {
+struct FetchMessage {
     /// Wakes the loop, which delivers the outcomes.
     wake: Box<dyn Fn() + Send + Sync>,
     mailbox: Mutex<Mailbox>,
@@ -377,7 +380,7 @@ struct Mailbox {
     closed: bool,
 }
 
-impl Fetched {
+impl FetchMessage {
     /// The fetch `ticket` ended with `outcome`, on its thread.
     fn post(&self, ticket: FetchTicket, outcome: Result<TransferPayload, TransferError>) {
         let refused = {
@@ -413,7 +416,7 @@ impl Fetched {
 /// unwinds before it posts its outcome posts [`TransferError::SourceGone`]
 /// as it ends, so its request is answered and its place freed.
 struct FetchPlace {
-    fetched: Arc<Fetched>,
+    fetched: Arc<FetchMessage>,
     ticket: FetchTicket,
     posted: bool,
 }
@@ -446,7 +449,7 @@ pub(crate) struct SeatDrag {
     /// The writes of a session's data under way.
     writers: pipe::Writers,
     /// What the fetch threads hand back.
-    fetched: Arc<Fetched>,
+    fetched: Arc<FetchMessage>,
     /// What the seats' devices recorded, delivered on the loop's turn.
     wires: RefCell<VecDeque<(WlSeat, DragWire)>>,
     /// What a session's data source recorded, delivered on the loop's turn.
@@ -459,7 +462,7 @@ pub(crate) struct SeatDrag {
     devices: DataDevices,
 }
 
-// Owner-local (ADR-0327 §1): only `Fetched` crosses to the fetch threads.
+// Owner-local (ADR-0327 §1): only `FetchMessage` crosses to the fetch threads.
 static_assertions::assert_not_impl_any!(SeatDrag: Send, Sync);
 
 impl std::fmt::Debug for SeatDrag {
@@ -561,7 +564,7 @@ impl SeatDrag {
         let drag = Rc::new(Self {
             state: RefCell::default(),
             writers: pipe::Writers::new(MAX_TRANSFERS),
-            fetched: Arc::new(Fetched {
+            fetched: Arc::new(FetchMessage {
                 wake,
                 mailbox: Mutex::default(),
             }),
@@ -1136,7 +1139,7 @@ impl DragTransport for SeatDrag {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
                 let (request, completer) = TransferRequest::pending();
-                state.waiting.push_back(Wanted {
+                state.waiting.push_back(RepresentationRequest {
                     id,
                     mime,
                     kind,

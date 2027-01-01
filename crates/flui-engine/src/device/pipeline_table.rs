@@ -10,7 +10,7 @@ use std::{
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 use crate::device::bytecode::hlsl::Group;
 use crate::device::{
-    built_once::{BuiltOnce, Found, Interned},
+    built_once::{BuiltOnce, InternTable, ObjectOrigin},
     pipeline_descriptor::{PipelineDescriptor, Stage},
     shader::{Shader, Shaders},
 };
@@ -26,9 +26,9 @@ use crate::device::{
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineTable {
     shaders: Shaders,
-    group_layouts: Interned<Box<[wgpu::BindGroupLayoutEntry]>, GroupLayout>,
-    pipeline_layouts: Interned<Box<[Option<GroupLayout>]>, PipelineLayout>,
-    pipelines: Interned<PipelineState, wgpu::RenderPipeline>,
+    group_layouts: InternTable<Box<[wgpu::BindGroupLayoutEntry]>, GroupLayout>,
+    pipeline_layouts: InternTable<Box<[Option<GroupLayout>]>, PipelineLayout>,
+    pipelines: InternTable<PipelineState, wgpu::RenderPipeline>,
     #[cfg(all(test, feature = "testing"))]
     pub(crate) watch: watch::Watch,
 }
@@ -118,7 +118,7 @@ impl PipelineLayout {
                 immediate_size: 0,
             })
         });
-        (object, found == Found::Built && made.is_empty())
+        (object, found == ObjectOrigin::Built && made.is_empty())
     }
 }
 
@@ -192,7 +192,7 @@ impl PipelineTable {
         layout: &PipelineLayout,
         descriptor: &PipelineDescriptor<'_>,
         create: impl FnOnce() -> wgpu::RenderPipeline,
-    ) -> (wgpu::RenderPipeline, Found) {
+    ) -> (wgpu::RenderPipeline, ObjectOrigin) {
         self.pipelines
             .get_or_build(PipelineState::of(layout, descriptor), create)
     }
@@ -320,10 +320,10 @@ pub(crate) mod watch {
     use flui_foundation::sync::CrossThreadMutex;
 
     #[derive(Clone, Debug, Default)]
-    pub(crate) struct Watch(Arc<CrossThreadMutex<Watched>>);
+    pub(crate) struct Watch(Arc<CrossThreadMutex<WatchLog>>);
 
     #[derive(Debug, Default)]
-    struct Watched {
+    struct WatchLog {
         begun: Vec<String>,
         compiled: Vec<String>,
         /// The labels of the pipelines whose shaders were not written as HLSL.
@@ -571,7 +571,7 @@ mod tests {
     /// src/device/pipeline_table.rs
     /// -        self.pipeline_layouts.forget();
     /// ```
-    /// Make a layout without asking `Interned` and two of equal groups differ.
+    /// Make a layout without asking `InternTable` and two of equal groups differ.
     /// ```diff
     /// src/device/pipeline_table.rs
     /// +        self.pipeline_layouts.forget();

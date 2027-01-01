@@ -21,7 +21,7 @@ use super::scrolling::{reveal, scroll_to};
 use super::{Notice, POINTED};
 use crate::look::Look;
 use crate::outline::{Chain, Outline};
-use crate::tree::{Answer, Handle, Item, Listed, Pick, Stage, Tree, TreeKind, is_same_answer};
+use crate::tree::{Answer, Handle, Item, ListedNodes, Pick, Stage, Tree, TreeKind, is_same_answer};
 
 /// How high a row is.
 const ROW: f64 = 24.0;
@@ -77,7 +77,7 @@ struct TreeList {
     kind: TreeKind,
     /// The tree, or what is said in its place.
     tree: Answer<Arc<str>>,
-    listed: Listed,
+    listed: ListedNodes,
     /// The row that shows where the selected node is.
     shown: Option<Handle>,
     /// Whether the tree is of the window a person looks at, which has that row marked. The rows stay

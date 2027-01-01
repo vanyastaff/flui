@@ -194,7 +194,7 @@ impl ScriptedNativeView {
             script.events.replace(Some(mounting.events));
             let container = mounting.container.get::<HeadlessContainer>().cloned();
             script.container.replace(container);
-            Ok(Box::new(Played(Rc::clone(&script))))
+            Ok(Box::new(MountedView(Rc::clone(&script))))
         })
     }
 
@@ -265,9 +265,9 @@ impl Script {
 }
 
 /// The view while it is mounted.
-struct Played(Rc<Script>);
+struct MountedView(Rc<Script>);
 
-impl MountedNativeView for Played {
+impl MountedNativeView for MountedView {
     fn resized(&mut self, size: Size<f64>, scale: f64) {
         let resized = NativeViewCall::Resized(size, scale);
         self.0.calls.borrow_mut().push(resized);
@@ -280,7 +280,7 @@ impl MountedNativeView for Played {
     }
 }
 
-impl Drop for Played {
+impl Drop for MountedView {
     fn drop(&mut self) {
         self.0.calls.borrow_mut().push(NativeViewCall::Dropped);
     }

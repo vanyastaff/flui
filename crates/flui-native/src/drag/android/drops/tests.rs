@@ -20,7 +20,7 @@ use flui_platform::transfer::{
 use super::super::clip::ClipSource;
 use super::{
     ACTION_DRAG_ENDED, ACTION_DRAG_ENTERED, ACTION_DRAG_LOCATION, ACTION_DRAG_STARTED, After,
-    Drops, Requested, UriRead, java_key,
+    Drops, RequestProgress, UriRead, java_key,
 };
 
 const IMAGE: RepresentationIndex = RepresentationIndex(0);
@@ -81,8 +81,8 @@ fn wanted(
         now,
         after,
     ) {
-        Requested::Request(request) => request,
-        other @ Requested::Clip { .. } => {
+        RequestProgress::Request(request) => request,
+        other @ RequestProgress::Clip { .. } => {
             panic!("an image is read from its URI on a thread, not {other:?}")
         }
     }
@@ -92,8 +92,8 @@ fn poll(request: &mut TransferRequest) -> Poll<Result<TransferPayload, TransferE
     Pin::new(request).poll(&mut Context::from_waker(Waker::noop()))
 }
 
-fn answered_now(requested: Requested) -> Result<TransferPayload, TransferError> {
-    let Requested::Request(mut request) = requested else {
+fn answered_now(requested: RequestProgress) -> Result<TransferPayload, TransferError> {
+    let RequestProgress::Request(mut request) = requested else {
         panic!("answered at once, not {requested:?}");
     };
     match poll(&mut request) {
@@ -134,7 +134,7 @@ fn a_drop_is_read_when_requested() {
             Instant::now(),
             &mut after,
         ) {
-            Requested::Clip {
+            RequestProgress::Clip {
                 key,
                 source,
                 descriptor,
@@ -146,7 +146,7 @@ fn a_drop_is_read_when_requested() {
                     "no length is known before the read"
                 );
             }
-            other @ Requested::Request(_) => panic!("read from the held clip, not {other:?}"),
+            other @ RequestProgress::Request(_) => panic!("read from the held clip, not {other:?}"),
         }
     }
     assert!(matches!(
