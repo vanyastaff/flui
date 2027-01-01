@@ -7,11 +7,6 @@
 //! anchors the run. It reads the property from the frame: an opacity or container field by
 //! render type, a transform from the presented layers, a place or size from the view a
 //! [`probe`] names.
-//!
-//! The rows that read the animation registry they own stay on the old host: whether every owner
-//! withdrew from it on unmount, a registry swapped or adopted mid-run, a registration moved
-//! across a `TickerMode`, a frame count read from the registry. The tester's runtime owns its
-//! registry and reports only what still ticks (`Tester::ticking`).
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_foundation::testing::child;
@@ -22,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out_animated, loose, tight};
+use crate::common::{loose, tight};
 use crate::motion_tracks::Untold;
 use flui_animation::{Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
@@ -31,6 +26,7 @@ use flui_objects::TranslationFraction;
 use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
 use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
@@ -80,6 +76,7 @@ fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N
             "retarget advances no time: displayed {displayed:?}, after changing target and curve {retargeted:?}",
         );
     }
+    t.finish();
 }
 
 #[test]
@@ -134,6 +131,7 @@ pub(crate) fn opacity_retarget_preserves_the_painted_velocity() {
         (departing - arriving).abs() < 0.01,
         "the painted path must inherit its velocity: before {arriving}, after {departing}"
     );
+    t.finish();
 }
 
 // --- Scenario tester ----------------------------------------------------------------------------
@@ -146,6 +144,11 @@ const CHILD: &str = "child";
 /// `view` laid out under `constraints` at the window's top-left corner.
 fn framed(view: impl IntoView, constraints: BoxConstraints) -> Constrain {
     Constrain::new(constraints).child(view)
+}
+
+/// Replaces what `t` shows with `view`, named [`VIEW`], under `constraints`.
+fn show(t: &mut Tester, constraints: BoxConstraints, view: impl IntoView) {
+    t.replace_root(framed(probe(VIEW, view), constraints));
 }
 
 fn mount(view: impl IntoView, constraints: BoxConstraints) -> Tester {
@@ -188,14 +191,23 @@ fn origin_of(t: &mut Tester, name: &str) -> Offset {
     Offset::new(origin.x, origin.y)
 }
 
+/// The value of each animated opacity in the frame, in tree order.
+fn opacities(t: &mut Tester) -> Vec<f64> {
+    t.frame()
+        .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|fade| fade.configuration().opacity())
+        .into_iter()
+        .map(|(_, opacity)| opacity)
+        .collect()
+}
+
 /// The opacity of the one animated opacity in the frame.
+#[track_caller]
 fn opacity(t: &mut Tester) -> f64 {
-    let [(_, opacity)] = <[_; 1]>::try_from(
-        t.frame()
-            .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|fade| fade.configuration().opacity()),
-    )
-    .expect("one animated opacity");
-    opacity
+    let opacities = opacities(t);
+    let [opacity] = opacities.as_slice() else {
+        panic!("one animated opacity expected, found {opacities:?}");
+    };
+    *opacity
 }
 
 /// The matrix of the one transform layer the window presented.
@@ -265,6 +277,7 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
             "laid-out velocity was lost: {arriving} -> {departing}"
         );
     }
+    t.finish();
 }
 
 #[test]
@@ -354,6 +367,7 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
             "container size velocity was lost: {arriving} -> {departing}"
         );
     }
+    t.finish();
 }
 
 /// The animation is seen through curves no track can state: a track's run records its rest.
@@ -412,12 +426,12 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
         (departing - arriving).abs() <= 2.0 / 255.0,
         "painted alpha progress was lost: {arriving} -> {departing}"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
     for spring in [false, true] {
-        let registry = Vsync::new();
         let curve = SharedCurve::new(curves::LINEAR);
         let tree = |size, scale, color| {
             let mut container = AnimatedContainer::new()
@@ -434,37 +448,37 @@ pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
                         .expect("admitted spring"),
                 );
             }
-            VsyncScope::new(registry.clone(), container)
+            container
         };
-        let mut laid = lay_out_animated(
-            tree(20.0, 1.0, Color::BLACK),
-            loose(200.0),
-            registry.clone(),
-        );
-        laid.pump_widget(tree(100.0, 2.0, Color::BLACK));
-        laid.pump_for(Duration::from_millis(1));
-        laid.pump_for(Duration::from_millis(40));
-        let seam = laid.size(laid.current_root());
+        let space = loose(200.0);
+        let mut t = mount(SizedBox::shrink(), space);
+        let registry = t.platform().vsync();
+        show(&mut t, space, tree(20.0, 1.0, Color::BLACK));
+        show(&mut t, space, tree(100.0, 2.0, Color::BLACK));
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(40));
+        let seam = size_of(&mut t, VIEW);
         assert!(seam.width > 20.0 && seam.width < 100.0);
-        laid.pump_widget(tree(100.0, 2.0, Color::WHITE));
-        assert_eq!(laid.size(laid.current_root()), seam);
-        laid.pump_for(if spring {
+        show(&mut t, space, tree(100.0, 2.0, Color::WHITE));
+        assert_eq!(size_of(&mut t, VIEW), seam);
+        t.pump_for(if spring {
             Duration::from_secs(3)
         } else {
             Duration::from_millis(60)
         });
-        let settled = laid.size(laid.current_root());
+        let settled = size_of(&mut t, VIEW);
         assert_eq!(
             (settled.width, settled.height),
             (100.0, 100.0),
             "color replacement cannot delay size settlement"
         );
-        assert_eq!(layer_scale(&mut laid), 2.0);
-        laid.pump_widget(SizedBox::square(10.0));
+        assert_eq!(layer_scale(&mut t), 2.0);
+        show(&mut t, space, SizedBox::square(10.0));
         assert!(
             registry.is_empty(),
             "all property owners withdraw on unmount"
         );
+        t.finish();
     }
 }
 
@@ -503,13 +517,7 @@ enum Given {
 }
 
 /// A container whose every property differs with `size` and `scale`.
-fn sent_container(
-    registry: &Vsync,
-    size: f64,
-    scale: f64,
-    given: Given,
-    curve: SharedCurve,
-) -> VsyncScope {
+fn sent_container(size: f64, scale: f64, given: Given, curve: SharedCurve) -> AnimatedContainer {
     let mut container = AnimatedContainer::new()
         .child(SizedBox::shrink())
         .width(size)
@@ -527,85 +535,96 @@ fn sent_container(
     if given >= Given::Decoration {
         container = container.decoration(bordered(size));
     }
-    VsyncScope::new(registry.clone(), container)
+    container
 }
 
 /// How many slopes the update of a container that is refused none asks its curve for.
 fn slopes_of_an_update(given: Given) -> usize {
-    let registry = Vsync::new();
     let linear = SharedCurve::new(curves::LINEAR);
-    let before = sent_container(&registry, 20.0, 1.0, given, linear);
-    let mut laid = lay_out_animated(before, loose(300.0), registry.clone());
+    let before = sent_container(20.0, 1.0, given, linear);
+    let space = loose(300.0);
+    let mut t = mount(probe(VIEW, before), space);
     let calls = Arc::new(AtomicUsize::new(0));
     let curve = SharedCurve::new(RefusingCurve {
         calls: Arc::clone(&calls),
         accepted: usize::MAX,
     });
-    laid.pump_widget(sent_container(&registry, 200.0, 3.0, given, curve));
-    calls.load(Ordering::Relaxed)
+    show(&mut t, space, sent_container(200.0, 3.0, given, curve));
+    let asked = calls.load(Ordering::Relaxed);
+    t.finish();
+    asked
 }
 
 fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: usize) {
-    let registry = Vsync::new();
-    let tree =
-        |size, scale, curve| sent_container(&registry, size, scale, Given::Decoration, curve);
+    let tree = |size, scale, curve| sent_container(size, scale, Given::Decoration, curve);
     let linear = || SharedCurve::new(curves::LINEAR);
-    let mut laid = lay_out_animated(tree(20.0, 1.0, linear()), loose(300.0), registry.clone());
-    laid.pump_widget(tree(100.0, 2.0, linear()));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    let seam = laid.size(laid.current_root());
-    let scale = layer_scale(&mut laid);
+    let space = loose(300.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let registry = t.platform().vsync();
+    show(&mut t, space, tree(20.0, 1.0, linear()));
+    show(&mut t, space, tree(100.0, 2.0, linear()));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let seam = size_of(&mut t, VIEW);
+    let scale = layer_scale(&mut t);
     assert!(seam.width > 20.0 && seam.width < 100.0);
     assert!(scale > 1.0 && scale < 2.0);
 
     let calls = Arc::new(AtomicUsize::new(0));
-    laid.pump_widget(tree(
-        200.0,
-        3.0,
-        SharedCurve::new(RefusingCurve {
-            calls: Arc::clone(&calls),
-            accepted: accepted_slopes,
-        }),
-    ));
+    show(
+        &mut t,
+        space,
+        tree(
+            200.0,
+            3.0,
+            SharedCurve::new(RefusingCurve {
+                calls: Arc::clone(&calls),
+                accepted: accepted_slopes,
+            }),
+        ),
+    );
     assert!(
         calls.load(Ordering::Relaxed) > accepted_slopes,
         "the update must encounter refusal"
     );
-    assert_eq!(laid.size(laid.current_root()), seam);
-    assert_eq!(layer_scale(&mut laid), scale);
-    laid.pump_for(Duration::from_millis(60));
-    let settled = laid.size(laid.current_root());
+    assert_eq!(size_of(&mut t, VIEW), seam);
+    assert_eq!(layer_scale(&mut t), scale);
+    t.pump_for(Duration::from_millis(60));
+    let settled = size_of(&mut t, VIEW);
     assert_eq!(
         (settled.width, settled.height),
         (100.0, 100.0),
         "refused motion must preserve both previously admitted goals"
     );
     assert_eq!(
-        layer_scale(&mut laid),
+        layer_scale(&mut t),
         2.0,
         "refused progress must preserve the previously admitted matrix run"
     );
-    let owner = laid.pipeline_owner();
-    let look = owner.with(|owner| {
-        let node = owner.render_object::<Mounted<RenderContainer>>(laid.current_root());
-        let container = node.expect("a container").configuration();
-        (container.color(), container.decoration().cloned())
-    });
+    let shown = t
+        .frame()
+        .read_all::<Mounted<RenderContainer>, _>(|container| {
+            let container = container.configuration();
+            (container.color(), container.decoration().cloned())
+        });
+    let [(_, look)] = shown.as_slice() else {
+        panic!("one container expected, found {}", shown.len());
+    };
     assert_eq!(
-        look,
+        *look,
         (Some(Color::BLUE), Some(bordered(100.0))),
         "a refused property must preserve the admitted look"
     );
 
-    laid.pump_widget(tree(200.0, 4.0, linear()));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(RUN);
-    let recovered = laid.size(laid.current_root());
+    show(&mut t, space, tree(200.0, 4.0, linear()));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(RUN);
+    let recovered = size_of(&mut t, VIEW);
     assert_eq!((recovered.width, recovered.height), (200.0, 200.0));
-    assert_eq!(layer_scale(&mut laid), 4.0);
-    laid.pump_widget(SizedBox::shrink());
+    assert_eq!(layer_scale(&mut t), 4.0);
+    show(&mut t, space, SizedBox::shrink());
     assert!(registry.is_empty());
+    t.finish();
 }
 
 #[test]
@@ -643,7 +662,6 @@ pub(crate) fn container_refused_decoration_motion_preserves_the_admitted_goals()
 
 #[test]
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
-    let registry = Vsync::new();
     let tree = |transform: Option<Matrix4>| {
         let mut container = AnimatedContainer::new()
             .child(SizedBox::new(20.0, 20.0))
@@ -652,34 +670,38 @@ pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
         if let Some(transform) = transform {
             container = container.transform(transform);
         }
-        VsyncScope::new(registry.clone(), container)
+        container
     };
-    let mut laid = lay_out_animated(tree(None), loose(200.0), registry.clone());
+    let space = loose(200.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let registry = t.platform().vsync();
+    show(&mut t, space, tree(None));
     assert!(
         registry.is_empty(),
         "absent properties have no motion owner to register"
     );
-    laid.pump_widget(tree(Some(Matrix4::scaling(2.0, 2.0, 1.0))));
+    show(&mut t, space, tree(Some(Matrix4::scaling(2.0, 2.0, 1.0))));
     assert_eq!(
-        layer_scale(&mut laid),
+        layer_scale(&mut t),
         2.0,
         "appearance snaps to its only endpoint"
     );
     assert!(!registry.is_empty());
-    laid.pump_widget(tree(Some(Matrix4::scaling(4.0, 4.0, 1.0))));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    assert!(layer_scale(&mut laid) > 2.0 && layer_scale(&mut laid) < 4.0);
-    laid.pump_widget(tree(None));
+    show(&mut t, space, tree(Some(Matrix4::scaling(4.0, 4.0, 1.0))));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    assert!(layer_scale(&mut t) > 2.0 && layer_scale(&mut t) < 4.0);
+    show(&mut t, space, tree(None));
     assert!(
         registry.is_empty(),
         "disappearance withdraws the moving transform owner"
     );
-    assert_eq!(laid.transform_layer_matrices(), [] as [Matrix4; 0]);
-    laid.pump_widget(tree(Some(Matrix4::scaling(3.0, 3.0, 1.0))));
-    assert_eq!(layer_scale(&mut laid), 3.0);
-    laid.pump_widget(SizedBox::shrink());
+    assert_eq!(t.frame().transforms(), [] as [Matrix4; 0]);
+    show(&mut t, space, tree(Some(Matrix4::scaling(3.0, 3.0, 1.0))));
+    assert_eq!(layer_scale(&mut t), 3.0);
+    show(&mut t, space, SizedBox::shrink());
     assert!(registry.is_empty());
+    t.finish();
 }
 
 fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
@@ -687,16 +709,18 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
 ) {
     use std::cell::Cell;
     use std::rc::Rc;
-    let outer = Vsync::new();
+    let space = loose(300.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let outer = t.platform().vsync();
     let old = Vsync::new();
     let driver = VsyncDriver::new();
     let next = driver.vsync().clone();
     outer.attach_child(&old).expect("old child attaches");
     outer.attach_child(&next).expect("next child attaches");
-    let mut laid = lay_out_animated(tree(old.clone(), false), loose(300.0), outer);
-    laid.pump_widget(tree(old.clone(), true));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
+    show(&mut t, space, tree(old.clone(), false));
+    show(&mut t, space, tree(old.clone(), true));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
     assert!(old.has_running());
     let woke = Rc::new(Cell::new(false));
     let migrated = Rc::new(Cell::new(false));
@@ -713,7 +737,7 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     // The owner-call boundary may contain the callback failure. In either
     // case every property belongs to the new scope before it can wake.
     let _outcome = flui_foundation::panic::catch(|| {
-        laid.pump_widget(tree(next.clone(), true));
+        show(&mut t, space, tree(next.clone(), true));
     });
     assert!(
         woke.get(),
@@ -728,14 +752,15 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
         "all properties must leave the old registry before the wake callback"
     );
     driver.set_frame_requester(None);
-    laid.pump_widget(SizedBox::shrink());
-    laid.pump_widget(tree(next.clone(), false));
-    laid.pump_widget(tree(next.clone(), true));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_secs(1));
+    show(&mut t, space, SizedBox::shrink());
+    show(&mut t, space, tree(next.clone(), false));
+    show(&mut t, space, tree(next.clone(), true));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_secs(1));
     assert!(!next.has_running());
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, space, SizedBox::shrink());
     assert!(old.is_empty() && next.is_empty());
+    t.finish();
 }
 
 #[test]
@@ -853,6 +878,7 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
             "laid-out alignment velocity was lost: {arriving} -> {departing}"
         );
     }
+    t.finish();
 }
 
 #[test]
@@ -885,14 +911,14 @@ pub(crate) fn align_changes_leave_an_unchanged_factor_on_its_original_deadline()
         50.0,
         "changing alignment must not extend the factor's deadline"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
-    let registry = Vsync::new();
     let tree = |alignment, width: Option<f64>| {
         let mut align = AnimatedAlign::new(alignment)
-            .child(SizedBox::square(10.0))
+            .child(probe(CHILD, SizedBox::square(10.0)))
             .spring(
                 flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
                     .expect("admitted spring"),
@@ -900,29 +926,27 @@ pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
         if let Some(width) = width {
             align = align.width_factor(width);
         }
-        VsyncScope::new(registry.clone(), align)
+        align
     };
-    let mut laid = lay_out_animated(
-        tree(Alignment::TOP_LEFT, None),
-        loose(200.0),
-        registry.clone(),
-    );
-    assert_eq!(laid.size(laid.current_root()).width, 200.0);
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, Some(3.0)));
-    assert_eq!(laid.size(laid.current_root()).width, 30.0);
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(200));
-    let child = laid.child(laid.current_root(), 0);
-    let seam = laid.offset(child).dx;
+    let space = loose(200.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let registry = t.platform().vsync();
+    show(&mut t, space, tree(Alignment::TOP_LEFT, None));
+    assert_eq!(size_of(&mut t, VIEW).width, 200.0);
+    show(&mut t, space, tree(Alignment::BOTTOM_RIGHT, Some(3.0)));
+    assert_eq!(size_of(&mut t, VIEW).width, 30.0);
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(200));
+    let seam = origin_of(&mut t, CHILD).dx;
     assert!(seam > 0.0 && seam < 20.0, "alignment spring moved: {seam}");
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, None));
-    assert_eq!(laid.size(laid.current_root()).width, 200.0);
-    laid.pump_for(Duration::from_secs(3));
-    let child = laid.child(laid.current_root(), 0);
-    assert_eq!(laid.offset(child).dx, 190.0);
-    assert_eq!(laid.offset(child).dy, 190.0);
-    laid.pump_widget(SizedBox::square(10.0));
+    show(&mut t, space, tree(Alignment::BOTTOM_RIGHT, None));
+    assert_eq!(size_of(&mut t, VIEW).width, 200.0);
+    t.pump_for(Duration::from_secs(3));
+    assert_eq!(origin_of(&mut t, CHILD).dx, 190.0);
+    assert_eq!(origin_of(&mut t, CHILD).dy, 190.0);
+    show(&mut t, space, SizedBox::square(10.0));
     assert!(registry.is_empty(), "unmount withdraws all property motion");
+    t.finish();
 }
 
 #[test]
@@ -955,6 +979,7 @@ pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
     let offset = origin_of(&mut t, CHILD);
     assert_eq!(offset.dx, 40.0);
     assert_eq!(offset.dy, 190.0);
+    t.finish();
 }
 
 /// Along curves the raster side cannot evaluate, so that each frame shows the value of its own
@@ -990,6 +1015,7 @@ pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
         (departing - arriving).abs() < 0.01,
         "rotation must inherit velocity: before {arriving}, after {departing}"
     );
+    t.finish();
 }
 
 #[test]
@@ -1009,78 +1035,69 @@ pub(crate) fn rotation_retarget_with_a_new_curve_keeps_the_displayed_sample() {
 
 #[test]
 pub(crate) fn changing_only_the_curve_keeps_the_existing_deadline() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedOpacity::new(target)
-                .child(SizedBox::new(100.0, 50.0))
-                .duration(RUN)
-                .curve(Untold(curve)),
-        )
+        AnimatedOpacity::new(target)
+            .child(SizedBox::new(100.0, 50.0))
+            .duration(RUN)
+            .curve(Untold(curve))
     };
-    let mut laid = lay_out_animated(
-        tree(0.0, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 50.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(1.0, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let linear = laid.opacity(laid.current_root());
+    let space = tight(100.0, 50.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let registry = t.platform().vsync();
+    show(&mut t, space, tree(0.0, SharedCurve::new(curves::LINEAR)));
+    show(&mut t, space, tree(1.0, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let linear = opacity(&mut t);
     assert!(linear > 0.1 && linear < 0.3);
-    laid.pump_widget(tree(1.0, SharedCurve::new(curves::EASE_IN)));
-    laid.pump_for(RUN.checked_sub(FRAME).expect("run exceeds one frame"));
+    show(&mut t, space, tree(1.0, SharedCurve::new(curves::EASE_IN)));
+    t.pump_for(RUN.checked_sub(FRAME).expect("run exceeds one frame"));
     assert_eq!(
-        laid.opacity(laid.current_root()),
+        opacity(&mut t),
         1.0,
         "a curve-only update does not restart time"
     );
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, space, SizedBox::shrink());
     assert!(
         registry.is_empty(),
         "unmount releases the owning controller"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadline() {
     for duration in [Duration::from_millis(400), Duration::from_secs(2)] {
-        let registry = Vsync::new();
         let tree = |target, duration| {
-            VsyncScope::new(
-                registry.clone(),
-                AnimatedOpacity::new(target)
-                    .child(SizedBox::new(100.0, 50.0))
-                    .duration(duration)
-                    .curve(Untold(curves::LINEAR)),
-            )
+            AnimatedOpacity::new(target)
+                .child(SizedBox::new(100.0, 50.0))
+                .duration(duration)
+                .curve(Untold(curves::LINEAR))
         };
-        let mut laid = lay_out_animated(
-            tree(0.0, Duration::from_secs(1)),
-            tight(100.0, 50.0),
-            registry.clone(),
-        );
-        laid.pump_widget(tree(1.0, Duration::from_secs(1)));
-        laid.pump_for(Duration::from_millis(1));
-        laid.pump_for(Duration::from_millis(250));
+        let space = tight(100.0, 50.0);
+        let mut t = mount(SizedBox::shrink(), space);
+        let registry = t.platform().vsync();
+        show(&mut t, space, tree(0.0, Duration::from_secs(1)));
+        show(&mut t, space, tree(1.0, Duration::from_secs(1)));
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(250));
         let h = Duration::from_micros(10);
-        let earlier = laid.opacity(laid.current_root());
-        laid.pump_for(h);
-        let previous = laid.opacity(laid.current_root());
-        laid.pump_for(h);
-        let seam = laid.opacity(laid.current_root());
+        let earlier = opacity(&mut t);
+        t.pump_for(h);
+        let previous = opacity(&mut t);
+        t.pump_for(h);
+        let seam = opacity(&mut t);
         let arriving = (3.0 * seam - 4.0 * previous + earlier) / (2.0 * h.as_secs_f64());
         assert!(seam > 0.0 && seam < 1.0 && arriving > 0.1);
 
-        laid.pump_widget(tree(1.0, duration));
+        show(&mut t, space, tree(1.0, duration));
         assert_eq!(
-            laid.opacity(laid.current_root()),
+            opacity(&mut t),
             seam,
             "duration update holds the painted position"
         );
-        laid.pump_for(h);
-        let departing = (laid.opacity(laid.current_root()) - seam) / h.as_secs_f64();
+        t.pump_for(h);
+        let departing = (opacity(&mut t) - seam) / h.as_secs_f64();
         assert!(
             (departing - arriving).abs() < 0.001,
             "{duration:?}: painted velocity {arriving} became {departing}"
@@ -1089,32 +1106,32 @@ pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadlin
         // The unique cubic matching position and velocity at both ends has
         // midpoint (start + target)/2 + duration * start_velocity/8.
         // This oracle observes paint only, never the motion kernel's samples.
-        laid.pump_for(
+        t.pump_for(
             (duration / 2)
                 .checked_sub(h)
                 .expect("half duration exceeds the probe"),
         );
         let expected = seam.midpoint(1.0) + duration.as_secs_f64() * arriving / 8.0;
         assert!(
-            (laid.opacity(laid.current_root()) - expected).abs() < 1e-6,
+            (opacity(&mut t) - expected).abs() < 1e-6,
             "{duration:?}: the configured duration must shape the painted trajectory"
         );
         assert!(registry.has_running(), "the new deadline has not arrived");
-        laid.pump_for(duration / 2);
-        assert_eq!(laid.opacity(laid.current_root()), 1.0);
+        t.pump_for(duration / 2);
+        assert_eq!(opacity(&mut t), 1.0);
         assert!(
             !registry.has_running(),
             "the run ends at the configured deadline"
         );
-        let painted = laid.painted_frame_count();
-        laid.pump_for(Duration::from_millis(100));
+        t.pump_for(Duration::from_millis(100));
         assert_eq!(
-            laid.painted_frame_count(),
-            painted,
+            t.frame().report().pipeline.frames_produced,
+            0,
             "the settled owner requests no paint"
         );
-        laid.pump_widget(SizedBox::shrink());
+        show(&mut t, space, SizedBox::shrink());
         assert!(registry.is_empty(), "unmount releases the owner");
+        t.finish();
     }
 }
 
@@ -1131,28 +1148,33 @@ pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
                 .curve(Untold(curves::EASE_IN_OUT)),
         )
     };
-    let mut laid = lay_out_animated(tree(old.clone(), 0.0), tight(100.0, 50.0), old.clone());
-    laid.pump_widget(tree(old.clone(), 1.0));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let displayed = laid.opacity(laid.current_root());
+    let space = tight(100.0, 50.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let window = t.platform().vsync();
+    for scope in [&old, &new] {
+        window.attach_child(scope).expect("a scope of the window");
+    }
+    show(&mut t, space, tree(old.clone(), 0.0));
+    show(&mut t, space, tree(old.clone(), 1.0));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let displayed = opacity(&mut t);
     assert!(displayed > 0.0 && displayed < 1.0);
 
-    laid.pump_widget(tree(new.clone(), 1.0));
+    show(&mut t, space, tree(new.clone(), 1.0));
     assert!(
         old.is_empty(),
         "the retained widget releases its old registry"
     );
     assert_eq!(new.len(), 1);
-    laid.adopt_vsync(new.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
-    assert!((laid.opacity(laid.current_root()) - displayed).abs() < 1e-9);
-    laid.pump_for(FRAME);
-    assert!(laid.opacity(laid.current_root()) > displayed);
+    t.pump_for(Duration::ZERO);
+    assert!((opacity(&mut t) - displayed).abs() < 1e-9);
+    t.pump_for(FRAME);
+    assert!(opacity(&mut t) > displayed);
 
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, space, SizedBox::shrink());
     assert!(new.is_empty(), "unmount releases the owning handle");
+    t.finish();
 }
 
 #[test]
@@ -1202,7 +1224,6 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
             }
         }
 
-        let registry = Vsync::new();
         let armed = Rc::new(Cell::new(false));
         let fail_once = Rc::new(Cell::new(true));
         let drops = Rc::new(RefCell::new(Vec::new()));
@@ -1221,34 +1242,31 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
             }
         });
         let tree = |replacement| {
-            VsyncScope::new(
-                registry.clone(),
-                template.clone().child(ObservedView {
-                    key: ValueKey::new(u64::from(replacement)),
-                    role: if replacement {
-                        "incoming child"
-                    } else {
-                        "outgoing child"
-                    },
-                    child: SizedBox::new(100.0, 100.0).boxed(),
-                    armed: armed.clone(),
-                    fail_once: fail_once.clone(),
-                    drops: drops.clone(),
-                }),
-            )
+            template.clone().child(ObservedView {
+                key: ValueKey::new(u64::from(replacement)),
+                role: if replacement {
+                    "incoming child"
+                } else {
+                    "outgoing child"
+                },
+                child: SizedBox::new(100.0, 100.0).boxed(),
+                armed: armed.clone(),
+                fail_once: fail_once.clone(),
+                drops: drops.clone(),
+            })
         };
-        let mut laid = lay_out_animated(tree(false), tight(100.0, 100.0), registry.clone());
-        laid.pump_widget(tree(true));
+        let space = tight(100.0, 100.0);
+        let mut t = mount(SizedBox::shrink(), space);
+        let registry = t.platform().vsync();
+        show(&mut t, space, tree(false));
+        show(&mut t, space, tree(true));
         for _ in 0..4 {
-            laid.pump_for(FRAME);
+            t.pump_for(FRAME);
         }
-        assert_eq!(
-            laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
-            2
-        );
+        assert_eq!(opacities(&mut t).len(), 2);
         armed.set(true);
         for _ in 0..4 {
-            laid.pump_for(FRAME);
+            t.pump_for(FRAME);
             if !fail_once.get() {
                 break;
             }
@@ -1257,7 +1275,7 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
         assert!(!fail_once.get(), "the actual outgoing capture must retire");
         // The last owner of the shared view is its element, freed once the frame is out: the frame is
         // shown and the failure is told of by the view (ADR-0541 §4).
-        let late = laid.take_destructor_panics();
+        let late = t.take_destructor_panics();
         let [panic] = late.as_slice() else {
             panic!("one failure, got {late:?}");
         };
@@ -1271,17 +1289,15 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
             "an independent transition cannot retire during the outgoing child failure: {:?}",
             drops.borrow()
         );
-        laid.pump_widget(SizedBox::new(100.0, 100.0));
+        show(&mut t, space, SizedBox::new(100.0, 100.0));
         assert!(registry.is_empty(), "faulted switcher owners are withdrawn");
-        laid.pump_widget(tree(false));
-        laid.pump_widget(tree(true));
+        show(&mut t, space, tree(false));
+        show(&mut t, space, tree(true));
         for _ in 0..6 {
-            laid.pump_for(FRAME);
+            t.pump_for(FRAME);
         }
-        assert_eq!(
-            laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
-            1
-        );
+        assert_eq!(opacities(&mut t).len(), 1);
+        t.finish();
     });
 }
 
@@ -1299,13 +1315,18 @@ fn exercise_switching_registry(fail_wake: bool) {
         };
         VsyncScope::new(registry, AnimatedSwitcher::new(RUN).child(child))
     };
-    let mut laid = lay_out_animated(tree(old.clone(), false), tight(100.0, 100.0), old.clone());
-    laid.pump_widget(tree(old.clone(), true));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let mut fades = laid.find_all_by_render_type("RenderAnimatedOpacity");
-    assert_eq!(fades.len(), 2, "both cross-fade participants are present");
-    let mut samples: Vec<_> = fades.iter().map(|id| laid.opacity(*id)).collect();
+    let space = tight(100.0, 100.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    let window = t.platform().vsync();
+    for scope in [&old, &next] {
+        window.attach_child(scope).expect("a scope of the window");
+    }
+    show(&mut t, space, tree(old.clone(), false));
+    show(&mut t, space, tree(old.clone(), true));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let mut samples = opacities(&mut t);
+    assert_eq!(samples.len(), 2, "both cross-fade participants are present");
     assert!(samples.iter().all(|value| *value > 0.0 && *value < 1.0));
     assert!(old.has_running());
 
@@ -1322,7 +1343,7 @@ fn exercise_switching_registry(fail_wake: bool) {
         })));
     }
     let outcome = flui_foundation::panic::catch(|| {
-        laid.pump_widget(tree(next.clone(), true));
+        show(&mut t, space, tree(next.clone(), true));
     });
     if let Err(payload) = outcome {
         assert!(fail_wake);
@@ -1340,48 +1361,44 @@ fn exercise_switching_registry(fail_wake: bool) {
             next.is_empty(),
             "the failed lifecycle actor retires all its owners"
         );
-        laid.pump_widget(SizedBox::shrink());
-        laid.pump_widget(tree(next.clone(), false));
-        laid.pump_widget(tree(next.clone(), true));
-        laid.adopt_vsync(next.clone())
-            .expect("replacement clock admission");
-        laid.pump_for(FRAME);
-        laid.pump_for(FRAME);
-        fades = laid.find_all_by_render_type("RenderAnimatedOpacity");
+        show(&mut t, space, SizedBox::shrink());
+        show(&mut t, space, tree(next.clone(), false));
+        show(&mut t, space, tree(next.clone(), true));
+        t.pump_for(FRAME);
+        t.pump_for(FRAME);
+        samples = opacities(&mut t);
         assert_eq!(
-            fades.len(),
+            samples.len(),
             2,
             "a fresh actor starts both cross-fade participants"
         );
-        samples = fades.iter().map(|id| laid.opacity(*id)).collect();
         assert!(samples.iter().all(|value| *value > 0.0 && *value < 1.0));
     }
-    laid.adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
-    for (id, before) in fades.iter().zip(&samples) {
-        assert!((laid.opacity(*id) - before).abs() < 1e-8);
+    t.pump_for(Duration::ZERO);
+    for (now, before) in opacities(&mut t).into_iter().zip(&samples) {
+        assert!((now - before).abs() < 1e-8);
     }
-    laid.pump_for(FRAME);
-    for (id, before) in fades.iter().zip(&samples) {
-        let advanced = laid.opacity(*id);
+    t.pump_for(FRAME);
+    for (now, before) in opacities(&mut t).into_iter().zip(&samples) {
+        let advanced = now;
         assert!(advanced > 0.0 && advanced < 1.0);
         assert!(
             (advanced - before).abs() > 0.01,
             "each cross-fade run advances"
         );
     }
-    laid.pump_for(RUN);
-    let remaining = laid.find_all_by_render_type("RenderAnimatedOpacity");
+    t.pump_for(RUN);
+    let remaining = opacities(&mut t);
     assert_eq!(
         remaining.len(),
         1,
         "the outgoing child retires after completion"
     );
-    assert_eq!(laid.opacity(remaining[0]), 1.0);
+    assert_eq!(remaining[0], 1.0);
     assert!(!next.has_running());
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, space, SizedBox::shrink());
     assert!(next.is_empty());
+    t.finish();
 }
 
 #[test]
@@ -1411,6 +1428,7 @@ pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
             1.0,
             "absent or refused parent clocks must settle the implicit run"
         );
+        t.finish();
     }
 }
 
@@ -1457,7 +1475,6 @@ impl ViewState<KeyedOpacity> for KeyedOpacityState {
 #[test]
 pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
     use flui_view::ViewExt;
-    let root = Vsync::new();
     let registry = std::rc::Rc::new(std::cell::RefCell::new(None));
     let inits = std::rc::Rc::new(std::cell::Cell::new(0));
     let key = flui_view::GlobalKey::new();
@@ -1474,24 +1491,22 @@ pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
         } else {
             (child.boxed(), empty)
         };
-        VsyncScope::new(
-            root.clone(),
-            flui_widgets::Row::new((
-                flui_widgets::TickerMode::new(left),
-                flui_widgets::TickerMode::new(right).enabled(enabled),
-            )),
-        )
+        flui_widgets::Row::new((
+            flui_widgets::TickerMode::new(left),
+            flui_widgets::TickerMode::new(right).enabled(enabled),
+        ))
     };
-    let mut laid = lay_out_animated(tree(false, 0.0, false), tight(200.0, 60.0), root.clone());
-    laid.pump_widget(tree(false, 1.0, false));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let rendered = laid.find_by_render_type("RenderAnimatedOpacity");
-    let shown = laid.opacity(rendered);
+    let space = tight(200.0, 60.0);
+    let mut t = mount(SizedBox::shrink(), space);
+    show(&mut t, space, tree(false, 0.0, false));
+    show(&mut t, space, tree(false, 1.0, false));
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let shown = opacity(&mut t);
     assert!(shown > 0.0 && shown < 1.0);
     let old = registry.borrow().clone().expect("old scope recorded");
 
-    laid.pump_widget(tree(true, 1.0, false));
+    show(&mut t, space, tree(true, 1.0, false));
     let new = registry.borrow().clone().expect("new scope recorded");
     assert!(!old.is_same(&new));
     assert!(old.is_empty());
@@ -1501,26 +1516,27 @@ pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
         1,
         "the GlobalKey retains the animation subtree"
     );
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert_eq!(
-        laid.opacity(rendered),
+        opacity(&mut t),
         shown,
         "the new muted scope holds the sample"
     );
-    laid.pump_widget(tree(true, 1.0, true));
-    laid.pump_for(FRAME);
+    show(&mut t, space, tree(true, 1.0, true));
+    t.pump_for(Duration::ZERO);
     assert_eq!(
-        laid.opacity(rendered),
+        opacity(&mut t),
         shown,
         "the first eligible tick anchors the preserved elapsed time"
     );
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert!(
-        laid.opacity(rendered) > shown,
+        opacity(&mut t) > shown,
         "the new enabled scope advances the same run"
     );
-    laid.pump_widget(SizedBox::shrink());
+    show(&mut t, space, SizedBox::shrink());
     assert!(new.is_empty());
+    t.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -1571,6 +1587,7 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
         settled < 0.1,
         "the reverse run settles near 0.0, got {settled}",
     );
+    t.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -1625,6 +1642,7 @@ pub(crate) fn animated_container_interpolates_size_over_frames() {
         "an intermediate frame shows a partial width, got {}",
         samples[1],
     );
+    t.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -1673,6 +1691,7 @@ fn overshoot_to_zero(
         t.pump_for(Duration::from_millis(10));
         check(&mut t);
     }
+    t.finish();
 }
 
 /// The one container's committed size and the size of its decorated area inside the margin.
@@ -1778,6 +1797,7 @@ pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
     t.pump_for(Duration::from_millis(60));
     let settled = size_of(&mut t, VIEW);
     assert_eq!((settled.width, settled.height), (100.0, 90.0));
+    t.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -1824,12 +1844,13 @@ pub(crate) fn animated_container_animates_its_transform() {
         scales.windows(2).all(|pair| pair[1] > pair[0]),
         "the scale grows: {scales:?}"
     );
+    t.finish();
 }
 
 /// The layer's uniform scale, from the one transform layer.
 #[track_caller]
-fn layer_scale(laid: &mut LaidOut) -> f64 {
-    let matrices = laid.transform_layer_matrices();
+fn layer_scale(t: &mut Tester) -> f64 {
+    let matrices = t.frame().transforms();
     let [matrix] = matrices.as_slice() else {
         panic!("one transform layer expected, got {matrices:?}");
     };
@@ -1855,6 +1876,7 @@ pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
         after >= before && after < 1.0,
         "the transform continues from {before}: now {after}"
     );
+    t.finish();
 }
 
 /// A colour change restarts the shared controller; an unchanged collapsed, rotated
@@ -1877,6 +1899,7 @@ pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_resta
         .expect("one container");
         assert_eq!(shown.map(|m| m.m), Some(collapsed.m), "frame {frame}");
     }
+    t.finish();
 }
 
 // ----------------------------------------------------------------------------
@@ -1906,7 +1929,9 @@ fn rotation_at_half_way(path: RotationPath) -> f64 {
     t.replace_root(rotated(Angle::from_turns(0.75), path));
     t.pump(); // the first tick anchors the run
     t.pump_for(RUN / 2);
-    turns(&mut t)
+    let turned = turns(&mut t);
+    t.finish();
+    turned
 }
 
 /// `Shorter` reaches ¾ turn by turning back: half way it shows −⅛ turn.
@@ -1965,6 +1990,7 @@ pub(crate) fn animated_rotation_retargets_on_a_path_change() {
         (turns(&mut t) + 0.25).abs() < 1e-12,
         "the shorter path settles at the nearest equivalent"
     );
+    t.finish();
 }
 
 /// `motion` replaces whatever `duration`, `curve` or `spring` configured
@@ -1993,6 +2019,7 @@ pub(crate) fn motion_replaces_the_configured_motion() {
         (0.4..=0.6).contains(&opacity),
         "half way through the replacing 100 ms run, got {opacity}"
     );
+    t.finish();
 }
 
 /// Under reduced motion every implicit widget shows its new target on the
@@ -2014,6 +2041,7 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
             (landed - expected).abs() < 1e-6,
             "{name} lands on {expected} in the first frame, got {landed}"
         );
+        t.finish();
     }
     let slow = Duration::from_secs(10);
     land(
@@ -2243,6 +2271,7 @@ pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
         finished.abs() < 1e-6,
         "the shorter motion finishes the same run, got {finished}"
     );
+    t.finish();
 }
 
 /// A linear cross-fade between `first` and `second`, centred in a 200 square.
@@ -2301,6 +2330,7 @@ pub(crate) fn cross_fade_announces_only_the_shown_child() {
         announced(&mut t, "second") && !announced(&mut t, "first"),
         "settled"
     );
+    t.finish();
 }
 
 /// Only the shown cross-fade child can take focus: the one fading out or
@@ -2338,6 +2368,7 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     assert!(!first.has_primary_focus(), "and cannot take it back");
     let _ = second.request_focus();
     assert!(second.has_primary_focus(), "the newly shown child can");
+    t.finish();
 }
 
 /// A retarget the motion refuses leaves the fade where it is, so layout and
@@ -2386,6 +2417,7 @@ pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
         [1, 0],
         "pointers still reach the child shown"
     );
+    t.finish();
 }
 
 /// Half way through a 100 ms linear run, each new single-value implicit
@@ -2409,6 +2441,7 @@ pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
             (shown - expected).abs() < 1e-4 * expected,
             "{name} is half way at {expected}, got {shown}"
         );
+        t.finish();
     }
     half_way(
         |on| {
@@ -2480,6 +2513,7 @@ pub(crate) fn positioned_edges_and_size_move_half_way() {
         (size.width - 30.0).abs() < 1e-6 && (size.height - 20.0).abs() < 1e-6,
         "half way to width 40, got {size:?}"
     );
+    t.finish();
 }
 
 /// A cross-fade child of `color` and `height` that counts the taps it takes in `taps`.
@@ -2547,6 +2581,7 @@ pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() 
         [1, 0],
         "only the shown child is hit"
     );
+    t.finish();
 }
 
 /// Text under an animated default style of `style`, centred under `loose(400)` and named
@@ -2592,6 +2627,7 @@ pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown
         (restarted - shrinking).abs() < 1e-6,
         "a change mid-flight starts from the size shown: {shrinking} then {restarted}"
     );
+    t.finish();
 }
 
 /// Interrupting a spring mid-flight keeps the velocity shown: the value's
@@ -2626,6 +2662,7 @@ fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
         (departing - arriving).abs() <= 0.01 * arriving.abs().max(1.0),
         "{name} keeps its velocity across the retarget: before {arriving}, after {departing}"
     );
+    t.finish();
 }
 
 /// Each new single-value implicit widget keeps its velocity when a spring
@@ -2715,6 +2752,7 @@ pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
         offset.dy.abs() < 1e-9,
         "the valid top is not applied on its own, got {offset:?}"
     );
+    t.finish();
 }
 
 /// An unmounted `AnimatedLerp` destroys both anchors: the first anchor's
@@ -2803,6 +2841,7 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
             vec![80.0],
             "the end anchor is destroyed by the start anchor's unwind"
         );
+        t.finish_unchecked("the step that unmounts the anchor panics on purpose");
     });
 }
 
@@ -2830,6 +2869,11 @@ pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
         height.is_finite() && height > 0.0,
         "half way the text lays out, got a height of {height}"
     );
+    t.expect_finding(
+        AuditRule::ContentOverflow,
+        "a line taller than any window is the premise",
+    );
+    t.finish();
 }
 
 /// An overshooting blend of two shapeable styles stays shapeable: spacing

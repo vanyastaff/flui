@@ -54,10 +54,6 @@ mod anchored_placement;
 mod animated_icon;
 #[path = "animated_lens.rs"]
 mod animated_lens;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "animated_list.rs"]
 mod animated_list;
 #[path = "animated_rest.rs"]
@@ -198,10 +194,6 @@ mod hit_slop;
 mod hot_reload_state;
 #[cfg(feature = "images")]
 mod image_display_size;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
@@ -257,10 +249,6 @@ mod moving_decoration;
 mod native_view;
 #[path = "navigator.rs"]
 mod navigator;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "navigator_public.rs"]
 mod navigator_public;
 #[path = "nested_router.rs"]

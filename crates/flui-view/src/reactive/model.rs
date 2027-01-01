@@ -11,7 +11,7 @@ use std::ops::Deref;
 use flui_foundation::CreationSite;
 
 use super::writer::sealed::Token;
-use super::{FirstPanic, Reactive, WriteTarget, raise};
+use super::{Reactive, WriteTarget};
 use crate::view::{FieldMask, FieldOf, FieldSet, Observable};
 use crate::{Field, Model, SignalError};
 
@@ -157,32 +157,26 @@ impl<M: Observable, T: 'static> FieldWriteExt<T> for Field<M, T> {
     {
         let graph = w.graph(Token::new());
         let field = self.field();
+        let marks = Cell::new(FieldSet::NONE);
+        let marking = &marks;
         let mut pending = Some(value);
-        // A comparison's panic leaves no loan held, and the proposed value is destroyed after
-        // the panic is caught.
-        let mut first = FirstPanic::new();
-        let Some(compared) = first.contain(|| {
-            graph.refuse_if_building(self.slot())?;
-            graph.read(self.slot(), |model: &M| {
-                field.of(model)
-                    == pending
-                        .as_ref()
-                        .expect("BUG: comparison does not consume the proposed value")
-            })
-        }) else {
-            crate::drop_contained(pending.take());
-            raise(first);
-        };
-        if compared? {
-            return Ok(false);
-        }
-        self.set(
-            w,
-            pending
-                .take()
-                .expect("BUG: a field replacement is consumed only once"),
-        )
-        .map(|()| true)
+        let (changed, retired) = graph.write_marking(
+            self.slot(),
+            CreationSite::here(),
+            &marks,
+            move |model: &mut M| {
+                let Some(value) = pending.take() else {
+                    return (false, None);
+                };
+                if *field.of(model) == value {
+                    return (false, Some(value));
+                }
+                marking.set(bit_of(field));
+                (true, Some(std::mem::replace(field.of_mut(model), value)))
+            },
+        )?;
+        drop(retired);
+        Ok(changed)
     }
 }
 

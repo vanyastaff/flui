@@ -17,6 +17,9 @@ use std::time::Duration;
 
 use flui_animation::AnimationController;
 use flui_foundation::ValueKey;
+use flui_foundation::geometry::Size;
+use flui_objects::RenderConstrainedBox;
+use flui_rendering::layout::Mounted;
 use flui_view::ViewExt;
 use flui_view::prelude::*;
 
@@ -27,7 +30,7 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver,
 use flui_widgets::{Center, SizedBox};
 use flui_widgets::{Hero, HeroController, PageRoute, RouteId};
 
-use crate::common::harness::{Harness, mount};
+use flui_testing::scenario::Tester;
 
 const TRANSITION: Duration = Duration::from_millis(300);
 
@@ -73,8 +76,8 @@ impl StatelessView for Root {
     }
 }
 
-fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
-    mount(Root {
+fn mount_navigator(navigator: &NavigatorHandle) -> Tester {
+    Tester::mount(Root {
         navigator: navigator.clone(),
     })
 }
@@ -94,7 +97,7 @@ fn gesture_fixture_with(
     to_maintain_state: bool,
 ) -> (
     NavigatorHandle,
-    Harness,
+    Tester,
     Rc<HeroController>,
     RouteId,
     RouteId,
@@ -115,19 +118,19 @@ fn gesture_fixture_with(
     // below both swaps which observer receives FUTURE notifications and —
     // since `did_detach` sweeps the auto observer's in-flight flights — retires
     // the flight that push launched, so the explicit `controller` starts clean.
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
 
     let to_route = hero_page(to_opt_in, 40.0, 24.0).maintain_state(to_maintain_state);
-    let _to_push = harness.enter_owner_scope(|| navigator.push(to_route));
-    harness.tick();
+    let _to_push = navigator.push(to_route);
+    t.pump_for(Duration::ZERO);
     let to = navigator
         .current()
         .expect("the destination route is pushed");
 
     let from_route = hero_page(from_opt_in, 30.0, 18.0);
     let transition = from_route.transition_handle();
-    let _from_push = harness.enter_owner_scope(|| navigator.push(from_route));
-    harness.tick();
+    let _from_push = navigator.push(from_route);
+    t.pump_for(Duration::ZERO);
     let from = navigator.current().expect("the dragged route is pushed");
 
     // Attach the EXPLICIT controller only now — after both hero pages already
@@ -142,7 +145,7 @@ fn gesture_fixture_with(
         .expect("install() created the transition controller");
     from_controller.set_value(1.0).expect("no build is running");
 
-    (navigator, harness, controller, to, from, from_controller)
+    (navigator, t, controller, to, from, from_controller)
 }
 
 fn gesture_fixture(
@@ -150,7 +153,7 @@ fn gesture_fixture(
     from_opt_in: bool,
 ) -> (
     NavigatorHandle,
-    Harness,
+    Tester,
     Rc<HeroController>,
     RouteId,
     RouteId,
@@ -175,13 +178,13 @@ fn gesture_fixture(
 pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(hero_page(false, 40.0, 24.0));
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let controller = install(&navigator);
     let destination = navigator.current().expect("the initial Hero page mounted");
     let route = hero_page(false, 30.0, 18.0).back_gesture(true);
     let transition = route.transition_handle();
-    let _push = harness.enter_owner_scope(|| navigator.push(route));
-    harness.tick();
+    let _push = navigator.push(route);
+    t.pump_for(Duration::ZERO);
     let source = navigator.current().expect("the covering Hero page mounted");
     let from = navigator
         .route_modal(source)
@@ -219,7 +222,7 @@ pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() 
             "gesture exclusion restores the preceding programmatic placeholder"
         );
     }
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     for hero in [&from, &to] {
         assert_eq!(
             hero.placeholder_size(),
@@ -232,7 +235,8 @@ pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() 
         !gesture.drag_end(0.0),
         "the already completed route needs no settling run"
     );
-    harness.tick();
+    t.pump_for(Duration::ZERO);
+    t.finish();
 }
 
 // ============================================================================
@@ -258,8 +262,7 @@ pub(crate) fn an_excluding_gesture_restores_pending_programmatic_placeholders() 
 /// The destination's real child returns at its committed size.
 #[test]
 pub(crate) fn complete_release_pops_to_the_destination_route_and_the_flight_lands() {
-    let (navigator, mut harness, controller, to, from, from_controller) =
-        gesture_fixture(true, true);
+    let (navigator, mut t, controller, to, from, from_controller) = gesture_fixture(true, true);
 
     let from_modal = navigator
         .route_modal(from)
@@ -293,7 +296,7 @@ pub(crate) fn complete_release_pops_to_the_destination_route_and_the_flight_land
     );
     // The parked terminal status was just replayed (written + the shuttle
     // woken); this tick is what actually drains it and calls `finish`.
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert!(
         controller.flights().get(&hero_tag()).is_none(),
@@ -317,15 +320,17 @@ pub(crate) fn complete_release_pops_to_the_destination_route_and_the_flight_land
         .cloned()
         .expect("the destination hero remains registered");
     assert_eq!(destination.placeholder_size(), None);
-    let render = destination
-        .render_id()
-        .expect("the real destination child is attached");
-    assert_eq!(
-        harness
-            .pipeline_owner()
-            .with(|owner| owner.box_size(render)),
-        Some(flui_foundation::geometry::Size::new(40.0, 24.0))
+    let sizes: Vec<_> = t
+        .frame()
+        .render_all::<Mounted<RenderConstrainedBox>>()
+        .into_iter()
+        .filter_map(|laid| laid.size)
+        .collect();
+    assert!(
+        sizes.contains(&Size::new(40.0, 24.0)),
+        "the real destination child is laid out at its committed size: {sizes:?}"
     );
+    t.finish();
 }
 
 // ============================================================================
