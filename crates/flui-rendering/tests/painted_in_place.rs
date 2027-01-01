@@ -199,7 +199,10 @@ fn a_strip_that_grows_within_the_ink_of_its_row_has_the_row_painted() {
     // The row lies around both, so neither is widened to it alone.
     stage.set_rise(1, 10.0);
     recolor(&mut stage, 0, BLUE);
+    let before = stage.owner.probes();
     let _ = painted(&mut stage);
+    let done = stage.owner.probes().since(before);
+    assert_eq!(done.parts_painted_in_place, 0);
     assert_eq!(colors(&stage), [GREEN, BLUE, RED, RED]);
     assert!(!stage.owner.has_dirty_nodes());
 }

@@ -1210,7 +1210,8 @@ before a queued boundary is walked, `PipelineOwner::paint_in_place` (`pipeline/o
 render objects marked in it. For each it walks the innermost settled stretch over the highest one that changed itself,
 at the spot the stretch names, into a content of its own. Where that holds what stood there but for its chunks, and
 the walk reports the same reach, the boundary is published with those chunks replaced (`SceneWriter::with_chunks`)
-and the marks above are cleared. Otherwise the boundary is walked, and the walk takes over each part painted until
+and the marks above are cleared. Where only the reach is another, the part around it is tried, up to eight of them.
+Otherwise the boundary is walked, and the walk takes over each part painted until
 then (`adopt_part`), whose marks stand until it does. The content of a frame whose root is no boundary is patched as a
 boundary's.
 
@@ -1229,8 +1230,8 @@ alone, under the constraints it holds. Where its size comes out as it was, the l
 batch passes the boundary by; where it does not, its parent is next.
 
 **What breaks it:** something a parent's layout takes from a child that is neither its size nor one of the three
-that have a path of their own: an intrinsic or dry answer (the mark drops it, and makes the parent an origin), a line
-(`RenderFlags::LINE_READ`) and an earlier of two sizes (`RenderFlags::SIZED_AGAIN`). A new kind of read needs
+that leave a flag on each box they went through: a line (`RenderFlags::LINE_READ`), an intrinsic or dry answer
+(`RenderFlags::ANSWER_TAKEN`) and an earlier of two sizes (`RenderFlags::SIZED_AGAIN`). A new kind of read needs
 its own. So does a new way to queue a boundary with no mark below it: it calls `LayoutOrigins::give_up`.
 
 **Tests:** `tests/layout_from_origins.rs`.

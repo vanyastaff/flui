@@ -39,17 +39,20 @@ enum Lays {
     Asking,
     /// Each tight, so that each ends the mark of a change in it.
     Tight,
+    /// The first in the room of the block itself.
+    Through,
     /// The first alone, the others in no room.
     First,
 }
 
-const LAYS: [Lays; 7] = [
+const LAYS: [Lays; 8] = [
     Lays::Stacked,
     Lays::Windowed,
     Lays::Twice,
     Lays::OnLine,
     Lays::Asking,
     Lays::Tight,
+    Lays::Through,
     Lays::First,
 ];
 
@@ -128,6 +131,7 @@ impl RenderBox for Block {
                 ctx.layout_child(0, BoxConstraints::tight(Size::new(width, 10.0)))?;
                 Size::new(60.0, 40.0)
             }
+            Lays::Through => ctx.layout_child(0, constraints)?,
             Lays::First => ctx.layout_child(0, loose)?,
         };
         Ok(constraints.constrain(size))
@@ -310,7 +314,9 @@ impl Kept {
         } = &self.items[item];
         let shown = match block.lays {
             Lays::Stacked | Lays::Windowed | Lays::Tight => children.len(),
-            Lays::Twice | Lays::OnLine | Lays::Asking | Lays::First => children.len().min(1),
+            Lays::Twice | Lays::OnLine | Lays::Asking | Lays::Through | Lays::First => {
+                children.len().min(1)
+            }
         };
         for &child in &children[..shown] {
             self.read(child, placed);
@@ -447,7 +453,7 @@ fn a_layout_ends_at_the_first_block_whose_size_stays() {
 
 #[test]
 fn a_parent_that_read_more_than_a_size_is_laid_out_with_its_child() {
-    use Lays::{Asking, OnLine, Stacked, Twice};
+    use Lays::{Asking, OnLine, Stacked, Through, Twice};
     let through_a_stack = |reader| {
         [
             (Stacked, None),
@@ -461,13 +467,21 @@ fn a_parent_that_read_more_than_a_size_is_laid_out_with_its_child() {
     let mut kept = mounted(&through_a_stack(Twice));
     assert_eq!(
         resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0).0,
-        // The leaf and the stack by the climb, the block that asks twice, the stack in each of its
-        // rooms, and the root over the block, which is as wide as the first answer.
-        6,
-        "in the smaller room its size stayed"
+        // The block that asks twice, over which the climb begins, the stack in each of its rooms, the leaf,
+        // and the root over the block, which is as wide as the first answer.
+        5,
     );
     let mut kept = mounted(&through_a_stack(Asking));
     resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0);
+    // What changed is below the one sized twice, and keeps its size in the last of the two rooms.
+    let mut kept = mounted(&[
+        (Stacked, None),
+        (Twice, Some(0)),
+        (Through, Some(1)),
+        (Stacked, Some(2)),
+    ]);
+    resized(&mut kept, &[3], Size::new(30.0, 20.0), 5.0);
+    assert_eq!(kept.stands(), kept.afresh());
 }
 
 #[test]
@@ -483,4 +497,17 @@ fn a_frame_of_many_changes_is_laid_out_from_its_boundary() {
         18,
         "and the root"
     );
+}
+
+/// A change that moves each block over it is laid out from the boundary after the 32 that found no
+/// end, and stands the same.
+#[test]
+fn a_change_that_reaches_far_is_laid_out_from_its_boundary() {
+    let chain: Vec<_> = (0..50)
+        .map(|item: usize| (Lays::Stacked, item.checked_sub(1)))
+        .collect();
+    let mut kept = mounted(&chain);
+    let (laid_out, _) = resized(&mut kept, &[49], Size::new(25.0, 25.0), 5.0);
+    assert_eq!(laid_out, 50, "no block twice");
+    assert_eq!(kept.stands(), kept.afresh());
 }

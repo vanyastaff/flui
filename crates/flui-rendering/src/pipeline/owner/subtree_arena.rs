@@ -261,6 +261,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                 continue;
             };
             let node = entered.node();
+            node.record_sized_again(state.is_sized_again());
             let transform = match state.transform() {
                 StagedTransform::Unplaced => {
                     if node.is_placed_by_another(frame.id()) {
@@ -285,7 +286,6 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             match state.standing() {
                 ChildStanding::Shown => {
                     node.set_placed_by(frame.id(), generation);
-                    node.record_sized_again(state.is_sized_again());
                     children_stay_in_size &= node.hit_test_stays_in_size();
                 }
                 ChildStanding::Unmentioned => children_stay_in_size = false,
@@ -688,7 +688,7 @@ impl<'tree> SubtreeArena<'tree> {
         ) -> crate::error::RenderResult<T>,
     ) -> crate::error::RenderResult<T> {
         let mut ctx = QueryPoisonContext::new(self.layout_poison, self.text, Memo::Cache);
-        let result = query(&QueryWalk::over(&self.lease), &mut ctx);
+        let result = query(&QueryWalk::over(&self.lease, Memo::Cache), &mut ctx);
         let QueryPoisonContext {
             failures,
             successes,
@@ -966,19 +966,26 @@ fn line_below(
 #[derive(Clone, Copy)]
 pub(super) struct QueryWalk<'lease, 'tree> {
     lease: &'lease TreeLease<'tree>,
+    memo: Memo,
 }
 
 impl<'lease, 'tree> QueryWalk<'lease, 'tree> {
     /// A walk over `lease`: one taken for the query alone, or a layout walk's, whose entered nodes
     /// the query is refused as the layout walk is.
-    pub(super) fn over(lease: &'lease TreeLease<'tree>) -> Self {
-        Self { lease }
+    pub(super) fn over(lease: &'lease TreeLease<'tree>, memo: Memo) -> Self {
+        Self { lease, memo }
     }
 
     /// Enters `id`: sets its in-flight bit and lends its node until the entry drops.
+    /// The answer the walk gives may rest on it from now on (`RenderFlags::ANSWER_TAKEN`), but for a
+    /// walk that leaves no trace.
     #[inline]
     pub(super) fn enter(&self, id: RenderId) -> Result<EnteredNode<'lease, 'tree>, EnterRefusal> {
-        self.lease.enter(id)
+        let entered = self.lease.enter(id)?;
+        if self.memo == Memo::Cache {
+            entered.node().note_answer_taken();
+        }
+        Ok(entered)
     }
 
     /// A copy of `child`'s committed parent data, or `None` when it has none or is entered up the
@@ -1598,6 +1605,7 @@ fn box_intrinsic_query_borrowed_impl(
     extent: f64,
 ) -> crate::error::RenderResult<f64> {
     let mut frame = LayoutFrame::enter(arena, id)?;
+    frame.node().note_answer_taken();
 
     // Layout-poison skip: a node that exhausted its retry budget is not
     // re-measured until freshly invalidated. Its last-good cached value
@@ -2050,7 +2058,7 @@ mod tests {
             tree.remove_shallow(stale);
 
             let lease = tree.lease();
-            let walk = QueryWalk::over(&lease);
+            let walk = QueryWalk::over(&lease, Memo::Cache);
             let held = walk.enter(root).expect("BUG: first entry of a live node");
             assert!(held.node().children().contains(&child));
             assert!(matches!(walk.enter(root), Err(EnterRefusal::InFlight)));

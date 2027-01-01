@@ -35,7 +35,7 @@ use crate::storage::RenderTree;
 
 use super::{
     dirty::{DirtyNode, DirtySets, PaintEntry, PaintKind},
-    layout_origins::LayoutOrigins,
+    layout_origins::{LayoutOrigins, MOST_ORIGINS},
     notifier::SharedNotifier,
 };
 
@@ -376,16 +376,14 @@ impl DirtyTracker {
                 // intrinsic queries). Each ancestor visited clears its own
                 // cache the same way, so the escalation chains exactly as
                 // far as the cached dependencies go and no further.
-                let had_cached_queries = node.clear_layout_cache();
-                if had_cached_queries && let Some(parent) = parent {
-                    // Its layout took an answer that is gone now.
-                    self.layout_origins.push(parent);
-                }
+                // A node asked for an answer that was not kept, or laid out more
+                // than once by its parent, tells past its boundary the same way.
+                let is_past_boundary = node.clear_layout_cache() || node.tells_past_a_boundary();
                 if epoch != 0 {
                     node.links_mut().set_layout_walk(epoch);
                 }
                 let is_boundary =
-                    (node.is_relayout_boundary() && !had_cached_queries) || parent.is_none();
+                    (node.is_relayout_boundary() && !is_past_boundary) || parent.is_none();
                 let depth = node.depth() as usize;
                 (is_boundary, depth, parent)
             };
@@ -950,7 +948,7 @@ impl DirtyTracker {
     }
 
     /// Where the marks behind the next batch began; nothing where that is not known of all.
-    pub(super) fn take_layout_origins(&mut self) -> smallvec::SmallVec<[RenderId; 16]> {
+    pub(super) fn take_layout_origins(&mut self) -> smallvec::SmallVec<[RenderId; MOST_ORIGINS]> {
         self.layout_origins.take()
     }
 

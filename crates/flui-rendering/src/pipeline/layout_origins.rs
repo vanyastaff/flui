@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 /// The most nodes listed. Past it the batch lays out its boundaries whole, as it does for a page of
 /// changes: the search for a size that stays costs a climb from each.
-const MOST_ORIGINS: usize = 16;
+pub(super) const MOST_ORIGINS: usize = 16;
 
 /// Every node that asked for a layout since the last batch was taken, or nothing where they are
 /// too many or one of the asks did not come through a mark.

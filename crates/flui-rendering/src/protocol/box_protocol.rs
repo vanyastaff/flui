@@ -305,7 +305,9 @@ pub(crate) struct ErasedChildState {
     /// Whether the parent shows this child, which paint, hit testing and semantics read as the
     /// child's placed generation beside the parent's own (`RenderState::was_placed_by`).
     pub(crate) standing: ChildStanding,
-    /// Whether this pass laid the child out more than once (`RenderFlags::SIZED_AGAIN`).
+    /// Whether this pass laid the child out.
+    pub(crate) is_sized: bool,
+    /// Whether it did more than once (`RenderFlags::SIZED_AGAIN`).
     pub(crate) is_sized_again: bool,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
@@ -316,6 +318,12 @@ pub(crate) struct ErasedChildState {
 const _: () = assert!(size_of::<ErasedChildState>() <= 72);
 
 impl ErasedChildState {
+    /// Records a layout of the child in this pass.
+    fn note_sized(&mut self) {
+        self.is_sized_again |= self.is_sized;
+        self.is_sized = true;
+    }
+
     /// Creates an empty child slot.
     #[must_use]
     pub(crate) fn new(id: flui_foundation::RenderId) -> Self {
@@ -324,6 +332,7 @@ impl ErasedChildState {
             size: None,
             offset: Offset::ZERO,
             standing: ChildStanding::Unmentioned,
+            is_sized: false,
             is_sized_again: false,
             parent_data: None,
         }
@@ -387,7 +396,7 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
         let size = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
-            slot.is_sized_again |= slot.size.is_some();
+            slot.note_sized();
             slot.size = Some(size);
         }
         Ok(size)
@@ -466,6 +475,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         let geometry = (self.layout_sliver_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
+            slot.note_sized();
         }
         Ok(geometry)
     }

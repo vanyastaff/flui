@@ -415,12 +415,35 @@ impl RenderNode {
     }
 
     /// Whether a layout above may rest on more of this node than the size it holds
-    /// (`RenderFlags::LINE_READ`, `RenderFlags::SIZED_AGAIN`).
+    /// (`RenderFlags::LINE_READ`, `RenderFlags::ANSWER_TAKEN`, `RenderFlags::SIZED_AGAIN`).
     pub(crate) fn tells_parent_more_than_size(&self) -> bool {
         use crate::storage::flags::RenderFlags;
         with_entry!(self, entry => entry.state().flags().load().intersects(
-            RenderFlags::LINE_READ | RenderFlags::SIZED_AGAIN
+            RenderFlags::LINE_READ | RenderFlags::ANSWER_TAKEN | RenderFlags::SIZED_AGAIN
         ))
+    }
+
+    /// Whether the last layout of the parent laid this node out more than once
+    /// (`RenderFlags::SIZED_AGAIN`).
+    pub(crate) fn is_sized_again(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(RenderFlags::SIZED_AGAIN))
+    }
+
+    /// Whether a layout above rests on what this node answered or was under other constraints than
+    /// its last, which a relayout boundary does not keep from it: a fixed room fixes one size.
+    pub(crate) fn tells_past_a_boundary(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(
+            RenderFlags::ANSWER_TAKEN | RenderFlags::SIZED_AGAIN
+        ))
+    }
+
+    /// Records that an answer of this node was taken (`RenderFlags::ANSWER_TAKEN`).
+    #[inline]
+    pub(crate) fn note_answer_taken(&self) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().set(RenderFlags::ANSWER_TAKEN));
     }
 
     /// Records that a layout read a line through this node (`RenderFlags::LINE_READ`).

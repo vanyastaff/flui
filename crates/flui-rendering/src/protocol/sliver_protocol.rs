@@ -320,7 +320,7 @@ pub(crate) struct ErasedSliverChildState {
     /// Whether the parent shows this child: see the box
     /// protocol's `ErasedChildState::standing`, which this mirrors.
     pub(crate) standing: ChildStanding,
-    /// Whether this pass asked the child, a box, for its size.
+    /// Whether this pass laid the child out.
     pub(crate) is_sized: bool,
     /// Whether it did more than once (`RenderFlags::SIZED_AGAIN`).
     pub(crate) is_sized_again: bool,
@@ -332,6 +332,12 @@ pub(crate) struct ErasedSliverChildState {
 }
 
 impl ErasedSliverChildState {
+    /// Records a layout of the child in this pass.
+    fn note_sized(&mut self) {
+        self.is_sized_again |= self.is_sized;
+        self.is_sized = true;
+    }
+
     /// Creates an empty child slot.
     #[must_use]
     pub(crate) fn new(id: RenderId) -> Self {
@@ -412,6 +418,7 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
         let (geometry, served_constraints) = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
+            slot.note_sized();
             slot.geometry = Some(geometry);
             slot.served_constraints = served_constraints;
         }
@@ -491,8 +498,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         let size = (self.layout_box_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
-            slot.is_sized_again |= slot.is_sized;
-            slot.is_sized = true;
+            slot.note_sized();
         }
         Ok(size)
     }

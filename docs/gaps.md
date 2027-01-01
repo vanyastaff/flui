@@ -902,6 +902,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - A table as long as the render tree that each batch of child-list edits allocated and zeroed to record the parents it changed, about 229 kB a batch at 3 000 rows, is gone: the batch records them in a short list it reuses.
 - The entry closes when `click_compare`, `click_menu` and `key_type` hold `Baselines::hold_scaling` (equal heap, instructions within 5%) in a `perf_scaling_` scenario.
 
+### A box that changes below one sized twice may end its mark too low
+
+> **Environments:** all · **Who it hurts:** an application whose render object lays a child out in an open room and then in a fixed one, and takes its own size from the first: it keeps the old size when something two or more levels down changes · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A box is a relayout boundary by the last room it had. Where an ancestor sized the boxes between in an open room first, the box had another size there, which a mark that ends at it does not ask for again. The child sized twice itself is a boundary no more ([ADR-0643](adr/ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md) §2); one further down is.
+- The entry closes when a box laid out in the second of two rooms starts no boundary, held by a fixed tree in `crates/flui-rendering/tests/layout_from_origins.rs`.
+
 ### Accepted ADR sections not built yet
 
 > **Environments:** all · **Who it hurts:** Anyone who reads an accepted ADR as the code's current shape · **Parity:** [Quality bar](platform-parity.md#quality-bar)

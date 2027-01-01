@@ -7,7 +7,8 @@
 //! [`Stretch`] that holds the changed render object is walked, at the
 //! spot it was last painted at, into a content of its own. Where that holds entry for entry what
 //! the stretch held, but for its chunks, the boundary's content is published again with those
-//! chunks replaced and everything else shared.
+//! chunks replaced and everything else shared. Where only how far it reaches is another, the stretch
+//! around it is tried next.
 //!
 //! What makes the rest of the boundary stand is what makes a stretch stand in a walk
 //! ([`stretches`](super::stretches)): a render object records by its own state, its layout, its

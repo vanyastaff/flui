@@ -65,7 +65,8 @@ bitflags! {
     /// Bit 21: HOLDS_UNBUILT
     /// Bit 22: LINE_READ
     /// Bit 23: SIZED_AGAIN
-    /// Bits 24-31: Reserved for future use
+    /// Bit 24: ANSWER_TAKEN
+    /// Bits 25-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -233,8 +234,15 @@ bitflags! {
         /// ceased to read costs one layout of it.
         const LINE_READ = 1 << 22;
 
+        /// A layout above this node took an intrinsic or a dry answer from it or through it. A kept
+        /// answer says so too, but one over a child that refused a dry layout is used and not kept.
+        /// Stays for the life of the node, as [`Self::LINE_READ`].
+        const ANSWER_TAKEN = 1 << 24;
+
         /// The last layout of the parent laid this node out more than once. The node holds the last
         /// answer alone, so the parent may rest on a size nobody can compare with.
+        /// A box below it that changed may keep its size in the room of the last layout and have another
+        /// in that of the first, so no layout ends below this node either.
         ///
         /// Written by the parent when its layout commits.
         const SIZED_AGAIN = 1 << 23;

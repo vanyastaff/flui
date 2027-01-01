@@ -609,10 +609,8 @@ fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
 /// - **Flip pass 2's `panic` back to `false`** (so the re-armed leaf would
 ///   now succeed at S2 = 50×60 instead of failing) and this test goes RED on
 ///   the geometry assertions: pass 3 would read the leaf at S2 and the
-///   parent at 60×70 instead of the retained S1 / 40×50. `calls` alone
-///   stays at 2 in that variant too — the unchanged-constraints cache
-///   serves the leaf in pass 3 without another `perform_layout_raw` call
-///   either way, so the call count cannot tell these two apart on its own.
+///   parent at 60×70 instead of the retained S1 / 40×50, and `calls` would stay
+///   at 2: laid out alone (ADR-0643), the leaf is served in the layout of its parent.
 /// - **Delete pass 2 entirely** (go straight from pass 1 to pass 3) and this
 ///   test goes RED on the call count: nothing ever poisons the leaf, so
 ///   marking the parent in pass 3 re-attempts it — `calls` reads 2 for a

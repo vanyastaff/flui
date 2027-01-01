@@ -7,11 +7,12 @@
 //! its parent took from it stands, and with it every layout above; where it does not, the parent is
 //! next. A boundary no change reached is not laid out.
 //!
-//! What a parent takes from a child besides its size is a dependency of its own. An answer to an
-//! intrinsic or dry question is dropped by the mark, which makes the parent an origin too. A line
-//! ([`RenderFlags::LINE_READ`](crate::storage::RenderFlags::LINE_READ)) and a size asked for more
-//! than once in one layout ([`RenderFlags::SIZED_AGAIN`](crate::storage::RenderFlags::SIZED_AGAIN))
-//! send the climb on to the parent.
+//! What a parent takes from a child besides its size is a dependency of its own, left as a flag on each
+//! node it went through, which sends the climb on to the parent: a line
+//! ([`RenderFlags::LINE_READ`](crate::storage::RenderFlags::LINE_READ)), an intrinsic or dry answer
+//! ([`RenderFlags::ANSWER_TAKEN`](crate::storage::RenderFlags::ANSWER_TAKEN)) and a size asked for more
+//! than once in one layout ([`RenderFlags::SIZED_AGAIN`](crate::storage::RenderFlags::SIZED_AGAIN)). Of the
+//! last a node holds one answer alone, and so may all below it: the climb begins above that node.
 
 use flui_foundation::RenderId;
 use smallvec::SmallVec;
@@ -30,6 +31,13 @@ enum Outcome {
     Moved,
     /// The node is not laid out alone: the boundary lays out whole, as if nothing had been tried.
     Refused,
+}
+
+/// Where the layouts of an origin begin, and where they end at the latest.
+struct Climb {
+    /// The origin, or the parent of the highest node on the way that was sized again.
+    from: RenderId,
+    boundary: RenderId,
 }
 
 /// A change that ended below its boundary.
@@ -74,8 +82,8 @@ impl PipelineOwner {
             {
                 continue;
             }
-            let boundary = match self.boundary_over(origin, batch) {
-                Ok(boundary) => boundary,
+            let Climb { from, boundary } = match self.climb_from(origin, batch) {
+                Ok(climb) => climb,
                 // No telling whose it is.
                 Err(None) => return,
                 Err(Some(boundary)) => {
@@ -86,7 +94,7 @@ impl PipelineOwner {
             if whole.contains(&boundary) {
                 continue;
             }
-            let mut at = origin;
+            let mut at = from;
             loop {
                 if at == boundary || layouts == MOST_LAYOUTS {
                     whole.push(boundary);
@@ -126,14 +134,11 @@ impl PipelineOwner {
         }
     }
 
-    /// The boundary of `batch` the mark of `origin` ended at. An error where a node on the way holds
+    /// The way to the boundary of `batch` the mark of `origin` ended at. An error where a node on it holds
     /// no layout that could stand, with the boundary if there is one.
-    fn boundary_over(
-        &self,
-        origin: RenderId,
-        batch: &[DirtyNode],
-    ) -> Result<RenderId, Option<RenderId>> {
+    fn climb_from(&self, origin: RenderId, batch: &[DirtyNode]) -> Result<Climb, Option<RenderId>> {
         let mut can_stand = true;
+        let mut from = origin;
         let mut at = origin;
         loop {
             let node = self.render_tree.get(at).ok_or(None)?;
@@ -141,9 +146,18 @@ impl PipelineOwner {
                 && node.holds_healthy_layout()
                 && self.layout_poison.failed_attempt(at).is_none();
             if batch.iter().any(|entry| entry.id == at) {
-                return if can_stand { Ok(at) } else { Err(Some(at)) };
+                let boundary = at;
+                return if can_stand {
+                    Ok(Climb { from, boundary })
+                } else {
+                    Err(Some(boundary))
+                };
             }
-            at = self.render_tree.parent(at).ok_or(None)?;
+            let parent = self.render_tree.parent(at).ok_or(None)?;
+            if node.is_sized_again() {
+                from = parent;
+            }
+            at = parent;
         }
     }
 

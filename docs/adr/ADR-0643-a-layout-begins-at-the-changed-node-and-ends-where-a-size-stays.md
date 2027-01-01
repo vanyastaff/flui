@@ -54,14 +54,20 @@ constraints.
 
 ### §2 What a parent reads besides the size
 
-- **An intrinsic or dry answer.** A mark drops the answers a node keeps, and a node that had one makes
-  its parent an origin too, as it already sends the mark past a boundary.
-- **A line.** A read of a baseline leaves `LINE_READ` on every box it went through. A box that has it
-  sends the climb on to its parent whatever its size. Reads that cross a boundary are compared as
-  before (ADR-0433).
-- **A size asked for twice.** A parent that lays a child out under two sets of constraints in one
-  layout rests on both sizes, and the child holds the last. The parent's layout leaves `SIZED_AGAIN`
-  on the child, which sends the climb on.
+Each such read leaves a flag on every box it went through, and a flagged box sends the climb on to its
+parent whatever its size:
+
+- **A line** (`LINE_READ`): a baseline read. Reads that cross a boundary are compared as before
+  (ADR-0433).
+- **An answer** (`ANSWER_TAKEN`): an intrinsic or dry question. The answer a node keeps does not tell, as
+  one over a child that refuses a dry layout is used and not kept.
+- **A size asked for twice** (`SIZED_AGAIN`): a parent that lays a child out more than once in one
+  layout rests on each size, and the child holds the last. A box below that child may keep its size in
+  the last room and change it in the first, so the climb begins at the parent of the highest child
+  sized again and not at the change.
+
+`ANSWER_TAKEN` and `SIZED_AGAIN` also send a mark past the relayout boundary that carries them: a fixed room
+fixes one size, and the parent rests on more.
 
 Parent data and the list of children are the parent's own input: a change of either marks the parent.
 
@@ -87,13 +93,14 @@ boundary. A wider part that would hold another changed one is not tried, and the
   3000, in place of 139 and 1600 µs: one render object is laid out and one painted. The rest grows with
   nothing the frame counts.
 - Good, because a render object and its author are asked nothing.
-- Good, because nothing is kept per node but two bits, each written by the layout that reads.
+- Good, because nothing is kept per node but three bits, each written by the layout that reads.
 - Neutral, because a change whose size does move costs the layouts below the boundary it would have
   cost, and at most 32 that find so.
 - Bad, because a render object whose layout fails is laid out alone and then in its boundary's layout,
-  so one frame spends two of its attempts; the failure is reported once.
+  so one frame spends two of its attempts and logs each. The retry budget counts one.
 - Bad, because a read a parent makes of a child that is neither its size nor one of §2 would be missed.
-  The random test holds the three there are.
+  The random test holds these. One is known: a box that is a relayout boundary in the last of two rooms
+  its ancestor was sized in ends a mark there, as before this decision (`docs/gaps.md`).
 
 ### Confirmation
 
