@@ -23,7 +23,7 @@
   the answer closes the request's book (`block` then returns `SessionEndBlockError::Answered`), and
   releasing the last block tells the platform (`Platform::release_session_end`).
 - **`flui-app`**: `AppConfig::with_position` and `AppConfig::with_mode`, and `window_handle` to turn
-  the address a `WindowRequest` delivers into the window's handle. Commands apply on the owner's
+  the address a `MainWindowReceipt` delivers into the window's handle. Commands apply on the owner's
   next turn, before its frame, in the order they were queued.
 - **`flui-platform`**: `WindowPlacement` remembers where a window was (the display by its
   `persistent_key`, the outer offset from its usable area in that display's logical pixels, the

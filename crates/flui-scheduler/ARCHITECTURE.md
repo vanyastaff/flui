@@ -450,7 +450,7 @@ That predicate has two halves, and only the first belongs to the registry:
   - **A frames-enabled edge re-issues a demand the pump left for dead while
     frames were disabled**: the case the pump's own re-check cannot reach,
     since it reads `frames_enabled` false there and stays silent on purpose.
-    **The carrier is `handle_app_lifecycle_state_change`**, which requests a
+    **The carrier is `handle_app_lifecycle_state_changed`**, which requests a
     frame on exactly the disabled→enabled edge, pinned by
     `lifecycle_reenable_edge_schedules_exactly_one_frame`. That is the edge a
     real app crosses, and the sequence is reachable rather than theoretical:

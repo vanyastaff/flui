@@ -773,7 +773,7 @@ mod tests {
         let turn = flui_layer::TransformLayer::at_rest(
             flui_foundation::geometry::Matrix4::rotation_z(0.5),
         );
-        OwnReach::of(&[flui_layer::Effect::from(turn)])
+        OwnReach::of(&[flui_layer::EffectLayer::from(turn)])
     }
 
     /// The clip `rect`, with no other clip around it.
@@ -1151,14 +1151,14 @@ mod tests {
 
     #[test]
     fn a_fragment_reaches_as_far_as_the_class_of_its_own_effects_says() {
-        use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer};
+        use flui_layer::{ColorFilterLayer, EffectLayer, ImageFilterLayer};
         use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter, TileMode};
         use flui_painting::styling::Color;
 
         const SIGMA: FilterLength = FilterLength::new(4.0);
         // Lengths of 20 and 20 are on the step of 64, and the kernel's pixel is two edges.
         const MARGIN: f64 = 66.0;
-        let own = |effect: Effect| OwnReach::of(&[effect]);
+        let own = |effect: EffectLayer| OwnReach::of(&[effect]);
         let blur = |filter| own(ImageFilterLayer::new(filter).into());
         let near = blur(ImageFilter::blur(SIGMA));
         let tiled = blur(ImageFilter::blur_with_tile_mode(

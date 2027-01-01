@@ -12,7 +12,7 @@ use flui_painting::styling::{BoxDecoration, Color, DecorationGeometry, Logical};
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::{Motion, PaintTransform};
+use flui_rendering::traits::{PaintTransform, TransformMotion};
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
@@ -121,7 +121,7 @@ pub struct Container {
     /// Shared with the render object: one inline would add 136 bytes to every container, and most
     /// have no transform. Its motion is `transform_motion`.
     transform: Option<Arc<PaintTransform>>,
-    transform_motion: Motion,
+    transform_motion: TransformMotion,
     child: Child,
     site: CreationSite,
 }
@@ -158,7 +158,7 @@ impl Container {
             constraints: None,
             margin: None,
             transform: None,
-            transform_motion: Motion::default(),
+            transform_motion: TransformMotion::default(),
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -240,9 +240,9 @@ impl Container {
     }
 
     /// States whether a run or a gesture is changing the [`transform`](Self::transform);
-    /// [`Motion::AtRest`] by default (ADR-0425 §2).
+    /// [`TransformMotion::AtRest`] by default (ADR-0425 §2).
     #[must_use]
-    pub fn transform_motion(mut self, motion: Motion) -> Self {
+    pub fn transform_motion(mut self, motion: TransformMotion) -> Self {
         self.transform_motion = motion;
         if let Some(transform) = &mut self.transform {
             let matrix = *transform.matrix();

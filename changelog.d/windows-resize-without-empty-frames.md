@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-platform`**: `SurfaceTarget::layers`, `SurfaceLayers` and `LayerSurface`, with which a host
+- **`flui-platform`**: `SurfaceTarget::layers`, `SurfaceLayers` and `CompositionSurface`, with which a host
   composes its window of layers and a renderer makes each swap chain on a layer of its own
   ([ADR-0500](/docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)).
 

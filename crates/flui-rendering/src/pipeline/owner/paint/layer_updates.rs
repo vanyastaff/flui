@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use flui_foundation::RenderId;
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -132,7 +132,7 @@ impl PipelineOwner {
             if work.caught.caught(render_id) {
                 return None;
             }
-            let mut fresh = SmallVec::<[Effect; OWN_EFFECTS]>::new();
+            let mut fresh = SmallVec::<[EffectLayer; OWN_EFFECTS]>::new();
             let built = flui_foundation::panic::catch(|| {
                 if let Some(effects) = node.paint_effects() {
                     own_effect_layers(effects, slots.origin, node.laid_out_size(), &mut fresh);

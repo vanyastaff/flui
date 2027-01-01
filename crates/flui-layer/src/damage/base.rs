@@ -18,7 +18,7 @@ use super::DamageMode;
 /// changes since a later version are a subset of it. Anything else is drawn
 /// in full, for the reason it names.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct RasterBase {
+pub struct DamageBaseline {
     mode: DamageMode,
     shown: Option<Shown>,
 }
@@ -29,7 +29,7 @@ struct Shown {
     surface: SurfaceKey,
 }
 
-impl RasterBase {
+impl DamageBaseline {
     /// A raster side that holds nothing yet.
     #[must_use]
     pub fn new(mode: DamageMode) -> Self {
@@ -100,7 +100,7 @@ impl RasterBase {
 
     /// The image of `version`, drawn on `surface`, is on
     /// screen.
-    pub fn shown(&mut self, version: SceneVersionId, surface: SurfaceKey) {
+    pub fn set_shown(&mut self, version: SceneVersionId, surface: SurfaceKey) {
         self.shown = Some(Shown { version, surface });
     }
 
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn nan_full_above_falls_back_to_full_damage() {
-        let base = RasterBase::new(DamageMode::On {
+        let base = DamageBaseline::new(DamageMode::On {
             full_above: f64::NAN,
         });
         let rect = DamageRect::try_covering(

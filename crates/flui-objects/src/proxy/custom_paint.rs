@@ -10,7 +10,9 @@ use flui_interaction::pointer::CursorRequest;
 use flui_painting::typography::TextLanguage;
 use flui_rendering::RenderResult;
 use flui_rendering::delegates::{CustomPainter, PainterLanguage};
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{SemanticsRegion, SemanticsRegions};
 
@@ -134,7 +136,7 @@ impl BoxLayout for RenderCustomPaint {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
             let child = child.layout(room)?;

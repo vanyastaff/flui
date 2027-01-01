@@ -1086,3 +1086,16 @@ fn expressive_material_app_refresh_shows_the_loading_indicator() {
     assert_ne!(outlines(&drawn(&mut t), primary), first, "it morphs");
     t.finish_unchecked(REFRESHING);
 }
+
+#[test]
+fn wavy_indicator_stops_ticking_under_disabled_ticker_mode() {
+    let mut t = mount(
+        flui_sdk::widgets::TickerMode::new(LinearWavyProgressIndicator::new()).enabled(false),
+        200.0,
+        40.0,
+        TextDirection::Ltr,
+    );
+    t.pump();
+    // `t.finish()` asserts no running tickers remain in the settled presentation.
+    t.finish();
+}

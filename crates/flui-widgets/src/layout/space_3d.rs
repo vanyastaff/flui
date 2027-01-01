@@ -5,7 +5,7 @@ use flui_foundation::geometry::Matrix4;
 use flui_objects::{BackFace, Placement3d, RenderSpace3d};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_view::element::ElementKind;
 use flui_view::{BoxedView, IntoView, RenderObjectContext, RenderView, View, ViewExt};
 
@@ -91,7 +91,7 @@ pub struct Space3d {
     children: Vec<BoxedView>,
     perspective: Option<f64>,
     pose: Matrix4,
-    motion: Motion,
+    motion: TransformMotion,
     site: CreationSite,
 }
 
@@ -108,7 +108,7 @@ impl Space3d {
             children,
             perspective: None,
             pose: Matrix4::IDENTITY,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             site: CreationSite::here(),
         }
     }
@@ -128,10 +128,10 @@ impl Space3d {
         self
     }
 
-    /// States whether a run or a gesture is changing a pose or the camera; [`Motion::AtRest`] by
-    /// default (ADR-0425 §2).
+    /// States whether a run or a gesture is changing a pose or the camera;
+    /// [`TransformMotion::AtRest`] by default (ADR-0425 §2).
     #[must_use]
-    pub const fn motion(mut self, motion: Motion) -> Self {
+    pub const fn motion(mut self, motion: TransformMotion) -> Self {
         self.motion = motion;
         self
     }

@@ -64,8 +64,8 @@ mod cases {
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
-        AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
-        WindowRequest, X11Platform,
+        AppHandler, CurrentHost, HostStart, HostWindow, MainWindowReceipt, NativeExecutor,
+        Platform as _, WhenRunning, X11Platform,
     };
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
     use flui_platform::{
@@ -1773,7 +1773,7 @@ mod cases {
             let proxy = owner.proxy();
             quit_after(proxy.clone(), Duration::from_secs(10));
             std::thread::spawn(move || {
-                let request = WindowRequest::new(WindowOptions::default(), || {
+                let request = MainWindowReceipt::new(WindowOptions::default(), || {
                     let handler = RecordingWindowHandler::new();
                     OPENED.with(|opened| *opened.borrow_mut() = Some(Rc::clone(&handler)));
                     handler as Rc<dyn WindowHandler>
@@ -1849,7 +1849,7 @@ mod cases {
             // window for a reopen.
             let proxy = owner.proxy();
             std::thread::spawn(move || {
-                let request = WindowRequest::new(WindowOptions::default(), || {
+                let request = MainWindowReceipt::new(WindowOptions::default(), || {
                     RecordingWindowHandler::new() as Rc<dyn WindowHandler>
                 });
                 let _ = proxy

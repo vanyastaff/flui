@@ -16,13 +16,13 @@ pub trait SurfaceLayers: Send {
     /// What the swap chain of a new layer is made on. The window does not show it
     /// yet, and it goes with the last holder of the answer. `None` where the window
     /// system refuses.
-    fn add(&mut self) -> Option<LayerSurface>;
+    fn add(&mut self) -> Option<CompositionSurface>;
 
     /// The window shows `layer`, one [`add`](Self::add) gave, and no longer the one
     /// before, in one step. Called once the first present of its swap chain is
     /// made and drawn. A layer the window system refuses to show leaves the one
     /// before, and `false` is answered.
-    fn show(&mut self, layer: &LayerSurface) -> bool;
+    fn show(&mut self, layer: &CompositionSurface) -> bool;
 }
 
 /// What a swap chain is made on for a layer to show it: a `DirectComposition`
@@ -31,13 +31,13 @@ pub trait SurfaceLayers: Send {
 /// The swap chain does not keep it: whoever makes the chain holds this for as
 /// long as the chain lives.
 #[derive(Debug)]
-pub struct LayerSurface(
+pub struct CompositionSurface(
     #[cfg(windows)] std::os::windows::io::OwnedHandle,
     #[cfg(not(windows))] std::convert::Infallible,
 );
 
 #[cfg(windows)]
-impl LayerSurface {
+impl CompositionSurface {
     /// The surface that `DCompositionCreateSurfaceHandle` gave `handle` for.
     #[must_use]
     pub const fn from_composition(handle: std::os::windows::io::OwnedHandle) -> Self {
@@ -46,7 +46,7 @@ impl LayerSurface {
 }
 
 #[cfg(windows)]
-impl std::os::windows::io::AsHandle for LayerSurface {
+impl std::os::windows::io::AsHandle for CompositionSurface {
     fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
         self.0.as_handle()
     }

@@ -18,7 +18,7 @@ use flui_painting::styling::{BoxDecoration, MeshGradient};
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
-use crate::traits::Motion;
+use crate::traits::TransformMotion;
 
 /// A value a render object may read off an animation.
 pub trait Sampled: Clone + PartialEq + 'static {
@@ -122,7 +122,7 @@ pub struct InMotion<V> {
     /// The last usable value.
     pub value: V,
     /// Whether a run or a gesture holds the animation.
-    pub motion: Motion,
+    pub motion: TransformMotion,
 }
 
 impl<V> InMotion<V> {
@@ -131,7 +131,7 @@ impl<V> InMotion<V> {
     pub const fn at_rest(value: V) -> Self {
         Self {
             value,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
         }
     }
 }
@@ -141,7 +141,7 @@ impl<V: Sampled> ReadOff for InMotion<V> {
 
     fn read_off(source: &dyn Animation<V>, shown: &Self) -> Option<Self> {
         let value = source.value();
-        let motion = Motion::when(source.is_animating());
+        let motion = TransformMotion::when(source.is_animating());
         let value = if value.is_usable() {
             value
         } else {

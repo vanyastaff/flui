@@ -387,8 +387,9 @@ impl AnimationSwitch {
                     }
 
                     // Notify listeners only when the active animation ticked or
-                    // a crossover just promoted `next` into `current`.
-                    if should_notify {
+                    // a crossover just promoted `next` into `current`, and only
+                    // if `on_switched` did not dispose or drop this switch.
+                    if should_notify && !state.borrow().disposed {
                         notifier.notify_listeners_with_recovery(recovery);
                     }
                 }

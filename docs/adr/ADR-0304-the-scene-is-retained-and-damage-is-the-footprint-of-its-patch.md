@@ -212,7 +212,7 @@ the render object that pushed it, which is the follower correlation a capture la
 (`paint.rs:1603-1609`), so a boundary holding a link layer is retained like any other. A slot names
 its child node, so attaching, detaching or moving a boundary between parents is a new publication
 of the parents' content, which their paint already produces. Bounds that are not finite are
-`Bounds::Unbounded`.
+`ContentExtent::Unbounded`.
 
 A chunk of a repainted boundary keeps its `ContentVersion` when the paint that seals it records
 what the boundary's previous paint recorded there; otherwise it gets the next one. The paint walk
@@ -557,7 +557,7 @@ impl ReleasedContents {
 // flui-runtime; `surface_size` is unchanged, and `epoch` is the frame's stamp (ADR-0305 §4)
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
 // flui-engine
-pub struct FrameOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
+pub struct RasterOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
                             pub rastered: Option<SceneVersionId> }   // `rastered` is the addition
 ```
 
@@ -580,10 +580,10 @@ carries the lineage, so no separate lineage pair is kept.
 moves by value; what it shares with the owner is immutable, and its doc's "ownership transfer, not
 reference counting" (`scene_snapshot.rs:155-159`) now means that the snapshot is moved and its
 nodes are shared. A slot's inbox stays latest-wins; a superseded frame's damage folds into the
-survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `RasterBase` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
+survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `DamageBaseline` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
 
 The raster side holds, per presentation, the version whose image it last committed and the
-`SurfaceKey` that image is on (`RasterBase`). A publication for another key, a surface recreated at
+`SurfaceKey` that image is on (`DamageBaseline`). A publication for another key, a surface recreated at
 the same size included, is `Full(SurfaceChanged)`, and a lost device or lost GPU resources forget
 both, since the image went with them. It accepts a
 publication's damage when that version and the base share a lineage and `base.seq <= held.seq`,
@@ -591,7 +591,7 @@ because damage from an older base covers every change since a newer one; otherwi
 `Full(Resync(BaseMismatch))`, or `Full(Resync(RasterReset))` when it holds nothing. After a
 successful submission (ADR-0100) it holds the new version; a failed or unshown frame leaves the held
 version as it was, so its damage stays owed through the base, not through an accumulator a reset can
-clear. The slot's settlement is where the held version is reported: `FrameOutcome` gains
+clear. The slot's settlement is where the held version is reported: `RasterOutcome` gains
 `rastered` when the owner acknowledges versions, and no settlement names one today.
 
 `completed` moves `acked` forward only, ignores an id of another lineage, drops the log entries at
@@ -828,7 +828,7 @@ footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
 `RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
-damage was: `RasterBase::damage_for` answers both together, so every host composes a frame's damage
+damage was: `DamageBaseline::damage_for` answers both together, so every host composes a frame's damage
 the same way. A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
 damage and its texture updates into the survivor (`executor/sender.rs`), and one the

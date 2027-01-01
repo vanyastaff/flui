@@ -16,7 +16,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{Motion, PaintTransform, RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline, TransformMotion},
 };
 
 use order::{Cut, Keep, Part, Plane, from_the_farthest};
@@ -67,7 +67,7 @@ pub struct RenderSpace3d {
     placements: Vec<Placement3d>,
     perspective: Option<f64>,
     pose: Matrix4,
-    motion: Motion,
+    motion: TransformMotion,
     size: Size,
     /// By child, as the last layout left them.
     children: Vec<Size>,
@@ -86,7 +86,7 @@ impl RenderSpace3d {
             placements,
             perspective: None,
             pose: Matrix4::IDENTITY,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             size: Size::ZERO,
             children: Vec::new(),
             lines: [None; 2],
@@ -111,7 +111,7 @@ impl RenderSpace3d {
 
     /// States whether a run or a gesture is changing a pose or the camera (ADR-0425 §2).
     #[must_use]
-    pub const fn with_motion(mut self, motion: Motion) -> Self {
+    pub const fn with_motion(mut self, motion: TransformMotion) -> Self {
         self.motion = motion;
         self
     }
@@ -284,7 +284,7 @@ impl inspect::Inspect for RenderSpace3d {
         out.field("hidden_backs", &hidden_backs);
         out.field("perspective", &self.perspective);
         out.field("pose", &self.pose);
-        out.field("under_way", &(self.motion != Motion::AtRest));
+        out.field("under_way", &(self.motion != TransformMotion::AtRest));
     }
 }
 

@@ -7,8 +7,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRectLayer, CrossingLayer,
-    DamageRegion, Effect, FullReason, ImageFilterLayer, OpacityLayer, Placement, PlanePart, Scene,
-    SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
+    DamageRegion, EffectLayer, FullReason, ImageFilterLayer, OpacityLayer, Placement, PlanePart,
+    Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, TileMode};
 use flui_painting::{Canvas, styling::Color};
@@ -54,36 +54,36 @@ fn turned(about_x: f64, about_y: f64, distance: f64) -> Matrix4 {
 }
 
 /// What stands between the page and the box, outermost first.
-fn effects(rng: &mut Rng, case: u64, turn: f64) -> Vec<Effect> {
-    let mut effects = vec![Effect::from(TransformLayer::at_rest(
+fn effects(rng: &mut Rng, case: u64, turn: f64) -> Vec<EffectLayer> {
+    let mut effects = vec![EffectLayer::from(TransformLayer::at_rest(
         Matrix4::translation(rng.between(20.0, 80.0), rng.between(20.0, 80.0), 0.0)
             * Matrix4::rotation_z(rng.between(-0.6, 0.6))
             * Matrix4::scaling(rng.between(0.6, 1.5), rng.between(0.6, 1.5), 1.0),
     ))];
     if case % 4 == 1 {
-        effects.push(Effect::from(ClipRectLayer::new(
+        effects.push(EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(10.0, 5.0, 80.0, 60.0),
             Clip::AntiAlias,
         )));
     }
     if case % 4 == 2 {
-        effects.push(Effect::from(TransformLayer::moving(turned(
+        effects.push(EffectLayer::from(TransformLayer::moving(turned(
             0.3,
             0.0,
             rng.between(200.0, 500.0),
         ))));
     }
-    effects.push(Effect::from(TransformLayer::at_rest(turned(
+    effects.push(EffectLayer::from(TransformLayer::at_rest(turned(
         rng.between(-0.9, 0.9),
         turn,
         rng.between(120.0, 500.0),
     ))));
     if case % 3 == 1 {
-        effects.push(Effect::from(ClipRectLayer::new(CUT, Clip::AntiAlias)));
+        effects.push(EffectLayer::from(ClipRectLayer::new(CUT, Clip::AntiAlias)));
     }
     if case % 3 == 2 {
         let sigma = FilterLength::new(rng.between(1.0, 4.0));
-        effects.push(Effect::from(ImageFilterLayer::new(
+        effects.push(EffectLayer::from(ImageFilterLayer::new(
             ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal),
         )));
     }
@@ -103,25 +103,30 @@ struct Parts {
     stripes: Arc<Chunk>,
     card: Arc<Chunk>,
     /// Glass over the card and the icon, on the card.
-    glass: Option<Effect>,
+    glass: Option<EffectLayer>,
 }
 
 impl Page {
-    fn new(effects: &[Effect], at: Offset) -> Self {
+    fn new(effects: &[EffectLayer], at: Offset) -> Self {
         Self::under(&[], effects, at)
     }
 
     /// The page with `glass` on its card.
-    fn glazed(glass: Effect, effects: &[Effect], at: Offset) -> Self {
+    fn glazed(glass: EffectLayer, effects: &[EffectLayer], at: Offset) -> Self {
         Self::holding(Some(glass), &[], effects, at)
     }
 
     /// The page under `over`.
-    fn under(over: &[Effect], effects: &[Effect], at: Offset) -> Self {
+    fn under(over: &[EffectLayer], effects: &[EffectLayer], at: Offset) -> Self {
         Self::holding(None, over, effects, at)
     }
 
-    fn holding(glass: Option<Effect>, over: &[Effect], effects: &[Effect], at: Offset) -> Self {
+    fn holding(
+        glass: Option<EffectLayer>,
+        over: &[EffectLayer],
+        effects: &[EffectLayer],
+        at: Offset,
+    ) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let (page, icon) = (writer.mint_node(), writer.mint_node());
@@ -167,7 +172,7 @@ impl Page {
 
 impl Parts {
     /// Queues the root with the page under `over`.
-    fn publish_root(&self, writer: &mut SceneWriter<'_>, over: &[Effect]) {
+    fn publish_root(&self, writer: &mut SceneWriter<'_>, over: &[EffectLayer]) {
         self.publish_root_with(writer, over, None);
     }
 
@@ -175,7 +180,7 @@ impl Parts {
     fn publish_root_with(
         &self,
         writer: &mut SceneWriter<'_>,
-        over: &[Effect],
+        over: &[EffectLayer],
         mark: Option<Arc<Chunk>>,
     ) {
         let mut content = BoundaryContent::builder();
@@ -195,7 +200,7 @@ impl Parts {
     }
 
     /// Queues the page with the card under `effects`.
-    fn publish(&self, writer: &mut SceneWriter<'_>, effects: &[Effect]) {
+    fn publish(&self, writer: &mut SceneWriter<'_>, effects: &[EffectLayer]) {
         let mut content = BoundaryContent::builder();
         for (at, effect) in (10..).zip(effects) {
             content.push_effect(effect.clone(), RenderId::new(at), 0);
@@ -327,11 +332,11 @@ fn a_card_shows_ink_just_past_its_clip() {
     // The clip ends where a pixel around the card does, and inside one of the picture.
     let clip = Rect::from_ltrb(8.0, 6.0, 71.5, 55.0);
     let effects = [
-        Effect::from(TransformLayer::at_rest(Matrix4::translation(
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(
             40.5, 50.0, 0.0,
         ))),
-        Effect::from(TransformLayer::at_rest(turned(0.0, -0.9, 150.0))),
-        Effect::from(ClipRectLayer::new(clip, Clip::HardEdge)),
+        EffectLayer::from(TransformLayer::at_rest(turned(0.0, -0.9, 150.0))),
+        EffectLayer::from(ClipRectLayer::new(clip, Clip::HardEdge)),
     ];
     let away = Offset::new(clip.right() + 20.0, 30.0);
     let past = Offset::new(clip.right() + 0.05, 30.0);
@@ -380,18 +385,18 @@ fn a_partial_frame_of_a_page_that_holds_a_card_draws_what_a_full_one_does() {
             * Matrix4::scaling(scale, scale * rng.between(0.7, 1.3), 1.0);
         let window = Rect::from_ltrb(4.0, 4.0, rng.between(90.0, 188.0), 188.0);
         let over = |alpha: f64, by: f64| {
-            let mut over = vec![Effect::from(OpacityLayer::new(alpha))];
+            let mut over = vec![EffectLayer::from(OpacityLayer::new(alpha))];
             if case % 2 == 1 {
                 let clip = ClipRectLayer::new(window, Clip::AntiAlias);
-                over.insert(0, Effect::from(clip));
+                over.insert(0, EffectLayer::from(clip));
             }
             let map = Matrix4::translation(by, 0.0, 0.0) * map;
             if case % 5 == 2 {
                 let sigma = FilterLength::new(3.0);
                 let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal);
-                over.push(Effect::from(ImageFilterLayer::new(blur)));
+                over.push(EffectLayer::from(ImageFilterLayer::new(blur)));
             }
-            over.push(Effect::from(TransformLayer::at_rest(map)));
+            over.push(EffectLayer::from(TransformLayer::at_rest(map)));
             over
         };
         let at = Offset::new(rng.between(0.0, 76.0), rng.between(0.0, 60.0));
@@ -442,12 +447,15 @@ fn a_partial_frame_of_glass_on_a_card_draws_what_a_full_one_does() {
         if case >= 24 {
             let past = [(-90.0, 0.0), (0.0, -90.0), (90.0, 0.0), (0.0, 90.0)][(case % 4) as usize];
             let aside = Matrix4::translation(past.0, past.1, 0.0);
-            around.insert(0, Effect::from(TransformLayer::at_rest(aside)));
+            around.insert(0, EffectLayer::from(TransformLayer::at_rest(aside)));
         }
         if case >= 24 && case % 2 == 1 {
             let right = if case % 4 == 1 { 150.0 } else { 250.5 };
             let clip = Rect::from_ltrb(40.0, 40.0, right, 150.0);
-            around.insert(0, Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias)));
+            around.insert(
+                0,
+                EffectLayer::from(ClipRectLayer::new(clip, Clip::AntiAlias)),
+            );
         }
         if case >= 72 {
             let middle = rng.between(70.0, 120.0);
@@ -456,11 +464,11 @@ fn a_partial_frame_of_glass_on_a_card_draws_what_a_full_one_does() {
                 PlanePart::new(place, vec![ClipPathLayer::hard_edge(half)])
             };
             let parts = vec![part(1, -50.0, middle), part(0, middle, 250.0)];
-            around.insert(0, Effect::from(CrossingLayer::plane(parts)));
-            around.insert(0, Effect::from(CrossingLayer::space()));
+            around.insert(0, EffectLayer::from(CrossingLayer::plane(parts)));
+            around.insert(0, EffectLayer::from(CrossingLayer::space()));
         }
         let sigma = FilterLength::new(rng.between(1.0, 9.0));
-        let glass = Effect::from(BackdropFilterLayer::new(
+        let glass = EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(sigma),
             BlendMode::SrcOver,
             Rect::from_ltrb(20.0, 14.0, rng.between(40.0, 80.0), 52.0),

@@ -16,8 +16,8 @@ use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{DueDraft, Leaves, Outcome, Recall, Settled};
 use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
-    Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Pose, Render, Room, Sampling,
-    Shown, Targets, Verdict,
+    Boundary, BoxLayout, Children, End, Hit, LayoutContext, Line, Mounted, Pose, Render, Room,
+    Sampling, Shown, Targets, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -92,7 +92,7 @@ impl<T: Render> Mounted<T> {
         let size = self.configuration().layout(
             room,
             T::Children::lend(walk, count),
-            &mut Cx::new(self.memory(), outcome, walk),
+            &mut LayoutContext::new(self.memory(), outcome, walk),
         )?;
         // Out of the picture the child is laid out as it would be shown, and takes no room.
         if self.is_offstage() {

@@ -30,7 +30,7 @@
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) and
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §5 (the text context and the pixel ratio stay lent and their reads recorded; the contexts that lend
-  them become `Cx`),
+  them become `LayoutContext`),
   [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) §2 (a region publishes its id: by the `identity` hook of §6)
 - **Sources:** `chromium/chromium@e5e04bf1`, `linebender/xilem@dfaf9bab1e`, `DioxusLabs/taffy@6552ae5054`,
   `flutter/flutter@7cdce60728`, `androidx/androidx@5ea3a810bc`, `facebook/yoga@314274dac7`
@@ -91,10 +91,10 @@ pub trait Render: RenderConfig + Sized + 'static {
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;   // §6
 }
 pub trait BoxLayout: Render<Children: InBox> {
-    fn layout<'p>(&self, room: Room, kids: KidsOf<'p, Self>, cx: &mut Cx<'p, Self>) -> RenderResult<Size>;
+    fn layout<'p>(&self, room: Room, kids: KidsOf<'p, Self>, cx: &mut LayoutContext<'p, Self>) -> RenderResult<Size>;
 }
 pub trait SliverLayout: Render<Children: InSliver> {
-    fn layout<'p>(&self, given: &SliverConstraints, kids: KidsOf<'p, Self>, cx: &mut Cx<'p, Self>)
+    fn layout<'p>(&self, given: &SliverConstraints, kids: KidsOf<'p, Self>, cx: &mut LayoutContext<'p, Self>)
         -> Result<SliverGeometry, Halt>;
 }
 pub enum Halt { Failed(RenderError), Correct(f64) }
@@ -284,7 +284,7 @@ on its children does, and so does a viewport that answers with what it last meas
 ### §5. A body reaches the outside by a value
 
 ```rust
-impl<'p, T: Render> Cx<'p, T> {
+impl<'p, T: Render> LayoutContext<'p, T> {
     pub fn tell<M: 'static>(&mut self, to: &Rc<impl Listens<M> + ?Sized>, told: M);
     pub fn propose<M: 'static>(&mut self, to: &Rc<impl Decides<M> + ?Sized>, asked: M) -> RenderResult<()>;
     pub fn contribute<M: 'static>(&mut self, to: &Rc<impl Gathers<M> + ?Sized>, measured: M) -> RenderResult<()>;

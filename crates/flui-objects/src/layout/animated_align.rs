@@ -7,7 +7,9 @@ use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room, Tracked};
+use flui_rendering::layout::{
+    BoxLayout, KidsOf, LayoutContext, One, Render, RenderConfig, Room, Tracked,
+};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::align::{align, usable_factor};
@@ -84,7 +86,7 @@ impl BoxLayout for RenderAnimatedAlign {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         align(
             room,

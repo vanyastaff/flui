@@ -1303,13 +1303,13 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
 type Drawn = Rc<RefCell<Vec<flui_layer::DamageRegion>>>;
 
 /// A raster side that keeps the image it showed: each frame is drawn with the damage
-/// `RasterBase` gives its publication on one surface, as the raster host draws it, and every
+/// `DamageBaseline` gives its publication on one surface, as the raster host draws it, and every
 /// frame but the one at the index `not_shown` is shown.
 fn retained_screen(not_shown: Option<u32>) -> (ScriptedSink, Drawn) {
     let surface = flui_layer::SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
     let drawn = Drawn::default();
     let record = Rc::clone(&drawn);
-    let mut base = flui_layer::RasterBase::default();
+    let mut base = flui_layer::DamageBaseline::default();
     let screen = ScriptedSink::new(move |frame, publication| {
         record.borrow_mut().push(base.damage_for(
             publication,
@@ -1320,7 +1320,7 @@ fn retained_screen(not_shown: Option<u32>) -> (ScriptedSink, Drawn) {
         if not_shown == Some(frame) {
             return SubmitVerdict::NotShown;
         }
-        base.shown(publication.scene.id(), surface);
+        base.set_shown(publication.scene.id(), surface);
         SubmitVerdict::Presented
     });
     (screen, drawn)

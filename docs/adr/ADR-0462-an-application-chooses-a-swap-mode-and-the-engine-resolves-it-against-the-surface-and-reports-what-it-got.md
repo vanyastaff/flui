@@ -152,7 +152,7 @@ mode changes is how long a finished frame waits before the display shows it.
 
 ### §3. The report
 
-The executor's settlement of a window frame, `FrameOutcome`, carries
+The executor's settlement of a window frame, `RasterOutcome`, carries
 `grant: Option<PresentGrant>`, read from the backend (`RasterBackend::present_grant`) for a
 frame that settled `Presented`; it is `None` for any other status, for a backend without a
 surface (headless, stand-in), and for a read that panicked, which the slot holds as its failure. `PresentGrant { requested: SwapMode, mode: PresentedMode,

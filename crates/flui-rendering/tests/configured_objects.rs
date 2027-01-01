@@ -27,8 +27,8 @@ use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry}
 use flui_rendering::context::PaintContext;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
-    Boundary, BoxLayout, Cx, Hit, Hooks, Line, Mounted, Render, RenderConfig, Room, Shown, Source,
-    SubtreeAnchor, Targets, Through, Watched,
+    Boundary, BoxLayout, Hit, Hooks, LayoutContext, Line, Mounted, Render, RenderConfig, Room,
+    Shown, Source, SubtreeAnchor, Targets, Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
@@ -576,7 +576,7 @@ impl<const HIT: u8> Render for Lone<HIT> {
 }
 
 impl<const HIT: u8> BoxLayout for Lone<HIT> {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         Ok(room.clamp(Size::new(30.0, 20.0)))
     }
 }

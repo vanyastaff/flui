@@ -7,7 +7,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::{Hooks, Pose, Render, RenderConfig, Through};
-use flui_rendering::traits::{Motion, PaintTransform};
+use flui_rendering::traits::{PaintTransform, TransformMotion};
 
 /// A render object that shows its child through a matrix: the picture, the coordinates and, unless
 /// [`with_transform_hit_tests`](Self::with_transform_hit_tests) says otherwise, the hits follow it,
@@ -51,7 +51,7 @@ pub struct RenderTransform {
 struct ShownThrough {
     /// Shared with the view that states it.
     matrix: Arc<Matrix4>,
-    motion: Motion,
+    motion: TransformMotion,
     /// `None` is the absence of the term, as [`Alignment::TOP_LEFT`] is in effect.
     alignment: Option<Alignment>,
     origin: Option<Offset>,
@@ -184,9 +184,9 @@ impl RenderTransform {
     }
 
     /// The same with what is changing the matrix: a run or a gesture, or nothing
-    /// ([`Motion::AtRest`], the default; ADR-0425 §2).
+    /// ([`TransformMotion::AtRest`], the default; ADR-0425 §2).
     #[must_use]
-    pub const fn with_motion(mut self, motion: Motion) -> Self {
+    pub const fn with_motion(mut self, motion: TransformMotion) -> Self {
         self.view.motion = motion;
         self
     }

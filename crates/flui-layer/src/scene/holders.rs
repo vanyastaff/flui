@@ -92,13 +92,13 @@ mod tests {
     use flui_foundation::geometry::Matrix4;
 
     use super::*;
-    use crate::layer::{Effect, FollowerLayer, TransformLayer};
+    use crate::layer::{EffectLayer, FollowerLayer, TransformLayer};
     use crate::link::LayerLink;
     use crate::scene::id::SceneNodeId;
     use crate::scene::owner::SceneOwner;
     use crate::scene::table::TableCost;
 
-    fn under(effect: Effect) -> BoundaryContent {
+    fn under(effect: EffectLayer) -> BoundaryContent {
         let mut content = BoundaryContent::builder();
         content.push_effect(effect, RenderId::new(1), 0);
         content.pop_effect();
@@ -113,8 +113,10 @@ mod tests {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let [first, second] = std::array::from_fn(|_| SceneNodeId::key(writer.mint_node()));
-        let follower = under(Effect::from(FollowerLayer::new(LayerLink::new())));
-        let plain = under(Effect::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+        let follower = under(EffectLayer::from(FollowerLayer::new(LayerLink::new())));
+        let plain = under(EffectLayer::from(TransformLayer::at_rest(
+            Matrix4::IDENTITY,
+        )));
         let mut spares = Spares::default();
 
         let mut before = Holders::default();

@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect,
-    DamageRegion, Effect, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
+    DamageRegion, EffectLayer, Entry, EntryAddress, EntryIndex, FollowerLayer, ImageFilterLayer,
     LayerLink, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SubtreeCull, TransformLayer,
 };
 use flui_painting::Canvas;
@@ -212,14 +212,14 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
 }
 
 /// An effect of a [`long_content`].
-fn long_effect(rng: &mut Rng) -> Effect {
+fn long_effect(rng: &mut Rng) -> EffectLayer {
     match rng.below(3) {
-        0 => Effect::from(TransformLayer::at_rest(
+        0 => EffectLayer::from(TransformLayer::at_rest(
             Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
                 * Matrix4::rotation_z(rng.coord(100) / 100.0),
         )),
-        1 => Effect::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
-        _ => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        1 => EffectLayer::from(ClipRectLayer::new(rng.rect(), Clip::HardEdge)),
+        _ => EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             1.0 + rng.coord(8),
         )))),
     }
@@ -433,20 +433,20 @@ pub(crate) fn an_address_is_read_where_its_node_stands() {
 /// is entered, and what it holds is asked about.
 pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     let translate =
-        |x: f64| Effect::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)));
+        |x: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)));
     let clip = |right: f64| {
-        Effect::from(ClipRectLayer::new(
+        EffectLayer::from(ClipRectLayer::new(
             Rect::from_ltrb(0.0, 0.0, right, 50.0),
             Clip::HardEdge,
         ))
     };
     let blur = || {
-        Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             4.0,
         ))))
     };
     let smear = || {
-        Effect::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur_with_tile_mode(
             FilterLength::new(4.0),
             FilterLength::new(4.0),
             TileMode::Clamp,
@@ -454,22 +454,23 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     };
     let magnify = |by: f64| {
         let magnifier = ImageFilter::try_magnify(Point::ZERO, by).expect("a finite magnifier");
-        Effect::from(ImageFilterLayer::new(magnifier))
+        EffectLayer::from(ImageFilterLayer::new(magnifier))
     };
     let dilate = |radius: f64| {
         let radius = FilterLength::try_new(radius).expect("a finite radius");
-        Effect::from(ImageFilterLayer::new(ImageFilter::dilate(radius)))
+        EffectLayer::from(ImageFilterLayer::new(ImageFilter::dilate(radius)))
     };
-    let scale = |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+    let scale =
+        |x: f64, y: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let backdrop = || {
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(4.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
         ))
     };
     let link = LayerLink::new();
-    let follower = || Effect::from(FollowerLayer::new(link));
+    let follower = || EffectLayer::from(FollowerLayer::new(link));
     /// What stands under the innermost effect of a row.
     #[derive(Clone, Copy)]
     enum Held {
@@ -485,7 +486,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     // the rect asked about, one pixel wide, the entries stepped over from the
     // outermost effect, of the effects, the square or slot, and a square after
     // them far off to the right)
-    let rows: [(&str, Vec<Effect>, Held, f64, usize); 21] = [
+    let rows: [(&str, Vec<EffectLayer>, Held, f64, usize); 21] = [
         (
             "moved onto the rect",
             vec![translate(100.0)],
@@ -682,10 +683,10 @@ pub(crate) fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
     let mut content = BoundaryContent::builder();
-    let turn = Effect::from(TransformLayer::at_rest(turned));
+    let turn = EffectLayer::from(TransformLayer::at_rest(turned));
     content.push_effect(turn, RenderId::new(1), 0);
     let clip = ClipRectLayer::new(Rect::from_ltrb(0.0, 0.0, 10.0, 1.0), Clip::AntiAlias);
-    content.push_effect(Effect::from(clip), RenderId::new(1), 1);
+    content.push_effect(EffectLayer::from(clip), RenderId::new(1), 1);
     content.chunk(chunk(2, version, Rect::from_ltrb(0.0, -10.0, 1.0, 1.0)));
     content.pop_effect();
     content.pop_effect();
@@ -711,7 +712,7 @@ pub(crate) fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
 /// backdrop under them all read it there.
 pub(crate) fn nested_turns_land_what_they_hold_on_the_plane() {
     use std::f64::consts::{FRAC_PI_3, FRAC_PI_4};
-    let turned = |by: f64| Effect::from(TransformLayer::at_rest(Matrix4::rotation_y(by)));
+    let turned = |by: f64| EffectLayer::from(TransformLayer::at_rest(Matrix4::rotation_y(by)));
     let covers = |owner: &SceneOwner, right: f64, bottom: f64| match owner.patch_damage() {
         DamageRegion::Region(region) => region.rects().iter().any(|rect| {
             (rect.left(), rect.top()) == (0, 0)
@@ -740,7 +741,7 @@ pub(crate) fn nested_turns_land_what_they_hold_on_the_plane() {
                 BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
             );
-            content.push_effect(Effect::from(backdrop), RenderId::new(1), 2);
+            content.push_effect(EffectLayer::from(backdrop), RenderId::new(1), 2);
             for _ in 0..3 {
                 content.pop_effect();
             }
@@ -801,8 +802,8 @@ const GRID: usize = 64;
 /// How far each effect of a [`grid`] moves what it holds, both ways.
 const MOVED: f64 = 10.0;
 
-fn moved(by: f64) -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::translation(by, by, 0.0)))
+fn moved(by: f64) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(by, by, 0.0)))
 }
 
 /// `GRID` rows of `GRID` squares, 2 by 2 and 4 apart.
@@ -896,7 +897,7 @@ pub(crate) fn rebuilt(like: &BoundaryContent) -> BoundaryContent {
             Entry::Effect { owner, ordinal, .. } => {
                 let index = EntryIndex::try_from(position).expect("a small content");
                 let layer = like.effect_layer(index).expect("an effect's layer");
-                let effect = Effect::try_from(layer.clone()).expect("an effect");
+                let effect = EffectLayer::try_from(layer.clone()).expect("an effect");
                 open.push(content.push_effect(effect, *owner, *ordinal));
             }
             Entry::Chunk { chunk, .. } => {
@@ -961,9 +962,9 @@ fn rows(rng: &mut Rng) -> SceneOwner {
 
 /// An effect of [`rows`]: a move by a few of them, now and then a far one, or
 /// a clip to a band.
-fn row_effect(rng: &mut Rng) -> Effect {
+fn row_effect(rng: &mut Rng) -> EffectLayer {
     match rng.below(8) {
-        0 => Effect::from(ClipRectLayer::new(
+        0 => EffectLayer::from(ClipRectLayer::new(
             Rect::from_xywh(0.0, rng.coord(700), 100.0, 40.0),
             Clip::HardEdge,
         )),
@@ -988,7 +989,7 @@ pub(crate) fn an_updated_content_is_culled_as_one_built_anew() {
         for _ in 0..3 {
             let content = Arc::clone(owner.current().node(root).expect("the root").content());
             let effects: Vec<EntryIndex> = content.effect_layers().map(|(at, _)| at).collect();
-            let mut replaced: Vec<(EntryIndex, Effect)> = Vec::new();
+            let mut replaced: Vec<(EntryIndex, EffectLayer)> = Vec::new();
             for effect in effects {
                 if rng.below(24) == 0 {
                     replaced.push((effect, row_effect(&mut rng)));

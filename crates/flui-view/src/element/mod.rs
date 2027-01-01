@@ -21,7 +21,6 @@ pub(crate) mod notification;
 pub(crate) mod provided;
 mod render_custody;
 pub(crate) mod render_object_element;
-pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;

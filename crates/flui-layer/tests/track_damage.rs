@@ -10,9 +10,9 @@ use flui_foundation::geometry::{Corners, Edges, Matrix4, Offset, Point, Rect, Si
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
-    BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipMotion,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack,
-    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer,
+    BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, ClipMotion, ClipRRectLayer,
+    ClipRectLayer, ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentExtent,
+    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, EffectLayer, FollowerLayer,
     ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
     Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample,
     TrackTime, TransformLayer, TransformTrack,
@@ -77,49 +77,49 @@ fn shared_backdrop(rng: &mut Rng) -> Option<BackdropGroupKey> {
 }
 
 /// Every kind of step a chain has, a third of them on a track.
-fn moving_effect(rng: &mut Rng) -> Effect {
+fn moving_effect(rng: &mut Rng) -> EffectLayer {
     let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
     match rng.below(20) {
-        0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
-        2 => Effect::from(slide(rng, turn)),
-        3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
-        4 => Effect::from(TransformLayer::at_rest(turn)),
-        5 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        0 | 1 => EffectLayer::from(slide(rng, Matrix4::IDENTITY)),
+        2 => EffectLayer::from(slide(rng, turn)),
+        3 => EffectLayer::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
+        4 => EffectLayer::from(TransformLayer::at_rest(turn)),
+        5 => EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             3.0,
         )))),
         6 => {
             // Shown at half its size about a point of its own, which moves with it.
             let shrink = ImageTransform::try_new(2.0, 0.0, 0.0, 2.0, 40.0, 0.0)
                 .expect("a scale has an inverse");
-            Effect::from(ImageFilterLayer::new(ImageFilter::Transform {
+            EffectLayer::from(ImageFilterLayer::new(ImageFilter::Transform {
                 transform: shrink,
                 sampling: ImageSampling::Linear,
             }))
         }
-        7 => Effect::from(grow(rng, Matrix4::IDENTITY)),
-        8 => Effect::from(grow(rng, turn)),
+        7 => EffectLayer::from(grow(rng, Matrix4::IDENTITY)),
+        8 => EffectLayer::from(grow(rng, turn)),
         9 => {
             let about = Point::new(rng.coord(600), rng.coord(400));
             let track = TransformTrack::rotation(motion(rng, 0.0, 0.4), about);
-            Effect::from(TransformLayer::tracked(turn, track))
+            EffectLayer::from(TransformLayer::tracked(turn, track))
         }
         10 => {
             let (from, to) = [(0.0, 6.0), (4.0, 0.0), (2.0, 5.0)][rng.below(3)];
             let blur = BlurTrack::new(motion(rng, from, to));
-            Effect::from(ImageFilterLayer::new(blur))
+            EffectLayer::from(ImageFilterLayer::new(blur))
         }
         11 => {
             let (from, to) = [(0.0, 6.0), (4.0, 0.0)][rng.below(2)];
             let blur = BlurTrack::new(motion(rng, from, to));
             let glass = Rect::from_xywh(rng.coord(600), rng.coord(400), 90.0, 50.0);
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass);
-            Effect::from(glass.with_group(shared_backdrop(rng)))
+            EffectLayer::from(glass.with_group(shared_backdrop(rng)))
         }
         12 => {
             let blur = ImageFilter::blur(FilterLength::new(2.0));
             let glass = Rect::from_xywh(rng.coord(600), rng.coord(400), 60.0, 70.0);
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass);
-            Effect::from(glass.with_group(shared_backdrop(rng)))
+            EffectLayer::from(glass.with_group(shared_backdrop(rng)))
         }
         kind @ (13 | 14) => {
             let card = Rect::from_xywh(rng.coord(500), rng.coord(300), 160.0, 120.0);
@@ -130,9 +130,9 @@ fn moving_effect(rng: &mut Rng) -> Effect {
             let sides = Edges::new(top, right, bottom, left);
             let corners = ClipTrack::new(card, ClipMotion::new(sides, radii));
             if kind == 13 {
-                Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias))
+                EffectLayer::from(ClipRRectLayer::new(corners, Clip::AntiAlias))
             } else {
-                Effect::from(ClipSuperellipseLayer::new(corners, Clip::AntiAlias))
+                EffectLayer::from(ClipSuperellipseLayer::new(corners, Clip::AntiAlias))
             }
         }
         _ => effect(rng),
@@ -159,24 +159,24 @@ fn standing(items: &[Item], at: TrackTime) -> Vec<Item> {
         let layer = match layer.as_layer() {
             Layer::Leader(_) | Layer::Follower(_) => continue,
             Layer::Transform(moving) if moving.track().is_some() => {
-                Effect::from(TransformLayer::moving(moving.sample(at).0))
+                EffectLayer::from(TransformLayer::moving(moving.sample(at).0))
             }
             Layer::Opacity(fading) if fading.track().is_some() => {
-                Effect::from(OpacityLayer::new(fading.composite_at(at).alpha()))
+                EffectLayer::from(OpacityLayer::new(fading.composite_at(at).alpha()))
             }
             Layer::ImageFilter(blurring) if blurring.track().is_some() => {
-                Effect::from(ImageFilterLayer::new(blurring.filter_at(at).into_owned()))
+                EffectLayer::from(ImageFilterLayer::new(blurring.filter_at(at).into_owned()))
             }
             Layer::BackdropFilter(glass) if glass.track().is_some() => {
                 let (blur, mode) = (glass.filter_at(at).into_owned(), glass.blend_mode());
                 let still = BackdropFilterLayer::new(blur, mode, glass.bounds());
-                Effect::from(still.with_group(glass.group().cloned()))
+                EffectLayer::from(still.with_group(glass.group().cloned()))
             }
             Layer::ClipRRect(clip) if clip.track().is_some() => {
-                Effect::from(ClipRRectLayer::anti_alias(clip.clip_rrect()))
+                EffectLayer::from(ClipRRectLayer::anti_alias(clip.clip_rrect()))
             }
             Layer::ClipSuperellipse(clip) if clip.track().is_some() => {
-                Effect::from(ClipSuperellipseLayer::anti_alias(clip.clip_superellipse()))
+                EffectLayer::from(ClipSuperellipseLayer::anti_alias(clip.clip_superellipse()))
             }
             _ => layer.clone(),
         };
@@ -202,7 +202,7 @@ fn show(owner: &mut SceneOwner, model: &mut Model, shown: impl Fn(&[Item]) -> Ve
     owner.apply(SURFACE).expect("the same tree applies");
 }
 
-fn bounds(version: &SceneVersion, node: SceneNodeId) -> Bounds {
+fn bounds(version: &SceneVersion, node: SceneNodeId) -> ContentExtent {
     version
         .node(node)
         .expect("a live node")
@@ -212,21 +212,23 @@ fn bounds(version: &SceneVersion, node: SceneNodeId) -> Bounds {
 
 /// [`bounds`] with the pixels that the motions, the filters and the turns inside add on the
 /// surface.
-fn reached(version: &SceneVersion, node: SceneNodeId) -> Bounds {
+fn reached(version: &SceneVersion, node: SceneNodeId) -> ContentExtent {
     let SubtreeBounds { kernel, turned, .. } =
         (version.node(node)).expect("a live node").subtree_bounds();
     match bounds(version, node) {
-        Bounds::Finite(rect) if !rect.is_empty() => Bounds::Finite(rect.expand(kernel + turned)),
+        ContentExtent::Finite(rect) if !rect.is_empty() => {
+            ContentExtent::Finite(rect.expand(kernel + turned))
+        }
         drawn => drawn,
     }
 }
 
 /// Whether what `whole` bounds holds what `part` does, to a rounding.
-fn holds(whole: Bounds, part: Bounds) -> bool {
+fn holds(whole: ContentExtent, part: ContentExtent) -> bool {
     match (whole, part) {
-        (Bounds::Unbounded, _) => true,
-        (Bounds::Finite(_), Bounds::Unbounded) => false,
-        (Bounds::Finite(whole), Bounds::Finite(part)) => {
+        (ContentExtent::Unbounded, _) => true,
+        (ContentExtent::Finite(_), ContentExtent::Unbounded) => false,
+        (ContentExtent::Finite(whole), ContentExtent::Finite(part)) => {
             part.width() <= 0.0 || whole.expand(1e-6).contains_rect(&part)
         }
     }
@@ -289,7 +291,7 @@ fn a_tick_damages_what_its_tracks_changed() {
         let case = format!("case {case} (seed {seed:#x})");
         for &node in &model.ids {
             let stored = reached(&tracked, node);
-            bounded.reach_if(matches!(stored, Bounds::Finite(_)));
+            bounded.reach_if(matches!(stored, ContentExtent::Finite(_)));
             for (scene, at) in [(&stood, from), (owner.current(), to)] {
                 let drawn = reached(scene, node);
                 assert!(
@@ -334,9 +336,9 @@ fn linear(from: f64, to: f64) -> MotionTrack {
 const CARD: Rect<f64> = Rect::from_ltrb(400.25, 300.25, 439.75, 339.75);
 
 /// A slide from 200 pixels left of its place, in a tenth of a second.
-fn from_the_left() -> Effect {
+fn from_the_left() -> EffectLayer {
     let track = TransformTrack::translation(linear(-200.0, 0.0), linear(0.0, 0.0));
-    Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
+    EffectLayer::from(TransformLayer::tracked(Matrix4::IDENTITY, track))
 }
 
 /// A scene of the root alone, `write` its content.
@@ -405,7 +407,7 @@ fn a_tick_leaves_out_the_way_between() {
 fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     let fading = scene(|content, version| {
         content.push_effect(
-            Effect::from(OpacityLayer::tracked(linear(0.0, 1.0), Offset::ZERO)),
+            EffectLayer::from(OpacityLayer::tracked(linear(0.0, 1.0), Offset::ZERO)),
             RenderId::new(1),
             0,
         );
@@ -422,7 +424,7 @@ fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 
     let sharpening = scene(|content, version| {
         content.push_effect(
-            Effect::from(ImageFilterLayer::new(BlurTrack::new(linear(4.0, 0.0)))),
+            EffectLayer::from(ImageFilterLayer::new(BlurTrack::new(linear(4.0, 0.0)))),
             RenderId::new(1),
             0,
         );
@@ -442,7 +444,7 @@ fn a_fade_and_a_clipped_slide_damage_what_they_show() {
     let lightening = scene(|content, version| {
         let light = ColorTrack::new([linear(0.2, 0.8), still, still, still]);
         content.push_effect(
-            Effect::from(ColorFilterLayer::tint(light)),
+            EffectLayer::from(ColorFilterLayer::tint(light)),
             RenderId::new(1),
             0,
         );
@@ -465,7 +467,7 @@ fn a_fade_and_a_clipped_slide_damage_what_they_show() {
         let blur = BlurTrack::new(linear(0.0, 4.0));
         let glass = Rect::from_xywh(200.0, 100.0, 60.0, 40.0);
         content.push_effect(
-            Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass)),
+            EffectLayer::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass)),
             RenderId::new(1),
             0,
         );
@@ -482,7 +484,7 @@ fn a_fade_and_a_clipped_slide_damage_what_they_show() {
 
     let clipped = scene(|content, version| {
         let clip = ClipRectLayer::hard_edge(Rect::from_xywh(300.0, 0.0, 120.0, 600.0));
-        content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+        content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
         content.push_effect(from_the_left(), RenderId::new(2), 0);
         content.chunk(chunk(3, version, CARD));
     });
@@ -528,7 +530,7 @@ fn sides_damage_strips_along_their_way() {
         scene(|content, version| {
             let clip = cut(card, from, to, &Corners::all(linear(radius, radius)));
             let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
-            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
         })
     };
@@ -611,7 +613,7 @@ fn corners_that_differ_damage_their_own_places() {
             let [tl, tr, br, bl] = radii.map(|(from, to)| linear(from, to));
             let clip = cut(card, [0.0; 4], to, &Corners::new(tl, tr, br, bl));
             let clip = ClipRRectLayer::new(clip, Clip::AntiAlias);
-            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
         });
         tick(&shown, START, after(50))
@@ -679,7 +681,7 @@ fn corners_that_differ_damage_their_own_places() {
 fn corners_damage_their_boxes_alone() {
     const PAGE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
     let card = Rect::from_xywh(200.0, 100.0, 200.0, 120.0);
-    let show = |above: Option<Effect>, radius: MotionTrack, behavior| {
+    let show = |above: Option<EffectLayer>, radius: MotionTrack, behavior| {
         scene(|content, version| {
             if let Some(above) = above {
                 content.push_effect(above, RenderId::new(9), 0);
@@ -688,7 +690,7 @@ fn corners_damage_their_boxes_alone() {
                 cut(card, [0.0; 4], [0.0; 4], &Corners::all(radius)),
                 behavior,
             );
-            content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
             content.chunk(chunk(2, version, PAGE));
         })
     };
@@ -794,13 +796,13 @@ fn corners_damage_their_boxes_alone() {
             cut(card, [0.0; 4], [0.0; 4], &Corners::all(closes())),
             Clip::AntiAlias,
         );
-        content.push_effect(Effect::from(clip), RenderId::new(1), 0);
+        content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
         content.chunk(chunk(2, version, PAGE));
         content.pop_effect();
         let blur = ImageFilter::blur(FilterLength::new(1.0));
         let pane = Rect::from_xywh(150.0, 90.0, 70.0, 80.0);
         let pane = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
-        content.push_effect(Effect::from(pane), RenderId::new(3), 0);
+        content.push_effect(EffectLayer::from(pane), RenderId::new(3), 0);
     });
     let DamageRegion::Region(under) = tick(&glass, START, after(50)) else {
         panic!("a part of the window");
@@ -814,7 +816,7 @@ fn corners_damage_their_boxes_alone() {
 #[test]
 fn a_tick_closes_over_the_backdrops_it_meets() {
     let glass = |left: f64| {
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(1.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(left, 280.0, 100.0, 80.0),
@@ -863,7 +865,7 @@ fn a_follower_stands_where_its_leader_stops() {
     let owner = scene(|content, version| {
         content.push_effect(from_the_left(), RenderId::new(1), 0);
         content.push_effect(
-            Effect::from(LeaderLayer::with_offset(
+            EffectLayer::from(LeaderLayer::with_offset(
                 link,
                 Size::new(10.0, 10.0),
                 Offset::new(500.0, 100.0),
@@ -874,11 +876,19 @@ fn a_follower_stands_where_its_leader_stops() {
         content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
         content.pop_effect();
         content.pop_effect();
-        content.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(4), 0);
+        content.push_effect(
+            EffectLayer::from(FollowerLayer::new(link)),
+            RenderId::new(4),
+            0,
+        );
         content.chunk(chunk(5, version, Rect::from_xywh(0.0, 200.0, 10.0, 10.0)));
         content.pop_effect();
         content.push_effect(from_the_left(), RenderId::new(6), 0);
-        content.push_effect(Effect::from(FollowerLayer::new(link)), RenderId::new(7), 0);
+        content.push_effect(
+            EffectLayer::from(FollowerLayer::new(link)),
+            RenderId::new(7),
+            0,
+        );
         content.chunk(chunk(8, version, Rect::from_xywh(0.0, 400.0, 10.0, 10.0)));
     });
     let around = |left: f64, top: f64| covering(left - 1.0, top - 1.0, left + 11.0, top + 11.0);
@@ -901,7 +911,7 @@ fn a_slide_under_a_perspective_damages_where_it_is_shown() {
     perspective.m[3] = 0.001;
     let owner = scene(|content, version| {
         let tilted = TransformLayer::at_rest(perspective);
-        content.push_effect(Effect::from(tilted), RenderId::new(1), 0);
+        content.push_effect(EffectLayer::from(tilted), RenderId::new(1), 0);
         content.push_effect(from_the_left(), RenderId::new(2), 0);
         content.chunk(chunk(3, version, CARD));
     });
@@ -991,13 +1001,13 @@ fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                     let version = writer.next_content_version().expect("a version");
                     let root = writer.current().root();
                     let mut content = BoundaryContent::builder();
-                    let still = Effect::from(TransformLayer::at_rest(outside));
+                    let still = EffectLayer::from(TransformLayer::at_rest(outside));
                     content.push_effect(still, RenderId::new(1), 0);
                     let moving = TransformLayer::tracked(inside, track.clone());
-                    content.push_effect(Effect::from(moving), RenderId::new(2), 0);
+                    content.push_effect(EffectLayer::from(moving), RenderId::new(2), 0);
                     if let Some(clip) = clip {
                         let clip = ClipRectLayer::hard_edge(clip);
-                        content.push_effect(Effect::from(clip), RenderId::new(3), 0);
+                        content.push_effect(EffectLayer::from(clip), RenderId::new(3), 0);
                     }
                     content.chunk(chunk(4, version, CARD));
                     writer.push(publish(root, content.finish()));
@@ -1014,7 +1024,7 @@ fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                     let drawn = matrix.transform_rect(&ink);
                     let case = format!("{track:?} at {step} ms over {inside:?} in {outside:?}");
                     assert!(
-                        holds(stored, Bounds::Finite(drawn)),
+                        holds(stored, ContentExtent::Finite(drawn)),
                         "{case}: {drawn:?} past {stored:?}"
                     );
                     let shown = drawn.intersect(&Rect::from_xywh(0.0, 0.0, 800.0, 600.0));
@@ -1048,12 +1058,15 @@ fn a_scale_about_the_middle_is_bounded_by_its_largest_box() {
     let mut owner = scene(|content, version| {
         let track = TransformTrack::scale(linear(0.0, 2.0), middle);
         let layer = TransformLayer::tracked(Matrix4::IDENTITY, track);
-        content.push_effect(Effect::from(layer), RenderId::new(1), 0);
+        content.push_effect(EffectLayer::from(layer), RenderId::new(1), 0);
         content.chunk(chunk(2, version, CARD));
     });
     let root = owner.current().root();
     let largest = CARD.expand(CARD.width() / 2.0);
-    assert_eq!(bounds(owner.current(), root), Bounds::Finite(largest));
+    assert_eq!(
+        bounds(owner.current(), root),
+        ContentExtent::Finite(largest)
+    );
     let mut writer = owner.writer();
     writer.push(place(root, 0.0, 200.0));
     owner.apply(SURFACE).expect("the root moves");
@@ -1124,7 +1137,7 @@ pub(crate) fn a_warm_ticks_damage_allocates_nothing() {
     content.chunk(chunk(2, version, CARD));
     content.pop_effect();
     content.push_effect(
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(2.0)),
             BlendMode::SrcOver,
             Rect::from_xywh(250.0, 280.0, 60.0, 60.0),

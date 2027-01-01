@@ -50,6 +50,10 @@ impl Rig {
 
     /// The same, with its frames pumped at the clock by `host`.
     fn hosted_by(host: ScriptedHost) -> Self {
+        Self::hosted_with_root(host, &flui_widgets::SizedBox::new(100.0, 100.0))
+    }
+
+    fn hosted_with_root<V: flui_view::View + Clone>(host: ScriptedHost, root: &V) -> Self {
         let clock = ManualClock::new();
         let window = crate::owner_publication::window();
         // A native host owns the window; the runtime holds it weakly.
@@ -72,9 +76,7 @@ impl Rig {
             true,
         );
         runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
-        runtime
-            .attach_root_widget(&flui_widgets::SizedBox::new(100.0, 100.0))
-            .expect("root");
+        runtime.attach_root_widget(root).expect("root");
         let controller =
             AnimationController::builder(Duration::from_secs(10)).build_on(Some(&runtime.vsync()));
         let owner = OwnerHost::new();
@@ -334,5 +336,63 @@ fn a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release() {
         rig.demands(),
         [FrameRateDemand::Active, FrameRateDemand::Idle],
         "the failed item forgot that the window was told Active, so the release never came"
+    );
+}
+
+#[test]
+fn finite_motion_track_holds_high_frame_rate_and_releases_after_settling() {
+    use flui_foundation::ChangeNotifier;
+    use flui_widgets::{AnimatedBuilder, AnimatedOpacity, SizedBox};
+
+    let trigger = Rc::new(ChangeNotifier::new());
+    let opacity = Rc::new(Cell::new(0.0_f64));
+    let root = AnimatedBuilder::new(
+        Rc::clone(&trigger) as Rc<dyn flui_foundation::Listenable>,
+        {
+            let opacity = Rc::clone(&opacity);
+            move || AnimatedOpacity::new(opacity.get()).child(SizedBox::new(100.0, 100.0))
+        },
+    );
+
+    let rig = Rig::hosted_with_root(ScriptedHost::new().tracking_frame_rate_demand(), &root);
+
+    // Retarget opacity so a finite raster-side MotionTrack runs over 200ms.
+    rig.window
+        .test_callback(
+            Box::new(move |_| {
+                opacity.set(1.0);
+                trigger.notify_listeners();
+            }),
+            &rig.host,
+        )
+        .expect("retarget");
+    rig.frame();
+    assert_eq!(
+        rig.demands(),
+        [FrameRateDemand::Active],
+        "raster-side motion track asks for high frame rate"
+    );
+    assert!(
+        rig.next_wake().is_some(),
+        "governor schedules recheck deadline at track rest"
+    );
+
+    // Advance past the 200ms track rest: governor rechecks, sees track settled,
+    // and arms the FRAME_RATE_HOLD release deadline.
+    rig.advance(Duration::from_millis(250));
+    rig.frame();
+    assert_eq!(
+        rig.demands(),
+        [FrameRateDemand::Active],
+        "demand stays active during FRAME_RATE_HOLD after track settles"
+    );
+
+    // Advance past FRAME_RATE_HOLD: governor releases Active -> Idle.
+    rig.advance(FRAME_RATE_HOLD);
+    rig.frame();
+    assert_eq!(
+        rig.demands(),
+        [FrameRateDemand::Active, FrameRateDemand::Idle],
+        "demand releases to Idle after track settles and FRAME_RATE_HOLD elapses"
     );
 }

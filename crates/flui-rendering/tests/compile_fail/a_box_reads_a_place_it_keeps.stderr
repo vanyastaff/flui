@@ -1,10 +1,10 @@
 error[E0599]: the method `child_rect` exists for reference `&Shown<'_, Forgets>`, but its trait bounds were not satisfied
-  --> tests/compile_fail/a_box_reads_a_place_it_keeps.rs:15:55
+  --> tests/compile_fail/a_box_reads_a_place_it_keeps.rs:17:55
    |
-10 | struct Forgets {}
+12 | struct Forgets {}
    | -------------- doesn't satisfy `<_ as Render>::Children = One<BoxProtocol, Kept>`
 ...
-15 |         Hooks::<Self>::NONE.hit_self(|shown, _| shown.child_rect().is_some());
+17 |         Hooks::<Self>::NONE.hit_self(|shown, _| shown.child_rect().is_some());
    |                                                       ^^^^^^^^^^ method cannot be called on `&Shown<'_, Forgets>` due to unsatisfied trait bounds
    |
    = note: the following trait bounds were not satisfied:

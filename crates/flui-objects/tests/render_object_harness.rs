@@ -161,8 +161,7 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 // Single-binary consolidation (`autotests = false` in `Cargo.toml`): the
 // snapshot dogfood suite compiles as a module of this target instead of
-// linking the full dependency stack a second time. Its insta snapshots are
-// prefixed `render_object_harness__harness_snapshot__` accordingly.
+// linking the full dependency stack a second time.
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
 

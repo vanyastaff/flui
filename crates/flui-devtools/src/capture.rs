@@ -36,7 +36,7 @@
 
 mod telemetry;
 
-pub use telemetry::{FrameOutcome, ProducedFrame};
+pub use telemetry::{PresentationOutcome, ProducedFrame};
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
@@ -1699,7 +1699,7 @@ mod tests {
         let frame = &first[0];
         assert_eq!(frame.partition(), Partition::new(Some(r1), Some(p1)));
         assert_eq!(frame.number().get(), 1);
-        assert_eq!(frame.outcome(), FrameOutcome::Presented);
+        assert_eq!(frame.outcome(), PresentationOutcome::Presented);
         assert_eq!(frame.segment(), Duration::from_micros(900));
         assert_eq!(
             [

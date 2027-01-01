@@ -17,7 +17,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, box_node, inspect, update_render_object,
 };
-use flui_rendering::traits::{Motion, TextBaseline};
+use flui_rendering::traits::{TextBaseline, TransformMotion};
 
 const COLORS: [Color; 3] = [Color::RED, Color::GREEN, Color::BLUE];
 const PLANES: [fn(f64, f64) -> RenderColoredBox; 3] = [
@@ -120,7 +120,7 @@ fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest() {
     assert_eq!(hit(&run, 50.0, 30.0), Some(1));
 
     assert_eq!(turn(&mut run, turned()), RenderUpdateImpact::NONE);
-    let under_way = turned().with_motion(Motion::when(true));
+    let under_way = turned().with_motion(TransformMotion::when(true));
     assert_eq!(turn(&mut run, under_way), RenderUpdateImpact::PAINT);
 }
 

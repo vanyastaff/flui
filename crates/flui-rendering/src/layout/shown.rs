@@ -80,8 +80,9 @@ impl<T, G: 'static> Shown<'_, T>
 where
     T: RenderConfig<Left = Option<G>>,
 {
-    /// What the last layout that had an end gave to [`Cx::keep`](super::Cx::keep). `None` before the
-    /// first one, and after one that left nothing.
+    /// What the last layout that had an end gave to
+    /// [`LayoutContext::keep`](super::LayoutContext::keep). `None` before the first one, and after
+    /// one that left nothing.
     #[must_use]
     pub const fn kept(&self) -> Option<&G> {
         self.left.as_ref()

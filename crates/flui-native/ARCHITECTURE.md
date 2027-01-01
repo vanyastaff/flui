@@ -3295,10 +3295,10 @@ the instant alone names an answer; observing no deadline permits later
 admission of the same absolute instant. The count of the frames the handlers
 produced at delivery is the delivery generation: the same instant re-arms
 after every frame
-produced since its delivery (`FrameOutcome::Produced` or `Failed`, or a `frame_requested`
+produced since its delivery (`FrameRequestOutcome::Produced` or `Failed`, or a `frame_requested`
 that panicked), and never when none was. A frame request no handler runs a
 frame for (no window, a window that has let go of its handler, or a handler
-that answers `FrameOutcome::Declined`, visible or hidden) is not counted, so
+that answers `FrameRequestOutcome::Declined`, visible or hidden) is not counted, so
 a delivery that reaches no frame cannot spin.
 Questions run outside every borrow. A handler whose answer unwinds out of the
 loop is dropped contained, so a hostile capture whose destructor panics cannot

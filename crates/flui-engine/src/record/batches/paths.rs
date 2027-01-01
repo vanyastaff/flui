@@ -903,7 +903,7 @@ mod tests {
         // for tiles.
         let mut state = state;
         let stretch = flui_foundation::geometry::Matrix4::scaling(1.0 / 1024.0, 1024.0, 1.0);
-        state.concat(&stretch, flui_layer::Motion::AtRest);
+        state.concat(&stretch, flui_layer::TransformMotion::AtRest);
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
         segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);

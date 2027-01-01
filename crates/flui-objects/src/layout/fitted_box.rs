@@ -6,7 +6,8 @@ use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, One, Presented, Render, RenderConfig, Room, Shown,
+    BoxLayout, Hooks, Kept, KidsOf, LayoutContext, One, Presented, Render, RenderConfig, Room,
+    Shown,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -153,7 +154,7 @@ impl BoxLayout for RenderFittedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

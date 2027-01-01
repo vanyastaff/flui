@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{RenderId, Subscription};
-use flui_rendering::layout::{Cx, End, Gathers, Render, Source};
+use flui_rendering::layout::{End, Gathers, LayoutContext, Render, Source};
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 use smallvec::SmallVec;
@@ -109,7 +109,7 @@ impl ColumnContent {
     /// Has the record widened to what a table `measured` in the layout of `cx`, once that has ended.
     pub(super) fn widen_after<T: Render>(
         &self,
-        cx: &mut Cx<'_, T>,
+        cx: &mut LayoutContext<'_, T>,
         measured: ContentWidths,
     ) -> RenderResult<()> {
         if self.is_open() && measured != ContentWidths::default() {

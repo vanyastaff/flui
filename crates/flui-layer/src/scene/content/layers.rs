@@ -14,7 +14,7 @@ use flui_foundation::PopupId;
 use super::super::geometry::Scope;
 use super::{EffectScope, EntryIndex, LinkRole};
 use crate::damage::closure::FilterReads;
-use crate::layer::{Effect, Layer};
+use crate::layer::{EffectLayer, Layer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -25,7 +25,7 @@ const LAYERS: usize = 16;
 /// An effect's layer with what the effect and everything under it draw.
 #[derive(Debug, Clone)]
 pub(super) struct DrawnEffect {
-    effect: Effect,
+    effect: EffectLayer,
     /// In the space that holds the effect ([`Scope::out_of`]). `None` where
     /// its content alone cannot say: a child boundary or a follower in its
     /// scope draws what its version makes of it.
@@ -60,7 +60,7 @@ impl Layers {
     }
 
     /// The effect at `position` among the effects.
-    pub(super) fn effect(&self, position: usize) -> &Effect {
+    pub(super) fn effect(&self, position: usize) -> &EffectLayer {
         &self.get(position).effect
     }
 
@@ -80,7 +80,7 @@ impl Layers {
 
     /// Puts `effect` in place of the one at `position`. The layer it replaces
     /// drops here unless another content holds its block.
-    pub(super) fn replace(&mut self, position: usize, effect: Effect) {
+    pub(super) fn replace(&mut self, position: usize, effect: EffectLayer) {
         self.get_mut(position).effect = effect;
     }
 
@@ -106,7 +106,7 @@ impl Layers {
     }
 
     /// Adds the layer of the next effect, what it draws not read yet.
-    pub(super) fn push(&mut self, effect: Effect) {
+    pub(super) fn push(&mut self, effect: EffectLayer) {
         let len = self.len();
         if len == LAYERS && self.blocks.is_empty() {
             // Its room stays with `few`: the next content built in this room starts there.

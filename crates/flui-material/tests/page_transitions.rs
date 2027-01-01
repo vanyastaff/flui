@@ -668,9 +668,9 @@ fn a_theme_keeps_one_transition_per_platform_and_compares_by_content() {
 
 /// The motion each transform of the last frame states with its layer. A transform painted as
 /// an offset states none.
-fn stated_motions(t: &mut Tester) -> Vec<flui_sdk::rendering::Motion> {
+fn stated_motions(t: &mut Tester) -> Vec<flui_sdk::rendering::TransformMotion> {
     t.frame()
-        .read_all::<Mounted<flui_objects::RenderTransform>, Option<flui_sdk::rendering::Motion>>(|node| {
+        .read_all::<Mounted<flui_objects::RenderTransform>, Option<flui_sdk::rendering::TransformMotion>>(|node| {
             flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::paint_effects(
                 node,
                 flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
@@ -687,7 +687,7 @@ fn stated_motions(t: &mut Tester) -> Vec<flui_sdk::rendering::Motion> {
 /// included, and comes to rest with the run (ADR-0425 §2).
 #[test]
 fn a_rebuilt_transform_comes_to_rest_with_its_run() {
-    use flui_sdk::rendering::Motion;
+    use flui_sdk::rendering::TransformMotion;
 
     for axis in [SharedAxis::Horizontal, SharedAxis::Scaled] {
         let (platform, theme) = running(PageTransition::SharedAxis(axis));
@@ -718,7 +718,7 @@ fn a_rebuilt_transform_comes_to_rest_with_its_run() {
         let moving = |t: &mut Tester| {
             stated_motions(t)
                 .into_iter()
-                .filter(|motion| *motion == Motion::Moving)
+                .filter(|motion| *motion == TransformMotion::Moving)
                 .count()
         };
         assert_eq!(

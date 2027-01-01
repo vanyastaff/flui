@@ -745,7 +745,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
         // saved mixed route also holds A's cell, so close must guard both owners.
         ui_runtime
             .gestures()
-            .handle_pointer_event_with_result(&event, &result);
+            .handle_hit_tested_pointer_event(&event, &result);
         (target_a, target_b, saved, dispatch)
     });
     assert_eq!((calls_a.get(), calls_b.get()), (1, 1));

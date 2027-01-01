@@ -15,7 +15,7 @@ use crate::raster_thread::{eventually, stay_quiet_for};
 use flui_engine::{
     Error, RasterExecutor, RasterSender,
     executor::{
-        FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, SendOutcome, SlotChange,
+        FrameStatus, PresentOutcome, RasterCommand, RasterOutcome, SendOutcome, SlotChange,
         SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget, SlotVisibility, Ticks,
     },
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
@@ -162,7 +162,7 @@ impl Rig {
             .send(frame(self.slot, stamp, scene, cadence))
             .expect("the frame is accepted");
         let _ = self.executor.step_with(ticks);
-        let mut settled: Vec<FrameOutcome> = Vec::new();
+        let mut settled: Vec<RasterOutcome> = Vec::new();
         assert_eq!(self.sender.drain_outcomes(self.slot, &mut settled), 1);
         settled[0].status
     }

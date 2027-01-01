@@ -770,8 +770,8 @@ fn a_failed_frame_counts_and_does_not_unwind() {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameOutcome {
-            flui_platform::FrameOutcome::Failed
+        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameRequestOutcome {
+            flui_platform::FrameRequestOutcome::Failed
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close
@@ -1027,8 +1027,8 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameOutcome {
-            flui_platform::FrameOutcome::Failed
+        fn frame_requested(&self, _: FrameRequest) -> flui_platform::FrameRequestOutcome {
+            flui_platform::FrameRequestOutcome::Failed
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close

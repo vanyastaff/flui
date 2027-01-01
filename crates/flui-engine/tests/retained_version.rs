@@ -8,7 +8,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_foundation::testing::capability::Capability;
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, Effect, OpacityLayer, Placement, Scene, SceneOp,
+    BoundaryContent, Chunk, ClipRectLayer, EffectLayer, OpacityLayer, Placement, Scene, SceneOp,
     SceneOwner, SurfaceKey, TransformLayer,
 };
 use flui_painting::styling::Color;
@@ -59,16 +59,20 @@ fn version() -> flui_layer::SceneVersion {
     let mut content = BoundaryContent::builder();
     content.slot(boxes[0]);
     content.push_effect(
-        Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(0.2))),
+        EffectLayer::from(TransformLayer::at_rest(Matrix4::rotation_z(0.2))),
         RenderId::new(2),
         0,
     );
-    content.push_effect(Effect::from(OpacityLayer::new(0.5)), RenderId::new(2), 1);
+    content.push_effect(
+        EffectLayer::from(OpacityLayer::new(0.5)),
+        RenderId::new(2),
+        1,
+    );
     content.slot(boxes[1]);
     content.pop_effect();
     content.pop_effect();
     content.push_effect(
-        Effect::from(ClipRectLayer::hard_edge(Rect::from_xywh(
+        EffectLayer::from(ClipRectLayer::hard_edge(Rect::from_xywh(
             68.0, 8.0, 12.0, 24.0,
         ))),
         RenderId::new(3),

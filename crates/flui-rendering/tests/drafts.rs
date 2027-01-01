@@ -1,6 +1,6 @@
 //! What a node remembers between frames, and what its layout asks for in return
-//! (`flui_rendering::layout::Cx`, ADR-0521 §5, §7): a body that runs again, is asked a question, is
-//! hidden or fails leaves nothing behind, and one that ran is heard once.
+//! (`flui_rendering::layout::LayoutContext`, ADR-0521 §5, §7): a body that runs again, is asked a
+//! question, is hidden or fails leaves nothing behind, and one that ran is heard once.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,7 +14,8 @@ use flui_foundation::panic::{CaughtPanic, catch};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::error::RenderError;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Decides, KidsOf, Limit, Mounted, One, Render, RenderConfig, Room, Verdict,
+    BoxLayout, Decides, KidsOf, LayoutContext, Limit, Mounted, One, Render, RenderConfig, Room,
+    Verdict,
 };
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
@@ -109,7 +110,7 @@ impl BoxLayout for Stairs {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         self.host.runs.set(self.host.runs.get() + 1);
         let at = cx.memory().at;
@@ -146,7 +147,7 @@ impl BoxLayout for Curtain {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
             let child = child.layout(room.loosen())?;
@@ -171,7 +172,7 @@ impl BoxLayout for Asking {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let child = child.expect("a child to ask");
         let asked = child.ask(room.loosen())?;
@@ -196,7 +197,7 @@ impl BoxLayout for Waiting {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
             child.layout(room.loosen())?.place(Offset::ZERO);

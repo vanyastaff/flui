@@ -6,7 +6,9 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, Kept, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
@@ -87,7 +89,7 @@ impl BoxLayout for RenderConstraintsTransformBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

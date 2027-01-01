@@ -376,7 +376,7 @@ image as before. Beside it stands `Present`, the renderer of a window:
 // flui_layer::testing, re-exported by flui_testing::frame
 pub struct RasterImage { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
-/// The scene, the damage `RasterBase` composed for it and the external
+/// The scene, the damage `DamageBaseline` composed for it and the external
 /// textures with a new image.
 pub struct WindowFrame<'a> {
     pub version: &'a SceneVersion,
@@ -442,8 +442,8 @@ impl TestWindow {
   for the record. A recomputation takes none: both of its captures would record one scene from
   nothing.
 - **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
-  image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
-  `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
+  image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::DamageBaseline`.
+  `DamageBaseline::damage_for` answers what the publication damaged, the users of the frame's texture
   updates and the threshold over both, so every host and the kit's sink compose a frame's damage
   with one function. What a host does when the device does not show a frame (a stale surface, a
   lost device, a dead executor) stays its own, and

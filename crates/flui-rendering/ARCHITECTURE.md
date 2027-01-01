@@ -165,7 +165,7 @@ trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-vie
 ### A box of one child writes its layout once
 
 A box that gives its child another room than its own, or another place, has `Children =
-One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut Cx)` (ADR-0521 §1, §2). The
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut LayoutContext)` (ADR-0521 §1, §2). The
 walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
 a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
 `Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
@@ -176,7 +176,7 @@ question for an infinite width.
   placed, so one dropped at either step is not painted, hit, described or read for a baseline
   (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
   child too, since a child no layout has placed is otherwise taken for a shown one.
-- **A question leaves nothing.** The body has `&self` and a `Cx` whose draft a question throws away, so a run
+- **A question leaves nothing.** The body has `&self` and a `LayoutContext` whose draft a question throws away, so a run
   has nothing to undo (`a_question_answers_what_the_layout_does_and_leaves_nothing`,
   `a_question_leaves_no_draft`).
 - **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
@@ -212,8 +212,8 @@ question for an infinite width.
 ### What a layout remembers or asks for is a draft, handed over once a frame
 
 A body may run twice in a frame, or be thrown away with a question, so it neither writes what the node
-remembers nor starts a motion. It leaves a draft: the memory it would have next (`Cx::remember`,
-`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`Cx::propose`,
+remembers nor starts a motion. It leaves a draft: the memory it would have next (`LayoutContext::remember`,
+`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`LayoutContext::propose`,
 `Decides`). The node keeps the last one (ADR-0521 §5, §7).
 
 - **`run_frame` hands the drafts over** after the last layout and before paint, `PipelineCell::run_frame`
@@ -842,7 +842,7 @@ never whether the frame is correct.
    boundaries between frames.
 3. **A root that is a repaint boundary is published like any other; a root
    that is not one repaints every frame it is dirty.** `paint_owed` places the
-   root through `place_boundary` when `RenderView`-style roots declare
+   root through `place_boundary` when `RenderRoot`-style roots declare
    themselves boundaries, so a nested mark keeps the root's content and a
    layer update under it republishes that content. The next paint after a pixel-ratio change
    forgets every record, since the recorded output was made for the old ratio.
@@ -934,7 +934,7 @@ Two things this costs, both deliberate:
    a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
-   states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
+   states its motion with its matrix (`PaintTransform`, `TransformMotion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
    is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
    `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static

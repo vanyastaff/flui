@@ -6,7 +6,7 @@ use flui_painting::paint::ImageFilter;
 
 use crate::damage::closure::footprint;
 use crate::damage::sweep::Sweep;
-use crate::scene::content::Bounds;
+use crate::scene::content::ContentExtent;
 
 /// Where something lands, in one space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,10 +22,10 @@ pub(crate) enum Reach {
 }
 
 impl Reach {
-    pub(crate) fn of(bounds: Bounds) -> Self {
+    pub(crate) fn of(bounds: ContentExtent) -> Self {
         match bounds {
-            Bounds::Finite(rect) => Self::rect(rect),
-            Bounds::Unbounded => Self::Unbounded,
+            ContentExtent::Finite(rect) => Self::rect(rect),
+            ContentExtent::Unbounded => Self::Unbounded,
         }
     }
 
@@ -98,11 +98,11 @@ impl Reach {
 
     /// As stored bounds: an empty reach is an empty rect, and one that is not
     /// finite has no bound.
-    pub(crate) fn bounds(self) -> Bounds {
+    pub(crate) fn bounds(self) -> ContentExtent {
         match self {
-            Self::Nothing => Bounds::Finite(Rect::ZERO),
-            Self::Rect(rect) => Bounds::Finite(rect),
-            Self::Unbounded | Self::NonFinite => Bounds::Unbounded,
+            Self::Nothing => ContentExtent::Finite(Rect::ZERO),
+            Self::Rect(rect) => ContentExtent::Finite(rect),
+            Self::Unbounded | Self::NonFinite => ContentExtent::Unbounded,
         }
     }
 }

@@ -18,7 +18,7 @@ use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFault, MonotonicClock, SurfaceGeneration, SystemClock,
 };
 use flui_layer::{
-    DamageMode, RasterBase, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
+    DamageBaseline, DamageMode, RedrawScratch, SceneSnapshot, SceneVersionId, SurfaceKey,
 };
 use flui_runtime::sink::SubmitVerdict;
 
@@ -122,7 +122,7 @@ pub struct EmbeddedPainter {
     drawn: Option<FrameEpoch>,
     /// Room for the footprint of the textures that changed.
     scratch: RedrawScratch,
-    outcomes: Vec<flui_engine::executor::FrameOutcome>,
+    outcomes: Vec<flui_engine::executor::RasterOutcome>,
     #[cfg(feature = "testing")]
     counters: Option<flui_foundation::RasterCounters>,
     /// Has the next frame leave something out (`testing::owe_picture`).
@@ -142,7 +142,7 @@ struct Stage {
     /// The size the device refused last.
     refused: Option<DeviceSize>,
     /// The version whose picture stands in the texture.
-    base: RasterBase,
+    base: DamageBaseline,
     /// Whether the engine has the images of the interface's external textures.
     has_textures: bool,
     compositor: Compositor,
@@ -367,7 +367,7 @@ impl EmbeddedPainter {
             (answer, ..) => (verdict, answer),
         };
         if answer.is_ok() {
-            stage.base.shown(version, surface);
+            stage.base.set_shown(version, surface);
             self.drawn = Some(frame.epoch());
         } else {
             stage.base.forget();
@@ -535,7 +535,7 @@ impl Stage {
             size,
             generation,
             refused: None,
-            base: RasterBase::new(DamageMode::default()),
+            base: DamageBaseline::new(DamageMode::default()),
             has_textures: false,
             compositor: Compositor::new(on),
         })

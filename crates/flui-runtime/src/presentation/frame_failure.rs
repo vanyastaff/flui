@@ -248,6 +248,7 @@ impl PresentationState {
             || self.has_pending_work_snapshot()
             || self.has_eligible_completion()
             || self.owes_publication()
+            || (self.vsync().has_running() && !self.motion_is_paused())
     }
 
     /// Whether the runtime's next frame serves this presentation's [frame work](Self::has_frame_work):

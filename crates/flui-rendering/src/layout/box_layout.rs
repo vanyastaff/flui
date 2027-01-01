@@ -7,7 +7,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use smallvec::SmallVec;
 
 use super::children::InBox;
-use super::{Cx, Render, Room, Through};
+use super::{LayoutContext, Render, Room, Through};
 use crate::constraints::BoxConstraints;
 use crate::context::{AskChild, DryLayoutChildRequest, Route};
 use crate::error::{RenderError, RenderResult};
@@ -30,7 +30,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{BoxLayout, KidsOf, LayoutContext, One, Render, RenderConfig, Room};
 /// use flui_rendering::protocol::BoxProtocol;
 ///
 /// /// Shows its child twice as high as it is, at the bottom.
@@ -42,7 +42,12 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// }
 ///
 /// impl BoxLayout for RenderHeadroom {
-///     fn layout(&self, room: Room, child: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         child: KidsOf<'_, Self>,
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         let Some(child) = child else {
 ///             return Ok(room.clamp(Size::ZERO));
 ///         };
@@ -55,7 +60,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// ```
 ///
 /// The configuration is all a body reads beside its arguments, and its result and what it leaves in
-/// [`Cx`] are all it answers with: a run
+/// [`LayoutContext`] are all it answers with: a run
 /// may be repeated, or thrown away with a question.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no layout as a box",
@@ -72,7 +77,7 @@ pub trait BoxLayout: Render<Children: InBox> {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size>;
 }
 
@@ -82,7 +87,7 @@ impl<T: Render<Children = Through>> BoxLayout for T {
         &self,
         room: Room,
         child: Option<Kid<'_>>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(if T::HOOKS.fills_without_child {

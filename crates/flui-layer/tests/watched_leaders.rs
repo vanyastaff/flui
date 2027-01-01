@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::{
-    BoundaryContent, ClipRectLayer, Effect, Entry, FollowerLayer, LayerLink, LeaderLayer,
+    BoundaryContent, ClipRectLayer, EffectLayer, Entry, FollowerLayer, LayerLink, LeaderLayer,
     LeaderPlacement, Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey,
     TransformLayer, WatchedLeaders,
 };
@@ -22,7 +22,7 @@ const LEADER: Size<f64> = Size::new(10.0, 10.0);
 /// What a node's content holds: what each of its branches ends in, under its effects.
 #[derive(Clone)]
 struct Branch {
-    over: Vec<Effect>,
+    over: Vec<EffectLayer>,
     end: End,
 }
 
@@ -35,7 +35,7 @@ enum End {
 
 impl Branch {
     /// The effects it pushes, outermost first.
-    fn effects(&self) -> impl Iterator<Item = Effect> + '_ {
+    fn effects(&self) -> impl Iterator<Item = EffectLayer> + '_ {
         let leader = match self.end {
             End::Slot(_) => None,
             End::Leader(link) => Some(LeaderLayer::new(link, LEADER).into()),
@@ -58,8 +58,8 @@ fn leader(link: LayerLink) -> Branch {
     }
 }
 
-fn shift(x: f64, y: f64) -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::translation(x, y, 0.0)))
+fn shift(x: f64, y: f64) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(x, y, 0.0)))
 }
 
 /// A scene kept as the branches of its nodes, the root first, beside what watches its leaders.
@@ -430,7 +430,7 @@ fn a_leader_is_named_as_it_comes_and_goes() {
 #[test]
 fn a_leader_another_chain_places_is_named_each_time() {
     let [anchor, inside, shared] = std::array::from_fn(|_| LayerLink::new());
-    let follower = Effect::from(FollowerLayer::new(anchor).with_size(Size::new(10.0, 10.0)));
+    let follower = EffectLayer::from(FollowerLayer::new(anchor).with_size(Size::new(10.0, 10.0)));
     let followed = Branch {
         over: vec![follower],
         end: End::Slot(2),
@@ -684,17 +684,17 @@ fn subtree(scene: &Watched, node: usize) -> Vec<usize> {
     under
 }
 
-fn random_effect(rng: &mut Rng, links: &[LayerLink]) -> Effect {
+fn random_effect(rng: &mut Rng, links: &[LayerLink]) -> EffectLayer {
     match rng.below(4) {
         0 | 1 => shift(rng.whole(), rng.whole()),
         2 => {
             let (x, y) = (rng.whole(), rng.whole());
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(x, y, 10.0 + rng.whole(), 10.0 + rng.whole()),
                 Clip::HardEdge,
             ))
         }
-        _ => Effect::from(
+        _ => EffectLayer::from(
             FollowerLayer::new(links[rng.below(links.len())])
                 .with_show_when_unlinked(rng.chance(50))
                 .with_size(Size::new(10.0, 10.0)),

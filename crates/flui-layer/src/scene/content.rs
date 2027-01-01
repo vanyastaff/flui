@@ -15,7 +15,7 @@ use super::holders::Feature;
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use super::marks::Marks;
 use super::siblings::{BLOCK, Blocks, Families, Siblings};
-use crate::layer::{Effect, Layer};
+use crate::layer::{EffectLayer, Layer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -59,7 +59,7 @@ impl TryFrom<usize> for EntryIndex {
 /// Where a recording or an effect reaches, in its own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(clippy::exhaustive_enums, reason = "a reach is finite or it is not")]
-pub enum Bounds {
+pub enum ContentExtent {
     /// Inside the rect.
     Finite(Rect<f64>),
     /// Anywhere its clip allows, or not finite.
@@ -76,7 +76,7 @@ pub struct Chunk {
     ordinal: u32,
     version: ContentVersion,
     commands: DisplayList,
-    bounds: Bounds,
+    bounds: ContentExtent,
     /// The physical pixels its commands reach past `bounds` once they are mapped to the surface
     /// ([`DisplayList::physical_reach`]).
     physical_reach: f64,
@@ -111,7 +111,7 @@ impl Chunk {
             ordinal,
             version,
             commands,
-            bounds: Bounds::Finite(Rect::ZERO),
+            bounds: ContentExtent::Finite(Rect::ZERO),
             physical_reach: 0.0,
             textures: SmallVec::new(),
             native_views: Vec::new(),
@@ -143,7 +143,7 @@ impl Chunk {
     /// kept as. The commands drop last, after the empty state is committed,
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
-        self.bounds = Bounds::Finite(Rect::ZERO);
+        self.bounds = ContentExtent::Finite(Rect::ZERO);
         self.physical_reach = 0.0;
         self.reads_destination = false;
         self.textures.clear();
@@ -162,10 +162,10 @@ impl Chunk {
         let commands = &self.commands;
         let extent = commands.damage_extent();
         self.bounds = match extent {
-            None => Bounds::Finite(Rect::ZERO),
+            None => ContentExtent::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
-                Some(rect) if rect.is_finite() => Bounds::Finite(rect),
-                _ => Bounds::Unbounded,
+                Some(rect) if rect.is_finite() => ContentExtent::Finite(rect),
+                _ => ContentExtent::Unbounded,
             },
         };
         self.physical_reach = commands.physical_reach();
@@ -221,7 +221,7 @@ impl Chunk {
     /// Every pixel replaying it can change, in the boundary's space, but those that a width of the
     /// screen takes past it ([`DisplayList::physical_reach`]).
     #[must_use]
-    pub fn bounds(&self) -> Bounds {
+    pub fn bounds(&self) -> ContentExtent {
         self.bounds
     }
 
@@ -1045,7 +1045,7 @@ impl BoundaryContent {
     pub(crate) fn effects_into(
         &self,
         target: &mut Self,
-        replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
+        replaced: impl IntoIterator<Item = (EntryIndex, EffectLayer)>,
     ) -> Result<(), EntryIndex> {
         target.stream = Arc::clone(&self.stream);
         target.layers.copy_from(&self.layers);
@@ -1347,7 +1347,7 @@ impl ContentBuilder {
     /// Pushes `effect` under the open effect and opens it.
     pub fn push_effect(
         &mut self,
-        effect: impl Into<Effect>,
+        effect: impl Into<EffectLayer>,
         owner: RenderId,
         ordinal: u32,
     ) -> EntryIndex {

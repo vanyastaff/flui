@@ -225,7 +225,7 @@ impl UiRuntime {
     /// §2), so the publication's damage can be `Unchanged`. The full redraw is
     /// the raster side's: a slot whose frame failed, panicked or went unshown
     /// owes a full one until it presents (`ExecutorSlot::owe_full` in
-    /// `flui-engine`), and `RasterBase::damage_for` draws in full on a changed
+    /// `flui-engine`), and `DamageBaseline::damage_for` draws in full on a changed
     /// surface or a base the slot does not show.
     ///
     /// [`PipelineOwner::mark_needs_paint`](flui_rendering::pipeline::PipelineOwner::mark_needs_paint), deliberately NOT `mark_needs_
@@ -943,8 +943,16 @@ impl UiRuntime {
             .map(|presentation| {
                 let wanted = !presentation.closing_requested.get()
                     && presentation.wants_high_frame_rate(frames_enabled);
+                let recheck_at = wanted
+                    .then(|| presentation.frame_rate_recheck_at(frames_enabled))
+                    .flatten();
                 let mut governor = presentation.frame_rate.get();
-                governor.observe(wanted, presentation.is_shown(), presentation.clock().now());
+                governor.observe(
+                    wanted,
+                    presentation.is_shown(),
+                    presentation.clock().now(),
+                    recheck_at,
+                );
                 presentation.frame_rate.set(governor);
                 (presentation.id(), governor.decided())
             })

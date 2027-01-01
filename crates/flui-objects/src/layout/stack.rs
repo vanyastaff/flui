@@ -9,7 +9,8 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, Kids, KidsOf, Limit, Line, Many, Render, RenderConfig, Room,
+    BoxLayout, Hooks, Kept, Kids, KidsOf, LayoutContext, Limit, Line, Many, Render, RenderConfig,
+    Room,
 };
 use flui_rendering::parent_data::StackParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -275,7 +276,7 @@ impl BoxLayout for RenderStack {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         self.lay_over(room, children, |_| true)
     }
@@ -393,7 +394,7 @@ impl BoxLayout for RenderIndexedStack {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         debug_assert!(
             children.len() == 0 || self.index.is_none_or(|index| index < children.len()),

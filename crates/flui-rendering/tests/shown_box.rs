@@ -1,6 +1,7 @@
 //! A box that is shown whole through a matrix (`Hooks::transform`), one whose child is hit in a part
 //! of it (`Hooks::hit_child`), one whose body reads the device pixel ratio
-//! (`Cx::device_pixel_ratio`), and one whose view states a track (`Stated`): ADR-0521 §3 and §6.
+//! (`LayoutContext::device_pixel_ratio`), and one whose view states a track (`Stated`): ADR-0521
+//! §3 and §6.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,7 +23,8 @@ use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, Mounted, One, Pose, Render, RenderConfig, Room, Stated,
+    BoxLayout, Hit, Hooks, Kept, KidsOf, LayoutContext, Mounted, One, Pose, Render, RenderConfig,
+    Room, Stated,
 };
 use flui_rendering::pipeline::HitQuery;
 use flui_rendering::protocol::BoxProtocol;
@@ -30,7 +32,7 @@ use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, update_render_object,
 };
-use flui_rendering::traits::{Motion, PaintTransform, RenderObject, TextBaseline};
+use flui_rendering::traits::{PaintTransform, RenderObject, TextBaseline, TransformMotion};
 use flui_rendering::{RenderError, RenderResult};
 
 /// 40 by 20 and filled, with its child at (5, 5), shown through `through`. It is hit in its left
@@ -41,7 +43,7 @@ struct Shows {
     #[affects(paint)]
     through: Option<Matrix4>,
     #[affects(paint)]
-    motion: Motion,
+    motion: TransformMotion,
     /// Drawn in place of the matrix.
     #[affects(paint)]
     track: Option<TransformTrack>,
@@ -87,7 +89,7 @@ impl BoxLayout for Shows {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
             cx.keep(Rect::from_ltwh(5.0, 5.0, 10.0, 10.0));
@@ -98,7 +100,7 @@ impl BoxLayout for Shows {
 }
 
 /// `Shows` at (100, 50) over a child of 20 by 10.
-fn shown(through: Option<Matrix4>, motion: Motion) -> FrameRun {
+fn shown(through: Option<Matrix4>, motion: TransformMotion) -> FrameRun {
     let shows = box_node(Mounted::new(Shows {
         through,
         motion,
@@ -146,7 +148,10 @@ fn corner(run: &FrameRun) -> (f64, f64) {
 /// the hit test are asked where the box lies: the area of the child is its 10 by 10, doubled.
 #[test]
 fn a_matrix_shows_the_whole_box() {
-    let run = shown(Some(Matrix4::scaling(2.0, 2.0, 1.0)), Motion::AtRest);
+    let run = shown(
+        Some(Matrix4::scaling(2.0, 2.0, 1.0)),
+        TransformMotion::AtRest,
+    );
     assert_eq!(transforms(&run), 1);
     let rects = run.draw_list().rects();
     assert_eq!(
@@ -181,10 +186,10 @@ fn a_box_is_shown_as_one_under_a_transform_is() {
         Matrix4::translation(7.0, 9.0, 0.0),
         Matrix4::scaling(0.0, 1.0, 1.0),
     ] {
-        let hooked = shown(Some(matrix), Motion::AtRest);
+        let hooked = shown(Some(matrix), TransformMotion::AtRest);
         let below = box_node(Mounted::new(Shows {
             through: None,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             track: None,
             laid_out_hits: false,
         }))
@@ -200,7 +205,7 @@ fn a_box_is_shown_as_one_under_a_transform_is() {
 #[test]
 fn a_move_has_a_layer_while_it_is_under_way() {
     let by = Matrix4::translation(30.0, 0.0, 0.0);
-    for (motion, layers) in [(Motion::AtRest, 0), (Motion::Moving, 1)] {
+    for (motion, layers) in [(TransformMotion::AtRest, 0), (TransformMotion::Moving, 1)] {
         let run = shown(Some(by), motion);
         assert_eq!(transforms(&run), layers, "{motion:?}");
         assert_eq!(
@@ -222,7 +227,7 @@ fn a_collapsed_box_is_neither_painted_nor_hit() {
         Matrix4::scaling(1e-200, 1e-200, 1.0),
     ] {
         assert!(PaintTransform::at_rest(matrix).is_collapsed());
-        let run = shown(Some(matrix), Motion::AtRest);
+        let run = shown(Some(matrix), TransformMotion::AtRest);
         assert_eq!(run.draw_list().rects(), [], "{matrix:?}");
         assert_eq!(hit(&run, 100.0, 50.0), (false, false), "{matrix:?}");
     }
@@ -259,7 +264,7 @@ impl BoxLayout for Hairline {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         self.runs.0.set(self.runs.0.get() + 1);
         let width = if self.bordered {
@@ -454,7 +459,7 @@ impl BoxLayout for Trips {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         child.map_or(Ok(Size::ZERO), |child| {
             let child = child.layout(room)?;
@@ -626,7 +631,7 @@ fn a_track_is_drawn_and_hit_in_place_of_the_matrix() {
         for laid_out_hits in [false, true] {
             let shows = box_node(Mounted::new(Shows {
                 through: Some(matrix),
-                motion: Motion::AtRest,
+                motion: TransformMotion::AtRest,
                 track: Some(track.clone()),
                 laid_out_hits,
             }))

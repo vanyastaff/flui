@@ -116,7 +116,7 @@ before `flui-testing` and `flui-sdk`. It owns:
 - the UI runtime (`UiRuntime`, its command vocabulary and dispatcher) and each presentation's
   `PresentationState` (moved from `flui-app`);
 - **the frame transaction**: one method per UI runtime,
-  `UiRuntime::pump(&mut self, clock: &mut dyn FrameClockSource, sink: &mut dyn FrameSink) -> FrameOutcome`,
+  `UiRuntime::pump(&mut self, clock: &mut dyn FrameClockSource, sink: &mut dyn FrameSink) -> PumpOutcome`,
   whose phase order keeps the scheduler's Flutter-shaped frame (ADR-0021): apply commands → begin
   frame (`handle_begin_frame`, `scheduler.rs:1274`: transient callbacks, so animation tickers
   advance, then the microtask flush) → draw frame (`handle_draw_frame`, `scheduler.rs:1422`:

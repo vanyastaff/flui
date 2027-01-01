@@ -417,7 +417,7 @@ pub mod rendering {
     pub use flui_rendering::layout;
     pub use flui_rendering::parent_data::TableCellVerticalAlignment;
     pub use flui_rendering::protocol::BoxProtocol;
-    pub use flui_rendering::traits::{Motion, PaintTransform};
+    pub use flui_rendering::traits::{PaintTransform, TransformMotion};
     pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
     /// The built-in render objects packages compose and the configuration types the widgets

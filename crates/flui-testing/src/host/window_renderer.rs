@@ -9,7 +9,7 @@ use std::rc::Rc;
 use flui_foundation::{RasterCounters, SurfaceGeneration};
 use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 use flui_layer::{
-    DamageRegion, FullReason, RasterBase, RedrawScratch, ScenePublication, SceneVersion,
+    DamageBaseline, DamageRegion, FullReason, RedrawScratch, ScenePublication, SceneVersion,
     SurfaceKey, TextureUpdates,
 };
 
@@ -45,7 +45,7 @@ pub(super) struct WindowRenderer {
     kept: Option<Box<dyn Present>>,
     /// The size the frames are drawn at and how often it changed.
     surface: SurfaceKey,
-    base: RasterBase,
+    base: DamageBaseline,
     scratch: RedrawScratch,
     /// The newest image of every external texture, which a renderer that kept nothing is given.
     textures: TextureUpdates,
@@ -71,7 +71,7 @@ impl WindowRenderer {
             open,
             kept: None,
             surface: SurfaceKey::new((0, 0), SurfaceGeneration::ZERO),
-            base: RasterBase::default(),
+            base: DamageBaseline::default(),
             scratch: RedrawScratch::default(),
             textures: TextureUpdates::default(),
             last: None,
@@ -117,7 +117,7 @@ impl WindowRenderer {
         match drawn {
             Ok((kept, counters)) => {
                 self.kept = Some(kept);
-                self.base.shown(publication.scene.id(), self.surface);
+                self.base.set_shown(publication.scene.id(), self.surface);
                 self.refused = None;
                 Some(counters)
             }

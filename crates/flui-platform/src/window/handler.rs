@@ -32,7 +32,7 @@ pub enum CloseDecision {
 /// What a [`WindowHandler`] did with a frame request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum FrameOutcome {
+pub enum FrameRequestOutcome {
     /// A frame ran: whatever was due when it was asked for had its chance.
     Produced,
     /// No frame ran (nothing to run one with yet): the request serviced
@@ -120,9 +120,9 @@ pub trait WindowHandler {
     /// about the frame (ADR-0347). The answer says whether a frame ran: a
     /// platform that redelivers work due at one instant (a wake deadline)
     /// asks again only after a frame that ran, so a handler with nothing to
-    /// run a frame with answers [`FrameOutcome::Declined`] and the platform
+    /// run a frame with answers [`FrameRequestOutcome::Declined`] and the platform
     /// does not spin on it.
-    fn frame_requested(&self, request: FrameRequest) -> FrameOutcome;
+    fn frame_requested(&self, request: FrameRequest) -> FrameRequestOutcome;
 
     /// The user or the operating system asks the window to close. The answer
     /// decides: [`CloseDecision::Close`] closes it, and

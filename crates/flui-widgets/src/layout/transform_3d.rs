@@ -6,7 +6,7 @@ use flui_foundation::geometry::Matrix4;
 use flui_objects::RenderTransform;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
@@ -42,7 +42,7 @@ pub struct Transform3d {
     rotation_z: f64,
     perspective: Option<f64>,
     alignment: AlignmentGeometry,
-    motion: Motion,
+    motion: TransformMotion,
     child: Child,
     site: CreationSite,
 }
@@ -57,7 +57,7 @@ impl Transform3d {
             rotation_z: 0.0,
             perspective: None,
             alignment: AlignmentGeometry::from(Alignment::CENTER),
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -108,10 +108,11 @@ impl Transform3d {
         self
     }
 
-    /// States whether a run or a gesture is changing the turn; [`Motion::AtRest`] by default
-    /// (ADR-0425 §2). A card turned by an animation states `Motion::when(animation.is_animating())`.
+    /// States whether a run or a gesture is changing the turn; [`TransformMotion::AtRest`] by
+    /// default (ADR-0425 §2). A card turned by an animation states
+    /// `TransformMotion::when(animation.is_animating())`.
     #[must_use]
-    pub const fn motion(mut self, motion: Motion) -> Self {
+    pub const fn motion(mut self, motion: TransformMotion) -> Self {
         self.motion = motion;
         self
     }

@@ -78,7 +78,7 @@ grep -rhoE '^(abstract |base |final |sealed |interface |mixin )*class Render[A-Z
 
 | Answer in FLUI | Count | Which |
 |----------------|:-----:|-------|
-| Present | 79 | 74 under the same name; 4 under a FLUI name (`RenderPositionedBox` → `RenderAlign`, `RenderPointerListener` → `RenderListener`, `RenderFractionallySizedOverflowBox` → `RenderFractionallySizedBox`, `TextureBox` → `RenderTexture`); `RenderView` in `flui-rendering`. Three of the 79 have a part missing: `RenderImage` (R10), `RenderParagraph` (R13), `RenderEditable` (R14) |
+| Present | 79 | 74 under the same name; 5 under a FLUI name (`RenderView` → `RenderRoot`, `RenderPositionedBox` → `RenderAlign`, `RenderPointerListener` → `RenderListener`, `RenderFractionallySizedOverflowBox` → `RenderFractionallySizedBox`, `TextureBox` → `RenderTexture`). Three of the 79 have a part missing: `RenderImage` (R10), `RenderParagraph` (R13), `RenderEditable` (R14) |
 | No object needed | 1 | `RenderProxyBox`: a base class Dart can instantiate. A FLUI proxy implements the trait and has no base object |
 | Covered by a different design | 7 | `RenderBlockSemantics`, `RenderPerformanceOverlay`, `RenderSemanticsGestureHandler`, `RenderNestedScrollViewViewport`, `RenderSliverOverlapAbsorber`, `RenderSliverOverlapInjector`, `RenderTapRegionSurface` (R18) |
 | Absent, built by this spec | 7 | `RenderSliverClipRect`, `RenderSliverClipRRect` (R3), `RenderDecoratedSliver` (R4), `RenderSliverVariedExtentList` (R5), `RenderTreeSliver` (R6), `RenderTapRegion` (R12), `RenderListWheelViewport` (R15) |

@@ -4,7 +4,7 @@ use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, KidsOf, Limit, One, Render, RenderConfig, Room,
+    BoxLayout, Hooks, KidsOf, LayoutContext, Limit, One, Render, RenderConfig, Room,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -108,7 +108,7 @@ impl BoxLayout for RenderLimitedBox {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));

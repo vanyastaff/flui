@@ -17,7 +17,7 @@ use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, SceneLayer, Unit,
 };
 
-use super::content::{Bounds, Chunk, Entry, EntryIndex};
+use super::content::{Chunk, ContentExtent, Entry, EntryIndex};
 use super::id::{NodeKey, SceneNodeId};
 use super::version::{NodeRecord, SceneVersion};
 
@@ -109,10 +109,10 @@ impl SceneVersion {
 }
 
 /// A content bound as an inspect rect: `None` when it is unbounded.
-fn rect_of(bounds: Bounds) -> Option<flui_foundation::geometry::Rect<f64>> {
+fn rect_of(bounds: ContentExtent) -> Option<flui_foundation::geometry::Rect<f64>> {
     match bounds {
-        Bounds::Finite(rect) => Some(rect),
-        Bounds::Unbounded => None,
+        ContentExtent::Finite(rect) => Some(rect),
+        ContentExtent::Unbounded => None,
     }
 }
 
