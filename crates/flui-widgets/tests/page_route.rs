@@ -20,8 +20,10 @@ use flui_widgets::__test_access::{
 };
 use flui_widgets::SizedBox;
 use flui_widgets::{PageRoute, RouteAnimation, RouteId};
+use std::time::Duration;
 
-use crate::common::harness::{Harness, mount};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::{HeldPointer, Tester};
 
 fn leaf(_ctx: &dyn BuildContext, _a: &RouteAnimation, _s: &RouteAnimation) -> BoxedView {
     SizedBox::new(10.0, 10.0).into_view().boxed()
@@ -32,12 +34,12 @@ fn plain_page() -> SimpleRoute<i32> {
 }
 
 /// A navigator with one non-animated route seeded, mounted and settled.
-fn navigator_with_seed() -> (NavigatorHandle, Harness, RouteId) {
+fn navigator_with_seed() -> (NavigatorHandle, Tester, RouteId) {
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(plain_page());
-    let harness = mount(Navigator::new(handle.clone()));
+    let t = Tester::mount(Navigator::new(handle.clone()));
     let bottom = handle.route_ids()[0];
-    (handle, harness, bottom)
+    (handle, t, bottom)
 }
 
 /// Run an entrance transition to completion, then settle the owner status bridge
@@ -45,12 +47,12 @@ fn navigator_with_seed() -> (NavigatorHandle, Harness, RouteId) {
 /// which is queued by the animation listener and drained from owner-local
 /// `ModalScope` build; the resulting `OverlayEntry.opaque` write rebuilds the
 /// overlay on the following tick.
-fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
+fn complete_entrance(transition: &TransitionHandle, t: &mut Tester) {
     let controller = transition.controller().expect("install created it");
     controller.set_value(1.0).expect("no build is running");
     assert_eq!(controller.status(), AnimationStatus::ForwardSettled);
-    harness.tick();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
 }
 
 // ============================================================================
@@ -61,7 +63,7 @@ fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
 /// completes, the route below is dropped from the widget tree.
 #[test]
 pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes() {
-    let (navigator, mut harness, bottom) = navigator_with_seed();
+    let (navigator, mut t, bottom) = navigator_with_seed();
     let bottom_entry = navigator
         .entry_of(bottom)
         .expect("seeded route has an entry");
@@ -69,7 +71,7 @@ pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes(
     let route = PageRoute::<i32>::new(leaf);
     let transition = route.transition_handle();
     let _result = navigator.push(route);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     let top = *navigator.route_ids().last().expect("pushed");
     assert!(
@@ -78,13 +80,14 @@ pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes(
     );
     assert!(bottom_entry.is_mounted());
 
-    complete_entrance(&transition, &mut harness);
+    complete_entrance(&transition, &mut t);
 
     assert!(navigator.entry_of(top).expect("entry").opaque());
     assert!(
         !bottom_entry.is_mounted(),
         "the covered route has no maintain_state, so it left the tree"
     );
+    t.finish();
 }
 
 /// Public route configuration controls both directions of the submitted fade.
@@ -96,7 +99,6 @@ pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
     use flui_widgets::{ColoredBox, FadeTransition};
 
     use crate::common::{TICK_DUE, in_window};
-    use flui_testing::scenario::Tester;
 
     /// The opacity the window shows the page at, where it shows it.
     fn painted_alpha(app: &mut Tester) -> Option<f64> {
@@ -180,13 +182,13 @@ pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
 /// so the lower page animates back in as the upper reverses away.
 #[test]
 pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_and_popping() {
-    let (navigator, mut harness, _bottom) = navigator_with_seed();
+    let (navigator, mut t, _bottom) = navigator_with_seed();
 
     let lower = PageRoute::<i32>::new(leaf);
     let lower_transition = lower.transition_handle();
     let _lower = navigator.push(lower);
-    harness.tick();
-    complete_entrance(&lower_transition, &mut harness);
+    t.pump_for(Duration::ZERO);
+    complete_entrance(&lower_transition, &mut t);
 
     assert!(
         lower_transition.secondary_is_resting(),
@@ -196,7 +198,7 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
     let upper = PageRoute::<i32>::new(leaf);
     let upper_transition = upper.transition_handle();
     let _upper = navigator.push(upper);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     let secondary = lower_transition.secondary_animation();
     let upper_controller = upper_transition.controller().expect("installed");
@@ -213,11 +215,11 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
     upper_controller
         .set_value(1.0)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert!((secondary.value() - 1.0).abs() < 1e-6);
 
     assert!(navigator.pop());
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     upper_controller
         .set_value(0.25)
         .expect("no build is running");
@@ -226,6 +228,7 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
         "popping drives the secondary animation backwards, got {}",
         secondary.value()
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -245,7 +248,7 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
 // ============================================================================
 
 /// A real, hit-tested horizontal drag through the mounted tree must move the
-/// controller's value by `delta / route_width` — the harness's fixed 800px
+/// controller's value by `delta / route_width`, the fixed 800px
 /// screen, which the route's page fills
 /// (`Stack(fit: expand)`) — never by `delta / BACK_GESTURE_WIDTH` (20px).
 /// This is exactly the path that would have caught
@@ -254,11 +257,11 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
 /// instead.
 ///
 /// Every dispatched position stays inside the 20px-wide, full-height edge
-/// strip on purpose: the harness re-hit-tests at each call, so a position
+/// strip on purpose: the tester re-hit-tests at each call, so a position
 /// outside the strip's own bounds would
 /// simply stop reaching the detector's `Listener` — the same constraint
 /// `gesture_detector_recognizes_a_pan_and_suppresses_the_tap`
-/// (`tests/gesture_detector.rs`) documents for that harness. The
+/// (`tests/gesture_detector.rs`) documents for that laid. The
 /// recognizer's own delta reporting (`DragGestureRecognizer::handle_move`)
 /// is a clean *incremental* delta since the last update once the run has
 /// started, not "total move minus slop" — so a sub-pixel post-slop move is
@@ -274,12 +277,12 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
 /// ```
 #[test]
 pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_not_the_hit_strip() {
-    let (navigator, mut harness, _bottom) = navigator_with_seed();
+    let (navigator, mut t, _bottom) = navigator_with_seed();
 
     let route = PageRoute::<i32>::new(leaf).back_gesture(true);
     let transition = route.transition_handle();
-    let _pushed = harness.enter_owner_scope(|| navigator.push(route));
-    complete_entrance(&transition, &mut harness);
+    let _pushed = navigator.push(route);
+    complete_entrance(&transition, &mut t);
     let controller = transition.controller().expect("installed");
     assert_eq!(controller.value(), 1.0);
 
@@ -287,9 +290,10 @@ pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_no
     // the deferred default accepts it after Down; both subsequent moves
     // are updates. The total logical movement is therefore 18.9px, and both
     // positions stay inside the 20px strip.
-    harness.dispatch_pointer_down(1.0, 300.0);
-    harness.dispatch_pointer_move(19.5, 300.0);
-    harness.dispatch_pointer_move(19.9, 300.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(1.0, 300.0));
+    finger.move_to(&mut t, LogicalPoint::new(19.5, 300.0));
+    finger.move_to(&mut t, LogicalPoint::new(19.9, 300.0));
 
     let dropped = 1.0 - controller.value();
     assert!(
@@ -305,7 +309,8 @@ pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_no
          {dropped}. Normalizing against the 20px hit strip would be ~0.945"
     );
 
-    harness.dispatch_pointer_up(19.9, 300.0);
+    finger.release(&mut t);
+    t.finish();
 }
 
 // ============================================================================
@@ -320,8 +325,6 @@ pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_no
 pub(crate) fn popping_the_route_above_keeps_the_page_below() {
     use std::cell::Cell;
     use std::rc::Rc;
-
-    use flui_testing::scenario::Tester;
 
     let built = Rc::new(Cell::new(0_usize));
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());

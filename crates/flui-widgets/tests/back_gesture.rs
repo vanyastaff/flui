@@ -14,7 +14,8 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
 use flui_widgets::SizedBox;
 use flui_widgets::{PageRoute, RouteId};
 
-use crate::common::harness::{Harness, mount};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::{HeldPointer, Tester};
 
 /// A mounted navigator with a pushed [`PageRoute`], and that route's own
 /// [`AnimationController`] — the same one `pop_paced` reaches through
@@ -22,26 +23,26 @@ use crate::common::harness::{Harness, mount};
 /// `BackGestureController` must be constructed with the route's *real*
 /// controller, or the pacing it applies through `pop_paced` lands on a
 /// route with no relationship to the controller the test observes.
-fn mounted_with_transition_route() -> (NavigatorHandle, Harness, RouteId, AnimationController) {
+fn mounted_with_transition_route() -> (NavigatorHandle, Tester, RouteId, AnimationController) {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(1.0, 1.0).into_view().boxed()
     }));
-    let mut harness = mount(Navigator::new(navigator.clone()));
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
 
     let route = PageRoute::<i32>::new(|_ctx, _primary, _secondary| {
         SizedBox::new(1.0, 1.0).into_view().boxed()
     })
     .transition_duration(Duration::from_millis(300));
     let transition = route.transition_handle();
-    let _pushed = harness.enter_owner_scope(|| navigator.push(route));
-    harness.tick();
+    let _pushed = navigator.push(route);
+    t.pump_for(Duration::ZERO);
 
     let top = *navigator.route_ids().last().expect("pushed");
     let controller = transition
         .controller()
         .expect("install() created the controller");
-    (navigator, harness, top, controller)
+    (navigator, t, top, controller)
 }
 
 // ---- release matrix: v = -2.0 / +2.0 / 0 at value 0.49 / 0.51 ----
@@ -121,41 +122,33 @@ pub(crate) fn release_matrix_fling_and_slow_release() {
 
 #[test]
 pub(crate) fn cancelling_a_back_swipe_past_halfway_keeps_the_route() {
-    use crate::common::{lay_out_animated, tight};
-    use flui_animation::Vsync;
+    use crate::common::in_window;
     use flui_painting::styling::Color;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::ColoredBox;
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(SimpleRoute::<i32>::new(|_| {
         ColoredBox::new(Color::BLACK).boxed()
     }));
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-        tight(300.0, 300.0),
-        vsync,
-    );
+    let mut t = in_window(Navigator::new(navigator.clone()), 300, 300);
     let route = PageRoute::<i32>::new(|_, _, _| ColoredBox::new(Color::WHITE).boxed())
         .back_gesture(true)
         .transition_duration(Duration::from_millis(100));
-    laid.enter_owner_scope(|| {
-        drop(navigator.push(route));
-    });
+    drop(navigator.push(route));
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     let top = navigator.current().expect("pushed route is current");
     assert_eq!(navigator.route_ids().len(), 2);
-    laid.dispatch_pointer_down(10.0, 150.0);
-    laid.dispatch_pointer_move(210.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(10.0, 150.0));
+    finger.move_to(&mut t, LogicalPoint::new(210.0, 150.0));
     assert!(
         navigator.user_gesture_in_progress(),
         "actual edge gesture started"
     );
-    laid.dispatch_pointer_cancel();
+    finger.cancel(&mut t);
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         navigator.current(),
@@ -163,11 +156,11 @@ pub(crate) fn cancelling_a_back_swipe_past_halfway_keeps_the_route() {
         "cancel never commits a pop past halfway"
     );
     assert!(!navigator.user_gesture_in_progress());
-    laid.dispatch_pointer_down(10.0, 150.0);
-    laid.dispatch_pointer_move(210.0, 150.0);
-    laid.dispatch_pointer_up(210.0, 150.0);
+    finger.press(&mut t, LogicalPoint::new(10.0, 150.0));
+    finger.move_to(&mut t, LogicalPoint::new(210.0, 150.0));
+    finger.release(&mut t);
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         navigator.route_ids().len(),
@@ -175,13 +168,13 @@ pub(crate) fn cancelling_a_back_swipe_past_halfway_keeps_the_route() {
         "next completed swipe still pops"
     );
     assert!(!navigator.user_gesture_in_progress());
+    t.finish();
 }
 
 #[test]
 pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
-    use crate::common::{lay_out_animated, tight};
+    use crate::common::in_window;
     use crate::gesture_settings::SettingsScope;
-    use flui_animation::Vsync;
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
         PointerKind, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
@@ -191,7 +184,6 @@ pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
         ids::PointerId,
     };
     use flui_painting::styling::Color;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::{ColoredBox, GestureDetector};
 
     let profile = |slop| {
@@ -206,14 +198,10 @@ pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
     navigator.seed_initial(SimpleRoute::<i32>::new(|_| {
         ColoredBox::new(Color::BLACK).boxed()
     }));
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            SettingsScope::new(source.provider(), Navigator::new(navigator.clone())),
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = in_window(
+        SettingsScope::new(source.provider(), Navigator::new(navigator.clone())),
+        300,
+        300,
     );
     let route = PageRoute::<i32>::new(|_, _, _| {
         GestureDetector::new()
@@ -223,9 +211,9 @@ pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
     })
     .back_gesture(true)
     .transition_duration(Duration::from_millis(100));
-    laid.enter_owner_scope(|| drop(navigator.push(route)));
+    drop(navigator.push(route));
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     let top = navigator.current().expect("pushed route is current");
     let pointer = PointerId::try_from(1_u64).expect("nonzero touch");
@@ -237,37 +225,38 @@ pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
         .expect("finite touch fixture");
     let cancel = make_cancel_event_for_id(pointer, PointerKind::Touch);
 
-    laid.dispatch_pointer_event(&down);
+    t.platform().pointer(down.clone());
     source.replace(profile(100.0));
-    laid.dispatch_pointer_event(&small);
+    t.platform().pointer(small.clone());
     assert!(
         navigator.user_gesture_in_progress(),
         "active edge contact retains its short admitted threshold"
     );
-    laid.dispatch_pointer_event(&cancel);
+    t.platform().pointer(cancel.clone());
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(navigator.current(), Some(top));
     assert!(!navigator.user_gesture_in_progress());
 
-    laid.dispatch_pointer_event(&down);
-    laid.dispatch_pointer_event(&small);
+    t.platform().pointer(down);
+    t.platform().pointer(small);
     assert!(
         !navigator.user_gesture_in_progress(),
         "fresh edge contact reads the updated large threshold"
     );
-    laid.dispatch_pointer_event(&large);
+    t.platform().pointer(large);
     assert!(
         navigator.user_gesture_in_progress(),
         "a deliberate edge swipe still starts"
     );
-    laid.dispatch_pointer_event(&cancel);
+    t.platform().pointer(cancel);
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(navigator.current(), Some(top));
     assert!(!navigator.user_gesture_in_progress());
+    t.finish();
 }
 
 #[test]
@@ -275,16 +264,14 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use crate::common::{ProbeSignals, SignalProbe, lay_out_animated, tight};
+    use crate::common::{ProbeSignals, SignalProbe, in_window};
     use crate::gesture_settings::SettingsScope;
-    use flui_animation::Vsync;
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
         PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
     };
     use flui_interaction::{gesture::GestureSettings, ids::PointerId};
     use flui_painting::styling::Color;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::{ColoredBox, GestureDetector};
 
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -305,12 +292,7 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
             Navigator::new(navigation.clone()),
         )
     });
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), probe.view()),
-        tight(300.0, 300.0),
-        vsync,
-    );
+    let mut t = in_window(probe.view(), 300, 300);
     let route = PageRoute::<i32>::new(|_, _, _| {
         GestureDetector::new()
             .on_tap(|_| {})
@@ -320,9 +302,9 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
     .back_gesture(true)
     .transition_duration(Duration::from_millis(100));
     let transition = route.transition_handle();
-    laid.enter_owner_scope(|| drop(navigator.push(route)));
+    drop(navigator.push(route));
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     let top = navigator.current().expect("pushed route is current");
     let pointer = PointerId::try_from(1_u64).expect("nonzero touch");
@@ -341,9 +323,9 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
         .expect("finite touch fixture");
     let far_up = make_up_event_for_id(pointer, Offset::new(290.0, 150.0), PointerKind::Touch)
         .expect("finite touch fixture");
-    laid.dispatch_pointer_event(&down);
-    laid.dispatch_pointer_event(&small);
-    laid.dispatch_pointer_event(&large);
+    t.platform().pointer(down.clone());
+    t.platform().pointer(small);
+    t.platform().pointer(large);
     assert!(navigator.user_gesture_in_progress());
     assert!(
         transition
@@ -356,7 +338,7 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("publish equal authored back swipe policy");
-    laid.pump();
+    t.pump();
     assert!(
         navigator.user_gesture_in_progress(),
         "equal policy keeps the accepted edge contact"
@@ -365,9 +347,9 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 2))
         .expect("replace authored back swipe policy");
-    laid.pump();
+    t.pump();
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert!(
         !navigator.user_gesture_in_progress(),
@@ -378,18 +360,18 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
         Some(top),
         "replacement cancellation keeps the route past halfway"
     );
-    laid.dispatch_pointer_event(&up);
+    t.platform().pointer(up);
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         navigator.current(),
         Some(top),
         "stale release cannot pop the retained route"
     );
-    laid.dispatch_pointer_event(&down);
-    laid.dispatch_pointer_event(&intermediate);
-    laid.dispatch_pointer_event(&far);
+    t.platform().pointer(down);
+    t.platform().pointer(intermediate);
+    t.platform().pointer(far);
     assert!(
         transition
             .controller()
@@ -398,9 +380,9 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
             < 0.5,
         "fresh swipe actually crosses halfway"
     );
-    laid.dispatch_pointer_event(&far_up);
+    t.platform().pointer(far_up);
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         navigator.route_ids().len(),
@@ -408,13 +390,13 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
         "replacement admits a healthy subsequent swipe"
     );
     assert!(!navigator.user_gesture_in_progress());
+    t.finish();
 }
 
 #[test]
 pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
-    use crate::common::{lay_out_animated, tight};
+    use crate::common::in_window;
     use crate::gesture_settings::SettingsScope;
-    use flui_animation::Vsync;
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{GestureSettings, GestureSettingsSource};
     use flui_painting::styling::Color;
@@ -425,7 +407,6 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
             PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
         },
     };
-    use flui_view::environment::VsyncScope;
     use flui_widgets::ColoredBox;
 
     let profile = |max| {
@@ -438,21 +419,17 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
     navigator.seed_initial(SimpleRoute::<i32>::new(|_| {
         ColoredBox::new(Color::BLACK).boxed()
     }));
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            SettingsScope::new(source.provider(), Navigator::new(navigator.clone())),
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = in_window(
+        SettingsScope::new(source.provider(), Navigator::new(navigator.clone())),
+        300,
+        300,
     );
     let route = PageRoute::<i32>::new(|_, _, _| ColoredBox::new(Color::WHITE).boxed())
         .back_gesture(true)
         .transition_duration(Duration::from_millis(100));
-    laid.enter_owner_scope(|| drop(navigator.push(route)));
+    drop(navigator.push(route));
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     let top = navigator.current().expect("pushed route is current");
     let held = PointerButtons::only(PointerButton::PRIMARY);
@@ -467,7 +444,7 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
                 PointerPosition::try_new(Point::new(x, 150.0)).expect("finite touch position"),
             )
         };
-        laid.dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+        t.platform().pointer(PointerEvent::Down(PointerPress::new(
             info,
             PointerButton::PRIMARY,
             PointerButtons::NONE,
@@ -477,7 +454,7 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
             source.replace(profile(8_000.0));
         }
         for (millis, x) in [(10, 40.0), (20, 70.0), (30, 100.0), (40, 130.0)] {
-            laid.dispatch_pointer_event(&PointerEvent::Move(PointerMove::new(
+            t.platform().pointer(PointerEvent::Move(PointerMove::new(
                 info,
                 held,
                 sample(millis, x),
@@ -487,14 +464,14 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
             navigator.user_gesture_in_progress(),
             "actual fast edge swipe is admitted"
         );
-        laid.dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+        t.platform().pointer(PointerEvent::Up(PointerRelease::new(
             info,
             PointerButton::PRIMARY,
             held,
             sample(40, 130.0),
         )));
         for _ in 0..40 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump_for(Duration::from_millis(16));
         }
         assert!(!navigator.user_gesture_in_progress());
         if contact == 1 {
@@ -511,6 +488,7 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
             );
         }
     }
+    t.finish();
 }
 
 #[test]
@@ -518,11 +496,9 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use crate::common::{lay_out_animated, tight};
+    use crate::common::in_window;
     use crate::navigator::local_history::HandleProbe;
-    use flui_animation::Vsync;
     use flui_painting::styling::Color;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::__test_access::LocalHistoryEntry;
     use flui_widgets::{
         BlockerCause, ColoredBox, NavigationBlocker, PageTransitions, ParallaxPageTransition,
@@ -543,7 +519,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     navigator.seed_initial(SimpleRoute::<i32>::new(|_| {
         ColoredBox::new(Color::BLACK).boxed()
     }));
-    let mut harness = mount(Navigator::new(navigator.clone()));
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
 
     let route = PageRoute::<i32>::new(move |_ctx, _primary, _secondary| {
         let outcomes_sink = Rc::clone(&outcomes_sink);
@@ -568,8 +544,8 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     })
     .transition_duration(Duration::from_millis(200));
     let transition = route.transition_handle();
-    let _pushed = harness.enter_owner_scope(|| navigator.push(route));
-    harness.tick();
+    let _pushed = navigator.push(route);
+    t.pump_for(Duration::ZERO);
     let top = *navigator.route_ids().last().expect("pushed top route");
     let controller = transition.controller().expect("installed controller");
 
@@ -588,7 +564,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
         AnimationStatus::Forward,
         "route holding local history animates forward back to 1.0"
     );
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(local_removed.get(), 1, "local history entry popped once");
     assert_eq!(navigator.route_ids().len(), 2);
 
@@ -596,7 +572,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     controller.set_value(1.0).expect("reset to 1.0");
     veto.set(true);
     veto_toggle.notify_listeners();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     controller.set_value(0.35).expect("scrubbed");
     let gesture_veto = BackGestureController::new(navigator.clone(), top, controller.clone());
     assert!(gesture_veto.drag_end(2.0));
@@ -651,26 +627,24 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
             }
         }
     });
-    use flui_protocol::geometry::LogicalPoint;
-    use flui_testing::scenario::{HeldPointer, Tester};
 
-    let mut r_t =
+    let mut routed =
         Tester::mount(PageTransitions::new(router).page(Rc::new(ParallaxPageTransition::new())));
-    r_t.wait_settled();
+    routed.wait_settled();
     let r = router_handle.borrow().clone().expect("router handle");
     r.push(SwipeRoute::Edit).expect("push edit");
-    r_t.wait_settled();
+    routed.wait_settled();
     let r_nav = nav_slot.borrow().clone().expect("router navigator");
 
     // When `NavigationBlocker` is active before pointer-down, `pop_gesture_enabled`
     // refuses admitting the edge swipe without firing `on_blocked`.
     block_edit.set(true);
     toggle.notify_listeners();
-    r_t.wait_settled();
+    routed.wait_settled();
     let blocked_finger = HeldPointer::touch();
-    blocked_finger.press(&mut r_t, LogicalPoint::new(4.0, 150.0));
+    blocked_finger.press(&mut routed, LogicalPoint::new(4.0, 150.0));
     blocked_finger.sweep(
-        &mut r_t,
+        &mut routed,
         &[
             LogicalPoint::new(80.0, 150.0),
             LogicalPoint::new(160.0, 150.0),
@@ -681,18 +655,18 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
         !r_nav.user_gesture_in_progress(),
         "active NavigationBlocker must disable edge-swipe admission"
     );
-    blocked_finger.release(&mut r_t);
-    r_t.wait_settled();
+    blocked_finger.release(&mut routed);
+    routed.wait_settled();
     assert!(blocked_causes.borrow().is_empty());
 
     // Disarm blocker, start edge drag, then arm blocker mid-drag before release.
     block_edit.set(false);
     toggle.notify_listeners();
-    r_t.wait_settled();
+    routed.wait_settled();
     let finger = HeldPointer::touch();
-    finger.press(&mut r_t, LogicalPoint::new(4.0, 150.0));
+    finger.press(&mut routed, LogicalPoint::new(4.0, 150.0));
     finger.sweep(
-        &mut r_t,
+        &mut routed,
         &[
             LogicalPoint::new(120.0, 150.0),
             LogicalPoint::new(260.0, 150.0),
@@ -702,13 +676,13 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     assert!(r_nav.user_gesture_in_progress());
     block_edit.set(true);
     toggle.notify_listeners();
-    r_t.pump();
-    finger.release(&mut r_t);
-    r_t.wait_settled();
+    routed.pump();
+    finger.release(&mut routed);
+    routed.wait_settled();
     assert_eq!(r.stack(), vec![SwipeRoute::Home, SwipeRoute::Edit]);
     assert_eq!(*blocked_causes.borrow(), vec![BlockerCause::Pop]);
     assert!(!r_nav.user_gesture_in_progress());
-    r_t.finish();
+    routed.finish();
 
     // 2b. 1-entry `#[nest]` shell whose inner `Outlet` page arms `PopScope(can_pop: false)`
     //     mid-drag descends into the `Outlet` on swipe commit to fire `on_pop_invoked(Refused)`
@@ -765,10 +739,10 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
             }
         }
     });
-    let mut nr_t = Tester::mount(
+    let mut nested = Tester::mount(
         PageTransitions::new(nested_router).page(Rc::new(ParallaxPageTransition::new())),
     );
-    nr_t.wait_settled();
+    nested.wait_settled();
     let nr = nested_router_handle
         .borrow()
         .clone()
@@ -777,12 +751,12 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
         SwipeInner::Index,
     )))
     .expect("push docs shell");
-    nr_t.wait_settled();
+    nested.wait_settled();
 
     let n_finger = HeldPointer::touch();
-    n_finger.press(&mut nr_t, LogicalPoint::new(4.0, 150.0));
+    n_finger.press(&mut nested, LogicalPoint::new(4.0, 150.0));
     n_finger.sweep(
-        &mut nr_t,
+        &mut nested,
         &[
             LogicalPoint::new(140.0, 150.0),
             LogicalPoint::new(300.0, 150.0),
@@ -791,9 +765,9 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     );
     inner_veto.set(true);
     nested_toggle.notify_listeners();
-    nr_t.pump();
-    n_finger.release(&mut nr_t);
-    nr_t.wait_settled();
+    nested.pump();
+    n_finger.release(&mut nested);
+    nested.wait_settled();
     assert_eq!(
         nr.stack(),
         vec![
@@ -806,7 +780,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
         1,
         "edge-swipe commit on a 1-entry shell must descend into Outlet to notify inner PopScope refusal"
     );
-    nr_t.finish();
+    nested.finish();
 
     // 3. A panic in `PopScope::on_pop_invoked` during edge-swipe release restores the route
     //    animation to 1.0 and never leaks `user_gesture_in_progress`.
@@ -816,12 +790,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     p_nav.seed_initial(SimpleRoute::<i32>::new(|_| {
         ColoredBox::new(Color::BLACK).boxed()
     }));
-    let vsync2 = Vsync::new();
-    let mut p_laid = lay_out_animated(
-        VsyncScope::new(vsync2.clone(), Navigator::new(p_nav.clone())),
-        tight(300.0, 300.0),
-        vsync2,
-    );
+    let mut panicking = in_window(Navigator::new(p_nav.clone()), 300, 300);
     let p_route = PageRoute::<i32>::new(move |_, _, _| {
         let pop_flag = Rc::clone(&pop_flag);
         PopScope::new(ColoredBox::new(Color::WHITE))
@@ -834,9 +803,9 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     .back_gesture(true)
     .transition_duration(Duration::from_millis(100));
     let p_transition = p_route.transition_handle();
-    p_laid.enter_owner_scope(|| drop(p_nav.push(p_route)));
+    drop(p_nav.push(p_route));
     for _ in 0..25 {
-        p_laid.pump_for(Duration::from_millis(16));
+        panicking.pump_for(Duration::from_millis(16));
     }
     let p_controller = p_transition.controller().expect("controller");
     // Temporarily allow starting the gesture by driving `BackGestureRuntime` or flipping `can_pop`
@@ -865,23 +834,24 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     .back_gesture(true)
     .transition_duration(Duration::from_millis(100));
     let p_transition2 = p_route2.transition_handle();
-    p_laid.enter_owner_scope(|| drop(p_nav.push(p_route2)));
+    drop(p_nav.push(p_route2));
     for _ in 0..25 {
-        p_laid.pump_for(Duration::from_millis(16));
+        panicking.pump_for(Duration::from_millis(16));
     }
     let c2 = p_transition2.controller().expect("controller 2");
     let _ = p_controller;
-    p_laid.dispatch_pointer_down(10.0, 150.0);
-    p_laid.dispatch_pointer_move(220.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut panicking, LogicalPoint::new(10.0, 150.0));
+    finger.move_to(&mut panicking, LogicalPoint::new(220.0, 150.0));
     assert!(p_nav.user_gesture_in_progress());
     assert!(c2.value() < 0.5);
 
     mid_veto.set(true);
     mid_veto_toggle.notify_listeners();
-    p_laid.pump();
+    panicking.pump();
 
     let unwound = flui_foundation::panic::catch(|| {
-        p_laid.dispatch_pointer_up(220.0, 150.0);
+        finger.release(&mut panicking);
     });
     assert!(
         unwound.is_err(),
@@ -889,7 +859,7 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     );
 
     for _ in 0..25 {
-        p_laid.pump_for(Duration::from_millis(16));
+        panicking.pump_for(Duration::from_millis(16));
     }
     assert!(
         (c2.value() - 1.0).abs() < 1e-4,
@@ -900,4 +870,5 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
         !p_nav.user_gesture_in_progress(),
         "panicking release must not leak user_gesture_in_progress"
     );
+    panicking.finish_unchecked("a pop callback panicked in one of its steps");
 }

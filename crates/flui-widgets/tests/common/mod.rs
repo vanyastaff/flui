@@ -167,6 +167,15 @@ pub fn in_window(
 pub fn mounted_views<V>(t: &mut flui_testing::scenario::Tester) -> usize {
     let name = std::any::type_name::<V>();
     let kind = name.rsplit("::").next().unwrap_or(name);
+    mounted_kind(t, kind)
+}
+
+/// How many live elements hold a view of the type named `kind`.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn mounted_kind(t: &mut flui_testing::scenario::Tester, kind: &str) -> usize {
     let tree = t.inspect_widget_tree(flui_protocol::inspect::InspectLevel::Summary);
     assert!(!tree.truncated, "the whole tree is read");
     tree.nodes.iter().filter(|node| node.kind == kind).count()

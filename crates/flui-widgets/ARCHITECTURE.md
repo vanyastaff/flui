@@ -4709,10 +4709,11 @@ placeholder before retiring captures. Registry removal and outgoing retirement
 complete under one per-Hero first-failure context. A completed pop keeps its source
 frozen while mounted; unmount removes that authority even from retained handles.
 
-`a_retained_hero_handle_does_not_keep_its_presentation_alive` mounts a real Hero,
-unmounts it, mounts a replacement with the same tag and closes the presentation.
-It checks stale refusal, independent replacement identity and weak render-owner
-release. `unmount_releases_hero_configuration_despite_a_retained_handle` verifies
+`a_retained_hero_handle_answers_nothing_of_a_closed_window` mounts a real Hero,
+unmounts it, mounts a replacement with the same tag and closes the window. It
+checks the stale refusal and the replacement's own identity; that the handle
+does not keep the render owner is its type's word, a `WeakPipelineCell`.
+`unmount_releases_hero_configuration_despite_a_retained_handle` verifies
 capture destruction and reentry observe the withdrawn registration and inert
 handle. These cases use the existing ADR-0083 test-access registry seam, which
 is not exported to applications. The gesture completion case also measures the

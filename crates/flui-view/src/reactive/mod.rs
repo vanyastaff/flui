@@ -1130,38 +1130,6 @@ impl Reactive {
         Ok(())
     }
 
-    fn read<T: 'static, R>(
-        &self,
-        slot: SignalSlot,
-        mut f: impl FnMut(&T) -> R,
-    ) -> Result<R, SignalError> {
-        let value = self.lend(slot)?;
-        let mut first = FirstPanic::new();
-        let outcome = {
-            let Ok(lent) = value.try_borrow() else {
-                drop_lent(value, &mut first);
-                raise_held(first);
-                return Err(SignalError::Reentrant {
-                    index: slot.index(),
-                });
-            };
-            let Some(typed) = lent.downcast_ref::<T>() else {
-                drop(lent);
-                drop_lent(value, &mut first);
-                raise_held(first);
-                return Err(SignalError::TypeMismatch {
-                    index: slot.index(),
-                    expected: type_name::<T>(),
-                });
-            };
-            // The reader's panic is the first failure; the loan ends whatever
-            // it did, so the value is never left borrowed.
-            first.contain(|| f(typed))
-        };
-        drop_lent(value, &mut first);
-        Ok(settle_opaque(first, outcome, f))
-    }
-
     /// The type is checked before anything is marked, so a write through a
     /// handle of the wrong `T` changes nothing and marks nothing.
     fn write<T: 'static, R>(
@@ -1452,34 +1420,27 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
     where
         T: PartialEq,
     {
-        let r = w.graph(writer::sealed::Token::new());
+        let graph = w.graph(writer::sealed::Token::new());
+        let marks = Cell::new(FieldSet::NONE);
+        let marking = &marks;
         let mut pending = Some(value);
-        // A user comparison's panic must not strand the signal loan, and the
-        // proposed value is destroyed only after it has unwound.
-        let mut first = FirstPanic::new();
-        let Some(compared) = first.contain(|| {
-            r.refuse_if_building(self.slot())?;
-            r.read(self.slot(), |current: &T| {
-                current
-                    == pending
-                        .as_ref()
-                        .expect("BUG: comparison does not consume the proposed value")
-            })
-        }) else {
-            crate::drop_contained(pending.take());
-            raise(first);
-        };
-        let equal = compared?;
-        if equal {
-            return Ok(false);
-        }
-        self.set(
-            w,
-            pending
-                .take()
-                .expect("BUG: a signal replacement is consumed only once"),
-        )
-        .map(|()| true)
+        let (changed, retired) = graph.write_marking(
+            self.slot(),
+            CreationSite::here(),
+            &marks,
+            move |current: &mut T| {
+                let Some(value) = pending.take() else {
+                    return (false, None);
+                };
+                if *current == value {
+                    return (false, Some(value));
+                }
+                marking.set(FieldSet::ALL);
+                (true, Some(std::mem::replace(current, value)))
+            },
+        )?;
+        drop(retired);
+        Ok(changed)
     }
 }
 
@@ -2000,5 +1961,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn set_if_changed_refuses_reentrant_write_inside_eq() {
+        #[derive(Clone)]
+        struct ReentrantEq {
+            value: u32,
+            graph: Reactive,
+            slot: Rc<Cell<Option<Signal<ReentrantEq>>>>,
+            nested_err: Rc<Cell<Option<u32>>>,
+        }
+
+        impl PartialEq for ReentrantEq {
+            fn eq(&self, other: &Self) -> bool {
+                if let Some(sig) = self.slot.get() {
+                    let writer = w(&self.graph);
+                    if let Err(SignalError::Reentrant { index }) = sig.set(
+                        &writer,
+                        ReentrantEq {
+                            value: 99,
+                            graph: self.graph.clone(),
+                            slot: Rc::clone(&self.slot),
+                            nested_err: Rc::clone(&self.nested_err),
+                        },
+                    ) {
+                        self.nested_err.set(Some(index));
+                    }
+                }
+                self.value == other.value
+            }
+        }
+
+        let (r, _) = graph_with_inbox();
+        let slot_cell = Rc::new(Cell::new(None));
+        let nested_err = Rc::new(Cell::new(None));
+        let sig = r.signal(ReentrantEq {
+            value: 1,
+            graph: r.clone(),
+            slot: Rc::clone(&slot_cell),
+            nested_err: Rc::clone(&nested_err),
+        });
+        slot_cell.set(Some(sig));
+
+        let writer = w(&r);
+        let changed = sig.set_if_changed(
+            &writer,
+            ReentrantEq {
+                value: 2,
+                graph: r.clone(),
+                slot: Rc::clone(&slot_cell),
+                nested_err: Rc::clone(&nested_err),
+            },
+        );
+        assert_eq!(changed, Ok(true));
+        assert_eq!(nested_err.get(), Some(sig.slot().index()));
+        assert_eq!(sig.peek(&r, |v| v.value), Ok(2));
     }
 }

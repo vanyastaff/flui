@@ -1,11 +1,11 @@
 //! Public-API tests for `Hero`.
 //!
-//! Driven through the real `flui_widgets::prelude` surface, a real `Vsync`, and a
+//! Driven through the real `flui_widgets::prelude` surface and a
 //! frame of a UI runtime — the production path. If `Hero` or `HeroController` were
 //! not exported, this file would not compile.
 //!
 //! A flight is observed the only way public API allows: by scanning the render tree
-//! (`LaidOut::pipeline_owner`) for the shuttle's `RenderIgnorePointer`
+//! (`Frame::render_all`) for the shuttle's `RenderIgnorePointer`
 //! across the whole transition rather than at one fragile frame.
 //! `max == 1` means a single shuttle flew and never stacked; `end == 0` means it
 //! landed. Entry-count and internal-state assertions go through the temporary
@@ -21,10 +21,12 @@
 use std::time::Duration;
 use std::{cell::Cell, rc::Rc};
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use flui_animation::Vsync;
-use flui_rendering::pipeline::PipelineCell;
-use flui_view::environment::VsyncScope;
+use crate::common::in_window;
+use flui_objects::RenderIgnorePointer;
+use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::tap_at;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::prelude::*;
 
@@ -33,27 +35,17 @@ const FRAME: Duration = Duration::from_millis(16);
 /// Enough 16 ms frames to run a 100 ms transition to completion, twice over.
 const SETTLE: usize = 16;
 
-/// A `Navigator` whose route transitions tick against `vsync` — and **nothing else**.
-/// No `HeroControllerScope`, no manual `add_observer`: the Navigator creates its own
-/// default `HeroController`, so heroes fly with zero boilerplate. This
-/// is exactly what an app author writes.
-fn app(vsync: &Vsync, navigator: &NavigatorHandle) -> impl View {
-    VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone()))
+/// A window of 400 by 400 that shows a `Navigator` and **nothing else**: no
+/// `HeroControllerScope`, no manual `add_observer`. The Navigator creates its own default
+/// `HeroController`, so heroes fly with zero boilerplate. This is exactly what an app author
+/// writes.
+fn shown(navigator: &NavigatorHandle) -> Tester {
+    in_window(Navigator::new(navigator.clone()), 400, 400)
 }
 
 /// How many shuttle `RenderIgnorePointer`s are currently airborne.
-fn shuttles(owner: &PipelineCell) -> usize {
-    render_count(owner, "RenderIgnorePointer")
-}
-
-fn render_count(owner: &PipelineCell, kind: &str) -> usize {
-    owner.with(|owner| {
-        owner
-            .render_tree()
-            .iter()
-            .filter(|(_, node)| node.kind() == kind)
-            .count()
-    })
+fn shuttles(t: &mut Tester) -> usize {
+    t.frame().render_all::<Mounted<RenderIgnorePointer>>().len()
 }
 
 /// Pump `frames` and report `(max shuttles seen at any frame, shuttles at the end)`.
@@ -61,13 +53,13 @@ fn render_count(owner: &PipelineCell, kind: &str) -> usize {
 /// The maximum is counted *including* the state on entry, so a divert pushed just
 /// before the call is observed. Deterministic: `pump_for` advances a virtual clock, so
 /// the animation timeline is fixed run to run.
-fn run(laid: &mut LaidOut, owner: &PipelineCell, frames: usize) -> (usize, usize) {
-    let mut max = shuttles(owner);
+fn run(t: &mut Tester, frames: usize) -> (usize, usize) {
+    let mut max = shuttles(t);
     for _ in 0..frames {
-        laid.pump_for(FRAME);
-        max = max.max(shuttles(owner));
+        t.pump_for(FRAME);
+        max = max.max(shuttles(t));
     }
-    (max, shuttles(owner))
+    (max, shuttles(t))
 }
 
 /// A `PageRoute` whose page centres one `Hero` tagged `"shared"`.
@@ -104,31 +96,28 @@ fn seeded() -> NavigatorHandle {
 /// ```
 #[test]
 pub(crate) fn a_hero_push_flight_runs_and_settles() {
-    let vsync = Vsync::new();
     let navigator = seeded();
-    let mut laid = lay_out_animated(app(&vsync, &navigator), tight(400.0, 400.0), vsync);
-    let owner = laid.pipeline_owner();
+    let mut t = shown(&navigator);
 
-    let _push = laid.enter_owner_scope(|| navigator.push(hero_page()));
-    let (max, end) = run(&mut laid, &owner, SETTLE);
+    let _push = navigator.push(hero_page());
+    let (max, end) = run(&mut t, SETTLE);
 
     assert_eq!(max, 1, "exactly one shuttle flew");
     assert_eq!(end, 0, "and it landed — no shuttle remains");
     assert_eq!(navigator.route_ids().len(), 2, "the push completed");
+    t.finish();
 }
 
 #[test]
 pub(crate) fn replacing_the_hero_observer_inside_its_builder_cancels_the_flight() {
     for divert in [false, true] {
-        let vsync = Vsync::new();
         let navigator = seeded();
-        let mut laid = lay_out_animated(app(&vsync, &navigator), tight(400.0, 400.0), vsync);
-        let owner = laid.pipeline_owner();
+        let mut t = shown(&navigator);
         if divert {
-            let _push = laid.enter_owner_scope(|| navigator.push(hero_page()));
-            laid.pump_for(FRAME);
-            laid.pump_for(FRAME);
-            assert_eq!(shuttles(&owner), 1, "the old flight is already airborne");
+            let _push = navigator.push(hero_page());
+            t.pump_for(FRAME);
+            t.pump_for(FRAME);
+            assert_eq!(shuttles(&mut t), 1, "the old flight is already airborne");
         }
         let replacement = HeroController::new();
         let replaced = Rc::new(Cell::new(false));
@@ -167,67 +156,64 @@ pub(crate) fn replacing_the_hero_observer_inside_its_builder_cancels_the_flight(
         })
         .transition_duration(TRANSITION);
 
-        let _push = laid.enter_owner_scope(|| navigator.push(route));
-        laid.pump_for(FRAME);
+        let _push = navigator.push(route);
+        t.pump_for(FRAME);
         assert!(
             replaced.get(),
             "the real shuttle builder replaced its observer"
         );
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
         assert_eq!(
-            shuttles(&owner),
+            shuttles(&mut t),
             0,
             "a detached observer cannot publish the flight its builder cancelled"
         );
-        laid.dispatch_pointer_down(200.0, 200.0);
-        laid.dispatch_pointer_up(200.0, 200.0);
-        laid.pump_for(FRAME);
+        t.perform(&tap_at(LogicalPoint::new(200.0, 200.0)));
+        t.pump_for(FRAME);
         assert_eq!(
             taps.get(),
             1,
             "cancellation restores the new destination child"
         );
 
-        let _next = laid.enter_owner_scope(|| navigator.push(hero_page()));
-        let (max, end) = run(&mut laid, &owner, SETTLE);
+        let _next = navigator.push(hero_page());
+        let (max, end) = run(&mut t, SETTLE);
         assert_eq!(max, 1, "the replacement controller flies one fresh shuttle");
         assert_eq!(end, 0, "the replacement flight lands");
+        t.finish();
     }
 }
 
 #[test]
 pub(crate) fn replacing_the_hero_observer_cancels_queued_measurement() {
-    let vsync = Vsync::new();
     let navigator = seeded();
-    let mut laid = lay_out_animated(app(&vsync, &navigator), tight(400.0, 400.0), vsync);
-    let owner = laid.pipeline_owner();
-    let _push = laid.enter_owner_scope(|| navigator.push(hero_page()));
-    laid.enter_owner_scope(|| navigator.add_observer(HeroController::new()));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    let mut t = shown(&navigator);
+    let _push = navigator.push(hero_page());
+    navigator.add_observer(HeroController::new());
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert_eq!(
-        shuttles(&owner),
+        shuttles(&mut t),
         0,
         "cancelled measurement cannot launch a flight"
     );
-    let _next = laid.enter_owner_scope(|| navigator.push(hero_page()));
-    let (max, end) = run(&mut laid, &owner, SETTLE);
+    let _next = navigator.push(hero_page());
+    let (max, end) = run(&mut t, SETTLE);
     assert_eq!(max, 1, "the new observer admits a fresh flight");
     assert_eq!(end, 0);
+    t.finish();
 }
 
 #[test]
 pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight() {
     for divert in [false, true] {
-        let vsync = Vsync::new();
         let navigator = seeded();
-        let mut laid = lay_out_animated(app(&vsync, &navigator), tight(400.0, 400.0), vsync);
-        let owner = laid.pipeline_owner();
+        let mut t = shown(&navigator);
         if divert {
-            let _push = laid.enter_owner_scope(|| navigator.push(hero_page()));
-            laid.pump_for(FRAME);
-            laid.pump_for(FRAME);
-            assert_eq!(shuttles(&owner), 1);
+            let _push = navigator.push(hero_page());
+            t.pump_for(FRAME);
+            t.pump_for(FRAME);
+            assert_eq!(shuttles(&mut t), 1);
         }
         let fail_once = Rc::new(Cell::new(true));
         let taps = Rc::new(Cell::new(0));
@@ -258,27 +244,27 @@ pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight
             }
         })
         .transition_duration(TRANSITION);
-        let _push = laid.enter_owner_scope(|| navigator.push(page));
-        let failure = flui_foundation::panic::catch(|| laid.pump_for(FRAME))
+        let _push = navigator.push(page);
+        let failure = flui_foundation::panic::catch(|| t.pump_for(FRAME))
             .expect_err("the authored builder failure propagates");
         assert_eq!(failure.text(), Some("authored Hero builder failure"),);
-        laid.pump_for(FRAME);
-        assert_eq!(shuttles(&owner), 0, "failed construction leaves no shuttle");
-        laid.dispatch_pointer_down(200.0, 200.0);
-        laid.dispatch_pointer_up(200.0, 200.0);
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
+        assert_eq!(shuttles(&mut t), 0, "failed construction leaves no shuttle");
+        t.perform(&tap_at(LogicalPoint::new(200.0, 200.0)));
+        t.pump_for(FRAME);
         assert_eq!(
             taps.get(),
             1,
             "the destination child is restored for hit testing"
         );
-        let _next = laid.enter_owner_scope(|| navigator.push(hero_page()));
-        let (max, end) = run(&mut laid, &owner, SETTLE);
+        let _next = navigator.push(hero_page());
+        let (max, end) = run(&mut t, SETTLE);
         assert_eq!(
             max, 1,
             "the same controller admits another flight after failure"
         );
         assert_eq!(end, 0);
+        t.finish_unchecked("a builder of the page panicked in one of its steps");
     }
 }
 
@@ -297,11 +283,9 @@ pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail
             })
             .transition_duration(TRANSITION)
         };
-        let vsync = Vsync::new();
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(source());
-        let mut laid = lay_out_animated(app(&vsync, &navigator), tight(400.0, 400.0), vsync);
-        let owner = laid.pipeline_owner();
+        let mut t = shown(&navigator);
         let calls = Rc::new(Cell::new(0));
         let page = PageRoute::<i32>::new({
             let navigator = navigator.clone();
@@ -330,30 +314,35 @@ pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail
             }
         })
         .transition_duration(TRANSITION);
-        let _push = laid.enter_owner_scope(|| navigator.push(page));
-        let result = flui_foundation::panic::catch(|| laid.pump_for(FRAME));
+        let _push = navigator.push(page);
+        let result = flui_foundation::panic::catch(|| t.pump_for(FRAME));
         if replace {
             result.expect("observer replacement is a healthy cancellation");
         } else {
             let failure = result.expect_err("the first builder failure propagates after the tail");
             assert_eq!(failure.text(), Some("first matched Hero builder failure"));
         }
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
         assert_eq!(
             calls.get(),
             if replace { 1 } else { 2 },
             "cancellation refuses the tail; failure delivers its healthy peer"
         );
         assert_eq!(
-            shuttles(&owner),
+            shuttles(&mut t),
             usize::from(behavior == "one_failure"),
             "only admitted healthy work flies"
         );
-        run(&mut laid, &owner, SETTLE);
-        let _next = laid.enter_owner_scope(|| navigator.push(source()));
-        let (max, end) = run(&mut laid, &owner, SETTLE);
+        run(&mut t, SETTLE);
+        let _next = navigator.push(source());
+        let (max, end) = run(&mut t, SETTLE);
         assert_eq!(max, 2, "both tags remain usable after recovery");
         assert_eq!(end, 0);
+        if replace {
+            t.finish();
+        } else {
+            t.finish_unchecked("a builder of the page panicked in one of its steps");
+        }
     }
 }
 

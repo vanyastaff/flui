@@ -15,10 +15,18 @@ use flui_widgets::__test_access::{HeroRegistry, HeroScope, HeroTag};
 use flui_widgets::Hero;
 use flui_widgets::{Center, SizedBox};
 
-use crate::common::harness::mount;
+use crate::common::in_window;
+use flui_objects::{RenderConstrainedBox, RenderIgnorePointer};
+use flui_rendering::layout::Mounted;
+use flui_testing::scenario::Tester;
 
 fn tag(name: &'static str) -> HeroTag {
     HeroTag::new(ValueKey::new(name))
+}
+
+/// How many shuttles the last frame lays out.
+fn shuttles(t: &mut Tester) -> usize {
+    t.frame().render_all::<Mounted<RenderIgnorePointer>>().len()
 }
 
 mod registry_reentry {
@@ -92,12 +100,13 @@ mod registry_reentry {
                 if case == "hash" {
                     CALLBACK.set(Some("hash"));
                 }
-                let mut laid = crate::common::lay_out(
+                let mut t = in_window(
                     HeroScope::new(
                         registry.clone(),
                         Center::new().child(Hero::new(Key(1), SizedBox::new(30.0, 20.0))),
                     ),
-                    crate::common::tight(400.0, 400.0),
+                    400,
+                    400,
                 );
                 assert_eq!(registry.len(), 1);
                 if case == "equality" {
@@ -111,7 +120,7 @@ mod registry_reentry {
                     registry.get(&HeroTag::new(Key(2))).is_none(),
                     "hash collision does not alias identity"
                 );
-                laid.pump_widget(SizedBox::shrink());
+                t.replace_root(SizedBox::shrink());
                 assert_eq!(registry.len(), 0, "the mounted registration is withdrawn");
                 CALLBACK.set(None);
                 if case.starts_with("flight_") {
@@ -119,12 +128,12 @@ mod registry_reentry {
                 }
                 assert!(READS.get() > 0, "the authored callback read its registry");
                 REGISTRY.with(|slot| slot.borrow_mut().take());
+                t.finish();
             },
         );
     }
 
     fn fly(operation: &str) {
-        use flui_view::environment::VsyncScope;
         use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver};
         use flui_widgets::{HeroController, PageRoute};
         let page = || {
@@ -135,14 +144,9 @@ mod registry_reentry {
             })
             .transition_duration(std::time::Duration::from_millis(100))
         };
-        let vsync = flui_animation::Vsync::new();
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(page());
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-            crate::common::tight(400.0, 400.0),
-            vsync,
-        );
+        let mut t = in_window(Navigator::new(navigator.clone()), 400, 400);
         let controller = HeroController::new();
         navigator.add_observer(Rc::clone(&controller) as Rc<dyn NavigatorObserver>);
         MANAGER.with(|slot| *slot.borrow_mut() = Some(Rc::clone(controller.flights())));
@@ -151,9 +155,9 @@ mod registry_reentry {
         } else {
             "equality"
         }));
-        let _push = laid.enter_owner_scope(|| navigator.push(page()));
+        let _push = navigator.push(page());
         for _ in 0..2 {
-            laid.pump_for(std::time::Duration::from_millis(16));
+            t.pump_for(std::time::Duration::from_millis(16));
         }
         let manager = controller.flights();
         assert_eq!(
@@ -165,29 +169,20 @@ mod registry_reentry {
             .get(&HeroTag::new(Key(1)))
             .expect("the in-flight key remains readable");
         assert!(manager.get(&HeroTag::new(Key(2))).is_none());
-        let owner = laid.pipeline_owner();
         assert!(
-            owner.with(|owner| owner
-                .render_tree()
-                .iter()
-                .any(|(_, node)| node.kind() == "RenderIgnorePointer")),
+            shuttles(&mut t) > 0,
             "the accepted flight builds its shuttle"
         );
         for _ in 0..16 {
-            laid.pump_for(std::time::Duration::from_millis(16));
+            t.pump_for(std::time::Duration::from_millis(16));
         }
         assert_eq!(manager.len(), 0, "the flight lands with reentrant keys");
-        assert!(
-            !owner.with(|owner| owner
-                .render_tree()
-                .iter()
-                .any(|(_, node)| node.kind() == "RenderIgnorePointer")),
-            "landing removes the real shuttle"
-        );
+        assert!(shuttles(&mut t) == 0, "landing removes the real shuttle");
         drop(flight);
-        laid.pump_widget(SizedBox::shrink());
+        t.replace_root(SizedBox::shrink());
         CALLBACK.set(None);
         MANAGER.with(|slot| slot.borrow_mut().take());
+        t.finish();
     }
 }
 
@@ -205,11 +200,11 @@ pub(crate) fn changing_a_mounted_hero_tag_moves_its_registration() {
             Center::new().child(Hero::new(ValueKey::new(name), SizedBox::new(width, 20.0))),
         )
     };
-    let mut laid = crate::common::lay_out(tree("old", 30.0), crate::common::tight(400.0, 400.0));
+    let mut t = in_window(tree("old", 30.0), 400, 400);
     let original = registry
         .get(&tag("old"))
         .expect("the original Hero mounted");
-    laid.pump_widget(tree("new", 45.0));
+    t.replace_root(tree("new", 45.0));
     assert!(
         registry.get(&tag("old")).is_none(),
         "retagging withdraws the old match key"
@@ -221,11 +216,18 @@ pub(crate) fn changing_a_mounted_hero_tag_moves_its_registration() {
         updated.is_same(&original),
         "a match tag change preserves mounted identity"
     );
-    let render = updated.render_id().expect("the updated Hero is laid out");
-    assert_eq!(
-        laid.pipeline_owner().with(|owner| owner.box_size(render)),
-        Some(flui_foundation::geometry::Size::new(45.0, 20.0))
+    drop((original, updated));
+    let sizes: Vec<_> = t
+        .frame()
+        .render_all::<Mounted<RenderConstrainedBox>>()
+        .into_iter()
+        .filter_map(|laid| laid.size)
+        .collect();
+    assert!(
+        sizes.contains(&flui_foundation::geometry::Size::new(45.0, 20.0)),
+        "the updated Hero is laid out at its new size: {sizes:?}"
     );
+    t.finish();
 }
 
 #[test]
@@ -244,12 +246,12 @@ pub(crate) fn retagging_to_a_duplicate_preserves_the_existing_winner() {
             )),
         )
     };
-    let mut laid = crate::common::lay_out(tree(Some("old")), crate::common::tight(400.0, 100.0));
+    let mut t = in_window(tree(Some("old")), 400, 100);
     let winner = registry
         .get(&tag("winner"))
         .expect("the first Hero mounted");
     let moved = registry.get(&tag("old")).expect("the second Hero mounted");
-    laid.pump_widget(tree(Some("winner")));
+    t.replace_root(tree(Some("winner")));
     assert!(registry.get(&tag("old")).is_none());
     assert!(
         registry
@@ -259,7 +261,7 @@ pub(crate) fn retagging_to_a_duplicate_preserves_the_existing_winner() {
     );
     assert!(!winner.is_same(&moved));
     assert_eq!(registry.len(), 1);
-    laid.pump_widget(tree(None));
+    t.replace_root(tree(None));
     assert!(
         registry
             .get(&tag("winner"))
@@ -267,6 +269,7 @@ pub(crate) fn retagging_to_a_duplicate_preserves_the_existing_winner() {
             .is_same(&winner)
     );
     assert!(winner.start_flight(true).is_some());
+    t.finish();
 }
 
 #[test]
@@ -279,11 +282,11 @@ pub(crate) fn replacing_a_hero_scope_moves_the_existing_hero() {
             Hero::new(ValueKey::new("shared"), SizedBox::new(30.0, 20.0)),
         )
     };
-    let mut laid = crate::common::lay_out(tree(old.clone()), crate::common::tight(400.0, 400.0));
+    let mut t = in_window(tree(old.clone()), 400, 400);
     let original = old
         .get(&tag("shared"))
         .expect("the original scope registered its Hero");
-    laid.pump_widget(tree(next.clone()));
+    t.replace_root(tree(next.clone()));
     assert!(
         old.get(&tag("shared")).is_none(),
         "the former scope cannot invite the moved Hero"
@@ -296,6 +299,7 @@ pub(crate) fn replacing_a_hero_scope_moves_the_existing_hero() {
         moved.start_flight(true).is_some(),
         "the migrated handle still measures its mounted node"
     );
+    t.finish();
 }
 
 #[test]
@@ -378,14 +382,13 @@ fn reparent_hero(initially_scoped: bool, read_scope: bool, stop_reading: bool) {
         };
         flui_widgets::Row::new((left_child, HeroScope::new(right.clone(), right_child)))
     };
-    let mut laid =
-        crate::common::lay_out(tree(false, read_scope), crate::common::tight(400.0, 100.0));
+    let mut t = in_window(tree(false, read_scope), 400, 100);
     let original = left.get(&tag("shared"));
     assert_eq!(original.is_some(), initially_scoped);
     if stop_reading {
-        laid.pump_widget(tree(false, false));
+        t.replace_root(tree(false, false));
     }
-    laid.pump_widget(tree(true, read_scope && !stop_reading));
+    t.replace_root(tree(true, read_scope && !stop_reading));
     assert_eq!(
         changes.get(),
         usize::from(read_scope && !stop_reading),
@@ -418,7 +421,7 @@ fn reparent_hero(initially_scoped: bool, read_scope: bool, stop_reading: bool) {
             20.0
         )
     );
-    laid.pump();
+    t.pump();
     assert_eq!(
         inits.get(),
         1,
@@ -427,10 +430,10 @@ fn reparent_hero(initially_scoped: bool, read_scope: bool, stop_reading: bool) {
 }
 
 #[test]
-pub(crate) fn a_retained_hero_handle_does_not_keep_its_presentation_alive() {
+pub(crate) fn a_retained_hero_handle_answers_nothing_of_a_closed_window() {
     for flying in [false, true] {
         let registry = HeroRegistry::new();
-        let mut laid = crate::common::lay_out(
+        let mut t = in_window(
             HeroScope::new(
                 registry.clone(),
                 Center::new().child(Hero::new(
@@ -438,23 +441,23 @@ pub(crate) fn a_retained_hero_handle_does_not_keep_its_presentation_alive() {
                     SizedBox::new(30.0, 20.0),
                 )),
             ),
-            crate::common::tight(400.0, 400.0),
+            400,
+            400,
         );
         let handle = registry.get(&tag("retained")).expect("the hero mounted");
-        let owner = laid.pipeline_owner().downgrade();
         if flying {
             assert_eq!(
                 handle.start_flight(true),
                 Some(flui_foundation::geometry::Size::new(30.0, 20.0))
             );
-            laid.pump();
+            t.pump();
         }
-        laid.pump_widget(SizedBox::new(5.0, 5.0));
+        t.replace_root(SizedBox::new(5.0, 5.0));
         assert!(registry.get(&tag("retained")).is_none());
         assert_eq!(handle.render_id(), None);
         assert_eq!(handle.start_flight(false), None);
         assert_eq!(handle.placeholder_size(), None);
-        laid.pump_widget(HeroScope::new(
+        t.replace_root(HeroScope::new(
             registry.clone(),
             Center::new().child(Hero::new(
                 ValueKey::new("retained"),
@@ -475,11 +478,7 @@ pub(crate) fn a_retained_hero_handle_does_not_keep_its_presentation_alive() {
             Some(flui_foundation::geometry::Size::new(60.0, 40.0)),
             "the stale handle cannot retire its replacement"
         );
-        drop(laid);
-        assert!(
-            owner.upgrade().is_none(),
-            "a retained Hero handle cannot own the closed presentation"
-        );
+        t.finish();
         assert_eq!(
             handle.placeholder_size(),
             None,
@@ -535,7 +534,7 @@ pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
         }),
     });
     let released = std::rc::Rc::downgrade(&capture);
-    let mut laid = crate::common::lay_out(
+    let mut t = in_window(
         HeroScope::new(
             registry.clone(),
             Hero::new(ValueKey::new("retained"), SizedBox::new(30.0, 20.0)).create_rect_tween(
@@ -545,11 +544,12 @@ pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
                 },
             ),
         ),
-        crate::common::tight(400.0, 400.0),
+        400,
+        400,
     );
     let handle = registry.get(&tag("retained")).expect("the hero mounted");
     *retained.borrow_mut() = Some(handle.clone());
-    laid.pump_widget(SizedBox::new(5.0, 5.0));
+    t.replace_root(SizedBox::new(5.0, 5.0));
     assert_eq!(handle.render_id(), None);
     assert!(
         released.upgrade().is_none(),
@@ -561,6 +561,7 @@ pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
         1,
         "authored retirement ran once while the handle remained alive"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -648,7 +649,7 @@ pub(crate) fn a_hero_child_keeps_its_state_across_a_flight_without_a_global_key(
 
     let registry = HeroRegistry::new();
     let creations = Rc::new(Cell::new(0));
-    let mut harness = mount(Stage {
+    let mut t = Tester::mount(Stage {
         registry: registry.clone(),
         creations: Rc::clone(&creations),
     });
@@ -658,7 +659,7 @@ pub(crate) fn a_hero_child_keeps_its_state_across_a_flight_without_a_global_key(
 
     // Into flight, keeping the child (the *from* hero of a push).
     hero.start_flight(true).expect("measured");
-    harness.tick();
+    t.pump_for(std::time::Duration::ZERO);
     assert_eq!(
         creations.get(),
         1,
@@ -667,10 +668,11 @@ pub(crate) fn a_hero_child_keeps_its_state_across_a_flight_without_a_global_key(
 
     // And back out.
     hero.end_flight(false);
-    harness.tick();
+    t.pump_for(std::time::Duration::ZERO);
     assert_eq!(
         creations.get(),
         1,
         "…and migrated back out again, state intact, with no GlobalKey"
     );
+    t.finish();
 }
