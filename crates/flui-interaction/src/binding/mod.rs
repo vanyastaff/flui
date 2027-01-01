@@ -2870,97 +2870,46 @@ impl GestureBinding {
         }
     }
 
-    fn queue_pending_move(&self, key: MoveKey, mut pending: PendingMove) {
+    fn queue_pending_move(&self, key: MoveKey, pending: PendingMove) {
         let pointer_id = key.1;
         let generation = self.moves.allocate_generation();
-        let mut previous = self.moves.remove(key);
-        let mismatch = match (&mut previous, &mut pending) {
-            (
-                Some(PendingMoveState {
-                    pending:
-                        Some(PendingMove::Contact {
-                            event: previous,
-                            sequence: old,
-                        }),
-                    ..
-                }),
-                PendingMove::Contact {
-                    event: latest,
-                    sequence: new,
-                },
-            ) if old == new => match (previous, latest) {
-                (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    newer.try_coalesce_from(older).is_err()
-                }
-                _ => false,
-            },
-            (
-                Some(PendingMoveState {
-                    pending:
-                        Some(PendingMove::Hover {
-                            event: previous, ..
-                        }),
-                    ..
-                }),
-                PendingMove::Hover { event: latest, .. },
-            ) => match (previous, latest) {
-                (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    newer.try_coalesce_from(older).is_err()
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if mismatch {
-            let prior = previous
-                .take()
-                .expect("BUG: a coalescing refusal has an older dispatch");
-            // Both packets are accepted. Publish the newer delivery debt before
-            // running the older packet's callbacks; reentry may replace or
-            // cancel it, and no later insertion may resurrect that old debt.
-            let replaced = self
-                .moves
-                .insert(key, PendingMoveState::queued(generation, pending));
-            let mut first_panic = match catch(|| match prior.pending.as_ref() {
-                Some(PendingMove::Contact { event, sequence })
-                    if self.contacts.is_current(pointer_id, *sequence) =>
-                {
-                    self.dispatch_on_cached_route(pointer_id, event)
-                }
-                Some(PendingMove::Hover { event, hit_test }) => {
-                    if self.is_hover_frozen() {
-                        self.dispatch_ephemeral(event, hit_test)
-                    } else {
-                        self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+        // Commit or coalesce in one map lookup and retire any displaced
+        // ownership outside the map borrow.
+        match self.moves.coalesce_or_replace(key, generation, pending) {
+            move_coalescer::CoalesceOutcome::Coalesced(old) => drop(old),
+            move_coalescer::CoalesceOutcome::Replaced(previous) => drop(previous),
+            move_coalescer::CoalesceOutcome::Mismatch { prior } => {
+                // Both packets are accepted. The newer delivery debt is
+                // already published before running the older packet's
+                // callbacks; reentry may replace or cancel it, and no later
+                // insertion may resurrect that old debt.
+                let mut first_panic = match catch(|| match prior.pending.as_ref() {
+                    Some(PendingMove::Contact { event, sequence })
+                        if self.contacts.is_current(pointer_id, *sequence) =>
+                    {
+                        self.dispatch_on_cached_route(pointer_id, event)
                     }
-                }
-                _ => FirstPanic::new(),
-            }) {
-                Ok(failure) => failure,
-                Err(panic) => FirstPanic::from(panic),
-            };
-            let retired = caught(|| drop(prior));
-            keep_first(
-                &mut first_panic,
-                retired,
-                "older metadata packet retirement",
-            );
-            let retired = caught(|| drop(replaced));
-            keep_first(
-                &mut first_panic,
-                retired,
-                "replaced metadata packet retirement",
-            );
-            first_panic.resume();
-            return;
+                    Some(PendingMove::Hover { event, hit_test }) => {
+                        if self.is_hover_frozen() {
+                            self.dispatch_ephemeral(event, hit_test)
+                        } else {
+                            self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+                        }
+                    }
+                    _ => FirstPanic::new(),
+                }) {
+                    Ok(failure) => failure,
+                    Err(panic) => FirstPanic::from(panic),
+                };
+                let retired = caught(|| drop(prior));
+                keep_first(
+                    &mut first_panic,
+                    retired,
+                    "older metadata packet retirement",
+                );
+                first_panic.resume();
+            }
         }
-        let replaced = self
-            .moves
-            .insert(key, PendingMoveState::queued(generation, pending));
-        // Commit the accepted replacement before retiring outgoing ownership,
-        // and never retire a route or payload while holding a map guard.
-        drop(previous);
-        drop(replaced);
     }
 
     /// End `pointer_id`'s sequence because a newer contact takes its place.

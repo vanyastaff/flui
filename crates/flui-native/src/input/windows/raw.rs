@@ -748,15 +748,14 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
     // press (or a space after it) types the accent itself and arrives as text.
     let key = if let Some(accent) = dead {
         Key::Dead(accent)
+    } else if let Some(text) = translated_text {
+        Key::character(text)
     } else {
-        let fallback = translated_text
-            .is_none()
-            .then(|| typed_without_control(message, shift))
-            .flatten()
-            .unwrap_or_else(|| keys::vk_to_key(vk, shift));
+        let fallback =
+            typed_without_control(message, shift).unwrap_or_else(|| keys::vk_to_key(vk, shift));
         keys::key_for_keydown(
             fallback,
-            translated_text,
+            None,
             modifiers.contains(KeyboardModifiers::ALT),
             modifiers.contains(KeyboardModifiers::CONTROL),
             code,

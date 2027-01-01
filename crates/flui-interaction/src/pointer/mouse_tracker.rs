@@ -31,9 +31,10 @@
 //! differs.
 
 use crate::containment::keep_first;
-use std::{cell::RefCell, collections::BTreeMap, num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, num::NonZeroU64, rc::Rc};
 
-use flui_foundation::{IdMint, geometry::Offset};
+use flui_foundation::{IdMint, ShortSort as _, geometry::Offset};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 pub use super::interaction_lane::{
@@ -54,7 +55,7 @@ pub use crate::events::DeviceId;
 /// arrow.
 const ARROW: Cursor = Cursor::Icon(CursorIcon::Default);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum SourceKey {
     KnownDevice(DeviceId),
     FallbackContact(crate::ids::PointerId),
@@ -331,13 +332,13 @@ struct MouseTrackerInner {
     closed: bool,
     close_mode: crate::close::CloseTombstone,
     /// State for each reported hardware device or fallback contact, per surface.
-    devices: BTreeMap<TrackedSource, DeviceState>,
+    devices: FxHashMap<TrackedSource, DeviceState>,
     /// Last resolved annotations by surface and region.
     ///
     /// Entries stay here until their exit callback has been collected: the
     /// previous map is replaced only after it has been diffed against the
     /// fresh one.
-    annotations: BTreeMap<SurfaceRegion, ResolvedMouseTrackerAnnotation>,
+    annotations: FxHashMap<SurfaceRegion, ResolvedMouseTrackerAnnotation>,
     /// Whether any mouse is connected.
     mouse_connected: bool,
     /// Callback for cursor changes.
@@ -414,6 +415,14 @@ impl MouseTrackerInner {
             .devices
             .get_mut(&source)
             .expect("BUG: a hover commit names a tracked source");
+        if state.active_order.as_slice() == order.as_slice() {
+            state.current_cursor = cursor;
+            return Transition {
+                enter_callbacks: SmallVec::new(),
+                exit_callbacks: SmallVec::new(),
+                retired,
+            };
+        }
         let entered: RegionOrder = order
             .iter()
             .rev()
@@ -479,12 +488,13 @@ impl MouseTrackerInner {
 
     /// Release every annotation no tracked source hovers.
     fn take_unheld(&mut self) -> Retired {
-        let unheld: SmallVec<[SurfaceRegion; 4]> = self
+        let mut unheld: SmallVec<[SurfaceRegion; 4]> = self
             .annotations
             .keys()
             .copied()
             .filter(|key| !self.is_held(*key))
             .collect();
+        unheld.sort_short();
         unheld
             .into_iter()
             .filter_map(|key| self.annotations.remove(&key))
@@ -509,12 +519,13 @@ impl MouseTrackerInner {
         tracker: &Rc<RefCell<Self>>,
         leaving: impl Fn(&TrackedSource) -> bool,
     ) -> (SmallVec<[DeviceWork; 1]>, Retired) {
-        let keys: SmallVec<[TrackedSource; 2]> = self
+        let mut keys: SmallVec<[TrackedSource; 2]> = self
             .devices
             .keys()
             .copied()
             .filter(|key| leaving(key))
             .collect();
+        keys.sort_short();
         let mut works: SmallVec<[DeviceWork; 1]> = SmallVec::new();
         for key in keys {
             let state = self
@@ -661,8 +672,8 @@ impl MouseTracker {
             inner: Rc::new(RefCell::new(MouseTrackerInner {
                 closed: false,
                 close_mode: crate::close::CloseTombstone::default(),
-                devices: BTreeMap::new(),
-                annotations: BTreeMap::new(),
+                devices: FxHashMap::default(),
+                annotations: FxHashMap::default(),
                 mouse_connected: false,
                 cursor_change_callback: None,
                 cursor_publication: CursorPublication::default(),
@@ -746,12 +757,13 @@ impl MouseTracker {
             for state in inner.devices.values_mut() {
                 state.active_order.retain(|id| *id != region_id);
             }
-            let keys: SmallVec<[SurfaceRegion; 2]> = inner
+            let mut keys: SmallVec<[SurfaceRegion; 2]> = inner
                 .annotations
                 .keys()
                 .copied()
                 .filter(|(_, region)| *region == region_id)
                 .collect();
+            keys.sort_short();
             keys.into_iter()
                 .filter_map(|key| inner.annotations.remove(&key))
                 .collect()
@@ -863,12 +875,13 @@ impl MouseTracker {
                 inner.cursor_publication.pending |= inner.cursor_publication.published != ARROW;
             }
             let mut sweeps: SmallVec<[DeviceWork; 1]> = SmallVec::new();
-            let keys: SmallVec<[TrackedSource; 2]> = inner
+            let mut keys: SmallVec<[TrackedSource; 2]> = inner
                 .devices
                 .keys()
                 .copied()
                 .filter(|(surface, _)| surface.is_left_with_window())
                 .collect();
+            keys.sort_short();
             for key in keys {
                 let state = inner
                     .devices
@@ -1180,7 +1193,7 @@ impl MouseTracker {
             } else {
                 // Recorded before the hit tests: a move their callbacks admit clears it.
                 inner.refreshed_at = revision;
-                inner
+                let mut probes: SmallVec<[Probe; 2]> = inner
                     .devices
                     .iter()
                     // A device swept by a window-leave is not re-hit-tested at its
@@ -1191,7 +1204,9 @@ impl MouseTracker {
                         let observation = state.observation;
                         (*id, state.pointer, state.last_position, observation)
                     })
-                    .collect()
+                    .collect();
+                probes.sort_short_by_key(|(id, _, _, _)| *id);
+                probes
             }
         };
 
@@ -1386,7 +1401,9 @@ impl MouseTracker {
         };
         let mut failure = crate::close::ClosePanic::for_close(mode, terminal);
         failure.retire(callback);
-        for annotation in annotations.into_values() {
+        let mut annotations: Vec<_> = annotations.into_iter().collect();
+        annotations.sort_short_by_key(|(key, _)| *key);
+        for (_, annotation) in annotations {
             failure.retire(annotation);
         }
         failure.finish();

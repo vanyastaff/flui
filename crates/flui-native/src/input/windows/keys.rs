@@ -358,16 +358,21 @@ pub fn vk_to_key(vk_code: u16, shift: bool) -> Key {
             } else {
                 (c as u8 as char).to_ascii_lowercase()
             };
-            K::character(ch.to_string())
+            let mut buf = [0_u8; 4];
+            K::character(ch.encode_utf8(&mut buf))
         }
         // VK_0..=VK_9 are the ASCII digits. Their shifted values are
         // layout-dependent, so no `shift` handling: the WM_CHAR merge is
         // what delivers `!`/`@`/… on a real press.
-        c @ vk::KEY_0..=vk::KEY_9 => K::character((c as u8 as char).to_string()),
+        c @ vk::KEY_0..=vk::KEY_9 => {
+            let mut buf = [0_u8; 4];
+            K::character((c as u8 as char).encode_utf8(&mut buf))
+        }
 
         // Numpad digits and operators (delivered with NumLock on).
         c @ vk::NUMPAD0..=vk::NUMPAD9 => {
-            K::character(((b'0' + (c - vk::NUMPAD0) as u8) as char).to_string())
+            let mut buf = [0_u8; 4];
+            K::character(((b'0' + (c - vk::NUMPAD0) as u8) as char).encode_utf8(&mut buf))
         }
         vk::MULTIPLY => K::character("*"),
         vk::ADD => K::character("+"),

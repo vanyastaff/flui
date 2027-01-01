@@ -327,6 +327,25 @@ impl ResamplerInner {
         }
     }
 
+    fn ensure_output_capacity(&mut self, capacity: usize) {
+        // Steady-state fast path: no pending output batches and one idle pool
+        // slot, so skip the full `reclaim_output` + `reserve_output` scan.
+        if self.pending_output.is_empty()
+            && self.output_pool.len() == 1
+            && Rc::strong_count(&self.output_pool[0]) == 1
+        {
+            let batch = &self.output_pool[0];
+            if batch.borrow().capacity() < capacity {
+                batch.borrow_mut().reserve(capacity);
+            }
+            if self.pending_output.capacity() == 0 {
+                self.pending_output.reserve(1);
+            }
+            return;
+        }
+        let _ = self.reserve_output(capacity);
+    }
+
     /// Queue the event and return the diagnostic owed once the borrow is released.
     fn enqueue(&mut self, event: PointerEvent, stamp: Stamp) -> Option<PointerId> {
         match &event {
@@ -348,7 +367,7 @@ impl ResamplerInner {
             && !self.coalesce_one_move()
             && !self.drop_oldest_droppable();
         self.event_queue.push_back(BufferedEvent { event, stamp });
-        self.reserve_output(self.event_queue.len().saturating_add(1));
+        self.ensure_output_capacity(self.event_queue.len().saturating_add(1));
         overflow.then_some(self.pointer_id)
     }
 

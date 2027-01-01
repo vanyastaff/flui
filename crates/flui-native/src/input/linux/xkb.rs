@@ -320,7 +320,7 @@ mod meaning {
             }
         }
 
-        const fn modifiers(self) -> Modifiers {
+        pub(super) const fn modifiers(self) -> Modifiers {
             match self {
                 Self::Shift => Modifiers::SHIFT,
                 Self::Lock => Modifiers::CAPS_LOCK,
@@ -478,7 +478,7 @@ mod keyboard {
         xkb_state_component,
     };
 
-    use super::{EVDEV_OFFSET, XkbModifier, dead_key, key_of, modifiers_of};
+    use super::{EVDEV_OFFSET, XkbModifier, dead_key, key_of, keysym_key};
     #[cfg(wayland_host)]
     use super::{group_names, keymap_text};
     use crate::input::keys::{PressedAs, location_for_code};
@@ -879,12 +879,9 @@ mod keyboard {
 
         /// The modifiers in effect.
         pub(crate) fn modifiers(&self) -> Modifiers {
-            modifiers_of(|modifier| {
-                let index = self.modifiers[XkbModifier::ALL
-                    .iter()
-                    .position(|known| *known == modifier)
-                    .expect("BUG: every modifier is in ALL")];
-                index != xkbcommon_dl::XKB_MOD_INVALID
+            let mut active = Modifiers::NONE;
+            for (modifier, index) in XkbModifier::ALL.into_iter().zip(self.modifiers) {
+                if index != xkbcommon_dl::XKB_MOD_INVALID
                     // SAFETY: the live state and an index of its keymap.
                     && unsafe {
                         (self.api.xkb_state_mod_index_is_active)(
@@ -893,7 +890,23 @@ mod keyboard {
                             xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
                         )
                     } > 0
-            })
+                {
+                    active |= modifier.modifiers();
+                }
+            }
+            active
+        }
+
+        /// Resolve `keysym` without calling `xkb_keysym_to_utf8` or allocating
+        /// when the keysym already names a dead key or a W3C named key.
+        fn key_for_keysym(&self, keysym: u32) -> Key {
+            if let Some(dead) = dead_key(keysym) {
+                return dead;
+            }
+            if let Some(named) = keysym_key(keysym) {
+                return Key::Named(named);
+            }
+            key_of(keysym, &self.keysym_text(keysym))
         }
 
         /// What `keysym` spells by itself, no modifier applied.
@@ -944,7 +957,7 @@ mod keyboard {
                     let sym = unsafe { (compose.api.xkb_compose_state_get_one_sym)(state) };
                     self.reset_compose();
                     Some(if text.is_empty() {
-                        key_of(sym, &self.keysym_text(sym))
+                        self.key_for_keysym(sym)
                     } else {
                         Key::character(text)
                     })
@@ -1016,7 +1029,7 @@ mod keyboard {
             // SAFETY: the live state; any key code may be asked.
             let keysym =
                 unsafe { (self.api.xkb_state_key_get_one_sym)(self.state.as_ptr(), keycode) };
-            let key = key_of(keysym, &self.keysym_text(keysym));
+            let key = self.key_for_keysym(keysym);
             let code = code_of_evdev(keycode.saturating_sub(EVDEV_OFFSET));
             let event = KeyEvent::new(state, key, code, time)
                 .with_location(location_for_code(code))
@@ -1041,7 +1054,7 @@ mod keyboard {
             time: EventTime,
         ) -> KeyEvent {
             let keycode = keycode.or_else(|| self.key_making(keysym));
-            let key = key_of(keysym, &self.keysym_text(keysym));
+            let key = self.key_for_keysym(keysym);
             let code = keycode.map_or(Code::Unidentified, |keycode| {
                 code_of_evdev(keycode.saturating_sub(EVDEV_OFFSET))
             });
