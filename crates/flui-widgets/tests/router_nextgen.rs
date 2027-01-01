@@ -85,7 +85,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     assert_eq!(r.current(), Some(AppRoute::Article { id: 42 }));
     assert_eq!(
         r.location(),
-        Some(RoutePath::parse("/articles/42").unwrap())
+        Some(RoutePath::parse("/articles/42").expect("valid route path"))
     );
     t.expect(&find::text("Article 42"), exists());
 
@@ -93,13 +93,19 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     r.go("/legacy/article/9").expect("go via legacy redirect");
     t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Article { id: 9 }));
-    assert_eq!(r.location(), Some(RoutePath::parse("/articles/9").unwrap()));
+    assert_eq!(
+        r.location(),
+        Some(RoutePath::parse("/articles/9").expect("valid route path"))
+    );
 
     // Prefixed catch-all `/docs/:..path` matches 0 and N segments.
     r.go("/docs").expect("go to empty docs catch-all");
     t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Docs { path: vec![] }));
-    assert_eq!(r.location(), Some(RoutePath::parse("/docs").unwrap()));
+    assert_eq!(
+        r.location(),
+        Some(RoutePath::parse("/docs").expect("valid route path"))
+    );
 
     r.go("/docs/guides/routing/v4")
         .expect("go to nested docs catch-all");
@@ -112,7 +118,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     );
     assert_eq!(
         r.location(),
-        Some(RoutePath::parse("/docs/guides/routing/v4").unwrap())
+        Some(RoutePath::parse("/docs/guides/routing/v4").expect("valid route path"))
     );
 
     // Global catch-all `/:..segments` handles unknown paths without shadowing `/`.
@@ -500,7 +506,7 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
     assert_eq!(
         *refused_seen.borrow(),
         Some(RouterError::Refused {
-            to: RoutePath::parse("/articles/99").unwrap()
+            to: RoutePath::parse("/articles/99").expect("valid route path")
         })
     );
     t.expect(
@@ -815,7 +821,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
     t.expect(&find::text("Mail List"), gone());
 
     // Resize live across the 600px breakpoint to 800px -> two-pane with 1:3 flex widths (200px / 600px).
-    t.resize(800, 400, NonZeroU32::new(2).unwrap());
+    t.resize(800, 400, NonZeroU32::new(2).expect("two resize steps"));
     t.wait_settled();
     t.expect(&find::text("Mail List"), exists());
     t.expect(&find::text("Detail 7"), exists());
@@ -845,7 +851,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
     );
 
     // Resize back below breakpoint to 450px -> returns to single-pane Detail 7.
-    t.resize(450, 400, NonZeroU32::new(2).unwrap());
+    t.resize(450, 400, NonZeroU32::new(2).expect("two resize steps"));
     t.wait_settled();
     t.expect(&find::text("Detail 7"), exists());
     t.expect(&find::text("Mail List"), gone());
@@ -1081,10 +1087,12 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     assert_eq!(
         host.navigate(
             window,
-            NavigationIntent::new(NavigationOp::Go(RoutePath::parse("/articles/7").unwrap()))
+            NavigationIntent::new(NavigationOp::Go(
+                RoutePath::parse("/articles/7").expect("valid route path")
+            ))
         ),
         Err(NavigationRefused::Refused(
-            RoutePath::parse("/articles/7").unwrap()
+            RoutePath::parse("/articles/7").expect("valid route path")
         )),
     );
     assert_eq!(top_article.pop(), Ok(false));
@@ -1438,11 +1446,13 @@ pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
         NotFound { segments: Vec<String> },
     }
     assert_eq!(
-        WithCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        WithCatchAll::back_stack(&RoutePath::parse("/articles/42").expect("valid route path"))
+            .expect("back stack synthesizes"),
         vec![WithCatchAll::Home, WithCatchAll::Article { id: 42 }],
     );
     assert_eq!(
-        WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").unwrap()).unwrap(),
+        WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").expect("valid route path"))
+            .expect("catch-all back stack synthesizes"),
         vec![
             WithCatchAll::Home,
             WithCatchAll::NotFound {
@@ -1461,7 +1471,8 @@ pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
         NotFound { segments: Vec<String> },
     }
     assert_eq!(
-        WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").expect("valid route path"))
+            .expect("back stack synthesizes"),
         vec![WithRootCatchAll::Home, WithRootCatchAll::Article { id: 42 }],
     );
 }
@@ -2130,8 +2141,8 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
     assert_eq!(
         blocked_records.borrow().last().cloned(),
         Some((
-            Some(RoutePath::parse("/app/pick").unwrap()),
-            Some(RoutePath::parse("/logout").unwrap()),
+            Some(RoutePath::parse("/app/pick").expect("valid route path")),
+            Some(RoutePath::parse("/logout").expect("valid route path")),
         )),
         "outer go via #[redirect] must pass canonical route.to_path() to BlockedNavigation::to()"
     );
@@ -2188,7 +2199,10 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
     assert_eq!(pick_page.dismiss(), Ok(false));
     assert_eq!(
         blocked_records.borrow().last().cloned(),
-        Some((Some(RoutePath::parse("/app/pick").unwrap()), None)),
+        Some((
+            Some(RoutePath::parse("/app/pick").expect("valid route path")),
+            None
+        )),
         "covered PageHandle::dismiss must attribute BlockedNavigation::from() to the dismissed route, not top_location()"
     );
 

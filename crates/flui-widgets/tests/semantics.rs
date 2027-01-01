@@ -865,7 +865,7 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
         .platform()
         .accessibility_tree()
         .find_by_label("first")
-        .unwrap()
+        .expect("initial painter contributes accessible content")
         .id();
     for (width, label, rebuild_semantics) in [(40.0, "relabelled", true), (60.0, "resized", false)]
     {

@@ -437,7 +437,7 @@ pub(crate) fn a_tree_publishes_its_levels_and_selection_rule() {
                 R::TreeItem,
                 "main.rs",
                 Semantics::new()
-                    .level(NonZeroU32::new(2).unwrap())
+                    .level(NonZeroU32::new(2).expect("level 2 is non-zero"))
                     .position_in_set(0),
             ),
         ]));

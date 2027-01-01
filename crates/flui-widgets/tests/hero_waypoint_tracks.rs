@@ -314,10 +314,10 @@ fn authored_easing_flight(spring: bool) {
     let destination = Rect::from_ltwh(370.0, 277.5, 60.0, 45.0);
     let (curve, duration, checkpoints) = if spring {
         let curve = SpringCurve::try_new(
-            SpringDescription::try_new(1.0, 100.0, 6.0).unwrap(),
+            SpringDescription::try_new(1.0, 100.0, 6.0).expect("valid spring parameters"),
             Tolerance::DEFAULT,
         )
-        .unwrap();
+        .expect("valid spring curve");
         let duration = curve.duration();
         (SharedCurve::new(curve), duration, [50, 100, 330])
     } else {
@@ -327,7 +327,7 @@ fn authored_easing_flight(spring: bool) {
             LinearStop::new(0.5).at(0.75),
             LinearStop::new(1.0),
         ])
-        .unwrap();
+        .expect("valid piecewise stops");
         (
             SharedCurve::new(curve),
             Duration::from_secs(1),

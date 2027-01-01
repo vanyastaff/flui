@@ -149,7 +149,8 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     assert_eq!(r.readers_of(a.slot()).len(), 1, "one element reads a");
     assert_eq!(r.readers_of(b.slot()).len(), 1, "one element reads b");
 
-    w.write(|ctx| a.set(ctx, 30)).unwrap();
+    w.write(|ctx| a.set(ctx, 30))
+        .expect("writer writes signal a");
     laid.tick();
 
     assert_eq!(
@@ -167,7 +168,8 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
     assert_eq!(laid.size(laid.child(root, 1)), size(20.0, 20.0));
 
     // Equality is opt-in: an equal plain write still rebuilds the reader.
-    w.write(|ctx| a.set(ctx, 30)).unwrap();
+    w.write(|ctx| a.set(ctx, 30))
+        .expect("writer writes signal a");
     laid.tick();
     assert_eq!(
         count(&builds_a),
@@ -175,7 +177,10 @@ pub(crate) fn writing_a_signal_rebuilds_exactly_its_readers() {
         "a plain equal write marks readers"
     );
 
-    assert!(!w.write(|ctx| a.set_if_changed(ctx, 30)).unwrap());
+    assert!(
+        !w.write(|ctx| a.set_if_changed(ctx, 30))
+            .expect("writer checks signal a")
+    );
     laid.tick();
     assert_eq!(
         count(&builds_a),
@@ -263,7 +268,7 @@ fn reader_rebuild_orders() -> (Vec<usize>, Vec<usize>) {
 
     laid.with_build_owner_mut(|owner| owner.writer_source())
         .write(|ctx| sig.set(ctx, 1))
-        .unwrap();
+        .expect("writer writes ordered signal");
     laid.tick();
     let after_write = log.take();
 
@@ -353,6 +358,6 @@ pub(crate) fn writes_and_creations_inside_build_are_refused_by_the_runtime() {
 
     laid.with_build_owner_mut(|owner| owner.writer_source())
         .write(|ctx| sig.set(ctx, 2))
-        .unwrap();
+        .expect("writer writes signal outside build");
     assert_eq!(sig.peek(&r, |v| *v), Ok(2));
 }

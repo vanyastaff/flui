@@ -285,7 +285,8 @@ pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
     }
     let one = stops(&[(Stop::Open, 40.0)]);
     assert_eq!(
-        AnchoredDragController::try_new(one.clone(), Stop::Closed).unwrap_err(),
+        AnchoredDragController::try_new(one.clone(), Stop::Closed)
+            .expect_err("missing initial anchor"),
         AnchorsError::Missing,
         "the initial key must be an anchor"
     );

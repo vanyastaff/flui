@@ -70,7 +70,7 @@ pub(crate) fn lazy_grid_view_builder_places_tiles_at_oracle_positions() {
         .iter()
         .map(|tile| (tile.offset.dx, tile.offset.dy))
         .collect();
-    tile_positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    tile_positions.sort_by(|a, b| a.partial_cmp(b).expect("finite tile offsets"));
 
     let expected_positions = vec![(0.0, 0.0), (0.0, 100.0), (100.0, 0.0), (100.0, 100.0)];
 

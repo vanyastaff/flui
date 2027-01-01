@@ -678,8 +678,8 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     let old = Vsync::new();
     let driver = VsyncDriver::new();
     let next = driver.vsync().clone();
-    outer.attach_child(&old).unwrap();
-    outer.attach_child(&next).unwrap();
+    outer.attach_child(&old).expect("old child attaches");
+    outer.attach_child(&next).expect("next child attaches");
     let mut laid = lay_out_animated(tree(old.clone(), false), loose(300.0), outer);
     laid.pump_widget(tree(old.clone(), true));
     laid.pump_for(Duration::from_millis(1));

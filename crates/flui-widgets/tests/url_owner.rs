@@ -1244,7 +1244,7 @@ pub(crate) fn system_location_request_applies_go_notifies_listeners_and_resyncs_
     assert_eq!(
         host.simulate_system_location(window, "/note/99"),
         Err(NavigationRefused::Refused(
-            RoutePath::parse("/note/99").unwrap()
+            RoutePath::parse("/note/99").expect("valid route path")
         ))
     );
     assert!(
