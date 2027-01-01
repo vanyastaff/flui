@@ -385,7 +385,7 @@ fn a_view_handed_on_as_it_was_is_a_skip() {
     let window = Window::mounted();
     let profile = window.profile();
     window.rebuild();
-    let kept = only(&profile, "Kept");
+    let kept = only(&profile, "SharedChild");
     assert_eq!((kept.builds, kept.skips), (0, 1));
     assert_eq!(kept.uncompared, CreationSite::KEPT.then_some("on_tap"));
 }

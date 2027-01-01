@@ -229,13 +229,13 @@ impl ViewState<ToggledChild> for ToggledChildState {
 
 impl std::fmt::Debug for ToggledChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Shown")
+        f.write_str("ToggledChild")
     }
 }
 
 impl std::fmt::Debug for ToggledChildState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ShownState")
+        f.write_str("ToggledChildState")
     }
 }
 

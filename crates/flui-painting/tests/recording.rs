@@ -2712,7 +2712,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     struct TextureDraw(TextureId);
     impl Inspect for TextureDraw {
         fn kind(&self) -> &'static str {
-            "Shown"
+            "TextureDraw"
         }
         fn inspect(&self, out: &mut Fields<'_>) {
             out.field("texture", &self.0);
@@ -2730,7 +2730,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     let minted_by_one = frame([900, 900, 17]);
     assert_eq!(
         minted_by_one,
-        "Shown  texture=Texture#1\nShown  texture=Texture#1\nShown  texture=Texture#2\n",
+        "TextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#2\n",
     );
     assert_eq!(frame([5, 5, 6]), minted_by_one, "another registry's ids");
 

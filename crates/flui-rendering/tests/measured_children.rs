@@ -494,13 +494,13 @@ impl PaintedBox {
 
 impl std::fmt::Debug for PaintedBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Drawn").finish_non_exhaustive()
+        f.debug_struct("PaintedBox").finish_non_exhaustive()
     }
 }
 
 impl flui_foundation::inspect::Inspect for PaintedBox {
     fn kind(&self) -> &'static str {
-        "Drawn"
+        "PaintedBox"
     }
 
     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
