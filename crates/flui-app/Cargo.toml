@@ -191,7 +191,7 @@ flui-engine = { workspace = true, features = ["vulkan"] }
 # A dev-only edge, and a dev-only CYCLE: flui-testing depends on this crate
 # normally, which cargo permits for dev-dependencies precisely so a lower crate
 # can use the test support built on it.
-flui-testing = { workspace = true }
+flui-testing = { workspace = true, features = ["conformance"] }
 # `CountingWaker`, the waker whose wakes a served-page test counts.
 flui-foundation = { workspace = true, features = ["testing"] }
 # The page transport, whose tests run on every host.
