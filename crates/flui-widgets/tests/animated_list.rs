@@ -117,7 +117,7 @@ impl Fixture {
         }
     }
 
-    /// The list of `ids`, under the window's own `Vsync`.
+    /// The list of `ids`, under the window's own `AnimationRegistry`.
     fn bare_list(&self, ids: &[u32]) -> impl IntoView {
         let lives = Rc::clone(&self.lives);
         AnimatedList::new(

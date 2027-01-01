@@ -1068,12 +1068,12 @@ impl EditableText {
 }
 
 impl EditableTextState {
-    /// Follows the overlay the touch handles go in, the vsync that times
+    /// Follows the overlay the touch handles go in, the registry that times
     /// the caret's, and the gesture arena the long press competes in.
     fn follow_handle_scope(&mut self, ctx: &dyn LifecycleContext) {
         self.touch_handles.set_scope(
             crate::Overlay::maybe_of(ctx),
-            flui_view::environment::VsyncScope::maybe_of(ctx),
+            flui_view::environment::AnimationRegistryScope::maybe_of(ctx),
             ctx.haptics(),
         );
         let policy = flui_view::environment::GesturePolicy::of(ctx);

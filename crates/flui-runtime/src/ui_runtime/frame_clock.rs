@@ -1,9 +1,10 @@
-//! Rendering binding, vsync and frame clock; frame wake; first-frame deferral and frame accounting.
+//! Rendering binding, animation registry and frame clock; frame wake; first-frame deferral and
+//! frame accounting.
 
 use super::UiRuntime;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::RenderingBinding;
-use flui_animation::Vsync;
+use flui_animation::AnimationRegistry;
 use flui_foundation::{PresentationAddress, PresentationId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 impl UiRuntime {
     // ========================================================================
-    // Rendering binding, vsync, frame clock
+    // Rendering binding, animation registry, frame clock
     // ========================================================================
 
     /// The render tree, layout/paint pipeline coordination, and semantics
@@ -31,23 +32,23 @@ impl UiRuntime {
     /// A clone of the PRIMARY presentation's own controller registry for
     /// implicit animations.
     ///
-    /// `Vsync` shares its owner-local registry through `Rc`. App
-    /// code constructs a `VsyncScope` from this clone so every
+    /// `AnimationRegistry` shares its owner-local registry through `Rc`. App
+    /// code constructs an `AnimationRegistryScope` from this clone so every
     /// implicitly-animated widget below registers its controller here. The
     /// production frame driver (`Self::draw_frame_entered`) ticks EVERY
     /// presentation's own registry once per frame (before that
     /// presentation's build phase) and keeps the frame loop alive until the
     /// last running controller, on any presentation, completes.
     ///
-    /// Moved from this UI runtime's own `vsync_slot` to per-presentation storage
+    /// Moved from this UI runtime's own `registry_slot` to per-presentation storage
     /// (each surface paces its own animations independently)
     /// — this forwarder to `self.presentations.primary()` keeps every
     /// existing single-presentation caller and test unchanged; a genuine
     /// multi-presentation caller reads
-    /// `self.presentations.get(id).vsync()` directly instead.
+    /// `self.presentations.get(id).animation_registry()` directly instead.
     #[must_use]
-    pub fn vsync(&self) -> Vsync {
-        self.presentations.primary().vsync()
+    pub fn animation_registry(&self) -> AnimationRegistry {
+        self.presentations.primary().animation_registry()
     }
 
     /// The raw frame time, relative to this UI runtime's `start`, that every
@@ -58,7 +59,7 @@ impl UiRuntime {
     ///
     /// 1. the timestamp of the frame [`Self::pump`] is running: the one
     ///    instant its [`FrameClockSource`](crate::pump::FrameClockSource)
-    ///    returned, so `Vsync` controllers advance on the frame's clock, as
+    ///    returned, so `AnimationRegistry` controllers advance on the frame's clock, as
     ///    every ticker sees the frame's timestamp;
     /// 2. the UI runtime's clock source now, for a frame driven outside a pump
     ///    (the wall clock for `ClockSource::Platform`, or the virtual clock

@@ -20,7 +20,7 @@ use flui_testing::scenario::gesture::{Gesture, Keys};
 use flui_testing::scenario::{
     Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
 };
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
 
@@ -80,7 +80,7 @@ impl ViewState<LeftTicking> for LeftTickingState {
             .as_mut()
             .expect("the controller is held until disposal");
         controller
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let _ = controller.controller().repeat(RepeatMode::Restart);
     }
@@ -1177,7 +1177,7 @@ fn a_move_by_zero_is_a_frame_an_animation_counts_from() {
 
     let mut t = Tester::mount(SizedBox::new(10.0, 10.0));
     let owner = AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&t.platform().vsync()));
+        .build_on(Some(&t.platform().animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("a fresh controller forwards");
     t.pump_for(Duration::ZERO);

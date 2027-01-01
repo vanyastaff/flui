@@ -251,7 +251,7 @@ pub(crate) fn reduced_motion_shows_the_target_frame() {
     let run = |reduce: bool| {
         let mut t = loosely(SizedBox::shrink(), 200.0);
         let controller = AnimationController::builder(Duration::from_millis(400))
-            .build_on(Some(&t.platform().vsync()));
+            .build_on(Some(&t.platform().animation_registry()));
         let icon = AnimatedIcon::new(BAR, controller.controller().clone()).size(48.0);
         t.replace_root(Constrain::loose(Size::new(200.0, 200.0)).child(icon));
         if reduce {

@@ -1,6 +1,6 @@
 //! Running frames and retirement of idle registry owners must not allocate.
 //!
-//! One `Vsync::tick_all` advances a live scalar controller, four-component
+//! One `AnimationRegistry::tick_all` advances a live scalar controller, four-component
 //! insets and a seven-component nested geometry/color value, each with four
 //! value listeners, and a seven-component spring whose rest a device pixel
 //! ratio change re-plans. Observer conversion and scalar keyframe evaluation are
@@ -13,16 +13,16 @@
 //! add allocations to another case's measured window. The retirement case has
 //! no active run or user callbacks; admission remains outside its window.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use std::cell::Cell;
 use std::hint::black_box;
 
 use std::time::Duration;
 
 use flui_animation::{
-    AnimatedValue, Animation, AnimationController, Keyframes, LinearStop, MotionClock, MotionSpec,
-    MotionValue, PiecewiseLinear, ReverseAnimation, SharedCurve, SpringCurve, SpringDescription,
-    Tolerance, Vsync, curves,
+    AnimatedValue, Animation, AnimationController, AnimationRegistry, Keyframes, LinearStop,
+    MotionClock, MotionSpec, MotionValue, PiecewiseLinear, ReverseAnimation, SharedCurve,
+    SpringCurve, SpringDescription, Tolerance, curves,
 };
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset};
@@ -54,7 +54,7 @@ const FRAME: f64 = 1.0 / 60.0;
 fn retiring_idle_registry_owners_allocates_nothing() {
     for count in [1, 1_000, 10_000] {
         let admission_before = HeapCounts::now().allocations;
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         let mut observers = Vec::with_capacity(count);
         let owners: Vec<_> = (0..count)
             .map(|_| {
@@ -99,9 +99,9 @@ fn retiring_idle_registry_owners_allocates_nothing() {
 ///    pass claim 1. It runs after the measured loop, so it cannot taint it.
 #[test]
 fn a_steady_state_frame_allocates_nothing() {
-    let vsync_driver = VsyncDriver::new();
-    let vsync = vsync_driver.vsync().clone();
-    let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&vsync));
+    let registry_driver = AnimationRegistryDriver::new();
+    let animation_registry = registry_driver.registry().clone();
+    let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry));
     let controller = owner.controller();
     // Four listeners held for the whole measured frame, as the id form's
     // abandoned registrations did.
@@ -127,7 +127,7 @@ fn a_steady_state_frame_allocates_nothing() {
             duration: Duration::from_secs(3600),
             curve: SharedCurve::new(curves::LINEAR),
         },
-        Some(&vsync),
+        Some(&animation_registry),
     )
     .expect("finite vector with a live registry");
     let stream = vector.animation();
@@ -154,7 +154,7 @@ fn a_steady_state_frame_allocates_nothing() {
             duration: Duration::from_secs(3600),
             curve: SharedCurve::new(curves::LINEAR),
         },
-        Some(&vsync),
+        Some(&animation_registry),
     )
     .expect("finite nested value with a live registry");
     let nested_stream = nested.animation();
@@ -188,7 +188,7 @@ fn a_steady_state_frame_allocates_nothing() {
         MotionSpec::Spring(
             SpringDescription::with_damping_ratio(1.0, 1e-4, 1.0).expect("slow critical spring"),
         ),
-        Some(&vsync),
+        Some(&animation_registry),
     )
     .expect("finite sprung value with a live registry");
     let _sprung_run = sprung
@@ -239,7 +239,7 @@ fn a_steady_state_frame_allocates_nothing() {
     let mut now = 0.0_f64;
     let mut clock = MotionClock::new();
     for _ in 0..16 {
-        vsync_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
         now += FRAME;
     }
 
@@ -263,13 +263,13 @@ fn a_steady_state_frame_allocates_nothing() {
         // A window moved between monitors: the spring re-plans its rest at
         // the next tick, inside the measured frame.
         if frame % 100 == 50 {
-            vsync_driver.set_device_pixel_ratio(if frame % 200 == 50 {
+            registry_driver.set_device_pixel_ratio(if frame % 200 == 50 {
                 dense
             } else {
                 DevicePixelRatio::ONE
             });
         }
-        vsync_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
         now += FRAME;
 
         black_box(stream.value());
@@ -351,9 +351,9 @@ fn a_steady_state_frame_allocates_nothing() {
     // channel has only one listener, so this measures relay depth rather than
     // a listener snapshot exceeding its inline capacity.
     for depth in [1, 5, 32] {
-        let vsync_driver = VsyncDriver::new();
-        let vsync = vsync_driver.vsync().clone();
-        let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&vsync));
+        let registry_driver = AnimationRegistryDriver::new();
+        let animation_registry = registry_driver.registry().clone();
+        let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry));
         let controller = owner.controller();
         let mut leaf: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
         for _ in 0..depth {
@@ -366,14 +366,14 @@ fn a_steady_state_frame_allocates_nothing() {
         let mut clock = flui_animation::MotionClock::new();
         let mut now = 0.0;
         for _ in 0..16 {
-            vsync_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+            registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
             now += FRAME;
         }
         let start_value = leaf.value();
         let deliveries_before = delivered.get();
         let before = HeapCounts::now();
         for _ in 0..FRAMES {
-            vsync_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+            registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
             now += FRAME;
         }
         let spent = HeapCounts::now().since(before);
@@ -388,10 +388,10 @@ fn a_steady_state_frame_allocates_nothing() {
 
     // Real subtree registries must have the same steady-state contract as a
     // flat registry. Keep both seats alive: otherwise this prices detached work.
-    let root_driver = VsyncDriver::new();
-    let root = root_driver.vsync().clone();
-    let child = Vsync::new();
-    let grandchild = Vsync::new();
+    let root_driver = AnimationRegistryDriver::new();
+    let root = root_driver.registry().clone();
+    let child = AnimationRegistry::new();
+    let grandchild = AnimationRegistry::new();
     let _child_seat = root.attach_child(&child).expect("fresh child registry");
     let _grandchild_seat = child
         .attach_child(&grandchild)
@@ -432,13 +432,13 @@ fn a_steady_state_frame_allocates_nothing() {
 
 #[test]
 fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync().clone();
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.registry().clone();
 
     // 200 idle controllers sharing the same registry as two running curved
     // `AnimatedValue`s (`EASE_IN_OUT` and `ThreePointCubic`).
     let _idle: Vec<_> = (0..200)
-        .map(|_| AnimationController::builder(NEVER_ENDING).build_on(Some(&vsync)))
+        .map(|_| AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry)))
         .collect();
 
     let mut cubic_val = AnimatedValue::builder(
@@ -447,7 +447,7 @@ fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
             .duration(NEVER_ENDING)
             .curve(curves::EASE_IN_OUT),
     )
-    .build_on(Some(&vsync))
+    .build_on(Some(&animation_registry))
     .unwrap();
     let mut three_pt_val = AnimatedValue::builder(
         0.0_f64,
@@ -455,7 +455,7 @@ fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
             .duration(NEVER_ENDING)
             .curve(curves::EASE_IN_OUT_CUBIC_EMPHASIZED),
     )
-    .build_on(Some(&vsync))
+    .build_on(Some(&animation_registry))
     .unwrap();
 
     let _r1 = cubic_val.animate_to(100.0).unwrap();
@@ -475,8 +475,8 @@ fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
         now += FRAME;
     }
     // Muting/unmuting with no pace listeners must also allocate nothing.
-    vsync.set_muted(true);
-    vsync.set_muted(false);
+    animation_registry.set_muted(true);
+    animation_registry.set_muted(false);
     let spent = HeapCounts::now().since(before);
     assert_eq!(
         spent.allocations, 0,

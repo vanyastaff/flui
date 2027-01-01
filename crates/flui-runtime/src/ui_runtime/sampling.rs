@@ -139,14 +139,14 @@ impl<'runtime> PresentationSampling<'runtime> {
                     // A motion the raster side draws may have to come back to the tree, or leave
                     // it, in a frame that ticks nothing too.
                     presentation
-                        .vsync_driver()
+                        .registry_driver()
                         .tell_pace_with_recovery(recovery);
                 }
                 if let Some(tick) = retained_tick {
                     presentation.sampled_motion_tick.set(Some(tick));
                     return;
                 }
-                let driver = presentation.vsync_driver();
+                let driver = presentation.registry_driver();
                 presentation.samples_at(runtime.track_time(now));
                 let tick = presentation.motion_tick(raw);
                 presentation.sampled_motion_tick.set(Some(tick));

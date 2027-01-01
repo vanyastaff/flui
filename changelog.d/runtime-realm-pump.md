@@ -5,7 +5,7 @@
   [ADR-0083](/docs/adr/ADR-0083-one-frame-transaction-in-flui-runtime.md) §1), and a
   backgrounded wake through `UiRealm::pump_background`.
 - **`flui-runtime`**: implicit animations (controllers registered through the widget layer's
-  `VsyncScope`) advance by the frame's timestamp, the one instant the runner's wake sampled,
+  `AnimationRegistryScope`) advance by the frame's timestamp, the one instant the runner's wake sampled,
   instead of the wall clock read when the tick ran, so every ticker in a frame sees the same time.
   Controllers built on the scheduler's `Ticker` still read the wall clock.
 - **`flui-app`** (web): no frame runs before the renderer exists. Post-frame callbacks and

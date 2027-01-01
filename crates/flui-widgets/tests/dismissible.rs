@@ -11,7 +11,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::IntoView;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_widgets::{
     ColoredBox, DismissDirection, DismissSide, DismissThreshold, Dismissible, GestureDetector,
 };
@@ -694,7 +694,11 @@ pub(crate) fn a_returning_dismissible_migrates_between_registries() {
             DismissDirection::Horizontal
         })
         .resize_duration(None);
-        let mut t = in_window(VsyncScope::new(old.vsync(), card.clone()), 200, 200);
+        let mut t = in_window(
+            AnimationRegistryScope::new(old.animation_registry(), card.clone()),
+            200,
+            200,
+        );
         let point = |primary| {
             if vertical {
                 LogicalPoint::new(50.0, primary)
@@ -711,11 +715,11 @@ pub(crate) fn a_returning_dismissible_migrates_between_registries() {
         old.frame(&mut t, FRAME);
         let before = edge(&mut t);
         assert!(before > 0.0 && before < 70.0, "{before}");
-        assert!(old.vsync().has_running());
+        assert!(old.animation_registry().has_running());
 
-        t.replace_root(VsyncScope::new(next.vsync(), card));
+        t.replace_root(AnimationRegistryScope::new(next.animation_registry(), card));
         assert!(
-            old.vsync().is_empty(),
+            old.animation_registry().is_empty(),
             "the movement owner withdraws its old seat"
         );
         next.frame(&mut t, Duration::ZERO);
@@ -725,9 +729,9 @@ pub(crate) fn a_returning_dismissible_migrates_between_registries() {
             edge(&mut t) < before,
             "new clock continues the painted return"
         );
-        assert!(next.vsync().has_running());
+        assert!(next.animation_registry().has_running());
         t.replace_root(flui_widgets::SizedBox::shrink());
-        assert!(next.vsync().is_empty());
+        assert!(next.animation_registry().is_empty());
         t.finish();
     }
 }
@@ -873,8 +877,8 @@ pub(crate) fn a_collapsing_dismissible_survives_a_migration_wake_failure() {
     exercise_collapse_registry(true);
 }
 
-/// A collapse in flight moves to the `Vsync` a new scope names; with `fail_wake` the new
-/// registry's wake panics first, and the collapse is then run again with a wake that works.
+/// A collapse in flight moves to the `AnimationRegistry` a new scope names; with `fail_wake` the
+/// new registry's wake panics first, and the collapse is then run again with a wake that works.
 fn exercise_collapse_registry(fail_wake: bool) {
     let color = Color::rgb(131, 43, 71);
     let dismissed = Rc::new(Cell::new(0));
@@ -887,8 +891,12 @@ fn exercise_collapse_registry(fail_wake: bool) {
     .background(ColoredBox::new(color))
     .on_dismissed(move |_, _| output.set(output.get() + 1));
     // The window is narrower than the room the card is free to take.
-    let wide = |view: VsyncScope| Constrain::loose(Size::new(2400.0, 100.0)).child(view);
-    let mut t = Tester::mount(wide(VsyncScope::new(old.vsync(), card.clone())));
+    let wide =
+        |view: AnimationRegistryScope| Constrain::loose(Size::new(2400.0, 100.0)).child(view);
+    let mut t = Tester::mount(wide(AnimationRegistryScope::new(
+        old.animation_registry(),
+        card.clone(),
+    )));
     let mouse = HeldPointer::mouse();
     mouse.press(&mut t, LogicalPoint::new(30.0, 50.0));
     let out: Vec<_> = (1..=12)
@@ -913,7 +921,7 @@ fn exercise_collapse_registry(fail_wake: bool) {
         before > 0.0 && before < 100.0,
         "the collapse is genuinely in flight: {before}"
     );
-    assert!(old.vsync().has_running());
+    assert!(old.animation_registry().has_running());
     let mut next = Registry::new();
     let woke = Rc::new(Cell::new(false));
     if fail_wake {
@@ -926,7 +934,10 @@ fn exercise_collapse_registry(fail_wake: bool) {
         })));
     }
     let outcome = flui_foundation::panic::catch(|| {
-        t.replace_root(wide(VsyncScope::new(next.vsync(), card)));
+        t.replace_root(wide(AnimationRegistryScope::new(
+            next.animation_registry(),
+            card,
+        )));
     });
     if let Err(payload) = outcome {
         assert!(fail_wake);
@@ -936,7 +947,7 @@ fn exercise_collapse_registry(fail_wake: bool) {
     if fail_wake {
         assert!(woke.get(), "migration reaches the failing hook");
         assert!(
-            next.vsync().is_empty(),
+            next.animation_registry().is_empty(),
             "the failed lifecycle actor retires both owners"
         );
         t.replace_root(flui_widgets::SizedBox::shrink());
@@ -944,11 +955,11 @@ fn exercise_collapse_registry(fail_wake: bool) {
         return;
     }
     assert!(
-        old.vsync().is_empty(),
+        old.animation_registry().is_empty(),
         "both movement and collapse owners migrate"
     );
     assert!(
-        next.vsync().has_running(),
+        next.animation_registry().has_running(),
         "failure retains the accepted collapse owner"
     );
     next.frame(&mut t, Duration::ZERO);
@@ -967,7 +978,7 @@ fn exercise_collapse_registry(fail_wake: bool) {
         "migrated collapse delivers completion once"
     );
     t.replace_root(flui_widgets::SizedBox::shrink());
-    assert!(next.vsync().is_empty());
+    assert!(next.animation_registry().is_empty());
     t.finish();
 }
 
@@ -1020,8 +1031,8 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
         };
         let mut registry = Registry::new();
         // A new root view is how the scope hands its probe to build again.
-        let vsync = registry.vsync();
-        let root = || VsyncScope::new(vsync.clone(), probe.view());
+        let animation_registry = registry.animation_registry();
+        let root = || AnimationRegistryScope::new(animation_registry.clone(), probe.view());
         let mut t = in_window(root(), 150, 100);
         let mouse = HeldPointer::mouse();
         mouse.press(&mut t, LogicalPoint::new(30.0, 50.0));

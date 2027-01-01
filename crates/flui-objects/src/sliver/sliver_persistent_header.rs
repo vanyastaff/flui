@@ -1000,10 +1000,10 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
     /// Injects (or withdraws) the controller that drives snap and
     /// programmatic-expand animations.
     ///
-    /// Constructor-time injection covers a header built where a vsync is in
+    /// Constructor-time injection covers a header built where a registry is in
     /// hand; this setter covers the element-driven path, where the render
     /// object is created first and the element registers a controller with
-    /// its ambient vsync afterwards. `None` returns
+    /// its ambient registry afterwards. `None` returns
     /// [`Self::maybe_start_snap_animation`] to its documented inert state;
     /// any in-flight animation keeps its own already-cloned controller and
     /// settles normally.

@@ -1,7 +1,7 @@
 # flui_animation
 
 Values over time for FLUI: animation controllers, curves, tweens, springs and other
-simulations, keyframe tracks, and the `Vsync` registry that a presentation's frame clock drives.
+simulations, keyframe tracks, and the `AnimationRegistry` that a presentation's frame clock drives.
 
 The crate sits below `flui-widgets`, which builds its implicit animations and transition widgets
 on it. Application authors reach it as `flui::animation` (or `flui_sdk::animation`); every
@@ -14,7 +14,7 @@ starting with `#` are hidden setup that the rendered page leaves out.
 
 A controller produces progress from 0.0 to 1.0, a curve shapes it, a tween maps it to a value,
 and a listener observes each change. In an application the controller is created with
-`build_on(Some(&vsync))` and driven by the presentation's frames; here a manual controller is
+`build_on(Some(&animation_registry))` and driven by the presentation's frames; here a manual controller is
 sampled with `tick_at`.
 
 ```rust

@@ -772,7 +772,7 @@ pub(crate) fn viewer_focal_fling_advances_then_stops_on_new_input() {
 }
 
 fn viewer_focal_fling_without_clock_preserves_the_scene() {
-    use flui_view::environment::VsyncScope;
+    use flui_view::environment::AnimationRegistryScope;
     use flui_widgets::{InteractiveViewer, TransformationController};
     use std::time::Duration;
 
@@ -791,7 +791,7 @@ fn viewer_focal_fling_without_clock_preserves_the_scene() {
             if bound {
                 viewer.boxed()
             } else {
-                VsyncScope::detached(viewer).boxed()
+                AnimationRegistryScope::detached(viewer).boxed()
             }
         };
         let mut t = in_window(tree(initially_bound), 200, 200);

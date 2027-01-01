@@ -255,11 +255,12 @@ mod reduced_motion_keeps_visible_loading_without_continuation {
 /// paints its eight ticks at rest and announces its loading; enabled, or moved under the
 /// window's registry, it resumes, and the unmounted indicator leaves nothing running.
 ///
-/// The registry-less place is a subtree an application gives none with `VsyncScope::detached`,
-/// and the indicator moves out of it under a `GlobalKey`, keeping its state.
+/// The registry-less place is a subtree an application gives none with
+/// `AnimationRegistryScope::detached`, and the indicator moves out of it under a `GlobalKey`,
+/// keeping its state.
 mod inactive_loading_stays_visible_and_resumes {
     use super::*;
-    use flui_sdk::view::environment::VsyncScope;
+    use flui_sdk::view::environment::AnimationRegistryScope;
 
     #[test]
     fn disabled() {
@@ -285,7 +286,7 @@ mod inactive_loading_stays_visible_and_resumes {
         };
         let mut t = Tester::mount_in(
             Row::new((
-                VsyncScope::detached(indicator()).boxed(),
+                AnimationRegistryScope::detached(indicator()).boxed(),
                 SizedBox::shrink().boxed(),
             )),
             TestWindow::default(),
@@ -298,7 +299,7 @@ mod inactive_loading_stays_visible_and_resumes {
         );
         assert_announces_loading(&mut t, "detached");
         t.replace_root(Row::new((
-            VsyncScope::detached(SizedBox::shrink()).boxed(),
+            AnimationRegistryScope::detached(SizedBox::shrink()).boxed(),
             indicator().boxed(),
         )));
         resumes(t, "detached");

@@ -32,7 +32,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, DrivenController, Interval, MotionPolicy, Vsync, curves,
+    Animation, AnimationController, AnimationRegistry, DrivenController, Interval, MotionPolicy,
+    curves,
 };
 use flui_foundation::geometry::{Axis, Offset, Rect, Size};
 use flui_foundation::{ChangeNotifier, Listenable, Subscription};
@@ -50,7 +51,7 @@ use flui_platform::{
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter, InkMotion};
 use flui_rendering::view::ViewportOffset as _;
-use flui_view::environment::{GestureArenaScope, MediaQuery, VsyncScope};
+use flui_view::environment::{AnimationRegistryScope, GestureArenaScope, MediaQuery};
 use flui_view::prelude::StatefulView;
 use flui_view::{BoxedView, BuildContext, IntoView, LifecycleContext, ViewState};
 
@@ -1004,7 +1005,7 @@ fn draw(canvas: &mut Canvas, rect: Rect, radius: f64, paint: &Paint) {
 pub struct ScrollbarState {
     bar: Rc<Bar>,
     fade: DrivenController,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     observed: Option<Subscription>,
     fade_listener: Option<Subscription>,
 }
@@ -1046,7 +1047,7 @@ impl StatefulView for Scrollbar {
         ScrollbarState {
             bar,
             fade,
-            vsync: None,
+            animation_registry: None,
             observed: None,
             fade_listener: None,
         }
@@ -1054,15 +1055,18 @@ impl StatefulView for Scrollbar {
 }
 
 impl ScrollbarState {
-    fn bind_vsync(&mut self, ctx: &dyn LifecycleContext) {
-        let incoming = VsyncScope::maybe_of(ctx);
-        if VsyncScope::same_registry(self.vsync.as_ref(), incoming.as_ref()) {
+    fn bind_animation_registry(&mut self, ctx: &dyn LifecycleContext) {
+        let incoming = AnimationRegistryScope::maybe_of(ctx);
+        if AnimationRegistryScope::same_registry(
+            self.animation_registry.as_ref(),
+            incoming.as_ref(),
+        ) {
             return;
         }
-        self.vsync = incoming;
+        self.animation_registry = incoming;
         // A fade on the old clock ends where it is.
         let _ = self.fade.controller().stop();
-        let rebound = self.fade.rebind(self.vsync.as_ref());
+        let rebound = self.fade.rebind(self.animation_registry.as_ref());
         self.bar.fade_bound.set(self.fade.is_bound());
         if let Err(error) = rebound {
             tracing::error!(%error, "Scrollbar lost its frame registry");
@@ -1103,7 +1107,7 @@ impl ViewState<Scrollbar> for ScrollbarState {
         if self.bar.system.replace(system) != system {
             self.bar.repaint.notify_listeners();
         }
-        self.bind_vsync(ctx);
+        self.bind_animation_registry(ctx);
     }
 
     fn build(&self, view: &Scrollbar, ctx: &dyn BuildContext) -> impl IntoView {

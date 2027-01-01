@@ -17,7 +17,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::TransformMotion;
 use flui_testing::scenario::{HeldPointer, Tester};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::navigation::RouteParseError;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
@@ -292,7 +292,7 @@ impl StatefulView for Spinner {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> SpinnerState {
         let owner = AnimationController::builder(Duration::from_secs(1))
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+            .build_on(AnimationRegistryScope::maybe_of(ctx).as_ref());
         owner
             .controller()
             .forward()

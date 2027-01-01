@@ -26,8 +26,8 @@ use crate::{
     AnimatedBuilder, ExcludeSemantics, FadeTransition, OverflowBox, Positioned, RotationTransition,
     ScaleTransition, Stack, TickerMode,
 };
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::environment::MediaQuery;
-use flui_view::environment::VsyncScope;
 
 /// The longest run a slow [`Speed`] stretches an effect to.
 const LONGEST_RUN: Duration = Duration::from_hours(24);
@@ -113,8 +113,8 @@ impl Trigger {
 ///   [`replace`](Self::replace), a cross-fade each time the icon's data changes.
 ///
 /// The motion moves the icon's painted box about its centre and never its layout. Without
-/// a [`VsyncScope`] or under a muted [`TickerMode`] the icon is still, at the end state of a
-/// transition. Under reduced motion one-shot and repeating effects leave the icon still,
+/// an [`AnimationRegistryScope`] or under a muted [`TickerMode`] the icon is still, at the end
+/// state of a transition. Under reduced motion one-shot and repeating effects leave the icon still,
 /// and transitions land on their end state on the next frame. The icon's label is the only
 /// thing assistive technology hears; after a replace only the new icon's.
 ///
@@ -661,7 +661,10 @@ impl ViewState<SymbolEffectHost> for SymbolEffectHostState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.controller.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .controller
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "a symbol effect lost its frame registry");
         }
         if std::mem::take(&mut self.pending_first) {

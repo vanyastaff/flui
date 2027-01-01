@@ -252,7 +252,7 @@ pub fn loosely(view: impl flui_view::IntoView, side: f64) -> flui_testing::scena
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
 pub struct Registry {
-    pub driver: flui_animation::__runtime::VsyncDriver,
+    pub driver: flui_animation::__runtime::AnimationRegistryDriver,
     pub clock: flui_animation::MotionClock,
     at: std::time::Duration,
 }
@@ -264,14 +264,14 @@ pub struct Registry {
 impl Registry {
     pub fn new() -> Self {
         Self {
-            driver: flui_animation::__runtime::VsyncDriver::new(),
+            driver: flui_animation::__runtime::AnimationRegistryDriver::new(),
             clock: flui_animation::MotionClock::new(),
             at: std::time::Duration::ZERO,
         }
     }
 
-    pub fn vsync(&self) -> flui_animation::Vsync {
-        self.driver.vsync().clone()
+    pub fn animation_registry(&self) -> flui_animation::AnimationRegistry {
+        self.driver.registry().clone()
     }
 
     /// One tick of the registry `after` the last, and the window's frame that shows it.

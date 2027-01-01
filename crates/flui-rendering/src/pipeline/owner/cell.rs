@@ -82,7 +82,7 @@ struct PipelineSlot {
     /// Whether [`PipelineCell::run_frame`] is handing the drafts of its layout over.
     handing_over: Cell<bool>,
     /// The presentation's one store of its ratio, shared with the owner and
-    /// handed to the presentation's vsync driver: the cell answers it without
+    /// handed to the presentation's animation registry driver: the cell answers it without
     /// borrowing the owner, so a reader during a frame sees the
     /// presentation's ratio (ADR-0415 §3).
     device_pixel_ratio: Rc<Cell<DevicePixelRatio>>,
@@ -197,7 +197,7 @@ impl PipelineCell {
     }
 
     /// The presentation's one store of its ratio, for the runtime to hand to
-    /// the presentation's vsync driver at assembly (ADR-0415 §3). A reader
+    /// the presentation's animation registry driver at assembly (ADR-0415 §3). A reader
     /// reads [`Self::device_pixel_ratio`]; a writer goes through
     /// [`PipelineOwner::set_device_pixel_ratio`], which republishes semantics.
     /// An owner replaced through [`Self::with_mut`] takes this same store.
@@ -302,7 +302,7 @@ impl PipelineCell {
         // An owner replaced wholesale (a test rig, a hot reload) takes this
         // cell's watches, so a watch made before keeps hearing its frames,
         // and this cell's ratio store at its current value, so the cell, the
-        // owner and every other reader of the store (the presentation's vsync
+        // owner and every other reader of the store (the presentation's animation registry
         // driver) keep one ratio (ADR-0415 §3).
         if !Rc::ptr_eq(&owner.leader_watches, &self.0.leader_watches) {
             owner.leader_watches = Rc::clone(&self.0.leader_watches);

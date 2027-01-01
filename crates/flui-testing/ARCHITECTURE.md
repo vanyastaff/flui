@@ -640,10 +640,10 @@ post-frame callbacks registered in `init_state` run at its
 end.
 
 Two behaviors follow from the UI runtime, not from the tester. The UI runtime's
-`Vsync` registry ticks with the pipeline, after the frame's tasks
+`AnimationRegistry` ticks with the pipeline, after the frame's tasks
 (recorded in `flui-runtime`'s `ARCHITECTURE.md`,
-"`Vsync` ticks with the pipeline, after the frame's tasks"); a registry the test attaches to it
-(`TestPlatform::vsync`) is ticked
+"`AnimationRegistry` ticks with the pipeline, after the frame's tasks"); a registry the test attaches to it
+(`TestPlatform::animation_registry`) is ticked
 in the same phase at the same time. And the UI runtime coalesces pointer moves
 until the next frame; the host flushes the queue after each event, through
 the same dispatch code the frame would run, so a test observes a move

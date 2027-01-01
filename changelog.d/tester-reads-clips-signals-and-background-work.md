@@ -2,7 +2,7 @@
 
 - **`flui-testing`**: `Frame::clip_rects` reads how and where the frame clips, and
   `Frame::inherited_dependents` how many views depend on each inherited view.
-- **`flui-testing`**: `TestPlatform` gives a test the window's animation registry (`vsync`) and its
+- **`flui-testing`**: `TestPlatform` gives a test the window's animation registry (`animation_registry`) and its
   signals (`signals`, `writer`), asks for a hot reload (`hot_reload`), holds and releases background
   work (`hold_background`, `release_background`, `pending_background`), and sets how many times a
   frame goes back for list rows (`set_lazy_passes`).

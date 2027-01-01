@@ -5,11 +5,11 @@ use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
+use flui_animation::AnimationRegistry;
 use flui_foundation::geometry::{Angle, EdgeInsets};
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
     ActivityIndicator, Alternative, AnimatedAlign, AnimatedContainer, AnimatedOpacity,
@@ -62,12 +62,12 @@ impl<S: Subscriber> Layer<S> for Labels {
 
 /// The labels of the controllers `view` creates when it mounts and runs a
 /// first frame. An unlabeled controller records an empty label.
-fn labels(view: impl FnOnce(Vsync) -> BoxedView, size: f64) -> Vec<String> {
+fn labels(view: impl FnOnce(AnimationRegistry) -> BoxedView, size: f64) -> Vec<String> {
     flui_testing::log_capture::disarm_interest_cache();
     let captured = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(Labels(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, || {
-        let view = Constrain::loose(Size::new(size, size)).child(view(Vsync::new()));
+        let view = Constrain::loose(Size::new(size, size)).child(view(AnimationRegistry::new()));
         let mut t = Tester::mount(view);
         t.pump();
         t.finish();
@@ -75,7 +75,7 @@ fn labels(view: impl FnOnce(Vsync) -> BoxedView, size: f64) -> Vec<String> {
     captured.lock().clone()
 }
 
-fn assert_labels(view: impl FnOnce(Vsync) -> BoxedView, expected: &[&str]) {
+fn assert_labels(view: impl FnOnce(AnimationRegistry) -> BoxedView, expected: &[&str]) {
     let mut labels = labels(view, 400.0);
     labels.sort_unstable();
     let mut expected: Vec<String> = expected.iter().map(|label| (*label).to_owned()).collect();
@@ -83,14 +83,19 @@ fn assert_labels(view: impl FnOnce(Vsync) -> BoxedView, expected: &[&str]) {
     assert_eq!(labels, expected);
 }
 
-fn scoped(vsync: Vsync, child: impl View) -> BoxedView {
-    VsyncScope::new(vsync, child).boxed()
+fn scoped(animation_registry: AnimationRegistry, child: impl View) -> BoxedView {
+    AnimationRegistryScope::new(animation_registry, child).boxed()
 }
 
 #[test]
 fn activity_indicator() {
     assert_labels(
-        |vsync| scoped(vsync, Center::new().child(ActivityIndicator::new())),
+        |animation_registry| {
+            scoped(
+                animation_registry,
+                Center::new().child(ActivityIndicator::new()),
+            )
+        },
         &["ActivityIndicator"],
     );
 }
@@ -98,9 +103,9 @@ fn activity_indicator() {
 #[test]
 fn animated_size() {
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedSize::new()
                     .duration(Duration::from_millis(200))
                     .child(SizedBox::new(20.0, 20.0)),
@@ -113,27 +118,27 @@ fn animated_size() {
 #[test]
 fn implicit_single_values() {
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedOpacity::new(0.5).child(SizedBox::new(10.0, 10.0)),
             )
         },
         &["AnimatedOpacity"],
     );
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedPadding::new(EdgeInsets::all(4.0)).child(SizedBox::new(10.0, 10.0)),
             )
         },
         &["AnimatedPadding"],
     );
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedRotation::new(Angle::from_turns(0.25)).child(SizedBox::new(10.0, 10.0)),
             )
         },
@@ -144,9 +149,9 @@ fn implicit_single_values() {
 #[test]
 fn implicit_properties() {
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedAlign::new(Alignment::CENTER)
                     .child(SizedBox::new(10.0, 10.0))
                     .width_factor(1.0)
@@ -160,9 +165,9 @@ fn implicit_properties() {
         ],
     );
     assert_labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 AnimatedContainer::new()
                     .child(SizedBox::shrink())
                     .width(40.0)
@@ -189,9 +194,9 @@ fn implicit_properties() {
 #[test]
 fn interactive_viewer() {
     let labels = labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 Semantics::new().label("Map").child(InteractiveViewer::new(
                     crate::common::viewer_alternatives(),
                     SizedBox::new(300.0, 300.0),
@@ -212,9 +217,9 @@ fn interactive_viewer() {
 #[test]
 fn refresh_indicator() {
     let labels = labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 RefreshIndicator::new(
                     GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
                         RefreshIntent::command("Refresh"),
@@ -233,9 +238,9 @@ fn refresh_indicator() {
 #[test]
 fn dismissible() {
     let labels = labels(
-        |vsync| {
+        |animation_registry| {
             scoped(
-                vsync,
+                animation_registry,
                 Dismissible::new(
                     crate::common::dismiss_alternatives(),
                     ColoredBox::new(Color::rgb(10, 20, 30)),

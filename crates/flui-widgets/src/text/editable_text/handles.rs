@@ -28,7 +28,9 @@ use crate::text::{
     ToolbarAnchors, editing_commands,
 };
 use crate::{HandleInfo, HandleSide, Positioned, SelectionHandles, Stack};
-use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
+use flui_animation::{
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, DrivenController,
+};
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, TextDirection};
@@ -259,7 +261,7 @@ pub(super) struct FieldHandles {
     /// Hides the caret handle once its time without a touch is up.
     timer: RefCell<DrivenController>,
     timer_status: RefCell<Option<Subscription>>,
-    vsync: RefCell<Option<Vsync>>,
+    animation_registry: RefCell<Option<AnimationRegistry>>,
     /// What a long press, or the drag of a double tap, selected, which the same touch moves.
     press: RefCell<Option<Press>>,
     /// What a long press selects, resolved at the field's last build.
@@ -307,7 +309,7 @@ impl FieldHandles {
                     .build_on(None),
             ),
             timer_status: RefCell::new(None),
-            vsync: RefCell::new(None),
+            animation_registry: RefCell::new(None),
             press: RefCell::new(None),
             press_selects: Cell::new(LongPressSelection::Word),
             pressing: Cell::new(None),
@@ -530,12 +532,12 @@ impl FieldHandles {
         }
     }
 
-    /// Follows the overlay the handles go in and the vsync their timer
+    /// Follows the overlay the handles go in and the registry their timer
     /// runs on; a moved overlay takes shown handles away.
     pub(super) fn set_scope(
         &self,
         overlay: Option<OverlayHandle>,
-        vsync: Option<Vsync>,
+        animation_registry: Option<AnimationRegistry>,
         haptics: Option<HapticsHandle>,
     ) {
         *self.haptics.borrow_mut() = haptics;
@@ -549,10 +551,10 @@ impl FieldHandles {
             self.hide(&mut failure);
             *self.overlay.borrow_mut() = overlay;
         }
-        if let Err(error) = self.timer.borrow_mut().rebind(vsync.as_ref()) {
+        if let Err(error) = self.timer.borrow_mut().rebind(animation_registry.as_ref()) {
             tracing::error!(%error, "an editable text's caret handle lost its frame registry");
         }
-        *self.vsync.borrow_mut() = vsync;
+        *self.animation_registry.borrow_mut() = animation_registry;
         failure.resume();
     }
 
@@ -1258,7 +1260,7 @@ impl FieldHandles {
             Some(timeout)
                 if self.shown.get() == Some(ShownHandles::Caret)
                     && !self.held.get()
-                    && self.vsync.borrow().is_some() =>
+                    && self.animation_registry.borrow().is_some() =>
             {
                 controller.set_duration(timeout);
                 let _ = controller.forward_from(0.0);

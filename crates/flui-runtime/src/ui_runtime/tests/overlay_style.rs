@@ -432,7 +432,7 @@ fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
 
     // Keep an animation controller running across the next frame.
     let owner = flui_animation::AnimationController::builder(std::time::Duration::from_secs(1))
-        .build_on(Some(&ui_runtime.vsync()));
+        .build_on(Some(&ui_runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
 

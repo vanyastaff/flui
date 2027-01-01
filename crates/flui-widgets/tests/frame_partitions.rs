@@ -102,7 +102,7 @@ fn run(steps: &[Duration], spring: bool) -> Vec<([f64; 3], bool)> {
             assert!(displayed[0] > 0.25 && displayed[0] < 0.85);
             assert!(displayed[1] > 20.0, "geometry must advance visibly");
         }
-        samples.push((displayed, t.platform().vsync().has_running()));
+        samples.push((displayed, t.platform().animation_registry().has_running()));
         if checkpoint_ms == 400 {
             t.replace_root(tree(0.4, 60.0, spring));
             t.pump_for(Duration::ZERO);
@@ -111,7 +111,7 @@ fn run(steps: &[Duration], spring: bool) -> Vec<([f64; 3], bool)> {
     }
     assert_close(sample(&mut t), [0.4, 60.0, 60.0], "settled scene");
     assert!(
-        !t.platform().vsync().has_running(),
+        !t.platform().animation_registry().has_running(),
         "both motion owners have settled"
     );
     let painted = advance(&mut t, Duration::from_millis(100), steps);

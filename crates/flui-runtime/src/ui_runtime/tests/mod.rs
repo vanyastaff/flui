@@ -307,10 +307,10 @@ mod agent_wait;
 mod tap_region_activation;
 
 // ========================================================================
-// Frame pipeline, first-frame deferral, and Vsync: `draw_frame_entered`'s
-// internal ordering (vsync tick before build, the async-driver mid-frame
+// Frame pipeline, first-frame deferral, and AnimationRegistry: `draw_frame_entered`'s
+// internal ordering (registry tick before build, the async-driver mid-frame
 // slot, the pipeline-failure retry path) and the first-frame deferral gate.
-mod frame_pipeline_and_vsync;
+mod frame_pipeline_and_registry;
 
 // ========================================================================
 // `UiRuntime::pump`, the frame transaction (ADR-0083 §1): its phases, their
@@ -378,7 +378,7 @@ mod stale_handles;
 /// This module's own red-exploits: the segment gate's poll-decision
 /// equivalence table, the close-mid-animation probe, and the
 /// zero-produce (demand-driven idle) invariant. Distinct from
-/// `frame_pipeline_and_vsync` (which pins the deferral/vsync
+/// `frame_pipeline_and_registry` (which pins the deferral/registry
 /// behavior) — these are the clock-level guarantees of the
 /// segment gate.
 // ========================================================================

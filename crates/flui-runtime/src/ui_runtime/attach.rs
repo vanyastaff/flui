@@ -3,7 +3,9 @@
 use super::UiRuntime;
 #[cfg(any(test, feature = "testing"))]
 use flui_foundation::PresentationId;
-use flui_view::environment::{FocusTreeRoot, GestureArenaScope, PlatformConvention, VsyncScope};
+use flui_view::environment::{
+    AnimationRegistryScope, FocusTreeRoot, GestureArenaScope, PlatformConvention,
+};
 
 impl UiRuntime {
     /// Attach a root widget.
@@ -15,13 +17,13 @@ impl UiRuntime {
     ///
     /// # Implicit-animation and gesture-arena auto-wrap
     ///
-    /// The UI runtime automatically wraps `view` in a [`VsyncScope`] backed by
-    /// [`Self::vsync`] and a [`GestureArenaScope`] backed by this
+    /// The UI runtime automatically wraps `view` in an [`AnimationRegistryScope`] backed by
+    /// [`Self::animation_registry`] and a [`GestureArenaScope`] backed by this
     /// presentation's gesture arena before handing it to the element tree
     /// (see `Self::attach_root_widget_entered`'s body) — every implicitly-
     /// animated widget and every `GestureDetector` below the root joins this
     /// UI runtime's own registry/arena with no app-author boilerplate. Never
-    /// mount a second `VsyncScope`/`GestureArenaScope` at the root with a
+    /// mount a second `AnimationRegistryScope`/`GestureArenaScope` at the root with a
     /// *different* registry/arena — this UI runtime ticks/arbitrates its own
     /// while descendants register into the other, leaving them frozen or
     /// competing in an arena nothing closes.
@@ -46,7 +48,7 @@ impl UiRuntime {
     {
         // Install this ui_runtime's three exact owner-driven capabilities.
         // GestureArenaScope is outermost so every descendant recognizer
-        // shares one binding-driven arena, VsyncScope carries the animation
+        // shares one binding-driven arena, AnimationRegistryScope carries the animation
         // registry, and FocusTreeRoot publishes this presentation's exact focus
         // tree. These wrappers have no render object, so the render root is
         // unchanged.
@@ -62,7 +64,7 @@ impl UiRuntime {
             self.presentations.primary().platform,
             with_media_query,
         ));
-        let animated = VsyncScope::new(self.vsync(), focused);
+        let animated = AnimationRegistryScope::new(self.animation_registry(), focused);
         let wrapped = GestureArenaScope::new(self.gestures().arena().clone(), animated)
             .settings(self.presentations.primary().gesture_settings.provider())
             .wheel_preferences(self.presentations.primary().wheel_preferences.provider());
@@ -78,7 +80,7 @@ impl UiRuntime {
     /// [`Self::attach_root_widget`], but for the resident
     /// presentation `id`: the root is wrapped in THAT presentation's own
     /// `MediaQuery` (its window's size and ratio, rewritten by its addressed
-    /// resize), vsync and gesture arena. What a headless host gives a
+    /// resize), animation registry and gesture arena. What a headless host gives a
     /// secondary window, so its subtree sees the same environment as the
     /// primary's.
     ///
@@ -113,7 +115,7 @@ impl UiRuntime {
                 presentation.platform,
                 with_media_query,
             ));
-            let animated = VsyncScope::new(presentation.vsync(), focused);
+            let animated = AnimationRegistryScope::new(presentation.animation_registry(), focused);
             let wrapped = GestureArenaScope::new(presentation.gestures().arena().clone(), animated)
                 .settings(presentation.gesture_settings.provider())
                 .wheel_preferences(presentation.wheel_preferences.provider());

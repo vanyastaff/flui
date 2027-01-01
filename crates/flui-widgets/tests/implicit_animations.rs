@@ -8,7 +8,7 @@
 //! render type, a transform from the presented layers, a place or size from the view a
 //! [`probe`] names.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_foundation::testing::child;
 use flui_view::LifecycleContext;
 use std::cell::Cell;
@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::motion_tracks::Untold;
-use flui_animation::{Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
+use flui_animation::{
+    AnimationRegistry, Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, curves,
+};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
@@ -33,7 +35,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{IntoView, ViewExt, ViewState};
 use flui_widgets::{
@@ -461,7 +463,7 @@ pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
         };
         let space = loose(200.0);
         let mut t = mount(SizedBox::shrink(), space);
-        let registry = t.platform().vsync();
+        let registry = t.platform().animation_registry();
         show(&mut t, space, tree(20.0, 1.0, Color::BLACK));
         show(&mut t, space, tree(100.0, 2.0, Color::BLACK));
         t.pump_for(Duration::from_millis(1));
@@ -569,7 +571,7 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
     let linear = || SharedCurve::new(curves::LINEAR);
     let space = loose(300.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let registry = t.platform().vsync();
+    let registry = t.platform().animation_registry();
     show(&mut t, space, tree(20.0, 1.0, linear()));
     show(&mut t, space, tree(100.0, 2.0, linear()));
     t.pump_for(Duration::from_millis(1));
@@ -683,7 +685,7 @@ pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
     };
     let space = loose(200.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let registry = t.platform().vsync();
+    let registry = t.platform().animation_registry();
     show(&mut t, space, tree(None));
     assert!(
         registry.is_empty(),
@@ -714,16 +716,16 @@ pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
 }
 
 fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
-    tree: impl Fn(Vsync, bool) -> V,
+    tree: impl Fn(AnimationRegistry, bool) -> V,
 ) {
     use std::cell::Cell;
     use std::rc::Rc;
     let space = loose(300.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let outer = t.platform().vsync();
-    let old = Vsync::new();
-    let driver = VsyncDriver::new();
-    let next = driver.vsync().clone();
+    let outer = t.platform().animation_registry();
+    let old = AnimationRegistry::new();
+    let driver = AnimationRegistryDriver::new();
+    let next = driver.registry().clone();
     outer.attach_child(&old).expect("old child attaches");
     outer.attach_child(&next).expect("next child attaches");
     show(&mut t, space, tree(old.clone(), false));
@@ -778,7 +780,7 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
         let size = if changed { 100.0 } else { 20.0 };
         let scale = if changed { 2.0 } else { 1.0 };
         let color = if changed { Color::RED } else { Color::BLUE };
-        VsyncScope::new(
+        AnimationRegistryScope::new(
             registry,
             AnimatedContainer::new()
                 .child(SizedBox::shrink())
@@ -802,7 +804,7 @@ pub(crate) fn align_registry_migration_finishes_before_a_wake_failure() {
         } else {
             (Alignment::TOP_LEFT, 1.0)
         };
-        VsyncScope::new(
+        AnimationRegistryScope::new(
             registry,
             AnimatedAlign::new(alignment)
                 .child(SizedBox::new(20.0, 20.0))
@@ -939,7 +941,7 @@ pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
     };
     let space = loose(200.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let registry = t.platform().vsync();
+    let registry = t.platform().animation_registry();
     show(&mut t, space, tree(Alignment::TOP_LEFT, None));
     assert_eq!(size_of(&mut t, VIEW).width, 200.0);
     show(&mut t, space, tree(Alignment::BOTTOM_RIGHT, Some(3.0)));
@@ -1052,7 +1054,7 @@ pub(crate) fn changing_only_the_curve_keeps_the_existing_deadline() {
     };
     let space = tight(100.0, 50.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let registry = t.platform().vsync();
+    let registry = t.platform().animation_registry();
     show(&mut t, space, tree(0.0, SharedCurve::new(curves::LINEAR)));
     show(&mut t, space, tree(1.0, SharedCurve::new(curves::LINEAR)));
     t.pump_for(FRAME);
@@ -1085,7 +1087,7 @@ pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadlin
         };
         let space = tight(100.0, 50.0);
         let mut t = mount(SizedBox::shrink(), space);
-        let registry = t.platform().vsync();
+        let registry = t.platform().animation_registry();
         show(&mut t, space, tree(0.0, Duration::from_secs(1)));
         show(&mut t, space, tree(1.0, Duration::from_secs(1)));
         t.pump_for(Duration::from_millis(1));
@@ -1146,10 +1148,10 @@ pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadlin
 
 #[test]
 pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
-    let old = Vsync::new();
-    let new = Vsync::new();
-    let tree = |registry: Vsync, target| {
-        VsyncScope::new(
+    let old = AnimationRegistry::new();
+    let new = AnimationRegistry::new();
+    let tree = |registry: AnimationRegistry, target| {
+        AnimationRegistryScope::new(
             registry,
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
@@ -1159,7 +1161,7 @@ pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
     };
     let space = tight(100.0, 50.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let window = t.platform().vsync();
+    let window = t.platform().animation_registry();
     for scope in [&old, &new] {
         window.attach_child(scope).expect("a scope of the window");
     }
@@ -1266,7 +1268,7 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
         };
         let space = tight(100.0, 100.0);
         let mut t = mount(SizedBox::shrink(), space);
-        let registry = t.platform().vsync();
+        let registry = t.platform().animation_registry();
         show(&mut t, space, tree(false));
         show(&mut t, space, tree(true));
         for _ in 0..4 {
@@ -1313,20 +1315,20 @@ pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
 fn exercise_switching_registry(fail_wake: bool) {
     use flui_widgets::{AnimatedSwitcher, ColoredBox};
 
-    let old = Vsync::new();
-    let driver = VsyncDriver::new();
-    let next = driver.vsync().clone();
+    let old = AnimationRegistry::new();
+    let driver = AnimationRegistryDriver::new();
+    let next = driver.registry().clone();
     let tree = |registry, replacement| {
         let child = if replacement {
             ColoredBox::new(Color::rgb(10, 20, 30)).boxed()
         } else {
             SizedBox::new(100.0, 100.0).boxed()
         };
-        VsyncScope::new(registry, AnimatedSwitcher::new(RUN).child(child))
+        AnimationRegistryScope::new(registry, AnimatedSwitcher::new(RUN).child(child))
     };
     let space = tight(100.0, 100.0);
     let mut t = mount(SizedBox::shrink(), space);
-    let window = t.platform().vsync();
+    let window = t.platform().animation_registry();
     for scope in [&old, &next] {
         window.attach_child(scope).expect("a scope of the window");
     }
@@ -1413,8 +1415,8 @@ fn exercise_switching_registry(fail_wake: bool) {
 #[test]
 pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
     for closed_parent in [false, true] {
-        let driver = VsyncDriver::new();
-        let parent = driver.vsync().clone();
+        let driver = AnimationRegistryDriver::new();
+        let parent = driver.registry().clone();
         if closed_parent {
             driver.prepare_close().finish();
         }
@@ -1425,9 +1427,9 @@ pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
                     .duration(RUN),
             );
             if closed_parent {
-                VsyncScope::new(parent.clone(), mode)
+                AnimationRegistryScope::new(parent.clone(), mode)
             } else {
-                VsyncScope::detached(mode)
+                AnimationRegistryScope::detached(mode)
             }
         };
         let mut t = mount(tree(0.0), tight(100.0, 50.0));
@@ -1446,12 +1448,12 @@ struct KeyedOpacity {
     #[view(key)]
     key: flui_view::GlobalKey<KeyedOpacityState>,
     target: f64,
-    registry: std::rc::Rc<std::cell::RefCell<Option<Vsync>>>,
+    registry: std::rc::Rc<std::cell::RefCell<Option<AnimationRegistry>>>,
     inits: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 struct KeyedOpacityState {
-    registry: std::rc::Rc<std::cell::RefCell<Option<Vsync>>>,
+    registry: std::rc::Rc<std::cell::RefCell<Option<AnimationRegistry>>>,
     inits: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
@@ -1468,10 +1470,10 @@ impl StatefulView for KeyedOpacity {
 impl ViewState<KeyedOpacity> for KeyedOpacityState {
     fn init_state(&mut self, ctx: &dyn flui_view::LifecycleContext) {
         self.inits.set(self.inits.get() + 1);
-        *self.registry.borrow_mut() = VsyncScope::maybe_of(ctx);
+        *self.registry.borrow_mut() = AnimationRegistryScope::maybe_of(ctx);
     }
     fn did_change_dependencies(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-        *self.registry.borrow_mut() = VsyncScope::maybe_of(ctx);
+        *self.registry.borrow_mut() = AnimationRegistryScope::maybe_of(ctx);
     }
     fn build(&self, view: &KeyedOpacity, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedOpacity::new(view.target)

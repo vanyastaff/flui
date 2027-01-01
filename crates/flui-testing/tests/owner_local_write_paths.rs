@@ -201,10 +201,10 @@ fn status_listener_writes_through_a_captured_writer_source() {
         flui_widgets::SizedBox::new(10.0, 10.0),
         WindowSpec::new(100, 100),
     );
-    let vsync = t.platform().vsync();
+    let animation_registry = t.platform().animation_registry();
     let controller =
         flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
-            .build_on(Some(&vsync));
+            .build_on(Some(&animation_registry));
     let seen = std::rc::Rc::new(std::cell::Cell::new(None));
     t.replace_root(WriteReader {
         trigger: Trigger::Status(controller.controller().clone()),

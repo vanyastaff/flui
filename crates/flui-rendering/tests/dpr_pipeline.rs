@@ -109,7 +109,7 @@ pub(crate) fn a_replaced_owner_keeps_the_cells_ratio() {
         ratio(1.5),
         "the cell after a write"
     );
-    assert_eq!(store.get(), ratio(1.5), "the store a vsync driver holds");
+    assert_eq!(store.get(), ratio(1.5), "the store a registry driver holds");
 }
 
 /// A semantics owner installed with `set_semantics_owner` publishes at the

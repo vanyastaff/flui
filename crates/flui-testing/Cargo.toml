@@ -104,12 +104,12 @@ web-time = { workspace = true }
 # reads. `testing` for `text_context_shapings`, the count of paragraphs shaped
 # a frame's report reads.
 flui-painting = { workspace = true, features = ["testing"] }
-# The `Vsync` registries a test attaches, ticked at the UI runtime's
+# The `AnimationRegistry` values a test attaches, ticked at the UI runtime's
 # frame time.
 flui-animation = { workspace = true }
 # The scheduler a test reads; `HeadlessHost`'s
 # frames run the UI runtime's own `drive_frame`, whose begin frame polls the
-# owner-local tasks in the same slot — between the vsync tick and `build_scope`.
+# owner-local tasks in the same slot — between the registry tick and `build_scope`.
 # `testing` exposes the scheduler's test probes (`AsyncDriver::set_request_frame`,
 # `is_unlocked`) to every test that links this crate, the scheduler's own
 # integration tests included.

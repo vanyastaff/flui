@@ -1,5 +1,5 @@
 //! [`RenderSliverVariedExtentList`] as a [`LazyMultiBoxRender`], and its view alias
-//! [`SliverVariedExtentList`]: a lazily built list whose items take the extent a delegate
+//! [`LazyVariedExtentList`]: a lazily built list whose items take the extent a delegate
 //! gives each of them.
 
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use flui_semantics::SetSize;
 use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
 use super::sliver_adaptor::{ItemCount, SliverMultiBoxAdaptor};
 
-/// The configuration of a [`SliverVariedExtentList`]: the delegate that gives each item its
+/// The configuration of a [`LazyVariedExtentList`]: the delegate that gives each item its
 /// extent, shared across rebuilds so an unchanged one keeps its identity, and the headers of
 /// the list's sections when their rows stick.
 #[derive(Clone, Debug)]
@@ -39,7 +39,7 @@ impl VariedExtentConfig {
 impl LazyMultiBoxRender for RenderSliverVariedExtentList {
     type Config = VariedExtentConfig;
 
-    const KIND: &'static str = "SliverVariedExtentList";
+    const KIND: &'static str = "LazyVariedExtentList";
 
     fn create(config: &Self::Config, item_count: usize) -> Self {
         let mut list = RenderSliverVariedExtentList::new(Rc::clone(&config.delegate), item_count);
@@ -89,9 +89,9 @@ impl LazyMultiBoxRender for RenderSliverVariedExtentList {
 /// A lazily built list whose items take the extent a delegate gives each of them; see
 /// [`RenderSliverVariedExtentList`] for how much one layout asks of the delegate and when the
 /// scroll extent is exact.
-pub type SliverVariedExtentList = SliverMultiBoxAdaptor<RenderSliverVariedExtentList>;
+pub type LazyVariedExtentList = SliverMultiBoxAdaptor<RenderSliverVariedExtentList>;
 
-impl SliverVariedExtentList {
+impl LazyVariedExtentList {
     /// A list of `item_count` items built on demand by `builder` (`None` past the end), each
     /// laid out at the extent `delegate` gives it.
     #[must_use]

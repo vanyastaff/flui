@@ -6,8 +6,8 @@
 //! across reconfiguration; inner builders observe its published samples.
 //!
 //! Drive them deterministically by wrapping the subtree in a
-//! `flui_view::environment::VsyncScope` over a binding's
-//! [`Vsync`](flui_animation::Vsync); without a scope, newly admitted motion
+//! `flui_view::environment::AnimationRegistryScope` over a binding's
+//! [`AnimationRegistry`](flui_animation::AnimationRegistry); without a scope, newly admitted motion
 //! settles synchronously.
 
 mod animated;

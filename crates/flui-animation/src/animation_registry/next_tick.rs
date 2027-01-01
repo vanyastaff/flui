@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use smallvec::SmallVec;
 
-use super::Vsync;
+use super::AnimationRegistry;
 use crate::TickDemand;
 
 /// Who speaks for the runs of a registry: most often one list that coasts, or none.
 type Demands = SmallVec<[Rc<dyn TickDemand>; 2]>;
 
-/// When the running controllers of a [`Vsync`] want their next tick.
+/// When the running controllers of an [`AnimationRegistry`] want their next tick.
 ///
 /// The order is that of need: of two controllers the greater answer serves both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl NextTick {
     }
 }
 
-impl Vsync {
+impl AnimationRegistry {
     /// When the running controllers here and below want their next tick, which is when a presentation
     /// is to ask for a frame. Nothing under a muted registry wants one.
     ///

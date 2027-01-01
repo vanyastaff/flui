@@ -420,7 +420,7 @@ of its own keeps this rule or leaves its readers with the last answer it notifie
 **Disposal stays silent.** A source disposed mid-run answers `false` and calls no listener:
 ADR-0177 and ADR-0178 stand. Calling the withdrawn value listeners once more was weighed and
 declined. Disposal is reached from the destructors of `AnimatedValue`, `DrivenController` and
-`VsyncRetirement`, the last while the thread unwinds, where an application's listener runs
+`AnimationRegistryRetirement`, the last while the thread unwinds, where an application's listener runs
 against a tree that is being torn down and its panic aborts (ADR-0281); calling only from an
 explicit `dispose()` leaves those paths silent and gives one operation two rules. A statement
 ends at disposal with its reader. A reader's cached motion lives as long as its subscription:

@@ -102,8 +102,8 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   `detach`, so no handle of the batch admits work while a hook unwinds. A panic part-way through a
   relocation's mutation is fatal for that batch and is not rolled back.
 - **The render object never sees a ticker.** `attach` carries the invalidation handle and
-  nothing else: no scheduler, ticker provider or vsync. The owning view creates the
-  `AnimationController`, where every other animated widget reaches its vsync, and passes it to the
+  nothing else: no scheduler, ticker provider or registry. The owning view creates the
+  `AnimationController`, where every other animated widget reaches its registry, and passes it to the
   render object's constructor; the render object treats it as a `Listenable`. `flui-rendering`
   depends on `flui-animation` for the value a `Tracked` field reads (ADR-0521 §6), and on nothing that
   drives one.

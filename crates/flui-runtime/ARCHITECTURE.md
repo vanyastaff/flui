@@ -313,17 +313,17 @@ host.
   `DevicePixelRatio`) after the surface resize, in the same contained step, so
   a resize that panics leaves the ratio as it was. The ratio has one store, an
   `Rc<Cell<DevicePixelRatio>>` that the `PipelineOwner`, its pipeline cell and
-  the presentation's `VsyncDriver` share: paint and the scroll physics read it
+  the presentation's `AnimationRegistryDriver` share: paint and the scroll physics read it
   through the cell without borrowing the owner, and a spring on a length rests
   against it through the registry (ADR-0415 §3). Assembly hands the cell's
-  store to the driver (`VsyncDriver::share_device_pixel_ratio`) once both
+  store to the driver (`AnimationRegistryDriver::share_device_pixel_ratio`) once both
   exist, then writes the window's ratio, or `DevicePixelRatio::ONE` when it
   reports none, through `PresentationState::set_device_pixel_ratio`, which
   writes only the owner (`PipelineOwner::set_device_pixel_ratio`, which also
   republishes semantics); any writer of the owner's ratio reaches the
   registry. `MediaQueryData::device_pixel_ratio` is the media query's
   published copy for widgets, started at assembly's ratio and refreshed by the
-  metrics dispatch. `the_pipeline_and_the_vsync_share_the_presentation_ratio`
+  metrics dispatch. `the_pipeline_and_the_registry_share_the_presentation_ratio`
   holds the pipeline, the registry and the media query together after
   assembly, after a metrics change and after a resize that panics, and
   `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
@@ -361,8 +361,8 @@ host.
   frame's async tasks) → the pipeline and the submit through
   the sink → end frame (both post-frame queues, the UI runtime's owner-local lane
   included). Its clock is read once: that timestamp is the scheduler's
-  frame time projected through each presentation's motion clock before `Vsync`
-  controllers tick (see "`Vsync` controllers tick at the
+  frame time projected through each presentation's motion clock before `AnimationRegistry`
+  controllers tick (see "`AnimationRegistry` controllers tick at the
   frame's timestamp" below).
   Scheduler execution runs through `DriveFrame::drive_frame` (`flui_scheduler::__runtime`, imported by the runtime as `DriveFrame as _`). A wake while
   frames are disabled, or are asked for and do not come
@@ -1009,7 +1009,7 @@ still pending. Pinned by
 `a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame` and
 `a_failed_frame_leaves_a_queued_frames_inputs_to_its_settlement`.
 
-### `Vsync` controllers tick at the frame's timestamp
+### `AnimationRegistry` controllers tick at the frame's timestamp
 
 Playback/debug progression is [ADR-0176](../../docs/adr/ADR-0176-presentation-animation-playback.md).
 Host/application Normal/Preserve policy and rebasing are
@@ -1018,7 +1018,7 @@ feedback consumer is [ADR-0192](../../docs/adr/ADR-0192-accessible-loading-motio
 Registry ownership/topology and notification custody retain their separate
 animation/foundation authorities; clock projection does not create a second driver.
 
-The UI runtime's `Vsync` registry ticks at the timestamp the
+The UI runtime's `AnimationRegistry` ticks at the timestamp the
 pump's `FrameClockSource` returned (`raw_frame_time` reads it for the
 frame's duration, relative to the UI runtime's start), so a controller advances by
 frame time, not by whenever the tick happened to read the wall clock. A frame
@@ -1080,10 +1080,10 @@ owners in two presentations, stops through the public runtime entry and pumps
 past both deadlines. Source evaluation and displayed values stay held; removing
 the stop entry's lifecycle commit fails the same scenario.
 
-### `Vsync` ticks with the pipeline, after the frame's tasks
+### `AnimationRegistry` ticks with the pipeline, after the frame's tasks
 
 Scheduler tickers are retired under ADR-0175, and the scheduler keeps no frame-callback lane
-(ADR-0368). A frame polls its ready async tasks first; the UI runtime's `Vsync` registry is then
+(ADR-0368). A frame polls its ready async tasks first; the UI runtime's `AnimationRegistry` is then
 ticked by `draw_frame_entered` before a new presentation segment, ahead of that segment's build.
 A controller's listener that spawns a task therefore sees it polled at the next frame's begin, not
 this one's. The registry is separate from the animation registry, so a controller has no second
@@ -2225,7 +2225,7 @@ presentation wants of its display's refresh rate and publishes the change; the h
 turns it into a window request.
 
 **Choice:** a presentation is `FrameRateDemand::Active` while an animation runs
-(`vsync` has a running controller, the motion clock is not paused, frames are
+(the animation registry has a running controller, the motion clock is not paused, frames are
 enabled and the presentation is shown) or a pointer is down, and `Idle` after
 neither has held for 250 ms (`FRAME_RATE_HOLD`). The demand is read live at the end
 of every runtime work item, next to the text-sizing frontiers: the clock's

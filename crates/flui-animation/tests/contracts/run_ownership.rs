@@ -8,14 +8,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationSwitch, DrivenController, RepeatMode, RepeatSpec,
-    Simulation, Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationSwitch, DrivenController,
+    RepeatMode, RepeatSpec, Simulation,
 };
 use flui_foundation::{Listenable, Subscription};
 
 fn controller() -> (DrivenController, AnimationController) {
-    let owner =
-        AnimationController::builder(Duration::from_millis(100)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&AnimationRegistry::new()));
     let handle = owner.controller().clone();
     (owner, handle)
 }

@@ -4,10 +4,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
-    Animation, AnimationController, Curve, FrictionSimulation, PlaybackRate, ScreenTime,
-    Simulation, Tolerance, Vsync, curves,
+    Animation, AnimationController, AnimationRegistry, Curve, FrictionSimulation, PlaybackRate,
+    ScreenTime, Simulation, Tolerance, curves,
 };
 
 const STEP: Duration = Duration::from_millis(16);
@@ -189,9 +189,9 @@ impl ScreenTime for Fixed {
 /// ```
 #[test]
 fn a_controller_reads_the_times_of_its_presentation_while_its_clock_runs() {
-    let driver = VsyncDriver::new();
-    let nested = Vsync::new();
-    let _seat = driver.vsync().attach_child(&nested).expect("attached");
+    let driver = AnimationRegistryDriver::new();
+    let nested = AnimationRegistry::new();
+    let _seat = driver.registry().attach_child(&nested).expect("attached");
     let driven = AnimationController::builder(Duration::from_millis(250)).build_on(Some(&nested));
     let run = driven.controller();
     let _ = driver.set_real_time(true);

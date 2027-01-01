@@ -70,7 +70,7 @@ Material's Apple-platform default both use that single copy. Material-only trans
 (fade-forwards, zoom, shared axis, fade through) live in `flui-material`.
 
 **D5 — Reduced motion settles.** The route animation is a controller run like any other, so
-under `MotionPolicy::Reduce` it settles through the `Vsync` walk. Builders do not check the
+under `MotionPolicy::Reduce` it settles through the `AnimationRegistry` walk. Builders do not check the
 policy themselves; one that branches on it must still produce the settled frame.
 
 New items that packages reach go through `flui-sdk` per ADR-0088 §4.

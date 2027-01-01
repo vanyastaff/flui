@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_animation::{AnimationController, DrivenController, RepeatMode};
 use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::Tester;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_widgets::Text;
 
@@ -42,7 +42,7 @@ impl StatefulView for Repeating {
 impl ViewState<Repeating> for RepeatingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.controller
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let controller = self.controller.controller();
         *self.kept.borrow_mut() = Some(controller.clone());

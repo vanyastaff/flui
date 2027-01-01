@@ -642,7 +642,7 @@ fn round_dropped_with_a_dialog_open() {
 /// ([`IN_FLIGHT`]): the tester unmounts the application with that work running, then closes
 /// its window and retires its runtime, which is where an owner's teardown has to let go of
 /// what it accepted; the push's transition is an `AnimationController` on the presentation's
-/// vsync.
+/// animation_registry.
 #[test]
 fn a_material_app_navigated_and_dropped_again_and_again_holds_no_more_heap() {
     let rounds: [(&str, fn()); 4] = [

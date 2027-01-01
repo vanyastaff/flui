@@ -22,7 +22,7 @@ use std::rc::Rc;
 type EndCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 
 use crate::animated::implicitly_animated::MotionBuilder;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::handler::event_callback;
 
 /// Animates its size toward its child's natural size whenever that size
@@ -191,7 +191,10 @@ impl ViewState<AnimatedSize> for AnimatedSizeState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.size.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .size
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "AnimatedSize lost its frame registry");
         }
     }

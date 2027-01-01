@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionOverride, Stagger, StaggerOrigin, curves,
 };
@@ -28,7 +28,7 @@ use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::{Tester, find};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{Animate, AnimateExt, Effect, Effects, Shimmer, Skeleton, Transition, Trigger};
@@ -893,7 +893,7 @@ pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
 /// its frames alone.
 ///
 /// Red-check: answer `Run::sync` with no hold at the phase shown, start a track at the phase `0.0`, or
-/// leave `Vsync::listen_pace` out of `RepeatingMotion::follow`.
+/// leave `AnimationRegistry::listen_pace` out of `RepeatingMotion::follow`.
 /// ```diff
 /// src/animated/repeating_motion.rs
 /// -            failure.contain(|| self.hold(phase));
@@ -910,10 +910,11 @@ pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
 /// ```
 #[test]
 pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     assert!(!driver.set_real_time(true));
-    let view = VsyncScope::new(driver.vsync().clone(), Shimmer::new(two_skeletons()));
+    let view =
+        AnimationRegistryScope::new(driver.registry().clone(), Shimmer::new(two_skeletons()));
     let mut t = mount(view);
     t.pump_for(ms(375));
     assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
@@ -1009,11 +1010,11 @@ pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
 
     // At another rate the tree runs it, and the new period is what its controller repeats.
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let under = |seconds| {
-        VsyncScope::new(
-            driver.vsync().clone(),
+        AnimationRegistryScope::new(
+            driver.registry().clone(),
             Shimmer::new(two_skeletons()).period(Duration::from_secs(seconds)),
         )
     };
@@ -1111,7 +1112,7 @@ impl ViewState<Turning> for TurningState {
 /// ```
 #[test]
 pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_hands() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let _ = driver.set_real_time(true);
     let turn = Rc::new(Turn::default());
@@ -1119,7 +1120,7 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
         period: ms(1_000),
         turn: Rc::clone(&turn),
     };
-    let mut t = mount(VsyncScope::new(driver.vsync().clone(), view));
+    let mut t = mount(AnimationRegistryScope::new(driver.registry().clone(), view));
     t.pump_for(ms(250));
     assert!(turn.on_track.get(), "a track");
 
@@ -1155,14 +1156,14 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
 /// ```
 #[test]
 pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     let _ = driver.set_real_time(true);
     let turn = Rc::new(Turn::default());
     let view = |period| {
         let turn = Rc::clone(&turn);
-        shown(VsyncScope::new(
-            driver.vsync().clone(),
+        shown(AnimationRegistryScope::new(
+            driver.registry().clone(),
             Turning { period, turn },
         ))
     };
@@ -1234,7 +1235,9 @@ fn flat_under_a_disabled_ticker_mode() {
 
 #[test]
 fn flat_without_a_clock() {
-    let mut t = mount(VsyncScope::detached(Shimmer::new(two_skeletons())));
+    let mut t = mount(AnimationRegistryScope::detached(Shimmer::new(
+        two_skeletons(),
+    )));
     assert_flat(&mut t, "no clock");
 }
 

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
     AnimatedValue as DrivenValue, AnimationError, MotionClock, MotionSpec, MotionValue,
     SpringDescription,
@@ -19,7 +19,7 @@ enum Command<T> {
 
 pub(crate) struct AnimatedValue<T: MotionValue + 'static> {
     value: DrivenValue<T>,
-    driver: VsyncDriver,
+    driver: AnimationRegistryDriver,
     clock: MotionClock,
     now: Duration,
     initial: T,
@@ -33,8 +33,8 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     }
 
     pub(crate) fn with_motion(initial: T, motion: MotionSpec) -> Result<Self, AnimationError> {
-        let driver = VsyncDriver::new();
-        let value = DrivenValue::try_new(initial.clone(), motion.clone(), Some(driver.vsync()))?;
+        let driver = AnimationRegistryDriver::new();
+        let value = DrivenValue::try_new(initial.clone(), motion.clone(), Some(driver.registry()))?;
         Ok(Self {
             value,
             driver,

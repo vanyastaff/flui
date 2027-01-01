@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, ConstantAnimation, Curve, CurvedAnimation,
-    DrivenController, ProxyAnimation, StatusObserver, Vsync,
+    Animation, AnimationController, AnimationRegistry, AnimationStatus, ConstantAnimation, Curve,
+    CurvedAnimation, DrivenController, ProxyAnimation, StatusObserver,
 };
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{
@@ -49,8 +49,8 @@ const CHILD: Size = Size::new(40.0, 40.0);
 
 /// A controller on a clock of its own, driven by `tick_at`, and its owner.
 fn controller(value: f64) -> (DrivenController, AnimationController) {
-    let owner =
-        AnimationController::builder(Duration::from_millis(100)).build_on(Some(&Vsync::new()));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&AnimationRegistry::new()));
     let handle = owner.controller().clone();
     handle.set_value(value).expect("no build is running");
     (owner, handle)

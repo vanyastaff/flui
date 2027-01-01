@@ -3,19 +3,19 @@
 use crate::animated_value::AnimatedValue;
 use crate::animation::Terminal;
 use crate::driven::DrivenRetirement;
-use crate::{DrivenController, MotionValue, Vsync, VsyncRegistrationError};
+use crate::{AnimationRegistrationError, AnimationRegistry, DrivenController, MotionValue};
 use flui_foundation::panic::PanicRecovery;
 
 struct Binding<'owners> {
     owner: &'owners mut DrivenController,
-    registry: Terminal<Option<Vsync>>,
+    registry: Terminal<Option<AnimationRegistry>>,
 }
 
 /// Coordinates registry migration of independently owned property motion.
 /// Every owner's seat and clock state commit before the first wake or settle
 /// callback. Registration exhaustion releases that owner's old seat and
 /// settles it unbound, retaining the individual owner's migration contract.
-pub struct VsyncUpdate<'owners> {
+pub struct AnimationRegistryUpdate<'owners> {
     bindings: Vec<Binding<'owners>>,
 }
 
@@ -26,22 +26,22 @@ pub struct VsyncUpdate<'owners> {
 /// this value also finishes delivery; during unwind it preserves the incoming
 /// failure while completing the accepted tail.
 #[must_use = "publish the committed migration after restoring owner storage"]
-pub struct VsyncPublication {
+pub struct AnimationRegistryPublication {
     recovery: Option<PanicRecovery>,
     publications: Vec<Terminal<DrivenRetirement>>,
-    registries: Vec<Terminal<Option<Vsync>>>,
-    result: Result<(), VsyncRegistrationError>,
+    registries: Vec<Terminal<Option<AnimationRegistry>>>,
+    result: Result<(), AnimationRegistrationError>,
 }
 
-impl std::fmt::Debug for VsyncPublication {
+impl std::fmt::Debug for AnimationRegistryPublication {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VsyncPublication")
+            .debug_struct("AnimationRegistryPublication")
             .finish_non_exhaustive()
     }
 }
 
-impl VsyncPublication {
+impl AnimationRegistryPublication {
     /// Deliver every committed wake and settlement, preserving the first failure
     /// while completing the accepted tail and retiring outgoing registries.
     ///
@@ -51,7 +51,7 @@ impl VsyncPublication {
     /// # Panics
     /// Propagates the first preparation or delivery panic after the accepted
     /// delivery tail finishes. During incoming unwind, drop preserves that failure.
-    pub fn publish(mut self) -> Result<(), VsyncRegistrationError> {
+    pub fn publish(mut self) -> Result<(), AnimationRegistrationError> {
         self.deliver();
         self.recovery
             .take()
@@ -74,7 +74,7 @@ impl VsyncPublication {
     }
 }
 
-impl Drop for VsyncPublication {
+impl Drop for AnimationRegistryPublication {
     fn drop(&mut self) {
         if self.recovery.is_none() {
             return;
@@ -93,15 +93,15 @@ impl Drop for VsyncPublication {
     }
 }
 
-impl std::fmt::Debug for VsyncUpdate<'_> {
+impl std::fmt::Debug for AnimationRegistryUpdate<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VsyncUpdate")
+            .debug_struct("AnimationRegistryUpdate")
             .finish_non_exhaustive()
     }
 }
 
-impl<'owners> VsyncUpdate<'owners> {
+impl<'owners> AnimationRegistryUpdate<'owners> {
     /// Move all staged owners, then deliver their wakes and unbound settles.
     /// Failures in delivery keep the first failure and complete the accepted
     /// tail before propagating. No owner stays on its former registry.
@@ -109,14 +109,14 @@ impl<'owners> VsyncUpdate<'owners> {
     /// # Errors
     /// Returns the first registration refusal after processing every owner.
     /// Failed registrations settle unbound; successful ones use their new clock.
-    pub fn run(action: impl FnOnce(&mut Self)) -> Result<(), VsyncRegistrationError> {
+    pub fn run(action: impl FnOnce(&mut Self)) -> Result<(), AnimationRegistrationError> {
         Self::prepare(action).publish()
     }
 
     /// Commit all staged registrations without invoking wake or settlement hooks.
     /// The returned publication owns delivery and retirement without borrowing
     /// the controllers, allowing their owner storage to be restored first.
-    pub fn prepare(action: impl FnOnce(&mut Self)) -> VsyncPublication {
+    pub fn prepare(action: impl FnOnce(&mut Self)) -> AnimationRegistryPublication {
         let mut recovery = PanicRecovery::new();
         let mut update = Self {
             bindings: Vec::new(),
@@ -137,7 +137,7 @@ impl<'owners> VsyncUpdate<'owners> {
                 }
             });
         }
-        VsyncPublication {
+        AnimationRegistryPublication {
             recovery: Some(recovery),
             publications,
             registries: update
@@ -154,7 +154,7 @@ impl<'owners> VsyncUpdate<'owners> {
     pub fn rebind<T: MotionValue + 'static>(
         &mut self,
         owner: &'owners mut AnimatedValue<T>,
-        registry: Option<&Vsync>,
+        registry: Option<&AnimationRegistry>,
     ) {
         self.rebind_controller(owner.driven_mut(), registry);
     }
@@ -164,7 +164,7 @@ impl<'owners> VsyncUpdate<'owners> {
     pub fn rebind_controller(
         &mut self,
         owner: &'owners mut DrivenController,
-        registry: Option<&Vsync>,
+        registry: Option<&AnimationRegistry>,
     ) {
         self.bindings.push(Binding {
             owner,

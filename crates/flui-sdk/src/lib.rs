@@ -46,7 +46,7 @@ extern crate self as flui_sdk;
 ///
 /// A glob module rather than a whole-crate alias, so that it can shadow
 /// `flui_animation::__runtime`, the frame driver's seam (ADR-0382), which is
-/// not package-author surface: a package receives a `Vsync` handle from its
+/// not package-author surface: a package receives an `AnimationRegistry` handle from its
 /// tree and never ticks or closes a registry.
 ///
 /// `tests/ui/sdk_animation_runtime_is_private.rs` pins the diagnostic (`tests/compiler_guards.rs`).

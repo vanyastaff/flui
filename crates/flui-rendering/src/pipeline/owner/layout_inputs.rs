@@ -242,7 +242,7 @@ impl PipelineOwner {
     ///
     /// Writes the presentation's one store of its ratio (ADR-0415 §3): the
     /// [`PipelineCell`](super::PipelineCell) holding this owner and the
-    /// presentation's vsync driver read the value written here. The runtime
+    /// presentation's animation registry driver read the value written here. The runtime
     /// calls it at assembly and on each metrics change. The ratio is a
     /// [`DevicePixelRatio`], so it is in the range a screen can have by its
     /// type, and the pipeline only ever holds a ratio that type admitted (or

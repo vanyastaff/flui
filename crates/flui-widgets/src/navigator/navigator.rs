@@ -49,8 +49,8 @@ use flui_view::prelude::*;
 
 use super::awaited_result::LeavingResult;
 use super::binding::{
-    PopPacing, RouteBinding, RouteCommand, RouteRegistries, RouteVsync, TransitionGroup,
-    TransitionOwner, TransitionPeer,
+    PopPacing, RouteAnimationRegistry, RouteBinding, RouteCommand, RouteRegistries,
+    TransitionGroup, TransitionOwner, TransitionPeer,
 };
 use super::hero::{HeroRegistry, HeroScope, NestedHeroSource};
 use super::hero_controller::HeroController;
@@ -72,7 +72,7 @@ use crate::animated::TickerMode;
 use crate::interaction::hidden_scope::HiddenScope;
 
 use crate::{Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use smallvec::SmallVec;
 
 // A child module, so the admission rules and the `Router`'s doors can reach
@@ -140,9 +140,9 @@ struct NavigatorShared {
     registries: super::lifecycle::Terminal<Rc<RouteRegistries>>,
 
     /// The clock this navigator's route transitions register with.
-    /// Resolved from an ambient `VsyncScope` in `init_state`; `None` when there is
+    /// Resolved from an ambient `AnimationRegistryScope` in `init_state`; `None` when there is
     /// none, in which case each controller falls back to its own wall-clock ticker.
-    vsync: super::lifecycle::Terminal<RouteVsync>,
+    animation_registry: super::lifecycle::Terminal<RouteAnimationRegistry>,
 
     /// The binding's post-frame capability and render tree, both read **once** from
     /// `NavigatorState::init_state` — a lifecycle hook, since only `LifecycleContext`
@@ -267,7 +267,7 @@ impl Drop for NavigatorShared {
         let history = self.history.withdraw();
         let overlay = self.overlay.withdraw();
         let registries = self.registries.withdraw();
-        let vsync = self.vsync.withdraw();
+        let animation_registry = self.animation_registry.withdraw();
         let post_frame = super::lifecycle::Terminal::new(self.post_frame.get_mut().take());
         let render_tree = super::lifecycle::Terminal::new(self.render_tree.get_mut().take());
         self.observers_attached.set(false);
@@ -286,7 +286,7 @@ impl Drop for NavigatorShared {
             history,
             overlay,
             registries,
-            vsync,
+            animation_registry,
             post_frame,
             render_tree,
             observers,
@@ -379,8 +379,8 @@ fn terminal_binding_authority_is_closed_before_route_retirement() {
 }
 
 impl NavigatorShared {
-    fn rebind_clock(&self, current: Option<flui_animation::Vsync>) {
-        let unchanged = match (&*self.vsync.borrow(), &current) {
+    fn rebind_clock(&self, current: Option<flui_animation::AnimationRegistry>) {
+        let unchanged = match (&*self.animation_registry.borrow(), &current) {
             (Some(old), Some(new)) => old.is_same(new),
             (None, None) => true,
             _ => false,
@@ -388,7 +388,7 @@ impl NavigatorShared {
         if unchanged {
             return;
         }
-        let outgoing = std::mem::replace(&mut *self.vsync.borrow_mut(), current);
+        let outgoing = std::mem::replace(&mut *self.animation_registry.borrow_mut(), current);
         let mut peers: Vec<_> = self
             .registries
             .peers
@@ -399,7 +399,7 @@ impl NavigatorShared {
         peers.sort_short_by_key(|(id, _)| *id);
         let mut failure = flui_foundation::panic::FirstPanic::new();
         for (_, owner) in peers {
-            let current = self.vsync.borrow().clone();
+            let current = self.animation_registry.borrow().clone();
             failure.contain(|| {
                 if let Some(owner) = owner.upgrade() {
                     owner.rebind_clock(current.as_ref());
@@ -1070,7 +1070,7 @@ impl NavigatorHandle {
         let shared = Rc::new(NavigatorShared {
             history: super::lifecycle::Terminal::new(RefCell::new(RouteHistory::new())),
             overlay: super::lifecycle::Terminal::new(OverlayHandle::new()),
-            vsync: super::lifecycle::Terminal::new(Rc::new(RefCell::new(None))),
+            animation_registry: super::lifecycle::Terminal::new(Rc::new(RefCell::new(None))),
             registries: super::lifecycle::Terminal::new(Rc::new(RouteRegistries::new())),
             post_frame: RefCell::new(None),
             render_tree: RefCell::new(None),
@@ -1329,7 +1329,7 @@ impl NavigatorHandle {
                     shared.pump_route_commands();
                 }
             }),
-            Rc::clone(&self.shared.vsync),
+            Rc::clone(&self.shared.animation_registry),
             self.shared.registries.clone(),
         )
     }
@@ -2560,7 +2560,8 @@ impl ViewState<Navigator> for NavigatorState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.enter_shared();
         self.place_in_back_descent(ctx);
-        self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
+        self.shared
+            .rebind_clock(AnimationRegistryScope::maybe_of(ctx));
 
         // Both are *lifecycle-only* acquisitions: a `HeroController`
         // fires them from a post-frame callback, never from a frame phase.
@@ -2691,7 +2692,8 @@ impl ViewState<Navigator> for NavigatorState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.place_in_back_descent(ctx);
-        self.shared.rebind_clock(VsyncScope::maybe_of(ctx));
+        self.shared
+            .rebind_clock(AnimationRegistryScope::maybe_of(ctx));
         // Reaches routes installed from now on; a route already installed
         // keeps the transition it adopted (ADR-0221 D2). The outgoing hooks
         // retire first, so a route pushed while a builder's durations are read

@@ -70,9 +70,9 @@ flui-assets = { workspace = true, optional = true }
 # The UI runtime core (ADR-0083 move 4): the widget tree a presentation hosts
 # (`WidgetsBinding`, `GlobalKeyScope`; `flui_view::__runtime` is the seam a
 # UI runtime drives it through), its render pipeline, the UI runtime-owned scheduler,
-# the vsync the root's animations tick on, and the root wrappers the UI runtime
+# the registry the root's animations tick on, and the root wrappers the UI runtime
 # installs above every root widget (`FocusTreeRoot`, `GestureArenaScope`,
-# `VsyncScope`).
+# `AnimationRegistryScope`).
 flui-view = { workspace = true }
 flui-rendering = { workspace = true }
 flui-scheduler = { workspace = true }

@@ -3,7 +3,10 @@
 
 use std::rc::Rc;
 
-use flui_animation::{AnimatedValueView, Animation, MotionSpec, MotionUpdate, Vsync, VsyncUpdate};
+use flui_animation::{
+    AnimatedValueView, Animation, AnimationRegistry, AnimationRegistryUpdate, MotionSpec,
+    MotionUpdate,
+};
 use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
@@ -12,7 +15,7 @@ use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::PropertyMotion;
 use crate::{AnimatedBuilder, Positioned};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// The six placement properties, in the order they are staged.
 const LABELS: [&str; 6] = [
@@ -129,7 +132,7 @@ impl std::fmt::Debug for AnimatedPositioned {
 pub struct AnimatedPositionedState {
     properties: [PropertyMotion<LogicalLength>; 6],
     notifications: Rc<ChangeNotifier>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     child: BoxedView,
 }
 
@@ -163,7 +166,7 @@ impl StatefulView for AnimatedPositioned {
         AnimatedPositionedState {
             properties,
             notifications,
-            vsync: None,
+            animation_registry: None,
             child: self.child.clone(),
         }
     }
@@ -171,10 +174,10 @@ impl StatefulView for AnimatedPositioned {
 
 impl ViewState<AnimatedPositioned> for AnimatedPositionedState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        if let Err(error) = VsyncUpdate::run(|update| {
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for property in &mut self.properties {
-                property.stage_binding(update, self.vsync.as_ref());
+                property.stage_binding(update, self.animation_registry.as_ref());
             }
         }) {
             tracing::error!(%error, "placement animation has no clock");
@@ -235,7 +238,7 @@ impl ViewState<AnimatedPositioned> for AnimatedPositionedState {
                         target.map(LogicalLength),
                         new_view.motion.clone(),
                         &self.notifications,
-                        self.vsync.as_ref(),
+                        self.animation_registry.as_ref(),
                     )? {
                         relays.borrow_mut().push(staged);
                     }

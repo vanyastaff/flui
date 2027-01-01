@@ -17,7 +17,7 @@ use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{
     EmulatedSettings, Motion, TestError, TestWindow, Tester, WindowSpec, find,
 };
-use flui_view::environment::{MediaQuery, VsyncScope};
+use flui_view::environment::{AnimationRegistryScope, MediaQuery};
 use flui_view::prelude::*;
 use flui_widgets::{
     Align, AnimatedPadding, GestureCommand, Intent, MenuAnchor, MenuStyle, MotionBuilder as _,
@@ -189,7 +189,7 @@ impl StatefulView for Restless {
 impl ViewState<Restless> for RestlessState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.controller
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let _ = self.controller.controller().repeat(RepeatMode::Restart);
     }

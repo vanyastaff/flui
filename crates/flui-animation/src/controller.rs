@@ -136,7 +136,7 @@ enum ControllerDelivery {
     Status(AnimationStatus, SmallVec<[ListenerId; 4]>),
     Run(Terminal<RunDelivery>),
     Retire(RetiredSources),
-    RetireRegistry(Terminal<crate::Vsync>),
+    RetireRegistry(Terminal<crate::AnimationRegistry>),
     RetireOwned(Terminal<RetirementAction>),
 }
 
@@ -183,8 +183,8 @@ impl NonFiniteOutcome {
     }
 }
 
-/// Snapshot for [`Vsync`](crate::vsync::Vsync)'s per-frame walk, collected
-/// under one shared controller borrow. Run identity, playback and motion
+/// Snapshot for [`AnimationRegistry`](crate::animation_registry::AnimationRegistry)'s per-frame
+/// walk, collected under one shared controller borrow. Run identity, playback and motion
 /// policy are inspected together before the registry chooses a sample.
 pub(crate) struct WalkProbe {
     /// The controller's [`AnimationController::run_generation`] at the time
@@ -225,9 +225,9 @@ pub(crate) enum RunStart {
 ///
 /// Manual controllers accept elapsed [`Duration`] through [`Self::tick_at`].
 /// A [`DrivenController`](crate::DrivenController) receives samples from its
-/// presentation's [`Vsync`](crate::Vsync) and [`MotionClock`](crate::MotionClock).
-/// Playback-rate changes preserve sampled local time. Each fresh run starts
-/// its own timeline at zero; repeat phase derives from elapsed time rather
+/// presentation's [`AnimationRegistry`](crate::AnimationRegistry) and
+/// [`MotionClock`](crate::MotionClock). Playback-rate changes preserve sampled local time. Each
+/// fresh run starts its own timeline at zero; repeat phase derives from elapsed time rather
 /// than incremental cycle bookkeeping.
 ///
 /// # Ownership
@@ -308,7 +308,7 @@ struct AnimationControllerInner {
     ownership_unheard: bool,
     #[cfg(feature = "diagnostics")]
     diagnostics: diagnostics::ControllerDiagnostics,
-    frame_routes: SmallVec<[crate::VsyncRegistration; 1]>,
+    frame_routes: SmallVec<[crate::AnimationRegistration; 1]>,
 
     /// Current run direction.
     direction: AnimationDirection,
@@ -443,15 +443,15 @@ impl AnimationController {
     }
 
     /// The device pixel ratio of the registry this controller ticks on
-    /// ([`Vsync::device_pixel_ratio`](crate::Vsync::device_pixel_ratio)), or
-    /// [`DevicePixelRatio::ONE`] on none.
+    /// ([`AnimationRegistry::device_pixel_ratio`](crate::AnimationRegistry::device_pixel_ratio)),
+    /// or [`DevicePixelRatio::ONE`] on none.
     pub(crate) fn device_pixel_ratio(&self) -> DevicePixelRatio {
         let registry = self
             .inner
             .borrow()
             .frame_routes
             .iter()
-            .find_map(crate::VsyncRegistration::registry);
+            .find_map(crate::AnimationRegistration::registry);
         registry.map_or(DevicePixelRatio::ONE, |registry| {
             registry.device_pixel_ratio()
         })
@@ -466,13 +466,14 @@ impl AnimationController {
             .borrow()
             .frame_routes
             .iter()
-            .find_map(crate::VsyncRegistration::registry)?;
+            .find_map(crate::AnimationRegistration::registry)?;
         Some(registry.frame())
     }
 
     /// The times of the presentation this controller's registry ticks for
-    /// ([`Vsync::screen_time`](crate::Vsync::screen_time)), while its runs move with the clock those are
-    /// on ([`Vsync::runs_in_real_time`](crate::Vsync::runs_in_real_time)).
+    /// ([`AnimationRegistry::screen_time`](crate::AnimationRegistry::screen_time)), while its runs
+    /// move with the clock those are on
+    /// ([`AnimationRegistry::runs_in_real_time`](crate::AnimationRegistry::runs_in_real_time)).
     #[must_use]
     pub fn screen_time(&self) -> Option<Rc<dyn crate::ScreenTime>> {
         let registry = self
@@ -480,7 +481,7 @@ impl AnimationController {
             .borrow()
             .frame_routes
             .iter()
-            .find_map(crate::VsyncRegistration::registry)?;
+            .find_map(crate::AnimationRegistration::registry)?;
         if registry.runs_in_real_time() {
             registry.screen_time()
         } else {
@@ -488,13 +489,13 @@ impl AnimationController {
         }
     }
 
-    pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {
+    pub(crate) fn add_frame_route(&self, route: crate::AnimationRegistration) {
         let mut inner = self.inner.borrow_mut();
         inner.frame_routes.retain(|route| route.owner_is_alive());
         inner.frame_routes.push(route);
     }
 
-    pub(crate) fn remove_frame_route(&self, route: &crate::VsyncRegistration) {
+    pub(crate) fn remove_frame_route(&self, route: &crate::AnimationRegistration) {
         self.inner
             .borrow_mut()
             .frame_routes
@@ -655,8 +656,9 @@ impl AnimationController {
         self.inner.borrow().run_generation
     }
 
-    /// One-borrow snapshot for [`Vsync`](crate::vsync::Vsync)'s per-frame walk —
-    /// see [`WalkProbe`]'s own doc for the perf rationale.
+    /// One-borrow snapshot for
+    /// [`AnimationRegistry`](crate::animation_registry::AnimationRegistry)'s per-frame walk, see
+    /// [`WalkProbe`]'s own doc for the perf rationale.
     ///
     /// `live_running` is `!disposed && run.is_some()` — **not**
     /// `status.is_directional()`, which is the wrong "is a run installed"
@@ -668,7 +670,7 @@ impl AnimationController {
     ///   status at an interior value
     ///   ([`settled_status_keep_direction`](AnimationControllerInner::settled_status_keep_direction))
     ///   even though it already called `stop_running()` and cleared
-    ///   `run`. A `Vsync`-driven controller that receives a
+    ///   `run`. An `AnimationRegistry`-driven controller that receives a
     ///   `set_value` mid-run would otherwise still read `status.is_directional()
     ///   == true`, and the NEXT `tick_all` would recompute its value from
     ///   the stale, already-stopped run's `start_value`/`target_value`,
@@ -681,8 +683,9 @@ impl AnimationController {
     /// `!disposed` this way is also what keeps a disposed-but-not-yet-
     /// unregistered controller from ticking (via
     /// [`tick_at`](Self::tick_at)) or keeping
-    /// [`Vsync::has_running`](crate::vsync::Vsync::has_running) reporting
-    /// `true`, holding the frame loop open forever.
+    ///
+    ///
+    /// [`AnimationRegistry::has_running`](crate::animation_registry::AnimationRegistry::has_running) reporting `true`, holding the frame loop open forever.
     #[must_use]
     pub(crate) fn walk_probe(&self) -> WalkProbe {
         let inner = self.inner.borrow();

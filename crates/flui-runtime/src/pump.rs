@@ -9,8 +9,8 @@
 ///
 /// Read once per pump and handed to the scheduler's begin frame (its frame
 /// timing, and the timestamp every transient and post-frame callback
-/// receives) and to the UI runtime's `Vsync` tick, so `Vsync` controllers advance
-/// on the frame's clock rather than on whenever the tick read the wall clock.
+/// receives) and to the UI runtime's `AnimationRegistry` tick, so `AnimationRegistry` controllers
+/// advance on the frame's clock rather than on whenever the tick read the wall clock.
 ///
 /// Each presentation projects this timestamp through its `MotionClock` before
 /// sampling its controllers with a typed `FrameTick`.
@@ -32,7 +32,7 @@ impl FrameClockSource for SampledClock {
 
 /// The workspace's one virtual clock, [`flui_foundation::ManualClock`], is
 /// also a pump's frame clock: a test advances it by hand, so a pump's frame
-/// timestamp — and every `Vsync` controller ticked at it — is a value the
+/// timestamp, and every `AnimationRegistry` controller ticked at it, is a value the
 /// test controls rather than whatever the wall clock read. It is the clock
 /// `flui-testing`'s headless binding already drives its gesture-arena
 /// deadlines from, so a driver that pumps a UI runtime off the same handle keeps

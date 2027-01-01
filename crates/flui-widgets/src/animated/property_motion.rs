@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use flui_animation::{
-    AnimatedValue, AnimatedValueView, AnimationError, MotionSpec, MotionUpdate, MotionValue, Vsync,
-    VsyncUpdate,
+    AnimatedValue, AnimatedValueView, AnimationError, AnimationRegistry, AnimationRegistryUpdate,
+    MotionSpec, MotionUpdate, MotionValue,
 };
 use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 
@@ -15,11 +15,11 @@ pub(super) fn observed_property<T: MotionValue + 'static>(
     initial: T,
     motion: MotionSpec,
     notifications: &Rc<ChangeNotifier>,
-    vsync: Option<&Vsync>,
+    animation_registry: Option<&AnimationRegistry>,
 ) -> Result<(AnimatedValue<T>, flui_foundation::Subscription), AnimationError> {
     let owner = AnimatedValue::builder(initial, motion)
         .debug_label(label)
-        .build_on(vsync)?;
+        .build_on(animation_registry)?;
     let relay = relay_to(notifications, &owner.animation());
     Ok((owner, relay))
 }
@@ -67,10 +67,12 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
         initial: Option<T>,
         motion: MotionSpec,
         notifications: &Rc<ChangeNotifier>,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Self, AnimationError> {
         let (owner, relay) = initial
-            .map(|initial| observed_property(label, initial, motion, notifications, vsync))
+            .map(|initial| {
+                observed_property(label, initial, motion, notifications, animation_registry)
+            })
             .transpose()?
             .map_or_else(|| (None, None), |(owner, relay)| (Some(owner), Some(relay)));
         Ok(Self {
@@ -82,11 +84,11 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
 
     pub(super) fn stage_binding<'owners>(
         &'owners mut self,
-        update: &mut VsyncUpdate<'owners>,
-        vsync: Option<&Vsync>,
+        update: &mut AnimationRegistryUpdate<'owners>,
+        animation_registry: Option<&AnimationRegistry>,
     ) {
         if let Some(owner) = &mut self.owner {
-            update.rebind(owner, vsync);
+            update.rebind(owner, animation_registry);
         }
     }
 
@@ -96,7 +98,7 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
         target: Option<T>,
         motion: MotionSpec,
         notifications: &Rc<ChangeNotifier>,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Option<StagedRelay<'owners>>, AnimationError> {
         let label = self.label;
         let staged = match (&mut self.owner, target) {
@@ -106,7 +108,13 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
             }
             (owner @ None, Some(target)) => {
                 // Appearing properties have no previous value to interpolate.
-                let mut next = Self::try_new(label, Some(target), motion, notifications, vsync)?;
+                let mut next = Self::try_new(
+                    label,
+                    Some(target),
+                    motion,
+                    notifications,
+                    animation_registry,
+                )?;
                 update.replace(owner, next.owner);
                 Some(StagedRelay {
                     slot: &mut self.relay,

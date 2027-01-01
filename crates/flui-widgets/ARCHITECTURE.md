@@ -72,7 +72,7 @@ into one module.
 
 `motion` sits in a layer of its own directly above `animated`: `Animate`
 composes the explicit transitions (`transitions`) and binds its progress to the
-ambient `VsyncScope` (`flui_view::environment`); nothing below names an effect, and the
+ambient `AnimationRegistryScope` (`flui_view::environment`); nothing below names an effect, and the
 widgets that will play a `Transition` per child (a switcher, a list) sit above
 it. `Shimmer` and `Skeleton` live in `motion` too: the shimmer effect and the
 placeholders share one band, and the shimmer binds its phase the same way.
@@ -763,7 +763,7 @@ whatever icon view a destination holds.
 
 ### Grouped animation ownership
 
-Switcher transfers all current and outgoing controller seats in one Vsync update
+Switcher transfers all current and outgoing controller seats in one AnimationRegistry update
 before exposing migration to callbacks. `switching_entries_finish_migration_before_a_wake_failure`
 observes the committed registrations inside a failing wake and verifies disposal
 of the faulted lifecycle actor followed by a fresh working cross-fade.
@@ -815,7 +815,7 @@ withdrawal on unmount. `non_finite_container_targets_preserve_the_last_admitted_
 pins initial omission and delivery of previously admitted size goals after refusal.
 
 `AnimatedAlign` owns alignment and optional factor motion independently. Each
-property uses typed `AnimatedValue` components under the presentation's Vsync;
+property uses typed `AnimatedValue` components under the presentation's AnimationRegistry;
 one weakly connected notification channel dirties its inner `AnimatedBuilder`.
 Retargeting alignment does not restart a factor's run or extend its deadline.
 Present factors preserve their physical velocities; appearing and disappearing
@@ -846,7 +846,7 @@ motion and take only the builder.
 
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
-ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
+ambient `AnimationRegistryScope` in `did_change_dependencies`, and the render object holds
 a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
 frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
@@ -865,7 +865,7 @@ animation at the new target and states the whole run from the value shown, its v
 motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
 time, so the tree builds and paints nothing while the child moves. It asks for that at each new
 target: in a tree with no runtime, under a curve that is no single cubic, and where a run does not
-move with the frame clock (`Vsync::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
+move with the frame clock (`AnimationRegistry::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
 motion clock at another rate) the animation runs instead. Both follow the retarget rules above by one function
 (`flui_animation::__runtime::Underway::turn`), the shortened reversal and the deadline a curve-only
 change keeps included, and so does a run that passes from one to the other; an animation that takes
@@ -2617,14 +2617,14 @@ replacement position. Ordinary same-position rebuild retains the contact.
 `replacing_a_scroll_position_cancels_its_contact_and_recovers` checks Up/Cancel
 and fresh-contact recovery.
 
-The gesture inertia drivers in `Scrollable` and `InteractiveViewer` depend on the ambient `VsyncScope` during lifecycle hooks.
+The gesture inertia drivers in `Scrollable` and `InteractiveViewer` depend on the ambient `AnimationRegistryScope` during lifecycle hooks.
 Same registry identity preserves motion. `Scrollable` transfers an accepted
 trajectory between live registries without cancelling it. Losing its clock stops
 at the sampled position before rebinding, preventing unbound settlement from
 jumping the scroll position. Viewer clock replacement retires its old
 trajectory before rebinding its `DrivenController` owner.
 Admitted contacts keep their gesture profile. The public row
-`replacing_vsync_releases_old_seats_and_drives_fresh_contacts` observes retired
+`replacing_the_registry_releases_old_seats_and_drives_fresh_contacts` observes retired
 clock immobility and fresh motion on the new clock. Viewer stops at a boundary
 only when containment refuses proposed displacement; a repeated accepted frame
 sample preserves the trajectory. `a_repeated_frame_does_not_cancel_viewer_inertia`
@@ -2675,7 +2675,7 @@ before the target of a notch or the sequence changes, so one that panics or answ
 moves nothing.
 
 This is an authored local default. There is no wired `SystemPreferences` or
-duration-scale producer supplying this scroll policy. Ambient vsync remains
+duration-scale producer supplying this scroll policy. The ambient registry remains
 required for animated progress. Public rows
 `notched_wheel_accumulates_distance_and_eases_out_in_150ms`,
 `precise_and_unknown_wheels_interrupt_synthetic_motion_once`,
@@ -2746,7 +2746,7 @@ observes both reasons and a subsequent contact.
 
 `Scrollable` excludes measured velocity on cancellation. In-range cancellation
 ends activity and resets direction to idle; overscroll uses zero-impulse physics
-recovery, with the existing ambient-vsync requirement. Public rows
+recovery, with the existing ambient-registry requirement. Public rows
 `cancelling_an_in_range_scroll_ends_activity_without_coasting` and
 `cancelling_bouncing_overscroll_settles_without_release_velocity` advance virtual
 frames and then perform a new gesture.
@@ -3195,7 +3195,7 @@ keeps its own overscroll. The cause check is the contract's (participants
 decide by cause, ADR-0209 §2): no leaf offers a non-drag remainder past its
 start today, so it guards a future source rather than a present one.
 `released` decides once per contact: at least the threshold refreshes,
-anything less settles back over 200 ms on the ambient `VsyncScope` (at once
+anything less settles back over 200 ms on the ambient `AnimationRegistryScope` (at once
 without a clock); a sequence that ends without a
 release — cancelled, given to another gesture, preempted — settles back and
 refreshes nothing.
@@ -3261,7 +3261,7 @@ live, at the velocity of the release that ended the last one, unless that one en
 viewport of that length, so `PageSnap::new(ViewportFraction::FULL)` rests on either end. Settles share the
 scroll owner's snap spring (`settle_spring`, `snap_target`) and run on an unbounded
 controller whose value is the collapse offset; user input stops them; without a
-`VsyncScope` a settle jumps to where it would rest.
+`AnimationRegistryScope` a settle jumps to where it would rest.
 
 For assistive technology the header is a labelled `Banner` landmark. ARIA admits
 `aria-expanded` on controls only, so the banner has no expanded state: its `ScrollUp`
@@ -3576,7 +3576,7 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   children before it changes any state, then edits the roster at once: an
   expansion inserts the node's visible descendants, a collapse keeps them until
   its block's animation settles. A second toggle while the block animates turns
-  its clock back from where it is. Without a duration, or without a `Vsync`
+  its clock back from where it is. Without a duration, or without an `AnimationRegistry`
   above the tree, a toggle changes the rows at once. Under the platform's
   reduced-motion policy it does too: a block's clock is an
   `AnimationController` of `AnimationBehavior::Normal`, which the motion clock
@@ -3837,7 +3837,7 @@ never shared with a later entry. `OverlayEntry::try_new` reports the refusal as
 
 ### The navigator owns its frame clock, route identities and retirement order
 
-The mounted navigator acquires its frame registry through `VsyncScope::maybe_of`
+The mounted navigator acquires its frame registry through `AnimationRegistryScope::maybe_of`
 during lifecycle initialization and dependency changes. Each transition peer
 publishes a weak callback to its route-owned `DrivenController`. The navigator
 commits the clock and snapshots those callbacks before invoking them, outside
@@ -4982,7 +4982,7 @@ and its tests import the types from there, and package authors reach them as
 the SDK's `flui_sdk::view::environment`. `flui_widgets` owns no presentation-data
 module: the `app` module provides the shell and `SafeArea`, not the source of
 inherited presentation data. The gesture arena and the shared frame registry
-(`GestureArenaScope`, `VsyncScope`) live there too, for the same reason: they
+(`GestureArenaScope`, `AnimationRegistryScope`) live there too, for the same reason: they
 are views the presentation installs, not catalog widgets. Field-specific
 dependency behavior is pinned by `a_size_only_change_rebuilds_size_and_whole_readers_only`.
 

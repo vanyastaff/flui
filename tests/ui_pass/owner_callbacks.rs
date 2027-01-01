@@ -4,32 +4,32 @@ use std::{
     time::Duration,
 };
 
-use flui::animation::{Animation, AnimationController, AnimationStatus, Vsync};
+use flui::animation::{Animation, AnimationController, AnimationStatus, AnimationRegistry};
 use flui::foundation::ChangeNotifier;
 use flui::prelude::{BuildContext, IntoView, StatefulView, ViewState};
 use flui::scheduler::{FrameWaker, PostFrameHandle, UpdateScheduler};
-use flui::view::{LifecycleContext, environment::VsyncScope};
+use flui::view::{LifecycleContext, environment::AnimationRegistryScope};
 use flui::widgets::SizedBox;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 fn require_thread_spawnable<T: Send + Sync + 'static>(_: T) {}
 
 #[derive(Clone, StatefulView)]
-struct CaptureVsync(Rc<RefCell<Option<Vsync>>>);
+struct CaptureRegistry(Rc<RefCell<Option<AnimationRegistry>>>);
 
-struct CaptureVsyncState;
+struct CaptureRegistryState;
 
-impl StatefulView for CaptureVsync {
-    type State = CaptureVsyncState;
+impl StatefulView for CaptureRegistry {
+    type State = CaptureRegistryState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        *self.0.borrow_mut() = VsyncScope::maybe_of(ctx);
-        CaptureVsyncState
+        *self.0.borrow_mut() = AnimationRegistryScope::maybe_of(ctx);
+        CaptureRegistryState
     }
 }
 
-impl ViewState<CaptureVsync> for CaptureVsyncState {
-    fn build(&self, _view: &CaptureVsync, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<CaptureRegistry> for CaptureRegistryState {
+    fn build(&self, _view: &CaptureRegistry, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(10.0, 10.0)
     }
 }
@@ -37,7 +37,7 @@ impl ViewState<CaptureVsync> for CaptureVsyncState {
 fn main() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
     let captured = Rc::new(RefCell::new(None));
-    host.attach(&CaptureVsync(Rc::clone(&captured)))
+    host.attach(&CaptureRegistry(Rc::clone(&captured)))
         .expect("attach");
     let _ = host.pump(Duration::ZERO);
     let calls = Rc::new(Cell::new(0));
@@ -54,11 +54,11 @@ fn main() {
     let _listening = notifier.listen(Rc::new(move || observed.set(observed.get() + 1)));
     notifier.notify_listeners();
 
-    let vsync = captured
+    let animation_registry = captured
         .borrow()
         .clone()
-        .expect("the window provides a Vsync in LifecycleContext");
-    let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+        .expect("the window provides an AnimationRegistry in LifecycleContext");
+    let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&animation_registry));
     let controller = owner.controller().clone();
     let observed = calls.clone();
     controller
@@ -78,7 +78,7 @@ fn main() {
     let _ = host.pump(Duration::from_millis(100));
     assert_eq!(calls.get(), 4);
     owner.dispose();
-    assert!(vsync.is_empty());
+    assert!(animation_registry.is_empty());
     assert!(matches!(
         controller.forward(),
         Err(flui::animation::AnimationError::Disposed)

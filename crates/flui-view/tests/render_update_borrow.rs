@@ -22,7 +22,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::raw_tree::clear_dirty_flags;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
-use flui_view::element::{SliverTree, SliverTreeConfig, SliverVariedExtentList};
+use flui_view::element::{LazyVariedExtentList, SliverTree, SliverTreeConfig};
 use flui_view::{
     BoxedView, ConfiguredView, RenderUpdate, RenderView, RenderViewState, StatefulRenderView, View,
     ViewExt, impl_stateful_render_view,
@@ -225,7 +225,7 @@ fn varied_extent_delegate_can_read_pipeline_during_update_and_drop() {
             relayout_reads: Rc::clone(&relayout_reads),
             drop_reads: Rc::clone(&drop_reads),
         });
-        let sliver = SliverVariedExtentList::new(5, delegate, Rc::new(|_index| None));
+        let sliver = LazyVariedExtentList::new(5, delegate, Rc::new(|_index| None));
         SingleSliverViewport {
             sliver: sliver.boxed(),
         }

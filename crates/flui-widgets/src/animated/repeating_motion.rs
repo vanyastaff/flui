@@ -174,12 +174,12 @@ impl RepeatingMotion {
     pub fn follow(&mut self, scope: &MotionScope) {
         let run = &self.run;
         let phase = run.phase();
-        if let Err(error) = self.driven.rebind(scope.vsync()) {
+        if let Err(error) = self.driven.rebind(scope.animation_registry()) {
             tracing::error!(%error, "a repeating motion lost its frame registry");
         }
-        let pace = scope.vsync().map(|vsync| {
+        let pace = scope.animation_registry().map(|animation_registry| {
             let run = Rc::downgrade(run);
-            vsync.listen_pace(Rc::new(move || Run::pace_changed(&run)))
+            animation_registry.listen_pace(Rc::new(move || Run::pace_changed(&run)))
         });
         drop(run.pace.replace(pace));
         drop(run.scope.replace(scope.clone()));

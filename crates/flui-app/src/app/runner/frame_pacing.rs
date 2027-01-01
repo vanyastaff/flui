@@ -53,7 +53,7 @@ pub(super) enum WakeAction {
 /// any `UpdateScheduler::request_frame` or `FrameWaker::request_frame` sets it
 /// (a task's waker, for one) and beginning the frame clears it. An animation
 /// does not set it by itself: controllers tick through their presentation's
-/// `Vsync`, and a pump that leaves one running re-requests a frame through
+/// `AnimationRegistry`, and a pump that leaves one running re-requests a frame through
 /// `wake_frame`, which sets `needs_redraw`.
 pub(super) fn wake_action(
     frames_run: bool,

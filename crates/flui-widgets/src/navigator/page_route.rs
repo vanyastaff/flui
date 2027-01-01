@@ -396,7 +396,7 @@ impl<T: 'static> PageRoute<T> {
     /// The animation handle, for driving a transition by hand. Test-facing: a
     /// test drives the transition with `set_value` through this handle
     /// rather than awaiting the `AnimationRunFuture` `did_push` returns, which needs a
-    /// real `Vsync`. Read through `crate::__test_access::RouteProbe`.
+    /// real `AnimationRegistry`. Read through `crate::__test_access::RouteProbe`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn transition_handle(&self) -> super::transition_route::TransitionHandle {
         self.modal.transition_handle()

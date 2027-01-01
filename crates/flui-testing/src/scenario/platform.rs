@@ -11,7 +11,7 @@ use std::panic::Location;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{MotionOverride, Vsync};
+use flui_animation::{AnimationRegistry, MotionOverride};
 use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::inspect::{self, SnapshotError, SnapshotNode, SnapshotQuery};
 use flui_foundation::panic::FirstPanic;
@@ -441,8 +441,9 @@ where
         })
     }
 
-    /// The registry the window's frames tick, which `VsyncScope` gives the widgets: a controller
-    /// the test owns is built on it to run with the window, and it counts what is registered.
+    /// The registry the window's frames tick, which `AnimationRegistryScope` gives the widgets: a
+    /// controller the test owns is built on it to run with the window, and it counts what is
+    /// registered.
     ///
     /// ```
     /// use std::rc::Rc;
@@ -454,7 +455,7 @@ where
     ///
     /// let mut t = Tester::mount(SizedBox::shrink());
     /// let fade = AnimationController::builder(Duration::from_millis(100))
-    ///     .build_on(Some(&t.platform().vsync()));
+    ///     .build_on(Some(&t.platform().animation_registry()));
     /// let opacity = Rc::new(fade.controller().clone());
     /// t.replace_root(FadeTransition::new(opacity).child(SizedBox::shrink()));
     /// fade.controller().forward()?;
@@ -464,8 +465,10 @@ where
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[track_caller]
-    pub fn vsync(&mut self) -> Vsync {
-        self.query("platform.vsync", |host| host.ui_runtime().vsync())
+    pub fn animation_registry(&mut self) -> AnimationRegistry {
+        self.query("platform.animation_registry", |host| {
+            host.ui_runtime().animation_registry()
+        })
     }
 
     /// The window's post-frame queue, where a widget's state schedules what must run once the frame

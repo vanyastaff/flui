@@ -8,40 +8,41 @@ use flui_foundation::BuildPhase;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::RecoveryScope;
 
-use super::{ScreenTime, Vsync, VsyncRetirement};
+use super::{AnimationRegistry, AnimationRegistryRetirement, ScreenTime};
 use crate::FrameTick;
 
-/// The only owner that ticks, binds and closes a root [`Vsync`] registry.
+/// The only owner that ticks, binds and closes a root [`AnimationRegistry`].
 ///
 /// A presentation's frame driver creates one per presentation and hands
-/// [`vsync`](Self::vsync) to its tree, where controllers and nested registries
-/// register. A widget holds that handle and can register, attach a child
+/// [`registry`](Self::registry) to its tree, where controllers and nested
+/// registries register. A widget holds that handle and can register, attach a child
 /// registry or mute it, but cannot advance, rebind or close a registry: those
 /// operations live here, and nothing turns a handle back into its driver. A
-/// registry made with [`Vsync::new`] advances only under a parent it is attached to.
+/// registry made with [`AnimationRegistry::new`] advances only under a parent it is attached to.
 ///
 /// A driver's registry may itself be attached under another registry with
-/// [`Vsync::attach_child`]; ticking it directly then keeps the clock authority
+/// [`AnimationRegistry::attach_child`]; ticking it directly then keeps the clock authority
 /// of its live parent chain (see [`tick_all`](Self::tick_all)).
 ///
 /// A handle has no way to tick:
 ///
-/// `tests/compile_fail/a_vsync_handle_has_no_tick.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
-pub struct VsyncDriver {
-    root: Vsync,
+/// `tests/compile_fail/a_registry_handle_has_no_tick.rs` pins the diagnostic (the facade's
+/// `tests/thread_boundary_ui.rs`).
+pub struct AnimationRegistryDriver {
+    root: AnimationRegistry,
 }
 
 /// A driver's registry answers its own ratio from the start, so a driver root
 /// attached under another registry never reads that registry's presentation.
-impl Default for VsyncDriver {
+impl Default for AnimationRegistryDriver {
     fn default() -> Self {
-        let root = Vsync::new();
+        let root = AnimationRegistry::new();
         root.set_device_pixel_ratio(DevicePixelRatio::ONE);
         Self { root }
     }
 }
 
-impl VsyncDriver {
+impl AnimationRegistryDriver {
     /// A driver of a new, empty registry.
     #[must_use]
     pub fn new() -> Self {
@@ -50,7 +51,7 @@ impl VsyncDriver {
 
     /// The registry this driver ticks, as the handle a tree receives.
     #[must_use]
-    pub fn vsync(&self) -> &Vsync {
+    pub fn registry(&self) -> &AnimationRegistry {
         &self.root
     }
 
@@ -77,7 +78,7 @@ impl VsyncDriver {
     /// Set the device pixel ratio of the presentation this driver ticks for.
     ///
     /// The registry, and every registry attached under it that has no driver
-    /// of its own, answers it from [`Vsync::device_pixel_ratio`]. A spring on
+    /// of its own, answers it from [`AnimationRegistry::device_pixel_ratio`]. A spring on
     /// a length resolves its rest distance against it at admission, and a run
     /// in flight re-plans its rest at its next tick (ADR-0415 §4). A driver
     /// whose ratio was never set answers [`DevicePixelRatio::ONE`].
@@ -91,18 +92,18 @@ impl VsyncDriver {
 
     /// Say whether runs of the presentation move with the frame clock
     /// ([`MotionClock::runs_in_real_time`](crate::MotionClock::runs_in_real_time)), which
-    /// [`Vsync::runs_in_real_time`] answers from. Until then they do not.
+    /// [`AnimationRegistry::runs_in_real_time`] answers from. Until then they do not.
     ///
-    /// Runs no user code: those that [listen to the pace](Vsync::listen_pace) are told at the next
-    /// tick, or by [`tell_pace_with_recovery`](Self::tell_pace_with_recovery) before it. Answers whether
-    /// any waits for that, so that the caller asks for a frame.
+    /// Runs no user code: those that [listen to the pace](AnimationRegistry::listen_pace) are told
+    /// at the next tick, or by [`tell_pace_with_recovery`](Self::tell_pace_with_recovery) before
+    /// it. Answers whether any waits for that, so that the caller asks for a frame.
     #[must_use = "a listener waits for a frame"]
     pub fn set_real_time(&self, real_time: bool) -> bool {
         self.root.set_real_time(real_time)
     }
 
     /// Read the times of the presentation's frames from `times`
-    /// ([`Vsync::screen_time`]).
+    /// ([`AnimationRegistry::screen_time`]).
     pub fn set_screen_time(&self, times: Rc<dyn ScreenTime>) {
         self.root.set_screen_time(times);
     }
@@ -171,14 +172,14 @@ impl VsyncDriver {
     /// Closing an attached registry also withdraws its seat from its parent.
     /// Cancellation callbacks and outgoing capture retirement are deferred to the
     /// returned receipt; a repeated close is an empty retirement.
-    pub fn prepare_close(&self) -> VsyncRetirement {
+    pub fn prepare_close(&self) -> AnimationRegistryRetirement {
         self.root.prepare_close()
     }
 }
 
-impl fmt::Debug for VsyncDriver {
+impl fmt::Debug for AnimationRegistryDriver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VsyncDriver")
+        f.debug_struct("AnimationRegistryDriver")
             .field("root", &self.root)
             .finish()
     }

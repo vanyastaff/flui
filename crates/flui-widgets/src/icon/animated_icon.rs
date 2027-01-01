@@ -19,7 +19,7 @@ use super::symbol_effect::{ContentKey, SymbolEffectHost};
 use super::{AnimatedIconData, IconTheme, PathEffect, SymbolEffect};
 use crate::{AnimatedBuilder, CustomPaint, Directionality, Semantics, TickerMode};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// An icon whose vector paths move with an animation: a play button that turns into pause,
 /// a menu that turns into an arrow.
@@ -202,7 +202,10 @@ impl ViewState<AnimatedIcon> for AnimatedIconState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         let unbound = !self.draw.is_bound();
-        if let Err(error) = self.draw.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        if let Err(error) = self
+            .draw
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
+        {
             tracing::error!(%error, "an animated icon lost its frame registry");
         }
         if unbound && self.draw.is_bound() && self.draw.controller().value() < 1.0 {

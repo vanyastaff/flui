@@ -334,8 +334,8 @@ persistent_header_render_object!(
 /// render object into a floating one.
 pub struct PersistentHeaderView<R> {
     delegate: SharedHeaderDelegate,
-    /// The widget layer's already-built, vsync-registered snap controller
-    /// (the controller lifecycle lives where the ambient vsync does).
+    /// The widget layer's already-built, registry-driven snap controller
+    /// (the controller lifecycle lives where the ambient registry does).
     /// `None` for non-floating variants and for floating headers whose
     /// delegate declares no snap.
     snap_controller: Option<AnimationController>,

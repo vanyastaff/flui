@@ -1,4 +1,4 @@
-# ADR-0125: Vsync registration authority and permanent capacity refusal
+# ADR-0125: Animation registration authority and permanent capacity refusal
 
 - **Status:** Accepted (2026-10-05)
 - **Superseded-by:** [ADR-0179](ADR-0179-controller-registration-ownership.md),
@@ -18,7 +18,7 @@ accepted work and break the exclusive fence used by the tick walk.
 
 ## Decision
 
-`VsyncRegistration` carries weak backend ownership and a monotonically issued
+`AnimationRegistration` carries weak backend ownership and a monotonically issued
 local slot. Equality and hashing use that backend identity and slot. A weak token
 reserves the allocation identity without retaining the registry or its controllers.
 Tokens are `Clone`, not `Copy`; internal `unregister` and public `detach_child` borrow them.
@@ -37,9 +37,9 @@ Controller admission/removal is now internal and owned by `DrivenController`;
 recoverable public controller migration uses that owner's `rebind` operation.
 The original rejection-custody rule remains part of the internal admission path.
 
-Historically, `try_register` borrowed a controller and reported `VsyncRegistrationError::Exhausted`
+Historically, `try_register` borrowed a controller and reported `AnimationRegistrationError::Exhausted`
 without retiring caller-owned values. The existing owned `register` delegates to
-it and panics with `Vsync registration capacity exhausted` on exhaustion, after
+it and panics with `AnimationRegistry registration capacity exhausted` on exhaustion, after
 releasing the registry borrow. Its rejected owner is secured before admission so
 ordinary rejected-value destruction cannot replace that failure. Child attachment
 now returns typed refusals under ADR-0191. No process-wide allocator
@@ -52,9 +52,9 @@ before retiring their lifecycle owner. Public controllers use `build_on` and
 `DrivenController::rebind` under ADR-0179. The former public
 `try_register(&controller)` migration is historical, not a second admission surface.
 
-`vsync::retirement_tests` exercises actual
+`animation_registry::retirement_tests` exercises actual
 foreign, stale, expired and wrong-kind tokens and subsequent virtual-clock ticks.
-`vsync::tests` seeds only the private counter boundary and then
+`animation_registry::tests` seeds only the private counter boundary and then
 uses private admission/removal and public tick methods, including mixed final
 controller and child admissions and competing rejected-owner retirement.
 Whole-registry destruction and a user capture's internal aggregate destructors

@@ -229,7 +229,9 @@ pub mod prelude {
         ParentDataConfig, ParentDataView, ProxyView, RebuildHandle, RebuildReason,
         RenderObjectContext, RenderObjectContextError, RenderView, ValueKey, View, ViewExt,
         ViewState,
-        environment::{GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData, VsyncScope},
+        environment::{
+            AnimationRegistryScope, GestureArenaScope, GesturePolicy, MediaQuery, MediaQueryData,
+        },
     };
     pub use crate::{
         EventContext, EventContextError, EventError, EventOutcome, ReadSignal, SelectedKey, Signal,

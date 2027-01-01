@@ -15,7 +15,7 @@
 - **The widget harness is `flui_testing::widgets`** (`lay_out`, `LaidOut`,
   `harness::mount`, `SignalProbe`), outside the facade. Its frames are the
   realm's own `UiRealm::pump`, the mount included:
-  the tree sits under the realm's root `MediaQuery`, `VsyncScope`,
+  the tree sits under the realm's root `MediaQuery`, `AnimationRegistryScope`,
   `FocusTreeRoot` and `GestureArenaScope`, post-frame callbacks registered in
   `init_state` run at the end of the mount frame, `mount_with_ime` frames are
   text-store transactions with the realm's commit gate, and a contained frame

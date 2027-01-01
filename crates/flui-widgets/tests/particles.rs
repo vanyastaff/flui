@@ -235,20 +235,26 @@ pub(crate) fn the_clock_stops_when_empty_and_a_burst_restarts_it() {
     let controller = ParticleController::new();
     let mut t = mount(emitter(fountain(1), &controller));
     assert!(
-        !t.platform().vsync().has_running(),
+        !t.platform().animation_registry().has_running(),
         "a burst-only emitter waits"
     );
     assert_eq!(controller.emit_burst(10), 10);
     frames(&mut t, 2);
-    assert!(t.platform().vsync().has_running(), "a burst runs the clock");
+    assert!(
+        t.platform().animation_registry().has_running(),
+        "a burst runs the clock"
+    );
     t.pump_for(ms(1600));
     frames(&mut t, 3);
     assert_eq!(count(&mut t), 0, "every particle has died");
-    assert!(!t.platform().vsync().has_running(), "the clock stops");
+    assert!(
+        !t.platform().animation_registry().has_running(),
+        "the clock stops"
+    );
     assert_eq!(controller.emit_burst(5), 5);
     t.pump_for(FRAME);
     assert_eq!(count(&mut t), 5, "the burst is drawn in the next frame");
-    assert!(t.platform().vsync().has_running());
+    assert!(t.platform().animation_registry().has_running());
 }
 
 /// A burst larger than the free capacity is cut to it; a full emitter emits nothing and keeps
@@ -507,7 +513,10 @@ pub(crate) fn reduced_motion_emits_nothing() {
     assert_eq!(count(&mut t), 0, "live particles are removed");
     assert_eq!(controller.emit_burst(10), 0, "bursts are refused");
     frames(&mut t, 2);
-    assert!(!t.platform().vsync().has_running(), "nothing ticks");
+    assert!(
+        !t.platform().animation_registry().has_running(),
+        "nothing ticks"
+    );
 
     let mut snow = mount(ParticleEmitter::new(ParticleConfig::snow()));
     snow.platform().set_motion(MotionOverride::Reduce);

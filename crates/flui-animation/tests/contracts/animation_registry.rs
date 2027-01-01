@@ -1,8 +1,9 @@
 //! Registry nesting, muting and owner retirement through public handles.
 
-use flui_animation::__runtime::VsyncDriver;
+use flui_animation::__runtime::AnimationRegistryDriver;
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, MotionClock, Vsync, VsyncRegistrationError,
+    Animation, AnimationController, AnimationRegistrationError, AnimationRegistry, AnimationStatus,
+    MotionClock,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,10 +11,10 @@ use std::time::Duration;
 
 #[test]
 fn a_muted_ancestor_starves_an_unmuted_descendant() {
-    let driver = VsyncDriver::new();
-    let outer = driver.vsync();
-    let middle = Vsync::new();
-    let inner = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let outer = driver.registry();
+    let middle = AnimationRegistry::new();
+    let inner = AnimationRegistry::new();
     outer.attach_child(&middle).unwrap();
     middle.attach_child(&inner).unwrap();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&inner));
@@ -42,26 +43,27 @@ fn a_muted_ancestor_starves_an_unmuted_descendant() {
 
 #[test]
 fn a_cyclic_nesting_is_refused() {
-    let driver = VsyncDriver::new();
-    let outer = driver.vsync();
-    let inner = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let outer = driver.registry();
+    let inner = AnimationRegistry::new();
     outer.attach_child(&inner).unwrap();
     assert_eq!(
         inner.attach_child(outer),
-        Err(VsyncRegistrationError::WouldCycle)
+        Err(AnimationRegistrationError::WouldCycle)
     );
     assert_eq!(
         outer.attach_child(outer),
-        Err(VsyncRegistrationError::WouldCycle)
+        Err(AnimationRegistrationError::WouldCycle)
     );
     driver.tick_all(&MotionClock::new().frame(Duration::ZERO));
 }
 
 #[test]
 fn a_listener_may_unregister_from_inside_tick_all() {
-    let driver = VsyncDriver::new();
-    let vsync = driver.vsync();
-    let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(vsync));
+    let driver = AnimationRegistryDriver::new();
+    let animation_registry = driver.registry();
+    let owner =
+        AnimationController::builder(Duration::from_millis(100)).build_on(Some(animation_registry));
     let c = owner.controller().clone();
     let slot = Rc::new(RefCell::new(Some(owner)));
     let retiring = Rc::downgrade(&slot);
@@ -80,7 +82,10 @@ fn a_listener_may_unregister_from_inside_tick_all() {
         slot.borrow().is_none(),
         "the completion listener retired its owner"
     );
-    assert!(vsync.is_empty(), "retirement withdrew the registry seat");
+    assert!(
+        animation_registry.is_empty(),
+        "retirement withdrew the registry seat"
+    );
     assert!(
         run.is_complete(),
         "owner retirement preserves the completed run"
@@ -95,26 +100,26 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 /// Red-check: leave the word out of `tick_all_with_recovery`, `set_muted` or `attach_child`, tell of
 /// the clock in `set_real_time`, or stop the round at the first failure.
 /// ```diff
-/// src/vsync.rs
+/// src/animation_registry.rs
 /// -        self.tell_pace_due(retirement);
 /// ```
 /// ```diff
-/// src/vsync.rs
+/// src/animation_registry.rs
 /// -        self.tell_pace(&mut retirement.scope());
 /// ```
 /// ```diff
-/// src/vsync.rs
+/// src/animation_registry.rs
 /// -        let told = !retirement.has_failure();
 /// +        let told = false;
 /// ```
 /// ```diff
-/// src/vsync.rs
+/// src/animation_registry.rs
 ///          if changed {
 ///              self.collect_pace(&mut told);
 /// +            told.iter().for_each(|pace| pace.notify_listeners());
 /// ```
 /// ```diff
-/// src/vsync.rs
+/// src/animation_registry.rs
 /// -            retirement.run(|| pace.notify_listeners());
 /// +            if !retirement.has_failure() {
 /// +                retirement.run(|| pace.notify_listeners());
@@ -122,9 +127,9 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 /// ```
 #[test]
 fn a_change_of_pace_is_told_below() {
-    let driver = VsyncDriver::new();
-    let middle = Vsync::new();
-    let inner = Vsync::new();
+    let driver = AnimationRegistryDriver::new();
+    let middle = AnimationRegistry::new();
+    let inner = AnimationRegistry::new();
     let _inner_seat = middle.attach_child(&inner).unwrap();
     let told = Rc::new(RefCell::new(Vec::new()));
     let subscription = inner.listen_pace({
@@ -138,7 +143,7 @@ fn a_change_of_pace_is_told_below() {
     assert!(!driver.set_real_time(true), "nobody waits for it");
     frame();
     assert!(took().is_empty(), "not below the driver yet");
-    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     assert_eq!(took(), [true], "attached under a clock that runs");
     for (real, says) in [(true, vec![]), (false, vec![false]), (true, vec![true])] {
         assert_eq!(driver.set_real_time(real), !says.is_empty());
@@ -166,18 +171,18 @@ fn a_change_of_pace_is_told_below() {
 }
 
 #[test]
-fn unmuting_nested_vsync_sees_ancestor_policy_transition_and_requests_frame() {
+fn unmuting_nested_registry_sees_ancestor_policy_transition_and_requests_frame() {
     use std::cell::Cell;
 
     let frame_requests = Rc::new(Cell::new(0usize));
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     driver.set_frame_requester(Some({
         let frame_requests = Rc::clone(&frame_requests);
         Rc::new(move || frame_requests.set(frame_requests.get() + 1))
     }));
-    let middle = Vsync::new();
-    let inner = Vsync::new();
-    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let middle = AnimationRegistry::new();
+    let inner = AnimationRegistry::new();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     let _inner_seat = middle.attach_child(&inner).unwrap();
 
     let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&inner));
@@ -190,7 +195,7 @@ fn unmuting_nested_vsync_sees_ancestor_policy_transition_and_requests_frame() {
     clock.set_system_motion(flui_platform::MotionPreference::Reduce);
     driver.tick_all(&clock.frame(Duration::from_millis(16)));
     assert!(
-        !driver.vsync().has_running(),
+        !driver.registry().has_running(),
         "repeat parks under MotionPolicy::Reduce"
     );
 
@@ -213,23 +218,23 @@ fn unmuting_nested_vsync_sees_ancestor_policy_transition_and_requests_frame() {
     inner.set_muted(false);
     assert!(
         frame_requests.get() > 0,
-        "unmuting nested vsync must inherit ancestor Full policy and request a frame for parked repeat"
+        "unmuting nested registry must inherit ancestor Full policy and request a frame for parked repeat"
     );
 }
 
 #[test]
-fn attaching_child_to_nested_vsync_inherits_ancestor_policy_and_requests_frame() {
+fn attaching_child_to_nested_registry_inherits_ancestor_policy_and_requests_frame() {
     use std::cell::Cell;
 
     let frame_requests = Rc::new(Cell::new(0usize));
-    let driver = VsyncDriver::new();
+    let driver = AnimationRegistryDriver::new();
     driver.set_frame_requester(Some({
         let frame_requests = Rc::clone(&frame_requests);
         Rc::new(move || frame_requests.set(frame_requests.get() + 1))
     }));
-    let middle = Vsync::new();
-    let inner = Vsync::new();
-    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let middle = AnimationRegistry::new();
+    let inner = AnimationRegistry::new();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     let _inner_seat = middle.attach_child(&inner).unwrap();
 
     // Seed all three registries with `Reduce`.
@@ -238,9 +243,9 @@ fn attaching_child_to_nested_vsync_inherits_ancestor_policy_and_requests_frame()
     driver.tick_all(&clock.frame(Duration::from_millis(16)));
 
     // Park a repeating controller on a separate `leaf` registry under `Reduce`.
-    let leaf_driver = VsyncDriver::new();
-    let leaf = Vsync::new();
-    let leaf_seat = leaf_driver.vsync().attach_child(&leaf).unwrap();
+    let leaf_driver = AnimationRegistryDriver::new();
+    let leaf = AnimationRegistry::new();
+    let leaf_seat = leaf_driver.registry().attach_child(&leaf).unwrap();
     let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&leaf));
     owner
         .controller()
@@ -248,10 +253,10 @@ fn attaching_child_to_nested_vsync_inherits_ancestor_policy_and_requests_frame()
         .unwrap();
     leaf_driver.tick_all(&clock.frame(Duration::from_millis(24)));
     assert!(
-        !leaf_driver.vsync().has_running(),
+        !leaf_driver.registry().has_running(),
         "leaf repeat parks under Reduce"
     );
-    leaf_driver.vsync().detach_child(&leaf_seat);
+    leaf_driver.registry().detach_child(&leaf_seat);
 
     // Mute `middle` and tick `driver` with `Full`: `driver` and `middle` record
     // `Full`, while `inner.last_tick` stays at `Reduce`.
@@ -264,6 +269,6 @@ fn attaching_child_to_nested_vsync_inherits_ancestor_policy_and_requests_frame()
     let _attached = inner.attach_child(&leaf).unwrap();
     assert!(
         frame_requests.get() > 0,
-        "attaching leaf with parked repeat to nested vsync must inherit ancestor Full policy"
+        "attaching leaf with parked repeat to nested registry must inherit ancestor Full policy"
     );
 }

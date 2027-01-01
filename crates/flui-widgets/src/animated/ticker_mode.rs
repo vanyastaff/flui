@@ -7,9 +7,9 @@
 //! # How it works
 //!
 //! FLUI's animated widgets register their
-//! `AnimationController` with the ambient [`Vsync`] registry a
-//! [`VsyncScope`] hands down. So a `TickerMode` owns a
-//! **nested registry**: it attaches a child [`Vsync`] to the ambient one and
+//! `AnimationController` with the ambient [`AnimationRegistry`] a
+//! [`AnimationRegistryScope`] hands down. So a `TickerMode` owns a
+//! **nested registry**: it attaches a child [`AnimationRegistry`] to the ambient one and
 //! provides that child to its subtree, then mutes it while disabled.
 //!
 //! The AND falls out structurally: a muted registry ticks neither its own
@@ -32,13 +32,13 @@
 //! its caller. Without an ambient clock, descendants receive a detached scope:
 //! finite runs settle immediately and repeats park until bound.
 
-use flui_animation::{Vsync, VsyncRegistration};
+use flui_animation::{AnimationRegistration, AnimationRegistry};
 use flui_foundation::CreationSite;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{InheritedView, impl_inherited_view};
 
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// Pauses (or resumes) every animation in its subtree.
 ///
@@ -116,7 +116,7 @@ impl StatefulView for TickerMode {
     type State = TickerModeState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let registry = Vsync::new();
+        let registry = AnimationRegistry::new();
         registry.set_muted(!self.enabled);
         TickerModeState {
             registry,
@@ -125,15 +125,15 @@ impl StatefulView for TickerMode {
     }
 }
 
-/// The state behind [`TickerMode`]: the subtree's nested [`Vsync`] registry.
+/// The state behind [`TickerMode`]: the subtree's nested [`AnimationRegistry`].
 /// `pub` because `StatefulView::State` requires it; re-exported with the rest of
 /// the crate's widget states.
 pub struct TickerModeState {
-    registry: Vsync,
+    registry: AnimationRegistry,
     /// The ambient registry this one is nested under, and the id it holds
-    /// there. `None` when no `VsyncScope` is above or admission was refused —
+    /// there. `None` when no `AnimationRegistryScope` is above or admission was refused,
     /// then `build` supplies a detached scope with missing-clock settlement.
-    parent: Option<(Vsync, VsyncRegistration)>,
+    parent: Option<(AnimationRegistry, AnimationRegistration)>,
 }
 
 impl std::fmt::Debug for TickerModeState {
@@ -148,7 +148,7 @@ impl TickerModeState {
     /// Re-derive the ambient registry and move this one under it. Idempotent:
     /// re-nesting under the same parent is a no-op.
     fn renest(&mut self, ctx: &dyn LifecycleContext) {
-        let ambient = VsyncScope::maybe_of(ctx);
+        let ambient = AnimationRegistryScope::maybe_of(ctx);
         let unchanged = self
             .parent
             .as_ref()
@@ -179,7 +179,7 @@ impl ViewState<TickerMode> for TickerModeState {
         self.renest(ctx);
     }
 
-    /// The ambient registry changed (an ancestor swapped its `Vsync`, or this
+    /// The ambient registry changed (an ancestor swapped its `AnimationRegistry`, or this
     /// subtree moved): move the nesting with it. Without this the registry-tree
     /// edge, fixed at mount, would outlive the widget-tree relationship it
     /// mirrors — ticked, or starved, by the wrong ancestor forever.
@@ -199,7 +199,7 @@ impl ViewState<TickerMode> for TickerModeState {
         self.unnest();
     }
 
-    /// The subtree sees **this** registry as its ambient `Vsync`, so every
+    /// The subtree sees **this** registry as its ambient `AnimationRegistry`, so every
     /// controller a descendant registers lands here and is muted with it.
     ///
     /// Without an ambient clock, provide an explicitly detached scope rather
@@ -208,9 +208,9 @@ impl ViewState<TickerMode> for TickerModeState {
     fn build(&self, view: &TickerMode, ctx: &dyn BuildContext) -> impl IntoView {
         let enabled = TickerMode::is_enabled(ctx) && view.enabled;
         let child = if self.parent.is_none() {
-            VsyncScope::detached(view.child.clone())
+            AnimationRegistryScope::detached(view.child.clone())
         } else {
-            VsyncScope::new(self.registry.clone(), view.child.clone())
+            AnimationRegistryScope::new(self.registry.clone(), view.child.clone())
         };
         // Keep the wrapper's identity through toggles and missing-clock changes:
         // a permission change updates retained descendants instead of remounting.

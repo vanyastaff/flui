@@ -16,4 +16,4 @@
   scrolling ancestor) now reports `on_tap_cancel`.
 - **`flui-material`**: `InkWell` fades only the rejected contact's ripple, ends a press when the
   primary button comes up under another held button, shows a press on the state layer when no
-  `VsyncScope` clock can grow a wave, and detaches its painter once its feedback has settled.
+  `AnimationRegistryScope` clock can grow a wave, and detaches its painter once its feedback has settled.

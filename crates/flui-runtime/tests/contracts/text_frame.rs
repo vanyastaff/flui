@@ -104,7 +104,7 @@ fn rejected_text_recovers(recovery: Recovery) {
     }
     let controller = matches!(recovery, Recovery::AnimationThenRebuild).then(|| {
         let owner = flui_animation::AnimationController::builder(std::time::Duration::from_secs(1))
-            .build_on(Some(&runtime.vsync()));
+            .build_on(Some(&runtime.animation_registry()));
         owner.controller().forward().expect("fresh controller runs");
         owner
     });
@@ -1003,7 +1003,7 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
     let source = writer.source();
     assert!(runtime.install_captured_text_sizing_for(runtime.presentation_id(), source.clone()));
     let owner = flui_animation::AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(&runtime.vsync()));
+        .build_on(Some(&runtime.animation_registry()));
     let animation = owner.controller().clone();
     let samples = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&samples);
@@ -1997,11 +1997,11 @@ impl StatefulView for PreparedSibling {
 
 impl ViewState<PreparedSibling> for PreparedSiblingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = flui_view::environment::VsyncScope::maybe_of(ctx)
+        let animation_registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx)
             .expect("sibling's actual inherited registry");
         let driven =
             flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
-                .build_on(Some(&vsync));
+                .build_on(Some(&animation_registry));
         *self.animation.borrow_mut() = Some(driven.controller().clone());
         self.driven = Some(driven);
         *self.post_frame.borrow_mut() = ctx.post_frame_handle();
@@ -2202,7 +2202,7 @@ impl StatefulView for AuthorityAnimatedText {
 
 impl ViewState<AuthorityAnimatedText> for AuthorityAnimatedTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let registry = flui_view::environment::VsyncScope::maybe_of(ctx)
+        let registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx)
             .expect("actual authority presentation animation registry");
         let owner =
             flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))

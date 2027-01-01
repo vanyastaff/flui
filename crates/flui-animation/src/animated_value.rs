@@ -27,8 +27,8 @@ use crate::retarget::{ReplannedRests, Reversal, Segment};
 use crate::simulation::Simulation;
 use crate::turn::{Turn, Underway};
 use crate::{
-    Animation, AnimationController, AnimationError, AnimationRunFuture, AnimationStatus,
-    DrivenController, MotionSpec, SharedCurve, Vsync, VsyncRegistrationError, curves,
+    Animation, AnimationController, AnimationError, AnimationRegistrationError, AnimationRegistry,
+    AnimationRunFuture, AnimationStatus, DrivenController, MotionSpec, SharedCurve, curves,
 };
 
 mod sealed {
@@ -248,19 +248,19 @@ impl<T> Admission<T> {
 /// and unregisters the run.
 ///
 /// ```
-/// use flui_animation::__runtime::VsyncDriver;
+/// use flui_animation::__runtime::AnimationRegistryDriver;
 /// use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SharedCurve, curves};
 /// use std::time::Duration;
 ///
 /// // The frame driver a presentation owns; an application never ticks one.
-/// let driver = VsyncDriver::new();
+/// let driver = AnimationRegistryDriver::new();
 /// let mut clock = MotionClock::new();
 /// let motion = MotionSpec::Curve {
 ///     duration: Duration::from_millis(200),
 ///     curve: SharedCurve::new(curves::EASE_IN_OUT),
 /// };
 /// let mut value =
-///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.vsync())).expect("finite value");
+///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.registry())).expect("finite value");
 /// let old = value.animate_to(1.0).expect("finite target");
 /// driver.tick_all(&clock.frame(Duration::ZERO));
 /// driver.tick_all(&clock.frame(Duration::from_millis(50)));
@@ -312,9 +312,15 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     pub fn try_new(
         initial: T,
         motion: MotionSpec,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Self, AnimationError> {
-        Self::construct("AnimatedValue::try_new", None, initial, motion, vsync)
+        Self::construct(
+            "AnimatedValue::try_new",
+            None,
+            initial,
+            motion,
+            animation_registry,
+        )
     }
 
     /// Configure a value that starts at rest at `initial`, for a debug label;
@@ -329,7 +335,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         label: Option<std::borrow::Cow<'static, str>>,
         initial: T,
         motion: MotionSpec,
-        vsync: Option<&Vsync>,
+        animation_registry: Option<&AnimationRegistry>,
     ) -> Result<Self, AnimationError> {
         let initial = Terminal::new(Rc::new(initial));
         let motion = Terminal::new(motion);
@@ -354,7 +360,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         if let Some(label) = label {
             builder = builder.debug_label(label);
         }
-        let driven = builder.build_on(vsync);
+        let driven = builder.build_on(animation_registry);
         Ok(Self {
             driven: Terminal::new(driven),
             motion,
@@ -447,9 +453,12 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
     ///
     /// # Errors
     /// Returns registration exhaustion after releasing the old seat. Returns
-    /// [`VsyncRegistrationError::Closed`] when `vsync`'s presentation has closed.
-    pub fn rebind(&mut self, vsync: Option<&Vsync>) -> Result<(), VsyncRegistrationError> {
-        self.driven.get_mut().rebind(vsync)
+    /// [`AnimationRegistrationError::Closed`] when `animation_registry`'s presentation has closed.
+    pub fn rebind(
+        &mut self,
+        animation_registry: Option<&AnimationRegistry>,
+    ) -> Result<(), AnimationRegistrationError> {
+        self.driven.get_mut().rebind(animation_registry)
     }
 
     /// The owner of this value's controller and registry seat.

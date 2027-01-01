@@ -23,8 +23,8 @@
 //!   composition root wraps the application root in
 //!   [`app_root`](crate::app_root), which installs the standard Tab /
 //!   Shift+Tab traversal bindings.
-//! - **Vsync scope and gesture arena.** Runtime-installed
-//!   (`VsyncScope`, `GestureArenaScope`).
+//! - **AnimationRegistry scope and gesture arena.** Runtime-installed
+//!   (`AnimationRegistryScope`, `GestureArenaScope`).
 //!
 //! ## Deferred (named gaps, not silent ones)
 //!

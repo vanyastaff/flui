@@ -3,7 +3,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_animation::{Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate};
+use flui_animation::{
+    Animation, AnimationRegistry, AnimationRegistryUpdate, MotionSpec, MotionUpdate, MotionValue,
+};
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_foundation::{ChangeNotifier, CreationSite, Subscription};
 use flui_layer::DecorationTrack;
@@ -21,7 +23,7 @@ use crate::animated::sent_motion::{SentMotion, StagedSend};
 use crate::animated::tracked_motion::{StagedRun, TrackedMotion, clock_of};
 use crate::container::GroundTracks;
 use crate::{AnimatedBuilder, Container};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 
 /// Animates [`Container`]'s alignment, padding, color, decoration, width, height, margin and
 /// transform whenever any of them changes.
@@ -35,11 +37,12 @@ use flui_view::environment::VsyncScope;
 /// its progress has separate motion. Non-finite initial numbers are omitted, and an update with one
 /// preserves all previously admitted property targets; a decoration is taken as it is given.
 ///
-/// Driven by a binding under a [`VsyncScope`]. Under a [`spring`](MotionBuilder::spring), a cubic
-/// curve (the default) or a linear one the colour and the decoration are each stated once as a motion
-/// track that the raster side draws with no frame from this tree, as
-/// [`AnimatedSlide`](crate::AnimatedSlide) says; a refresh then repaints the background and nothing
-/// beside it. A border that changes its widths moves the child, so the tree moves that decoration.
+/// Driven by a binding under an [`AnimationRegistryScope`]. Under a
+/// [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the colour and
+/// the decoration are each stated once as a motion track that the raster side draws with no frame
+/// from this tree, as [`AnimatedSlide`](crate::AnimatedSlide) says; a refresh then repaints the
+/// background and nothing beside it. A border that changes its widths moves the child, so the tree
+/// moves that decoration.
 ///
 /// ```
 /// use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
@@ -193,13 +196,13 @@ impl MovingColor {
         color: Color,
         motion: &MotionSpec,
         clock: Option<ClockSource>,
-        vsync: Option<Vsync>,
+        animation_registry: Option<AnimationRegistry>,
         notifications: &Rc<ChangeNotifier>,
     ) -> Self {
         let animation =
             ImplicitMotion::new("AnimatedContainer.color", color, Color::TRANSPARENT, motion);
         let mut motion = TrackedMotion::over(animation, clock);
-        motion.bind_to(vsync);
+        motion.bind_to(animation_registry);
         let relay = relay_to(notifications, &motion.stream());
         Self {
             motion,
@@ -222,12 +225,12 @@ impl MovingDecoration {
         decoration: BoxDecoration,
         motion: &MotionSpec,
         clock: Option<ClockSource>,
-        vsync: Option<Vsync>,
+        animation_registry: Option<AnimationRegistry>,
         notifications: &Rc<ChangeNotifier>,
     ) -> Self {
         let label = "AnimatedContainer.decoration";
         let mut motion = SentMotion::on(label, decoration, motion, clock);
-        motion.bind_to(vsync);
+        motion.bind_to(animation_registry);
         let motion = motion.tracked_where(insets_alike);
         let relay = motion.relay_to(notifications);
         Self {
@@ -280,7 +283,7 @@ pub struct AnimatedContainerState {
     transform_progress: PropertyMotion<f64>,
     transform: TransformTween,
     notifications: Rc<ChangeNotifier>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     child: Child,
 }
 
@@ -351,7 +354,7 @@ impl StatefulView for AnimatedContainer {
             transform: TransformTween::at_rest(transform),
             transform_progress,
             notifications,
-            vsync: None,
+            animation_registry: None,
             child: self.child.clone(),
         }
     }
@@ -359,20 +362,27 @@ impl StatefulView for AnimatedContainer {
 
 impl ViewState<AnimatedContainer> for AnimatedContainerState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        if let Err(error) = VsyncUpdate::run(|update| {
-            self.alignment.stage_binding(update, self.vsync.as_ref());
-            self.padding.stage_binding(update, self.vsync.as_ref());
-            self.width.stage_binding(update, self.vsync.as_ref());
-            self.height.stage_binding(update, self.vsync.as_ref());
-            self.margin.stage_binding(update, self.vsync.as_ref());
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
+            self.alignment
+                .stage_binding(update, self.animation_registry.as_ref());
+            self.padding
+                .stage_binding(update, self.animation_registry.as_ref());
+            self.width
+                .stage_binding(update, self.animation_registry.as_ref());
+            self.height
+                .stage_binding(update, self.animation_registry.as_ref());
+            self.margin
+                .stage_binding(update, self.animation_registry.as_ref());
             self.transform_progress
-                .stage_binding(update, self.vsync.as_ref());
+                .stage_binding(update, self.animation_registry.as_ref());
             if let Some(color) = &mut self.color {
-                color.motion.stage_binding(update, self.vsync.clone());
+                color
+                    .motion
+                    .stage_binding(update, self.animation_registry.clone());
             }
             if let Some(decoration) = &mut self.decoration {
-                (decoration.motion).stage_binding(update, self.vsync.clone());
+                (decoration.motion).stage_binding(update, self.animation_registry.clone());
             }
         }) {
             tracing::error!(%error, "container animation has no clock");
@@ -472,7 +482,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.alignment,
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -481,7 +491,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.padding,
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -490,7 +500,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.width.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -499,7 +509,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.height.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -508,7 +518,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.margin,
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -524,7 +534,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     new_view.transform.map(|_| 1.0),
                     new_view.motion.clone(),
                     &self.notifications,
-                    self.vsync.as_ref(),
+                    self.animation_registry.as_ref(),
                 )? {
                     relays.borrow_mut().push(staged);
                 }
@@ -558,7 +568,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                                 color,
                                 &new_view.motion,
                                 self.clock.clone(),
-                                self.vsync.clone(),
+                                self.animation_registry.clone(),
                                 &self.notifications,
                             )
                         });
@@ -574,7 +584,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                                 decoration,
                                 &new_view.motion,
                                 self.clock.clone(),
-                                self.vsync.clone(),
+                                self.animation_registry.clone(),
                                 &self.notifications,
                             )
                         });

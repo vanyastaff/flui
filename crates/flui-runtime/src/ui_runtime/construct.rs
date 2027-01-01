@@ -351,7 +351,7 @@ impl UiRuntime {
         // in production the two are the same fact through AppRuntime's
         // `frame_wake_callback` (see `Self::needs_redraw`'s field doc); a
         // disconnected no-op here would silently break every test that
-        // calls `wake_frame()`/relies on the vsync/gesture continuation
+        // calls `wake_frame()`/relies on the registry/gesture continuation
         // setting `needs_redraw` (there is no window to poke in a test, so
         // only the flag half applies).
         let needs_redraw = Arc::new(AtomicBool::new(false));

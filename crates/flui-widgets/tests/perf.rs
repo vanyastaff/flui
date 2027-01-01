@@ -1857,7 +1857,7 @@ fn round_of_presses() {
 /// A transition whose controller the round steps by hand: each value repaints the
 /// transition's layer. No frame drives this controller: the fade rounds below run a motion on
 /// the host's frames, and flui-material's plateau test runs a route transition, which is an
-/// `AnimationController` on the presentation's vsync.
+/// `AnimationController` on the presentation's registry.
 fn round_of_a_transition_stepped_by_hand() {
     use flui_animation::Animatable;
     use flui_animation::{Animation, AnimationController, Tween};
@@ -1899,8 +1899,8 @@ impl flui_animation::Curve for Untold {
 }
 
 /// A panel that fades out when `shown` turns false. `AnimatedOpacity` owns an implicit motion
-/// bound to the presentation's vsync, and no track states its curve, so the host's frames run the
-/// fade.
+/// bound to the presentation's registry, and no track states its curve, so the host's frames run
+/// the fade.
 #[derive(Clone, StatefulView)]
 struct Fade {
     shown: SharedSignal<bool>,
@@ -1951,7 +1951,7 @@ fn host_with_a_fade_started() -> HeadlessHost {
     host
 }
 
-/// An animation the host's frames run to its end: the motion registers with the vsync,
+/// An animation the host's frames run to its end: the motion registers with the registry,
 /// is ticked frame after frame and settles before the application is dropped.
 fn round_of_an_animation_run_to_its_end() {
     let mut host = host_with_a_fade_started();
@@ -1959,7 +1959,7 @@ fn round_of_an_animation_run_to_its_end() {
         .expect("a fade ends within a second");
 }
 
-/// The same animation dropped in flight: the vsync registration and the frame the run asked
+/// The same animation dropped in flight: the registration and the frame the run asked
 /// for are still held when the application goes.
 fn round_of_an_animation_dropped_in_flight() {
     drop(host_with_a_fade_started());
@@ -2175,7 +2175,7 @@ impl StatefulView for Spinner {
         use flui_animation::{AnimationController, RepeatMode, RepeatSpec};
         let turns = AnimationController::builder(Duration::from_secs(1))
             .debug_label("perf.spinner")
-            .build_on(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref());
+            .build_on(flui_view::environment::AnimationRegistryScope::maybe_of(ctx).as_ref());
         // An infinite repeat's future resolves only when the run is replaced
         // or the controller retires; the spin needs nothing from it.
         let _spin = turns

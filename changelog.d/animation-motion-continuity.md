@@ -27,7 +27,7 @@
 
 - Scalar controller retargeting between curve and spring motion preserves the
   last published position and velocity and cancels the displaced run.
-- `AnimatedValue` owns one Vsync registration for all components, exposes a
+- `AnimatedValue` owns one AnimationRegistry registration for all components, exposes a
   surviving observer stream, and supports atomic target and motion replacement.
 - `MotionUpdate` coordinates independent property owners, retaining prepared
   segments and publishing their deliveries only after every owner is admitted.
@@ -198,10 +198,10 @@
   when several animation samples arrive before a build or a resize callback panics.
 - Keep floating-header snap commands in owner-local state and refuse exhausted
   command epochs without wrapping or replacing the last admitted command.
-- Continue active Scrollable fling and wheel trajectories when their Vsync
+- Continue active Scrollable fling and wheel trajectories when their AnimationRegistry
   registry changes, retaining sampled position and accumulated wheel goals.
 - Commit all Switcher and Dismissible controller bindings before migration wakes;
-  restore shared collapse ownership before callback reentry. `VsyncUpdate::prepare`
+  restore shared collapse ownership before callback reentry. `AnimationRegistryUpdate::prepare`
   returns a publication whose explicit delivery or drop completes the accepted tail.
 - Retire completed Switcher entries outside the outgoing collection borrow;
   preserve the first destructor failure while cancelling remaining drivers and
@@ -213,7 +213,7 @@
   previous run.
 - Cancel every presentation's animation before runtime shutdown callbacks,
   including when an earlier cancellation fails and widget owners are retained.
-  Closed Vsync registries refuse registration with `VsyncRegistrationError::Closed`;
+  A closed `AnimationRegistry` refuses registration with `AnimationRegistrationError::Closed`;
   saved observers cannot start a new run or revive a closed kernel by rebinding.
 - Preserve AnimatedSize completion order relative to later owner post-frame
   events. Completion directly enters the existing owner lane without a counter

@@ -46,8 +46,8 @@ fn rejected_nested_pump_preserves_outer_commits_and_animation_time() {
         .text_input_handle()
         .attach(flui_interaction::text_input::TextInputClient::new(erased))
         .expect("text store attaches");
-    let owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let controller = owner.controller();
     controller.forward().expect("animation starts");
 
@@ -209,7 +209,7 @@ impl UiRuntime {
     /// destructor asks for counts in both.
     ///
     /// The clock is read once. That instant is the scheduler's frame
-    /// timestamp and the time the UI runtime's `Vsync` controllers tick at
+    /// timestamp and the time the UI runtime's `AnimationRegistry` controllers tick at
     /// (`raw_frame_time` reads it for the frame's duration), projected through
     /// each presentation's motion clock. Scheduler tickers are retired;
     /// complete owner execution is described by ADR-0175/0182.

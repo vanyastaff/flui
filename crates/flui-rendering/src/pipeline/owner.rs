@@ -398,7 +398,7 @@ pub struct PipelineOwner {
     /// Device pixel ratio threaded into every paint pass (text shaping
     /// and hairline snapping are DPR-dependent); 1.0 until set. The
     /// presentation's one store of its ratio (ADR-0415 §3): the
-    /// [`PipelineCell`] that holds this owner and the presentation's vsync
+    /// [`PipelineCell`] that holds this owner and the presentation's animation registry
     /// driver share it and read it without borrowing the owner. The runtime
     /// writes it through [`Self::set_device_pixel_ratio`], which also
     /// republishes semantics at the new scale.

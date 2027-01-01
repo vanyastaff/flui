@@ -1365,7 +1365,7 @@ impl UiRuntime {
 
         // Animation continuation wake — deliberately placed AFTER
         // `mark_rendered()`/the retry check above, not inside
-        // `draw_frame_entered`'s vsync loop where an earlier version of
+        // `draw_frame_entered`'s registry walk where an earlier version of
         // this method raised it. Reason, found by a production-sequence
         // probe rather than assumed:
         // `draw_frame_entered`'s own tick already ran (this method called

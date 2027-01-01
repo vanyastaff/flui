@@ -10,15 +10,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_sdk::animation::{
-    Animation, AnimationController, DrivenController, RepeatMode, Simulation, SimulationError,
-    SpringDescription, SpringSimulation, Tolerance, Vsync,
+    Animation, AnimationController, AnimationRegistry, DrivenController, RepeatMode, Simulation,
+    SimulationError, SpringDescription, SpringSimulation, Tolerance,
 };
 use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Matrix4, Point, Size};
 use flui_sdk::painting::paint::{Morph, Paint, Path, PathCommand, material_shapes};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
-use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::environment::AnimationRegistryScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{CustomPaint, LocalizedLabel, WidgetsMessages};
 
@@ -115,9 +115,9 @@ fn morph_spring() -> Result<SpringSimulation, SimulationError> {
 /// a circle into the soft burst as the work completes; the value is clamped into `[0, 1]`, and
 /// a non-finite value keeps showing the last finite one (the circle before the first).
 ///
-/// Without a ticking [`VsyncScope`], under a disabled `TickerMode`, or with reduced motion, an
-/// indeterminate indicator shows the soft burst standing still. Needs a [`Theme`] ancestor
-/// for its color, the theme's primary.
+/// Without a ticking [`AnimationRegistryScope`], under a disabled `TickerMode`, or with reduced
+/// motion, an indeterminate indicator shows the soft burst standing still. Needs a [`Theme`]
+/// ancestor for its color, the theme's primary.
 ///
 /// Assistive technology sees a progress bar labelled with [`label`](Self::label): busy
 /// without a value while indeterminate, the percentage when determinate.
@@ -201,7 +201,7 @@ struct Loading {
     /// The spring of one morph; `None` only if its fixed parameters were refused, when each
     /// morph runs linearly.
     spring: Option<SpringSimulation>,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     fraction: Fraction,
     indeterminate: bool,
     /// Whether the indicator may move where it is mounted.
@@ -231,7 +231,7 @@ impl Loading {
                 .debug_label("LoadingIndicator.spin")
                 .build_on(None),
             spring,
-            vsync: None,
+            animation_registry: None,
             fraction: Fraction::new(value),
             indeterminate: value.is_none(),
             moving: false,
@@ -247,24 +247,24 @@ impl Loading {
     /// Runs the morphs and the revolution while an indeterminate indicator may move, and
     /// releases them otherwise: a still or determinate indicator needs no frames.
     fn run(&mut self) {
-        let vsync = (self.indeterminate && self.moving)
-            .then(|| self.vsync.clone())
+        let animation_registry = (self.indeterminate && self.moving)
+            .then(|| self.animation_registry.clone())
             .flatten();
         for driven in [&mut self.morphs, &mut self.spin] {
-            if vsync.is_none() {
+            if animation_registry.is_none() {
                 let _ = driven.controller().stop();
             }
-            if let Err(error) = driven.rebind(vsync.as_ref()) {
+            if let Err(error) = driven.rebind(animation_registry.as_ref()) {
                 tracing::error!(%error, "loading indicator lost its frame registry");
             }
-            if vsync.is_some() && !driven.controller().is_animating() {
+            if animation_registry.is_some() && !driven.controller().is_animating() {
                 let _ = driven.controller().repeat(RepeatMode::Restart);
             }
         }
     }
 
     fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.animation_registry = AnimationRegistryScope::maybe_of(ctx);
         self.moving = moves(ctx);
         self.run();
     }

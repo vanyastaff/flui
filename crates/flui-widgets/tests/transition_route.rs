@@ -21,10 +21,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationStatus, Vsync};
+use flui_animation::{Animation, AnimationRegistry, AnimationStatus};
 use flui_view::prelude::*;
 
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
 use flui_widgets::__test_access::{
     NavigatorProbe as _, RouteLifecycle, TransitionHandle, TransitionRoute,
@@ -74,7 +74,7 @@ fn navigator() -> (NavigatorHandle, Tester) {
 /// `set_value` **cancels** the active run rather than completing its
 /// `AnimationRunFuture` — this helper drives `status`, not the future. A test that
 /// needs the future to resolve `Ok(())` through natural completion drives a
-/// real `Vsync` instead.
+/// real `AnimationRegistry` instead.
 fn complete(handle: &TransitionHandle) {
     let controller = handle.controller().expect("install created the controller");
     controller.set_value(1.0).expect("no build is running");
@@ -170,7 +170,7 @@ pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_pop
     let top = navigator_handle.current().expect("a top route");
 
     // The first pump after a run starts only anchors `t = 0` for the
-    // registry's per-run clock (`Vsync`'s own doc); a second pump is what
+    // registry's per-run clock (`AnimationRegistry`'s own doc); a second pump is what
     // actually advances it.
     t.pump_for(Duration::ZERO);
     // Halfway through the 300ms entrance: `Forward`, not yet `ForwardSettled` —
@@ -198,13 +198,15 @@ pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_pop
 #[test]
 pub(crate) fn scope_replacement_moves_an_existing_route_without_restarting_it() {
     let mut t = Tester::mount(SizedBox::shrink());
-    let old = t.platform().vsync();
-    let new = Vsync::new();
+    let old = t.platform().animation_registry();
+    let new = AnimationRegistry::new();
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     }));
-    let tree = |vsync| VsyncScope::new(vsync, Navigator::new(navigator.clone()));
+    let tree = |animation_registry| {
+        AnimationRegistryScope::new(animation_registry, Navigator::new(navigator.clone()))
+    };
     t.replace_root(tree(old.clone()));
     let (route, animation) = transition("second");
     navigator.push(route);

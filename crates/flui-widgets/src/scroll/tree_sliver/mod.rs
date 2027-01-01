@@ -10,7 +10,7 @@
 //! them. A second toggle of a node while its block animates turns the animation back from where
 //! it is. When a block's rows leave the roster, every animation of a block inside them is
 //! dropped with them, so no hidden row keeps a running clock. Without a duration or without a
-//! `Vsync` a toggle changes the rows at once, and so it does under the platform's
+//! `AnimationRegistry` a toggle changes the rows at once, and so it does under the platform's
 //! reduced-motion policy, which settles a block's clock at its first sample.
 //!
 //! Each row carries its node's key, so its element and state follow the node when rows are
@@ -40,7 +40,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, AnimationStatus, DrivenController, Vsync, VsyncUpdate,
+    Animation, AnimationController, AnimationRegistry, AnimationRegistryUpdate, AnimationStatus,
+    DrivenController,
 };
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
@@ -51,7 +52,7 @@ use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal, TreeRowDelegat
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyState, NamedKey};
 use flui_semantics::{SemanticsRole, SetSize};
 use flui_view::element::{SliverTree, SliverTreeConfig};
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, RebuildReason, ViewExt, ViewState};
 use rustc_hash::FxHashMap;
@@ -374,7 +375,7 @@ struct Model<N> {
     /// Oldest first, at most [`MAX_TREE_REVEALS`].
     reveals: Vec<Reveal<N>>,
     duration: Duration,
-    vsync: Option<Vsync>,
+    animation_registry: Option<AnimationRegistry>,
     rebuild: RebuildHandle,
     /// The builds a [`settle`](Self::settle) that fails may still ask for, restored when one
     /// completes.
@@ -566,7 +567,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         if self.is_expanded(node) == expand {
             return;
         }
-        let animates = !self.duration.is_zero() && self.vsync.is_some();
+        let animates = !self.duration.is_zero() && self.animation_registry.is_some();
         // A toggle that may start an animation ends the oldest while the tree holds its limit,
         // so the tree never holds more than its render object animates.
         if animates
@@ -645,7 +646,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     fn start(&mut self, node: N, from: f64, forward: bool) {
         let driver = AnimationController::builder(self.duration)
             .debug_label("TreeSliver.reveal")
-            .build_on(self.vsync.as_ref());
+            .build_on(self.animation_registry.as_ref());
         let controller = driver.controller();
         let _ = controller.set_value(from);
         let rebuild = self.rebuild.clone();
@@ -765,14 +766,14 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         retry.0 = None;
     }
 
-    /// Moves every clock to `vsync`.
-    fn rebind(&mut self, vsync: Option<Vsync>) {
-        self.vsync = vsync;
-        let vsync = self.vsync.clone();
+    /// Moves every clock to `animation_registry`.
+    fn rebind(&mut self, animation_registry: Option<AnimationRegistry>) {
+        self.animation_registry = animation_registry;
+        let animation_registry = self.animation_registry.clone();
         let reveals = &mut self.reveals;
-        if let Err(error) = VsyncUpdate::run(|update| {
+        if let Err(error) = AnimationRegistryUpdate::run(|update| {
             for reveal in reveals.iter_mut() {
-                update.rebind_controller(&mut reveal.driver, vsync.as_ref());
+                update.rebind_controller(&mut reveal.driver, animation_registry.as_ref());
             }
         }) {
             tracing::error!(%error, "a tree sliver lost its frame registry");
@@ -1002,7 +1003,7 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
             roster: Roster::new(Vec::new(), self.extent.clone()),
             reveals: Vec::new(),
             duration: self.duration,
-            vsync: None,
+            animation_registry: None,
             rebuild: ctx.rebuild_handle(),
             settle_retries: SETTLE_RETRIES,
             retired: RetiredModelValues::default(),
@@ -1020,16 +1021,16 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
 
 impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         commit_model(&self.model, |model| {
-            model.rebind(vsync);
+            model.rebind(animation_registry);
         });
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
+        let animation_registry = AnimationRegistryScope::maybe_of(ctx);
         commit_model(&self.model, |model| {
-            model.rebind(vsync);
+            model.rebind(animation_registry);
         });
     }
 

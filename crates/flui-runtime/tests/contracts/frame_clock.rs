@@ -1,6 +1,6 @@
 //! The host-selected timestamp owns all animation samples in one pump.
 
-use flui_animation::{Animation, AnimationController, Vsync};
+use flui_animation::{Animation, AnimationController, AnimationRegistry};
 use flui_foundation::{Listenable, ManualClock, MonotonicClock};
 use flui_runtime::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
@@ -106,7 +106,7 @@ impl StatefulView for SamplingView {
 
 impl ViewState<SamplingView> for SamplingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let registry = flui_view::environment::VsyncScope::maybe_of(ctx)
+        let registry = flui_view::environment::AnimationRegistryScope::maybe_of(ctx)
             .expect("mounted animation receives its presentation registry");
         let driven = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let peer = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -1162,8 +1162,8 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("mounted root");
-    let registry = runtime.vsync();
-    let child = Vsync::new();
+    let registry = runtime.animation_registry();
+    let child = AnimationRegistry::new();
     registry.attach_child(&child).expect("nested registry");
     let parent_owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -1259,8 +1259,8 @@ fn animation_after_vsync(
 fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake() {
     let host = ManualClock::new();
     let mut runtime = manual_frame_runtime(&host);
-    let owner =
-        AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
+    let owner = AnimationController::builder(Duration::from_secs(1))
+        .build_on(Some(&runtime.animation_registry()));
     let controller = owner.controller();
     let _run = controller.forward().expect("run");
     let start = host.now();

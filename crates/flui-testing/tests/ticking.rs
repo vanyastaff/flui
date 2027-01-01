@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, RepeatMode};
 use flui_painting::styling::Color;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::AnimationRegistryScope;
 use flui_view::prelude::*;
 use flui_widgets::{ColoredBox, FadeTransition, SizedBox};
 
@@ -27,7 +27,7 @@ impl StatefulView for Ticking {
 impl ViewState<Ticking> for TickingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.0
-            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .rebind(AnimationRegistryScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");
         let _run = self.0.controller().repeat(RepeatMode::Restart);
     }
