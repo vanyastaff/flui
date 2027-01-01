@@ -1,5 +1,5 @@
 //! A line of a paragraph, whichever way its shaping holds it: set by Parley among others, or alone
-//! as a [`Label`] (ADR-0533 §2). What paints a line, puts a caret on it or measures it reads it here.
+//! as a [`Label`](super::label::Label) (ADR-0533 §2). What paints a line, puts a caret on it or measures it reads it here.
 
 use std::ops::Range;
 
