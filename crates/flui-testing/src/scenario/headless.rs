@@ -29,7 +29,8 @@ use super::window::{TestWindow, WindowStorage};
 use crate::FrameReport;
 use crate::drop_ledger::DropLedger;
 use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
-use flui_platform::testing::MemoryStorage;
+use flui_platform::TargetPlatform;
+use flui_platform::testing::{MemoryStorage, RunId};
 
 /// How much of the connection's clock a call that the window serves at once may still take to
 /// be answered, past what its parameters say the window may hold it for
@@ -104,6 +105,15 @@ pub struct Headless<S = Observed> {
     /// destructor panic,
     /// which the end raises once after them ([`Headless::raise_contained_panic`]).
     ending: bool,
+    /// The storage backing this run and its per-run id (`None` when mounted
+    /// [`without_storage`](TestWindow::without_storage) or after the test has ended).
+    storage: Option<(MemoryStorage, RunId)>,
+    /// The platform whose conventions the window follows, if fixed.
+    platform: Option<TargetPlatform>,
+    /// Whether the window plays a browser's page.
+    in_browser: bool,
+    /// Whether the application is currently in the mobile background.
+    in_background: bool,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for Headless<S> {
@@ -136,13 +146,18 @@ impl DevAgentHook for Windows {
 /// # Panics
 ///
 /// When a registration of `window` conflicts with another, or its launch URL is refused.
-fn open(window: &TestWindow) -> HeadlessHost {
+fn open(window: &TestWindow) -> (HeadlessHost, Option<(MemoryStorage, RunId)>) {
     let storage = match &window.storage {
         WindowStorage::Fresh => Some(MemoryStorage::new()),
         WindowStorage::Given(storage) => Some(storage.clone()),
         WindowStorage::Absent => None,
     };
-    let run_storage = storage.as_ref().map(|storage| storage.for_run().0);
+    let mut storage_run = None;
+    let run_storage = storage.map(|storage| {
+        let (for_run, handle) = storage.for_run();
+        storage_run = Some((storage, handle));
+        for_run
+    });
     let mut host = HeadlessHost::with_application(
         window.headless(),
         run_storage.map(|storage| KitStorage {
@@ -163,7 +178,7 @@ fn open(window: &TestWindow) -> HeadlessHost {
     {
         panic!("the application was launched with a URL it refuses, {url:?}: {refused}");
     }
-    host
+    (host, storage_run)
 }
 
 impl Headless<Observed> {
@@ -177,7 +192,8 @@ impl Headless<Observed> {
     pub(crate) fn mount(view: impl IntoView, window: &TestWindow) -> Self {
         let (opened, windows): (Sender<AgentWindow>, Receiver<AgentWindow>) = channel();
         let mut agent = HeadlessDevAgent::attach(Windows(opened));
-        let mut host = open(window).with_dev_agent(&mut agent);
+        let (host, storage) = open(window);
+        let mut host = host.with_dev_agent(&mut agent);
         let (root, slot_root) = RootSlot::new(view.into_view().boxed());
         host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
@@ -209,6 +225,10 @@ impl Headless<Observed> {
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
             ending: false,
+            storage,
+            platform: window.target_platform(),
+            in_browser: window.in_browser,
+            in_background: false,
         }
     }
 
@@ -242,24 +262,28 @@ impl Headless<Unobserved> {
     ///
     /// When a registration of `window` conflicts with another, or the first frame fails.
     pub(crate) fn mount_unobserved(view: impl IntoView, window: &TestWindow) -> Self {
-        let mut host = open(window);
+        let (mut host, storage) = open(window);
         let (root, slot_root) = RootSlot::new(view.into_view().boxed());
         host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
         let _ = host.pump(FRAME);
         // The agent names a window by its presentation (`w<n>` on the wire): the same name, so a
         // diagnosis reads alike at both depths.
-        let window = WindowId::from_u64(host.ui_runtime().presentation_id().as_u64())
+        let window_id = WindowId::from_u64(host.ui_runtime().presentation_id().as_u64())
             .expect("BUG: a presentation id packs a non-zero generation");
         Self {
             host: Some(host),
             root,
             attached: Unobserved { _private: () },
-            window,
+            window: window_id,
             ledger: DropLedger::new(),
             advanced: FrameReport::reserved(),
             per_frame: FrameReport::reserved(),
             ending: false,
+            storage,
+            platform: window.target_platform(),
+            in_browser: window.in_browser,
+            in_background: false,
         }
     }
 }
@@ -333,6 +357,50 @@ impl<S> Headless<S> {
     /// The host, `None` once the end of the test retired it.
     pub(crate) fn host(&self) -> Option<&HeadlessHost> {
         self.host.as_ref()
+    }
+
+    /// The storage backing this run, or `None` when mounted without storage or ended.
+    pub(crate) fn storage(&self) -> Option<&MemoryStorage> {
+        self.storage.as_ref().map(|(storage, _)| storage)
+    }
+
+    /// Whether the window has closed (or the test has already ended).
+    pub(crate) fn is_closed(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| host.is_closed(host.primary_window()))
+    }
+
+    /// The platform whose conventions the window follows, if fixed.
+    pub(crate) fn platform(&self) -> Option<TargetPlatform> {
+        self.platform
+    }
+
+    /// Whether the window plays a browser's page.
+    pub(crate) fn in_browser(&self) -> bool {
+        self.in_browser
+    }
+
+    /// Whether the application is currently in the mobile background.
+    pub(crate) fn in_background(&self) -> bool {
+        self.in_background
+    }
+
+    /// Record whether the application is in the mobile background.
+    pub(crate) fn set_in_background(&mut self, value: bool) {
+        self.in_background = value;
+    }
+
+    /// Kill the running application without normal quit, close-guard, or session-end delivery,
+    /// cancelling uncommitted writes before dropping the runtime and returning the storage.
+    pub(crate) fn kill(&mut self) -> Option<MemoryStorage> {
+        let storage = self.storage.take().map(|(storage, run)| {
+            storage.kill_run(run);
+            storage
+        });
+        drop(self.root.release());
+        drop(self.host.take());
+        storage
     }
 
     /// What the frames of the last [`VirtualClock::advance`], or the frame of the last
@@ -559,6 +627,7 @@ impl<S> Headless<S> {
         unpassed: Vec<UnpassedCheck>,
     ) -> Vec<UnpassedCheck> {
         first.retire(self.host.take());
+        self.storage = None;
         first.retire(agent);
         if first.is_held() {
             write_report(&TestReport {

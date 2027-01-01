@@ -690,3 +690,474 @@ fn a_launch_url_the_application_does_not_declare_fails_the_mount() {
         TestWindow::default().launched_with("myapp:///note/3"),
     );
 }
+
+/// `mount_in` and `mount_unobserved` accept a `WindowSpec` directly via `Into<TestWindow>`.
+#[test]
+fn mount_in_and_mount_unobserved_accept_window_spec_directly() {
+    let mut t = Tester::mount_in(SizedBox::shrink(), WindowSpec::new(320, 240));
+    t.pump();
+    t.finish();
+
+    let mut unobserved = Tester::mount_unobserved(SizedBox::shrink(), WindowSpec::phone());
+    unobserved.pump();
+    unobserved.finish();
+}
+
+/// A killed run delivers no close guard or session-end notice, cancels writes that had not landed,
+/// and returns its `MemoryStorage` so a fresh `Tester` restores committed writes while a fresh
+/// storage does not; `without_storage()` yields `None`.
+#[test]
+fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
+    use std::cell::Cell;
+    use std::task::{Context, Poll, Waker};
+
+    use flui_platform::{HostNotice, StorageName};
+    use flui_view::persist::{DecodeError, Document, Persisted};
+    use flui_view::{HostNoticeSubscription, LifecycleContext, StatefulView, ViewState};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct Memo(String);
+
+    impl Document for Memo {
+        const NAME: StorageName = StorageName::from_static("scenario_kill_memo");
+        const VERSION: u32 = 1;
+        const MAX_BYTES: u64 = 64;
+
+        fn initial() -> Self {
+            Self(String::new())
+        }
+
+        fn encode(&self) -> Vec<u8> {
+            self.0.as_bytes().to_vec()
+        }
+
+        fn decode(_version: u32, bytes: &[u8]) -> Result<Self, DecodeError> {
+            String::from_utf8(bytes.to_vec())
+                .map(Self)
+                .map_err(|err| DecodeError::new(err.to_string()))
+        }
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        memo: Option<Persisted<Memo>>,
+        session_ended: usize,
+        notices: Option<HostNoticeSubscription>,
+    }
+
+    #[derive(Clone, StatefulView)]
+    struct MemoApp {
+        seen: Rc<RefCell<Seen>>,
+    }
+
+    struct MemoState(MemoApp);
+
+    impl StatefulView for MemoApp {
+        type State = MemoState;
+        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+            MemoState(self.clone())
+        }
+    }
+
+    impl ViewState<MemoApp> for MemoState {
+        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+            let seen = Rc::clone(&self.0.seen);
+            let notices = ctx
+                .lifecycle_handle()
+                .expect("hosted window has a lifecycle")
+                .subscribe_notices(move |notice| {
+                    if matches!(notice, HostNotice::SessionEnded) {
+                        seen.borrow_mut().session_ended += 1;
+                    }
+                })
+                .expect("window is open");
+            let mut slot = self.0.seen.borrow_mut();
+            slot.memo = Some(Persisted::open(ctx));
+            slot.notices = Some(notices);
+        }
+
+        fn build(&self, _view: &MemoApp, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(40.0, 40.0)
+        }
+    }
+
+    fn poll_until_ready<F: std::future::Future>(t: &mut Tester, future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..20 {
+            if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+                return out;
+            }
+            t.pump();
+        }
+        panic!("future did not settle within 20 frames");
+    }
+
+    let close_consulted = Rc::new(Cell::new(0usize));
+    let consulted = Rc::clone(&close_consulted);
+    let window = TestWindow::default().close_request_handler(
+        flui_runtime::owner_turn::CloseRequestHandler::new(move |_| {
+            consulted.set(consulted.get() + 1);
+            flui_runtime::owner_turn::CloseResponse::Close
+        }),
+    );
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut t = Tester::mount_in(
+        MemoApp {
+            seen: Rc::clone(&seen),
+        },
+        window,
+    );
+    let memo = seen.borrow().memo.clone().expect("opened");
+    assert_eq!(
+        *poll_until_ready(&mut t, memo.load()).expect("fresh load"),
+        Memo(String::new())
+    );
+    memo.set(Memo("committed".to_owned()))
+        .expect("set committed");
+    t.settle();
+
+    let held = t.storage().expect("mounted with storage").hold_writes();
+    memo.set(Memo("uncommitted".to_owned()))
+        .expect("set uncommitted");
+    t.pump();
+
+    let storage = t.kill().expect("kill returns backing storage");
+    assert_eq!(close_consulted.get(), 0, "kill must not run close handler");
+    assert_eq!(
+        seen.borrow().session_ended,
+        0,
+        "kill must not deliver SessionEnded"
+    );
+    drop(held);
+
+    // Relaunch over the returned storage: committed write survives, uncommitted does not.
+    let seen2 = Rc::new(RefCell::new(Seen::default()));
+    let mut t2 = Tester::mount_in(
+        MemoApp {
+            seen: Rc::clone(&seen2),
+        },
+        TestWindow::default().storage(storage),
+    );
+    let memo2 = seen2.borrow().memo.clone().expect("opened");
+    assert_eq!(
+        *poll_until_ready(&mut t2, memo2.load()).expect("reloaded"),
+        Memo("committed".to_owned())
+    );
+    t2.finish();
+
+    // Fresh storage does not restore the previous session.
+    let seen3 = Rc::new(RefCell::new(Seen::default()));
+    let mut t3 = Tester::mount_in(
+        MemoApp {
+            seen: Rc::clone(&seen3),
+        },
+        TestWindow::default(),
+    );
+    let memo3 = seen3.borrow().memo.clone().expect("opened");
+    assert_eq!(
+        *poll_until_ready(&mut t3, memo3.load()).expect("fresh load"),
+        Memo(String::new())
+    );
+    t3.finish();
+
+    // `without_storage()` exposes no storage and returns `None` from `kill`.
+    let t4 = Tester::mount_in(SizedBox::shrink(), TestWindow::default().without_storage());
+    assert!(t4.storage().is_none());
+    assert!(t4.kill().is_none());
+}
+
+/// `request_quit` respects close holds until released, `end_session` closes past holds on desktop
+/// and leaves browser windows open, and `is_closed` reports the window state.
+#[test]
+fn request_quit_and_end_session_follow_close_and_browser_rules() {
+    use flui_platform::HostNotice;
+    use flui_view::{CloseHold, LifecycleContext, StatefulView, ViewState};
+
+    #[derive(Default)]
+    struct GuardState {
+        hold: Option<CloseHold>,
+        session_ended: usize,
+        notices: Option<flui_view::HostNoticeSubscription>,
+    }
+
+    #[derive(Clone, StatefulView)]
+    struct Guarded {
+        hold_close: bool,
+        state: Rc<RefCell<GuardState>>,
+    }
+
+    struct GuardedState(Guarded);
+
+    impl StatefulView for Guarded {
+        type State = GuardedState;
+        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+            GuardedState(self.clone())
+        }
+    }
+
+    impl ViewState<Guarded> for GuardedState {
+        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+            let guard = ctx.close_guard().expect("hosted window has a close guard");
+            let state = Rc::clone(&self.0.state);
+            let notices = ctx
+                .lifecycle_handle()
+                .expect("hosted window has a lifecycle")
+                .subscribe_notices(move |notice| {
+                    if matches!(notice, HostNotice::SessionEnded) {
+                        state.borrow_mut().session_ended += 1;
+                    }
+                })
+                .expect("window is open");
+            let mut slot = self.0.state.borrow_mut();
+            slot.hold = self.0.hold_close.then(|| guard.hold());
+            slot.notices = Some(notices);
+        }
+
+        fn build(&self, _view: &Guarded, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(40.0, 40.0)
+        }
+    }
+
+    // 1. `request_quit` waits for a close hold, then closes once the hold drops.
+    let state = Rc::new(RefCell::new(GuardState::default()));
+    let mut t = Tester::mount(Guarded {
+        hold_close: true,
+        state: Rc::clone(&state),
+    });
+    assert!(!t.is_closed());
+    t.platform().request_quit();
+    t.pump();
+    assert!(!t.is_closed(), "close hold defers request_quit");
+    state.borrow_mut().hold.take();
+    t.pump();
+    assert!(t.is_closed(), "releasing the hold lets request_quit close");
+    t.finish();
+
+    // 2. `end_session` closes past a hold on desktop and delivers SessionEnded.
+    let state = Rc::new(RefCell::new(GuardState::default()));
+    let mut t = Tester::mount(Guarded {
+        hold_close: true,
+        state: Rc::clone(&state),
+    });
+    let _answer = t.platform().end_session();
+    assert_eq!(state.borrow().session_ended, 1);
+    assert!(t.is_closed(), "desktop end_session closes past a hold");
+    t.finish();
+
+    // 3. `in_browser()` delivers SessionEnded alone and keeps the window open.
+    let state = Rc::new(RefCell::new(GuardState::default()));
+    let mut t = Tester::mount_in(
+        Guarded {
+            hold_close: false,
+            state: Rc::clone(&state),
+        },
+        TestWindow::default().in_browser(),
+    );
+    let _answer = t.platform().end_session();
+    assert_eq!(state.borrow().session_ended, 1);
+    assert!(!t.is_closed(), "browser end_session leaves the window open");
+    t.finish();
+}
+
+/// `background` and `foreground` require a non-browser phone window, reject duplicate transitions,
+/// and drive the phone lifecycle in order.
+#[test]
+fn background_and_foreground_require_phone_and_drive_lifecycle() {
+    use flui_platform::TargetPlatform;
+    use flui_view::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
+    use flui_view::{LifecycleContext, StatefulView, ViewState};
+
+    for (label, window) in [
+        ("default", TestWindow::default()),
+        (
+            "desktop",
+            TestWindow::new(WindowSpec::desktop().platform(TargetPlatform::Linux)),
+        ),
+        (
+            "browser_on_ios",
+            TestWindow::new(WindowSpec::phone().platform(TargetPlatform::iOS)).in_browser(),
+        ),
+    ] {
+        let mut t = Tester::mount_in(SizedBox::shrink(), window);
+        let bg = t.platform().try_background();
+        assert!(
+            matches!(bg, Err(TestError::NotAPhone { .. })),
+            "{label}: expected NotAPhone, got {bg:?}"
+        );
+        drop(bg);
+        let fg = t.platform().try_foreground();
+        assert!(
+            matches!(fg, Err(TestError::NotAPhone { .. })),
+            "{label}: expected NotAPhone, got {fg:?}"
+        );
+        drop(fg);
+        t.finish();
+    }
+
+    #[derive(Clone, StatefulView)]
+    struct LifeLog {
+        events: Rc<RefCell<Vec<flui_view::AppLifecycleState>>>,
+    }
+
+    struct LifeLogState {
+        _sub: Option<flui_view::LifecycleSubscription>,
+    }
+
+    impl StatefulView for LifeLog {
+        type State = LifeLogState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let events = Rc::clone(&self.events);
+            let (_, sub) = ctx
+                .lifecycle_handle()
+                .expect("hosted window has a lifecycle")
+                .subscribe(move |state| events.borrow_mut().push(state))
+                .expect("window is open");
+            LifeLogState { _sub: Some(sub) }
+        }
+    }
+
+    impl ViewState<LifeLog> for LifeLogState {
+        fn build(&self, _view: &LifeLog, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(20.0, 20.0)
+        }
+    }
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount_in(
+        LifeLog {
+            events: Rc::clone(&events),
+        },
+        WindowSpec::phone().platform(TargetPlatform::Android),
+    );
+    events.borrow_mut().clear();
+
+    let fg_first = t.platform().try_foreground();
+    assert!(
+        matches!(fg_first, Err(TestError::InForeground { .. })),
+        "{fg_first:?}"
+    );
+    drop(fg_first);
+
+    let _answer = t.platform().background();
+    assert!(!t.is_closed(), "phone background leaves the window open");
+    assert_eq!(events.borrow().as_slice(), [Inactive, Hidden, Paused]);
+    events.borrow_mut().clear();
+
+    let bg_again = t.platform().try_background();
+    assert!(
+        matches!(bg_again, Err(TestError::InBackground { .. })),
+        "{bg_again:?}"
+    );
+    drop(bg_again);
+
+    t.platform().foreground();
+    assert_eq!(events.borrow().as_slice(), [Hidden, Inactive, Resumed]);
+    t.finish();
+}
+
+/// Finding or expecting an identifier placed on a lifted generic node returns
+/// `TestError::UnpublishedIdentifier` with the right remediation hint, while `gone()` still
+/// passes.
+#[test]
+fn unpublished_identifier_explains_lifted_nodes_and_controls() {
+    use flui_testing::scenario::matcher;
+    use flui_widgets::{Column, RawButton, Row, Text};
+
+    let view = Column::new(vec![
+        Semantics::new()
+            .container(true)
+            .identifier("bare-lifted")
+            .child(SizedBox::new(20.0, 20.0))
+            .boxed(),
+        RawButton::new(Row::new(vec![
+            Semantics::new()
+                .container(true)
+                .identifier("inside-button")
+                .child(SizedBox::new(16.0, 16.0))
+                .boxed(),
+            Text::new("Submit").boxed(),
+        ]))
+        .on_pressed(|_| {})
+        .boxed(),
+    ]);
+
+    let mut t = Tester::mount(view);
+
+    // 1. Bare lifted node: `try_read` and `try_expect` both explain why.
+    let err = t.try_read(&find::id("bare-lifted")).expect_err("lifted");
+    assert!(
+        matches!(
+            &err,
+            TestError::UnpublishedIdentifier {
+                identifier,
+                control: None,
+                ..
+            } if identifier == "bare-lifted"
+        ),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string()
+            .contains("Give that node a role other than generic or presentation"),
+        "{err}"
+    );
+    drop(err);
+
+    let exp_err = t
+        .try_expect(&find::id("bare-lifted"), matcher::exists())
+        .expect_err("lifted");
+    assert!(
+        matches!(
+            &exp_err,
+            TestError::UnpublishedIdentifier {
+                identifier,
+                control: None,
+                ..
+            } if identifier == "bare-lifted"
+        ),
+        "{exp_err:?}"
+    );
+    drop(exp_err);
+
+    // 2. Lifted node inside a control names the control in its remediation.
+    let btn_err = t
+        .try_read(&find::id("inside-button"))
+        .expect_err("lifted inside button");
+    assert!(
+        matches!(
+            &btn_err,
+            TestError::UnpublishedIdentifier {
+                identifier,
+                control: Some(_),
+                ..
+            } if identifier == "inside-button"
+        ),
+        "{btn_err:?}"
+    );
+    assert!(
+        btn_err
+            .to_string()
+            .contains("Give the identifier to the control it is inside"),
+        "{btn_err}"
+    );
+    drop(btn_err);
+
+    // 3. Lifted scope (`within`) is also reported.
+    let scope_err = t
+        .try_read(&find::text("Absent").within(find::id("bare-lifted")))
+        .expect_err("lifted scope");
+    assert!(
+        matches!(
+            &scope_err,
+            TestError::UnpublishedIdentifier { identifier, .. } if identifier == "bare-lifted"
+        ),
+        "{scope_err:?}"
+    );
+    drop(scope_err);
+
+    // 4. `gone()` still passes for a lifted identifier (ADR-0240 §3).
+    t.expect(&find::id("bare-lifted"), matcher::gone());
+    t.finish();
+}

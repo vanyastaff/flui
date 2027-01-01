@@ -40,6 +40,41 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// Nothing matches the find, and the semantics tree lifted away a generic or presentation
+    /// node carrying an identifier the find (or one of its scopes) asked for (ADR-0240 §3).
+    #[non_exhaustive]
+    UnpublishedIdentifier {
+        /// What was looked for.
+        find: Box<Locator>,
+        /// The identifier the semantics tree lifted away.
+        identifier: String,
+        /// The enclosing control whose name a group there would cut, when the lifted node sat
+        /// inside one.
+        control: Option<String>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// A trip to the background or back was asked of a window that plays no phone's window
+    /// system (only Android and iOS outside a browser leave the screen this way).
+    #[non_exhaustive]
+    NotAPhone {
+        /// The platform the window followed (`TargetPlatform::Unknown` when it named none).
+        platform: flui_platform::TargetPlatform,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// A trip to the background was asked while the application is already in the background.
+    #[non_exhaustive]
+    InBackground {
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// A return to the foreground was asked while the application is not in the background.
+    #[non_exhaustive]
+    InForeground {
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// The find requires one element and several match; every candidate is listed, and nothing
     /// was acted on.
     #[non_exhaustive]
@@ -261,6 +296,10 @@ impl TestError {
     pub(crate) fn diagnosis_mut(&mut self) -> &mut Diagnosis {
         match self {
             Self::NotFound { diagnosis, .. }
+            | Self::UnpublishedIdentifier { diagnosis, .. }
+            | Self::NotAPhone { diagnosis, .. }
+            | Self::InBackground { diagnosis }
+            | Self::InForeground { diagnosis }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
             | Self::Declined { diagnosis, .. }
@@ -287,6 +326,10 @@ impl TestError {
     pub fn diagnosis(&self) -> &Diagnosis {
         match self {
             Self::NotFound { diagnosis, .. }
+            | Self::UnpublishedIdentifier { diagnosis, .. }
+            | Self::NotAPhone { diagnosis, .. }
+            | Self::InBackground { diagnosis }
+            | Self::InForeground { diagnosis }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
             | Self::Declined { diagnosis, .. }
@@ -322,6 +365,29 @@ impl TestError {
     fn headline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound { find, .. } => write!(f, "nothing matches {find}"),
+            Self::UnpublishedIdentifier {
+                find,
+                identifier,
+                control,
+                ..
+            } => write!(
+                f,
+                "nothing matches {find}: the identifier `{identifier}` sits on a generic or \
+                 presentation node that the semantics tree lifts away. {}",
+                unpublished_identifier_fix(control.as_deref())
+            ),
+            Self::NotAPhone { platform, .. } => write!(
+                f,
+                "the window is on {platform:?}, not Android or iOS: only a phone window that \
+                 does not play the browser goes to the background"
+            ),
+            Self::InBackground { .. } => f.write_str(
+                "the application is already in the background; bring it back with `foreground` \
+                 first",
+            ),
+            Self::InForeground { .. } => f.write_str(
+                "the application is not in the background; send it there with `background` first",
+            ),
             Self::Ambiguous { find, matched, .. } => write!(
                 f,
                 "{matched} elements match {find}, which names one; narrow it, or pick one with \
@@ -599,5 +665,20 @@ impl fmt::Display for Diagnosis {
             write!(f, "\nThe frame's capture: {capture}")?;
         }
         write!(f, "\nThe window shows:\n{}", self.outline)
+    }
+}
+
+/// What [`TestError::UnpublishedIdentifier`] tells the author to do: give the identifier to the
+/// control the node is lifted into, since a group there would cut the name the control's label
+/// gives it, or else give the node a role.
+fn unpublished_identifier_fix(control: Option<&str>) -> String {
+    match control {
+        Some(control) => format!(
+            "Give the identifier to the control it is inside, `{control}`: a group there can \
+             cut the name its label gives it."
+        ),
+        None => "Give that node a role other than generic or presentation, as \
+                 `Semantics::new().container(true).role(SemanticsRole::Group).identifier(..)`."
+            .to_owned(),
     }
 }

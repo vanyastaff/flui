@@ -25,8 +25,8 @@ use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
     BackGestureEvent, Cursor, DisplayId, DragDropEvent, InsetCurve, KeyboardPlacement,
-    PlatformInput, PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences,
-    WindowExecutionState, WindowInsets,
+    PlatformInput, PlatformWindow, SessionEndAnswer, SessionEndPhase, SoftKeyboard, SystemNotice,
+    SystemPreferences, TargetPlatform, WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
 use flui_semantics::SemanticsAnchor;
@@ -36,6 +36,7 @@ use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
 use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
+use super::error::TestError;
 use super::headless::{Headless, Observed};
 use super::target::Target;
 use super::tester::Tester;
@@ -86,8 +87,8 @@ where
     Headless<S>: Target,
 {
     /// The platform of the tester's window, for writing what it reports: the system preferences,
-    /// the motion policy, and whether the window is focused or shown. Closing the window is not
-    /// among them, since that retires the runtime the tester runs.
+    /// the motion policy, window focus, visibility, close and quit requests, session end, and
+    /// mobile background/foreground transitions.
     pub fn platform(&mut self) -> TestPlatform<'_, S> {
         TestPlatform { tester: self }
     }
@@ -264,6 +265,135 @@ where
             let window = host.primary_window();
             host.is_closed(window)
         })
+    }
+
+    /// The user quits the application, as `AppHandle::request_quit` and AppKit's Dock Quit ask
+    /// it (ADR-0350 §1): the frame after asks the window, as for a programmatic close; a refusal
+    /// its guard records defers the quit until the hold is released, a refusal without one
+    /// cancels it, and a quit nothing holds closes the window and writes what the documents
+    /// published.
+    #[track_caller]
+    pub fn request_quit(&mut self) -> &mut Self {
+        self.report("platform.request_quit", |host| {
+            host.request_quit();
+        })
+    }
+
+    /// The operating system ends the user's session, as the platform the window names does it
+    /// ([`HeadlessHost::end_session`]): on a desktop the session-ended notice reaches the
+    /// application, the window commits its composition and closes past every hold, and what the
+    /// documents published is written; on a phone the notice and the write leave the window open.
+    /// In a window that plays a browser's page ([`TestWindow::in_browser`](super::TestWindow::in_browser)),
+    /// the notice alone reaches the application and the window stays open.
+    #[track_caller]
+    pub fn end_session(&mut self) -> SessionEndAnswer {
+        self.query("platform.end_session", |host| {
+            host.end_session(SessionEndPhase::Ending)
+        })
+    }
+
+    /// The application leaves the screen on a phone, in the order Android and UIKit report it:
+    /// the window loses focus, its execution is suspended, it is hidden, and then the session's
+    /// end is announced once for the trip (ADR-0350 §2). The window stays open;
+    /// [`foreground`](Self::foreground) brings it back.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::NotAPhone`] for a window that names no phone (only Android and iOS outside a
+    /// browser leave the screen this way), [`TestError::InBackground`] while the application is
+    /// already in the background, or [`TestError::Agent`] once the test has ended.
+    #[track_caller]
+    pub fn try_background(&mut self) -> Result<SessionEndAnswer, TestError> {
+        let (step, _running) = self.tester.begin("platform.background", Location::caller());
+        self.check_phone(&step)?;
+        if self.tester.connection().in_background() {
+            return Err(TestError::InBackground {
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            });
+        }
+        self.tester.connection_of_step().set_in_background(true);
+        let answer = match self.tester.connection_of_step().host_mut() {
+            Ok(host) => {
+                let window = host.primary_window();
+                host.set_window_focused(false);
+                host.set_window_execution(window, WindowExecutionState::Suspended);
+                host.set_window_visible(false);
+                host.end_session(SessionEndPhase::Ending)
+            }
+            Err(error) => {
+                self.tester.connection_of_step().set_in_background(false);
+                return Err(self.tester.failed(&step, error));
+            }
+        };
+        Ok(self.tester.returned(&step, answer))
+    }
+
+    /// [`try_background`](Self::try_background), panicking at its caller with its refusal.
+    ///
+    /// # Panics
+    ///
+    /// When `try_background` refuses, or with the first panic of a notice subscriber or write.
+    #[track_caller]
+    pub fn background(&mut self) -> SessionEndAnswer {
+        let result = self.try_background();
+        self.tester.raised(result)
+    }
+
+    /// The application comes back to the screen on a phone, in the order Android and UIKit
+    /// report it: the window is shown, its execution runs again, and it takes focus.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::NotAPhone`] for a window that names no phone, [`TestError::InForeground`]
+    /// when the application is not in the background, or [`TestError::Agent`] once the test has
+    /// ended.
+    #[track_caller]
+    pub fn try_foreground(&mut self) -> Result<(), TestError> {
+        let (step, _running) = self.tester.begin("platform.foreground", Location::caller());
+        self.check_phone(&step)?;
+        if !self.tester.connection().in_background() {
+            return Err(TestError::InForeground {
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            });
+        }
+        self.tester.connection_of_step().set_in_background(false);
+        match self.tester.connection_of_step().host_mut() {
+            Ok(host) => {
+                let window = host.primary_window();
+                host.set_window_visible(true);
+                host.set_window_execution(window, WindowExecutionState::Running);
+                host.set_window_focused(true);
+            }
+            Err(error) => {
+                self.tester.connection_of_step().set_in_background(true);
+                return Err(self.tester.failed(&step, error));
+            }
+        }
+        self.tester.returned(&step, ());
+        Ok(())
+    }
+
+    /// [`try_foreground`](Self::try_foreground), panicking at its caller with its refusal.
+    ///
+    /// # Panics
+    ///
+    /// When `try_foreground` refuses.
+    #[track_caller]
+    pub fn foreground(&mut self) {
+        let result = self.try_foreground();
+        self.tester.raised(result);
+    }
+
+    fn check_phone(&mut self, step: &super::Step) -> Result<(), TestError> {
+        let platform = self.tester.connection().platform();
+        let in_browser = self.tester.connection().in_browser();
+        match platform {
+            Some(TargetPlatform::Android | TargetPlatform::iOS) if !in_browser => Ok(()),
+            other => Err(TestError::NotAPhone {
+                platform: other.unwrap_or(TargetPlatform::Unknown),
+                diagnosis: Box::new(self.tester.diagnosis(step, Vec::new(), Vec::new())),
+            }),
+        }
     }
 
     /// The user goes back with the system's own gesture or button (Android's Back, a browser's),
