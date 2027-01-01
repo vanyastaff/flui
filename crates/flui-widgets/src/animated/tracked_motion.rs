@@ -259,13 +259,9 @@ impl<T: TrackedValue> TrackedMotion<T> {
     }
 
     /// The track that draws the value in place of [`stream`](Self::stream), for the render
-    /// object. Returns `None` once the track has settled at or before `self.now()`.
+    /// object.
     pub(crate) fn track(&self) -> Option<T::Track> {
-        let now = self.now();
-        self.run
-            .as_ref()
-            .filter(|run| now < run.settles_at())
-            .map(|run| run.track.clone())
+        self.run.as_ref().map(|run| run.track.clone())
     }
 
     /// The animation's value: what is shown where no track draws it, and otherwise the value
