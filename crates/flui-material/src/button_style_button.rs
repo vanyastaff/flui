@@ -680,13 +680,19 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         // The replaced styles drop after the borrow ends: their resolvers'
         // captures are application values.
         drop(replaced);
-        if new_view.is_interactive() != old_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        if new_view.is_selected() != old_view.is_selected() {
-            self.states
-                .update(WidgetState::Selected, new_view.is_selected());
+        let interactive_changed = new_view.is_interactive() != old_view.is_interactive();
+        let selected_changed = new_view.is_selected() != old_view.is_selected();
+        if interactive_changed || selected_changed {
+            self.source.before_build(|| {
+                if interactive_changed {
+                    self.states
+                        .update(WidgetState::Disabled, !new_view.is_interactive());
+                }
+                if selected_changed {
+                    self.states
+                        .update(WidgetState::Selected, new_view.is_selected());
+                }
+            });
         }
         // A style changed with no state change reaches the painted record in
         // the build that follows.

@@ -850,10 +850,14 @@ impl<T: Clone + 'static> ViewState<FormField<T>> for FormFieldState<T> {
     }
 
     fn did_update_view(&mut self, old_view: &FormField<T>, new_view: &FormField<T>) {
-        if let Some(handle) = &new_view.handle
-            && !handle.same_field(&self.handle)
-        {
-            self.try_adopt(handle.clone());
+        match (&old_view.handle, &new_view.handle) {
+            (_, Some(handle)) if !handle.same_field(&self.handle) => {
+                self.try_adopt(handle.clone());
+            }
+            (Some(_), None) => {
+                self.try_adopt(FormFieldHandle::new());
+            }
+            _ => {}
         }
         // Asked before the forced error below goes: it may be the error the mode looks for.
         let form_validates = self

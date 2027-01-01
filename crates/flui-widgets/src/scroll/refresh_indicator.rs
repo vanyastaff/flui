@@ -856,7 +856,7 @@ impl ViewState<RefreshIndicator> for RefreshIndicatorState {
         })
     }
 
-    fn did_update_view(&mut self, _old_view: &RefreshIndicator, new_view: &RefreshIndicator) {
+    fn did_update_view(&mut self, old_view: &RefreshIndicator, new_view: &RefreshIndicator) {
         let refresher = &self.refresher;
         refresher.axis.set(new_view.axis);
         refresher.threshold_px.set(new_view.threshold_px);
@@ -864,12 +864,14 @@ impl ViewState<RefreshIndicator> for RefreshIndicatorState {
             .on_refresh
             .replace(Rc::clone(&new_view.on_refresh));
         drop(outgoing);
-        // Without a controller of its own, a rebuild keeps the one the
-        // indicator has.
-        if let Some(incoming) = &new_view.controller
-            && !incoming.shares_state_with(&refresher.controller())
-        {
-            self.replace_controller(incoming.clone());
+        match (&old_view.controller, &new_view.controller) {
+            (_, Some(incoming)) if !incoming.shares_state_with(&refresher.controller()) => {
+                self.replace_controller(incoming.clone());
+            }
+            (Some(_), None) => {
+                self.replace_controller(RefreshController::new());
+            }
+            _ => {}
         }
     }
 

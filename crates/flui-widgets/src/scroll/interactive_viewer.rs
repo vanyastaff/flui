@@ -139,7 +139,7 @@ use types::{EndCallback, StartCallback, UpdateCallback};
 #[derive(Clone)]
 pub struct InteractiveViewer {
     alternatives: GestureAlternatives,
-    controller: TransformationController,
+    controller: Option<TransformationController>,
     boundary_margin: EdgeInsets,
     min_scale: f64,
     max_scale: f64,
@@ -176,7 +176,7 @@ impl InteractiveViewer {
     pub fn new(alternatives: GestureAlternatives, child: impl IntoView) -> Self {
         Self {
             alternatives,
-            controller: TransformationController::new(),
+            controller: None,
             boundary_margin: EdgeInsets::ZERO,
             min_scale: 0.8,
             max_scale: 2.5,
@@ -203,7 +203,7 @@ impl InteractiveViewer {
     /// drive) the same controller.
     #[must_use]
     pub fn controller(mut self, controller: TransformationController) -> Self {
-        self.controller = controller;
+        self.controller = Some(controller);
         self
     }
 
@@ -373,7 +373,7 @@ impl InteractiveViewer {
 
 impl View for InteractiveViewer {
     fn create_element(self: Rc<Self>) -> ElementKind {
-        ElementKind::stateless(self)
+        ElementKind::stateful(self)
     }
 
     fn creation_site(&self) -> CreationSite {
@@ -381,27 +381,56 @@ impl View for InteractiveViewer {
     }
 }
 
-impl StatelessView for InteractiveViewer {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+/// Persistent state for [`InteractiveViewer`], owning the fallback
+/// [`TransformationController`] when the caller does not pass one.
+#[derive(Debug)]
+pub struct InteractiveViewerState {
+    controller: crate::support::ControllerBinding<TransformationController>,
+}
+
+impl flui_view::StatefulView for InteractiveViewer {
+    type State = InteractiveViewerState;
+
+    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+        InteractiveViewerState {
+            controller: crate::support::ControllerBinding::mount(
+                self.controller.clone(),
+                TransformationController::new,
+            ),
+        }
+    }
+}
+
+impl flui_view::ViewState<InteractiveViewer> for InteractiveViewerState {
+    fn did_update_view(&mut self, _old_view: &InteractiveViewer, new_view: &InteractiveViewer) {
+        let _ = self.controller.reconcile(
+            new_view.controller.clone(),
+            |a, b| a.scene().ptr_eq(b.scene()),
+            |_| TransformationController::new(),
+        );
+    }
+
+    fn build(&self, view: &InteractiveViewer, _ctx: &dyn BuildContext) -> impl IntoView {
+        let controller = self.controller.get();
         SceneGestures {
             name: "InteractiveViewer",
-            controller: self.controller.scene().clone(),
+            controller: controller.scene().clone(),
             rules: MatrixRules {
-                boundary_margin: self.boundary_margin,
-                min_scale: self.min_scale,
-                max_scale: self.max_scale,
-                alignment: self.alignment,
+                boundary_margin: view.boundary_margin,
+                min_scale: view.min_scale,
+                max_scale: view.max_scale,
+                alignment: view.alignment,
             },
-            input: self.input,
-            alternatives: self.alternatives.clone(),
-            on_event: self.told(),
+            input: view.input,
+            alternatives: view.alternatives.clone(),
+            on_event: view.told(),
             over: None,
             scene: ClipRect::new()
-                .clip_behavior(self.clip_behavior)
+                .clip_behavior(view.clip_behavior)
                 .child(
-                    MatrixTransition::new(self.controller.scene().animation())
-                        .alignment(self.alignment)
-                        .child_slot(self.child.clone()),
+                    MatrixTransition::new(controller.scene().animation())
+                        .alignment(view.alignment)
+                        .child_slot(view.child.clone()),
                 )
                 .boxed(),
         }

@@ -185,16 +185,19 @@ impl StatefulView for TapRegion {
         // An exhausted identity domain leaves the region unregistered: its child still
         // builds, and the binding never tells it anything.
         let own_group = registry.mint_group().ok();
+        let initial_group = self.group.or(own_group);
         let cell = Rc::new(RegionCell {
-            group: Cell::new(self.group.or(own_group)),
+            group: Cell::new(initial_group),
             consume_outside: Cell::new(self.consume_outside),
             callbacks: RefCell::new(Callbacks::of(self)),
             anchor: SubtreeAnchor::new(),
             pipeline: RefCell::new(ctx.pipeline_owner()),
             writer: ctx.writer_source(),
         });
-        let weak: std::rc::Weak<dyn TapRegionCell> = Rc::<RegionCell>::downgrade(&cell);
-        let registration = registry.register(weak).ok();
+        let registration = initial_group.and_then(|_| {
+            let weak: std::rc::Weak<dyn TapRegionCell> = Rc::<RegionCell>::downgrade(&cell);
+            registry.register(weak).ok()
+        });
         TapRegionState {
             cell,
             own_group,
@@ -232,7 +235,11 @@ impl ViewState<TapRegion> for TapRegionState {
     /// The cell takes the view's group, flag and callbacks before each build; the next record
     /// or event reads them there.
     fn apply_view(&mut self, view: &TapRegion, _ctx: &dyn BuildContext) {
-        self.cell.group.set(view.group.or(self.own_group));
+        let next_group = view.group.or(self.own_group);
+        if next_group.is_none() {
+            drop(self.registration.take());
+        }
+        self.cell.group.set(next_group);
         self.cell.consume_outside.set(view.consume_outside);
         let outgoing = self.cell.callbacks.replace(Callbacks::of(view));
         drop(outgoing);
