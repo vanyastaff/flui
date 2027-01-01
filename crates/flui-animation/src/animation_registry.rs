@@ -24,7 +24,8 @@
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 use flui_foundation::{BuildPhase, ChangeNotifier, ListenerCallback, Subscription};
-use std::collections::BTreeMap;
+use smallvec::SmallVec;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
@@ -70,11 +71,18 @@ impl AnimationRegistration {
             .is_some_and(|owner| owner.borrow().controllers.contains_key(&self.slot))
     }
 
-    pub(crate) fn requires_sample(&self, probe: &crate::controller::WalkProbe) -> bool {
+    pub(crate) fn activate_and_requires_sample(
+        &self,
+        probe: &crate::controller::WalkProbe,
+    ) -> bool {
         let Some(owner) = self.owner.upgrade() else {
             return false;
         };
-        probe.needs_sample(owner.borrow().last_tick)
+        let mut inner = owner.borrow_mut();
+        if inner.controllers.contains_key(&self.slot) {
+            inner.active_slots.insert(self.slot);
+        }
+        probe.needs_sample(inner.last_tick)
     }
 
     /// Whether the registry this admission belongs to is building (see
@@ -129,6 +137,7 @@ impl AnimationRegistration {
                         });
                     }
                 }
+                inner.active_slots.insert(self.slot);
                 true
             } else {
                 inner.children.iter().any(|child| child.slot == self.slot)
@@ -244,8 +253,10 @@ impl RegisteredController {
                 elapsed,
             });
             RegistryWalkStep::Running(self.controller.clone(), elapsed)
-        } else {
+        } else if probe.has_run {
             RegistryWalkStep::NotRunning
+        } else {
+            RegistryWalkStep::Idle
         }
     }
 }
@@ -319,6 +330,10 @@ struct AnimationRegistryInner {
     /// ascending key order is ascending registration order. `tick_all`'s
     /// cursor walk relies on that order to replace a per-frame id snapshot.
     controllers: BTreeMap<u64, RegisteredController>,
+    /// Subset of `controllers` keys that currently have an active or parked
+    /// run. Keeps `tick_all`, `has_running`, and `has_frame_demand` O(active)
+    /// instead of scanning every idle controller registered on this registry.
+    active_slots: BTreeSet<u64>,
     /// Nested registries — muting applies to a whole *subtree*'s controllers.
     /// Widgets take their `AnimationRegistry` from the ambient `AnimationRegistryScope`, so a
     /// subtree's registry is a child of the one above it and muting is
@@ -511,7 +526,9 @@ impl AnimationRegistry {
         controller: &AnimationController,
         anchor: RunAnchor,
     ) -> Result<AnimationRegistration, AnimationRegistrationError> {
-        let last_gen = controller.run_generation();
+        let probe = controller.walk_probe();
+        let last_gen = probe.generation;
+        let has_run = probe.has_run;
         let mut inner = self.inner.borrow_mut();
         if inner.closed {
             return Err(AnimationRegistrationError::Closed);
@@ -528,6 +545,9 @@ impl AnimationRegistry {
                 last_tick: None,
             },
         );
+        if has_run {
+            inner.active_slots.insert(id);
+        }
         let registration = AnimationRegistration {
             owner: Rc::downgrade(&self.inner),
             slot: id,
@@ -557,6 +577,7 @@ impl AnimationRegistry {
         }
         let removed = {
             let mut inner = self.inner.borrow_mut();
+            inner.active_slots.remove(&id.slot);
             inner.controllers.remove(&id.slot)
         };
         // The last controller owner can retire user captures that reenter this
@@ -969,8 +990,9 @@ impl AnimationRegistry {
         // These probes read framework-owned scalar state only. No callback or
         // outgoing ownership is invoked or retired while this borrow is held.
         inner
-            .controllers
-            .values()
+            .active_slots
+            .iter()
+            .filter_map(|id| inner.controllers.get(id))
             .any(|registered| registered.controller.walk_probe().needs_sample(tick))
             || inner
                 .children
@@ -1025,14 +1047,19 @@ impl AnimationRegistry {
         // `Hero` child) puts its subtree's animations in one, and a frame-loop
         // gate that only looked at this level would stall them after one frame.
         // Recursive probes invoke no user code and retire no owned values.
-        let running = inner.controllers.values().any(|registered| {
-            #[cfg(test)]
-            inner.running_probes.set(inner.running_probes.get() + 1);
-            registered.controller.walk_probe().live_running
-        }) || inner
-            .children
+        let running = inner
+            .active_slots
             .iter()
-            .any(|registered| registered.child.has_running());
+            .filter_map(|id| inner.controllers.get(id))
+            .any(|registered| {
+                #[cfg(test)]
+                inner.running_probes.set(inner.running_probes.get() + 1);
+                registered.controller.walk_probe().live_running
+            })
+            || inner
+                .children
+                .iter()
+                .any(|registered| registered.child.has_running());
         inner.quiet.set(!running);
         running
     }
@@ -1217,13 +1244,29 @@ impl AnimationRegistry {
                     RegistryWalkStep::Finished
                 } else {
                     let mut next_step = RegistryWalkStep::Finished;
-                    for (&id, registered) in inner.controllers.range_mut(cursor..fence) {
+                    let mut stale = SmallVec::<[u64; 8]>::new();
+                    let AnimationRegistryInner {
+                        controllers,
+                        active_slots,
+                        ..
+                    } = &mut *inner;
+                    for &id in active_slots.range(cursor..fence) {
                         cursor = id + 1;
-                        let candidate = registered.step(tick, frame);
-                        if !matches!(candidate, RegistryWalkStep::NotRunning) {
-                            next_step = candidate;
-                            break;
+                        if let Some(registered) = controllers.get_mut(&id) {
+                            match registered.step(tick, frame) {
+                                RegistryWalkStep::Idle => stale.push(id),
+                                RegistryWalkStep::NotRunning => {}
+                                candidate => {
+                                    next_step = candidate;
+                                    break;
+                                }
+                            }
+                        } else {
+                            stale.push(id);
                         }
+                    }
+                    for id in stale {
+                        active_slots.remove(&id);
                     }
                     next_step
                 }
@@ -1231,7 +1274,7 @@ impl AnimationRegistry {
 
             match step {
                 RegistryWalkStep::Finished => break,
-                RegistryWalkStep::NotRunning => {}
+                RegistryWalkStep::NotRunning | RegistryWalkStep::Idle => {}
                 RegistryWalkStep::Settling(controller, generation, reason) => {
                     let controller = Terminal::new(controller);
                     retirement.run_with(|retirement| {
@@ -1259,8 +1302,11 @@ enum RegistryWalkStep {
     /// The walk's range is exhausted, or the registry was muted mid-walk:
     /// either way the walk ends here.
     Finished,
-    /// The controller at this position is not running; skip it and continue.
+    /// The controller at this position is not running (e.g. parked under
+    /// reduced motion); skip it for this frame but keep it in `active_slots`.
     NotRunning,
+    /// The controller has no active run and can be removed from `active_slots`.
+    Idle,
     /// The controller is running; tick it with the given elapsed duration
     /// once the registry borrow guarding this step is released.
     Running(AnimationController, Duration),
@@ -1642,14 +1688,14 @@ mod tests {
         assert!(!root.has_running());
         let first_scan = probes();
         assert_eq!(
-            first_scan,
-            idle.len(),
-            "the first query scans every controller"
+            first_scan, 0,
+            "idle controllers are not in active_slots, so the first query probes none"
         );
         for _ in 0..10 {
             assert!(!root.has_running());
         }
         assert_eq!(probes(), first_scan, "an idle registry is not rescanned");
+        let _keep_idle = &idle;
 
         let _run = nested.controller().forward().expect("nested run admission");
         assert!(
@@ -1664,5 +1710,52 @@ mod tests {
         let settled = probes();
         assert!(!root.has_running());
         assert_eq!(probes(), settled, "the settled registry is not rescanned");
+    }
+
+    #[test]
+    fn active_slots_skip_idle_controllers_and_keep_parked_runs_resumable() {
+        use crate::MotionClock;
+
+        let vsync = AnimationRegistry::new();
+        let _idle: Vec<_> = (0..64)
+            .map(|_| AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync)))
+            .collect();
+        let active =
+            AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
+
+        assert!(!vsync.has_running());
+        assert_eq!(vsync.inner.borrow().running_probes.get(), 0);
+        assert!(vsync.inner.borrow().active_slots.is_empty());
+
+        let run = active.controller().forward().expect("active run starts");
+        assert!(vsync.has_running());
+        assert_eq!(vsync.inner.borrow().active_slots.len(), 1);
+        assert_eq!(
+            vsync.inner.borrow().running_probes.get(),
+            1,
+            "only the active controller is probed, not the 64 idle ones"
+        );
+
+        let mut clock = MotionClock::new();
+        vsync.tick_all(&clock.frame(Duration::ZERO));
+        vsync.tick_all(&clock.frame(Duration::from_millis(150)));
+        assert!(run.is_complete());
+        assert!(!vsync.has_running());
+        // Next tick prunes the completed controller from active_slots.
+        vsync.tick_all(&clock.frame(Duration::from_millis(16)));
+        assert!(vsync.inner.borrow().active_slots.is_empty());
+
+        // Reduced motion: a parked run stays in active_slots and resumes when policy returns to Full.
+        let mut clock = MotionClock::new();
+        clock.set_system_motion(flui_platform::MotionPreference::Reduce);
+        vsync.tick_all(&clock.frame(Duration::ZERO));
+        let _repeat = active
+            .controller()
+            .repeat(crate::RepeatMode::Restart)
+            .expect("repeat parks under reduced motion");
+        assert!(!vsync.inner.borrow().active_slots.is_empty());
+        clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
+        vsync.tick_all(&clock.frame(Duration::from_millis(16)));
+        assert!(vsync.has_running(), "parked repeat resumed on Full policy");
     }
 }

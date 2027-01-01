@@ -40,6 +40,15 @@ impl<C: Curve> Curve for FlippedCurve<C> {
         self.curve.slope(1.0 - t)
     }
 
+    fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+        let (v, s) = self.curve.transform_and_slope(1.0 - t);
+        (1.0 - v, s)
+    }
+
+    fn is_builtin(&self) -> bool {
+        self.curve.is_builtin()
+    }
+
     fn builtin(&self) -> Option<BuiltinCurve> {
         Some(BuiltinCurve::new(Builtin::Flipped(self.curve.builtin()?)))
     }
@@ -177,6 +186,17 @@ impl Curve for SharedCurve {
         }
     }
 
+    fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+        match &self.0 {
+            CurveSource::Builtin(curve) => curve.transform_and_slope(t),
+            CurveSource::Custom(curve) => curve.transform_and_slope(t),
+        }
+    }
+
+    fn is_builtin(&self) -> bool {
+        matches!(self.0, CurveSource::Builtin(_))
+    }
+
     fn builtin(&self) -> Option<BuiltinCurve> {
         match &self.0 {
             CurveSource::Builtin(curve) => Some(curve.clone()),
@@ -205,6 +225,14 @@ impl<C: Curve + ?Sized> Curve for std::rc::Rc<C> {
 
     fn slope(&self, t: f64) -> f64 {
         (**self).slope(t)
+    }
+
+    fn transform_and_slope(&self, t: f64) -> (f64, f64) {
+        (**self).transform_and_slope(t)
+    }
+
+    fn is_builtin(&self) -> bool {
+        (**self).is_builtin()
     }
 
     fn builtin(&self) -> Option<BuiltinCurve> {

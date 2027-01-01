@@ -82,6 +82,7 @@ impl AnimationController {
     /// admissions publish only after every participating owner is installed.
     pub(super) fn enqueue_delivery(
         status: AnimationStatus,
+        value_change: ValueChange,
         delivery: Option<RunDelivery>,
         retired: RetiredSources,
         mut inner: std::cell::RefMut<'_, AnimationControllerInner>,
@@ -115,7 +116,10 @@ impl AnimationController {
         // A reader of `is_animating()` hears every change of it through the
         // value channel by the end of the round; a disposed controller ends
         // the answer silently (ADR-0425 §2, ADR-0177).
-        if !inner.disposed && inner.run.is_some() != inner.heard_animating {
+        if value_change == ValueChange::Notify {
+            inner.heard_animating = inner.run.is_some();
+            inner.ownership_unheard = false;
+        } else if !inner.disposed && inner.run.is_some() != inner.heard_animating {
             inner.ownership_unheard = true;
         }
         let drain = !inner.delivering;
@@ -133,7 +137,7 @@ impl AnimationController {
         let _delivering = drain.then(|| DeliveringGuard(&self.inner));
         retirement.run_classified(FailureClass::Delivery, |retirement| {
             if value_change == ValueChange::Notify {
-                self.notify_value_listeners(retirement);
+                self.notify_value_listeners_recorded(retirement);
             }
             if drain {
                 let needs_drain = {
@@ -148,24 +152,26 @@ impl AnimationController {
         });
     }
 
-    /// One round of the value channel. It records the run ownership it
-    /// carries first, so the drain owes no ownership notification after it
-    /// unless the answer changes again (ADR-0425 §2).
-    fn notify_value_listeners(&self, retirement: &mut RecoveryScope<'_>) {
+    /// One round of the value channel after `heard_animating` and
+    /// `ownership_unheard` have already been committed under the caller's
+    /// state borrow (ADR-0425 §2).
+    fn notify_value_listeners_recorded(&self, retirement: &mut RecoveryScope<'_>) {
+        #[cfg(feature = "diagnostics")]
         {
-            let mut inner = self.inner.borrow_mut();
-            inner.heard_animating = inner.run.is_some();
-            inner.ownership_unheard = false;
+            let mut profile = None;
+            self.notifier
+                .notify_listeners_with_recovery_before(retirement, || {
+                    // The round already owns its membership and capture custody.
+                    // Span creation/entry may add, remove or dispose listeners.
+                    profile = Some(crate::observability::ProfileSpan::listeners());
+                });
+            if let Some(profile) = profile {
+                profile.close();
+            }
         }
-        let mut profile = None;
-        self.notifier
-            .notify_listeners_with_recovery_before(retirement, || {
-                // The round already owns its membership and capture custody.
-                // Span creation/entry may add, remove or dispose listeners.
-                profile = Some(crate::observability::ProfileSpan::listeners());
-            });
-        if let Some(profile) = profile {
-            profile.close();
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            self.notifier.notify_listeners_with_recovery(retirement);
         }
     }
 
@@ -199,9 +205,11 @@ impl AnimationController {
                     // notification runs while the latch is still held, so a
                     // command it starts appends to this drain (ADR-0425 §2).
                     if inner.ownership_unheard && !inner.disposed {
+                        inner.heard_animating = inner.run.is_some();
+                        inner.ownership_unheard = false;
                         drop(inner);
                         retirement.run_classified(FailureClass::Delivery, |retirement| {
-                            self.notify_value_listeners(retirement);
+                            self.notify_value_listeners_recorded(retirement);
                         });
                         continue;
                     }
@@ -216,7 +224,7 @@ impl AnimationController {
                     if probe.has_run {
                         let routes = self.inner.borrow().frame_routes.clone();
                         for route in routes {
-                            if route.requires_sample(&probe) {
+                            if route.activate_and_requires_sample(&probe) {
                                 route.request_frame(retirement);
                             }
                         }

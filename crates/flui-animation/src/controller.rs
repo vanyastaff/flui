@@ -516,7 +516,13 @@ impl AnimationController {
                 .push_back(ControllerDelivery::RequestFrame);
         }
         let status = inner.status;
-        let drain = Self::enqueue_delivery(status, None, RetiredSources::new(), inner);
+        let drain = Self::enqueue_delivery(
+            status,
+            ValueChange::Unchanged,
+            None,
+            RetiredSources::new(),
+            inner,
+        );
         ValuePublication::unchanged(self.clone(), drain)
     }
 
@@ -1080,7 +1086,8 @@ impl AnimationController {
             }
             return None;
         }
-        let drain = Self::enqueue_delivery(status, delivery, retired, inner);
+        let drain =
+            Self::enqueue_delivery(status, ValueChange::Unchanged, delivery, retired, inner);
         Some(ValuePublication::unchanged(self.clone(), drain))
     }
 
@@ -1222,7 +1229,7 @@ impl AnimationController {
         inner: std::cell::RefMut<'_, AnimationControllerInner>,
         retirement: &mut RecoveryScope<'_>,
     ) {
-        let drain = Self::enqueue_delivery(status, delivery, retired, inner);
+        let drain = Self::enqueue_delivery(status, value_change, delivery, retired, inner);
         self.publish_delivery(value_change, drain, retirement);
     }
 }

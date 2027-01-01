@@ -631,6 +631,10 @@ impl Segment {
                 ))
             }
             Self::Curve(curve) => {
+                if curve.curve.is_builtin() {
+                    let (x, dx) = curve.x_dx(t);
+                    return Some((x, dx, t >= curve.duration));
+                }
                 let x = curve.x(t);
                 if !current() {
                     return None;
@@ -763,6 +767,41 @@ impl CurveSegment {
         }
         finite_or(velocity, 0.0)
     }
+
+    /// Evaluates `(x(t), dx(t))` together using one curve solve.
+    fn x_dx(&self, t: f64) -> (f64, f64) {
+        if t == 0.0 {
+            return (self.from, self.v0);
+        }
+        if t >= self.duration {
+            return (self.to, 0.0);
+        }
+        let tau = t / self.duration;
+        let u = 1.0 - tau;
+        let (eased, curve_slope) = self.curve.transform_and_slope(tau);
+
+        let departure_weight = tau * u * u;
+        let arrival_weight = tau * tau * u;
+        let progress = self
+            .end_slope
+            .mul_add(arrival_weight, eased - self.start_slope * departure_weight);
+        let inherited = self.v0 * departure_weight * self.duration;
+        let x = finite_or(self.from + self.span * progress + inherited, self.to);
+
+        let d_departure = u * (1.0 - 3.0 * tau);
+        let d_arrival = tau * (2.0 - 3.0 * tau);
+        let slope = self
+            .end_slope
+            .mul_add(d_arrival, curve_slope - self.start_slope * d_departure);
+        let mut velocity = rate(self.span, slope, self.duration) + self.v0 * d_departure;
+        if !velocity.is_finite() {
+            let scale = self.span.abs().max(self.v0.abs());
+            velocity = (rate(self.span / scale, slope, self.duration)
+                + (self.v0 / scale) * d_departure)
+                * scale;
+        }
+        (x, finite_or(velocity, 0.0))
+    }
 }
 
 /// `a · b / d` without intermediate overflow or avoidable underflow: tries the
@@ -891,5 +930,44 @@ mod tests {
             "the re-plan at ratio 3 moved the rest"
         );
         assert_eq!(samples(&reused), samples(&clean));
+    }
+
+    #[test]
+    fn curve_segment_fused_x_dx_matches_separate_evaluations() {
+        use crate::curves;
+
+        let curves_to_test: &[crate::SharedCurve] = &[
+            crate::SharedCurve::new(curves::LINEAR),
+            crate::SharedCurve::new(curves::EASE),
+            crate::SharedCurve::new(curves::EASE_IN_OUT),
+            crate::SharedCurve::new(curves::EASE_IN_OUT_CUBIC_EMPHASIZED),
+            crate::SharedCurve::new(curves::EASE_IN_OUT_EXPO),
+            crate::SharedCurve::new(crate::FlippedCurve::new(curves::EASE_IN)),
+            crate::SharedCurve::new(crate::Interval::new(0.1, 0.9, curves::EASE_OUT)),
+        ];
+        for curve in curves_to_test {
+            let spec = MotionSpec::Curve {
+                duration: std::time::Duration::from_millis(250),
+                curve: curve.clone(),
+            };
+            let segment = Segment::start(
+                10.0,
+                45.0,
+                120.0,
+                &spec,
+                CurveLength::Scaled(1.0),
+                crate::Tolerance::DEFAULT,
+            )
+            .expect("curve segment");
+            for step in 0..=50 {
+                let t = f64::from(step) * 0.005;
+                let (x, dx, done) = segment
+                    .sample(t, &|| true)
+                    .expect("builtin curve segment never yields None");
+                assert_eq!(x, segment.x(t), "x mismatch at t={t}");
+                assert_eq!(dx, segment.dx(t), "dx mismatch at t={t}");
+                assert_eq!(done, segment.is_done(t), "done mismatch at t={t}");
+            }
+        }
     }
 }

@@ -189,7 +189,13 @@ impl AnimationController {
     pub(crate) fn admit_value_metadata(&self) -> ValuePublication {
         let inner = self.inner.borrow_mut();
         let status = inner.status;
-        let drain = Self::enqueue_delivery(status, None, RetiredSources::new(), inner);
+        let drain = Self::enqueue_delivery(
+            status,
+            ValueChange::Notify,
+            None,
+            RetiredSources::new(),
+            inner,
+        );
         ValuePublication {
             controller: self.clone(),
             drain,
@@ -262,7 +268,7 @@ impl AnimationController {
         inner.run_start = seam.origin;
         let outgoing = commit();
         let status = inner.status;
-        let drain = Self::enqueue_delivery(status, displaced, retired, inner);
+        let drain = Self::enqueue_delivery(status, ValueChange::Notify, displaced, retired, inner);
         Ok((
             future,
             outgoing,
