@@ -178,7 +178,7 @@ impl TouchInputState {
         self.indirect = IndirectGestures::default();
         self.wheel = IndirectGestures::default();
         self.pressed_as = crate::input::keys::PressedAs::default();
-        let _ = self.scrolling.cancel_surface(surface);
+        self.scrolling.cancel_surface(surface);
         self.contacts
             .cancel_surface(surface, time, NativeCancel::FocusLost)
     }
