@@ -53,7 +53,7 @@ pub(super) fn floating(constraints: &SliverConstraints, float: &FloatStep) -> St
     let scrolled = constraints.scroll_offset;
     let within = if scrolled <= 0.0 {
         StaysWithin::new(distance_to_hold(constraints), constraints.edge_distance)
-    } else if float.comes_back {
+    } else if float.is_shown_from_its_place() {
         StaysWithin::new(distance_to_hold(constraints), -float.effective)
     } else {
         StaysWithin::new(float.effective - scrolled, 0.0)
@@ -69,7 +69,7 @@ pub(super) fn floating_from_the_start(
     let scrolled = constraints.scroll_offset;
     let to = if scrolled <= 0.0 {
         constraints.edge_distance
-    } else if float.comes_back {
+    } else if float.is_shown_from_its_place() {
         -float.effective
     } else {
         return floating(constraints, float);
@@ -119,12 +119,13 @@ pub(super) fn float_moves(
         return moves;
     }
     let hidden = float.effective;
-    let moves = if float.comes_back || hidden < shrinks {
+    let moves = if float.is_shown_from_its_place() || hidden < shrinks {
         moves.and(moves_outside(constraints, -hidden, shrinks - hidden))
     } else {
         moves
     };
-    if float.comes_back || constraints.overlap <= 0.0 && !constraints.starts_viewport {
+    if float.is_shown_from_its_place() || constraints.overlap <= 0.0 && !constraints.starts_viewport
+    {
         moves
     } else {
         // Back at its place it is held there, below what is pinned or where the content is pulled from

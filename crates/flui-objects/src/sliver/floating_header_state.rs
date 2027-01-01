@@ -351,9 +351,15 @@ impl FloatStep {
         Self {
             effective,
             comes_back,
-            scroll_offset: 0.0,
+            scroll_offset: f64::INFINITY,
             snapped: None,
         }
+    }
+
+    /// Whether a scroll toward the start shows more of it at once, up to the whole of it, and it stays
+    /// then: it comes back, or it is no farther hidden than its place in the content is.
+    pub(crate) fn is_shown_from_its_place(&self) -> bool {
+        self.comes_back || self.effective >= self.scroll_offset
     }
 
     /// As it is for a header that is drawn no farther away than `extent`.

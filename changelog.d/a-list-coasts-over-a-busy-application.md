@@ -13,17 +13,17 @@
 - **`flui-rendering`**: `ScrollOffsetWriter::set_pixels_along` and `withdraw_path` state where a run goes on and take
   it back, `ScrollPosition::track`, `track_shown`, `takes_paths` and `listen_offset` tell what follows, and a `ViewportOffset` of an
   application takes part by `path_ahead` and `commit_track`. A sliver of an application whose picture changes with
-  the offset otherwise than by moving along says so by `SliverGeometry::with_pose_by_offset`
-  (`Hooks::posed_by_offset`), and its viewport waits for the frame.
+  the offset otherwise than by moving along says how far it does by `SliverGeometry::with_moves_along`
+  (`MovesAlong`, `Hooks::moves_along`), and its viewport stops there until the frame.
 
 ### Changed
 
 - **`flui-rendering`**: `PaintContext::paint_child_in_own_space` takes a `StaysWithin`, over which stretch of
   the scroll the child keeps its place in the window; `StaysWithin::ALWAYS` is what it was. It is
   `flui::rendering::StaysWithin` too.
-- **`flui-rendering`**: `SliverConstraints` has the fields `edge_distance` and `preceding_obstruction`, which a
+- **`flui-rendering`**: `SliverConstraints` has the fields `edge_distance`, `preceding_obstruction` and `starts_viewport`, which a
   sliver that lays out another hands on with its own share added (`SliverConstraints::with_edge`).
-- **`flui-rendering`**: `SliverGeometry` has the field `posed_by_offset`, and `FragmentOp::PushMove` a track.
+- **`flui-rendering`**: `SliverGeometry` has the field `moves_along`, and `FragmentOp::PushMove` a track.
 - **`flui-layer`**: `TransformTrack` is `Clone` and no longer `Copy`, since a scroll shares its samples.
 
 ### Fixed

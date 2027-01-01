@@ -164,9 +164,12 @@ impl WayAhead {
             since: path.start(),
             ends,
         });
+        // A sliver knows where it stands on the device grid. It takes no run off where it is laid out.
+        let shown = range.layout_pixels(pixels, ratio);
         let rows = (
-            (-reach_of(-rows.0, -range.min(), -ends.min())).max(pixels - self.moves.back()),
-            reach_of(rows.1, range.max(), ends.max()).min(pixels + self.moves.on()),
+            (-reach_of(-rows.0, -range.min(), -ends.min()))
+                .max(pixels.min(shown - self.moves.back())),
+            reach_of(rows.1, range.max(), ends.max()).min(pixels.max(shown + self.moves.on())),
         );
         self.track = Some(Arc::new(ScrollTrack::new(path, pixels, range, ratio, rows)));
         self.track.clone()
@@ -308,13 +311,21 @@ mod tests {
         let mut track = |moves, growth| {
             let laid_out = way.begin(Some(&path), 1000.0, cache);
             way.meet(moves, growth);
-            let path = Some(path.clone());
-            let track = way.commit(path, 1000.0, laid_out, range, DevicePixelRatio::ONE);
-            (laid_out.after, track.map(|track| track.extent().1))
+            let track = way.commit(
+                Some(path.clone()),
+                1000.0,
+                laid_out,
+                range,
+                DevicePixelRatio::ONE,
+            );
+            (
+                laid_out.after,
+                track.map(|track| track.moved_at(path.settles_at())),
+            )
         };
         let (on, back) = (GrowthDirection::Forward, GrowthDirection::Reverse);
         let (_, far) = track(MovesAlong::FREELY, on);
-        assert!(far.is_some_and(|far| far > 250.0), "{far:?}");
+        assert!(far.is_some_and(|far| far > 100.0), "{far:?}");
         let shrinks = MovesAlong::outside(40.0, 90.0);
         assert_eq!(track(shrinks, on).1, Some(40.0));
         assert_eq!(track(shrinks, back).1, far);

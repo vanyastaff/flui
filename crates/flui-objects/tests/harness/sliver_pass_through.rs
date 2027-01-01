@@ -218,6 +218,10 @@ fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it() {
             let child = run.sliver_geometry(run.id("child"));
             assert_eq!(child.scroll_extent, CONTENT_EXTENT, "{name}, {axis:?}");
             let mut expected = child;
+            // Scrolled on, the edge of a clip stays at the one of the viewport.
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::outside(0.0, f64::INFINITY);
+            }
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }

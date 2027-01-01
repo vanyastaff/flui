@@ -28,11 +28,11 @@ use flui_view::BuildContext;
 use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BouncingScrollPhysics, Column, CustomScrollView, GestureDetector, ListView,
-    ListWheelController, ListWheelScrollView, NestedScroll, NestedScrollConnection,
-    PinnedHeaderSliver, ScrollController, Scrollbar, SingleChildScrollView, SliverList,
-    SliverMainAxisGroup, SliverPadding, SliverPersistentHeader, SliverVariedExtentList, StickyRows,
-    ValueListenableBuilder,
+    BouncingScrollPhysics, Column, CustomScrollView, GestureDetector, ItemExtentDelegate,
+    ItemExtentDimensions, ListView, ListWheelController, ListWheelScrollView, NestedScroll,
+    NestedScrollConnection, PinnedHeaderSliver, ScrollController, Scrollbar, SingleChildScrollView,
+    SliverList, SliverMainAxisGroup, SliverPadding, SliverPersistentHeader, SliverVariedExtentList,
+    StickyRows, ValueListenableBuilder,
 };
 
 const WIDTH: f64 = 400.0;
@@ -681,6 +681,20 @@ pub(crate) fn what_holds_other_slivers_brings_them_in_while_the_application_is_b
     goes_on_alone("a padding upwards", upwards, &on, 6, 11);
 }
 
+/// Each row takes [`ROW`].
+#[derive(Debug)]
+struct Even;
+
+impl ItemExtentDelegate for Even {
+    fn extent(&self, _: usize, _: &ItemExtentDimensions) -> f64 {
+        ROW
+    }
+
+    fn should_relayout(&self, _: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
 /// A header that comes in after a list of sections is held below no header of a section: those leave
 /// with their list.
 #[test]
@@ -692,7 +706,7 @@ pub(crate) fn a_header_after_a_list_of_sections_comes_to_the_edge_while_the_appl
         };
         let sections = StickyRows::try_new((0..20).step_by(4)).expect("rising");
         CustomScrollView::new((
-            SliverVariedExtentList::new(20, |_| ROW, Rc::new(build)).sticky_rows(sections),
+            SliverVariedExtentList::builder(20, Even, build).sticky_rows(sections),
             SliverPersistentHeader::new(Plain("after")).pinned(true),
             rows("a", 60),
         ))
@@ -772,7 +786,7 @@ pub(crate) fn content_springs_back_under_its_header_while_the_application_is_bus
 /// Red-check: let the content go on.
 /// ```diff
 /// /crates/flui-objects/src/sliver/viewport/way.rs
-/// -            reach_of(rows.1, range.max(), ends.max()).min(pixels + self.moves.on()),
+/// -            reach_of(rows.1, range.max(), ends.max()).min(pixels.max(shown + self.moves.on())),
 /// +            reach_of(rows.1, range.max(), ends.max()),
 /// ```
 #[test]

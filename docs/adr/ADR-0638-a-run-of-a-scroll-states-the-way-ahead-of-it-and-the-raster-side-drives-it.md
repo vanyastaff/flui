@@ -67,8 +67,8 @@ Taking a path away marks the viewport, so a run that is stopped is stopped on th
 §3 **A viewport keeps a reserve and states a `ScrollTrack`.** The rows a viewport lays out past its edges are as far
 as its cache reaches, and farther where the path goes farther. A frame makes good what the content went since the
 last one, or what it goes in a frame at the mean pace of the path where that is more, and adds a half of that, 30
-logical pixels at least and 180 in all at most. So the reserve grows at every speed and refresh rate and before a run
-that speeds up has done so, and no fling builds it whole at once. The rows are painted where the path brings them into view within
+logical pixels at least and 180 in all at most. So the reserve grows at every refresh rate, under every run of up to
+180 pixels a frame, and before one that speeds up has done so, and no fling builds it whole at once. The rows are painted where the path brings them into view within
 its time: the clip around the moved space is asked about its own extent and about that extent along the path. The
 clip of the semantics stays that of the cache. The layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset
 and the place it was laid out at, the offsets for which the rows are there, the ends of the content and the device
@@ -81,10 +81,14 @@ A path may lead past the end of the content, where a run bounces. Content that t
 was stated in holds the track at its new end: the run meant the old one. A viewport that holds a track cuts what it
 shows to its box, though nothing leaves it where it was laid out.
 
-A sliver whose picture changes with the offset otherwise than by moving along says so in its geometry
-(`SliverGeometry::posed_by_offset`): a wheel, a carousel, a list with an effect by the place of an item, a clip that
-keeps its edge at the one of the viewport. Its viewport states no track and waits for the frame. A sliver that holds
-another hands the word on.
+A sliver says in its geometry how far the content may move while a move of the picture shows the sliver as a layout
+would (`SliverGeometry::moves_along`, a `MovesAlong` with a way back and a way on). Most move along freely. A wheel, a
+carousel and a list with an effect by the place of an item do not at all, so their viewport states no track, lays out
+no reserve and waits for the frame. In between is what changes over a stretch of the scroll: a header that shrinks
+under the edge, a group whose end pushes its pinned header off, a clip that keeps its edge at the one of the viewport.
+The track ends where the nearest such stretch begins, and the content stands there until the frame. A stretch farther
+than four viewports is left out, so that the geometry of a sliver far from it stays equal from frame to frame. A
+sliver that holds others hands on the nearest of theirs.
 
 The snapped places are on the device grid, so such a layer is at rest for the engine (ADR-0425 §2, §3) and its text is
 drawn as in any frame.
@@ -94,11 +98,10 @@ the offsets, relative to the one laid out, between which the child keeps its pla
 with the content. Its layer carries the `ScrollTrack` of the space around it with that range. A header that pins
 gives where its own place comes back, and one before the `center` the same stretch the other way. One that is yet to
 come to the edge stops where the pinned slivers before it end, so the constraints of a sliver say how far its start is
-from the edge (`edge_distance`) and how much of the edge those slivers hold (`preceding_obstruction`). A
-`SliverMainAxisGroup` pushes its pinned header off at its end, which no such stretch states: with that end less than two
-viewports ahead its viewport waits for the frame, as in §3. Of a list of sections
-each header in the reserve is painted over the rows with
-its own range, so one takes the place of another with no frame between. A child that is a repaint boundary has such a
+from the edge (`edge_distance`) and how much of the edge those slivers hold (`preceding_obstruction`).
+The first header of a viewport holds while the content is pulled past its start (`starts_viewport`). Of a list of
+sections each header in the reserve is painted over the rows with its own range, so one takes the place of another with
+no frame between. A child that is a repaint boundary has such a
 layer too, since the layer of its slot moves with the content. A content that holds such a layer is not taken over
 unwalked while the track around it is another one.
 
@@ -130,10 +133,11 @@ and no row gets it (`RenderObject::keeps_hits_at`).
   laid out so far, and the list stands there.
 - Bad, because rows up to some 1000 pixels ahead are built sooner and hold memory for the time of a fast coast.
 - Bad, because what an application moves by listening to the offset stands while the content goes on, as on the web.
-- Bad, because what depends on a layout stands until the UI thread is back: a header that changes its height keeps
-  the last one, a floating header that is out of the window does not come in, a header pushed off by the next one of a
-  `SliverMainAxisGroup` stays, one that comes up below another pinned one goes on to the edge, and a list of sections
-  that runs back past the place of its stuck header shows none of the section before.
+- Bad, because what depends on a layout stands until the UI thread is back: the content stops where a header begins to
+  shrink or the end of a `SliverMainAxisGroup` begins to push its header, a floating header that is out of the window
+  does not come in, and a list of sections that runs back past the place of its stuck header shows none of the section
+  before.
+- Bad, because a header that pins below a floating one comes to where that one stood at the last frame.
 - Bad, because a wheel, a carousel, a list with such an effect, and a list in a clip with rounded corners that follows
   the edge, once it is scrolled, stand for as long as the UI thread is busy, as they did.
 - Bad, because an application's own sliver that holds a child at the edge with `paint_child` leaves the edge with the
