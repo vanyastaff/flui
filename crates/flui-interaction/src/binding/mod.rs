@@ -1988,9 +1988,9 @@ impl GestureBinding {
                     let pressed = !pointer_move.buttons.is_empty()
                         || pointer_move.pointer.kind == PointerKind::Touch;
                     let tracked = MouseTracker::tracks(event);
-                    let hover_frozen = self.is_hover_frozen();
+                    let skipped_hit_test = pressed && (!tracked || self.is_hover_frozen());
                     let mut retired = FirstPanic::new();
-                    let fresh_hit_test = if pressed && (!tracked || hover_frozen) {
+                    let fresh_hit_test = if skipped_hit_test {
                         keep_first(
                             &mut retired,
                             caught(|| drop(hit_test)),
@@ -2008,8 +2008,9 @@ impl GestureBinding {
                     // Resolve what the path means to hover while it is
                     // borrowed, then queue the path itself: the tracker's
                     // callbacks may queue a newer move, which this one must
-                    // not replace. Skip resolution when hover is already frozen.
-                    let hover = (tracked && !hover_frozen && !self.is_hover_frozen())
+                    // not replace. Re-check `is_hover_frozen()` after `hit_test`
+                    // so a reentrant unfreeze during `hit_test` still applies.
+                    let hover = (tracked && !skipped_hit_test && !self.is_hover_frozen())
                         .then(|| MouseTracker::resolve_motion(&fresh_hit_test));
                     let (hit_test, kind) = if pressed {
                         fresh_hit_test.retire_metadata(&mut retired);
@@ -2050,6 +2051,15 @@ impl GestureBinding {
                                 .apply_motion_on(surface, event, kind, hover);
                         });
                         keep_first(&mut retired, delivered, "hover tracking");
+                    } else if tracked {
+                        // Hover unfroze reentrantly after `hover` resolution was
+                        // skipped: still record `last_position` and clear
+                        // `refreshed_at` so the next refresh re-probes.
+                        keep_first(
+                            &mut retired,
+                            caught(|| self.mouse_tracker.follow_frozen_on(surface, event)),
+                            "reentrant unfrozen hover tracking",
+                        );
                     }
                     retired.resume();
                 }

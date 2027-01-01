@@ -766,3 +766,73 @@ fn frozen_pressed_move_without_contact_skips_hit_test() {
         "pressed mouse move without contact must skip hit_test_fn while hover is frozen"
     );
 }
+
+#[test]
+fn reentrant_hover_unfreeze_during_hit_test_still_updates_mouse_tracker() {
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+    let lane = InteractionLane::try_new().expect("lane");
+    let enters = Rc::new(Cell::new(0_u32));
+    let enters_cb = Rc::clone(&enters);
+    let region = lane.enter(|| {
+        lane.dispatch_handle()
+            .register_mouse_region(MouseRegionCallbacks {
+                on_enter: Some(Rc::new(move |_, _| enters_cb.set(enters_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("region")
+    });
+    let region_route = move || {
+        let mut route = HitTestResult::new();
+        route.add(HitTestEntry::new(RenderId::new(1)).mouse_annotation(
+            MouseTrackerAnnotation::new(RenderId::new(1), region.clone()),
+        ));
+        route
+    };
+
+    let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+        .on_start(|_| {})
+        .build();
+    let drag_route = lane.enter(|| {
+        let mut set = RecognizerSet::default();
+        set.attach(&drag);
+        let target = lane
+            .dispatch_handle()
+            .register_pointer(move |dispatch| set.dispatch(dispatch))
+            .expect("drag target");
+        let mut route = HitTestResult::new();
+        route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(target));
+        route
+    });
+
+    lane.enter(|| {
+        // Freeze hover via a claimed touch drag on pointer 2.
+        let down2 = make_down_event_for_id(pid(2), Offset::new(80.0, 80.0), PointerKind::Touch)
+            .expect("down2");
+        let move2 = make_move_event_for_id(pid(2), Offset::new(120.0, 80.0), PointerKind::Touch)
+            .expect("move2");
+        binding.handle_pointer_event(&down2, |_| drag_route.clone());
+        binding.handle_pointer_event(&move2, |_| drag_route.clone());
+        binding.flush_pending_moves();
+        assert!(binding.is_hover_frozen(), "precondition: hover is frozen");
+
+        // An unpressed hover move runs hit_test_fn; inside hit_test_fn, end the
+        // freezing drag so hover unfreezes reentrantly. `MouseTracker` must
+        // still apply the fresh hover resolution and fire `on_enter`.
+        let up2 = make_up_event_for_id(pid(2), Offset::new(120.0, 80.0), PointerKind::Touch)
+            .expect("up2");
+        binding.handle_pointer_event(&mouse_hover(1, 10.0, 10.0, 10, None), |_| {
+            binding.handle_pointer_event(&up2, |_| HitTestResult::new());
+            assert!(
+                !binding.is_hover_frozen(),
+                "precondition: hover unfroze inside hit_test_fn"
+            );
+            region_route()
+        });
+    });
+
+    assert_eq!(
+        enters.get(),
+        1,
+        "reentrant hover unfreeze during hit_test_fn must still deliver on_enter"
+    );
+}
