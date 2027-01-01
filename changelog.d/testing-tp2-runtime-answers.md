@@ -115,7 +115,7 @@
 - `Tester::press_keys` reads its chord with `gestures::chord_keys` and refuses one that does not
   read (`Control+`, `a++b`, a spaced `Control + a`) instead of pressing part of it.
 
-- `Tester::drag` and `drag_from` hold the contact still for `SWIPE_SETTLE_MS` before the release,
+- `Tester::drag` holds the contact still for `SWIPE_SETTLE_MS` before the release,
   so a drag ends below the fling velocity on the plan's timeline.
 
 ### Removed
