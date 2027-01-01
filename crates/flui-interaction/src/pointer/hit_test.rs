@@ -974,7 +974,11 @@ impl HitTestResult {
             e.pointer_target
                 .as_ref()
                 .map(PointerTarget::lane_handle)
-                .or_else(|| e.mouse_annotation.as_ref().map(|a| a.target.lane_handle()))
+                .or_else(|| {
+                    e.mouse_annotation
+                        .as_ref()
+                        .and_then(|a| a.target.lane_handle().ok().map(Ok))
+                })
         });
         let Some(first_handle) = first_handle else {
             return FirstPanic::new();

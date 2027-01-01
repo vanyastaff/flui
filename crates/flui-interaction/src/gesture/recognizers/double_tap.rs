@@ -295,7 +295,14 @@ impl DoubleTapGestureRecognizer {
                 .as_ref()
                 .is_some_and(|entry| entry.pointer() == pointer)
         });
-        if tracks && matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+        let ends_bounce = match event {
+            PointerEvent::Up(data) => {
+                data.button() == flui_platform::input::pointer::PointerButton::PRIMARY
+            }
+            PointerEvent::Cancel(_) => true,
+            _ => false,
+        };
+        if tracks && ends_bounce {
             self.end_bounce();
         }
         tracks

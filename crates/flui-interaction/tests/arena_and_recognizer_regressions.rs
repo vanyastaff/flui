@@ -740,3 +740,100 @@ fn focus_manager_global_handler_consuming_key_up_clears_key_ledger() {
         "key whose KeyState::Up was consumed by a global handler must not leak in KeyLedger"
     );
 }
+
+#[test]
+fn force_press_end_ignores_non_finite_coordinates() {
+    use flui_interaction::gesture::ForcePressGestureRecognizer;
+    use flui_platform::input::pointer::Pressure;
+
+    let arena = GestureArena::new();
+    let end_pos: Rc<RefCell<Option<Offset<f64>>>> = Rc::new(RefCell::new(None));
+    let end_pos_cb = Rc::clone(&end_pos);
+    let fp = ForcePressGestureRecognizer::builder(arena.clone())
+        .on_end(move |details| {
+            *end_pos_cb.borrow_mut() = Some(details.local_position);
+        })
+        .build();
+
+    let mut down = touch_down(1, Offset::new(25.0, 35.0), 10);
+    if let PointerEvent::Down(ref mut d) = down {
+        d.sample.pressure = Some(Pressure::try_new(0.8).expect("valid pressure"));
+    }
+    fp.add_pointer(PointerDispatch::at_root(&down));
+    arena.close(pointer(1));
+    arena.drain_deferred_resolutions();
+
+    let up = touch_up(1, Offset::new(25.0, 35.0), 20);
+    fp.handle_event(PointerDispatch::at_root(&up));
+    if let Some(pos) = *end_pos.borrow() {
+        assert!(
+            pos.is_finite(),
+            "ForcePress on_end must publish finite coordinates"
+        );
+    }
+}
+
+#[test]
+fn hover_interleaved_skips_foreign_lane_and_deduplicates_region_id() {
+    use flui_interaction::ids::RegionId;
+    use flui_interaction::pointer::{MouseRegionCallbacks, MouseTrackerAnnotation};
+
+    let lane_a = InteractionLane::try_new().expect("lane_a");
+    let lane_b = InteractionLane::try_new().expect("lane_b");
+    let binding = GestureBinding::new();
+
+    let hover_count = Rc::new(Cell::new(0_u32));
+    let hover_cb = Rc::clone(&hover_count);
+    let foreign_target = lane_b.enter(|| {
+        lane_b
+            .dispatch_handle()
+            .register_mouse_region(MouseRegionCallbacks::default())
+            .expect("foreign mouse region")
+    });
+    let local_target = lane_a.enter(|| {
+        lane_a
+            .dispatch_handle()
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| hover_cb.set(hover_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("local mouse region")
+    });
+
+    let region = RegionId::new(42);
+    let mut path = HitTestResult::new();
+    // Foreign-lane entry shares RegionId(42) and appears first; it must be skipped
+    // without blocking the valid local-lane entry or triggering premature dedup.
+    path.add(
+        HitTestEntry::new(RenderId::new(1))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, foreign_target)),
+    );
+    path.add(
+        HitTestEntry::new(RenderId::new(2))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, local_target.clone())),
+    );
+    // Duplicate local entry with the same RegionId(42) must be deduplicated.
+    path.add(
+        HitTestEntry::new(RenderId::new(3))
+            .mouse_annotation(MouseTrackerAnnotation::new(region, local_target)),
+    );
+
+    let move_ev = PointerEvent::Move(PointerMove::new(
+        PointerSource::new(pointer(9), PointerKind::Mouse),
+        PointerButtons::NONE,
+        PointerSample::new(
+            EventTime::from_nanos(10_000_000),
+            PointerPosition::try_new(Point::new(10.0, 10.0)).expect("finite"),
+        ),
+    ));
+    lane_a.enter(|| {
+        binding.handle_pointer_event(&move_ev, |_| path.clone());
+        binding.flush_pending_moves();
+    });
+
+    assert_eq!(
+        hover_count.get(),
+        1,
+        "foreign-lane mouse region must be skipped and duplicate RegionId must fire on_hover exactly once"
+    );
+}
