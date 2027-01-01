@@ -17,6 +17,7 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::SliverConstraints;
 use flui_rendering::virtualization::Virtualizer;
 
+use super::kept_place;
 use super::virtualized_band::{point, stored_extent};
 
 /// The indices of a list's rows that head a section, strictly increasing.
@@ -130,11 +131,12 @@ impl StickyRows {
         virtualizer: &Virtualizer,
         constraints: &SliverConstraints,
     ) -> StaysWithin {
-        let leading = leading_edge(constraints);
-        StaysWithin::new(
-            virtualizer.offset_of(header) - leading,
-            self.last_offset(header, virtualizer) - leading,
-        )
+        let hold = kept_place::distance_to_hold(constraints);
+        let within = StaysWithin::new(
+            virtualizer.offset_of(header) + hold,
+            self.last_offset(header, virtualizer) + hold,
+        );
+        kept_place::along(constraints, within)
     }
 }
 
@@ -172,7 +174,7 @@ pub(super) fn replace_sticky_rows(
 
 /// The leading edge of what `constraints` show, in the sliver's scroll coordinates: the scroll
 /// offset past the part an earlier sliver paints over.
-fn leading_edge(constraints: &SliverConstraints) -> f64 {
+pub(super) fn leading_edge(constraints: &SliverConstraints) -> f64 {
     constraints.scroll_offset + constraints.overlap.max(0.0)
 }
 

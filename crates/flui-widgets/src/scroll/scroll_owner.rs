@@ -1205,14 +1205,12 @@ impl ScrollOwner {
         // Where the run takes the leaf from the offset shown: along its way to a target, or by its own
         // step, to its value less what participants took.
         let pixels = self.controller.pixels();
+        let ends_at = |aimed: &Aimed| shown.offset_from_viewport(aimed.last, run.viewport);
         let (course, delta) = match &run.course {
+            // The value of a curve that arrives early stands at its end while layout goes on.
+            Course::To(aimed) if value == last && !is_in_step(value, ends_at(aimed)) => (None, 0.0),
             Course::To(aimed) => {
-                let ends = shown.offset_from_viewport(aimed.last, run.viewport);
-                // The value of a curve that arrives early stands at its end while layout goes on.
-                if value == last && !is_in_step(value, ends) {
-                    return;
-                }
-                let course = self.way_laid_out(aimed).step(last, value, ends);
+                let course = self.way_laid_out(aimed).step(last, value, ends_at(aimed));
                 (Some(course), course - pixels)
             }
             Course::Release(release) => {
@@ -1221,17 +1219,30 @@ impl ScrollOwner {
                 (course, value - last)
             }
         };
+        let mut failure = FirstPanic::new();
         if delta == 0.0 {
+            // The first frame of a run shows no step of it yet; a frame that is late right after it
+            // shows the way ahead all the same.
+            // What encloses it may take the first step, which only that step tells.
+            let path = (sequence.is_alone())
+                .then(|| self.path_from(&run, pixels, value, &mut failure))
+                .flatten();
+            if path.is_some() {
+                failure.contain(|| {
+                    self.writer()
+                        .set_pixels_along(pixels, path, run.cause.offset_write());
+                });
+            }
+            failure.resume();
             return;
         }
         let leaf_offer = Cell::new(Vec2::ZERO);
-        let mut failure = FirstPanic::new();
         let available = self.to_physical(delta);
         let consumed = sequence.dispatch(
             position,
             run.cause,
             available,
-            |offer, _| {
+            |offer, failure| {
                 // The run is authoritative over its own leaf: a bouncing run
                 // overscrolls on purpose. Its course, less what participants
                 // take now, is written exactly, so a run that ends at an
@@ -1243,7 +1254,7 @@ impl ScrollOwner {
                     |course| course - self.to_scroll(available - offer),
                 );
                 let path = (offer == available)
-                    .then(|| self.path_from(&run, next, value))
+                    .then(|| self.path_from(&run, next, value, failure))
                     .flatten();
                 self.publish_along(next, path, run.cause);
                 offer
@@ -1268,7 +1279,13 @@ impl ScrollOwner {
     /// The path the run goes on along from `next`, a step that takes the leaf where the run's value
     /// `value` says: `None` where the leaf goes another way than the run from here on, so that only a
     /// tick tells where.
-    fn path_from(&self, run: &RunTag, next: f64, value: f64) -> Option<PathTrack> {
+    fn path_from(
+        &self,
+        run: &RunTag,
+        next: f64,
+        value: f64,
+        failure: &mut FirstPanic,
+    ) -> Option<PathTrack> {
         let shown = self.controller.position();
         if run.viewport.to_bits() != shown.viewport_dimension().to_bits()
             || self.node.is_under_user_connection()
@@ -1281,7 +1298,8 @@ impl ScrollOwner {
                 return None;
             }
         }
-        path_of(&self.fling)
+        // A curve that panics ahead of this step does not cost the step.
+        failure.contain(|| path_of(&self.fling)).flatten()
     }
 
     /// Takes the leaf to where the screen shows it, when its run is late for its frame: what reads the
@@ -1290,14 +1308,15 @@ impl ScrollOwner {
     pub(crate) fn catch_up(&self, failure: &mut FirstPanic) -> Option<f64> {
         let run = self.driving.borrow().as_ref()?.run.clone()?;
         let position = self.controller.position();
-        if !self.alive.get() || run.viewport.to_bits() != position.viewport_dimension().to_bits() {
+        let pixels = self.controller.pixels();
+        // A pager resized since keeps its page by another offset than the one shown.
+        if !self.alive.get() || position.offset_from_viewport(pixels, run.viewport) != pixels {
             return None;
         }
         let (offset, velocity) = shown_late(&position, &self.fling)?;
         // The next frame shows this step; a run that starts from it goes on in the frame after.
         self.moved_after.set(self.fling.frame());
-        run.last
-            .set(run.last.get() + offset - self.controller.pixels());
+        run.last.set(run.last.get() + offset - pixels);
         if let Course::To(aimed) = &run.course {
             let (way, viewport) = aimed.way.get();
             aimed.way.set((way.stepped(offset, 0.0), viewport));
@@ -1306,11 +1325,11 @@ impl ScrollOwner {
         Some(velocity)
     }
 
-    /// [`catch_up`](Self::catch_up) before an input that reads the offset.
-    pub(crate) fn catch_up_with_screen(&self) {
-        let mut failure = FirstPanic::new();
-        let _ = self.catch_up(&mut failure);
-        failure.resume();
+    /// Where the screen shows the leaf: the offset, or where the window took the content to since,
+    /// when the run is late for its frame.
+    pub(crate) fn offset_on_screen(&self) -> f64 {
+        shown_late(&self.controller.position(), &self.fling)
+            .map_or_else(|| self.controller.pixels(), |(offset, _)| offset)
     }
 
     /// A descendant's remainder reached this scrollable: take what fits
@@ -1580,6 +1599,15 @@ impl ScrollOwner {
             let _rebuilt = Rebuilt(&self.rebuilding);
             let mut rebuild = FirstPanic::new();
             let late = self.catch_up(&mut rebuild);
+            if !self.drives(&run) {
+                // A listener of that offset took the owner over.
+                started = RunStart::TakenOver;
+                rebuild.resume();
+                return;
+            }
+            // A path that came to an end of the content as it was says nothing of a run without it.
+            let pixels = self.controller.pixels();
+            let late = late.filter(|_| min < pixels && pixels < max);
             // Offset units of the viewport the run was built in, a second.
             let velocity = late
                 .unwrap_or_else(|| shown.offset_from_viewport(self.fling.velocity(), run.viewport));
@@ -1693,6 +1721,14 @@ impl ScrollOwner {
             failure,
         );
         run
+    }
+
+    /// Whether the owner lives and `run` is the one it drives.
+    fn drives(&self, run: &Rc<RunTag>) -> bool {
+        self.alive.get()
+            && (self.driving.borrow().as_ref())
+                .and_then(|driving| driving.run.as_ref())
+                .is_some_and(|current| Rc::ptr_eq(current, run))
     }
 
     /// Detach `run` if it is still current, returning its sequence and

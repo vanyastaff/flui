@@ -35,7 +35,7 @@ use flui_rendering::virtualization::Virtualizer;
 use super::item_effect::{ItemEffects, ItemsLaidOut};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::Placed;
-use super::sticky_rows::StickyRows;
+use super::sticky_rows::{StickyRows, leading_edge};
 use super::virtualized_band::{BandExtents, point, stored_extent};
 use crate::shown::PartsBuilder;
 
@@ -179,8 +179,8 @@ impl BandParts<'_> {
             slot,
             child_paint_offset(self.items.constraints, self.items.geometry, main, extent),
         );
-        // Where its own offset is, it scrolls with the rows.
-        if main > virtualizer.offset_of(header) {
+        // Short of the edge it scrolls with the rows; at it, a scroll on leaves it there.
+        if leading_edge(self.items.constraints) >= virtualizer.offset_of(header) {
             let within = rows.stays(header, virtualizer, self.items.constraints);
             pass.show_in_own_space(slot, within);
         } else {

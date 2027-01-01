@@ -26,6 +26,7 @@ Citations below name symbols, not line numbers.
 | `CrossingLayer`, `PlanePart` | `crossing.rs` | Planes of a 3D space that go through each other: the engine draws each under it in parts, by their places, and every other reader meets it once and whole (ADR-0591 §4); written by `PaintContext::with_crossing`, which `RenderSpace3d` calls |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
+| `PathTrack`, `ScrollTrack`, `ScrollRange`, `StaysWithin` | `src/track/path.rs`, `src/track/scroll.rs` | The way a run goes on, in samples, and where the content of a viewport and what stays in its window stand along it ([ADR-0638](../../docs/adr/ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp`, `WatchedLeaders` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
@@ -435,7 +436,9 @@ from `MonotonicClock::epoch()` as an input event's time is. A track holds no clo
 state, a `MotionTrack` is `Copy`, those of a blur and of a clip share what they hold, and `evaluate` is a closed form that allocates nothing. Its settle time is
 computed when it is built and stored: from `settles_at` on, `evaluate` answers the target with
 zero velocity exactly, so every reader agrees on when a track rests without a message.
-`TrackTime::REST` is the end of the timeline, where every track is at its target.
+`TrackTime::REST` is the end of the timeline, where every track is at its target. A `TransformTrack` may be a scroll
+(`TransformTrack::scrolled`, ADR-0638): samples of a run in place of a closed form, on whole device pixels, with no target. At `REST`
+it stands where the content was laid out, and past the end of its path where that led.
 
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's

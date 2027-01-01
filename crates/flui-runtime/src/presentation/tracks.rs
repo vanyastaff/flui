@@ -41,7 +41,7 @@ pub(super) enum TracksShown {
 }
 
 /// The times of a presentation's frames and tracks, which its registry of animations reads
-/// (ADR-0637 §2).
+/// (ADR-0638 §1, §6).
 pub(super) struct TrackTimes {
     clock: ClockSource,
     pace: Rc<WindowPace>,

@@ -108,7 +108,7 @@ pub trait ViewportOffset: Debug {
     fn correct_by(&mut self, correction: f64);
 
     /// The way the run that moves `pixels` goes on from here, which the viewport lays rows out along
-    /// (ADR-0637 §2); `None` where nothing moves it, or nobody can tell.
+    /// (ADR-0638 §3); `None` where nothing moves it, or nobody can tell.
     fn path_ahead(&self) -> Option<PathTrack> {
         None
     }

@@ -438,7 +438,8 @@ impl RenderSliverCarousel {
         let sliver = SliverGeometry::new(scroll_extent, paint_extent, 0.0)
             .with_max_paint_extent(scroll_extent)
             .with_cache_extent(cache_extent)
-            .with_visual_overflow(true);
+            .with_visual_overflow(true)
+            .with_pose_by_offset(true);
 
         let cross = constraints.cross_axis_extent;
         let horizontal = self.axis == Axis::Horizontal;

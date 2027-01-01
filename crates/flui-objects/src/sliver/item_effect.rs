@@ -216,7 +216,10 @@ impl ItemEffects {
     /// past its viewport's edge however short its content is, so the viewport clips it.
     pub(super) fn over(&self, geometry: SliverGeometry) -> SliverGeometry {
         let may_overflow = geometry.has_visual_overflow || self.0.is_some();
-        geometry.with_visual_overflow(may_overflow)
+        // Where an item stands in the viewport says how it is shown.
+        geometry
+            .with_visual_overflow(may_overflow)
+            .with_pose_by_offset(geometry.posed_by_offset || self.0.is_some())
     }
 
     /// Shows `item`, which the layout has positioned.

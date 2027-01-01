@@ -4,17 +4,26 @@
   application is busy, on Wayland, X11 and Windows: the raster thread moves the content, its pinned headers
   and the thumb of the scrollbar along the path of the run, with nothing to turn on. A scroll view under a
   `NestedScroll` of the application waits for it, as does a run with motion reduced
-  ([ADR-0637](/docs/adr/ADR-0637-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)).
-- **`flui-animation`**: `AnimationController::samples_ahead` tells where a run will be, and
-  `Vsync::screen_time` when the window draws motion between frames.
-- **`flui-layer`**: `PathTrack`, `ScrollTrack` and `TransformTrack::scrolled`, a motion in samples and the
+  ([ADR-0638](/docs/adr/ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)).
+- **`flui-animation`**: `AnimationController::samples_ahead` tells where a run will be (`MotionSample`), and
+  `Vsync::screen_time` when the window draws motion between frames (`ScreenTime`).
+- **`flui-layer`**: `PathTrack`, `ScrollTrack`, `ScrollRange` and `TransformTrack::scrolled`, a motion in samples and the
   scroll of a viewport along one. `flui-rendering` paints over it with `PaintContext::in_scrolled_space`, and
   `RenderObject::keeps_hits_at` lets a node keep a hit from content that went on by itself.
+- **`flui-rendering`**: `ScrollOffsetWriter::set_pixels_along` and `withdraw_path` state where a run goes on and take
+  it back, `ScrollPosition::track`, `track_shown` and `listen_offset` tell what follows, and a `ViewportOffset` of an
+  application takes part by `path_ahead` and `commit_track`. A sliver of an application whose picture changes with
+  the offset otherwise than by moving along says so by `SliverGeometry::with_pose_by_offset`
+  (`Hooks::posed_by_offset`), and its viewport waits for the frame.
 
 ### Changed
 
 - **`flui-rendering`**: `PaintContext::paint_child_in_own_space` takes a `StaysWithin`, over which stretch of
-  the scroll the child keeps its place in the window; `StaysWithin::ALWAYS` is what it was.
+  the scroll the child keeps its place in the window; `StaysWithin::ALWAYS` is what it was. It is
+  `flui::rendering::StaysWithin` too.
+- **`flui-rendering`**: `SliverConstraints` has the fields `edge_distance` and `preceding_obstruction`, which a
+  sliver that lays out another hands on with its own share added (`SliverConstraints::with_edge`).
+- **`flui-rendering`**: `SliverGeometry` has the field `posed_by_offset`, and `FragmentOp::PushMove` a track.
 - **`flui-layer`**: `TransformTrack` is `Clone` and no longer `Copy`, since a scroll shares its samples.
 
 ### Fixed

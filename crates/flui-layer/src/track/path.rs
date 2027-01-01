@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use super::{TrackError, TrackSample, TrackTime};
 
-/// How far a value goes from where it stands, in samples at even steps of time (ADR-0637 §1).
+/// Two refreshes of a 60 Hz display.
+const TWO_FRAMES: Duration = Duration::from_millis(34);
+
+/// How far a value goes from where it stands, in samples at even steps of time (ADR-0638 §1).
 ///
 /// Before its start and at [`TrackTime::REST`] the value has gone nowhere; after the last sample it
 /// stays there. Between two samples it follows the cubic that has their values and speeds, kept
@@ -36,6 +39,8 @@ pub struct PathTrack {
     samples: Arc<[TrackSample]>,
     /// What [`Self::extent`] answers: a frame asks it for each layer that follows the path.
     extent: (f64, f64),
+    /// How long after the start a frame that did not come is late.
+    patience: Duration,
 }
 
 impl PathTrack {
@@ -72,11 +77,27 @@ impl PathTrack {
             step,
             samples: Arc::from(samples),
             extent,
+            patience: TWO_FRAMES,
         };
         if path.settles_at() == TrackTime::REST {
             return Err(TrackError::NeverRests);
         }
         Ok(path)
+    }
+
+    /// The path in a window that shows a frame every `interval`: the next one is late once two of them
+    /// went by, which is as long as a frame in time may take. Without it a display of 60 Hz is meant.
+    #[must_use]
+    pub const fn with_frames_every(mut self, interval: Duration) -> Self {
+        self.patience = interval.saturating_mul(2);
+        self
+    }
+
+    /// Whether the frame after the one that stated this path is late at `at`, so that what goes along
+    /// it is ahead of its tree.
+    #[must_use]
+    pub fn is_late(&self, at: TrackTime) -> bool {
+        at != TrackTime::REST && at >= self.start.saturating_add(self.patience)
     }
 
     /// When the value begins to go.

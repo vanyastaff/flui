@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Superseded-by:** [ADR-0530](ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md) for §5 only
-- **Revised:** 2026-12-23: §3, a raster thread asks the window for a tick's room, and again where it has none. 2027-01-01: §1, the content of a viewport has a track with no place it comes to rest at, and §4, it may keep a hit to itself (ADR-0637)
+- **Revised:** 2026-12-23: §3, a raster thread asks the window for a tick's room, and again where it has none. 2027-01-01: §1, the content of a viewport has a track with no place it comes to rest at, and §4, it may keep a hit to itself (ADR-0638)
   2026-12-24: §3 and §4, a frame's tracks are drawn as of its own time until it is seen, an owner that turns the
   executor itself draws them in its windows' frames, and tracks cut on their way are owed a frame.
   §6, every frame that shows its tracks at rest reports it. §3, a scene is submitted again where its tracks
@@ -128,7 +128,7 @@ whose control points leave the unit interval in time).
 `flui_platform::EventTime` (ADR-0207 §2), so an event's time names a track time by identity and a
 manual clock drives both. `TrackTime::REST` is the end of the timeline: every track evaluated
 there is at its target, which is what a reader that names no time gets. The content of a viewport alone stands there
-where layout put it, and is asked at each other time (ADR-0637 §3).
+where layout put it, and is asked at each other time (ADR-0638 §3).
 
 A `RepeatTrack` goes evenly from one value to another in a period and begins again, for a motion that
 has no target: a spinner's turn, the sweep of a loading placeholder. `stepped` holds it at places
@@ -150,7 +150,8 @@ impl OpacityLayer {
 ```
 
 A `TransformTrack` is one movement in the parent's space: a translation (one `MotionTrack` per axis),
-a uniform scale about a point or a turn about a point (one `MotionTrack` each). The layer's matrix at
+a uniform scale about a point, a turn about a point (one `MotionTrack` each), or the scroll of a viewport along
+a path ([ADR-0638](ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)), which has no place it comes to rest at. The layer's matrix at
 `at` is `track.matrix_at(at) * base`, and `transform()` is that at rest, so every reader that names no
 time (semantics, a follower's link) sees the resting place. A turn is told by its angle and not by
 two matrices, so half a turn has a direction and no box is sheared on the way. An opacity layer's alpha is its
@@ -317,7 +318,7 @@ caller that names no time keeps the answer it had.
 
 A position outside an ancestor's box does not reach its children, tracked or not: a track moves a
 node inside the boxes that contain it. Rows that went on by themselves since the last frame are not
-reached either: their viewport keeps the hit (ADR-0637 §7).
+reached either: their viewport keeps the hit (ADR-0638 §7).
 
 ### §5. A tick repaints the whole target, and a tracked transform is never culled
 

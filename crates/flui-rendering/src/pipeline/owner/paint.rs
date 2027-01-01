@@ -975,9 +975,10 @@ impl PipelineOwner {
                 if repeated {
                     composer.file_taken_over();
                 }
-                let Some((child_id, child_node)) =
-                    self.shown_child(node_id, render_node, index, scrolled.is_some())
-                else {
+                let Some((child_id, child_node)) = reach.in_sight(
+                    self.sight_of_child(node_id, render_node, index),
+                    scrolled.is_some(),
+                ) else {
                     continue;
                 };
                 // Authoritative child position: RenderState.offset,
@@ -993,7 +994,7 @@ impl PipelineOwner {
                 // has the track that holds its place in the window.
                 let (within, stays) = match spliced {
                     SplicedAt::OwnSpace(within) => {
-                        reach.holds_kept_place();
+                        reach.depends_on_scroll();
                         let track = scrolled.and_then(|at| composer.work.scrolls.get(at.get() - 1));
                         (Some(within), track.and_then(|track| track.staying(within)))
                     }
@@ -1237,7 +1238,7 @@ impl PipelineOwner {
         if let Some((before, left, Some(stood))) = &left
             && stood.records_alike(&spot, left.walked.reach, left.len.children > 0)
             && !child_node.owes_paint_work()
-            && !(left.walked.keeps_place && stood.is_scrolled(&spot))
+            && !(left.walked.follows_scroll && stood.is_scrolled(&spot))
             && composer.take_over(self, child_id, left, before.at, around.now)
         {
             return left.walked;
@@ -1450,7 +1451,7 @@ impl PipelineOwner {
             reach,
             shown: None,
             measurable: false,
-            keeps_place: false,
+            follows_scroll: false,
         };
         if reach.hidden_by(cull) {
             composer.take_back(self, served);

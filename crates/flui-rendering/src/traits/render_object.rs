@@ -1038,7 +1038,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
 
     /// Whether a hit inside this node at the time `at` is its own and reaches none of its children:
     /// what the window shows there then is not where the children were laid out. A viewport whose
-    /// content went on by itself while the application was busy answers so (ADR-0637 §3). Asked of a
+    /// content went on by itself while the application was busy answers so (ADR-0638 §7). Asked of a
     /// box, for a time other than [`TrackTime::REST`](flui_layer::TrackTime::REST). Default: `false`.
     fn keeps_hits_at(&self, at: flui_layer::TrackTime) -> bool {
         let _ = at;

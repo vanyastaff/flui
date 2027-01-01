@@ -203,9 +203,10 @@ impl PipelineOwner {
                 };
                 for index in slots {
                     painted_children.paint(index);
-                    let Some((child_id, child)) =
-                        self.shown_child(node_id, render_node, index, scrolled.is_some())
-                    else {
+                    let Some((child_id, child)) = reach.in_sight(
+                        self.sight_of_child(node_id, render_node, index),
+                        scrolled.is_some(),
+                    ) else {
                         continue;
                     };
                     // What is drawn under a transform is bounded by no measure.

@@ -14,6 +14,8 @@ pub use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
     ScrollTarget, SmartZoomTarget,
 };
+// What keeps its place in the window says so to `PaintContext::paint_child_in_own_space`.
+pub use flui_layer::StaysWithin;
 pub use flui_rendering::constraints::{
     BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry,
 };

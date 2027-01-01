@@ -363,8 +363,8 @@ fn a_pinned_child_stays_where_the_window_has_it() {
 /// Red-check: paint it in the space of the rows.
 /// ```diff
 /// src/pipeline/owner/paint.rs
-/// -                let own_space = (spliced == SplicedAt::OwnSpace
-/// +                let own_space = (spliced != SplicedAt::OwnSpace
+/// -                let own_space = is_apart
+/// +                let own_space = (is_apart && false)
 /// ```
 #[test]
 fn a_child_in_a_space_of_its_own_is_painted_once_wherever_it_moves() {

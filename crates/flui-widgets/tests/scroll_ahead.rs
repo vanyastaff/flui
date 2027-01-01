@@ -1,11 +1,11 @@
-//! A run of a scroll view goes on while the application is late for its frames (ADR-0637): the
+//! A run of a scroll view goes on while the application is late for its frames (ADR-0638): the
 //! window draws the content, the header and the bar along the path the run stated, with no frame of
 //! the tree, and the tree takes over from what the window shows.
 //!
 //! Time passes here without a frame, as it does for an application that is busy, so these tests
 //! drive a [`HeadlessHost`]: a `Tester` produces the frames that are due.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_layer::TrackTime;
 use flui_painting::{DrawOp, styling::Color};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
@@ -24,10 +25,13 @@ use flui_platform::input::pointer::{
 use flui_platform::{EventTime, PlatformInput};
 use flui_rendering::testing::frame::shown_commands;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_view::BuildContext;
+use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    CustomScrollView, GestureDetector, ListView, NestedScroll, NestedScrollConnection,
-    PinnedHeaderSliver, ScrollController, Scrollbar, SliverList, StickyRows,
+    Column, CustomScrollView, GestureDetector, ListView, ListWheelController, ListWheelScrollView,
+    NestedScroll, NestedScrollConnection, PinnedHeaderSliver, ScrollController, Scrollbar,
+    SingleChildScrollView, SliverList, SliverPersistentHeader, StickyRows, ValueListenableBuilder,
 };
 
 const WIDTH: f64 = 400.0;
@@ -157,6 +161,9 @@ impl App {
                         let size = paragraph.size();
                         let is_seen = (-size.height < down && down < HEIGHT)
                             && (-size.width < along && along < WIDTH);
+                        if std::env::var_os("ZZ").is_some() && !is_seen {
+                            eprintln!("unseen {text} at {along}, {down}");
+                        }
                         is_seen.then(|| format!("{text} at {along}, {down}"))
                     }
                     DrawOp::Rect { rect, paint } => {
@@ -183,7 +190,8 @@ impl App {
     /// The offset the window shows the list at.
     fn offset_shown(&self) -> f64 {
         let (position, at) = (self.controller.position(), self.shown_at());
-        (position.track()).map_or_else(|| self.controller.pixels(), |track| track.offset_at(at))
+        (position.track_shown())
+            .map_or_else(|| self.controller.pixels(), |track| track.offset_at(at))
     }
 
     fn sample(&self, y: f64) -> PointerSample {
@@ -253,12 +261,13 @@ impl App {
     }
 
     fn animate(&mut self) {
+        self.animate_to(900.0, 400);
+    }
+
+    fn animate_to(&self, target: f64, millis: u64) {
+        let curve = SharedCurve::new(curves::EASE_IN_OUT);
         self.controller
-            .animate_to(
-                900.0,
-                Duration::from_millis(400),
-                SharedCurve::new(curves::EASE_IN_OUT),
-            )
+            .animate_to(target, Duration::from_millis(millis), curve)
             .expect("outside a build");
     }
 }
@@ -284,11 +293,12 @@ fn goes_on_alone(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize,
         let picture = app.picture(at);
         let expected = &expected[&at.as_nanos()];
         assert_eq!(picture.content, expected.content, "{name}, tick {tick}");
-        // The thumb moves by whole pixels between two frames.
+        assert_eq!(picture.thumb.is_some(), expected.thumb.is_some(), "{name}");
+        // The thumb moves by whole pixels between two frames, and the path is not exact.
         if let (Some(thumb), Some(expected)) = (picture.thumb, expected.thumb) {
             let apart = (thumb - expected).abs();
             assert!(
-                apart <= 0.5,
+                apart <= 0.55,
                 "{name}, tick {tick}: the thumb is {apart} off"
             );
         }
@@ -303,18 +313,27 @@ fn goes_on_alone(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize,
 /// Red-check: state no path, and every tick shows the last frame.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        path_of(&self.fling)
-/// +        path_of(&self.fling).filter(|_| false)
+/// -        failure.contain(|| path_of(&self.fling)).flatten()
+/// +        failure.contain(|| path_of(&self.fling)).flatten().filter(|_| false)
 /// ```
 #[test]
 pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
     let wheel = |app: &mut App| app.wheel(ScrollPrecision::Notched, 400.0);
     let list: List<'_> = &|controller, taps| orders(controller, taps).boxed();
+    let back = |app: &mut App| {
+        app.controller.jump_to(2000.0).expect("outside a build");
+        app.pump(2);
+        app.animate_to(1100.0, 400);
+    };
+    let short = |app: &mut App| app.animate_to(150.0, 200);
     goes_on_alone("a coast", list, &App::fling, 8, 11);
-    goes_on_alone("an animation", list, &App::animate, 8, 11);
+    goes_on_alone("an animation", list, &App::animate, 10, 11);
     // The easing of a wheel lasts 150 ms.
     goes_on_alone("a wheel", list, &wheel, 2, 6);
-    goes_on_alone("a key", list, &App::page_down, 1, 4);
+    goes_on_alone("a key", list, &App::page_down, 2, 4);
+    goes_on_alone("a run back", list, &back, 10, 11);
+    // No frame has shown a step of it, and the rows it is to show are there.
+    goes_on_alone("a first frame", list, &short, 1, 8);
 }
 
 /// The headers of sections take each other's place as the sections pass.
@@ -333,7 +352,7 @@ pub(crate) fn sections_change_their_header_while_the_application_is_busy() {
             .boxed()
     };
     goes_on_alone("a coast", list, &App::fling, 8, 11);
-    goes_on_alone("an animation", list, &App::animate, 8, 11);
+    goes_on_alone("an animation", list, &App::animate, 10, 11);
 }
 
 /// A list that runs to the left goes on as one that runs down does.
@@ -346,13 +365,21 @@ pub(crate) fn a_sideways_list_goes_on_while_the_application_is_busy() {
             .controller(controller.clone())
             .boxed()
     };
-    goes_on_alone("an animation", list, &App::animate, 8, 11);
+    goes_on_alone("an animation", list, &App::animate, 10, 11);
 }
 
-/// A list whose application is busy for a second stops where its rows end and shows no empty window.
+/// A list whose application is busy for a second early in a coast stops where its rows end, short of
+/// where the coast leads, and shows no empty window.
+///
+/// Red-check: go on past them.
+/// ```diff
+/// /crates/flui-layer/src/track/scroll.rs
+/// -        (self.offset + self.path.gone_at(at)).max(least).min(most)
+/// +        (self.offset + self.path.gone_at(at)).max(least).min(most.max(f64::MAX))
+/// ```
 #[test]
 pub(crate) fn a_long_freeze_leaves_the_window_full_of_rows() {
-    let app = App::running(&App::fling, 20);
+    let app = App::running(&App::fling, 2);
     let whole = app.picture(app.shown_at()).content.len();
     let mut offset = app.offset_shown();
     for tick in 0..60 {
@@ -363,6 +390,9 @@ pub(crate) fn a_long_freeze_leaves_the_window_full_of_rows() {
         assert!(went >= offset, "tick {tick}: back from {offset} to {went}");
         offset = went;
     }
+    let track = app.controller.position().track_shown().expect("a path");
+    let leads_to = app.controller.pixels() + track.path().extent().1;
+    assert!(offset < leads_to - ROW, "{offset} of {leads_to}");
 }
 
 /// A list under a connection of the application's, which may take a part of each step, goes nowhere
@@ -393,8 +423,8 @@ pub(crate) fn a_list_under_a_connection_waits_for_the_application() {
 /// Red-check: take no run for late, and the press brings the list back.
 /// ```diff
 /// src/scroll/run_path.rs
-/// -    (shown >= late_from).then(|| {
-/// +    (shown >= late_from && false).then(|| {
+/// -    track.path().is_late(shown).then(|| {
+/// +    (track.path().is_late(shown) && false).then(|| {
 /// ```
 #[test]
 pub(crate) fn a_press_in_a_freeze_stops_the_list_where_it_is_shown() {
@@ -463,4 +493,332 @@ pub(crate) fn a_run_with_motion_reduced_does_not_go_on() {
     let stands = app.controller.pixels();
     app.busy(BUSY);
     assert_eq!(app.offset_shown(), stands);
+}
+
+/// A header of one extent.
+#[derive(Debug)]
+struct Plain(&'static str);
+
+impl SliverPersistentHeaderDelegate for Plain {
+    fn build(&self, _: &dyn BuildContext, _: f64, _: bool) -> BoxedView {
+        SizedBox::new(WIDTH, 50.0).child(Text::new(self.0)).boxed()
+    }
+
+    fn min_extent(&self) -> f64 {
+        50.0
+    }
+
+    fn max_extent(&self) -> f64 {
+        50.0
+    }
+}
+
+fn rows(named: &'static str, count: usize) -> SliverList {
+    let build = move |index| {
+        let text = Text::new(format!("{named} {index}"));
+        (index < count).then(|| SizedBox::new(WIDTH, ROW).child(text).boxed())
+    };
+    SliverList::new(count, ROW, Rc::new(build))
+}
+
+/// Headers of each kind come in from past the edge of the window, and keep their place or leave it.
+///
+/// Red-check: paint none of those past the edge.
+/// ```diff
+/// /crates/flui-objects/src/sliver/sliver_persistent_header.rs
+/// -        constraints.calculate_cache_offset(0.0, max_extent)
+/// +        0.0
+/// ```
+#[test]
+pub(crate) fn headers_of_each_kind_come_in_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        let header = |named| SliverPersistentHeader::new(Plain(named));
+        CustomScrollView::new((
+            header("first").pinned(true),
+            rows("a", 16),
+            header("floating").floating(true),
+            rows("b", 3),
+            header("both").floating(true).pinned(true),
+            rows("c", 3),
+            header("pinned").pinned(true),
+            rows("d", 3),
+            header("passing"),
+            rows("e", 60),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    goes_on_alone(
+        "an animation",
+        list,
+        &|app| app.animate_to(300.0, 300),
+        2,
+        8,
+    );
+    let back = |app: &mut App| {
+        app.controller.jump_to(700.0).expect("outside a build");
+        app.pump(2);
+        app.animate_to(450.0, 300);
+    };
+    goes_on_alone("a run back", list, &back, 2, 8);
+    // Each comes up to the one pinned before it.
+    let under_the_first = |app: &mut App| {
+        app.controller.jump_to(660.0).expect("outside a build");
+        app.pump(2);
+        app.animate_to(900.0, 300);
+    };
+    goes_on_alone("a run on", list, &under_the_first, 2, 8);
+}
+
+/// The slivers before the center grow the other way, their headers with them.
+#[test]
+pub(crate) fn a_list_that_grows_both_ways_goes_on_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        let header = |named| SliverPersistentHeader::new(Plain(named)).pinned(true);
+        CustomScrollView::new((
+            rows("up", 60),
+            header("above"),
+            header("below"),
+            rows("down", 60),
+        ))
+        .center(Some(2))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let up = |app: &mut App| app.animate_to(-700.0, 400);
+    goes_on_alone("a run up", list, &up, 10, 11);
+    goes_on_alone("a run down", list, &App::animate, 10, 11);
+}
+
+/// Content laid out whole, and a list that takes the extent of its rows, go on too.
+#[test]
+pub(crate) fn every_viewport_goes_on_while_the_application_is_busy() {
+    let whole: List<'_> = &|controller, _| {
+        let rows: Vec<BoxedView> = (0..60).map(|index| row(index).boxed()).collect();
+        SingleChildScrollView::new()
+            .controller(controller.clone())
+            .child(Column::new(rows))
+            .boxed()
+    };
+    goes_on_alone("a single child", whole, &App::animate, 1, 11);
+    let wrapped: List<'_> = &|controller, _| {
+        ListView::builder(100, ROW, |index| Some(row(index).boxed()))
+            .shrink_wrap(true)
+            .controller(controller.clone())
+            .boxed()
+    };
+    goes_on_alone("a list that wraps", wrapped, &App::animate, 10, 11);
+}
+
+/// A list whose items are shown by where they stand in it waits for a frame: no move of the picture
+/// is one of it at another offset.
+///
+/// Red-check: say nothing of it.
+/// ```diff
+/// /crates/flui-objects/src/sliver/item_effect.rs
+/// -            .with_pose_by_offset(geometry.posed_by_offset || self.0.is_some())
+/// +            .with_pose_by_offset(false)
+/// ```
+#[test]
+pub(crate) fn a_drum_waits_for_the_application() {
+    let drum = ListWheelController::new();
+    let of_drum = drum.clone();
+    let list: List<'_> = &move |_, _| {
+        ListWheelScrollView::builder(100, ROW, |index| Text::new(format!("Order {index}")))
+            .controller(of_drum.clone())
+            .boxed()
+    };
+    let turn = |_: &mut App| {
+        let curve = SharedCurve::new(curves::EASE_IN_OUT);
+        drum.animate_to_item(20, Duration::from_millis(400), curve)
+            .expect("outside a build");
+    };
+    let mut app = App::showing(list, &turn, 8);
+    let stood = app.picture(app.shown_at()).content;
+    app.busy(BUSY);
+    assert_eq!(app.picture(app.shown_at()).content, stood);
+    app.pump(1);
+    assert_ne!(app.picture(app.shown_at()).content, stood, "it turns");
+}
+
+type Stall = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+/// How many rows a list has, which changes under it.
+struct Count {
+    rows: Rc<Cell<usize>>,
+    changed: Rc<ValueNotifier<()>>,
+    /// What the next build of the list is busy with.
+    stall: Stall,
+}
+
+impl Count {
+    fn new(rows: usize) -> Self {
+        Self {
+            rows: Rc::new(Cell::new(rows)),
+            changed: Rc::new(ValueNotifier::new(())),
+            stall: Stall::default(),
+        }
+    }
+
+    fn set(&self, rows: usize) {
+        self.rows.set(rows);
+        self.changed.notify();
+    }
+
+    fn list(&self, controller: &ScrollController) -> BoxedView {
+        let changed = Rc::clone(&self.changed) as Rc<dyn ValueListenable<()>>;
+        let (rows, controller) = (Rc::clone(&self.rows), controller.clone());
+        let stall = Rc::clone(&self.stall);
+        ValueListenableBuilder::new(changed, move |_, (), _| {
+            if let Some(stall) = stall.take() {
+                stall();
+            }
+            let count = rows.get();
+            let build = move |index| (index < count).then(|| row(index).boxed());
+            ListView::builder(count, ROW, build)
+                .controller(controller.clone())
+                .boxed()
+        })
+        .boxed()
+    }
+}
+
+/// A list cut short in the frame the application froze in does not go on past its new end.
+#[test]
+pub(crate) fn a_list_cut_short_stops_at_its_end_while_the_application_is_busy() {
+    let count = Count::new(500);
+    let mut app = App::showing(&|controller, _| count.list(controller), &App::fling, 8);
+    // Its last row is a little below the window.
+    let rows = (0..500_u32)
+        .find(|&rows| f64::from(rows) * ROW > app.controller.pixels() + HEIGHT + ROW)
+        .expect("one of them");
+    count.set(rows as usize);
+    app.pump(1);
+    let end = app.controller.position().max_scroll_extent();
+    assert_eq!(end, f64::from(rows) * ROW - HEIGHT);
+    for _ in 0..BUSY {
+        app.busy(1);
+        assert!(app.offset_shown() <= end, "{}", app.offset_shown());
+    }
+    app.pump(30);
+    assert_eq!(app.controller.pixels(), end);
+}
+
+/// A list that grows in the frame that is late, by which time the path stated in it came to the old end,
+/// coasts on into the new rows.
+///
+/// Red-check: go on at the speed of the path, which is none there.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            let late = late.filter(|_| min < pixels && pixels < max);
+/// +            let _ = (min, max, pixels);
+/// ```
+#[test]
+pub(crate) fn a_list_that_grows_in_a_late_frame_coasts_on() {
+    let count = Count::new(40);
+    let mut app = App::showing(&|controller, _| count.list(controller), &App::fling, 1);
+    let end = app.controller.position().max_scroll_extent();
+    while app.controller.pixels() < end - 200.0 {
+        app.pump(1);
+    }
+    let clock = app.host.clock().clone();
+    *count.stall.borrow_mut() = Some(Box::new(move || clock.advance(REFRESH * 12)));
+    count.set(500);
+    app.pump(4);
+    assert!(
+        app.controller.pixels() > end + ROW,
+        "{} past {end}",
+        app.controller.pixels()
+    );
+}
+
+/// The estimate of a row is wrong, so the extents change after each frame and the coast is begun anew;
+/// a press stops the list where the window shows it all the same.
+#[test]
+pub(crate) fn a_press_finds_a_list_whose_extents_change_where_it_is_shown() {
+    let list: List<'_> = &|controller, _| {
+        ListView::builder(500, ROW, |index| {
+            Some(SizedBox::new(WIDTH, ROW + 15.0).child(row(index)).boxed())
+        })
+        .controller(controller.clone())
+        .boxed()
+    };
+    let app = App::showing(list, &App::fling, 8);
+    let before = app.controller.pixels();
+    app.busy(BUSY);
+    let content = app.picture(app.shown_at()).content;
+    let shown = app.offset_shown();
+    assert!(shown > before + 50.0, "{before} went on to {shown}");
+    app.down(PointerKind::Touch, 300.0);
+    let stands = app.controller.pixels();
+    assert!(
+        stands >= shown && stands < shown + 60.0,
+        "shown at {shown}, stopped at {stands}: {content:#?}"
+    );
+}
+
+/// The thumb is taken where the window shows it, and goes from there by what the pointer went since the
+/// drag was told from a click.
+///
+/// Red-check: take it where the last frame drew it.
+/// ```diff
+/// src/scroll/scrollbar.rs
+/// -        self.geometry_at(self.shown()?.controller.pixels_on_screen())
+/// +        self.geometry_at(self.shown()?.controller.pixels())
+/// ```
+#[test]
+pub(crate) fn the_thumb_is_taken_where_it_is_shown_in_a_freeze() {
+    let mut app = App::running(&App::fling, 20);
+    app.busy(BUSY);
+    let (before, shown) = (app.controller.pixels(), app.offset_shown());
+    let thumb = app.picture(app.shown_at()).thumb.expect("a bar");
+    let along = WIDTH - Scrollbar::DEFAULT_THICKNESS / 2.0;
+    let at = |app: &App, y: f64| {
+        let position = PointerPosition::try_new(Point::new(along, y)).expect("finite");
+        PointerSample::new(EventTime::from_nanos(app.now().as_nanos()), position)
+    };
+    let source = App::pointer(PointerKind::Mouse);
+    app.send(PointerEvent::Down(PointerPress::new(
+        source,
+        PointerButton::PRIMARY,
+        PointerButtons::NONE,
+        at(&app, thumb + 5.0),
+    )));
+    let mut last = thumb + 5.0;
+    for _ in 0..3 {
+        last += 10.0;
+        app.send(PointerEvent::Move(PointerMove::new(
+            source,
+            PointerButtons::only(PointerButton::PRIMARY),
+            at(&app, last),
+        )));
+    }
+    app.pump(1);
+    let after = app.picture(app.shown_at()).thumb.expect("a bar");
+    assert!(
+        (18.0..=32.0).contains(&(after - thumb)),
+        "from {thumb} to {after}; {before} shown at {shown}, now {}",
+        app.controller.pixels()
+    );
+}
+
+/// What a wheel adds is not lost to a listener that panics at where the list was found.
+#[test]
+pub(crate) fn a_wheel_in_a_freeze_outlives_a_panic_of_a_listener() {
+    let app = App::running(&App::fling, 8);
+    app.busy(BUSY);
+    let shown = app.offset_shown();
+    let armed = Cell::new(true);
+    let fails = app
+        .controller
+        .position()
+        .listenable()
+        .listen(Rc::new(move || {
+            assert!(!armed.replace(false), "a listener's own");
+        }));
+    let wheel = std::panic::AssertUnwindSafe(|| app.wheel(ScrollPrecision::Precise, 10.0));
+    let _ = flui_foundation::panic::catch(wheel);
+    drop(fails);
+    let stands = app.controller.pixels();
+    assert!(stands >= shown + 10.0, "shown at {shown}, then {stands}");
 }

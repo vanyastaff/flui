@@ -310,8 +310,9 @@ pub(super) fn layer_links<'v>(
                     let matrix = matrix.flattened();
                     let index = out.resolved.len();
                     out.resolved.push(matrix);
-                    out.push(if sweep.is_some() {
-                        // Read at any time, it is told from a place of its track.
+                    out.push(if sweep.is_some() || transform.motion() == Motion::AtRest {
+                        // Read at any time, it is told from a place of its track; and a scroll stands on
+                        // whole device pixels at each.
                         Link::Resolved(index)
                     } else if matrix.as_translation().is_some() {
                         Link::Carried(index)

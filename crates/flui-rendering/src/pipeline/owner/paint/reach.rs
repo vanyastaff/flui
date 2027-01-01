@@ -23,10 +23,11 @@ use flui_painting::paint::Clip;
 use smallvec::SmallVec;
 
 use super::child_blocks::BlockCache;
+use super::node::Sight;
 use super::own_reach::OwnReach;
 use super::stretches::{Stretches, stands_at};
 use crate::context::FragmentScope;
-use crate::storage::RenderTree;
+use crate::storage::{RenderNode, RenderTree};
 use crate::traits::PaintClip;
 
 /// How far past its own rect a clip still shows ink, in the units of the content: one, the device
@@ -323,8 +324,8 @@ impl ScopeReach {
 pub(super) struct FragmentReach {
     drawn: Drawn,
     measurable: bool,
-    /// See [`Walked::keeps_place`].
-    keeps_place: bool,
+    /// See [`Walked::follows_scroll`].
+    follows_scroll: bool,
     cull: Cull,
     /// What was outside each open scope: what was drawn so far and the clips around it.
     open: SmallVec<[(Drawn, Cull, ScopeReach); 4]>,
@@ -363,7 +364,7 @@ impl FragmentReach {
         Self {
             drawn: Drawn::NOTHING,
             measurable: true,
-            keeps_place: false,
+            follows_scroll: false,
             cull: own.inside(outside),
             open: SmallVec::new(),
             own,
@@ -384,8 +385,8 @@ impl FragmentReach {
     /// Adds a child, of which a walk of it there learned `walked`.
     pub(super) fn add_child(&mut self, walked: Walked) {
         self.measurable &= walked.measurable;
-        if walked.keeps_place {
-            self.holds_kept_place();
+        if walked.follows_scroll {
+            self.depends_on_scroll();
         }
         self.drawn.add(Drawn {
             all: walked.reach,
@@ -393,12 +394,30 @@ impl FragmentReach {
         });
     }
 
-    /// Notes that a child which keeps its place while the space scrolls is drawn where the replay
-    /// stands. A space that the fragment itself moves has its own scroll, or none.
-    pub(super) fn holds_kept_place(&mut self) {
+    /// The child a walk comes to, where it is to be drawn in a space that a track moves or not
+    /// (`is_scrolled`).
+    pub(super) fn in_sight<'a>(
+        &mut self,
+        child: Sight<'a>,
+        is_scrolled: bool,
+    ) -> Option<(RenderId, &'a RenderNode)> {
+        match child {
+            Sight::InView(id, node) => Some((id, node)),
+            Sight::PastTheEdge(id, node) => {
+                self.depends_on_scroll();
+                is_scrolled.then_some((id, node))
+            }
+            Sight::Nowhere => None,
+        }
+    }
+
+    /// Notes that what is drawn where the replay stands is another where a track scrolls the space: a
+    /// child keeps its place there, or comes in from past the edge. A space that the fragment itself
+    /// moves has its own scroll, or none.
+    pub(super) fn depends_on_scroll(&mut self) {
         let in_move =
             |(_, _, scope): &(Drawn, Cull, ScopeReach)| matches!(scope, ScopeReach::Moved(_));
-        self.keeps_place |= !self.open.iter().any(in_move);
+        self.follows_scroll |= !self.open.iter().any(in_move);
     }
 
     /// Notes that what was drawn where the replay stands is not what a measure of it draws.
@@ -506,7 +525,7 @@ impl FragmentReach {
             reach,
             shown,
             measurable: self.measurable,
-            keeps_place: self.keeps_place,
+            follows_scroll: self.follows_scroll,
         }
     }
 }
@@ -530,10 +549,10 @@ pub(super) struct Walked {
     /// whose content has to be served to be bounded, the filled box of a node whose
     /// paint panicked, or a run whose painter read back what it drew.
     pub(super) measurable: bool,
-    /// Whether it holds a child that keeps its place while the space around the subtree scrolls
-    /// (ADR-0637 §3): its layer follows the track of that scroll, which the stretch of the subtree is
-    /// then bound to.
-    pub(super) keeps_place: bool,
+    /// Whether it holds a child that keeps its place while a track scrolls the space around the subtree
+    /// (ADR-0638 §4), whose layer follows that track, or a sliver past the edge that it may bring in:
+    /// the stretch of the subtree is then bound to the track.
+    pub(super) follows_scroll: bool,
 }
 
 impl Walked {
@@ -543,7 +562,7 @@ impl Walked {
             reach,
             shown: reach.shows_through(cull).then_some(reach),
             measurable: true,
-            keeps_place: false,
+            follows_scroll: false,
         }
     }
 
@@ -718,7 +737,7 @@ impl ReachCache {
         Some(Walked {
             measurable: !learned.paint_only,
             // It is asked of a child that is left out, which holds nothing.
-            keeps_place: false,
+            follows_scroll: false,
             ..Walked::of(reach_at(learned.rect()?, origin), cull)
         })
     }
@@ -1011,7 +1030,7 @@ mod tests {
             reach: above,
             shown: Some(above),
             measurable: false,
-            keeps_place: false,
+            follows_scroll: false,
         };
         fragment.add_child(slotted);
         assert_eq!(fragment.finish(false), slotted);
@@ -1049,7 +1068,7 @@ mod tests {
             reach: Reach::Nothing,
             shown: Some(Reach::Nothing),
             measurable: false,
-            keeps_place: false,
+            follows_scroll: false,
         });
         fragment.close();
         assert_eq!(fragment.finish(false).shown, Some(Reach::Nothing));

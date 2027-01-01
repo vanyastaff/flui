@@ -422,7 +422,7 @@ impl PartsBuilder {
 
     /// Shows the child in `slot` whole, as one that moves against what is shown beside it: a header
     /// kept at the edge of the viewport while the rows scroll under it. It keeps its recording as it
-    /// moves (ADR-0622 §5), and the raster side holds it over `within` of a scroll (ADR-0637 §4).
+    /// moves (ADR-0622 §5), and the raster side holds it over `within` of a scroll (ADR-0638 §4).
     pub(crate) fn show_in_own_space(&mut self, slot: usize, within: StaysWithin) {
         self.parts.push(Part {
             slots: slot..slot + 1,

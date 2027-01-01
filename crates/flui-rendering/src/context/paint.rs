@@ -141,7 +141,8 @@ pub enum FragmentOp {
     PushTransform(PaintTransform),
 
     /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
-    /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
+    /// inside is recorded that much back, so it shows where it stands. The track, where there is one,
+    /// scrolls it on from there with no paint ([`PaintContext::in_scrolled_space`]). Balanced by a matching
     /// [`Self::Pop`].
     PushMove(Offset, Option<Arc<TransformTrack>>),
 
@@ -1222,7 +1223,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     }
 
     /// Paints as [`Self::in_moved_space`] does, in a space that the raster side moves on along
-    /// `track`, the scroll of a viewport's content ([`TransformTrack::scrolled`], ADR-0637 §3).
+    /// `track`, the scroll of a viewport's content ([`TransformTrack::scrolled`], ADR-0638 §3).
     ///
     /// What the track brings into the clips around the space is painted with what they show now,
     /// slivers that only the cache laid out among it. What keeps its place in the window meanwhile is

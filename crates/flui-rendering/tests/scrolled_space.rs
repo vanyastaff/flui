@@ -1,5 +1,5 @@
 //! A space the raster side scrolls by itself shows at each time what a frame of that time would
-//! (ADR-0637).
+//! (ADR-0638).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -145,8 +145,8 @@ fn keeps_a_hit_from_rows_that_went_on_by_themselves() {
 /// Red-check: leave the way to a write that states none.
 /// ```diff
 /// src/view/scroll_position.rs
-/// -        if path.is_none() {
-/// +        if false {
+/// -        if path.is_none() || !pixels.is_finite() {
+/// +        if !pixels.is_finite() {
 /// ```
 #[test]
 fn a_position_follows_a_way_to_the_next_write() {
@@ -174,4 +174,21 @@ fn a_position_follows_a_way_to_the_next_write() {
     assert_eq!(position.track(), None, "the end of the run");
     assert_eq!(position.pixels(), 10.0);
     assert!(heard.get() > before, "the content is somewhere else now");
+    assert_eq!(
+        position.track_shown().as_deref(),
+        Some(&way),
+        "the window moves it until the next layout"
+    );
+    position.commit_track(None);
+    assert_eq!(position.track_shown(), None);
+    follow(&mut position);
+    writer.set_pixels(20.0, run);
+    assert_eq!(position.track_shown(), None, "an offset no window shows");
+    let before = heard.get();
+    writer.set_pixels_along(20.0, Some(way.path().clone()), run);
+    assert!(
+        heard.get() > before,
+        "a run that begins has rows to lay out"
+    );
+    assert_eq!(position.path_ahead().as_ref(), Some(way.path()));
 }

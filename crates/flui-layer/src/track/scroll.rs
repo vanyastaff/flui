@@ -1,7 +1,5 @@
 //! Where a viewport's content stands while a run scrolls it, for layout and the raster side alike.
 
-use std::time::Duration;
-
 use flui_foundation::geometry::{DevicePixelRatio, snap_device};
 
 use super::{PathTrack, TrackTime};
@@ -59,11 +57,7 @@ impl ScrollRange {
     }
 }
 
-/// Two refreshes of a 60 Hz display: content that has gone on that long without a frame is ahead of
-/// its tree.
-const IN_TIME: Duration = Duration::from_millis(34);
-
-/// Where the content of a viewport stands along the path of a run (ADR-0637 §3): at each time where
+/// Where the content of a viewport stands along the path of a run (ADR-0638 §3): at each time where
 /// a layout of that time would put it, as far as the rows are there to be shown.
 ///
 /// Unlike another track it has no value it comes to rest at: past the end of the path the content
@@ -116,12 +110,10 @@ impl ScrollTrack {
     }
 
     /// Whether the content stands at `at` where nobody meant it to without a frame: elsewhere than it
-    /// was laid out, longer after that than the two frames a tree in time takes.
+    /// was laid out, once the next one [is late](PathTrack::is_late).
     #[must_use]
     pub fn strays_at(&self, at: TrackTime) -> bool {
-        at != TrackTime::REST
-            && at >= self.path.start().saturating_add(IN_TIME)
-            && self.moved_at(at) != 0.0
+        self.path.is_late(at) && self.moved_at(at) != 0.0
     }
 
     /// The least and the greatest [`moved_at`](Self::moved_at) answers, and no less than they are.
@@ -150,13 +142,15 @@ impl ScrollTrack {
 }
 
 /// How far the content may scroll, from where it is laid out, while something in it keeps its place
-/// in the window; past either end it goes with the content (ADR-0637 §4).
+/// in the window; past either end it goes with the content (ADR-0638 §4).
 ///
 /// A header held at the edge stays from as far back as its own place is, without an end ahead:
 /// `StaysWithin::new(-scrolled_past, f64::INFINITY)`. One that is yet to come to the edge stays from
 /// a distance above zero on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StaysWithin {
+    /// Whether it has left its own place in the content to keep the one in the window.
+    has_begun: bool,
     from: f64,
     to: f64,
 }
@@ -164,6 +158,7 @@ pub struct StaysWithin {
 impl StaysWithin {
     /// Stays wherever the content goes.
     pub const ALWAYS: Self = Self {
+        has_begun: true,
         from: f64::NEG_INFINITY,
         to: f64::INFINITY,
     };
@@ -180,6 +175,7 @@ impl StaysWithin {
         let to = if to.is_nan() { f64::INFINITY } else { to };
         Self {
             from,
+            has_begun: from < 0.0,
             to: if to < from { from } else { to },
         }
     }
@@ -187,13 +183,25 @@ impl StaysWithin {
     /// Whether it has left its own place in the content to keep the one in the window.
     #[must_use]
     pub const fn has_begun(self) -> bool {
-        self.from < 0.0
+        self.has_begun
+    }
+
+    /// The same for content that grows the other way, which a scroll forward takes toward its start.
+    #[must_use]
+    pub const fn mirrored(self) -> Self {
+        Self {
+            from: -self.to,
+            to: -self.from,
+            ..self
+        }
     }
 
     /// How far back in the content what stays has gone once the content is scrolled by `moved`.
     pub(crate) fn kept_back(self, moved: f64) -> f64 {
         let within = |moved: f64| moved.max(self.from).min(self.to);
-        within(moved) - within(0.0)
+        let back = within(moved) - within(0.0);
+        // One that is yet to come to the edge from past the cache has no distance to it.
+        if back.is_nan() { 0.0 } else { back }
     }
 }
 
@@ -248,8 +256,8 @@ mod tests {
     /// Red-check: count the place from the offset, and content that only snapped strays.
     /// ```diff
     /// src/track/scroll.rs
-    /// -            && self.moved_at(at) != 0.0
-    /// +            && self.path.gone_at(at) != 0.0
+    /// -        self.path.is_late(at) && self.moved_at(at) != 0.0
+    /// +        self.path.is_late(at) && self.path.gone_at(at) != 0.0
     /// ```
     #[test]
     fn strays_once_it_is_elsewhere_two_frames_later() {
@@ -274,6 +282,8 @@ mod tests {
         assert_eq!(to_come.kept_back(30.0), 0.0);
         assert_eq!(to_come.kept_back(100.0), 60.0);
         assert_eq!(StaysWithin::ALWAYS.kept_back(-7.0), -7.0);
+        assert_eq!(to_come.mirrored().kept_back(-100.0), -60.0);
+        assert!(!to_come.mirrored().has_begun() && held.mirrored().has_begun());
         assert_eq!(StaysWithin::new(10.0, -10.0).kept_back(20.0), 0.0);
         assert_eq!(StaysWithin::new(f64::NAN, f64::NAN), StaysWithin::ALWAYS);
     }

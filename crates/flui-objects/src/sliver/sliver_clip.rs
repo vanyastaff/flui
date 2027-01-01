@@ -353,6 +353,13 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
             ))
         })
         .visits(|shown, _| shown.node.clip_behavior == Clip::None || shape(shown).is_some())
+        // Its edge stays at the one of the viewport, or at a header over it, while the content moves
+        // on: rows that come back in from there are past it.
+        .posed_by_offset(|clip, constraints| {
+            clip.clip_behavior != Clip::None
+                && clip.overlap_behavior != ClipOverlapBehavior::None
+                && (constraints.scroll_offset > 0.0 || constraints.overlap > 0.0)
+        })
         .inspect(|shown, out| {
             out.field("clip", &shape(shown).map(|shape| shape.bounds()));
         });

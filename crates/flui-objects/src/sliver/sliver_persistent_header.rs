@@ -410,6 +410,16 @@ fn over_scroll(constraints: &SliverConstraints) -> f64 {
     (-constraints.overlap).max(0.0)
 }
 
+/// How much of a header of `max_extent` that takes no room in the layout the cache has: past the edge it
+/// is there for a scroll that brings it in (ADR-0638 §4).
+fn cached_ahead(constraints: &SliverConstraints, max_extent: f64) -> f64 {
+    if constraints.scroll_offset > 0.0 {
+        0.0
+    } else {
+        constraints.calculate_cache_offset(0.0, max_extent)
+    }
+}
+
 fn layout_impact(changed: bool) -> flui_rendering::RenderUpdateImpact {
     if changed {
         flui_rendering::RenderUpdateImpact::LAYOUT
@@ -690,11 +700,8 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
             .with_max_scroll_obstruction(min_extent)
             .with_cache_extent(if layout_extent > 0.0 {
                 -constraints.cache_origin + layout_extent
-            } else if constraints.scroll_offset > 0.0 {
-                0.0
             } else {
-                // Past the edge the cache has it, for a scroll that brings it in (ADR-0637 §4).
-                self.calculate_cache_offset(&constraints, 0.0, max_extent)
+                cached_ahead(&constraints, max_extent)
             })
             .with_visual_overflow(true);
 
@@ -812,7 +819,11 @@ impl FloatingHeaderMode for FloatingMode {
         let geometry = SliverGeometry::new(max_extent, paint_extent, constraints.overlap)
             .with_layout_extent(layout_extent)
             .with_max_paint_extent(max_extent + stretch_offset)
-            .with_cache_extent(layout_extent)
+            .with_cache_extent(if layout_extent > 0.0 {
+                layout_extent
+            } else {
+                cached_ahead(constraints, max_extent)
+            })
             .with_visual_overflow(true);
         // Uses the RAW (pre-clamp) `paint_extent` local, not the clamped
         // `geometry.paint_extent`.
@@ -855,7 +866,11 @@ impl FloatingHeaderMode for FloatingPinnedMode {
             .with_layout_extent(layout_extent)
             .with_max_paint_extent(max_extent + stretch_offset)
             .with_max_scroll_obstruction(min_extent)
-            .with_cache_extent(layout_extent)
+            .with_cache_extent(if layout_extent > 0.0 {
+                layout_extent
+            } else {
+                cached_ahead(constraints, max_extent)
+            })
             .with_visual_overflow(true);
         (geometry, 0.0)
     }

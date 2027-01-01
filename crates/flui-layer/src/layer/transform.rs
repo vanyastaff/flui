@@ -205,11 +205,12 @@ impl TransformLayer {
     }
 
     /// Transforms the subtree by `base` and then by `track`, a motion in the layer's parent's
-    /// space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix
-    /// it comes to rest at, `base` under the track's resting matrix, and its
-    /// [`motion`](Self::motion) is moving, but for a scroll, which goes by whole device pixels; [`sample`](Self::sample) answers both at a time. A
-    /// track given as an `Arc` is shared, so a render object states the one it holds again
-    /// without allocating.
+    /// space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix it comes to
+    /// rest at, `base` under the track's resting matrix, and its [`motion`](Self::motion) is moving.
+    /// A scroll ([`TransformTrack::scrolled`]) comes to rest nowhere: its `transform` is `base`, where
+    /// the content was laid out, and it is at rest at every time, since it goes by whole device pixels.
+    /// [`sample`](Self::sample) answers both at a time. A track given as an `Arc` is shared, so a render
+    /// object states the one it holds again without allocating.
     #[must_use]
     pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self {
         let track = track.into();

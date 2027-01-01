@@ -519,14 +519,24 @@ impl Bar {
         self.shown.borrow().clone()
     }
 
+    /// The bar as its paint draws it.
     fn geometry(&self) -> Option<BarGeometry> {
+        self.geometry_at(self.shown()?.controller.pixels())
+    }
+
+    /// The bar as the window shows it, for an input: a late frame leaves its thumb ahead of the paint.
+    fn geometry_on_screen(&self) -> Option<BarGeometry> {
+        self.geometry_at(self.shown()?.controller.pixels_on_screen())
+    }
+
+    fn geometry_at(&self, pixels: f64) -> Option<BarGeometry> {
         let shown = self.shown()?;
         let position = shown.controller.position();
         bar_geometry(
             &self.knobs.get(),
             self.size.get(),
             Extents {
-                pixels: position.pixels(),
+                pixels,
                 min: position.min_scroll_extent(),
                 max: position.max_scroll_extent(),
                 viewport: position.viewport_dimension(),
@@ -537,7 +547,7 @@ impl Bar {
     }
 
     /// How the thumb goes on while the run that scrolls the content is late for its frame: with the
-    /// content (ADR-0637 §5). Past an end the thumb shrinks, which only a frame draws.
+    /// content (ADR-0638 §5). Past an end the thumb shrinks, which only a frame draws.
     fn thumb_motion(&self, geometry: &BarGeometry) -> InkMotion {
         let Some(shown) = self.shown() else {
             return InkMotion::new();
@@ -582,7 +592,7 @@ impl Bar {
         if !self.knobs.get().interactive || self.opacity() <= 0.0 {
             return None;
         }
-        let geometry = self.geometry()?;
+        let geometry = self.geometry_on_screen()?;
         if geometry.thumb.contains_offset(local) {
             Some(Landing::Thumb)
         } else if geometry.track.contains_offset(local) {
@@ -734,7 +744,7 @@ impl Bar {
     /// Move the position by `delta` along the track, in the bar's box.
     fn drag_by(&self, delta: f64) {
         let Some(shown) = self.shown() else { return };
-        let Some(geometry) = self.geometry() else {
+        let Some(geometry) = self.geometry_on_screen() else {
             return;
         };
         let position = shown.controller.position();
@@ -752,7 +762,8 @@ impl Bar {
         } else {
             delta
         };
-        let target = (position.pixels() + along * (max - min) / travel).clamp(min, max);
+        let pixels = shown.controller.pixels_on_screen();
+        let target = (pixels + along * (max - min) / travel).clamp(min, max);
         if target.is_finite() {
             // Taking the thumb takes the position from any running fling or
             // animation before it moves.
@@ -803,7 +814,7 @@ impl Bar {
     /// the thumb there where the system asks for that.
     fn track_tapped(&self, local: Offset) {
         let Some(shown) = self.shown() else { return };
-        let Some(geometry) = self.geometry() else {
+        let Some(geometry) = self.geometry_on_screen() else {
             return;
         };
         let (at, thumb_start, thumb_end) = match shown.axis_direction.axis() {
@@ -823,11 +834,12 @@ impl Bar {
         }
         let forward = toward_end != shown.axis_direction.is_reversed();
         let position = shown.controller.position();
+        let pixels = shown.controller.pixels_on_screen();
         let page = position.viewport_dimension() * TRACK_PAGE;
         let target = if forward {
-            position.pixels() + page
+            pixels + page
         } else {
-            position.pixels() - page
+            pixels - page
         }
         .clamp(position.min_scroll_extent(), position.max_scroll_extent());
         if target.is_finite() {
@@ -884,7 +896,7 @@ impl Bar {
         let landing = self.takes(local)?;
         if landing == Landing::Track && self.jumps_to_spot() {
             let shown = self.shown()?;
-            let geometry = self.geometry()?;
+            let geometry = self.geometry_on_screen()?;
             let at = match shown.axis_direction.axis() {
                 Axis::Vertical => local.dy,
                 Axis::Horizontal => local.dx,

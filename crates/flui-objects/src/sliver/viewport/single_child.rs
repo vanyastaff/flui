@@ -11,12 +11,10 @@
 //! the width of a row's cell) it is as large as its content, and there is
 //! nothing to scroll along it.
 
-use std::sync::Arc;
-
 use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{ScrollRange, ScrollTrack, TrackTime};
+use flui_layer::{ScrollRange, TrackTime};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -31,6 +29,7 @@ use flui_rendering::{
 
 use super::core::{DEFAULT_CACHE_EXTENT, grow_along_axis, scrolled_by, scrolled_track};
 use super::subscribed_offset::SubscribedOffset;
+use super::way::{CacheExtents, WayAhead};
 use crate::shown::OverflowClip;
 
 /// How far, in logical pixels, a child that wraps first may miss its room by the rounding of sums of
@@ -57,7 +56,7 @@ pub struct RenderSingleChildViewport<O = ScrollPosition> {
     /// The scroll range the last layout published.
     range: ScrollRange,
     /// What moves the child until the next layout. It is laid out whole, so the way ahead is there.
-    track: Option<Arc<ScrollTrack>>,
+    way: WayAhead,
     /// Whether paint and the paint clip cut the child to this box.
     overflow: OverflowClip,
 }
@@ -82,7 +81,7 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
             scroll: SubscribedOffset::new(offset),
             scroll_offset: 0.0,
             range: ScrollRange::UNKNOWN,
-            track: None,
+            way: WayAhead::new(),
             overflow: OverflowClip::new(),
         }
     }
@@ -244,17 +243,23 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
 
         let (pixels, ratio) = (self.scroll.offset.pixels(), ctx.device_pixel_ratio());
         self.scroll_offset = self.range.layout_pixels(pixels, ratio);
-        let whole = (f64::NEG_INFINITY, f64::INFINITY);
-        self.track = (self.scroll.offset.path_ahead())
-            .filter(|_| !ctx.descendant_layout_degraded() && !ctx.descendant_layout_provisional())
-            .map(|path| Arc::new(ScrollTrack::new(path, pixels, self.range, ratio, whole)));
-        self.scroll.offset.commit_track(self.track.clone());
+        let is_whole = !ctx.descendant_layout_degraded() && !ctx.descendant_layout_provisional();
+        let track = if is_whole {
+            let path = self.scroll.offset.path_ahead();
+            (self.way).commit(path, pixels, CacheExtents::WHOLE, self.range, ratio)
+        } else {
+            self.way.stand();
+            None
+        };
+        self.scroll.offset.commit_track(track);
         if !ctx.has_children() {
             return Ok((size, false));
         }
         let place = self.content_offset(self.scroll_offset, content, size);
         ctx.position_child(0, place);
-        Ok((size, OverflowClip::leaves(size, place, content)))
+        // A track may move out what does not leave it now.
+        let is_moved = self.way.track().is_some();
+        Ok((size, is_moved || OverflowClip::leaves(size, place, content)))
     }
 
     /// The height to ask the child's intrinsic width at: the one layout would give it in a box
@@ -349,7 +354,7 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         self.overflow.begin();
         let laid_out = self.lay_out(ctx);
         if laid_out.is_err() {
-            self.track = None;
+            self.way.stand();
             self.scroll.offset.commit_track(None);
         }
         self.overflow.commit(ctx, laid_out)
@@ -420,14 +425,14 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
     }
 
     fn keeps_hits_at(&self, at: TrackTime) -> bool {
-        (self.track.as_ref()).is_some_and(|track| track.strays_at(at))
+        self.way.track().is_some_and(|track| track.strays_at(at))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         let by = scrolled_by(self.axis_direction, self.scroll_offset);
         let paint_child = |ctx: &mut PaintContext<'_, Single>| match scrolled_track(
             self.axis_direction,
-            self.track.as_ref(),
+            self.way.track(),
         ) {
             Some(track) => {
                 ctx.in_scrolled_space(by, track, PaintContext::<Single>::paint_child);

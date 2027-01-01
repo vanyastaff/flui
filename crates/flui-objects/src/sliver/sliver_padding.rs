@@ -199,6 +199,7 @@ impl RenderSliverPadding {
         cc.remaining_cache_extent = (rce_after_before + cache_extent_correction).max(0.0);
         cc.cross_axis_extent = (parent.cross_axis_extent - cross).max(0.0);
         cc.preceding_scroll_extent = parent.preceding_scroll_extent + before;
+        cc.edge_distance = parent.edge_distance + before;
         cc
     }
 
@@ -267,7 +268,8 @@ impl RenderSliverPadding {
         // What the child keeps covered past its end stays over what follows the padding too. What it
         // pins only for itself is behind that end, and the padding says nothing of it.
         .with_max_scroll_obstruction(child_geometry.pinned_extent)
-        .with_visual_overflow(child_geometry.has_visual_overflow);
+        .with_visual_overflow(child_geometry.has_visual_overflow)
+        .with_pose_by_offset(child_geometry.posed_by_offset);
 
         let effective_axis_direction = parent
             .growth_direction

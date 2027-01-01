@@ -1,6 +1,6 @@
-# ADR-0637: A run of a scroll states the way ahead of it, and the raster side drives the content along it
+# ADR-0638: A run of a scroll states the way ahead of it, and the raster side drives the content along it
 
-- **Status:** Accepted (2027-01-01)
+- **Status:** Implemented (2027-01-01)
 - **Date:** 2027-01-01
 - **Related:** [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
   (the tracks this adds one to), [ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)
@@ -61,11 +61,14 @@ the owner of the run in each tick; every other write of the offset takes the pat
 its pause, a clock that no longer runs in real time (`Vsync::runs_in_real_time`) and the end of its scroll view. Only
 a run that moves its own position alone states one: none does under a nested scroll connection of the application
 (ADR-0209), in a viewport of another length than the run started in, or where a participant took a part of the step.
+The first frame of a run shows no step of it and states the path of one that nothing encloses.
 Taking a path away marks the viewport, so a run that is stopped is stopped on the raster side by the next frame.
 
 §3 **A viewport keeps a reserve and states a `ScrollTrack`.** The rows a viewport lays out past its edges are as far
-as its cache reaches, and farther where the path goes farther: by at most 60 logical pixels more in each frame, so
-that a fling does not build its whole reserve at once. They are painted where the path brings them into view within
+as its cache reaches, and farther where the path goes farther. A frame makes good what the content went since the
+last one, or what it goes in a frame at the mean pace of the path where that is more, and adds a half of that, 30
+logical pixels at least and 180 in all at most. So the reserve grows at every speed and refresh rate and before a run
+that speeds up has done so, and no fling builds it whole at once. The rows are painted where the path brings them into view within
 its time: the clip around the moved space is asked about its own extent and about that extent along the path. The
 clip of the semantics stays that of the cache. The layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset
 and the place it was laid out at, the offsets for which the rows are there, the ends of the content and the device
@@ -74,13 +77,27 @@ pixel ratio. At a time it stands at the offset of the path, held within the rows
 a place without rows. At `TrackTime::REST` it stands where layout put it; unlike another track it has no place it
 comes to rest at, so a time past its path reads the end of the path.
 
-The snapped places are on the device grid, so such a layer is at rest for the engine (ADR-0425 §5) and its text is
+A path may lead past the end of the content, where a run bounces. Content that turned out shorter in the frame the path
+was stated in holds the track at its new end: the run meant the old one. A viewport that holds a track cuts what it
+shows to its box, though nothing leaves it where it was laid out.
+
+A sliver whose picture changes with the offset otherwise than by moving along says so in its geometry
+(`SliverGeometry::posed_by_offset`): a wheel, a carousel, a list with an effect by the place of an item, a clip that
+keeps its edge at the one of the viewport. Its viewport states no track and waits for the frame. A sliver that holds
+another hands the word on.
+
+The snapped places are on the device grid, so such a layer is at rest for the engine (ADR-0425 §2, §3) and its text is
 drawn as in any frame.
 
 §4 **What stays in the window states for how long.** `PaintContext::paint_child_in_own_space` takes a `StaysWithin`:
 the offsets, relative to the one laid out, between which the child keeps its place in the window; past them it goes
 with the content. Its layer carries the `ScrollTrack` of the space around it with that range. A header that pins
-gives where its own place comes back. Of a list of sections each header in the reserve is painted over the rows with
+gives where its own place comes back, and one before the `center` the same stretch the other way. One that is yet to
+come to the edge stops where the pinned slivers before it end, so the constraints of a sliver say how far its start is
+from the edge (`edge_distance`) and how much of the edge those slivers hold (`preceding_obstruction`). A
+`SliverMainAxisGroup` pushes its pinned header off at its end, which no such stretch states: with that end less than two
+viewports ahead its viewport waits for the frame, as in §3. Of a list of sections
+each header in the reserve is painted over the rows with
 its own range, so one takes the place of another with no frame between. A child that is a repaint boundary has such a
 layer too, since the layer of its slot moves with the content. A content that holds such a layer is not taken over
 unwalked while the track around it is another one.
@@ -90,14 +107,15 @@ to whole device pixels. Past an end of the content the thumb shrinks, which only
 
 §6 **What reads the offset starts from the one shown.** A contact, a wheel, a key and a request of a screen reader
 bring the position of a late run first to the offset the next refresh shows, which the path answers for
-`ScreenTime::shown`, and content that changed its extents starts its next run there with the speed of the path. A
+`ScreenTime::shown`; a scrollbar takes its thumb there; and content that changed its extents starts its next run there,
+with the speed of the path unless that came to an end that is none any more. A
 run is late once the window shows a time two refreshes past the frame that stated the path. Without it the content
 would jump back by what the raster side moved it.
 
 §7 **A hit test does not guess at rows that moved by themselves.** A contact catches a coast and reaches no content
 (ADR-0208), so what is under it does not matter. A wheel's easing is not caught: a click in it is hit tested at the
-offset laid out. Once that is not the one shown, 34 ms after the frame, the viewport keeps the hit and no row gets it
-(`RenderObject::keeps_hits_at`).
+offset laid out. Once the run is late, by the rule of §6, and the content stands elsewhere, the viewport keeps the hit
+and no row gets it (`RenderObject::keeps_hits_at`).
 
 ### Consequences
 
@@ -116,6 +134,8 @@ offset laid out. Once that is not the one shown, 34 ms after the frame, the view
   the last one, a floating header that is out of the window does not come in, a header pushed off by the next one of a
   `SliverMainAxisGroup` stays, one that comes up below another pinned one goes on to the edge, and a list of sections
   that runs back past the place of its stuck header shows none of the section before.
+- Bad, because a wheel, a carousel, a list with such an effect, and a list in a clip with rounded corners that follows
+  the edge, once it is scrolled, stand for as long as the UI thread is busy, as they did.
 - Bad, because an application's own sliver that holds a child at the edge with `paint_child` leaves the edge with the
   content for that time; `paint_child_in_own_space` holds it.
 - Bad, because a click in a wheel's easing is lost where the UI thread is more than two frames late.
@@ -125,11 +145,13 @@ offset laid out. Once that is not the one shown, 34 ms after the frame, the view
 
 - `crates/flui-layer/src/track/path.rs` and `scroll.rs`: the samples against the runs they are taken from, the holds
   at the rows and at the ends, the snap against layout's.
-- `crates/flui-widgets/tests/scroll_ahead.rs`: over a fling, a wheel and a key, in each direction, each tick of
-  200 ms against the picture of a frame at that time, with a stuck header; a press in the middle; a run under a
-  connection; the growth of the reserve.
+- `crates/flui-objects/src/sliver/viewport/way.rs`: the growth of the reserve, and where a track ends.
+- `crates/flui-widgets/tests/scroll_ahead.rs`: over a fling, an animation forward and back, a wheel and a key, each tick of
+  200 ms against the picture of a frame at that time, with headers of each kind, in each viewport; an input in the
+  middle; content that changes under the run; what waits for the application.
 - `crates/flui-engine/tests/tracks.rs`: a raster thread over an owner that is blocked.
-- `cargo nextest run -p flui-widgets --test perf`: the frames of a coast.
+- The numbers of the consequences: 60 frames of a coast at 1020, 4020 and 7980 px/s in a release build, before and
+  after, by the clock and under callgrind.
 
 ## Pros and cons of the options
 

@@ -128,6 +128,8 @@ pub(crate) struct ScrollableHooks {
     pub(crate) in_pass: Box<dyn Fn() -> bool>,
     /// The offset the run the scrollable drives takes the position to, if it knows one.
     pub(crate) heading: Box<dyn Fn() -> Option<f64>>,
+    /// Where the window shows the content, which a late frame leaves behind it (ADR-0638 §6).
+    pub(crate) on_screen: Box<dyn Fn() -> Option<f64>>,
     /// The build phase of the UI runtime the scrollable builds in: while it
     /// builds, `jump_to` and `animate_to` refuse (ADR-0074 §5.2).
     pub(crate) build_phase: flui_foundation::BuildPhase,
@@ -308,6 +310,14 @@ impl ScrollController {
             Some(PendingScrollCommand::Cancel) | None => None,
         };
         asked.or_else(|| (self.hooks()?.heading)())
+    }
+
+    /// The offset the window shows the content at: [`pixels`](Self::pixels), or where a run that is
+    /// late for its frame has taken it since.
+    pub(super) fn pixels_on_screen(&self) -> f64 {
+        self.hooks()
+            .and_then(|hooks| (hooks.on_screen)())
+            .unwrap_or_else(|| self.pixels())
     }
 
     /// The wheel handling of the scrollable this controller is attached to:
@@ -908,6 +918,7 @@ mod tests {
                 jump: Box::new(|_| false),
                 in_pass: Box::new(|| false),
                 heading: Box::new(|| None),
+                on_screen: Box::new(|| None),
                 build_phase: flui_foundation::BuildPhase::new(),
                 wheel: Rc::default(),
             }));

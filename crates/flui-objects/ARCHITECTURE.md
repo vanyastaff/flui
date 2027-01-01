@@ -321,7 +321,7 @@ offset is taken modulo
 
 While a run states a path, a viewport lays rows out as far as the path goes, a step farther in each pass
 (`src/sliver/viewport/way.rs`,
-[ADR-0637](../../docs/adr/ADR-0637-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)),
+[ADR-0638](../../docs/adr/ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)),
 and gives its layer a `ScrollTrack` held within those rows. What a sliver keeps in the window says over which stretch
 (`src/sliver/kept_place.rs`). The track belongs to an accepted pass: one that fails has the content stand. The
 semantics clip reads the cache the author set, not the way.

@@ -626,6 +626,11 @@ impl ScrollSequence {
         self.id
     }
 
+    /// Whether nothing encloses the scrollable it began on.
+    pub(crate) fn is_alone(&self) -> bool {
+        self.links.is_empty()
+    }
+
     pub(crate) fn is_ended(&self) -> bool {
         self.phase.get() == Phase::Ended
     }
