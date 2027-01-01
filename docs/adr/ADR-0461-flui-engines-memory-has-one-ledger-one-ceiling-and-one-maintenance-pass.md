@@ -413,7 +413,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
 - Bad, because a window that draws under `Critical` holds its spare again from the frame after
   the notice: the notice frees the spare's bytes only while the window is idle.
 - Neutral, because a count is an add where an entry is made and a subtract where it goes, and the
-  ledger reads the holders' counts before each chunk recorded and in each pass.
+  ledger reads the holders' counts before each list recorded and in each pass.
 
 ### Confirmation
 

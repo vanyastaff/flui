@@ -50,6 +50,9 @@ pub struct SubtreeCullScratch {
     steps: Steps,
     /// The boundaries between one the cull stands in and the one asked about, innermost first.
     below: Vec<NodeKey>,
+    /// How many spaces were entered.
+    #[cfg(test)]
+    entered: usize,
 }
 
 impl SubtreeCullScratch {
@@ -67,6 +70,10 @@ impl SubtreeCullScratch {
         end: usize,
         links: &Links<'_>,
     ) {
+        #[cfg(test)]
+        {
+            self.entered += 1;
+        }
         let around = self.steps.len();
         let chain = self
             .spaces
@@ -463,4 +470,95 @@ fn contains(rect: Rect<f64>, reach: Reach) -> bool {
             && reach.right() <= rect.right()
             && rect.top() <= reach.top()
             && reach.bottom() <= rect.bottom())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_foundation::{RenderId, SurfaceGeneration, geometry::Offset};
+    use flui_painting::{Canvas, paint::Clip};
+
+    use super::*;
+    use crate::scene::{Chunk, Placement, SceneOp, SceneOwner, SurfaceKey};
+    use crate::{ClipRectLayer, EffectLayer};
+
+    /// A walk asks about nothing in a boundary that lands whole but what its effects cut, so it
+    /// comes to a deep one from far above. Each of the boundaries between is entered once there,
+    /// and the next one beside it starts from what both stand in, not from the root.
+    ///
+    /// Red-check: leave every space and enter from the root.
+    ///
+    /// ```diff
+    /// src/scene/cull.rs
+    /// -self.path.below.clear();
+    /// +self.path.below.clear(); self.path.leave_all();
+    /// ```
+    #[test]
+    fn leaves_under_one_deep_boundary_enter_it_once() {
+        const SURFACE: SurfaceKey = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
+        const DEPTH: usize = 20;
+        const LEAVES: usize = 10;
+
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        // A boundary is published before the one that places it: outermost first here, sent in reverse.
+        let mut ops = Vec::new();
+        let mut around = writer.current().root();
+        for _ in 0..DEPTH {
+            let inner = writer.mint_node();
+            let mut content = BoundaryContent::builder();
+            content.slot(inner);
+            ops.push(SceneOp::Publish {
+                node: around,
+                content: Arc::new(content.finish()),
+            });
+            ops.push(SceneOp::Place {
+                node: inner,
+                placement: Placement::try_new(Offset::ZERO).expect("finite"),
+            });
+            around = inner;
+        }
+        let leaves: Vec<_> = (0..LEAVES).map(|_| writer.mint_node()).collect();
+        let mut list = BoundaryContent::builder();
+        for &leaf in &leaves {
+            list.slot(leaf);
+        }
+        ops.push(SceneOp::Publish {
+            node: around,
+            content: Arc::new(list.finish()),
+        });
+        let stamp = writer.next_content_version().expect("content version");
+        for &leaf in &leaves {
+            let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 8.0, 8.0), Clip::HardEdge);
+            let id = RenderId::new(1);
+            let mut content = BoundaryContent::builder();
+            content.push_effect(EffectLayer::from(clip), id, 1);
+            content.chunk(Arc::new(Chunk::new(id, 0, stamp, Canvas::new().finish())));
+            content.pop_effect();
+            ops.push(SceneOp::Place {
+                node: leaf,
+                placement: Placement::try_new(Offset::ZERO).expect("finite"),
+            });
+            ops.push(SceneOp::Publish {
+                node: leaf,
+                content: Arc::new(content.finish()),
+            });
+        }
+        for op in ops.into_iter().rev() {
+            writer.push(op);
+        }
+        owner.apply(SURFACE).expect("the chain applies");
+
+        let version = owner.current();
+        let mut cull = version.subtree_cull(Rect::from_xywh(0.0, 0.0, 64.0, 64.0));
+        for &node in &leaves {
+            cull.missed(EntryAddress {
+                node,
+                entry: EntryIndex::at(0),
+            });
+        }
+        // The root, the boundaries down to the list, and each leaf.
+        assert_eq!(cull.path.entered, 1 + DEPTH + LEAVES);
+    }
 }

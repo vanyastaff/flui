@@ -327,7 +327,7 @@ pub(crate) struct MemoryLedger {
     spared: u64,
     /// The most bytes past the budget the current draw held.
     overrun: u64,
-    /// The most bytes the whole held once the budget was held before a chunk, and how often it was.
+    /// The most bytes the whole held once the budget was held before a list, and how often it was.
     #[cfg(test)]
     held_peak: (u64, u64),
 }
@@ -346,7 +346,7 @@ impl MemoryLedger {
         Self::empty(BudgetFloor::SHARED, explicit)
     }
 
-    /// Notes the bytes left once the budget was held before a chunk.
+    /// Notes the bytes left once the budget was held before a list.
     pub(crate) fn note_held(&mut self, held: u64) {
         self.held_peak.0 = self.held_peak.0.max(held);
         self.held_peak.1 += 1;
@@ -564,7 +564,7 @@ impl MemoryLedger {
 
     /// Reads the holders as [`Self::measure`] does and answers the bytes the
     /// budget bounds: the whole without the retired charges, which no
-    /// eviction can hurry. It runs before each chunk a frame records,
+    /// eviction can hurry. It runs before each list a frame records,
     /// so it builds no report.
     pub(crate) fn read(&mut self, holders: &mut [&mut dyn MemoryHolder]) -> u64 {
         self.held = HeldBytes::default();
