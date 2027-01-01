@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use crate::lane::x11::keys::{self, Keysym, Modifier, NO_SYMBOL, SHIFT_L};
 use crate::lane::x11::safety::{Keycode, LANE, Refusal, ShellShortcuts, press_takes};
-use crate::lane::{ActingInput, Delivered, OsInput};
+use crate::lane::{ActingInput, DeliveryCount, OsInput};
 
 /// How long the lane waits after it maps or empties a key before the next stroke.
 pub const MAP_SETTLE: Duration = Duration::from_millis(50);
@@ -525,7 +525,7 @@ impl HeldInput {
         &mut self,
         stroke: Keystroke,
         keymap: &Keymap,
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {
@@ -669,7 +669,7 @@ impl HeldButtons {
         &mut self,
         button: u8,
         pressed: bool,
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         send: impl FnOnce() -> crate::Result<()>,
         echo: impl FnOnce() -> crate::Result<()>,
     ) -> crate::Result<()> {

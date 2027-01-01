@@ -23,7 +23,7 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flui_driver::explore::{Exploration, Progress, Tried};
+use flui_driver::explore::{Exploration, Progress, SearchStep};
 use flui_driver::spare::Spares;
 use flui_driver::{Driver, Explore, Interrupt, Launch};
 
@@ -185,7 +185,7 @@ struct After {
 }
 
 impl After {
-    fn of(tried: &Tried<'_>) -> Self {
+    fn of(tried: &SearchStep<'_>) -> Self {
         Self {
             number: tried.number,
             action: match tried.step {

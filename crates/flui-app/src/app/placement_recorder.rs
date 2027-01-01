@@ -36,7 +36,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::{FirstPanic, drop_contained};
 use flui_platform::WindowOptions;
 use flui_platform::{
-    DisplaySnapshot, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
+    DisplaySnapshot, StorageError, StorageFuture, StorageName, StoredValue, StoredVersion,
     WindowCapabilities, WindowInteraction, WindowMode, WindowPlacement, WindowState, WriteMode,
 };
 use flui_view::persist::StorageHandle;
@@ -79,10 +79,10 @@ pub(crate) enum Recalled {
 
 impl Recalled {
     /// What storage answered for a read of `name`.
-    fn of_stored(answer: Result<Stored, StorageError>, name: &StorageName) -> Self {
+    fn of_stored(answer: Result<StoredValue, StorageError>, name: &StorageName) -> Self {
         match answer {
-            Ok(Stored { bytes: None, .. }) => Self::Absent,
-            Ok(Stored {
+            Ok(StoredValue { bytes: None, .. }) => Self::Absent,
+            Ok(StoredValue {
                 bytes: Some(bytes), ..
             }) => Self::of_bytes(&bytes, name),
             Err(StorageError::TooLarge { len, limit }) => {
@@ -210,7 +210,7 @@ pub(crate) struct PlacementRecall {
 
 enum RecallState {
     Reading {
-        read: StorageFuture<Stored>,
+        read: StorageFuture<StoredValue>,
         /// When the window stops waiting, on the caller's clock.
         deadline: Instant,
         /// Wakes the owner when storage answers, from whatever thread it

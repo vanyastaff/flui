@@ -336,7 +336,7 @@ fn a_window_methods_parameters_name_the_window_they_address() {
 
     use flui_protocol::{
         act::ActParams, geometry::LogicalPoint, locator::LocateParams, locator::Locator,
-        locator::Target, method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId,
+        locator::Target, method::TargetsWindow, tree::ElementId, tree::ElementRef, tree::WindowId,
         wait::Condition, wait::WaitParams, wire::ActionName,
     };
 
@@ -345,7 +345,7 @@ fn a_window_methods_parameters_name_the_window_they_address() {
     let act = |target| ActParams::new(target, ActionName::Invoke);
     let mut named = Locator::default();
     named.window = Some(window);
-    let table: &[(&str, &dyn Addressed, Option<WindowId>)] = &[
+    let table: &[(&str, &dyn TargetsWindow, Option<WindowId>)] = &[
         ("an element", &act(Target::Element(element)), Some(window)),
         (
             "a point",
@@ -396,7 +396,7 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
     use flui_protocol::{
         act::ActParams, geometry::LogicalPoint, input::InputParams, input::PressKeysParams,
         input::TapParams, locator::LocateParams, locator::Locator, locator::Target,
-        method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId, wire::ActionName,
+        method::TargetsWindow, tree::ElementId, tree::ElementRef, tree::WindowId, wire::ActionName,
     };
 
     let connection = WindowId::nth(3).expect("non-zero");
@@ -410,7 +410,7 @@ fn addressing_names_a_window_only_where_the_parameters_name_none() {
         serde_json::from_value(serde_json::json!({ "window": window, "keys": ["Enter"] }))
             .expect("press keys reads")
     };
-    let table: Vec<(&str, Box<dyn Addressed>, WindowId)> = vec![
+    let table: Vec<(&str, Box<dyn TargetsWindow>, WindowId)> = vec![
         (
             "a locator naming none",
             Box::new(LocateParams::new(Locator::default())),
@@ -485,7 +485,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
     use flui_protocol::{
         input::DragParams, input::GestureOptions, input::LongPressParams, input::PressKeysParams,
         input::ScrollUntilVisibleParams, input::TapParams, locator::Locator, locator::Target,
-        method::Addressed, tree::ElementId, tree::ElementRef, tree::WindowId,
+        method::TargetsWindow, tree::ElementId, tree::ElementRef, tree::WindowId,
     };
 
     let gestures: Vec<&str> = METHODS
@@ -622,7 +622,7 @@ fn each_gesture_holds_for_its_timeout_and_the_input_its_parameters_play() {
         PointerAction, PointerButton, PointerDevice, PressKeysParams, ScrollIntoViewParams,
         ScrollUntilVisibleParams, SwipeParams, TypeTextParams,
     };
-    use flui_protocol::method::Addressed;
+    use flui_protocol::method::TargetsWindow;
 
     /// How long parameters of `$params` read from `$json` hold the request.
     macro_rules! holds {

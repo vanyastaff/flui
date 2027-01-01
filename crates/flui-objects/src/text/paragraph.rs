@@ -35,7 +35,7 @@ use flui_foundation::ShortSort as _;
 use std::cell::OnceCell;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
+use flui_foundation::inspect::{DebugField, FieldValue, Fields, Inspect, Payload, Seq, Value};
 use flui_foundation::{RenderId, TextDirection, Variable};
 use flui_interaction::events::CursorIcon;
 use flui_painting::paint::Clip;
@@ -1039,7 +1039,7 @@ impl Inspect for RenderParagraph {
                 deprecated,
                 reason = "TextStyle is a many-field record with no typed value"
             )]
-            out.value("style", Value::Debug(Untyped::new(&span.style())));
+            out.value("style", Value::Debug(DebugField::new(&span.style())));
         }
     }
 }

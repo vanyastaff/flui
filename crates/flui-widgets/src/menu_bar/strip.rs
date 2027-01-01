@@ -32,6 +32,7 @@ use flui_view::{
 use super::system::SystemBar;
 use super::{BarMenu, MenuBar, MenuBarStyle};
 use crate::anchored_box::AnchoredBox;
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::{ActionChain, EnclosingActions, chain_at};
 use crate::interaction::page_actions::{PageMarkScope, PageMarks, ShownMarks};
 use crate::interaction::{
@@ -44,7 +45,6 @@ use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
 use crate::popup_menu::{
     CloseMenu, MenuPanel, MenuSession, Presenter, Submenus, as_the_user_leaves,
 };
-use crate::support::command_modifiers;
 use crate::{
     ColoredBox, Column, ExcludeSemantics, Expanded, Padding, Positioned, Semantics, Stack, Text,
     Wrap,

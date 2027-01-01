@@ -13,7 +13,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{
-    Abandoned, Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
+    AbandonedReason, Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, Resolver,
 };
 use flui_platform::{ClipboardRead, ClipboardWrite, Concealment};
@@ -143,7 +143,7 @@ impl SettlingOwner {
         &self,
         completion: &mut Completion<T>,
         within: Duration,
-    ) -> Option<Result<T, Abandoned>> {
+    ) -> Option<Result<T, AbandonedReason>> {
         let scope = OwnerScope::new(&self.pending);
         let run_posted = || {
             while let Ok(job) = self.jobs.try_recv() {

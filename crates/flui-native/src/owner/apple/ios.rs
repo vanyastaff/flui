@@ -82,7 +82,7 @@ use crate::{
     owner::DirectOwnerHooks, owner::OwnerHooks, owner::OwnerPlatform, platform::AppHandler,
     platform::Platform,
 };
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, WindowId};
 
 use crate::host_window::HostWindow;

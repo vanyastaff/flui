@@ -19,7 +19,7 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/sway_x11.rs"]
+#[path = "common/sway_x11.rs"]
 #[expect(
     dead_code,
     reason = "the session's screen is the readback harnesses', which this one does not read"
@@ -27,7 +27,7 @@ fn main() {
 mod sway_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 #[expect(
     dead_code,
     reason = "a clipboard read is the selection harnesses', which this one does not make"
@@ -35,7 +35,7 @@ mod sway_x11;
 mod wayland_clients;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_drag_peer.rs"]
+#[path = "common/wayland_drag_peer.rs"]
 mod wayland_drag_peer;
 
 #[cfg(target_os = "linux")]
@@ -50,13 +50,13 @@ mod cases {
     use std::rc::Rc;
 
     use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{
+        DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
         DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
         TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
         TransferRequest,
-    };
-    use flui_platform::transfer::drag::{
-        DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
     };
     use flui_platform::{DragDropEvent, PlatformInput, input::pointer::PointerEvent};
     use flui_testing::window_commands::AdmitAndApply as _;

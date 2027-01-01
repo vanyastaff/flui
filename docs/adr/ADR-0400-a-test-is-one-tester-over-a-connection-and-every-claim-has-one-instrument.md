@@ -127,7 +127,7 @@ pub trait Connection {
     /// Hold out until the application answers `condition` (§3), at most `limit` of the
     /// connection's clock.
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError>;
     fn now(&self) -> ClockReading; // frame number, time, and whether the clock is virtual
     /// The checks a test's end asks of this connection: every one, unless it cannot make some.
     fn end_checks(&self) -> EndChecks { EndChecks::default() }
@@ -137,7 +137,7 @@ pub trait Connection {
 
 /// A target whose clock the test moves; not a `Connection` bound.
 pub trait VirtualClock {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError>;
 }
 
 // flui_testing
@@ -145,13 +145,13 @@ pub struct Tester<C = Headless> { /* connection, window, report */ }
 impl<C> Tester<C> { pub fn connection_mut(&mut self) -> &mut C; }
 pub struct Headless<S = Observed> { /* the headless host, private */ }
 pub struct Observed { /* the window's agent */ }
-pub struct Unobserved; // no agent was handed the window: the state a cost baseline holds
+pub struct UnobservedWindow; // no agent was handed the window: the state a cost baseline holds
 ```
 
 | Connection | Depth | `VirtualClock` | Flutter counterpart |
 |------------|-------|----------------|---------------------|
-| `Headless<Observed>` | a view mounted as `run_app` mounts it | yes | `AutomatedTestWidgetsFlutterBinding` |
-| `Headless<Unobserved>` | the same host with no agent attached, for cost scenarios (§4) | yes | none: Flutter's benchmarks are a separate harness |
+| `Headless<ObservedWindow>` | a view mounted as `run_app` mounts it | yes | `AutomatedTestWidgetsFlutterBinding` |
+| `Headless<UnobservedWindow>` | the same host with no agent attached, for cost scenarios (§4) | yes | none: Flutter's benchmarks are a separate harness |
 | `flui_app::testing::AppRun` | a whole `Application` on the headless platform | yes | none |
 | `flui_driver::Driver` | a running application on a real target | no | `IntegrationTestWidgetsFlutterBinding` |
 
@@ -168,8 +168,8 @@ holds, and `released` says whether the agent answered that it did, never assumes
 a connection to one of its windows; `AppRun::next_window` is one more, to the window the
 application opens next, and the application ends with the last of them.
 
-`Headless<Unobserved>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
-a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Driver` is not.
+`Headless<UnobservedWindow>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
+a `VirtualClock`, as are `Headless<ObservedWindow>` and `AppRun`; `Driver` is not.
 `LaidOut`, `Harness`, the driver's `ElementLocator`, `Element`, `Expect` and `SoftExpect`, and
 `flui-cli`'s own agent client are deleted. `Driver` is one launched target, its lanes and its
 connection; `flui drive`, `flui mcp` and `flui-cli`'s other clients use it. Its in-process lane
@@ -340,7 +340,7 @@ owed for a close or a quit, a window observation not yet delivered, a timed fram
 scenario step, a frame a covered window owes its surface). The host that runs the runtime's turns
 owns the list. After each turn, once its own steps after the pump are done (the owed frames
 asked, the observations delivered), it gathers the runtime's half and its own into one
-`Unsettled`, and that value is what its loop wakes for, what a settle reads, what the teardown
+`UnsettledCauses`, and that value is what its loop wakes for, what a settle reads, what the teardown
 checks and what the agent's settled waits are answered from:
 
 ```rust
@@ -351,7 +351,7 @@ pub struct UnsettledCause {
     pub owner: Option<ElementRef>,    // the element that owns it, where the runtime records one
     pub site: Option<SourceLocation>, // where it was created
     pub cleared_by: ClearedBy,
-    pub due_in_ms: Option<u64>,       // for the report; the wake reads `Unsettled::wake`
+    pub due_in_ms: Option<u64>,       // for the report; the wake reads `UnsettledCauses::wake`
 }
 pub enum ClearedBy {
     NextFrame,  // the next turn serves it
@@ -363,8 +363,8 @@ pub enum SettleScope { Complete, RuntimeOnly } // a field of `WaitOutcome` and o
 pub enum WaitEnd { Satisfied, Unsatisfied, Idle } // how a wait ended: `WaitOutcome::end`
 
 // flui_runtime
-pub struct Unsettled { /* causes, and the exact `Instant` of the earliest wake */ }
-impl Unsettled {
+pub struct UnsettledCauses { /* causes, and the exact `Instant` of the earliest wake */ }
+impl UnsettledCauses {
     /// The one wake rule every host calls: now for a `NextFrame` cause or a frame the agent asks
     /// for, the earliest deadline of a `Deadline` cause, a parked wait or a held act; never for
     /// `Test` or `Outside`.
@@ -373,11 +373,11 @@ impl Unsettled {
 impl UiRuntime {
     /// The runtime's half, read at the instant `into` was gathered at. A frame a surface owes is
     /// the host's half, never listed here.
-    pub fn unsettled(&self, into: &mut Unsettled);
+    pub fn unsettled(&self, into: &mut UnsettledCauses);
     /// The host, after its turn: answers the parked `Settled` and idle waits from both halves.
     pub fn answer_settled(&mut self, now: Instant, host: HostHalf<'_>);
 }
-pub enum HostHalf<'a> { Complete(&'a Unsettled), Absent }
+pub enum HostHalf<'a> { Complete(&'a UnsettledCauses), Absent }
 ```
 
 The runtime's half derives each cause's `cleared_by` from its own state, so the combinations
@@ -385,12 +385,12 @@ the host reads today are the runtime's: a cause of a window whose dropped frame'
 is a `Deadline` cause at that retry (another window's retry holds nothing of it), and a redraw
 while the runtime's frames are off (no window seen), or of a window no frame serves (one not
 seen, one whose sink is full, one whose device was given up), is not listed. Every host (the headless host, `AppRun`'s runner, each native runner) wakes at
-`Unsettled::wake` and keeps no rule of its own; `HeadlessHost::pump_until_settled` and
+`UnsettledCauses::wake` and keeps no rule of its own; `HeadlessHost::pump_until_settled` and
 `time_to_next_frame` read it, and the runtime's `unsettled_causes` is deleted. A wake is an exact
 `Instant` owned by whoever armed it; `due_in_ms` is its rounded copy for the report.
 
 A wait holds out on the connection's clock. On a virtual clock the connection runs the host's loop,
-moving the clock to `Unsettled::wake`, an application's timers included (a cause the next turn
+moving the clock to `UnsettledCauses::wake`, an application's timers included (a cause the next turn
 serves is served at once, and one that the turn re-armed a frame period later or at the next
 deadline if that is sooner, as a display paces its frames), until the runtime answers,
 `limit` of virtual time has passed (the time a device would spend), or 10 000 turns have passed
@@ -420,8 +420,8 @@ touches it does not compile:
 impl<C: VirtualClock> Tester<C> {
     pub fn pump(&mut self);
     pub fn pump_for(&mut self, by: Duration);
-    pub fn settle(&mut self) -> Settled<'_, C>;                       // §6
-    pub fn freeze_at(&mut self, after: Duration) -> Settled<'_, C>;   // §6
+    pub fn settle(&mut self) -> StillFrame<'_, C>;                       // §6
+    pub fn freeze_at(&mut self, after: Duration) -> StillFrame<'_, C>;   // §6
 }
 impl<S> Tester<Headless<S>> {
     pub fn frame(&mut self) -> Frame<'_, S>;   // exclusive: nothing acts or pumps while it lives
@@ -442,7 +442,7 @@ impl<S> Frame<'_, S> {
     pub fn draw_list(&self) -> DrawList;
     pub fn report(&self) -> &FrameReport;
 }
-impl Frame<'_, Observed> {
+impl Frame<'_, ObservedWindow> {
     pub fn geometry<R: Any>(&mut self, at: &Find) -> Result<RenderGeometry, TestError>;
     pub fn read<R: Any, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError>;
     pub fn draw_commands(&mut self, at: &Find) -> Result<DrawList, TestError>;
@@ -502,7 +502,7 @@ window's close retires the runtime the tester runs, which the end of the test do
 input path, lowered by the one function the agent's injection uses
 connection, and the window's driver lease (ADR-0421) keeps what it leaves held (a key, a contact, a pointer's
 position) for the next step, as the agent's device in the window keeps a scroll or trackpad
-gesture under way (ADR-0410). On `Unobserved` nothing resolves a locator, so a sequence there aims
+gesture under way (ADR-0410). On `UnobservedWindow` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
 a value read off each, as a label picks one paragraph of many), and the host delivers the
 `HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds
@@ -520,12 +520,12 @@ measured state.
 | Behaviour | `Tester::expect(&find, matcher)` | `expect(finder, matcher)`, `matchers.dart:46`; the matcher is wire data with one evaluator, and it holds once the condition is first true (§2) |
 | Geometry | `Tester::rect` on every connection, `Frame::geometry::<R>` in process | `getRect`, `rectMoreOrLessEquals`; the protocol's `LogicalRect` gains `approx_eq` for the tolerance |
 | A place (off centre, a gap) and whose doing it is | `Tester::expect_centred`, `Tester::expect_even_gaps`, `Tester::explain`, `Tester::explain_against` on every connection ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | none: `getCenter` and a subtraction |
-| A whole layout | `Settled::expect_layout`, the boxes of the semantics tree against a file ([ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)) | none: a golden picture |
+| A whole layout | `StillFrame::expect_layout`, the boxes of the semantics tree against a file ([ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)) | none: a golden picture |
 | Paint | `Frame::draw_commands -> DrawList`; `FrameRun::paint()` at the render-object depth | `paints`, `mock_canvas.dart:54`; no pattern language: Rust over an owned list |
 | A render object's field | `Frame::read::<R, T>` | `renderObject<T>`, `controller.dart:987`; by `TypeId`, never a name, never on the wire |
-| Pixels | `Settled::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
+| Pixels | `StillFrame::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
 | Semantics | `Tester::read`, `Tester::semantics` | `matchesSemantics`, `matchers.dart:666` |
-| Accessibility rules | `Settled::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics` (how much of a target scrolling can show, in `flui-rendering`), contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
+| Accessibility rules | `StillFrame::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics` (how much of a target scrolling can show, in `flui-rendering`), contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
 | Time and animation | the virtual clock; `pump`, `pump_for`, `settle`, `freeze_at` | `pump`, `pumpAndSettle`, `widget_tester.dart:651`; a cause is named (#114063) and there are no zones |
 | Background work | `UnsettledReason::Background`; `work().hold()` and `run()`; a seed orders ready completions | `runAsync`; gpui's seeded scheduler |
 | Platform capabilities | `double::<D>()`: the double of the crate that owns the seam | `TestDefaultBinaryMessenger`; typed |
@@ -568,7 +568,7 @@ re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature impl
 (ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
 joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
 tiers stand): the kit's `Goldens` holds the store and the renderer it is handed, and the
-facade's `goldens!()` hands it the engine's. `Settled::screenshot` draws the same frame through
+facade's `goldens!()` hands it the engine's. `StillFrame::screenshot` draws the same frame through
 the same seam and compares nothing: a picture for a page or a document, never a check.
 `AppRun` runs on a stand-in
 renderer and a `Driver` presents on a real one, so neither has `golden`: a device's pixels are
@@ -717,7 +717,7 @@ link-time test registry; a testing crate beside `flui-testing`.
   tolerance, and a frame-exact check is written for a virtual clock.
 - Bad, because a device's runner owes its half of §3 before its waits can answer `Idle`; until
   then they hold out to their limit, which is slower but never a false failure.
-- Neutral, because cost scenarios run `Unobserved`, where input aims at points from typed reads:
+- Neutral, because cost scenarios run `UnobservedWindow`, where input aims at points from typed reads:
   with no agent attached, neither the semantics collection an agent turns on nor its input path is
   in the measured state, and a perf file whose scenario moves from the agent-backed `Tester` loses
   that work from its counts. The tester's own bookkeeping is outside `measure`'s window on both
@@ -792,7 +792,7 @@ link-time test registry; a testing crate beside `flui-testing`.
 - Bad, because of the migration and the two frames of a mount (Consequences).
 - Bad, because every locate goes through the agent, which costs wall time a direct pipeline read
   did not; the pilot measures it before the migration fans out.
-- Bad, because the cost depth needs a second state of the headless connection (`Unobserved`) so
+- Bad, because the cost depth needs a second state of the headless connection (`UnobservedWindow`) so
   that no agent, and with it no semantics collection, sits in the measured frames; a cost
   scenario that needs semantics without an agent has no form yet.
 
@@ -816,12 +816,12 @@ link-time test registry; a testing crate beside `flui-testing`.
 - An idle signal that a device cannot see: Espresso's idling resources and Detox's
   synchronization, which is why a host whose half is `Absent` holds out to the limit (§3).
 - A measurement that decides a point of this record is written into this record when it is taken:
-  the golden bound of §6 is still to be taken. `Unobserved` stays: an idle frame costs the same
+  the golden bound of §6 is still to be taken. `UnobservedWindow` stays: an idle frame costs the same
   with an agent attached, but a frame that builds costs more allocations, nearly all from the
   semantics collection an agent turns on, and a performed gesture costs the agent's input path
   (measured on the headless host). The cost is the semantics collection, not the agent's own
   frame work, so revisit if the host gains a semantics switch of its own: a cost scenario then
-  states whether semantics is on, and `Unobserved` is kept only if an agent over a host with
+  states whether semantics is on, and `UnobservedWindow` is kept only if an agent over a host with
   semantics on still adds to a frame's counters or allocations.
 - Revisit the absence of a key locator (§2) if a device scenario needs to anchor a node that
   publishes no semantics and carries no identifier: the census behind it read in-process render

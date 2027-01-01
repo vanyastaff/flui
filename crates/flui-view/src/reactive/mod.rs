@@ -92,7 +92,7 @@ pub use flui_foundation::read_scope::{
     Field, FieldSet, Model, ModelSender, ReadGraph, ReadScope, ReadSignal, ReaderSink, ScopeRef,
     Signal, SignalError, SignalSender, SignalSlot,
 };
-use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
+use flui_foundation::trail::{Place, TRAIL_TARGET, TrailStep, WindowTrail};
 use flui_foundation::{
     AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, PressId,
     RebuildReasons,
@@ -105,7 +105,7 @@ mod ledger;
 use ledger::{Ledger, Marked, SourceValue};
 
 mod model;
-pub use model::{FieldWriteExt, ModelWriteExt, Tracked};
+pub use model::{FieldWriteExt, ModelWrite, ModelWriteExt};
 
 mod writer;
 pub use writer::{
@@ -342,7 +342,7 @@ impl Reactive {
     /// framework's own code at TRACE, since a person follows the application's. Called
     /// with nothing of the graph borrowed: a subscriber is user code, and one that panics keeps
     /// neither the handler from running nor the write from being told.
-    pub(crate) fn ran(&self, site: CreationSite, ran: Ran) {
+    pub(crate) fn ran(&self, site: CreationSite, ran: TrailStep) {
         if !CreationSite::KEPT {
             return;
         }
@@ -1262,7 +1262,7 @@ impl Reactive {
         if let (Marked::Pending { fresh }, Some(admission)) = (marked, &admission) {
             admission.admitted(fresh);
         }
-        self.ran(site, Ran::Write { readers });
+        self.ran(site, TrailStep::Write { readers });
         tracing::debug!(
             target: "flui.signals",
             slot = ?slot,

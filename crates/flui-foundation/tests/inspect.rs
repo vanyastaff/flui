@@ -12,10 +12,10 @@ use std::time::Duration;
 use flui_foundation::generation::{Count, SlotName};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{
-    Change, DiffOptions, Field, FieldError, Fields, INSPECT_FAILED, Inspect, InspectId,
+    Change, DebugField, DiffOptions, Field, FieldError, Fields, INSPECT_FAILED, Inspect, InspectId,
     InspectTree, Level, Link, Links, MatchError, Meta, NodePath, NodeView, OwnedValue, Plain, Rgba,
-    SceneLayer, Seq, Shared, Sink, SnapshotError, SnapshotNode, SnapshotQuery, ToValue, Unit,
-    Untyped, Value, Variant, diff, kind_args_of, kind_of, module_of, render, snapshot,
+    SceneLayer, Seq, SharedObject, Sink, SnapshotError, SnapshotNode, SnapshotQuery, ToValue, Unit,
+    Value, Variant, diff, kind_args_of, kind_of, module_of, render, snapshot,
 };
 use flui_foundation::{ElementId, RenderId, SemanticsId};
 
@@ -235,7 +235,7 @@ fn values_compare_by_value_and_debug_equals_nothing() {
         deprecated,
         reason = "the test checks that an untyped value equals nothing"
     )]
-    let untyped = Value::Debug(Untyped::new(&text));
+    let untyped = Value::Debug(DebugField::new(&text));
     assert_ne!(
         untyped, untyped,
         "an untyped value cannot be shown equal, even to itself"
@@ -923,7 +923,7 @@ fn a_snapshot_counts_untyped_fields_and_keeps_sequences() {
 
         fn inspect(&self, out: &mut Fields<'_>) {
             #[expect(deprecated, reason = "the test describes a field by its `Debug` text")]
-            out.value("opaque", Value::Debug(Untyped::new(&"x")));
+            out.value("opaque", Value::Debug(DebugField::new(&"x")));
             out.field("stops", &vec![0.0_f64, 0.5, 1.0]);
         }
     }
@@ -1334,9 +1334,15 @@ impl Inspect for Holders {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.value("first", Value::Shared(Shared::arc("Slot", &self.first)));
-        out.value("second", Value::Shared(Shared::arc("Slot", &self.second)))
-            .default_value(Value::Shared(Shared::arc("Slot", &self.second)));
+        out.value(
+            "first",
+            Value::Shared(SharedObject::arc("Slot", &self.first)),
+        );
+        out.value(
+            "second",
+            Value::Shared(SharedObject::arc("Slot", &self.second)),
+        )
+        .default_value(Value::Shared(SharedObject::arc("Slot", &self.second)));
     }
 }
 

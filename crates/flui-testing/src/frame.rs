@@ -56,7 +56,7 @@ pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::layers::LayerOutline;
 pub use self::recompute::Recomputation;
 use crate::FrameReport;
-use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester, is_under_test};
+use crate::scenario::{Find, Headless, ObservedWindow, Target, TestError, Tester, is_under_test};
 pub use crate::seam::{Divergence, Divergences, Seam};
 pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 
@@ -73,7 +73,7 @@ pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeErro
 /// [`semantics_assembly`](Self::semantics_assembly))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
-/// resolve the find, and so exist on [`Observed`] alone.
+/// resolve the find, and so exist on [`ObservedWindow`] alone.
 pub struct Frame<'t, S>
 where
     Headless<S>: Target,
@@ -440,7 +440,7 @@ where
     }
 }
 
-impl Frame<'_, Observed> {
+impl Frame<'_, ObservedWindow> {
     /// The geometry of the one render object of type `R` at or under the element `at` names.
     ///
     /// # Errors

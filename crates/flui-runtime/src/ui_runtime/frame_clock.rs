@@ -1230,7 +1230,7 @@ mod tests {
         );
 
         let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
-        let mut before = crate::settledness::Unsettled::new(now);
+        let mut before = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut before);
         assert!(
             before
@@ -1244,7 +1244,7 @@ mod tests {
             !ui_runtime.has_pending_input_work(),
             "closing presentations must not report pending input work"
         );
-        let mut after = crate::settledness::Unsettled::new(now);
+        let mut after = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut after);
         assert!(
             after.is_empty(),

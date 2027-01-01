@@ -9,8 +9,8 @@ use std::sync::Arc;
 use flui_foundation::IdMint;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::questions::{
-    Asked, Asks, Question, QuestionChange, QuestionNumber, Questions, Reply, ReplyRefused,
-    SavedContents, Taken,
+    Asks, PendingQuestion, Question, QuestionChange, QuestionNumber, Questions, Reply,
+    ReplyOutcome, ReplyRefused, SavedContents,
 };
 use flui_platform::capability::{
     Capability, CompletionSource, ProviderContext, Resolver, WindowCloseWatch, WindowRef,
@@ -36,7 +36,7 @@ type Reading = Box<dyn Fn(Reply) -> Result<Given, ReplyRefused>>;
 type Given = (Box<dyn FnOnce()>, Option<Arc<[u8]>>);
 
 /// Tells a client what came of its reply.
-type Heard = Resolver<Result<Taken, ReplyRefused>>;
+type Heard = Resolver<Result<ReplyOutcome, ReplyRefused>>;
 
 /// The most bytes of a save digested on the owner thread, in under a millisecond.
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,8 +74,8 @@ impl Shown {
         self.persons.borrow().get()
     }
 
-    fn asked(&self) -> Asked {
-        Asked {
+    fn asked(&self) -> PendingQuestion {
+        PendingQuestion {
             number: self.number,
             question: self.question.clone(),
             shown: self.is_shown(),
@@ -401,7 +401,7 @@ impl OpenDialogs {
         });
         match taken {
             // A client that has gone hears nothing.
-            Ok(None) => drop(heard.resolve(Ok(Taken::default()))),
+            Ok(None) => drop(heard.resolve(Ok(ReplyOutcome::default()))),
             Ok(Some(contents)) => self.tell_digest(contents, heard),
             Err(refused) => self.refuse_reply(asked, refused, heard),
         }
@@ -440,7 +440,7 @@ impl OpenDialogs {
     )]
     fn tell_digest(&self, contents: Arc<[u8]>, heard: Heard) {
         let digest = |contents: &[u8]| {
-            Ok(Taken::saving(SavedContents {
+            Ok(ReplyOutcome::saving(SavedContents {
                 bytes: contents.len() as u64,
                 sha256: Sha256::digest(contents).into(),
             }))
@@ -539,7 +539,7 @@ impl OpenDialogs {
 }
 
 impl Asks for OpenDialogs {
-    fn open_in(&self, window: WindowId) -> Option<Asked> {
+    fn open_in(&self, window: WindowId) -> Option<PendingQuestion> {
         self.current(window).map(|shown| shown.asked())
     }
 
@@ -552,7 +552,7 @@ impl Asks for OpenDialogs {
         window: WindowId,
         number: QuestionNumber,
         reply: Reply,
-        heard: Resolver<Result<Taken, ReplyRefused>>,
+        heard: Resolver<Result<ReplyOutcome, ReplyRefused>>,
     ) {
         let (Some(runtime), Some(shown)) = (self.runtime.get(), self.numbered(window, number))
         else {

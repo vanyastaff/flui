@@ -1,4 +1,4 @@
-//! Curve modifiers and erasure: `Flipped`, `SharedCurve` and shared pointers.
+//! Curve modifiers and erasure: `FlippedCurve`, `SharedCurve` and shared pointers.
 
 use std::any::Any;
 use std::fmt;
@@ -14,12 +14,12 @@ use super::{Builtin, BuiltinCurve, Curve};
 /// `CurvedAnimation` reverse-curve default, most visibly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Flipped<C: Curve> {
+pub struct FlippedCurve<C: Curve> {
     /// The curve to flip.
     pub curve: C,
 }
 
-impl<C: Curve> Flipped<C> {
+impl<C: Curve> FlippedCurve<C> {
     /// Creates a new flipped curve.
     #[inline]
     #[must_use]
@@ -28,7 +28,7 @@ impl<C: Curve> Flipped<C> {
     }
 }
 
-impl<C: Curve> Curve for Flipped<C> {
+impl<C: Curve> Curve for FlippedCurve<C> {
     #[inline]
     fn transform(&self, t: f64) -> f64 {
         1.0 - self.curve.transform(1.0 - t)
@@ -58,7 +58,7 @@ impl<C: Curve> Curve for Flipped<C> {
 ///
 /// A curve this crate defines compares **by value**: two `SharedCurve`s wrapping
 /// equal [`Cubic`](super::Cubic)s, [`ThreePointCubic`](super::ThreePointCubic)s, elastic, bounce or linear curves,
-/// or an [`Interval`](super::Interval) or [`Flipped`] of those, are equal however they
+/// or an [`Interval`](super::Interval) or [`FlippedCurve`] of those, are equal however they
 /// were built. A parent that rebuilds every frame with
 /// `.curve(curves::EASE_IN_OUT)` therefore hands an implicit animation an
 /// *unchanged* curve, and the animation keeps its run. Any other curve —

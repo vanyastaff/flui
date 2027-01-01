@@ -10,7 +10,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::Unsupported;
 use flui_platform::capability::ProviderContext;
 use flui_platform::text::spelling::{
-    Misspelled, SpellChecker, Spelling, SpellingCapability, Suggested,
+    MisspelledReply, SpellChecker, Spelling, SpellingCapability, SuggestedReply,
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -37,7 +37,7 @@ struct MacSpelling {
 }
 
 impl SpellChecker for MacSpelling {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         let text = NSString::from_str(&text);
         // The block is called once, on a thread of AppKit's.
         let answer = CrossThreadMutex::new(Some(answer));
@@ -75,7 +75,7 @@ impl SpellChecker for MacSpelling {
         }
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
+    fn suggest(&self, word: String, answer: SuggestedReply) {
         let checker = NSSpellChecker::sharedSpellChecker();
         let word = NSString::from_str(&word);
         let whole = NSRange::new(0, word.length());

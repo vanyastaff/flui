@@ -36,8 +36,8 @@ use flui_protocol::overlay::Diagnostics;
 use serde::{Deserialize, Serialize};
 
 use super::IMAGE_CFG;
-use crate::build::util::cargo::argument_file;
-use crate::build::util::cargo_messages;
+use crate::build::toolchain::cargo::argument_file;
+use crate::build::toolchain::cargo_messages;
 
 /// The variable that makes `flui` cargo's rustc wrapper, naming the file the image's compile is
 /// recorded in.

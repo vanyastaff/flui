@@ -5,7 +5,7 @@
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardWrite, capability::Resolver,
-    transfer::data::TransferPayload,
+    transfer::TransferPayload,
 };
 use std::sync::Arc;
 

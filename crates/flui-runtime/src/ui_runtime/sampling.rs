@@ -580,7 +580,7 @@ mod tests {
         HitMetadata, HitTestEntry, HitTestHandle, HitTestProbe, HitTestResult,
         InteractionDispatchError, LocalPayloadTarget,
     };
-    use flui_platform::transfer::data::{DropFeedback, TransferActions};
+    use flui_platform::transfer::{DropFeedback, TransferActions};
 
     use super::*;
 

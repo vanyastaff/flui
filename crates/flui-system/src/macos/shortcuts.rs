@@ -1048,7 +1048,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::AtomicU64;
 
-    use flui_platform::capability::Abandoned;
+    use flui_platform::capability::AbandonedReason;
     use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 
     use super::{
@@ -1456,7 +1456,7 @@ mod tests {
 
     /// The next event `binding` hears, after the owner's turns.
     fn next(owner: &TestOwner, binding: &ShortcutBinding) -> ShortcutEvent {
-        let landed: Rc<RefCell<Option<Result<ShortcutEvent, Abandoned>>>> = Rc::default();
+        let landed: Rc<RefCell<Option<Result<ShortcutEvent, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         binding
             .next()

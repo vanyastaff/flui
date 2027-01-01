@@ -20,7 +20,7 @@ use flui_protocol::wait::{
     WaitOutcome, WaitParams,
 };
 use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
-use flui_runtime::settledness::Unsettled;
+use flui_runtime::settledness::UnsettledCauses;
 use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 use flui_scheduler::Instant;
 use flui_testing::fixture::SharedSignal;
@@ -362,7 +362,7 @@ fn two_windows(
 }
 
 /// The windows the list names for `reason`, in order.
-fn windows_named(unsettled: &Unsettled, reason: UnsettledReason) -> Vec<Option<WindowId>> {
+fn windows_named(unsettled: &UnsettledCauses, reason: UnsettledReason) -> Vec<Option<WindowId>> {
     unsettled
         .causes()
         .filter(|cause| cause.reason == reason)
@@ -1771,7 +1771,7 @@ fn a_drag_over_a_spring_loaded_target_lists_the_spring_s_deadline() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_move_event_for_id};
     use flui_interaction::ids::PointerId;
     use flui_platform::PlatformInput;
-    use flui_platform::transfer::data::TransferActions;
+    use flui_platform::transfer::TransferActions;
     use flui_widgets::{
         CommandAppearance, DragCommands, Draggable, DropCommands, DropTarget, Text,
     };

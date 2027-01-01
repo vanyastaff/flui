@@ -31,7 +31,7 @@ use std::rc::Rc;
 
 use flui_platform::capability::scripted::Scenario;
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityRegistrar, Completion, Plugin, RegisteredProvider,
+    AbandonedReason, Capability, CapabilityRegistrar, Completion, Plugin, RegisteredProvider,
 };
 use flui_platform::launch::{LaunchError, LauncherCapability};
 use flui_platform::sound::SoundCapability;
@@ -137,17 +137,17 @@ fn lasting<H>(acquired: Result<H, Unsupported>) -> Option<H> {
     }
 }
 
-type Slot<T> = Rc<RefCell<Option<Result<T, Abandoned>>>>;
+type Slot<T> = Rc<RefCell<Option<Result<T, AbandonedReason>>>>;
 
 fn land<T: 'static>(completion: Completion<T>) -> Slot<T> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot
 }
 
 fn land_dialog<T: 'static>(dialog: flui_system::dialog::Dialog<T>) -> Slot<T> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
+    let slot = outcome_slot::<Result<T, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialog.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot
@@ -155,7 +155,7 @@ fn land_dialog<T: 'static>(dialog: flui_system::dialog::Dialog<T>) -> Slot<T> {
 
 /// Turn the owner until `slot` lands, for an answer a provider's thread
 /// gives: ten seconds at most.
-fn settle<T>(bench: &mut Bench, slot: &Slot<T>) -> Result<T, Abandoned> {
+fn settle<T>(bench: &mut Bench, slot: &Slot<T>) -> Result<T, AbandonedReason> {
     let limit = std::time::Duration::from_secs(10);
     flui_testing::eventually("the answer comes", limit, || {
         turn(&mut bench.host);
@@ -524,7 +524,7 @@ fn a_scripted_grant_is_foreign_to_every_system(subject: Subject) {
 }
 
 fn land_resolving(resolving: flui_system::grant::Resolving) -> Slot<GrantResult> {
-    let slot = outcome_slot::<Result<GrantResult, Abandoned>>();
+    let slot = outcome_slot::<Result<GrantResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     resolving.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     slot

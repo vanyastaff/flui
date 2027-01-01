@@ -86,7 +86,7 @@ whose glyph lists are what a hidden row would cost. The canvas counts it, so `Ca
 and `bounds` answer as in a drawing, and only the list lacks it. A shadow may turn out to draw nothing
 (`Canvas::draw_or_measure_in_doubt`), so after one neither the count nor the bounds are a drawing's. A
 painter that asks for them then, reads the list, or ends the measure (`take_recording`, `reset`,
-another canvas in its place) has `Measured::drawn_blind` answer no, and `Recorded::drawn_blind` too
+another canvas in its place) has `RecordingMeasure::drawn_blind` answer no, and `CanvasRecording::drawn_blind` too
 where it drew: only a drawing tells how far its ink reaches.
 
 `Canvas::draw_within` runs a drawing whose painter states its bound. The bound is what the drawing adds
@@ -98,7 +98,7 @@ outside the bound, and where the drawing started the canvas anew, which a measur
 paint, where it can be told without painting.
 
 A recording that holds a caller's value
-(`DisplayList::holds_callers_value`) is handed back in `Measured::held`, to be dropped where the caller's
+(`DisplayList::holds_callers_value`) is handed back in `RecordingMeasure::held`, to be dropped where the caller's
 code may run.
 
 Non-finite input is refused at record, by the op's kind
@@ -177,11 +177,11 @@ without building it, is stored once (ADR-0333). `const` assertions in
 `src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
-A payload stands in its entry behind `Recorded` (`src/display_list/recorded.rs`), which marks the
+A payload stands in its entry behind `RecordedPayload` (`src/display_list/recorded.rs`), which marks the
 payload's kind when one is recorded and asks for the mark when one is read ([ADR-0594](../../docs/adr/ADR-0594-a-binary-holds-the-drawing-of-a-payload-only-where-the-program-records-one.md)).
 A program that records no scene, mesh gradient, vertex mesh or atlas carries none of the code that
 draws one, under whole-program optimisation. A new match over the kinds reads each payload by
-`Recorded::read`; a host that reads lists another image recorded calls
+`RecordedPayload::read`; a host that reads lists another image recorded calls
 `DisplayList::accept_from_other_images` first.
 
 A run is recorded into the buffers of the runs before it and kept in a list of its own.
@@ -562,7 +562,7 @@ from the key. Outlines match the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed
-(`tests/support/raster_recorded.rs`), on vendored faces only so the result
+(`tests/common/raster_recorded.rs`), on vendored faces only so the result
 does not depend on the host. Complex scripts
 and colour emoji have no vendored face and are not compared there. The key has
 no vertical bin because the placement floors a glyph's row before binning,

@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController};
-use flui_testing::scenario::{FRAME, Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{FRAME, Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::SizedBox;
 
 /// A window of its own UI runtime, whose clock the test moves.
-fn presentation() -> Tester<Headless<Unobserved>> {
+fn presentation() -> Tester<Headless<UnobservedWindow>> {
     Tester::mount_unobserved(SizedBox::new(10.0, 10.0), WindowSpec::new(10, 10))
 }
 

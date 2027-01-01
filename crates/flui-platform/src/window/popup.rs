@@ -11,7 +11,7 @@
 //! Under [`NoFit::Shrink`] it is the room of the roomiest listed side, so the
 //! child always fits there; under [`NoFit::Overlap`] it is the area less the
 //! margin, and a child with room on no side is clamped into it on the
-//! roomiest side, [`Placed::covers_anchor`] saying whether it covers its
+//! roomiest side, [`PlacedPopup::covers_anchor`] saying whether it covers its
 //! anchor. Then [`PopupPlacement::place`] takes the side. The child keeps
 //! the side it is on while it still fits there, unless an earlier listed side
 //! holds it with `FLIP_BACK_SLACK` to spare, so an anchor at the threshold
@@ -85,7 +85,7 @@ pub enum PlacementAlignment {
 #[non_exhaustive]
 pub enum NoFit {
     /// The child keeps its size, is clamped into the area and may cover its
-    /// anchor, which [`Placed::covers_anchor`] reports.
+    /// anchor, which [`PlacedPopup::covers_anchor`] reports.
     Overlap,
     /// The child is limited beforehand to the room of the roomiest listed
     /// side, so it always fits there. A child that must never cover its
@@ -97,7 +97,7 @@ pub enum NoFit {
 /// Where [`PopupPlacement::place`] put a child.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub struct Placed {
+pub struct PlacedPopup {
     /// The child's top-left corner, in the coordinates of the area.
     pub offset: Offset<f64>,
     /// The side the child is on: the side it was already on while that still
@@ -224,7 +224,7 @@ impl PopupPlacement {
         area: Rect,
         direction: TextDirection,
         current: Option<PlacementSide>,
-    ) -> Placed {
+    ) -> PlacedPopup {
         let inside = self.inside(area);
         // Whether `side` holds the child with `spare` left along its axis.
         let fits = |side: PlacementSide, spare: f64| {
@@ -262,7 +262,7 @@ impl PopupPlacement {
         };
         let covers_anchor = overlaps((x, x + child.width), (anchor.left(), anchor.right()))
             && overlaps((y, y + child.height), (anchor.top(), anchor.bottom()));
-        Placed {
+        PlacedPopup {
             offset: Offset::new(x, y),
             side,
             covers_anchor,

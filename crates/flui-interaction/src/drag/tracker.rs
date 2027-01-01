@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::EventTime;
-use flui_platform::transfer::data::{DropConclusion, DropFeedback, TransferActions};
+use flui_platform::transfer::{DropConclusion, DropFeedback, TransferActions};
 
 use super::receiver::{
     Autoscroll, DragPoint, DropReceiver, ResolvedReceiver, SpringLoading, still_registered,

@@ -1,5 +1,5 @@
 use flui::material::OutlinedButton;
-use flui::platform::Told;
+use flui::platform::EngineFact;
 use flui::platform::web_page::{Loading, PageEngine, WebPageRules};
 use flui::prelude::*;
 
@@ -41,9 +41,9 @@ impl ViewState<Held> for HeldState {
     fn build(&self, _view: &Held, ctx: &dyn BuildContext) -> impl IntoView {
         let (page, is_shown) = (self.page.clone(), self.is_shown);
         let title = match page.title().get(ctx) {
-            Told::Is(title) => title.to_string(),
-            Told::NotYet => "No title yet".to_owned(),
-            Told::Never => "A browser tells no title".to_owned(),
+            EngineFact::Is(title) => title.to_string(),
+            EngineFact::NotYet => "No title yet".to_owned(),
+            EngineFact::Never => "A browser tells no title".to_owned(),
         };
         let life = match (page.engine().get(ctx), page.loading().get(ctx)) {
             (PageEngine::Refused(why), _) => why.to_string(),

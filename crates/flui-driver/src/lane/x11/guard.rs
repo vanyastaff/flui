@@ -18,7 +18,7 @@ use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use super::activity::{EchoCount, Observed, RawKind, XTEST_DEVICES};
+use super::activity::{EchoCount, RawGuardEvent, RawKind, XTEST_DEVICES};
 use super::safety::LANE;
 use crate::error::{Error, Result};
 use crate::lane::pacing::ECHO_WITHIN;
@@ -45,7 +45,7 @@ enum Seen {
     /// The watcher selected its events: input from here on is seen.
     Ready,
     /// A raw event.
-    Raw(Observed),
+    Raw(RawGuardEvent),
     /// The watcher stopped, and why.
     Stopped(String),
 }
@@ -259,7 +259,7 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                 let Some((kind, source)) = raw(&event) else {
                     continue;
                 };
-                let observed = Observed::new(kind, xtest.contains(&source));
+                let observed = RawGuardEvent::new(kind, xtest.contains(&source));
                 if !post.send(Seen::Raw(observed)) {
                     return;
                 }

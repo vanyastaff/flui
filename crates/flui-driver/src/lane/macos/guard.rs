@@ -34,7 +34,9 @@ use objc2_core_graphics::{
 };
 
 use crate::error::Result;
-use crate::lane::macos::activity::{self, Motion, Observed, STOPPED_WATCHING, TapEvent, Watcher};
+use crate::lane::macos::activity::{
+    self, Motion, ObservedTapEvent, STOPPED_WATCHING, TapEvent, Watcher,
+};
 use crate::lane::macos::quartz::{granted, lane_error};
 use crate::lane::macos::safety::{self, Permission, Refusal};
 use crate::lane::{ActivityGuard, ForeignInput};
@@ -227,7 +229,7 @@ unsafe extern "C-unwind" fn tap_callback(
         // SAFETY: the event the tap passes is valid for the call.
         let event_ref = unsafe { event.as_ref() };
         let field = |which| CGEvent::integer_value_field(Some(event_ref), which);
-        TapEvent::Event(Observed::new(
+        TapEvent::Event(ObservedTapEvent::new(
             motion,
             field(CGEventField::EventSourceStateID),
             field(CGEventField::EventSourceUserData),

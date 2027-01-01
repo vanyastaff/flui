@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use flui_material::{ButtonStyle, IconButton, IconButtonThemeData, Theme, ThemeData};
 use flui_protocol::tree::outline;
-use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_protocol::wire::{ActionName, CheckedState, Role};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconTheme, IconThemeData, WidgetStateProperty};
@@ -102,11 +102,11 @@ fn a_toggle_icon_button_announces_its_selection() {
     };
     assert_eq!(
         announced(IconButton::new(labelled_icon("Favorite")).selected(true)),
-        Some(Checked::True)
+        Some(CheckedState::True)
     );
     assert_eq!(
         announced(IconButton::new(labelled_icon("Favorite")).selected(false)),
-        Some(Checked::False)
+        Some(CheckedState::False)
     );
     assert_eq!(
         announced(IconButton::new(labelled_icon("Favorite"))),

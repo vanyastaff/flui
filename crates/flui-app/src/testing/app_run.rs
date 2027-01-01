@@ -11,12 +11,12 @@ use flui_foundation::ManualClock;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_platform::{EventTime, PlatformWindow as _};
 use flui_protocol::client::{
-    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, VirtualClock,
+    ActionReport, CallError, ClockAdvance, ClockReading, Connection, EndChecks, FRAME, VirtualClock,
 };
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
 use flui_protocol::method::{
-    Addressed as _, InputInject, InputReleaseActions, WaitUntil, WindowMethod,
+    InputInject, InputReleaseActions, TargetsWindow as _, WaitUntil, WindowMethod,
 };
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
@@ -490,9 +490,9 @@ impl Connection for AppRun {
         )
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.call::<InputInject>(InputParams::new(self.window, actions.clone()))
-            .map(Performed::from)
+            .map(ActionReport::from)
     }
 
     fn now(&self) -> ClockReading {
@@ -581,7 +581,7 @@ impl Connection for AppRun {
 }
 
 impl VirtualClock for AppRun {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError> {
         let before = self.frames();
         let open = self.open()?;
         let ran = open.app.run_until(by, || None::<()>);
@@ -592,7 +592,7 @@ impl VirtualClock for AppRun {
         }
         // A window that closed on the way presented what nobody counts any more.
         let frames = self.frames().zip(before);
-        Ok(Advanced::new(
+        Ok(ClockAdvance::new(
             frames.map_or(0, |(after, before)| after.saturating_sub(before)),
         ))
     }

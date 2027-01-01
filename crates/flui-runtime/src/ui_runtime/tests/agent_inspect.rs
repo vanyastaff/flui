@@ -741,7 +741,7 @@ fn a_layer_read_waits_for_a_scene_that_is_shown_not_one_the_surface_withheld() {
 /// never answers it.
 #[test]
 fn a_layer_read_of_a_skipped_frame_asks_for_another_scene() {
-    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+    use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 
     let (mut ui_runtime, window) = shown();
     let mut parked = park_layers(
@@ -766,7 +766,7 @@ fn a_layer_read_of_a_skipped_frame_asks_for_another_scene() {
     ] {
         assert_eq!(
             ui_runtime.settle_frame(FrameSettlement::new(address, epoch, verdict)),
-            Settled::Applied
+            SettleOutcome::Applied
         );
     }
     assert!(parked.try_take().is_none(), "the newer frame never held it");

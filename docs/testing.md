@@ -33,7 +33,7 @@ no agent keeps nothing between gestures; the agent's device carries one scroll o
 gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
-pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
+pointer and no key, and `Tester::audit` (`StillFrame::audit` on a settled frame) judges the frame
 shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
 `Tester::audit_text_scale(&[1.5, 2.0])` lays the window out at each scale and judges it there, each defect told once with the
 smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
@@ -86,7 +86,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
 | GPU readback | Real pixels off a local device (adapter required) | `flui-engine`'s readback suite | `flui-engine/testing` |
 | Presented frame | What a window shows after the engine presents to it, read back from an X server the test starts (Linux; needs `Xvfb` and an adapter) | `flui-engine`'s `window_present::`, on `flui_platform::testing::xvfb` | `flui-engine/testing` |
-| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
+| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `StillFrame::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
 
 Two structural rules hold across the stack:
 
@@ -246,7 +246,7 @@ which window is active on it and which one covers another, and on
 macOS the AppKit window cases share the desktop's foreground and its Spaces: each set runs one
 at a time (test group `desktop-foreground`).
 
-`flui_foundation::inspect::Untyped::new`, the untyped escape hatch that describes a field by its
+`flui_foundation::inspect::DebugField::new`, the untyped escape hatch that describes a field by its
 `Debug` text, is deprecated: each site outside a derive carries
 `#[expect(deprecated, reason = "…")]`, and a field of a `#[derive(Inspect)]` type opts in with
 `#[inspect(debug)]` (ADR-0303 §7). A site that gains a typed value drops its call, and the
@@ -862,7 +862,7 @@ property. A property test draws the bytes at random wherever its crate's
 tests run. A fuzz target hands the same bytes to libFuzzer, which keeps each
 input that reached new code and mutates it, so it gets past a header check
 or a method name that random bytes almost never satisfy. The property is one
-function, which both call: under the crate's `tests/support/` when the entry
+function, which both call: under the crate's `tests/common/` when the entry
 is public, and beside the parser when the entry is the crate's own, as
 flui-native's are. There the crate's `testing` feature exports each property
 for its target (`flui_native::testing::foreign_bytes`). Each of them builds
@@ -999,7 +999,7 @@ nodes hit-tested and watched leaders read; the text context's paragraphs shaped)
 retained scene's totals (the damage is the last patch's). `Frame::report` is that
 difference across the frames of the tester's last move of its clock
 (`Tester::pump`, `pump_for`, `freeze_at`) or its last `replace_root`.
-`Tester::measure` returns a `Measured`: its `cost()` (what the steps asked of the
+`Tester::measure` returns a `WindowMeasure`: its `cost()` (what the steps asked of the
 heap, and the window a hold counts instructions in) and its `report()`, the
 difference across the whole window, so every frame a step ran (an action's, an
 `expect`'s, a settle's) and the hit test of input delivered outside any frame
@@ -1585,7 +1585,7 @@ is not ASCII, with nothing written for it.
 ran in the step the application ended with, which tells nothing any more.
 `Exploration::silent` lists the controls that did nothing at all, and `Exploration::refused` the operations the application refused
 with all the values they were given. A failure becomes a test of its own by
-`Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
+`FoundDefect::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
 reproduces it: the same seed takes the same steps only while the application stays as it is.
 
 `flui drive explore` does the same to the application of a project from the command line, with no test written
@@ -2120,14 +2120,14 @@ and each cell has to hold something drawn. A sheet that moves names the primitiv
 changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet there.
 
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
-a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
+a `StillFrame`, and `StillFrame::golden(&goldens, name)` draws that frame's layer tree with the same
 `HeadlessRenderer`, at the window's size in device pixels and at the instant the frame is held at, and holds it against
 `tests/goldens/<name>.png` of the crate under test. `flui::testing::golden::goldens!()` (the
 facade's `golden` feature) opens that directory with the engine's renderer, or with none on a
 host without a usable GPU. The kit cannot name the engine, so the renderer reaches it through
 `flui_layer::testing::Rasterize`, which `flui-engine`'s `testing` feature implements; a crate
 below the facade passes its dev-dependency's `HeadlessRenderer` to `Goldens::new`.
-`Settled::screenshot` draws the same frame for a page or a document and compares nothing, with
+`StillFrame::screenshot` draws the same frame for a page or a document and compares nothing, with
 the renderer `Goldens::renderer` gives. A golden's name and the held frame are checked before the
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The

@@ -25,7 +25,7 @@ use flui_view::element::ElementKind;
 use flui_view::handler::{Handler, ref_callback};
 use flui_view::prelude::*;
 use flui_view::{
-    BoxedView, Child, ConfiguredView, EventContext, EventOutcome, Provided, ProvidedValue,
+    BoxedView, Child, ConfiguredView, EventContext, EventOutcome, ProvidedSlot, ProvidedValue,
     RenderObjectContext, ViewExt, WriterSource, impl_render_view,
 };
 
@@ -259,7 +259,7 @@ impl ViewState<TapRegion> for TapRegionState {
     }
 
     /// The region's group, for the views beneath it.
-    fn provide(&self, _view: &TapRegion, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &TapRegion, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(EnclosingTapGroup {
             group: self.cell.group.get(),
         });

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flui_driver::lane::ios_simulator::device::Udid;
 use flui_driver::lane::ios_simulator::xcrun::{HostXcrun, Xcrun, XcrunCommand};
 use flui_driver::testing::host_xcrun_with;
-use flui_driver::{Awaited, Error};
+use flui_driver::{AwaitedCondition, Error};
 
 use crate::android_lane::png_of;
 use crate::ios_simulator_lane::{BUNDLE, UDID};
@@ -172,7 +172,7 @@ fn output_past_its_bound_and_a_command_past_its_deadline_are_ended() {
         matches!(
             error,
             Error::Timeout {
-                awaited: Awaited::Host,
+                awaited: AwaitedCondition::Host,
                 ..
             }
         ),

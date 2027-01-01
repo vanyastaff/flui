@@ -52,8 +52,8 @@ use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
     act::ActOutcome, act::Effect, act::EffectKind, act::JournalSpan, input::ActionSequence,
-    input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementId,
-    tree::ElementRef,
+    input::InputPath, input::PointerDevice, input::ReleasedInput, snapshot::Snapshot,
+    tree::ElementId, tree::ElementRef,
 };
 use flui_view::__runtime::LeaseId;
 use smallvec::SmallVec;
@@ -137,9 +137,13 @@ impl Held {
     /// The gesture is taken back when a source of this lease began it, and whoever began it
     /// when a contact is cancelled here, since that cancel withdraws it in the window; only one
     /// this lease began is counted.
-    fn let_go(self, device: &mut AgentDevice, time: EventTime) -> (Vec<PlatformInput>, Released) {
+    fn let_go(
+        self,
+        device: &mut AgentDevice,
+        time: EventTime,
+    ) -> (Vec<PlatformInput>, ReleasedInput) {
         let mut batch = Vec::new();
-        let mut released = Released::default();
+        let mut released = ReleasedInput::default();
         let own = device.gesture_is_of(&self);
         let cancels = self
             .pointers
@@ -277,7 +281,7 @@ enum Job {
     Inject(Box<Injection>),
     Release {
         lease: LeaseId,
-        reply: ReplySender<Released>,
+        reply: ReplySender<ReleasedInput>,
     },
 }
 
@@ -586,8 +590,8 @@ impl AgentInput {
     fn release(
         &mut self,
         through: InputThrough,
-        reply: ReplySender<Released>,
-    ) -> Result<(), ReplySender<Released>> {
+        reply: ReplySender<ReleasedInput>,
+    ) -> Result<(), ReplySender<ReleasedInput>> {
         if self.jobs.len() >= MAX_QUEUED {
             return Err(reply);
         }
@@ -799,7 +803,7 @@ pub(super) struct HeldInput {
 /// A queued job that will not run, to be answered why.
 pub(crate) enum Abandoned {
     Inject(ReplySender<ActOutcome>),
-    Release(ReplySender<Released>),
+    Release(ReplySender<ReleasedInput>),
 }
 
 impl From<Job> for Abandoned {
@@ -837,7 +841,11 @@ enum Turn {
     /// Input injection `id` sends; the window waits for its next frame boundary.
     Sent(Vec<PlatformInput>, u64),
     /// A release let its lease's input go: send it, answer, and take the next job.
-    Released(Vec<PlatformInput>, Released, ReplySender<Released>),
+    Released(
+        Vec<PlatformInput>,
+        ReleasedInput,
+        ReplySender<ReleasedInput>,
+    ),
     /// The injection played its last tick: send its input, and answer once a frame has passed.
     Played(Vec<PlatformInput>, Box<Injection>),
     /// The injection cannot go on: send what it made, answer its failure
@@ -911,7 +919,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         through: InputThrough,
-        reply: ReplySender<Released>,
+        reply: ReplySender<ReleasedInput>,
     ) {
         self.request_redraw_for(state);
         let queued = state.agent_input.borrow_mut().release(through, reply);

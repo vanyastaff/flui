@@ -43,7 +43,7 @@ use flui_protocol::method::{
     AppLaunch, Change, Method as _, PerfExplain, ServedBy, SessionAttach, SessionClose,
     SessionHolds, WindowLayoutShifts,
 };
-use flui_protocol::session::{ClientRole, Qualified, RunMark};
+use flui_protocol::session::{ClientRole, QualifiedHandle, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -420,9 +420,9 @@ fn only_window(driver: &mut Driver, row: &Row) -> CliResult<String> {
         }
         many => {
             let run = driver.hello().epoch.mark();
-            let named = many.iter().map(|window| Qualified::new(window, run));
+            let named = many.iter().map(|window| QualifiedHandle::new(window, run));
             let named: Vec<String> = named.map(|window| window.to_string()).collect();
-            let element = Qualified::new(format!("{}/e12", many[0]), run);
+            let element = QualifiedHandle::new(format!("{}/e12", many[0]), run);
             let which = format!(
                 "the app has {} windows ({}): name one with --window, or in the element \
                  (`{element}`)",

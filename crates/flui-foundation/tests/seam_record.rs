@@ -7,8 +7,8 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::generation::Count;
 use flui_foundation::inspect::{
-    Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba,
-    Shared, Untyped, Value,
+    DebugField, Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links,
+    NodeView, Rgba, SharedObject, Value,
 };
 use flui_foundation::testing::seam::{Kept, Names, Record};
 
@@ -184,7 +184,7 @@ impl fmt::Debug for Broken {
 
 fn broken(out: &mut Fields<'_>) {
     #[expect(deprecated, reason = "the case is a value that only has `Debug`")]
-    out.value("shape", Value::Debug(Untyped::new(&Broken)));
+    out.value("shape", Value::Debug(DebugField::new(&Broken)));
     out.field("sides", &vec![3_u32, 4]);
     out.field("absent", &None::<u32>);
 }
@@ -206,13 +206,13 @@ fn a_value_stays_on_its_line() {
 }
 
 /// A link the process minted `id` for.
-fn link(id: u64) -> Shared<'static> {
-    Shared::minted("Link", id)
+fn link(id: u64) -> SharedObject<'static> {
+    SharedObject::minted("Link", id)
 }
 
 /// A texture the process minted `id` for.
-fn texture(id: u64) -> Shared<'static> {
-    Shared::minted("Texture", id)
+fn texture(id: u64) -> SharedObject<'static> {
+    SharedObject::minted("Texture", id)
 }
 
 fn linked(out: &mut Fields<'_>) {
@@ -277,10 +277,13 @@ fn an_address_and_a_minted_id_never_name_one_object() {
     let object = Arc::new(0_u8);
     let address = Arc::as_ptr(&object).addr() as u64;
     let mut record = Record::new();
-    let by_address = record.number(Shared::arc("Link", &object));
+    let by_address = record.number(SharedObject::arc("Link", &object));
     let by_id = record.number(link(address));
     assert_ne!(by_address, by_id);
-    assert_eq!(record.number(Shared::arc("Link", &object)), by_address);
+    assert_eq!(
+        record.number(SharedObject::arc("Link", &object)),
+        by_address
+    );
 }
 
 fn tinted(out: &mut Fields<'_>) {
@@ -324,7 +327,7 @@ impl Inspect for Grouped {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.value("group", Value::Shared(Shared::arc("Group", &self.0)));
+        out.value("group", Value::Shared(SharedObject::arc("Group", &self.0)));
     }
 }
 

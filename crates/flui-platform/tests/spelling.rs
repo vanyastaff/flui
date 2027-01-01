@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use flui_foundation::Listenable;
 use flui_platform::testing::WordListChecker;
-use flui_platform::text::spelling::{Misspelled, SpellChecker, Spelling, Suggested};
+use flui_platform::text::spelling::{MisspelledReply, SpellChecker, Spelling, SuggestedReply};
 
 use crate::capability::Owner;
 
@@ -20,14 +20,14 @@ struct Answers<C, S>(C, S);
 
 impl<C, S> SpellChecker for Answers<C, S>
 where
-    C: Fn(Misspelled) + 'static,
-    S: Fn(Suggested) + 'static,
+    C: Fn(MisspelledReply) + 'static,
+    S: Fn(SuggestedReply) + 'static,
 {
-    fn check(&self, _: String, answer: Misspelled) {
+    fn check(&self, _: String, answer: MisspelledReply) {
         (self.0)(answer);
     }
 
-    fn suggest(&self, _: String, answer: Suggested) {
+    fn suggest(&self, _: String, answer: SuggestedReply) {
         (self.1)(answer);
     }
 
@@ -75,7 +75,7 @@ fn an_address_and_a_word_with_a_digit_are_no_mistakes() {
 
     // Checkers cut a text their own way: this one takes the digits in.
     let whole = Spelling::new(
-        Answers(|answer: Misspelled| answer.found([0..5]), |_| {}),
+        Answers(|answer: MisspelledReply| answer.found([0..5]), |_| {}),
         owner.source.clone(),
     );
     assert_eq!(marked(&owner, &whole, "utf16"), Some(vec![]));
@@ -108,7 +108,7 @@ fn an_ignored_word_is_right_until_the_application_ends_and_every_field_hears_so(
 #[test]
 fn a_place_that_is_none_of_the_text_is_left_out() {
     let owner = Owner::new();
-    let answering = |answer: fn(Misspelled)| {
+    let answering = |answer: fn(MisspelledReply)| {
         let spelling = Spelling::new(Answers(answer, |_| {}), owner.source.clone());
         marked(&owner, &spelling, "ab йцу ab")
     };
@@ -131,7 +131,7 @@ fn a_place_that_is_none_of_the_text_is_left_out() {
 #[test]
 fn a_checker_that_counts_utf16_marks_the_same_letters() {
     let owner = Owner::new();
-    let answering = |text: &str, answer: fn(Misspelled)| {
+    let answering = |text: &str, answer: fn(MisspelledReply)| {
         let spelling = Spelling::new(Answers(answer, |_| {}), owner.source.clone());
         marked(&owner, &spelling, text)
     };
@@ -156,7 +156,7 @@ fn a_checker_that_counts_utf16_marks_the_same_letters() {
 fn a_menu_gets_a_few_other_words() {
     let owner = Owner::new();
     let spelling = Spelling::new(
-        Answers(drop, |answer: Suggested| {
+        Answers(drop, |answer: SuggestedReply| {
             let many = (0..20).map(|n| format!("word{n}"));
             answer.found(
                 ["", "thx", "the", "the", "a\nb"]

@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 
 use super::aimed;
 use super::format::{
-    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, Shown,
-    TraceError, leave_out_trail,
+    CommandRow, EndRow, EventRow, GapReason, GapRow, Header, Privacy, ResultRow, Row, TraceError,
+    WindowEvidence, leave_out_trail,
 };
 use super::handles::WireSchema;
 use super::native::{INDEX_FILE, NativeFiles, WrittenStream, at};
@@ -185,7 +185,7 @@ pub(crate) struct TraceWriter {
 /// What a look at a window found.
 #[derive(Debug)]
 struct Looked {
-    shown: Shown,
+    shown: WindowEvidence,
     /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
     picture: Option<(Image, String)>,
 }
@@ -384,7 +384,7 @@ impl TraceWriter {
         method: &str,
         mut params: Value,
         locators: Vec<(String, DerivedLocator)>,
-        shown: Option<Shown>,
+        shown: Option<WindowEvidence>,
         now: Duration,
     ) -> u64 {
         self.write_gap();
@@ -438,7 +438,7 @@ impl TraceWriter {
         seq: u64,
         method: &str,
         outcome: std::result::Result<Value, &Error>,
-        shown: Option<Shown>,
+        shown: Option<WindowEvidence>,
         now: Duration,
     ) {
         self.write_gap();
@@ -631,7 +631,7 @@ impl TraceWriter {
     }
 
     /// What the last look found.
-    pub(crate) fn showed_last(&self) -> Option<Shown> {
+    pub(crate) fn showed_last(&self) -> Option<WindowEvidence> {
         self.looked.as_ref().map(|looked| looked.shown.clone())
     }
 
@@ -641,7 +641,7 @@ impl TraceWriter {
         window: WindowId,
         tree: Option<String>,
         picture: Option<Image>,
-    ) -> Shown {
+    ) -> WindowEvidence {
         let last = self.looked.take().and_then(|looked| looked.picture);
         let picture = picture.and_then(|image| {
             let name = match last {
@@ -650,7 +650,7 @@ impl TraceWriter {
             };
             Some((image, name))
         });
-        let shown = Shown {
+        let shown = WindowEvidence {
             window,
             tree,
             picture: picture.as_ref().map(|(_, name)| name.clone()),

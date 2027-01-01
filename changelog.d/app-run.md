@@ -10,5 +10,5 @@
 
 ### Changed
 
-- `VirtualClock`, `Advanced` and `FRAME` are in `flui_protocol::client`, beside `Connection`;
+- `VirtualClock`, `ClockAdvance` and `FRAME` are in `flui_protocol::client`, beside `Connection`;
   `flui_testing::scenario` re-exports them.

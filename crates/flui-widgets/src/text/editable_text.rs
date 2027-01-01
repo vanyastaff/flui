@@ -39,6 +39,7 @@ use flui_platform::text::store::{Correction, OwnerCalls, TextInputOptions};
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
     CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
@@ -46,7 +47,6 @@ use crate::interaction::actions::{
     layered_chain, shared_action,
 };
 use crate::scroll::ScrollReveal;
-use crate::support::command_modifiers;
 use crate::text::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
 use crate::text::placeholder_press::PlaceholderPress;

@@ -9,7 +9,7 @@ use flui::painting::paint::Image as PixelImage;
 use flui_driver::pixels::Image as Pixels;
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::tree::{ElementId, ElementRef, Node, Tree as Snapshot, WindowId};
-use flui_driver::trace::{Difference, Shown, Trace};
+use flui_driver::trace::{Difference, Trace, WindowEvidence};
 use rustc_hash::FxHashMap;
 
 use crate::facts::Property;
@@ -47,13 +47,13 @@ pub(crate) struct Step {
     pub(crate) element: Option<ElementRef>,
     /// What the app answered.
     pub(crate) answer: Vec<Property>,
-    before: Option<Shown>,
-    after: Option<Shown>,
+    before: Option<WindowEvidence>,
+    after: Option<WindowEvidence>,
 }
 
 impl Step {
     /// The window as the trace shows it on `side` of the step.
-    fn shown(&self, side: Side) -> Option<&Shown> {
+    fn shown(&self, side: Side) -> Option<&WindowEvidence> {
         match side {
             Side::Before => self.before.as_ref(),
             Side::After => self.after.as_ref(),
@@ -191,7 +191,7 @@ impl Recording {
     pub(crate) fn moment(&self, place: Place) -> Option<Moment> {
         let step = self.steps.get(place.step)?;
         let mut unread = Vec::new();
-        let mut tree = |shown: Option<&Shown>| -> Option<Snapshot> {
+        let mut tree = |shown: Option<&WindowEvidence>| -> Option<Snapshot> {
             self.trace.tree(shown?).unwrap_or_else(|why| {
                 unread.push(cut(why.to_string()));
                 None

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use flui_material::{Switch, Theme, ThemeData};
 use flui_painting::DrawOp;
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::styling::Color;
@@ -101,7 +101,7 @@ fn disabled_switch_swallows_a_tap_then_resyncs_once_a_handler_is_added() {
 
 #[test]
 fn mounted_switch_exports_its_role_and_toggle_state() {
-    for (value, expected) in [(false, Checked::False), (true, Checked::True)] {
+    for (value, expected) in [(false, CheckedState::False), (true, CheckedState::True)] {
         let mut t = Tester::mount_in(
             themed(Switch::new(value).on_changed(|_ctx, _| {})),
             switch_window(),

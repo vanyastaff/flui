@@ -73,7 +73,7 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::Point;
 use flui_platform::CursorError;
 use flui_platform::text::store::TextStoreHost;
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use smallvec::SmallVec;
 use windows::{

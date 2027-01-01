@@ -29,7 +29,7 @@ use flui_platform::text::store::{
     utf16::{Utf16Offset, Utf16Range},
 };
 
-use super::capture::{Captured, Journal};
+use super::capture::{CapturedCall, Journal};
 use super::store::{
     MAX_STORE_STEPS, MAX_STORE_TEXT_BYTES, RecordedStore, StoreDocument, StoreError, StoreFocus,
     StoreLock, StoreStep, error_kind,
@@ -96,10 +96,11 @@ impl JournaledHost {
         };
         let key = RecordedStore::from_raw(raw);
         failure.contain(|| {
-            self.journal.record(Captured::StoreFocus(Some(StoreFocus {
-                store: key,
-                status: store.status(),
-            })));
+            self.journal
+                .record(CapturedCall::StoreFocus(Some(StoreFocus {
+                    store: key,
+                    status: store.status(),
+                })));
         })?;
         Some(Rc::new(JournaledStore {
             inner: Rc::clone(store),
@@ -122,7 +123,7 @@ impl TextStoreHost for JournaledHost {
         let (pair, served): (_, Option<Rc<dyn TextStore>>) = match store {
             None => {
                 if self.state.focused.is_focused() {
-                    failure.contain(|| self.journal.record(Captured::StoreFocus(None)));
+                    failure.contain(|| self.journal.record(CapturedCall::StoreFocus(None)));
                 }
                 (None, None)
             }
@@ -352,7 +353,7 @@ impl LockTap {
                     incomplete: false,
                     protected: true,
                 };
-                contain_owner_callback(|| self.journal.record(Captured::StoreLock(&lock)));
+                contain_owner_callback(|| self.journal.record(CapturedCall::StoreLock(&lock)));
             }
             return None;
         }
@@ -644,7 +645,7 @@ impl Drop for LockLog {
         };
         // A sink that panics ends its capture; neither the lock's body nor an
         // unwind already under way is disturbed by it.
-        contain_owner_callback(|| self.journal.record(Captured::StoreLock(&lock)));
+        contain_owner_callback(|| self.journal.record(CapturedCall::StoreLock(&lock)));
     }
 }
 

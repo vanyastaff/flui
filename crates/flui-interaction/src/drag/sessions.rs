@@ -12,10 +12,10 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::Rect;
 use flui_foundation::{DataTransferId, DragSessionId, IdMint, PresentationId, UiRuntimeId};
-use flui_platform::transfer::data::{DataTransferOffer, TransferActions};
 use flui_platform::transfer::drag::{
     AllowedActions, DragReach, DragSessionKey, OsDragRequest, OsDragStart, ProcessNonce,
 };
+use flui_platform::transfer::{DataTransferOffer, TransferActions};
 use flui_platform::{PlatformWindow, WindowId};
 use slab::Slab;
 

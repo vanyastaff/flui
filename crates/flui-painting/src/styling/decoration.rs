@@ -9,7 +9,7 @@ use crate::{
     paint::Image,
     styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient, Physical, Sides},
 };
-use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
+use flui_foundation::geometry::coordinate::{CoordinateSpace, NumericUnit};
 
 /// An image to paint as part of a decoration.
 ///

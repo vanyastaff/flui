@@ -42,7 +42,7 @@ mod subscription;
 pub use subscription::Subscription;
 
 mod hosted;
-pub use hosted::Hosted;
+pub use hosted::SharedListenable;
 
 /// A listener callback function.
 // Stored callbacks own their captures for the subscription's lifetime.
@@ -736,7 +736,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_change_notifier() {
+    fn listener_runs_on_each_notification() {
         let notifier = ChangeNotifier::new();
         let counter = Rc::new(AtomicUsize::new(0));
 

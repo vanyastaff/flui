@@ -5,7 +5,7 @@ use flui_protocol::check::CheckReport;
 use flui_protocol::explore::ExploreReport;
 use flui_protocol::perf::PerfVerdict;
 use flui_protocol::references::ReferencesOutcome;
-use flui_protocol::reload::{ReloadReport, Reloaded};
+use flui_protocol::reload::{ReloadReply, ReloadReport};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{WaitEnd, WaitOutcome};
 use serde::de::DeserializeOwned;
@@ -87,7 +87,7 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
             })
         }
         "app.reload" => match read::<ReloadReport>(answer)?.outcome {
-            Reloaded::Failed(_) => Some("the build failed".into()),
+            ReloadReply::Failed(_) => Some("the build failed".into()),
             _ => None,
         },
         "app.check" => {

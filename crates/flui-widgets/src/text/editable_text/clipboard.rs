@@ -9,7 +9,7 @@ use std::{
 use flui_interaction::focus::{FocusAttachment, FocusNode};
 use flui_interaction::text_input::ClipboardHandle;
 use flui_objects::FieldLines;
-use flui_platform::capability::Abandoned;
+use flui_platform::capability::AbandonedReason;
 use flui_platform::text::store::OwnerCalls;
 use flui_platform::{ClipboardError, ClipboardRead, ClipboardWritten};
 use flui_view::EventContext;
@@ -161,7 +161,7 @@ impl ClipboardTextAction {
     fn cut_answer(
         &self,
         controller: TextEditingController,
-    ) -> impl FnMut(Result<ClipboardWritten, Abandoned>) + 'static {
+    ) -> impl FnMut(Result<ClipboardWritten, AbandonedReason>) + 'static {
         let authority = self.clone();
         let edits = self.edits.clone();
         let value = controller.value();
@@ -248,7 +248,7 @@ impl ClipboardTextAction {
     fn paste_answer(
         &self,
         at: Option<usize>,
-    ) -> impl FnMut(Result<ClipboardRead, Abandoned>) + 'static {
+    ) -> impl FnMut(Result<ClipboardRead, AbandonedReason>) + 'static {
         let authority = self.clone();
         let controller = self.controller();
         let edits = self.edits.clone();

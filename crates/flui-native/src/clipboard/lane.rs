@@ -408,7 +408,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::TransferLimits;
+    use flui_platform::transfer::TransferLimits;
 
     use super::super::queued::MAX_QUEUED_BYTES;
     use super::*;

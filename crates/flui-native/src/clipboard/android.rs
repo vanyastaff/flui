@@ -37,7 +37,7 @@ use android_activity::AndroidApp;
 #[cfg(target_os = "android")]
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardPayloadRead, ClipboardRead, ClipboardWrite,
-    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver, transfer::data::Mime,
+    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver, transfer::Mime,
 };
 #[cfg(target_os = "android")]
 use jni::objects::JObject;

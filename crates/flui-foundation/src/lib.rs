@@ -277,8 +277,9 @@ pub use id::{
 };
 pub use key::{AsViewKey, SaltedKey, UniqueKey, ValueKey, ViewKey};
 pub use notifier::{
-    ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
-    Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, NotificationCallback, Notifier,
+    NotifierCallback, RecoveryCallback, SharedListenable, Subscription, ValueListenable,
+    ValueNotifier,
 };
 pub use paged::{PagedSlab, PagedVec};
 pub use pointer_gestures::PointerGestures;
@@ -289,7 +290,7 @@ pub use raster_counters::{
 pub use raster_phases::{PhaseTime, RasterPhases};
 pub use reading_place::ReadingPlace;
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
-pub use retired::{Retired, RetiredMark};
+pub use retired::{RetiredMark, RetiredStack};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FocusNodeId, FrameCallbackId, IdExhausted, IdMint,
     InputSequenceId, ListenerId, MintedId, NativeViewId, PopupId, PressId,

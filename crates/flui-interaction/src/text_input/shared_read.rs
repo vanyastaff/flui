@@ -8,7 +8,7 @@ use flui_foundation::panic::FirstPanic;
 
 use flui_platform::{
     ClipboardRead,
-    capability::{Abandoned, Completion, CompletionSource, Resolver},
+    capability::{AbandonedReason, Completion, CompletionSource, Resolver},
 };
 
 /// The readers one host read answers.
@@ -114,10 +114,10 @@ impl FanOut {
 
     /// Every reader gets the same answer. An abandoned read abandons its
     /// readers: each resolver dropped here unresolved answers
-    /// [`Abandoned::ProviderDropped`]. Each delivery is contained (it wakes
+    /// [`AbandonedReason::ProviderDropped`]. Each delivery is contained (it wakes
     /// the owner, whose hook may panic), so the readers after a failed one
     /// still get the answer, and the first failure goes on after them.
-    fn answer(&self, outcome: Result<ClipboardRead, Abandoned>) {
+    fn answer(&self, outcome: Result<ClipboardRead, AbandonedReason>) {
         let readers = self.take_readers();
         let mut failure = FirstPanic::new();
         for reader in readers {
@@ -261,7 +261,7 @@ impl<K, T: Clone + 'static> KeyedFanOut<K, T> {
         std::mem::take(&mut *self.readers.borrow_mut())
     }
 
-    fn answer(&self, outcome: Result<T, Abandoned>) {
+    fn answer(&self, outcome: Result<T, AbandonedReason>) {
         let readers = self.take_readers();
         let mut failure = FirstPanic::new();
         for reader in readers {
@@ -312,7 +312,7 @@ mod tests {
     use super::*;
 
     /// Where a test keeps what a reader settled with.
-    type Settled = Rc<RefCell<Option<Result<ClipboardRead, Abandoned>>>>;
+    type Settled = Rc<RefCell<Option<Result<ClipboardRead, AbandonedReason>>>>;
 
     /// A wake hook that panics once, after queueing the job it woke for, as
     /// a faulty owner hook does: the readers after it still get the answer.
@@ -374,7 +374,7 @@ mod tests {
     /// (formats and limits) match, and a write ends sharing (ADR-0312 §7).
     #[test]
     fn keyed_reads_share_only_identical_asks_and_end_on_write() {
-        use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+        use flui_platform::transfer::{TransferLimits, TransferPayload};
         use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
         let queue: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
@@ -409,7 +409,7 @@ mod tests {
         );
 
         let attach = |completion: Completion<ClipboardPayloadRead>| {
-            let sink: Rc<RefCell<Option<Result<ClipboardPayloadRead, Abandoned>>>> =
+            let sink: Rc<RefCell<Option<Result<ClipboardPayloadRead, AbandonedReason>>>> =
                 Rc::new(RefCell::new(None));
             let into = Rc::clone(&sink);
             completion.on_complete(move |outcome| {
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn panicking_start_clears_in_flight_for_shared_keyed_read() {
-        use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+        use flui_platform::transfer::{TransferLimits, TransferPayload};
         use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
 
         let queue: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
@@ -558,7 +558,7 @@ mod tests {
 
         let fresh_resolver = Cell::new(None);
         let c2 = shared.read(ask, &completions, |_, r| fresh_resolver.set(Some(r)));
-        let settled: Rc<RefCell<Option<Result<ClipboardPayloadRead, Abandoned>>>> =
+        let settled: Rc<RefCell<Option<Result<ClipboardPayloadRead, AbandonedReason>>>> =
             Rc::new(RefCell::new(None));
         let into = Rc::clone(&settled);
         c2.on_complete(move |outcome| {

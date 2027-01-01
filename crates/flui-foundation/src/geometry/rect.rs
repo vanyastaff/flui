@@ -11,7 +11,7 @@ use std::fmt;
 
 use super::{
     Offset, Point, Size, Vec2,
-    traits::{CoordinateSpace, FloatUnit, NumericUnit},
+    coordinate::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// An axis-aligned rectangle.
@@ -958,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn test_intersect() {
+    fn intersection_is_the_overlap_or_none() {
         let r1 = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
         let r2 = Rect::from_xywh(50.0, 50.0, 100.0, 100.0);
 

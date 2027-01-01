@@ -15,7 +15,7 @@ fn built(builder: flui_platform::haptics::HapticPatternBuilder) -> Result<(), Ha
 }
 
 #[test]
-fn unordered_events() {
+fn events_out_of_order_are_refused() {
     let result = built(
         HapticPattern::builder()
             .transient(ms(30), 1.0, 1.0)
@@ -95,7 +95,7 @@ fn out_of_range_values() {
 }
 
 #[test]
-fn open_envelopes() {
+fn envelopes_left_open_are_refused() {
     assert_eq!(
         built(HapticPattern::builder().continuous(ms(0), [(ms(50), 0.1, 0.5)])),
         Err(HapticPatternError::EnvelopeNotClosed)

@@ -7,7 +7,7 @@
 //! number of the last entry as its first input is about to go out, and its answer reads what came
 //! after ([`ActTrail`]).
 
-use flui_foundation::trail::{Entry, Place, Query, Ran, Reading, Trail, WindowTrail};
+use flui_foundation::trail::{Entry, Place, Query, Reading, Trail, TrailStep, WindowTrail};
 use flui_foundation::{CreationSite, PresentationId};
 use flui_protocol::overlay::SourceLocation;
 use flui_protocol::trail as wire;
@@ -115,11 +115,11 @@ fn entry_to_wire(entry: Entry) -> wire::TrailEntry {
         ran,
     } = entry;
     let kind = match &ran {
-        Ran::Handler { .. } => wire::TrailKind::Handler,
-        Ran::Key { .. } => wire::TrailKind::Key,
-        Ran::Write { .. } => wire::TrailKind::Write,
-        Ran::Build { .. } => wire::TrailKind::Build,
-        Ran::Mark { .. } => wire::TrailKind::Mark,
+        TrailStep::Handler { .. } => wire::TrailKind::Handler,
+        TrailStep::Key { .. } => wire::TrailKind::Key,
+        TrailStep::Write { .. } => wire::TrailKind::Write,
+        TrailStep::Build { .. } => wire::TrailKind::Build,
+        TrailStep::Mark { .. } => wire::TrailKind::Mark,
         _ => wire::TrailKind::Unknown,
     };
     let id = wire::TrailEntryId::from_u64(seq).expect("BUG: a trail numbers its entries from 1");
@@ -130,14 +130,14 @@ fn entry_to_wire(entry: Entry) -> wire::TrailEntry {
         .map(|Place { file, line, column }| SourceLocation::new(file.into_owned(), line, column));
     line.framework = framework;
     match ran {
-        Ran::Handler { function: name } | Ran::Build { view: name } => {
+        TrailStep::Handler { function: name } | TrailStep::Build { view: name } => {
             line.name = Some(name.to_owned());
         }
-        Ran::Key { taken } => line.taken = Some(taken),
-        Ran::Write { readers } => {
+        TrailStep::Key { taken } => line.taken = Some(taken),
+        TrailStep::Write { readers } => {
             line.readers = Some(u64::try_from(readers).unwrap_or(u64::MAX));
         }
-        Ran::Mark { text } => line.text = Some(text.to_string()),
+        TrailStep::Mark { text } => line.text = Some(text.to_string()),
         _ => {}
     }
     line

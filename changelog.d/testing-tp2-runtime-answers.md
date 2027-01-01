@@ -3,8 +3,8 @@
 - `flui_runtime::settledness::{Unsettled, HostHalf, TURNS_AT_ONE_INSTANT}`: one list of what keeps
   an application from being idle at an instant, each cause added through the method of what
   discharges it (`next_frame`, `deadline` with its exact instant, `test`, `outside`), with
-  `Unsettled::wake_at` and `Unsettled::wake_at_once` for what only wakes the loop, and
-  `Unsettled::wake`, the wake rule `HeadlessHost` follows; the native runners' loops still wake
+  `UnsettledCauses::wake_at` and `UnsettledCauses::wake_at_once` for what only wakes the loop, and
+  `UnsettledCauses::wake`, the wake rule `HeadlessHost` follows; the native runners' loops still wake
   from the owner registry's `next_wake` until they compose a half (`docs/gaps.md`).
 - `UiRuntime::unsettled` (the runtime's half) and `UiRuntime::answer_settled`, which answers the
   agent's waits that read settledness, every wait's timeout and the idle end from the host's
@@ -126,7 +126,7 @@
 
 ### Fixed
 
-- A gesture's reply deadline (`Addressed::holds_for`) counts the time its input takes to play after
+- A gesture's reply deadline (`TargetsWindow::holds_for`) counts the time its input takes to play after
   the act's timeout, so a long press, a slow swipe or a double tap the driver sends is no longer
   cut short.
 - A strict locator the driver resolves for a gesture it composes reports its true count past ten

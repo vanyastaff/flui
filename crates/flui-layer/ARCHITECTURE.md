@@ -366,7 +366,7 @@ the acknowledged one as its base and the union of the log as its damage, full wi
 log holds sixteen entries; a seventeenth folds the two oldest under the newer id and lets go of the
 older contents, so a raster stall over-reports damage and never holds more than sixteen entries of
 buffers. An acknowledgement moves forward only and ignores another lineage or a version never
-applied. `apply` (in `Applied::released`), `completed` and `renew` return what they release as
+applied. `apply` (in `AppliedPatch::released`), `completed` and `renew` return what they release as
 `ReleasedContents`, which a caller holding the owner in a `RefCell` passes to an `Outbox`: a
 released annotation value's destructor is user code and finds the owner free. An apply keeps the
 version it replaced among two retiring ones and releases it once no other holder reads it (an

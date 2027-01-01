@@ -10,7 +10,7 @@ use flui_foundation::geometry::Point;
 use flui_interaction::drag::{DragPoint, DragView, DropReceiver, DropReceiverSlot};
 use flui_interaction::pointer::{HitMetadata, HitTestEntry, HitTestResult};
 use flui_platform::DragDropEvent;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationIndex,
     TransferActions, TransferError, TransferFormat, TransferLimits, TransferRequest,
 };
@@ -145,12 +145,11 @@ fn frame_failing_twice(later: LaterFailure) -> String {
         let target = dispatch
             .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(AcceptsCopy))))
             .expect("active lane");
-        let representations: Arc<[_]> = Arc::from(vec![
-            flui_platform::transfer::data::RepresentationDescriptor {
+        let representations: Arc<[_]> =
+            Arc::from(vec![flui_platform::transfer::RepresentationDescriptor {
                 format: TransferFormat::Text,
                 declared_len: None,
-            },
-        ]);
+            }]);
         let offer = DataTransferOffer::new(
             DataTransferId::new_gen(0, Generation::FIRST),
             representations,
@@ -235,7 +234,7 @@ fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
 
     struct PendingDropTransport {
         conclusions: RefCell<Vec<(DataTransferId, DropConclusion)>>,
-        pending_sender: RefCell<Option<flui_platform::transfer::data::TransferCompleter>>,
+        pending_sender: RefCell<Option<flui_platform::transfer::TransferCompleter>>,
     }
 
     impl DragTransport for PendingDropTransport {
@@ -325,12 +324,11 @@ fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
             .dispatch_handle()
             .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(RequestsOnDrop))))
             .expect("active lane");
-        let representations: Arc<[_]> = Arc::from(vec![
-            flui_platform::transfer::data::RepresentationDescriptor {
+        let representations: Arc<[_]> =
+            Arc::from(vec![flui_platform::transfer::RepresentationDescriptor {
                 format: TransferFormat::Text,
                 declared_len: None,
-            },
-        ]);
+            }]);
         let offer = DataTransferOffer::new(offer_id, representations);
         let mut hit = move |_position, _kind| {
             let mut result = HitTestResult::new();

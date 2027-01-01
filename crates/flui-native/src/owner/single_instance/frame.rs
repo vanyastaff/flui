@@ -8,7 +8,7 @@
 //! (`u32`) and the units (little-endian); the first instance answers with an
 //! [`Answer`]. The body is read as untrusted input: its
 //! length is checked before it is read, and a frame past any bound
-//! [`Opened`](flui_platform::Opened) keeps, or malformed, is refused whole,
+//! [`OpenedItems`](flui_platform::OpenedItems) keeps, or malformed, is refused whole,
 //! so its process runs as an instance of its own.
 
 use flui_platform::{MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN};
@@ -56,10 +56,10 @@ pub(crate) enum FrameError {
     /// The body ends inside an item, or carries bytes past its last one.
     #[error("the frame's body is cut or padded")]
     Malformed,
-    /// More items than an [`Opened`](flui_platform::Opened) keeps.
+    /// More items than an [`OpenedItems`](flui_platform::OpenedItems) keeps.
     #[error("the frame carries more items than a launch opens")]
     TooManyItems,
-    /// A link longer than an `Opened` keeps, or not text.
+    /// A link longer than an `OpenedItems` keeps, or not text.
     #[error("a link is too long or not text")]
     Link,
     /// A path that is empty, too long or carries a NUL.
@@ -288,7 +288,7 @@ fn push_item(frame: &mut Vec<u8>, kind: u8, units: impl Iterator<Item = u16> + C
 impl Forwarded {
     /// What `launch`, this process's own cold launch, forwards: its links,
     /// then its files, whose paths the launch made absolute.
-    pub(crate) fn of_launch(launch: flui_platform::Opened) -> Self {
+    pub(crate) fn of_launch(launch: flui_platform::OpenedItems) -> Self {
         use std::os::windows::ffi::OsStrExt as _;
 
         Self {
@@ -303,7 +303,7 @@ impl Forwarded {
 
     /// What a forwarded launch opens in this instance: its links and files,
     /// as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> flui_platform::Opened {
+    pub(crate) fn opened(&self) -> flui_platform::OpenedItems {
         use std::os::windows::ffi::OsStringExt as _;
 
         use flui_platform::{Launch, OpenTarget, OpenedFile};

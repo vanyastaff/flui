@@ -378,7 +378,7 @@ pub(super) enum QuitNotification {
 /// UI runtime the host builds so their drags name one platform instance.
 #[derive(Clone)]
 pub(crate) struct PlatformDataTransfer {
-    pub(crate) source: Rc<dyn flui_platform::transfer::data::DragTransport>,
+    pub(crate) source: Rc<dyn flui_platform::transfer::DragTransport>,
     pub(crate) nonce: flui_platform::transfer::drag::ProcessNonce,
 }
 
@@ -1609,7 +1609,7 @@ impl AppRuntime {
     /// retirement outside the caller's borrow.
     pub(super) fn set_platform_data_transfer(
         &self,
-        source: Rc<dyn flui_platform::transfer::data::DragTransport>,
+        source: Rc<dyn flui_platform::transfer::DragTransport>,
     ) -> Option<PlatformDataTransfer> {
         self.platform_data_transfer
             .borrow_mut()

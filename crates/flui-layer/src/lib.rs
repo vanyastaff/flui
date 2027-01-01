@@ -112,12 +112,12 @@ pub use link::LayerLink;
 #[cfg(feature = "testing")]
 pub use scene::SubtreeBounds;
 pub use scene::{
-    AnnotationScratch, Applied, BoundaryContent, Chunk, ClipEdges, ContentBuilder, ContentExtent,
-    ContentMark, ContentVersion, DrawnView, Entry, EntryAddress, EntryIndex, GridStep,
-    LeaderPlacement, Lineage, MovedFollowers, Placement, PopupView, Reclaimed, RedrawScratch,
+    AnnotationScratch, AppliedPatch, BoundaryContent, Chunk, ClipEdges, ContentBuilder,
+    ContentExtent, ContentMark, ContentVersion, DrawnView, Entry, EntryAddress, EntryIndex,
+    GridStep, LeaderPlacement, Lineage, MovedFollowers, Placement, PopupView, RedrawScratch,
     ReleasedContents, Scene, SceneBackground, SceneError, SceneNode, SceneNodeId, SceneNodeMarker,
     SceneOp, SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, ShownViews,
-    SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
+    SpareStorage, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{

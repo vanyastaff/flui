@@ -163,7 +163,7 @@ pub mod platform {
     /// call the operating system finishes later. A widget acquires a
     /// capability with `view::LifecycleContextExt::capability`.
     pub mod capability {
-        pub use flui_platform::capability::Abandoned;
+        pub use flui_platform::capability::AbandonedReason;
         pub use flui_platform::capability::Activity;
         pub use flui_platform::capability::ActivityResult;
         pub use flui_platform::capability::Capability;
@@ -342,7 +342,7 @@ pub mod interaction {
         pub use flui_interaction::drag::DropReceiverSlot;
         pub use flui_interaction::drag::MoveOutcome;
         pub use flui_interaction::drag::SpringLoading;
-        pub use flui_platform::transfer::data::TransferActions;
+        pub use flui_platform::transfer::TransferActions;
     }
 
     /// What a text widget's store is built from (ADR-0151 §6): the lock

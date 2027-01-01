@@ -39,7 +39,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Offset, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_foundation::{ShortSort as _, TextDirection};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
@@ -767,7 +767,7 @@ impl Inspect for RenderGrid {
                 deprecated,
                 reason = "TrackSize carries fractions and nested sizes, with no single typed value"
             )]
-            out.value(name, Value::Debug(Untyped::new(tracks)));
+            out.value(name, Value::Debug(DebugField::new(tracks)));
         }
         #[expect(
             deprecated,
@@ -775,7 +775,7 @@ impl Inspect for RenderGrid {
         )]
         out.value(
             "implicit_track",
-            Value::Debug(Untyped::new(&self.implicit_track)),
+            Value::Debug(DebugField::new(&self.implicit_track)),
         );
         out.field("column_gap", &self.column_gap)
             .unit(Unit::LogicalPx);

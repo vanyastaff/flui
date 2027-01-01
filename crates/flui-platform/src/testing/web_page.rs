@@ -12,9 +12,9 @@ use crate::http::HttpUrl;
 use crate::native_view::{FocusSide, NativeViewEvents, NativeViewMessage, NativeViewMounting};
 use crate::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
-    PageFacts, PageStep, PageTarget, Shown, WebPageEngine,
+    PageFacts, PageStep, PageTarget, WebContent, WebPageEngine,
 };
-use crate::{Told, Unsupported};
+use crate::{EngineFact, Unsupported};
 
 /// What a [`ScriptedPage`] was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +162,7 @@ struct Record {
     end: EngineEnd,
     calls: RefCell<Vec<PageCall>>,
     view: RefCell<Option<NativeViewEvents>>,
-    history: RefCell<Vec<Shown>>,
+    history: RefCell<Vec<WebContent>>,
     /// How many of the history's pages stand before the shown one.
     at: Cell<usize>,
 }
@@ -232,7 +232,7 @@ impl ScriptedPage {
     #[track_caller]
     pub fn finish_navigation(&self, navigation: NavigationId, address: &str) {
         let address = HttpUrl::try_new(address).expect("a web address");
-        self.push_history(navigation, Shown::Address(address));
+        self.push_history(navigation, WebContent::Address(address));
     }
 
     /// `text` comes from the main frame, whose engine calls it `origin`.
@@ -240,7 +240,7 @@ impl ScriptedPage {
         self.0.end.heard(origin, text);
     }
 
-    fn push_history(&self, navigation: NavigationId, shown: Shown) {
+    fn push_history(&self, navigation: NavigationId, shown: WebContent) {
         let kept = self.0.history.borrow().len().min(self.0.at.get() + 1);
         self.0.history.borrow_mut().truncate(kept);
         self.0.history.borrow_mut().push(shown);
@@ -254,13 +254,13 @@ impl ScriptedPage {
         let mut facts = PageFacts::never();
         if !self.0.engine.is_blind.get() {
             let (history, at) = (self.0.history.borrow(), self.0.at.get());
-            facts.shown = Told::Is(history[at].clone());
-            facts.title = Told::Is(match &history[at] {
-                Shown::Address(address) => address.path_and_query().into(),
-                Shown::Text => "".into(),
+            facts.shown = EngineFact::Is(history[at].clone());
+            facts.title = EngineFact::Is(match &history[at] {
+                WebContent::Address(address) => address.path_and_query().into(),
+                WebContent::Text => "".into(),
             });
-            facts.can_go_back = Told::Is(at > 0);
-            facts.can_go_forward = Told::Is(at + 1 < history.len());
+            facts.can_go_back = EngineFact::Is(at > 0);
+            facts.can_go_forward = EngineFact::Is(at + 1 < history.len());
         }
         self.0.end.facts(facts);
         self.0.end.ended(navigation, NavigationEnd::Finished);
@@ -276,8 +276,8 @@ impl ScriptedPage {
             return;
         };
         let to = match &shown {
-            Shown::Address(address) => GoingTo::Address(address.as_str()),
-            Shown::Text => GoingTo::Text,
+            WebContent::Address(address) => GoingTo::Address(address.as_str()),
+            WebContent::Text => GoingTo::Text,
         };
         if let NavigationDecision::Go(navigation, _) = self.0.end.may_go(to, by) {
             self.0.end.began(navigation);
@@ -307,7 +307,7 @@ impl EnginePage for Made {
                 let answer = self.0.0.end.may_go(GoingTo::Text, GoingBy::Other);
                 if let NavigationDecision::Go(navigation, _) = answer {
                     self.0.0.end.began(navigation);
-                    self.0.push_history(navigation, Shown::Text);
+                    self.0.push_history(navigation, WebContent::Text);
                 }
             }
         }

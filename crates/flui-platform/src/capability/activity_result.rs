@@ -893,7 +893,7 @@ impl Activity {
     /// none: the Activity has ended, [`MAX_POSTED_WORK`](super::MAX_POSTED_WORK)
     /// pieces wait, or the main thread did not take it within the host's
     /// limit (the work then never runs). Work that panics there ends the
-    /// completion as [`ProviderDropped`](super::Abandoned::ProviderDropped).
+    /// completion as [`ProviderDropped`](super::AbandonedReason::ProviderDropped).
     /// Work that does not run is dropped on whichever thread refused it.
     pub fn on_main_thread<T: Send + 'static>(
         &self,

@@ -257,14 +257,14 @@ pub trait Method: sealed::Sealed + 'static {
 }
 
 /// A method one window of the app answers: the agent asks the window its parameters address
-/// ([`Addressed::window`]), or the app's only window when they name none. Marked
+/// ([`TargetsWindow::window`]), or the app's only window when they name none. Marked
 /// `Agent(window)` in the table, and only there.
 ///
 /// Its parameters and output cross from the agent's threads to the window's owner and back.
-pub trait WindowMethod: Method<Params: Addressed + Send, Output: Send> {}
+pub trait WindowMethod: Method<Params: TargetsWindow + Send, Output: Send> {}
 
 /// Parameters that address one window of the app.
-pub trait Addressed {
+pub trait TargetsWindow {
     /// The window they name; `None` for a locator that names none, which searches the app's
     /// only window.
     fn window(&self) -> Option<WindowId>;
@@ -286,7 +286,7 @@ pub trait Addressed {
 
 macro_rules! addressed_by_window_field {
     ($($params:ty),+ $(,)?) => {$(
-        impl Addressed for $params {
+        impl TargetsWindow for $params {
             fn window(&self) -> Option<WindowId> {
                 Some(self.window)
             }
@@ -322,7 +322,7 @@ addressed_by_window_field!(
 /// A subscription's filters name the window whose events it selects (ADR-0421 §1): the window
 /// of the first filter that names one. A filter that names none is resolved, as the
 /// subscription is made, to the window the request is routed to.
-impl Addressed for crate::events::SubscribeParams {
+impl TargetsWindow for crate::events::SubscribeParams {
     fn window(&self) -> Option<WindowId> {
         self.events.iter().find_map(|filter| filter.window)
     }
@@ -334,7 +334,7 @@ impl Addressed for crate::events::SubscribeParams {
     }
 }
 
-impl Addressed for crate::events::Subscription {
+impl TargetsWindow for crate::events::Subscription {
     fn window(&self) -> Option<WindowId> {
         self.window
     }
@@ -344,7 +344,7 @@ impl Addressed for crate::events::Subscription {
     }
 }
 
-impl Addressed for crate::record::RecordParams {
+impl TargetsWindow for crate::record::RecordParams {
     fn window(&self) -> Option<WindowId> {
         self.window
     }
@@ -354,7 +354,7 @@ impl Addressed for crate::record::RecordParams {
     }
 }
 
-impl Addressed for crate::input::InputParams {
+impl TargetsWindow for crate::input::InputParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.window)
     }
@@ -367,7 +367,7 @@ impl Addressed for crate::input::InputParams {
     }
 }
 
-impl Addressed for crate::act::ActionabilityParams {
+impl TargetsWindow for crate::act::ActionabilityParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.element.window)
     }
@@ -375,7 +375,7 @@ impl Addressed for crate::act::ActionabilityParams {
     fn address(&mut self, _: WindowId) {}
 }
 
-impl Addressed for crate::layout::ExplainParams {
+impl TargetsWindow for crate::layout::ExplainParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.element.window)
     }
@@ -383,7 +383,7 @@ impl Addressed for crate::layout::ExplainParams {
     fn address(&mut self, _: WindowId) {}
 }
 
-impl Addressed for crate::locator::LocatorParams {
+impl TargetsWindow for crate::locator::LocatorParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.element.window)
     }
@@ -391,7 +391,7 @@ impl Addressed for crate::locator::LocatorParams {
     fn address(&mut self, _: WindowId) {}
 }
 
-impl Addressed for crate::act::ActParams {
+impl TargetsWindow for crate::act::ActParams {
     fn window(&self) -> Option<WindowId> {
         target_window(&self.target)
     }
@@ -430,7 +430,7 @@ fn act_holds_for(options: &crate::input::GestureOptions, gesture: &impl PlayBoun
 
 macro_rules! addressed_by_gesture_target {
     ($($params:ty),+ $(,)?) => {$(
-        impl Addressed for $params {
+        impl TargetsWindow for $params {
             fn window(&self) -> Option<WindowId> {
                 target_window(&self.target)
             }
@@ -458,7 +458,7 @@ addressed_by_gesture_target!(
     crate::input::TypeTextParams,
 );
 
-impl Addressed for crate::input::PressKeysParams {
+impl TargetsWindow for crate::input::PressKeysParams {
     /// The target's window, or the window named when there is no target.
     fn window(&self) -> Option<WindowId> {
         self.target.as_ref().map_or(self.window, target_window)
@@ -478,7 +478,7 @@ impl Addressed for crate::input::PressKeysParams {
     }
 }
 
-impl Addressed for crate::locator::LocateParams {
+impl TargetsWindow for crate::locator::LocateParams {
     fn window(&self) -> Option<WindowId> {
         self.locator.window
     }
@@ -488,7 +488,7 @@ impl Addressed for crate::locator::LocateParams {
     }
 }
 
-impl Addressed for crate::wait::WaitParams {
+impl TargetsWindow for crate::wait::WaitParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.window)
     }
@@ -665,7 +665,7 @@ macro_rules! __method_table {
                 $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
-                $crate::session::LaunchParams => $crate::session::Attached;
+                $crate::session::LaunchParams => $crate::session::AttachReply;
             /// How much memory the application holds now: the bytes its code asked for and did
             /// not give back, or why nobody counts them. Read twice around something that should leave
             /// nothing behind, it shows what was left.
@@ -778,7 +778,7 @@ macro_rules! __method_table {
                 $crate::input::InputParams => $crate::act::ActOutcome;
             /// Release every contact and key the agent holds.
             InputReleaseActions = "input.release_actions", Agent(window), Acts, touches input, Input,
-                $crate::session::WindowParams => $crate::input::Released;
+                $crate::session::WindowParams => $crate::input::ReleasedInput;
             /// The layer tree.
             InspectLayerTree = "inspect.layer_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
@@ -849,13 +849,13 @@ macro_rules! __method_table {
                 $crate::references::ShowReferenceParams => $crate::references::ReferenceReading;
             /// Connect to an app already running with the agent.
             SessionAttach = "session.attach", Driver, Acts, leaves nothing needs attach, Control,
-                $crate::session::AttachParams => $crate::session::Attached;
+                $crate::session::AttachParams => $crate::session::AttachReply;
             /// What the target can do.
             SessionCapabilities = "session.capabilities", Driver, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::Capabilities;
             /// End the session. An app the session launched ends with it; one that was running already goes on.
             SessionClose = "session.close", Driver, Destructive, leaves nothing, Core,
-                $crate::session::CloseParams => $crate::session::Closed;
+                $crate::session::CloseParams => $crate::session::CloseReply;
             /// What the connection's leases hold, window by window, and its subscriptions to
             /// the app's events (ADR-0421 §6).
             SessionHolds = "session.holds", Agent, ReadOnly, leaves nothing, Control,

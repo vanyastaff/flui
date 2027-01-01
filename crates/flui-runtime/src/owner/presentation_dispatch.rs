@@ -864,7 +864,7 @@ mod tests {
         use flui_foundation::DataTransferId;
         use flui_foundation::generation::Generation;
         use flui_foundation::geometry::Point;
-        use flui_platform::transfer::data::TransferActions;
+        use flui_platform::transfer::TransferActions;
         use flui_platform::{DragDropEvent, ImeEvent, PlatformInput};
 
         use super::super::{DispatchError, OwnerHost};

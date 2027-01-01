@@ -21,7 +21,7 @@ use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_testing::scenario::{
-    Headless, Observed, Target, TestWindow, Tester, Unobserved, WindowSpec,
+    Headless, ObservedWindow, Target, TestWindow, Tester, UnobservedWindow, WindowSpec,
 };
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
@@ -59,7 +59,7 @@ fn area(content: impl Into<BoxedView>, heard: &Heard) -> WidgetsApp {
     )
 }
 
-pub(crate) struct Scene<S = Observed>
+pub(crate) struct Scene<S = ObservedWindow>
 where
     Headless<S>: Target,
 {
@@ -86,7 +86,7 @@ impl Scene {
     }
 }
 
-impl Scene<Unobserved> {
+impl Scene<UnobservedWindow> {
     /// [`over`](Scene::over) in a window that collects no semantics.
     pub(crate) fn without_semantics(content: impl Into<BoxedView>) -> Self {
         let heard: Heard = Rc::default();

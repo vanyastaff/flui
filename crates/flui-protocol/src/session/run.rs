@@ -177,17 +177,17 @@ impl std::error::Error for ReadQualifiedError {}
 /// app is told the run by its [`Epoch`].
 ///
 /// ```
-/// use flui_protocol::session::{Epoch, Qualified, ReadQualifiedError};
+/// use flui_protocol::session::{Epoch, QualifiedHandle, ReadQualifiedError};
 ///
 /// let run = "3k77f2m".parse::<Epoch>().expect("an epoch").mark();
-/// let shown = Qualified::new("w1/e12", run).to_string();
+/// let shown = QualifiedHandle::new("w1/e12", run).to_string();
 /// assert_eq!(shown, "w1/e12@7f2m");
-/// assert_eq!(Qualified::read(&shown), Ok(Qualified::new("w1/e12", run)));
-/// assert_eq!(Qualified::read("w1/e12"), Err(ReadQualifiedError::Unmarked));
+/// assert_eq!(QualifiedHandle::read(&shown), Ok(QualifiedHandle::new("w1/e12", run)));
+/// assert_eq!(QualifiedHandle::read("w1/e12"), Err(ReadQualifiedError::Unmarked));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct Qualified<H> {
+pub struct QualifiedHandle<H> {
     /// The handle, as the app names it.
     pub handle: H,
     /// The run it is of.
@@ -197,7 +197,7 @@ pub struct Qualified<H> {
 /// What stands between a handle and its run's mark. No handle and no mark holds one.
 const OF_RUN: char = '@';
 
-impl<H> Qualified<H> {
+impl<H> QualifiedHandle<H> {
     /// `handle` of run `run`.
     #[must_use]
     pub const fn new(handle: H, run: RunMark) -> Self {
@@ -205,7 +205,7 @@ impl<H> Qualified<H> {
     }
 }
 
-impl<'a> Qualified<&'a str> {
+impl<'a> QualifiedHandle<&'a str> {
     /// What of `text` stands before the mark of a run, all of it where there is none: what a reader
     /// goes by to tell a handle from another text, whatever run it names.
     #[must_use]
@@ -233,7 +233,7 @@ impl<'a> Qualified<&'a str> {
     }
 }
 
-impl<H: fmt::Display> fmt::Display for Qualified<H> {
+impl<H: fmt::Display> fmt::Display for QualifiedHandle<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}{OF_RUN}{}", self.handle, self.run)
     }

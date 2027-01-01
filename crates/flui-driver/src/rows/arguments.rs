@@ -2,12 +2,12 @@
 //!
 //! An app numbers its windows and elements from the start in every run, so `e12` read from one
 //! names something else in the next. A front end writes the run behind each handle it shows
-//! ([`Qualified`]), and takes it off again here: a call is made in the run its handles are of, or
-//! nowhere.
+//! ([`QualifiedHandle`]), and takes it off again here: a call is made in the run its handles are
+//! of, or nowhere.
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind};
 use flui_protocol::method::Change;
-use flui_protocol::session::{Qualified, RunMark};
+use flui_protocol::session::{QualifiedHandle, RunMark};
 use flui_protocol::tree::line_of_run;
 use serde_json::Value;
 
@@ -113,12 +113,13 @@ impl Row {
                 continue;
             };
             let handle = place.clone();
-            let unmarked = Qualified::unmarked(&handle);
+            let unmarked = QualifiedHandle::unmarked(&handle);
             // What is no handle stays as it was written, for the method's own parameters to refuse.
             let Some(kind) = kind_of(unmarked) else {
                 continue;
             };
-            let read = Qualified::read(&handle).map_err(|why| format!("`{handle}`: {why}"))?;
+            let read =
+                QualifiedHandle::read(&handle).map_err(|why| format!("`{handle}`: {why}"))?;
             read.handle.clone_into(place);
             let run = read.run;
             match &meant {
@@ -173,7 +174,7 @@ impl Row {
         let Some(run) = run else { return };
         for place in WireSchema::of_the_protocol().handles(self.name, true, answer) {
             if let Some(Value::String(handle)) = answer.pointer_mut(&place) {
-                *handle = Qualified::new(&*handle, run).to_string();
+                *handle = QualifiedHandle::new(&*handle, run).to_string();
             }
         }
         if let Some(Value::String(line)) = answer.get_mut(COVERED_BY)
@@ -206,7 +207,7 @@ pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark) {
     ) = refusal.kind
         && let Some(handle) = &mut refusal.handle
     {
-        *handle = Qualified::new(&*handle, run).to_string();
+        *handle = QualifiedHandle::new(&*handle, run).to_string();
     }
     // Taken apart once: two fields are lent out together.
     let refusal = &mut **refusal;

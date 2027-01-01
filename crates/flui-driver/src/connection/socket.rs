@@ -64,7 +64,7 @@ use serde_json::Value;
 use super::waiting::{self, LOOK, Wire};
 use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Requests, Transport};
 use crate::Interrupt;
-use crate::error::{Awaited, Error, Result};
+use crate::error::{AwaitedCondition, Error, Result};
 
 /// The longest one hello waits for its answer, before the endpoint is opened and greeted again.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,7 +185,7 @@ impl SocketConnection {
         loop {
             if interrupt.is_raised() {
                 return Err(Error::Timeout {
-                    awaited: Awaited::Agent,
+                    awaited: AwaitedCondition::Agent,
                     effect: None,
                     message: "nobody waits for the connection to the app any more".into(),
                     retry: Retry::Soon,

@@ -184,7 +184,7 @@ impl<'a> FileType<'a> {
 /// and the keys it wrote before.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Registered {
+pub struct RegistrationReport {
     /// Schemes and file types whose key was written: absent before, or this
     /// application's with another executable.
     pub written: usize,
@@ -388,7 +388,7 @@ enum Outcome {
     Refused,
 }
 
-impl Registered {
+impl RegistrationReport {
     fn count(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Written => self.written += 1,
@@ -471,8 +471,8 @@ pub(crate) fn register_in(
     application: &Application<'_>,
     url_schemes: &[&str],
     file_types: &[FileType<'_>],
-) -> Registered {
-    let mut registered = Registered::default();
+) -> RegistrationReport {
+    let mut registered = RegistrationReport::default();
     let mut declared = Vec::with_capacity(url_schemes.len() + file_types.len());
     // Offers withdrawn from keys of the other kind, which the shell hears about.
     let mut withdrawn = 0;
@@ -651,10 +651,10 @@ pub fn register(
     display_name: &str,
     url_schemes: &[&str],
     file_types: &[FileType<'_>],
-) -> Registered {
-    let refused = Registered {
+) -> RegistrationReport {
+    let refused = RegistrationReport {
         refused: url_schemes.len() + file_types.len(),
-        ..Registered::default()
+        ..RegistrationReport::default()
     };
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
@@ -711,7 +711,7 @@ mod tests {
 
     use super::{
         Application, Claim, Classes, Entry, FILE_TYPE, FileType, Found, MARKER, Marked, Refusal,
-        Registered, Wrote, file_type_entries, file_type_key, register_in, scheme_entries,
+        RegistrationReport, Wrote, file_type_entries, file_type_key, register_in, scheme_entries,
         scheme_key, unregister_in,
     };
 
@@ -871,9 +871,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["Notes"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -894,9 +894,9 @@ mod tests {
         let again = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
             again,
-            Registered {
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
     }
@@ -934,10 +934,10 @@ mod tests {
         );
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
                 refused: 3,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -991,10 +991,10 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["https", "notes\\x", "notes"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
                 refused: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.user.keys().collect::<Vec<_>>(), ["notes"]);
@@ -1006,9 +1006,9 @@ mod tests {
         let registered = register_in(&mut refusing, &NOTES, &["notes", "jot"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 refused: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
     }
@@ -1026,9 +1026,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 refused: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(classes.user.is_empty(), "a created key goes with its write");
@@ -1078,9 +1078,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["notes"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 refused: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.user["notes"], other);
@@ -1098,9 +1098,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["jot"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(classes.user.contains_key("Jot"));
@@ -1124,10 +1124,10 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["Notes"], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 current: 1,
                 removed: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1202,9 +1202,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1228,9 +1228,9 @@ mod tests {
         let again = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
             again,
-            Registered {
+            RegistrationReport {
                 current: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(classes.announced, 1, "nothing changed");
@@ -1279,10 +1279,10 @@ mod tests {
         );
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 2,
                 refused: 3,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "the scheme and `note` are written"
         );
@@ -1303,9 +1303,9 @@ mod tests {
         let registered = register_in(&mut refusing, &NOTES, &[], &[NOTE, JOT]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 current: 2,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert_eq!(
@@ -1327,10 +1327,10 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &["notes"], &[NOTE]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 current: 2,
                 removed: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             }
         );
         assert!(!classes.user.contains_key("com.example.notes.jot"));
@@ -1383,9 +1383,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &[], &[NOTE]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "a scheme's key is no current ProgID"
         );
@@ -1400,9 +1400,9 @@ mod tests {
         let registered = register_in(&mut classes, &NOTES, &[prog_id], &[]);
         assert_eq!(
             registered,
-            Registered {
+            RegistrationReport {
                 written: 1,
-                ..Registered::default()
+                ..RegistrationReport::default()
             },
             "a ProgID is no current scheme's key"
         );

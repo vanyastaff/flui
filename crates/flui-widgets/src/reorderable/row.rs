@@ -36,8 +36,8 @@ use crate::{
 
 use super::config::{Config, Layout};
 use super::moves::{RowMoves, arrow, moves};
+use super::reorder::{ReorderHandles, ReorderableItem};
 use super::session::{RowPayload, Shared};
-use super::types::{ReorderHandles, ReorderableItem};
 
 /// Makes a row's drag handles: each one drags the row it was made for.
 pub(super) struct HandleSource {

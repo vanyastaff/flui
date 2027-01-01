@@ -12,7 +12,7 @@ use flui_platform::testing::MemoryStorage;
 use flui_platform::{AppTitleBar, PlacementOffset, WindowFrame, WindowOptions};
 use flui_platform::{
     DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot, Storage,
-    StorageError, StorageFuture, StorageName, Stored, WindowCapabilities, WindowExtent,
+    StorageError, StorageFuture, StorageName, StoredValue, WindowCapabilities, WindowExtent,
     WindowGeometry, WindowInteraction, WindowMode, WindowPlacement, WindowPosition, WindowState,
 };
 use flui_view::persist::StorageHandle;
@@ -117,7 +117,7 @@ fn start_recall(storage: &MemoryStorage, now: Instant) -> PlacementRecall {
 struct PanickingReads;
 
 impl Storage for PanickingReads {
-    fn read(&self, _name: &StorageName, _limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, _name: &StorageName, _limit: u64) -> StorageFuture<StoredValue> {
         panic!("the application's store fails to read");
     }
 
@@ -660,7 +660,7 @@ impl Drop for ReenteringWrite {
 }
 
 impl Storage for ReenteringStore {
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         self.inner.read(name, limit)
     }
 

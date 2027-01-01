@@ -134,8 +134,8 @@ whose fingers are still down.
 | A step of its source ends it | the device has none under way |
 | A sequence ends with the gesture under way, through a lease | it stays the device's, and a later sequence's step of the same source goes on with it or closes it |
 | The same, on a host with no lease (`host_input`) | refused whole, `LoweringError::LeftHeld`, which counts `gestures` beside `pointers` and `keys` |
-| `input.release`, or the end, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `Released::gestures` is 1 |
-| A release of the next driver lease, after the end of the one whose source began it | the gesture was taken back at that end; `Released::gestures` is 0 |
+| `input.release`, or the end, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `ReleasedInput::gestures` is 1 |
+| A release of the next driver lease, after the end of the one whose source began it | the gesture was taken back at that end; `ReleasedInput::gestures` is 0 |
 | A pointer's cancel by the window's driver lease, each of a contact held down: a `Cancel` in a sequence, a release, an act cut short | the gesture is taken back ahead of the cancel, since the cancel withdraws it in the window; a release counts it |
 | An act cut short that cancelled no contact | the gesture stays |
 | The window ends its own record: a latch idle past its time, focus lost, a pause | the gesture stays under way in the device. Its source's next step is passed on, another source is still refused (§4), and a release cancels it as above |

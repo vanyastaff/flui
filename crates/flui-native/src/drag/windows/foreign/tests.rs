@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use flui_foundation::DataTransferId;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DragTransport as _, DropConclusion, RepresentationIndex, TransferError, TransferLimits,
     TransferPayload, TransferRequest,
 };

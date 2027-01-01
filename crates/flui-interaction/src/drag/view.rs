@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::DragSessionKey;
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, TransferActions, TransferError, TransferFormat,
     TransferLimits, TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::DragSessionKey;
 
 use super::item::SessionData;
 use super::requests::{Answer, Pending, Requests};

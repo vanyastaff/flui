@@ -164,12 +164,16 @@ mod tests {
     /// opened by `open` (`None` a refusal) as the worker would hand them back.
     #[cfg(not(target_arch = "wasm32"))]
     trait Open {
-        fn opened(self, open: impl FnMut(&str) -> Option<OpenedFile>) -> flui_platform::Opened;
+        fn opened(self, open: impl FnMut(&str) -> Option<OpenedFile>)
+        -> flui_platform::OpenedItems;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     impl Open for Opening {
-        fn opened(self, mut open: impl FnMut(&str) -> Option<OpenedFile>) -> flui_platform::Opened {
+        fn opened(
+            self,
+            mut open: impl FnMut(&str) -> Option<OpenedFile>,
+        ) -> flui_platform::OpenedItems {
             use crate::owner::android::documents::{OpenRefusal, Openings};
 
             let mut openings = Openings::default();
@@ -318,7 +322,7 @@ mod tests {
     /// The application hears an intent's links and documents for the
     /// application as a whole: a provider's document as the content resolver
     /// opened it, one it could not open left out, and no more opened than an
-    /// `Opened` carries beside the links.
+    /// `OpenedItems` carries beside the links.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_provider_document_opens_through_the_resolver_or_is_left_out() {

@@ -31,7 +31,7 @@ use crate::__private::AnchoredBox;
 use crate::localization::Directionality;
 use crate::scroll::ScrollView;
 use crate::{AnimatedBuilder, PhysicalModel, Transform};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_semantics::{Announcer, Urgency};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
@@ -41,9 +41,9 @@ use crate::localization::{Messages, WidgetsMessages};
 use crate::{DropTarget, GridView, ListView};
 
 use super::config::{Config, Layout};
+use super::reorder::{Reorder, ReorderCause, ReorderPreview};
 use super::row::ReorderRow;
 use super::steps::{GridShape, ShapeRecorder};
-use super::types::{Reorder, ReorderCause, ReorderPreview};
 
 /// What one drag of a row carries: its list, so only that list's rows take
 /// it, and the dragged item's key, so a drop finds where the item is now.

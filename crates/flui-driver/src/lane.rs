@@ -60,7 +60,7 @@ use crate::error::{Error, Result};
 use crate::pixels::Image;
 use crate::steps::OsEvent;
 
-pub use self::delivered::{ActingInput, Delivered, OsInput, SendFailure};
+pub use self::delivered::{ActingInput, DeliveryCount, OsInput, SendFailure};
 
 /// Which positions a lane reproduces exactly: what replay and golden holds compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -269,13 +269,13 @@ pub trait Lane: Send {
     /// the device: what [`send_guarded`] says of a run that fails part way. The default sends the
     /// event as one input, said where it acts, which holds for a lane that sends each event as
     /// one; a lane that sends an event as none or several (typed keystrokes, Android's commands)
-    /// says each input itself ([`Delivered::send`], [`Delivered::took_command`]), so an event cut
-    /// part way is partly sent.
+    /// says each input itself ([`DeliveryCount::send`], [`DeliveryCount::took_command`]), so an
+    /// event cut part way is partly sent.
     ///
     /// # Errors
     ///
     /// As [`Self::send`].
-    fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+    fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
         delivered
             .send(event, || self.send(event))
             .map_err(Error::from)
@@ -436,7 +436,7 @@ pub fn admit(lane: &mut dyn Lane) -> Result<()> {
 /// Whatever ends the run once an input of it reached the device ([`Lane::send_counted`]), a
 /// refusal, an interruption, a failed command or a release that fails after the last event, the
 /// run answers as [`Error::PartlySent`] around it, and no retry, which would send that input
-/// again. Its effect counts in events ([`Delivered`]): every event the lane took whole, a pause
+/// again. Its effect counts in events ([`DeliveryCount`]): every event the lane took whole, a pause
 /// waited out and a move included, and the failing event where part of it reached the device;
 /// a lane that counts its commands names them in the effect's detail. A failure that names an
 /// effect of its own and invites no retry (a command that timed out) stays as it is. A release
@@ -559,13 +559,13 @@ pub(crate) fn undisturbed(lane: &str, guard: Option<&mut dyn ActivityGuard>) -> 
 /// Send `events` one at a time, waiting its pauses out, and ask whether the run is [`undisturbed`] before each,
 /// in the middle of a pause and after the last, and the guard after one that failed: what the device
 /// took of them, and what ended the run.
-fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered, Result<()>) {
+fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (DeliveryCount, Result<()>) {
     let no_person = |lane: &mut dyn Lane| match lane.guard() {
         Some(guard) => uninterrupted(name, guard),
         None => Ok(()),
     };
     let undisturbed = |lane: &mut dyn Lane| undisturbed(name, lane.guard());
-    let mut delivered = Delivered::default();
+    let mut delivered = DeliveryCount::default();
     let mut send = |lane: &mut dyn Lane, event: &OsEvent| {
         undisturbed(&mut *lane)?;
         delivered.begin_event();

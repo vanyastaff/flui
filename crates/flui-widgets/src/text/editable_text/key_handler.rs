@@ -20,10 +20,10 @@ use flui_view::prelude::*;
 
 use super::SubmitCallback;
 use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple, move_by_unit};
+use crate::command_modifiers::{command_modifiers, has_any_command_modifier};
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
-use crate::support::{command_modifiers, has_any_command_modifier};
 use crate::text::controller::TextEditingController;
 
 /// The keys a field types or ignores that the default bindings would turn

@@ -788,12 +788,12 @@ mod tests {
     use std::sync::Arc;
 
     use flui_platform::capability::{
-        Abandoned, ActivityBridge, ActivityResult, Capability, CapabilityId, CapabilityRegistrar,
-        Completion, CompletionSource, DataRefused, HostBridge, IntentFrame, JniFrame,
-        MAX_OPEN_REQUESTS, MAX_OPEN_REQUESTS_PER_CAPABILITY, OwnerJob, OwnerPoster, OwnerRetired,
-        OwnerScope, PendingCompletions, ProviderContext, RequestKey, ResultCode, ResultIntent,
-        ResultKey, ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket,
-        ResultToken,
+        AbandonedReason, ActivityBridge, ActivityResult, Capability, CapabilityId,
+        CapabilityRegistrar, Completion, CompletionSource, DataRefused, HostBridge, IntentFrame,
+        JniFrame, MAX_OPEN_REQUESTS, MAX_OPEN_REQUESTS_PER_CAPABILITY, OwnerJob, OwnerPoster,
+        OwnerRetired, OwnerScope, PendingCompletions, ProviderContext, RequestKey, ResultCode,
+        ResultIntent, ResultKey, ResultMint, ResultOutcome, ResultRefused, ResultRequest,
+        ResultTicket, ResultToken,
     };
     use web_time::Instant;
 
@@ -1010,7 +1010,7 @@ mod tests {
         }
 
         /// The outcome once settled, `None` while it waits and once taken.
-        fn outcome(&mut self) -> Option<Result<ResultOutcome, Abandoned>> {
+        fn outcome(&mut self) -> Option<Result<ResultOutcome, AbandonedReason>> {
             self.completion.poll()
         }
 
@@ -1078,7 +1078,9 @@ mod tests {
         }
     }
 
-    fn refusal_of(settled: Option<Result<ResultOutcome, Abandoned>>) -> Option<ResultRefused> {
+    fn refusal_of(
+        settled: Option<Result<ResultOutcome, AbandonedReason>>,
+    ) -> Option<ResultRefused> {
         match settled {
             Some(Ok(Err(refused))) => Some(refused),
             _ => None,

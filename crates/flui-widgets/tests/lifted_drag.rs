@@ -17,7 +17,7 @@ use flui_interaction::ids::PointerId;
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_platform::PlatformInput;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::OsDragEnd;
 use flui_protocol::wire::Role;
 use flui_runtime::presentation::PointerResampling;

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use flui_driver::rows::qualify_refusal;
 use flui_driver::{Driver, Error};
-use flui_protocol::session::Qualified;
+use flui_protocol::session::QualifiedHandle;
 use flui_protocol::tree::WindowId;
 
 use crate::error::{CliError, CliResult};
@@ -15,18 +15,18 @@ const NAMES_THEM: &str = "`flui drive window list` names the windows there are (
 
 /// A window with the run of the app it is of.
 #[derive(Debug)]
-pub(crate) struct NamedWindow(Qualified<WindowId>);
+pub(crate) struct NamedWindow(QualifiedHandle<WindowId>);
 
 impl FromStr for NamedWindow {
     type Err = CliError;
 
     fn from_str(written: &str) -> Result<Self, Self::Err> {
         let refused = |why: String| Err(CliError::Usage(format!("{why}; {NAMES_THEM}")));
-        let Ok(window) = Qualified::unmarked(written).parse::<WindowId>() else {
+        let Ok(window) = QualifiedHandle::unmarked(written).parse::<WindowId>() else {
             return refused(format!("`{written}` is not a window handle"));
         };
-        match Qualified::read(written) {
-            Ok(Qualified { run, .. }) => Ok(Self(Qualified::new(window, run))),
+        match QualifiedHandle::read(written) {
+            Ok(QualifiedHandle { run, .. }) => Ok(Self(QualifiedHandle::new(window, run))),
             Err(why) => refused(format!("`{written}`: {why}")),
         }
     }
@@ -50,8 +50,8 @@ impl NamedWindow {
 }
 
 /// `window` of the run `app` is a connection to, as a person reads it and gives it back.
-pub(crate) fn shown(window: WindowId, app: &Driver) -> Qualified<WindowId> {
-    Qualified::new(window, app.hello().epoch.mark())
+pub(crate) fn shown(window: WindowId, app: &Driver) -> QualifiedHandle<WindowId> {
+    QualifiedHandle::new(window, app.hello().epoch.mark())
 }
 
 /// `error`, what a call to `app` ended with, with the run of that app behind each handle it names.

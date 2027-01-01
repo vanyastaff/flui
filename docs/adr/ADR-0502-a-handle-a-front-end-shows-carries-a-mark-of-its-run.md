@@ -66,8 +66,8 @@ impl Epoch {
     pub fn mark(self) -> RunMark;
 }
 /// `w1/e12@7f2m`: the handle, and the mark of its run.
-pub struct Qualified<H> { pub handle: H, pub run: RunMark }
-impl<'a> Qualified<&'a str> {
+pub struct QualifiedHandle<H> { pub handle: H, pub run: RunMark }
+impl<'a> QualifiedHandle<&'a str> {
     /// Reads what `Display` writes. A handle with no mark is `Unmarked`.
     pub fn read(text: &'a str) -> Result<Self, ReadQualifiedError>;
 }

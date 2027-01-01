@@ -2675,7 +2675,7 @@ fn harness_floating_header_snaps_open_when_released_past_half() {
 /// viewport resizes to another must not cache the poisoned descendant's
 /// zero-based intrinsic answer as the header's maximum.
 #[test]
-fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_resize_recovery() {
+fn harness_resizing_header_drops_a_poisoned_intrinsic() {
     use std::cell::Cell;
     use std::rc::Rc;
 

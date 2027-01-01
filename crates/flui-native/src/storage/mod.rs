@@ -232,7 +232,7 @@ impl DataStore {
         &self,
         name: &flui_platform::StorageName,
         limit: u64,
-    ) -> Result<flui_platform::Stored, flui_platform::StorageError> {
+    ) -> Result<flui_platform::StoredValue, flui_platform::StorageError> {
         match &self.backing {
             Backing::Files(store) => store.read(name, limit),
             Backing::Memory(store) => store.read(name, limit),
@@ -286,7 +286,7 @@ impl DataStore {
         &self,
         name: &flui_platform::StorageName,
         limit: u64,
-    ) -> Result<flui_platform::Stored, flui_platform::StorageError> {
+    ) -> Result<flui_platform::StoredValue, flui_platform::StorageError> {
         match &self.backing {
             Backing::Files(store) => store.read(name, limit).await,
             Backing::Memory(store) => store.read(name, limit),

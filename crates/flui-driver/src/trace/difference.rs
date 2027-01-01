@@ -6,7 +6,7 @@ use std::fmt;
 use flui_protocol::snapshot::{SnapshotDelta, TreeSnapshot};
 use flui_protocol::tree::{ElementId, Node, TextLimit, Tree, element_line};
 
-use super::format::{Privacy, Shown};
+use super::format::{Privacy, WindowEvidence};
 
 /// What differs between two moments of one window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,10 @@ impl Difference {
     /// What differs between a window as it `showed` with the elements `was`, and as it `shows` with the
     /// elements `is`; none where the two are of two windows.
     #[must_use]
-    pub fn between((showed, was): (&Shown, &Tree), (shows, is): (&Shown, &Tree)) -> Option<Self> {
+    pub fn between(
+        (showed, was): (&WindowEvidence, &Tree),
+        (shows, is): (&WindowEvidence, &Tree),
+    ) -> Option<Self> {
         if showed.window != shows.window {
             return None;
         }

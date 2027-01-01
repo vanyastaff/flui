@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use flui_platform::capability::Abandoned;
+use flui_platform::capability::AbandonedReason;
 use flui_platform::input::keyboard::{Key, Modifiers};
 use flui_platform::launch::{ExternalUri, LaunchError, LaunchResult, LauncherCapability, Scheme};
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
@@ -117,7 +117,7 @@ fn a_closed_window_takes_its_exports_with_it_and_names_no_parent() {
     let uri = ExternalUri::try_new("https://example.com/", &[Scheme::HTTPS]).expect("a web URI");
     portal.hold();
 
-    let slot = outcome_slot::<Result<flui_platform::launch::LaunchResult, Abandoned>>();
+    let slot = outcome_slot::<Result<flui_platform::launch::LaunchResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     launcher
         .open_uri(&uri)
@@ -275,7 +275,7 @@ fn a_request_names_the_window_by_its_export_and_releases_it_when_it_ends() {
         acquire_on::<FileDialogCapability>(&mut host).expect("the portal provides dialogs");
     portal.hold();
 
-    let slot = outcome_slot::<Result<OpenResult, Abandoned>>();
+    let slot = outcome_slot::<Result<OpenResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     dialogs
         .open(OpenRequest::files())
@@ -623,7 +623,7 @@ fn a_portal_that_never_answers_holds_only_what_waits_for_the_user() {
     let shortcuts = shortcuts.expect("the portal provides shortcuts");
     portal.hold();
 
-    let opened = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let opened = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let into = Rc::clone(&opened);
     let uri = ExternalUri::try_new("https://example.com/", &[Scheme::HTTPS]).expect("a web URI");
     launcher

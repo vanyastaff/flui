@@ -14,7 +14,9 @@ use flui_protocol::emulation::TextScale;
 use flui_protocol::error::ErrorCode;
 use flui_protocol::verdict::Verdict;
 use flui_testing::scenario::matcher::exists;
-use flui_testing::scenario::{Emulated, Motion, TestError, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{
+    EmulatedSettings, Motion, TestError, TestWindow, Tester, WindowSpec, find,
+};
 use flui_view::environment::{MediaQuery, VsyncScope};
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -275,7 +277,7 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
         .style(MenuStyle::new().width(44.0))
         .boxed(),
     ));
-    t.emulate(Emulated::new().text_scale(2.0));
+    t.emulate(EmulatedSettings::new().text_scale(2.0));
     t.tap(&find::text("File"));
     let item = find::text("W");
     let large = t.rect(&item).height;
@@ -286,7 +288,7 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
         report.findings[0].detail.contains("the text \"W\""),
         "{report:?}"
     );
-    t.emulate(Emulated::new());
+    t.emulate(EmulatedSettings::new());
     t.pump();
     let authored = t.rect(&item).height;
     assert!(
@@ -316,7 +318,7 @@ impl StatelessView for Told {
 /// it, stands again after an audit, and ends with the empty set.
 #[test]
 fn an_emulated_preference_is_what_the_views_are_told() {
-    fn shows(t: &mut Tester, emulated: Option<Emulated>, told: &str) {
+    fn shows(t: &mut Tester, emulated: Option<EmulatedSettings>, told: &str) {
         if let Some(emulated) = emulated {
             t.emulate(emulated);
             t.pump();
@@ -326,15 +328,19 @@ fn an_emulated_preference_is_what_the_views_are_told() {
 
     let mut t = mounted(Told);
     shows(&mut t, None, "1 Light false Full");
-    let dark = Emulated::new().text_scale(1.3).brightness(Brightness::Dark);
+    let dark = EmulatedSettings::new()
+        .text_scale(1.3)
+        .brightness(Brightness::Dark);
     shows(&mut t, Some(dark), "1.3 Dark false Full");
-    let reduced = Emulated::new().high_contrast(true).motion(Motion::Reduce);
+    let reduced = EmulatedSettings::new()
+        .high_contrast(true)
+        .motion(Motion::Reduce);
     shows(&mut t, Some(reduced), "1 Light true Reduce");
     shows(&mut t, Some(dark), "1.3 Dark false Full");
     t.audit_text_scale(&[2.0]);
     t.pump();
     shows(&mut t, None, "1.3 Dark false Full");
-    shows(&mut t, Some(Emulated::new()), "1 Light false Full");
+    shows(&mut t, Some(EmulatedSettings::new()), "1 Light false Full");
     t.finish();
 }
 
@@ -348,7 +354,10 @@ fn a_scale_the_protocol_refuses_is_an_error_of_the_call() {
         ("no number", t.try_audit_text_scale(&[f64::NAN]).map(drop)),
         ("none at all", t.try_audit_text_scale(&[0.0]).map(drop)),
         ("nine", t.try_audit_text_scale(&nine).map(drop)),
-        ("a set", t.try_emulate(Emulated::new().text_scale(-1.0))),
+        (
+            "a set",
+            t.try_emulate(EmulatedSettings::new().text_scale(-1.0)),
+        ),
     ];
     for (name, refused) in refused {
         let Err(TestError::Agent { error, .. }) = refused else {

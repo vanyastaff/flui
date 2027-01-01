@@ -191,7 +191,7 @@ pub struct Sample {
     /// The node's parent in this frame.
     pub parent: Option<RenderId>,
     /// The node's place in the tree: render type names from the root, each with its child slot
-    /// when that is not `0` (`RenderRoot/RenderFlex/RenderPadding[1]`). It is the same in every
+    /// when that is not `0` (`RenderView/RenderFlex/RenderPadding[1]`). It is the same in every
     /// run of one tree, unlike the id, so an [`Allow`] row matches it.
     pub locator: String,
     /// The node's box in the window, window-logical points.

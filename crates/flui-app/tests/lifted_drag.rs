@@ -12,7 +12,7 @@ use flui_interaction::drag::DragItem;
 use flui_interaction::events::{PointerEvent, PointerKind, make_down_event};
 use flui_painting::styling::Color;
 use flui_platform::PlatformInput;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::{AllowedActions, OsDragEnd, OsDragStart};
 use flui_widgets::{
     ColoredBox, CommandAppearance, DragCommands, Draggable, SizedBox, Text, WidgetsApp,

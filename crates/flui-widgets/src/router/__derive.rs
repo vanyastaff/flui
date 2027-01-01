@@ -275,7 +275,7 @@ pub trait Nest<M>: Routable {
     message = "`{Self}` has a branch that is not a `#[nest]` variant",
     label = "every variant of the child of `#[nest(\"/prefix\", branches)]` is a `#[nest]`"
 )]
-pub trait Branched: Routable {
+pub trait BranchedRoute: Routable {
     /// Which variant this value is, in declaration order.
     fn branch(&self) -> usize;
 }

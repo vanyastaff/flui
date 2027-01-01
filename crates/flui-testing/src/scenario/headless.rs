@@ -7,12 +7,14 @@ use std::time::Duration;
 use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::client::{
-    Advanced, CallError, ClockReading, Connection, EndChecks, FRAME, Performed, SETTLE_LIMIT,
-    VirtualClock,
+    ActionReport, CallError, ClockAdvance, ClockReading, Connection, EndChecks, FRAME,
+    SETTLE_LIMIT, VirtualClock,
 };
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
-use flui_protocol::method::{Addressed, InputInject, InputReleaseActions, WaitUntil, WindowMethod};
+use flui_protocol::method::{
+    InputInject, InputReleaseActions, TargetsWindow, WaitUntil, WindowMethod,
+};
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
@@ -34,7 +36,7 @@ use flui_platform::testing::{MemoryStorage, RunId};
 
 /// How much of the connection's clock a call that the window serves at once may still take to
 /// be answered, past what its parameters say the window may hold it for
-/// ([`Addressed::holds_for`]).
+/// ([`TargetsWindow::holds_for`]).
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
 /// The owner turns the end of a test runs for what the unmount and the release queued, at most.
@@ -42,7 +44,7 @@ const RELEASE_TURNS: usize = 16;
 
 /// What a [`Headless`] connection attaches to its window: the development agent it is handed.
 #[derive(Debug)]
-pub struct Observed {
+pub struct ObservedWindow {
     /// The window's driver lease, through which every call goes; `None` once the test ended.
     lease: Option<WindowLease>,
     /// The window the lease drives: a clone keeps its semantics collected while it lives.
@@ -54,7 +56,7 @@ pub struct Observed {
 /// What a [`Headless`] host with no agent attaches to its window: nothing, the state a cost
 /// baseline holds (ADR-0400 §1, ADR-0396 §1).
 ///
-/// Nothing resolves a locator, so `Headless<Unobserved>` is no
+/// Nothing resolves a locator, so `Headless<UnobservedWindow>` is no
 /// [`Connection`]: its tester pumps, reads its frame in process
 /// ([`Tester::frame`](super::Tester::frame)), measures
 /// ([`Tester::measure`](super::Tester::measure)) and plays a gesture as it was built
@@ -62,16 +64,16 @@ pub struct Observed {
 /// `Connection` does not compile for it. The window collects no semantics, as no assistive
 /// technology asked for them.
 #[derive(Debug)]
-pub struct Unobserved {
+pub struct UnobservedWindow {
     _private: (),
 }
 
 /// The connection of a view mounted in process, as `run_app` mounts it, on a virtual clock
 /// (ADR-0400 §1).
 ///
-/// The connection owns a private [`HeadlessHost`] and, on [`Observed`], the window's development
-/// agent: every call goes to the agent through the window's one driver lease, so a scenario's
-/// finders, input and conditions are evaluated in the application, as on a device.
+/// The connection owns a private [`HeadlessHost`] and, on [`ObservedWindow`], the window's
+/// development agent: every call goes to the agent through the window's one driver lease, so a
+/// scenario's finders, input and conditions are evaluated in the application, as on a device.
 ///
 /// - A read is one owner turn with no frame (`HeadlessHost::owner_turn`): it applies the
 ///   commands queued since the last turn and presents nothing, so it does not change the frame
@@ -86,8 +88,9 @@ pub struct Unobserved {
 ///   semantics node, so [`Tester::replace_root`](super::Tester::replace_root) is a rebuild of that
 ///   root and a frame.
 ///
-/// `S` is what is attached to the window: [`Observed`], its agent, or [`Unobserved`], nothing.
-pub struct Headless<S = Observed> {
+/// `S` is what is attached to the window: [`ObservedWindow`], its agent, or [`UnobservedWindow`],
+/// nothing.
+pub struct Headless<S = ObservedWindow> {
     /// The host; `None` once the end of the test closed its window and retired its runtime.
     host: Option<HeadlessHost>,
     /// The view under test, which the root attached to the host builds.
@@ -181,7 +184,7 @@ fn open(window: &TestWindow) -> (HeadlessHost, Option<(MemoryStorage, RunId)>) {
     (host, storage_run)
 }
 
-impl Headless<Observed> {
+impl Headless<ObservedWindow> {
     /// Mount `view` in `window`, as `run_app` mounts it: the window is handed to its agent before
     /// the root attaches, and two frames are presented, since semantics publish from the frame
     /// after the agent took the window.
@@ -216,7 +219,7 @@ impl Headless<Observed> {
             window: agent_window.id(),
             host: Some(host),
             root,
-            attached: Observed {
+            attached: ObservedWindow {
                 lease: Some(lease),
                 _window: agent_window,
                 agent: Some(agent),
@@ -255,7 +258,7 @@ impl Headless<Observed> {
     }
 }
 
-impl Headless<Unobserved> {
+impl Headless<UnobservedWindow> {
     /// Mount `view` in `window` with no agent attached, and present its first frame.
     ///
     /// # Panics
@@ -274,7 +277,7 @@ impl Headless<Unobserved> {
         Self {
             host: Some(host),
             root,
-            attached: Unobserved { _private: () },
+            attached: UnobservedWindow { _private: () },
             window: window_id,
             ledger: DropLedger::new(),
             advanced: FrameReport::reserved(),
@@ -652,7 +655,7 @@ fn ended() -> CallError {
     ))
 }
 
-impl Connection for Headless<Observed> {
+impl Connection for Headless<ObservedWindow> {
     fn window(&mut self) -> Result<WindowId, CallError> {
         Ok(self.window)
     }
@@ -690,9 +693,9 @@ impl Connection for Headless<Observed> {
         )
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         self.call::<InputInject>(InputParams::new(self.window, actions.clone()))
-            .map(Performed::from)
+            .map(ActionReport::from)
     }
 
     fn now(&self) -> ClockReading {
@@ -751,7 +754,7 @@ impl Connection for Headless<Observed> {
     }
 }
 
-impl Ends for Headless<Unobserved> {
+impl Ends for Headless<UnobservedWindow> {
     fn reading(&self) -> ClockReading {
         Headless::reading(self)
     }
@@ -783,7 +786,7 @@ impl Ends for Headless<Unobserved> {
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list
     /// and its loop; the unmount; the drops; the ledger; what is left behind. Neither the audit nor
     /// the published semantics are among them, since nothing collects them: the tree a cost scenario measures
-    /// is audited by the scenario's test over an [`Observed`] connection.
+    /// is audited by the scenario's test over an [`ObservedWindow`] connection.
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         let mut unpassed = Vec::new();
         if self.host.is_none() {
@@ -823,7 +826,7 @@ impl Ends for Headless<Unobserved> {
 }
 
 impl<S> VirtualClock for Headless<S> {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError> {
         self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
@@ -841,7 +844,7 @@ impl<S> VirtualClock for Headless<S> {
             }
         }
         let frames = host.sink().submits().saturating_sub(before);
-        Ok(Advanced::new(frames))
+        Ok(ClockAdvance::new(frames))
     }
 }
 
@@ -936,7 +939,7 @@ mod tests {
     /// keeps the runtime running, and what it kept.
     fn closed_while_another_stays_open(
         before_close: impl FnOnce(&mut crate::host::HeadlessHost, &Kept),
-    ) -> (Headless<super::Observed>, Rc<RefCell<Kept>>) {
+    ) -> (Headless<super::ObservedWindow>, Rc<RefCell<Kept>>) {
         let kept = Rc::new(RefCell::new(Kept::default()));
         let mut connection =
             Headless::mount(WindowKeeper(Rc::clone(&kept)), &TestWindow::default());

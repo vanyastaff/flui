@@ -10,7 +10,7 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 #[cfg(any(target_os = "macos", test))]
 use crate::build::staging::{Publication, StagedTool, tree_bytes};
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::declarations::{Build, Declarations};
 
 /// Builder for desktop platforms (Windows, macOS, Linux)
@@ -32,7 +32,7 @@ impl DesktopBuilder {
     /// When `rustc` cannot be started, fails, does not answer in time or
     /// names no host: a guessed triple would build for the wrong target.
     pub(crate) fn detect_host_target(dir: &std::path::Path) -> BuildResult<String> {
-        crate::build::util::environment::rust_host_triple(dir)
+        crate::build::toolchain::environment::rust_host_triple(dir)
     }
 }
 
@@ -56,7 +56,7 @@ impl DesktopBuilder {
 
     pub(crate) fn validate_environment() -> BuildResult<()> {
         // Just need cargo
-        crate::build::util::check_command_exists("cargo")?;
+        crate::build::toolchain::check_command_exists("cargo")?;
         Ok(())
     }
 
@@ -478,7 +478,7 @@ fn macos_info_plist(facts: &MacosBundleFacts<'_>) -> String {
 fn validate_bundle_name(name: &str) -> BuildResult<()> {
     let mut components = Path::new(name).components();
     if name.contains(['/', '\\', '\0'])
-        || !crate::build::util::xml::is_xml_name_text(name)
+        || !crate::build::xml::is_xml_name_text(name)
         || !matches!(components.next(), Some(std::path::Component::Normal(_)))
         || components.next().is_some()
     {
@@ -499,7 +499,7 @@ mod tests {
     use crate::build::error::BuildError;
     use crate::build::platform::{AppBundle, Profile};
     use crate::declarations::Declarations;
-    use crate::types::DisplayName;
+    use crate::project_names::DisplayName;
 
     /// The macOS bundle states the version and the build number `flui.toml`
     /// declares, as the iOS bundle does: the build number as

@@ -128,7 +128,7 @@ pub enum Row {
 /// ([`Trace::tree`](super::Trace::tree), [`Trace::picture`](super::Trace::picture)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Shown {
+pub struct WindowEvidence {
     /// The window.
     pub window: WindowId,
     /// The elements it published, `evidence/<sha256>.json`: the answer of `window.snapshot`, at most
@@ -165,7 +165,7 @@ pub struct CommandRow {
     /// it that shows one says: at the trace's start, in another window, or when the app moved on by
     /// itself. [`Step::before`](super::Step::before) reads either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown: Option<Shown>,
+    pub shown: Option<WindowEvidence>,
 }
 
 /// Takes from an act's answer which of the application's code ran (`trail`, ADR-0496): its lines are
@@ -200,7 +200,7 @@ pub struct ResultRow {
     pub withheld: u64,
     /// What the window showed after a command that acts, one that waits and one that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown: Option<Shown>,
+    pub shown: Option<WindowEvidence>,
 }
 
 /// A command's failure as a trace keeps it.

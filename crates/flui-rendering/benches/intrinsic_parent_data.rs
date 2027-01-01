@@ -46,7 +46,7 @@
 // Bench harness, not public API; `criterion_group!` generates the
 // undocumentable entry fn.
 
-mod helpers;
+mod trees;
 
 use flui_rendering::layout::Mounted;
 use std::hint::black_box;

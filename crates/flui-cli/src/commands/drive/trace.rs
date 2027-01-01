@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::agent::drive_session;
 use crate::build::platform::BuildUnit;
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 

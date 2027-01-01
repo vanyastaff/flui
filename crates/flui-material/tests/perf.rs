@@ -47,7 +47,7 @@ use flui_testing::control_cost::{
     ControlCost, control_alone_under, control_over_text, control_over_text_under,
 };
 use flui_testing::heap::{CountingAllocator, assert_rounds_plateau};
-use flui_testing::perf::{Baselines, Cost, Held};
+use flui_testing::perf::{BaselineHold, Baselines, Cost};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -81,7 +81,7 @@ fn baselines() -> Baselines {
 
 /// `cost` held to this catalog's baseline file as `scenario`; the hold is
 /// kept to the end of the test, so a bless waits for its assertions.
-fn held_to_baseline(scenario: &str, cost: ControlCost) -> (ControlCost, Held) {
+fn held_to_baseline(scenario: &str, cost: ControlCost) -> (ControlCost, BaselineHold) {
     let held = baselines().hold(scenario, &cost.counts());
     (cost, held)
 }

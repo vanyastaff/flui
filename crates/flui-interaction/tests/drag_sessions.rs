@@ -35,13 +35,13 @@ use flui_interaction::{
 };
 use flui_platform::input::pointer::PressId;
 use flui_platform::input::pointer::{PenTool, PointerSource};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{
+    DragRequestError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+};
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationIndex,
     TransferActions, TransferCompleter, TransferError, TransferFormat, TransferLimits,
     TransferPayload, TransferRequest,
-};
-use flui_platform::transfer::drag::{
-    DragRequestError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
 use flui_platform::{
     DragDropEvent, EventTime, PlatformWindow, Unsupported, UnsupportedReason, WindowId,
@@ -438,12 +438,11 @@ impl Fixture {
 
     /// An OS offer of plain text, as another application would make it.
     fn text_offer(&self) -> DataTransferOffer {
-        let representations: Arc<[_]> = Arc::from(vec![
-            flui_platform::transfer::data::RepresentationDescriptor {
+        let representations: Arc<[_]> =
+            Arc::from(vec![flui_platform::transfer::RepresentationDescriptor {
                 format: TransferFormat::Text,
                 declared_len: None,
-            },
-        ]);
+            }]);
         DataTransferOffer::new(self.mint(), representations)
     }
 

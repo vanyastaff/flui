@@ -12,7 +12,7 @@
   `Localizations::message_packs` or `WidgetsApp::message_packs`. Plural forms are CLDR's and
   numbers are written with the user's digits and region, through ICU4X.
 - **`flui-widgets`**: `WidgetsMessages`, the strings of FLUI's own widgets, in English.
-  `Localized` is a label that is a message or a literal (`ActivityIndicator::label`,
+  `LocalizedLabel` is a label that is a message or a literal (`ActivityIndicator::label`,
   `Shimmer::label`, the material progress indicators).
 - **`flui-platform`**: `LanguageList`, the one reader of `FLUI_APP_LANGUAGES`;
   `Locale::same_language`, `Locale::is_preferred_tag` and `Locale::unicode_keyword`;

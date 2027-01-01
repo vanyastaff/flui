@@ -4,15 +4,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_foundation::Retired;
+use flui_foundation::RetiredStack;
 
-fn taken<T>(retired: &mut Retired<T>) -> Vec<T> {
+fn taken<T>(retired: &mut RetiredStack<T>) -> Vec<T> {
     std::iter::from_fn(|| retired.take_newest()).collect()
 }
 
 #[test]
 fn the_newest_goes_first_and_a_late_group_counts_as_the_oldest_of_its_pass() {
-    let mut retired = Retired::new();
+    let mut retired = RetiredStack::new();
     // A pass with nothing late, whose values still wait when the next one begins.
     retired.append(&mut vec!["first a", "first b"]);
     let end = retired.mark();
@@ -41,7 +41,7 @@ fn the_newest_goes_first_and_a_late_group_counts_as_the_oldest_of_its_pass() {
 /// Values taken in the middle of a pass leave the late group its place before what is left.
 #[test]
 fn a_late_group_keeps_its_place_when_values_were_taken_before_it() {
-    let mut retired = Retired::new();
+    let mut retired = RetiredStack::new();
     retired.append(&mut vec!["old", "older pass"]);
     let end = retired.mark();
     retired.end_pass(end);
@@ -57,7 +57,7 @@ fn a_late_group_keeps_its_place_when_values_were_taken_before_it() {
 /// A mark from before the last pass ended takes no value of that pass along.
 #[test]
 fn a_mark_of_an_earlier_pass_moves_nothing_of_it() {
-    let mut retired = Retired::new();
+    let mut retired = RetiredStack::new();
     let stale = retired.mark();
     retired.append(&mut vec!["leaf", "parent"]);
     let end = retired.mark();
@@ -82,7 +82,7 @@ impl Drop for Told {
 #[test]
 fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
     let log = Rc::default();
-    let mut retired = Retired::new();
+    let mut retired = RetiredStack::new();
     for name in ["oldest", "panics", "panics", "newest"] {
         retired.push(Told(name, Rc::clone(&log)));
     }
@@ -94,7 +94,7 @@ fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
 /// A late group longer than a page, over several pages, takes its place as a short one does.
 #[test]
 fn a_late_group_of_many_pages_counts_as_the_oldest_of_its_pass() {
-    let mut retired = Retired::new();
+    let mut retired = RetiredStack::new();
     retired.append(&mut (0..100).collect());
     let end = retired.mark();
     retired.end_pass(end);

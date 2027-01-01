@@ -230,7 +230,7 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
-    /// A held frame is not its golden (`Settled::golden`, feature
+    /// A held frame is not its golden (`StillFrame::golden`, feature
     /// `golden`): it differs from its reference, could not be drawn, or the run requires goldens
     /// and could not verify it.
     #[non_exhaustive]
@@ -241,7 +241,7 @@ pub enum TestError {
         diagnosis: Box<Diagnosis>,
     },
     /// A held frame's elements are not where the file has them, or there is no such file
-    /// (`Settled::expect_layout`).
+    /// (`StillFrame::expect_layout`).
     #[non_exhaustive]
     Layout {
         /// What moved, or what is wrong with the file.

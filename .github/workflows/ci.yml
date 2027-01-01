@@ -359,7 +359,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          twins='crates/flui-native/src/window/apple/macos/ext.rs crates/flui-hot-reload/src/host.rs'
+          twins='crates/flui-native/src/window/apple/macos/appkit_window.rs crates/flui-hot-reload/src/host.rs'
           fence=$(printf '\x60\x60\x60compile_fail')
           found=$(git grep -n -E "^\s*//[/!]\s*${fence}|doc = \"${fence}" -- '*.rs' ':!**/tests/**' \
             | grep -v -E "cfg_attr\(not\(feature = \"[^\"]+\"\), doc = \"${fence}" \

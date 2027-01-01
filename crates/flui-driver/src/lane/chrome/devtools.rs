@@ -97,7 +97,7 @@ impl Failure {
         match self {
             Self::Refused(why) => lane(format!("the browser refused `{method}`: {why}")),
             Self::Timeout => Error::Timeout {
-                awaited: crate::error::Awaited::Host,
+                awaited: crate::error::AwaitedCondition::Host,
                 effect: None,
                 message: format!("the browser did not answer `{method}` in time"),
                 retry: flui_protocol::error::Retry::Soon,

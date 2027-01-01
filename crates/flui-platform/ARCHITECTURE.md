@@ -15,7 +15,7 @@ this one path (ADR-0151 §9).
 - **No logging.** A condition the contract meets is the caller's outcome, never a
   log line the contract decides on (ADR-0151 §7): a refusal is an error the
   function returns, a bound applied to untrusted input returns its count
-  beside the value for the host that bounds to report (`Opened::bounded`), and
+  beside the value for the host that bounds to report (`OpenedItems::bounded`), and
   an edit refused in a text-store grant that runs after its request returned
   goes to the reporter the caller handed in (`commit_composition_in_place`,
   `project_ime_event`). `tracing` is in this crate's `reach-forbid`; the one path to
@@ -61,7 +61,7 @@ this one path (ADR-0151 §9).
   `window::os_options`), `input` (`PlatformInput`, `input::pointer`,
   `input::keyboard`, `input::capabilities`, `input::regions`,
   `EventTime`), `text` (`PlatformTextInput`, `ImeEvent`, `text::store`),
-  `transfer` (the clipboard's vocabulary, `transfer::data`,
+  `transfer` (the clipboard's vocabulary, what a drag and a clipboard carry,
   `transfer::drag`), `preferences` (with the locale and the regional
   formats), `haptics` (with the tier-1 `HapticFeedback`), `display`,
   `capability` and `notice`, beside the modules that are not an area. The

@@ -598,7 +598,7 @@ fn a_swipe_takes_its_room_in_each_direction() {
 #[test]
 #[cfg(feature = "serde")]
 fn a_gestures_play_bound_counts_what_its_parameters_play() {
-    use flui_protocol::method::Addressed;
+    use flui_protocol::method::TargetsWindow;
     use std::time::Duration;
     let target = serde_json::json!({ "element": "w3/e9" });
     let swipe = |distance: f64, velocity: f64| {

@@ -97,7 +97,7 @@ authoritative when both changed the text, and its rule is a pure function tested
       text it holds raced the input method: if it only moved the selection, the view keeps its
       text (`Install::Keep`) and the owner still replays the edit; if it changed the text, the view
       takes it and restarts, and `Ledger::replay` drops the edit made before it
-      (`Replayed::Stale`); otherwise the view takes it and restarts the input method only when it
+      (`EditReplay::Stale`); otherwise the view takes it and restarts the input method only when it
       ends the composition or changes the composed text, and is told the rest (`updateSelection`,
       and `updateExtractedText` to an input method that monitors it);
    3. the view's editor takes it (`focusEditor`, `pushState`), and only then the mirror

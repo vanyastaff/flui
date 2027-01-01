@@ -33,15 +33,15 @@ mod config;
 mod grid;
 mod list;
 mod moves;
+mod reorder;
 mod row;
 mod session;
 mod steps;
-mod types;
 
 #[cfg(doc)]
 use flui_interaction::drag::DragReach;
 pub use grid::{ReorderableGrid, ReorderableGridState};
 pub use list::{ReorderableList, ReorderableListState};
-pub use types::{
+pub use reorder::{
     Reorder, ReorderCause, ReorderHandles, ReorderIntent, ReorderPreview, ReorderableItem,
 };

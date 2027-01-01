@@ -279,18 +279,13 @@ fn a_resize_offers_the_view_each_size_on_the_way() {
     t.finish();
 }
 
-/// `TestPlatform` surfaces display scale, insets, keyboard motion, occlusion,
-/// execution state, system notices, cursor/clipboard/primary-selection access,
-/// and window close on the scenario tester.
+/// Display scale, insets and a moving keyboard set through `TestPlatform` reach
+/// the `MediaQuery` of the mounted view.
 #[test]
-fn test_platform_delivers_scale_insets_keyboard_occlusion_notices_and_close() {
+fn platform_scale_insets_and_keyboard_reach_media_query() {
     use std::time::Duration;
 
-    use flui_platform::{
-        Cursor, CursorIcon, InsetCurve, KeyboardPlacement, MemoryPressureLevel, SystemNotice,
-        WindowExecutionState, WindowInsets,
-    };
-    use flui_view::CloseReason;
+    use flui_platform::{InsetCurve, KeyboardPlacement, WindowInsets};
 
     #[derive(Clone, StatelessView)]
     struct LatestMedia {
@@ -338,6 +333,19 @@ fn test_platform_delivers_scale_insets_keyboard_occlusion_notices_and_close() {
         mq.view_insets.bottom
     );
 
+    t.finish();
+}
+
+/// A window goes through occlusion, suspension and system notices and stays open
+/// until it is asked to close.
+#[test]
+fn window_survives_occlusion_suspension_and_notices_until_closed() {
+    use flui_platform::{
+        Cursor, CursorIcon, MemoryPressureLevel, SystemNotice, WindowExecutionState,
+    };
+    use flui_view::CloseReason;
+
+    let mut t = Tester::mount(SizedBox::new(40.0, 40.0));
     // Occlusion, execution state, and system notices deliver cleanly.
     t.platform()
         .set_window_occluded(true)

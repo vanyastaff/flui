@@ -118,7 +118,7 @@ impl OverlayEntryId {
 struct EntryInner {
     id: OverlayEntryId,
 
-    builder: crate::support::retirement::Terminal<OverlayBuilder>,
+    builder: crate::retirement::Terminal<OverlayBuilder>,
 
     /// Published by the entry's `ViewState` in `init_state`, cleared in
     /// `dispose`. `None` before mount and after unmount, which makes
@@ -157,7 +157,7 @@ struct EntryInner {
 impl Drop for EntryInner {
     fn drop(&mut self) {
         let builder = self.builder.withdraw();
-        let rebuild = crate::support::retirement::Terminal::new(self.rebuild.get_mut().take());
+        let rebuild = crate::retirement::Terminal::new(self.rebuild.get_mut().take());
         self.overlay.get_mut().take();
         drop(builder);
         drop(rebuild);
@@ -229,7 +229,7 @@ impl OverlayEntry {
         Self {
             inner: Rc::new(EntryInner {
                 id,
-                builder: crate::support::retirement::Terminal::new(Rc::new(builder)),
+                builder: crate::retirement::Terminal::new(Rc::new(builder)),
                 rebuild: RefCell::new(None),
                 opaque: Cell::new(false),
                 maintain_state: Cell::new(false),

@@ -5,7 +5,7 @@
 //!
 //! - the capability traits [`PlatformTextInput`], [`PlatformHaptics`](haptics::PlatformHaptics) and
 //!   the data-transfer transport
-//!   ([`transfer::data::DragTransport`], ADR-0312);
+//!   ([`transfer::DragTransport`], ADR-0312);
 //! - the display vocabulary: [`DisplaySnapshot`], [`DisplayDescription`], the opaque
 //!   [`DisplayId`] a [`DisplayRegistry`] issues, the validated
 //!   [`RefreshPeriod`] (ADR-0236), and each display's colour profile
@@ -166,7 +166,7 @@ pub mod window;
 /// where a window says one may go, and what a window is asked of one.
 pub mod popup {
     pub use crate::window::popup::{
-        Corner, NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand,
+        Corner, NoFit, PlacedPopup, PlacementAlignment, PlacementSide, PopupArea, PopupCommand,
         PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow,
         PopupSurface, PopupSurfaceChange, Positioner, ShownPopups, WorkAreas,
     };
@@ -195,8 +195,8 @@ pub use notice::{
     SessionEndPhase, SessionEndRequest, SessionEndSupport, SystemNotice,
 };
 pub use opened::{
-    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OPEN_LINK_ACTION, OpenTarget, Opened, OpenedFile,
-    OpenedOverflow,
+    Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OPEN_LINK_ACTION, OpenTarget, OpenedFile,
+    OpenedItems, OpenedOverflow,
 };
 pub use owner_wait::OwnerWait;
 pub use preferences::language_list::LanguageList;
@@ -214,7 +214,7 @@ pub use preferences::{
 };
 pub use storage::{
     AppDataDir, CopiedAside, InvalidAppDataDir, Storage, StorageError, StorageFuture, StorageName,
-    Stored, StoredVersion, StoredVersionBuilder, WriteMode,
+    StoredValue, StoredVersion, StoredVersionBuilder, WriteMode,
 };
 pub use system_chrome::{PlatformSystemChrome, SystemBar, SystemUiOverlayStyle};
 pub use system_failure::{BrowserException, SystemFailure};
@@ -224,7 +224,7 @@ pub use system_navigation::{
 pub use target_platform::TargetPlatform;
 pub use text::ime::ImeEvent;
 pub use text::input::PlatformTextInput;
-pub use told::Told;
+pub use told::EngineFact;
 pub use transfer::clipboard::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
     ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,

@@ -36,12 +36,12 @@ use super::keys::KeyStep;
 use super::order::ReadingOrder;
 use super::shown::LaidParagraph;
 use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
+use crate::command_modifiers::command_modifiers;
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
-use crate::support::command_modifiers;
 use crate::surface_point::surface_point_in_root;
 use crate::text::editable_text::is_apple;
 use flui_view::environment::GesturePolicy;

@@ -68,7 +68,7 @@ fn build_owners_have_isolated_focus_managers() {
 // ============================================================================
 
 #[test]
-fn test_build_scope_processes_in_depth_order() {
+fn build_scope_goes_from_parents_to_children() {
     let mut owner = BuildOwner::new();
     let mut tree = ElementTree::new();
 

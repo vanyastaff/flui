@@ -23,7 +23,7 @@ use std::sync::Arc;
 use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten,
-    transfer::data::{Mime, TransferLimits, TransferPayload},
+    transfer::{Mime, TransferLimits, TransferPayload},
 };
 use windows::Win32::{
     Foundation::{ERROR_TIMEOUT, GlobalFree, HANDLE, HGLOBAL, HWND},

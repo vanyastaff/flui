@@ -37,8 +37,8 @@ use flui_protocol::overlay::Diagnostics;
 
 use super::launch;
 use crate::build::rustflags;
-use crate::build::util::cargo_config;
-use crate::build::util::cargo_messages::BuiltLibrary;
+use crate::build::toolchain::cargo_config;
+use crate::build::toolchain::cargo_messages::BuiltLibrary;
 use crate::interrupt::Stop;
 
 pub(crate) mod image_compile;

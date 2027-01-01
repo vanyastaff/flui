@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions, FillAndBorder};
 use flui_painting::{LiveValue, PaintValue};
@@ -107,7 +107,7 @@ impl Inspect for RenderDecoratedBox {
         )]
         out.value(
             "decoration",
-            Value::Debug(Untyped::new(&*self.decoration())),
+            Value::Debug(DebugField::new(&*self.decoration())),
         );
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);

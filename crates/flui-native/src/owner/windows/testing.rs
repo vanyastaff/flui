@@ -12,11 +12,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use flui_foundation::geometry::Point;
 use flui_foundation::{DataTransferId, PopupId};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, NullDragTransport, RepresentationIndex,
     TransferLimits, TransferRequest,
 };
-use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences};
 
 use super::broadcast::Subscriber;

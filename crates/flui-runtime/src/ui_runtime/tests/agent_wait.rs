@@ -231,7 +231,7 @@ fn a_parked_wait_is_not_a_reason_the_window_has_not_settled() {
         .clock()
         .now();
     let gathered = || {
-        let mut unsettled = crate::settledness::Unsettled::new(now);
+        let mut unsettled = crate::settledness::UnsettledCauses::new(now);
         ui_runtime.unsettled(&mut unsettled);
         unsettled
     };

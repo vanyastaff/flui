@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::app_id::executable_class;
 use crate::build::app_icon::ScaledSide;
 use crate::build::platform::AppBundle;
-use crate::build::util::xml::xml_escape;
+use crate::build::xml::xml_escape;
 use crate::declarations::Declarations;
 
 /// The icon a launcher shows, among the sizes staged.
@@ -289,7 +289,7 @@ mod tests {
         // The entry shows the display name `flui.toml` declares.
         let mut shown = bundle;
         shown.display_name =
-            Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
+            Some(crate::project_names::DisplayName::try_new("My Notes").expect("a display name"));
         let written =
             stage(entry_only.path(), &shown, "notes", &web_only).expect("the entry is written");
         let entry = std::fs::read_to_string(&written[0]).expect("the entry");

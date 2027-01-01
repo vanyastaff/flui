@@ -97,8 +97,8 @@ use flui_platform::PlatformInput;
 use flui_testing::backend_conformance::HostInput;
 use flui_testing::backend_conformance::{
     BackendUnderTest, ClockProfile, CompositionStep, ContactAction, ContactStep, KeyStep, PanStep,
-    PinchChange, PinchStep, Recorded, RecordingReplay, RowOutcome, Stamp, Step, StepKey, StepPhase,
-    TextInputPath, assert_backend_conforms, run_backend_conformance,
+    PinchChange, PinchStep, RecordedJournalEntry, RecordingReplay, RowOutcome, Stamp, Step,
+    StepKey, StepPhase, TextInputPath, assert_backend_conforms, run_backend_conformance,
 };
 
 const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
@@ -1273,7 +1273,7 @@ impl BackendUnderTest for SharedAssembly {
         self.ime.focus(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         journal_and_replay(self.profile.journal, self.fault, session)
     }
 }
@@ -1407,7 +1407,7 @@ impl BackendUnderTest for Headless {
         self.assembly.focus_text_store(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         self.assembly.replay_recording(session)
     }
 }
@@ -1495,7 +1495,7 @@ impl BackendUnderTest for Win32Window {
         self.assembly.focus_text_store(store)
     }
 
-    fn replay_recording(&mut self, _session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, _session: &[RecordedJournalEntry]) -> RecordingReplay {
         RecordingReplay::NotDriven(REAL_WINDOW_NOT_DRIVEN)
     }
 }
@@ -1520,7 +1520,7 @@ const RECORDING_ROWS: [&str; 4] = [
 fn journal_and_replay(
     backend: Backend,
     fault: Option<Fault>,
-    session: &[Recorded],
+    session: &[RecordedJournalEntry],
 ) -> RecordingReplay {
     #[cfg(debug_assertions)]
     {
@@ -1783,7 +1783,7 @@ impl BackendUnderTest for X11Decoder {
         self.ime.focus(store)
     }
 
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay {
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay {
         journal_and_replay(Backend::X11, None, session)
     }
 

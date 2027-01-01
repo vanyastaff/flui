@@ -68,7 +68,7 @@ impl ReleasedContents {
     /// builders and composited-layer updates write into them instead of
     /// allocating. Call it with no borrow held.
     #[must_use = "the emptied buffers go back to the owner through `restock`"]
-    pub fn reclaim(self) -> Reclaimed {
+    pub fn reclaim(self) -> SpareStorage {
         let Self {
             contents,
             versions,
@@ -76,10 +76,10 @@ impl ReleasedContents {
             chunks,
             spares,
         } = self;
-        let mut reclaimed = Reclaimed {
+        let mut reclaimed = SpareStorage {
             chunks,
             contents: spares,
-            ..Reclaimed::default()
+            ..SpareStorage::default()
         };
         // A content's destructors are a caller's, and one that panics keeps no other
         // content from being let go: the first failure goes on once all are.
@@ -114,7 +114,7 @@ impl ReleasedContents {
 /// nodes, contents and chunks that hold no value of the scene, so dropping
 /// them runs no other code.
 #[derive(Debug, Default)]
-pub struct Reclaimed {
+pub struct SpareStorage {
     pub(super) versions: VersionSpares,
     pub(super) contents: Vec<Arc<BoundaryContent>>,
     pub(super) chunks: Vec<Arc<Chunk>>,
@@ -123,7 +123,7 @@ pub struct Reclaimed {
 /// An applied patch: the new version's id and what the owner let go of.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Applied {
+pub struct AppliedPatch {
     /// The version the patch made current.
     pub id: SceneVersionId,
     /// The version it replaced and the contents a fold of the pending log

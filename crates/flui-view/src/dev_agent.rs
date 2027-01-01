@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_foundation::trail::Trail;
 use flui_protocol::events::Event;
-use flui_protocol::method::{Addressed, WindowMethod};
+use flui_protocol::method::{TargetsWindow, WindowMethod};
 use flui_protocol::session::{ClientRole, WindowHolds};
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, tree::WindowId,

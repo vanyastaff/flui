@@ -380,7 +380,7 @@ pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, De
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
-impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled; }
+impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> SettleOutcome; }
 ```
 
 - Inline (§10), `FrameSink::submit` runs the executor's turn and answers the frame's own verdict,

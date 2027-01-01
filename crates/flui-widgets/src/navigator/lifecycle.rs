@@ -21,7 +21,7 @@
 //!   a later turn of the event loop. FLUI's unmount is synchronous, so `Dispose`
 //!   is terminal and `disposing` is never observed inside the flush.
 
-pub(crate) use crate::support::retirement::{
+pub(crate) use crate::retirement::{
     RetiredMap, RetiredValues, Terminal, TerminalMap, TerminalVec, retire_values,
 };
 

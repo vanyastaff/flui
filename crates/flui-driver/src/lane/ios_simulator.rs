@@ -143,7 +143,7 @@ impl SimulatorApp {
 /// leaves the token out.
 #[cfg(unix)]
 #[derive(Clone)]
-pub struct Started {
+pub struct StartedApp {
     /// The Unix socket the app binds, on the host's file system.
     pub endpoint: crate::Endpoint,
     /// The launch token.
@@ -153,9 +153,9 @@ pub struct Started {
 }
 
 #[cfg(unix)]
-impl std::fmt::Debug for Started {
+impl std::fmt::Debug for StartedApp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Started")
+        f.debug_struct("StartedApp")
             .field("endpoint", &self.endpoint)
             .field("token", &"<redacted>")
             .field("pid", &self.pid)
@@ -387,7 +387,7 @@ impl IosSimulatorLane {
     /// [`Error::InvalidArgument`] for an app of another bundle than the lane's; the Simulator's
     /// failure to install or launch it.
     #[cfg(unix)]
-    pub fn start(&mut self, app: &SimulatorApp) -> Result<Started> {
+    pub fn start(&mut self, app: &SimulatorApp) -> Result<StartedApp> {
         use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 
         if app.bundle != self.bundle {
@@ -427,7 +427,7 @@ impl IosSimulatorLane {
         // its end whatever comes next.
         self.app_started = true;
         let launched = checked(self.xcrun.as_mut(), &launch, SMALL, LAUNCH)?;
-        Ok(Started {
+        Ok(StartedApp {
             endpoint: crate::Endpoint::Local(address),
             token,
             pid: device::parse_launched(&launched.text(), &self.bundle),

@@ -946,7 +946,7 @@ pub(super) struct RouterRetiredValues<T>(pub(super) Vec<T>);
 
 impl<T> Drop for RouterRetiredValues<T> {
     fn drop(&mut self) {
-        crate::support::retirement::retire_values(std::mem::take(&mut self.0));
+        crate::retirement::retire_values(std::mem::take(&mut self.0));
     }
 }
 

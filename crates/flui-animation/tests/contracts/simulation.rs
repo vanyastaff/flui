@@ -146,14 +146,14 @@ fn rests_when_the_remaining_glide_is_within_distance() {
 // --- bounds -------------------------------------------------------------------
 
 #[test]
-fn unordered() {
+fn bounds_out_of_order_are_refused() {
     assert_eq!(
         SimulationBounds::try_new(1.0, 0.0),
         Err(SimulationError::InvalidBounds { min: 1.0, max: 0.0 })
     );
 }
 #[test]
-fn not_finite() {
+fn non_finite_bounds_are_refused() {
     for (min, max) in [
         (f64::NAN, 1.0),
         (0.0, f64::NAN),
@@ -282,7 +282,7 @@ fn outside_the_range_springs_back() {
 // --- tolerance ----------------------------------------------------------------
 
 #[test]
-fn valid_tolerances() {
+fn positive_finite_tolerances_are_accepted() {
     assert!(Tolerance::try_new(1e-3, SpeedLimit::AtMost(1e-3)).is_ok());
     assert!(Tolerance::try_new(0.5, SpeedLimit::Derived).is_ok());
     assert_eq!(
@@ -306,7 +306,7 @@ fn valid_tolerances() {
     );
 }
 #[test]
-fn refused_tolerances() {
+fn zero_negative_or_non_finite_tolerances_are_refused() {
     for (distance, velocity) in [
         (f64::NAN, 1.0),
         (0.0, 1.0),

@@ -132,7 +132,7 @@ mod tests {
 
     use flui_foundation::sync::CrossThreadMutex;
 
-    use flui_platform::capability::{Abandoned, Completion};
+    use flui_platform::capability::{AbandonedReason, Completion};
 
     use super::{LaneSecrets, SecretStore, blocking};
     use crate::lane::{Lane, MAX_WAITING};
@@ -192,7 +192,7 @@ mod tests {
         completion
     }
 
-    fn text(read: Result<SecretRead, Abandoned>) -> Option<String> {
+    fn text(read: Result<SecretRead, AbandonedReason>) -> Option<String> {
         let secret = read.expect("answered").expect("read")?;
         secret.expose_str().map(str::to_owned)
     }
@@ -239,13 +239,13 @@ mod tests {
         let waiting: Vec<_> = (0..MAX_WAITING)
             .map(|_| read(&owner, &secrets, NAME))
             .collect();
-        let refused = |answer: Result<SecretRead, Abandoned>| matches!(answer, Ok(Err(SecretError::Unsupported(why))) if why.is_retryable());
+        let refused = |answer: Result<SecretRead, AbandonedReason>| matches!(answer, Ok(Err(SecretError::Unsupported(why))) if why.is_retryable());
         assert!(refused(owner.settle(read(&owner, &secrets, NAME))));
 
         go.send(()).expect("the lane waits");
         assert!(matches!(
             owner.settle(broken),
-            Err(Abandoned::ProviderDropped)
+            Err(AbandonedReason::ProviderDropped)
         ));
         for one in waiting {
             assert!(refused(owner.settle(one)));

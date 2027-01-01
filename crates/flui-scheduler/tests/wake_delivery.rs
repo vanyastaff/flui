@@ -430,12 +430,12 @@ mod reentrant_hook_replacement_delivers_the_current_hook_after_failure {
     use super::*;
 
     #[test]
-    fn scheduler() {
+    fn hook_replaced_in_a_failing_scheduler_wake() {
         assert_reentrant_hook_replacement_after_failure(false);
     }
 
     #[test]
-    fn driver() {
+    fn hook_replaced_in_a_failing_driver_wake() {
         assert_reentrant_hook_replacement_after_failure(true);
     }
 }

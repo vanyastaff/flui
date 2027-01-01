@@ -167,7 +167,7 @@ const fn underscored(byte: u8) -> u8 {
 /// What ran.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Ran {
+pub enum TrailStep {
     /// A callback given to a widget, or a closure the application opened a write with, was about to
     /// run.
     Handler {
@@ -198,7 +198,7 @@ pub enum Ran {
     },
 }
 
-impl Ran {
+impl TrailStep {
     /// Whether what ran at `place` is the framework's own code, not the application's.
     #[must_use]
     pub fn is_framework(&self, place: Option<&Place>) -> bool {
@@ -213,7 +213,7 @@ impl Ran {
 }
 
 /// As a line for a person: `handler marks::Counter::build::{{closure}}`, `write, 1 reader`.
-impl fmt::Display for Ran {
+impl fmt::Display for TrailStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Handler { function } => write!(f, "handler {function}"),
@@ -239,7 +239,7 @@ pub struct Entry {
     /// Where in the source.
     pub place: Option<Place>,
     /// What ran.
-    pub ran: Ran,
+    pub ran: TrailStep,
 }
 
 impl Entry {
@@ -348,7 +348,7 @@ impl Trail {
     }
 
     /// Add what `ran` at `place`, in `window` where one is known.
-    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, ran: Ran) {
+    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, ran: TrailStep) {
         let mut journal = self.0.journal.lock();
         journal.last = journal.last.saturating_add(1);
         let entry = Entry {
@@ -456,7 +456,7 @@ impl WindowTrail {
     }
 
     /// Add what `ran` in the window at `site`.
-    pub fn add(&self, site: CreationSite, ran: Ran) {
+    pub fn add(&self, site: CreationSite, ran: TrailStep) {
         self.trail.add(Some(self.window), Place::of(site), ran);
     }
 
@@ -580,8 +580,8 @@ mod tests {
 
     use super::*;
 
-    fn handler(function: &'static str) -> Ran {
-        Ran::Handler { function }
+    fn handler(function: &'static str) -> TrailStep {
+        TrailStep::Handler { function }
     }
 
     fn all(since: u64, max_entries: usize) -> Query {
@@ -594,7 +594,7 @@ mod tests {
         }
     }
 
-    fn seen(reading: &Reading) -> Vec<(u64, u64, &Ran)> {
+    fn seen(reading: &Reading) -> Vec<(u64, u64, &TrailStep)> {
         let entries = reading.entries.iter();
         entries.map(|one| (one.seq, one.times, &one.ran)).collect()
     }
@@ -603,7 +603,7 @@ mod tests {
     fn alike_entries_are_one_where_they_last_ran_and_the_last_number_is_the_next_since() {
         let trail = Trail::new();
         let (start, step, end) = (handler("start"), handler("step"), handler("end"));
-        let write = Ran::Write { readers: 1 };
+        let write = TrailStep::Write { readers: 1 };
         for ran in [&start, &step, &write, &step, &write, &end] {
             trail.add(None, None, ran.clone());
         }
@@ -640,7 +640,7 @@ mod tests {
     fn a_window_reads_its_own_entries_and_those_of_none() {
         let trail = Trail::new();
         let (first, second) = (PresentationId::new(1), PresentationId::new(2));
-        let mark = Ran::Mark {
+        let mark = TrailStep::Mark {
             text: "here".into(),
         };
         trail.add(Some(first), None, handler("first"));

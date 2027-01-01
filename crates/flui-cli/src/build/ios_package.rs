@@ -606,7 +606,7 @@ fn application_base_plist(
 }
 fn validate_bundle(bundle: &crate::build::AppBundle) -> BuildResult<()> {
     if bundle.name.is_empty()
-        || !crate::build::util::xml::is_xml_name_text(&bundle.name)
+        || !crate::build::xml::is_xml_name_text(&bundle.name)
         || bundle.name.contains(['/', '\\'])
         || !matches!(
             Path::new(&bundle.name)
@@ -709,7 +709,7 @@ mod tests {
     fn info_plist_states_the_build_number_and_the_display_name() {
         let mut bundle = crate::build::AppBundle::new("notes", "com.example.notes".to_owned());
         bundle.display_name =
-            Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
+            Some(crate::project_names::DisplayName::try_new("My Notes").expect("a display name"));
         bundle.build =
             Some(crate::build::app_version::BuildNumber::try_new(17).expect("a build number"));
         let numbers = numbers_of(&bundle, "1.4.0-beta.2");
@@ -873,7 +873,7 @@ mod tests {
     fn the_info_plist_matches_its_golden() {
         let mut bundle = crate::build::AppBundle::new("Notes", "com.example.notes".to_owned());
         bundle.display_name =
-            Some(crate::types::DisplayName::try_new("My Notes").expect("a display name"));
+            Some(crate::project_names::DisplayName::try_new("My Notes").expect("a display name"));
         bundle.build =
             Some(crate::build::app_version::BuildNumber::try_new(17).expect("a build number"));
         bundle.languages = Some(

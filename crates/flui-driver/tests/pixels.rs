@@ -19,7 +19,9 @@ use flui_driver::protocol::window::{Pixels, Screenshot, ScreenshotParams};
 use flui_driver::references::answer;
 use flui_driver::testing::references::{Scene, as_test};
 use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
-use flui_driver::{Awaited, Driver, Error, Interrupt, Isolation, Launch, Locator, TextMatch};
+use flui_driver::{
+    AwaitedCondition, Driver, Error, Interrupt, Isolation, Launch, Locator, TextMatch,
+};
 use flui_foundation::testing::references::{BLESS, LOG, REQUIRE, ReferenceRun};
 
 use serde_json::{Value, json};
@@ -689,7 +691,7 @@ fn a_mask_hides_a_changing_clock() {
         matches!(
             never,
             Error::Timeout {
-                awaited: Awaited::Host,
+                awaited: AwaitedCondition::Host,
                 ..
             }
         ),

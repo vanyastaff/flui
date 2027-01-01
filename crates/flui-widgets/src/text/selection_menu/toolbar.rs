@@ -27,7 +27,7 @@ use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
-    AnchoredLayout, CustomSingleChildLayout, NoFit, Placed, PlacementArea, PlacementMemory,
+    AnchoredLayout, CustomSingleChildLayout, NoFit, PlacedPopup, PlacementArea, PlacementMemory,
     PlacementSide, PopupPlacement, Positioned, Semantics, SizedBox,
 };
 
@@ -280,7 +280,7 @@ impl SingleChildLayoutDelegate for WatchedLayout {
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        let Placed { offset, side, .. } = self.placed.place_child(size, child_size);
+        let PlacedPopup { offset, side, .. } = self.placed.place_child(size, child_size);
         let anchor = self.placed.anchor();
         let (side, y) = match side {
             PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),

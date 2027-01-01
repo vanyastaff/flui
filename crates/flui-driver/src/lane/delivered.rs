@@ -3,11 +3,11 @@
 //!
 //! The run counts the events: every event the lane took whole, a pause waited out and a move
 //! included, and the failing event where part of it went out. The lane says each input of an
-//! event that reached the device through [`Delivered::send`], whose input's type decides whether
-//! it acts on the app ([`OsInput`]): a keystroke, a button, a click of the wheel do, and a lane's
-//! housekeeping (a keymap change, a wait for the server to settle) does not, so it is never said.
-//! Whether any input acted is whether the run acted; whether one of the failing event's did is
-//! whether that event went out in part. A lane that counts its commands (Android's) says each
+//! event that reached the device through [`DeliveryCount::send`], whose input's type decides
+//! whether it acts on the app ([`OsInput`]): a keystroke, a button, a click of the wheel do, and a
+//! lane's housekeeping (a keymap change, a wait for the server to settle) does not, so it is never
+//! said. Whether any input acted is whether the run acted; whether one of the failing event's did
+//! is whether that event went out in part. A lane that counts its commands (Android's) says each
 //! taken or unanswered, and the effect's detail names both counts.
 
 use flui_protocol::act::{Effect, EffectUnit};
@@ -84,7 +84,7 @@ impl From<SendFailure> for Error {
 
 /// What a run put on the device, counted as the `delivered` module says.
 #[derive(Debug, Default)]
-pub struct Delivered {
+pub struct DeliveryCount {
     /// The events counted as sent: each taken whole, and the failing one where part of it went
     /// out.
     events: u32,
@@ -98,7 +98,7 @@ pub struct Delivered {
     unanswered: u32,
 }
 
-impl Delivered {
+impl DeliveryCount {
     /// Send `input` through `send`, saying it once it reached the device where it acts: when
     /// `send` succeeds, and when it fails after part of the input went out
     /// ([`SendFailure::is_partly_sent`], which the caller reads to record what that part left

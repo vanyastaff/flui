@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 #[cfg(any(apple_host, linux_host, test))]
-use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
 /// How a `file:` URI's path names a file on the host the URI came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +136,7 @@ pub(crate) fn opened_by_urls(
     convention: PathConvention,
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
+) -> OpenedItems {
     let mut links = Vec::new();
     let mut files = Vec::new();
     for url in urls {

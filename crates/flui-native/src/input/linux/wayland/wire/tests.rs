@@ -62,8 +62,8 @@ fn feed(assembly: &mut SeatAssembly, events: &[SeatEvent]) -> Vec<String> {
             event: *event,
         }) {
             let line = match routed {
-                Routed::To(surface, input) => format!("s{} {}", surface.0, describe(&input)),
-                Routed::Everywhere(input) => format!("all {}", describe(&input)),
+                InputRoute::To(surface, input) => format!("s{} {}", surface.0, describe(&input)),
+                InputRoute::Everywhere(input) => format!("all {}", describe(&input)),
             };
             lines.push(line);
         }
@@ -441,7 +441,8 @@ fn a_scroll_carries_the_direction_the_compositor_reports() {
                 time: at(ms),
                 event,
             }) {
-                if let Routed::To(_, PlatformInput::Pointer(PointerEvent::Scroll(scroll))) = routed
+                if let InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Scroll(scroll))) =
+                    routed
                 {
                     out.push(scroll.inversion);
                 }
@@ -981,9 +982,9 @@ fn a_removed_seat_ends_its_pens() {
 #[test]
 fn modifiers_leave_with_the_keyboard() {
     let mut assembly = seated();
-    let modifiers_of_down = |routed: Vec<Routed>| {
+    let modifiers_of_down = |routed: Vec<InputRoute>| {
         routed.into_iter().find_map(|routed| match routed {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(press))) => {
                 Some(press.modifiers)
             }
             _ => None,
@@ -1161,7 +1162,7 @@ fn a_press_keeps_the_serial_it_was_reported_by() {
     for (index, event) in events.into_iter().enumerate() {
         let time = at(10 + u32::try_from(index).expect("few events"));
         for routed in assembly.assemble(SeatWire { time, event }) {
-            let Routed::To(_, input) = routed else {
+            let InputRoute::To(_, input) = routed else {
                 continue;
             };
             let events = match input {
@@ -1211,7 +1212,7 @@ fn the_oldest_press_is_forgotten() {
                 serial,
             });
             presses.extend(input(button).iter().filter_map(|routed| match routed {
-                Routed::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
+                InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Down(down))) => down.press(),
                 _ => None,
             }));
         }
@@ -1266,7 +1267,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
             ),
         ] {
             for routed in send(ms, ev) {
-                if let Routed::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
+                if let InputRoute::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
                     routed
                 {
                     phases.push((surface, pz.phase));
@@ -1311,7 +1312,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let pz: Vec<_> = cross_pinch
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::PanZoom(p))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::PanZoom(p))) => {
                     Some((s, matches!(p.phase, PanZoomPhase::Cancelled)))
                 }
                 _ => None,
@@ -1348,7 +1349,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let sw: Vec<_> = cross_swipe
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadSwipe(ev))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::TouchpadSwipe(ev))) => {
                     Some((s, ev.phase))
                 }
                 _ => None,
@@ -1368,7 +1369,7 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         let hd: Vec<_> = cross_hold
             .into_iter()
             .filter_map(|r| match r {
-                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadHold(ev))) => {
+                InputRoute::To(s, PlatformInput::Pointer(PointerEvent::TouchpadHold(ev))) => {
                     Some((s, ev.phase))
                 }
                 _ => None,
@@ -1410,7 +1411,7 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let reenter_moves: Vec<_> = reenter
         .iter()
         .filter_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
             _ => None,
         })
         .collect();
@@ -1435,7 +1436,7 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let gone_moves: Vec<_> = after_gone
         .iter()
         .filter_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
             _ => None,
         })
         .collect();
@@ -1470,7 +1471,7 @@ fn tablet_tool_distance_decodes_and_clamps_overshoot() {
     let mid_dist = mid
         .iter()
         .find_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
                 .current()
                 .hover_distance
                 .map(flui_platform::input::pointer::HoverDistance::get),
@@ -1486,7 +1487,7 @@ fn tablet_tool_distance_decodes_and_clamps_overshoot() {
     let max_dist = clamped
         .iter()
         .find_map(|r| match r {
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+            InputRoute::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
                 .current()
                 .hover_distance
                 .map(flui_platform::input::pointer::HoverDistance::get),

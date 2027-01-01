@@ -99,7 +99,7 @@ mod tests {
     /// A write counts its text and every payload beside it.
     #[test]
     fn a_write_counts_every_format_it_carries() {
-        use flui_platform::transfer::data::TransferPayload;
+        use flui_platform::transfer::TransferPayload;
         let queued = QueuedBytes::default();
         let write = ClipboardWrite::text("four").with(TransferPayload::Html("<b>".to_owned()));
         let _reserved = queued.reserve(&write).expect("a lone write");

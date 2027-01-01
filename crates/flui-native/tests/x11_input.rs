@@ -1545,11 +1545,11 @@ fn an_xtest_drag_from_the_window_drops_on_another_client() {
     use std::num::NonZeroU64;
 
     use flui_foundation::{DragSessionId, IdMint, UiRuntimeId};
-    use flui_platform::transfer::data::{
-        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-    };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
+        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
     };
 
     park_pointer();
@@ -1656,11 +1656,11 @@ fn an_xtest_escape_cancels_a_drag_after_the_focus_moved() {
     use std::num::NonZeroU64;
 
     use flui_foundation::{DragSessionId, IdMint, UiRuntimeId};
-    use flui_platform::transfer::data::{
-        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-    };
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+    };
+    use flui_platform::transfer::{
+        RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
     };
 
     park_pointer();

@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::xml::xml_escape;
+use crate::build::xml::xml_escape;
 use crate::declarations::Declarations;
 
 /// FLUI's base manifest, with `{{app_name}}`, `{{lib_name}}`, `{{activity}}`,

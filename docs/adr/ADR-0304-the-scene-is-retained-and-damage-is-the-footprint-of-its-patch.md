@@ -298,7 +298,7 @@ pub enum SceneError {
 }
 impl SceneOwner {
     pub fn writer(&mut self) -> SceneWriter<'_>;           // clears the reused operation buffer
-    pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError>;
+    pub fn apply(&mut self, surface: SurfaceKey) -> Result<AppliedPatch, SceneError>;
 }
 pub struct Applied { pub id: SceneVersionId, pub released: ReleasedContents }
 impl SceneWriter<'_> {
@@ -549,10 +549,10 @@ impl SceneOwner {
     pub fn publication(&self) -> ScenePublication;
     pub fn completed(&mut self, rastered: Option<SceneVersionId>) -> ReleasedContents;
     pub fn renew(&mut self, reason: ResyncReason) -> ReleasedContents;
-    pub fn restock(&mut self, reclaimed: Reclaimed);   // what `reclaim` kept, emptied
+    pub fn restock(&mut self, reclaimed: SpareStorage);   // what `reclaim` kept, emptied
 }
 impl ReleasedContents {
-    pub fn reclaim(self) -> Reclaimed;                 // runs the destructors, keeps the buffers
+    pub fn reclaim(self) -> SpareStorage;                 // runs the destructors, keeps the buffers
 }
 // flui-runtime; `surface_size` is unchanged, and `epoch` is the frame's stamp (ADR-0305 §4)
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
@@ -567,7 +567,7 @@ publication's base is `acked` and its damage is the union of the log: `Full(Firs
 base, `Full(SurfaceChanged)` when the log spans two surface keys, since a version applied for another
 key than the one before carries that damage itself. A seventeenth entry folds the two
 oldest into one (the union of their damage, the newer id, the newer contents; the older contents
-go back with the apply's `Applied::released`), counted as `pending_log_folds`: the
+go back with the apply's `AppliedPatch::released`), counted as `pending_log_folds`: the
 damage stays relative to the same base and only over-reports, so a long raster stall costs a larger
 region, never a lost one, and never more than sixteen entries of buffers. `renew` takes a new
 lineage and empties the version, the slots and the

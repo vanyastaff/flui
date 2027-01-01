@@ -199,7 +199,7 @@ pub enum ReloadOutcome<'a> {
     /// application configured that the restart left as the process started it (§4), and
     /// `raised` why a reassemble raised to it (ADR-0394 §2).
     #[non_exhaustive]
-    Restarted { version: CodeVersion, unapplied: Unapplied, raised: Option<RaiseReason> },
+    Restarted { version: CodeVersion, unapplied: UnappliedConfiguration, raised: Option<RaiseReason> },
     /// The restart did not compose an application; the loop has none until the next one does.
     #[non_exhaustive]
     RestartFailed { version: CodeVersion, reason: RestartFailure<'a> },
@@ -322,7 +322,7 @@ that is kept. The host, at the end of the turn:
   changed it asks for a process restart.
 - The executor pools are the loop's, not the scope's: a host runs its own IO on them (ADR-0327
   §3), started before any application code. A later application's `AppConfig::executors` is not
-  applied, and `ReloadOutcome::Restarted` names them in its `unapplied` (`Unapplied::executors`),
+  applied, and `ReloadOutcome::Restarted` names them in its `unapplied` (`UnappliedConfiguration::executors`),
   which a process restart applies. Since the pools stay, a service that ignores its cancellation
   past the deadline is abandoned and its future keeps running, as does a compute job that never
   checks its cancellation, where the end of a run closes the pools under them.

@@ -37,9 +37,9 @@ mod transform;
 
 use measuring::Mode;
 pub(crate) use measuring::Outline;
-pub use measuring::{Measured, MeasuringCanvas};
+pub use measuring::{MeasuringCanvas, RecordingMeasure};
 use paint_pool::PaintPool;
-pub use recording::{Recorded, RecordingCanvas};
+pub use recording::{CanvasRecording, RecordingCanvas};
 pub(crate) use state::CanvasState;
 
 /// Records drawing commands into a [`DisplayList`]; `flui-engine` replays
@@ -249,8 +249,8 @@ impl Canvas {
 
     /// The list recorded so far, for a painter to read. It lies where the canvas is, and on a
     /// canvas that only measures it lacks the commands it left unbuilt, so what the painter makes
-    /// of it neither moves with the canvas ([`Recorded::moves_with_start`]) nor is what a measure
-    /// answers for ([`Recorded::drawn_blind`]).
+    /// of it neither moves with the canvas ([`CanvasRecording::moves_with_start`]) nor is what a
+    /// measure answers for ([`CanvasRecording::drawn_blind`]).
     fn read_back(&self) -> &DisplayList {
         self.moves_with_start.set(false);
         self.drawn_blind.set(false);
@@ -378,7 +378,7 @@ impl Canvas {
 
     /// The union of every recorded command that contributes bounds, or
     /// `None` when none has yet. It lies where the canvas is, so what is drawn by it does not
-    /// move with the canvas ([`Recorded::moves_with_start`]).
+    /// move with the canvas ([`CanvasRecording::moves_with_start`]).
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {

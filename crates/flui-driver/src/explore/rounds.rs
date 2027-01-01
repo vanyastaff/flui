@@ -43,7 +43,7 @@ const LEAST: i64 = 4096;
 /// How often a round is gone at most. An app still in bursts by then is answered as [`Growth::Unsettled`].
 const MOST: usize = 48;
 
-/// How the heap went on over the rounds of a [`Repeated`] way.
+/// How the heap went on over the rounds of a [`RepeatedLoop`] way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -63,7 +63,7 @@ pub enum Growth {
 /// A way that led back to where it began, gone again and again.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
-pub struct Repeated {
+pub struct RepeatedLoop {
     /// The steps to where the round begins, from what the app opens on.
     pub way: Vec<Step>,
     /// The steps of a round.
@@ -74,7 +74,7 @@ pub struct Repeated {
     pub growth: Growth,
 }
 
-impl Repeated {
+impl RepeatedLoop {
     /// The bytes that stay on the heap each time, where the way leaves some behind.
     #[must_use]
     pub const fn keeps(&self) -> Option<u64> {
@@ -86,7 +86,7 @@ impl Repeated {
 }
 
 /// `about 9.8 KiB stay each time: tap button "Open", then tap button "Back"`.
-impl fmt::Display for Repeated {
+impl fmt::Display for RepeatedLoop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.growth {
             Growth::Steady { bytes_per_round } => {

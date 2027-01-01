@@ -19,7 +19,7 @@ use flui_protocol::input::{
     ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
-use flui_protocol::layout::{ExplainParams, LayoutReading, Placed, Spacing};
+use flui_protocol::layout::{ExplainParams, LayoutReading, RelativePlacement, Spacing};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
@@ -37,10 +37,10 @@ use flui_protocol::wire::{ActionName, Role};
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
-use super::emulated::Emulated;
+use super::emulated::EmulatedSettings;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
-use super::headless::{Headless, Observed};
+use super::headless::{Headless, ObservedWindow};
 use super::matcher::Matcher;
 use super::report::{Exit, Report, Running, TestReport, write_report};
 use super::target::Target;
@@ -65,9 +65,9 @@ const JOURNAL_KEPT: usize = 32;
 /// [`TestError`]; the plain form panics at its caller. The tester keeps no copy of the
 /// application's state: what is settled is the host's, the input held between steps is the
 /// agent's (ADR-0400 §2), and the wait loop is the connection's. A tester over
-/// [`Headless<Unobserved>`](super::Unobserved), which has no agent, pumps, settles and freezes on
-/// its host's own list of causes, reads its frame, measures, and performs a gesture as it was
-/// built ([`Tester::perform`]) as host input, refusing one that ends holding input, since no
+/// [`Headless<UnobservedWindow>`](super::UnobservedWindow), which has no agent, pumps, settles and
+/// freezes on its host's own list of causes, reads its frame, measures, and performs a gesture as
+/// it was built ([`Tester::perform`]) as host input, refusing one that ends holding input, since no
 /// agent keeps it.
 ///
 /// ```
@@ -186,7 +186,7 @@ impl Journal {
     }
 }
 
-impl Tester<Headless<Observed>> {
+impl Tester<Headless<ObservedWindow>> {
     /// Mount `view` in an 800 by 600 window, as `run_app` mounts it: the window is handed to its
     /// agent and two frames are presented, so the first read finds a tree.
     ///
@@ -636,7 +636,10 @@ impl<C: Connection> Tester<C> {
     pub fn try_expect_centred(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let expected = "is not in the centre of the box drawn around it";
         self.stands(find, expected, Location::caller(), |reading| {
-            reading.placed.as_ref().is_some_and(Placed::is_centred)
+            reading
+                .placed
+                .as_ref()
+                .is_some_and(RelativePlacement::is_centred)
         })
     }
 
@@ -1238,7 +1241,7 @@ impl<C: Connection> Tester<C> {
     ///
     /// The frame is the one the window last presented, whatever still moves in it: a screen
     /// with an animation running is audited at a frame that holds still, through
-    /// [`Settled::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
+    /// [`StillFrame::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
     ///
     /// The end of every test audits its last frame by [`EndChecks::RULES`]; this verb audits a
     /// frame in the middle of one, and by the rules the test names.
@@ -1348,8 +1351,8 @@ impl<C: Connection> Tester<C> {
 
     /// Show the window as it is for a user with other preferences: `emulated` lies over what the
     /// host reports and under the application's motion policy, in the place of the set before it,
-    /// until the test ends or [`Emulated::new`] is set (`emulation.set_preferences`, ADR-0605). The
-    /// next frame is built in it.
+    /// until the test ends or [`EmulatedSettings::new`] is set (`emulation.set_preferences`,
+    /// ADR-0605). The next frame is built in it.
     ///
     /// It goes over the connection, so it works on a device too, whose system the test cannot set.
     /// [`TestPlatform::set_system_preferences`](super::TestPlatform::set_system_preferences) is the
@@ -1359,7 +1362,7 @@ impl<C: Connection> Tester<C> {
     ///
     /// As [`Self::try_emulate`] fails.
     #[track_caller]
-    pub fn emulate(&mut self, emulated: Emulated) {
+    pub fn emulate(&mut self, emulated: EmulatedSettings) {
         let result = self.try_emulate(emulated);
         self.raised(result);
     }
@@ -1371,7 +1374,7 @@ impl<C: Connection> Tester<C> {
     /// [`TestError::Agent`] for a value the protocol refuses, while a recording of the application's
     /// input runs, and when the window cannot answer: nothing is set then.
     #[track_caller]
-    pub fn try_emulate(&mut self, emulated: Emulated) -> Result<(), TestError> {
+    pub fn try_emulate(&mut self, emulated: EmulatedSettings) -> Result<(), TestError> {
         let step = self.step("emulate", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         (emulated.to_wire())
@@ -2034,10 +2037,10 @@ impl<C: Target + VirtualClock> Tester<C> {
     ///
     /// As [`Self::try_settle`] fails.
     #[track_caller]
-    pub fn settle(&mut self) -> Settled<'_, C> {
+    pub fn settle(&mut self) -> StillFrame<'_, C> {
         let at = self.settle_step(Location::caller());
         let at = self.raised(at);
-        Settled {
+        StillFrame {
             frame: at.frame,
             running: Vec::new(),
             tester: self,
@@ -2051,9 +2054,9 @@ impl<C: Target + VirtualClock> Tester<C> {
     /// [`TestError::NotSettled`] naming every cause still holding it, a repeating animation
     /// among them: [`Self::freeze_at`] holds such a frame instead.
     #[track_caller]
-    pub fn try_settle(&mut self) -> Result<Settled<'_, C>, TestError> {
+    pub fn try_settle(&mut self) -> Result<StillFrame<'_, C>, TestError> {
         let at = self.settle_step(Location::caller())?;
-        Ok(Settled {
+        Ok(StillFrame {
             frame: at.frame,
             running: Vec::new(),
             tester: self,
@@ -2076,7 +2079,7 @@ impl<C: Target + VirtualClock> Tester<C> {
     ///
     /// With the first failure a frame raised.
     #[track_caller]
-    pub fn freeze_at(&mut self, after: Duration) -> Settled<'_, C> {
+    pub fn freeze_at(&mut self, after: Duration) -> StillFrame<'_, C> {
         let caller = Location::caller();
         if !after.is_zero() {
             self.advance("freeze_at", caller, after);
@@ -2091,7 +2094,7 @@ impl<C: Target + VirtualClock> Tester<C> {
             }
         };
         self.returned(&step, ());
-        Settled {
+        StillFrame {
             frame: self.connection.reading().frame,
             running,
             tester: self,
@@ -2149,22 +2152,22 @@ pub struct SettledAt {
 
 /// A frame that does not move: what [`Tester::settle`] and [`Tester::freeze_at`] give, and
 /// nothing acts or pumps while it lives (ADR-0400 §6).
-pub struct Settled<'t, C: Target> {
+pub struct StillFrame<'t, C: Target> {
     frame: Option<u64>,
     running: Vec<UnsettledCause>,
     tester: &'t mut Tester<C>,
 }
 
-impl<C: Target> std::fmt::Debug for Settled<'_, C> {
+impl<C: Target> std::fmt::Debug for StillFrame<'_, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Settled")
+        f.debug_struct("StillFrame")
             .field("frame", &self.frame)
             .field("running", &self.running)
             .finish_non_exhaustive()
     }
 }
 
-impl<C: Target> Settled<'_, C> {
+impl<C: Target> StillFrame<'_, C> {
     /// The frame held, when the connection knows its number.
     #[must_use]
     pub fn frame(&self) -> Option<u64> {
@@ -2203,7 +2206,7 @@ impl<C: Target> Settled<'_, C> {
     }
 }
 
-impl<C: Connection> Settled<'_, C> {
+impl<C: Connection> StillFrame<'_, C> {
     /// [`Tester::audit`] of the frame held: an audit of a frame that does not move, which a
     /// screen with a repeating animation gets from [`Tester::freeze_at`] (ADR-0400 §6).
     ///

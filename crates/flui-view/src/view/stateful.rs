@@ -129,7 +129,7 @@ pub trait ViewState<V: StatefulView>: 'static {
     /// when a later value's
     /// [`ProvidedValue::update_should_notify`](crate::ProvidedValue::update_should_notify)
     /// says so. The default publishes nothing.
-    fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut crate::Provided<'_>) {
+    fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut crate::ProvidedSlot<'_>) {
         let _ = (view, ctx, values);
     }
 

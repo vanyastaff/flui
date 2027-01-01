@@ -6325,7 +6325,7 @@ a line opens no file, each row is admitted with the bytes its header grows by
 to declare the row's devices, a row the file cannot hold on its own becomes a
 `gap`, and the first line past a full bound becomes a `cut` that ends the file.
 A replay of a cut recording replays every row before the cut and returns
-`Replayed::Cut` with its line and reason, never plain success. `StoreLock::replay_on` replays a lock under a
+`ReplayExtent::Cut` with its line and reason, never plain success. `StoreLock::replay_on` replays a lock under a
 synchronous lock of the recorded kind, restoring the found document first, and
 compares every answer: a read that answers otherwise is a
 `ReplayError::Diverged` naming the row. The reader treats a recording as
@@ -7008,7 +7008,7 @@ mirror decides against it (`Mirror::decide`), the view's editor takes the snapsh
 the mirror (`Mirror::take`); a call that fails asks the field for one resynchronisation. A
 selection-only snapshot that missed a report is not taken (`Install::Keep`) and the owner still
 replays the edit; a text snapshot that missed one wins and restarts the input method, and the
-owner drops the edit (`Ledger::replay`, `Replayed::Stale`); a selection change that moved or
+owner drops the edit (`Ledger::replay`, `EditReplay::Stale`); a selection change that moved or
 ended the composition is published as a text change; otherwise the input method restarts only
 when a snapshot ends its composition or changes the composed text, and is told the rest
 (`updateSelection`, and `updateExtractedText` for a monitoring input method). The focused field's

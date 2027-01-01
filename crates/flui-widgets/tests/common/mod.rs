@@ -17,6 +17,12 @@ pub mod owned_window;
     dead_code,
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
+pub mod article_routes;
+
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
 pub mod paragraphs;
 
 /// Runs a held accessibility action where the test stands: in a callback the action re-enters,
@@ -148,6 +154,23 @@ pub fn in_window(
 ) -> flui_testing::scenario::Tester {
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
     Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)))
+}
+
+/// `view` in a window of `width` by `height`, with what it started at mount come to rest.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn settled_in_window(
+    view: impl flui_view::IntoView,
+    width: u32,
+    height: u32,
+) -> flui_testing::scenario::Tester {
+    let mut t = in_window(view, width, height);
+    t.wait_settled();
+    t
 }
 
 /// How many views of type `V` the tree holds, by the name the inspector gives them.

@@ -9,7 +9,7 @@ use flui_sdk::painting::paint::{Paint, StrokeCap};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ActivityIndicator, CustomPaint, Localized, WidgetsMessages};
+use flui_sdk::widgets::{ActivityIndicator, CustomPaint, LocalizedLabel, WidgetsMessages};
 
 use super::{Fraction, GAP, STROKE, progress_semantics};
 use crate::theme::Theme;
@@ -39,7 +39,7 @@ const SIDE: f64 = 40.0;
 #[derive(Debug, Clone, StatefulView)]
 pub struct CircularProgressIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -74,7 +74,7 @@ impl CircularProgressIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<Localized>) -> Self {
+    pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
         self.label = label.into();
         self
     }

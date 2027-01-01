@@ -214,7 +214,7 @@ impl DisplayName {
         let name = name.into();
         if (1..=Self::MAX_CHARS).contains(&name.chars().count())
             && !name.trim().is_empty()
-            && crate::build::util::xml::is_xml_name_text(&name)
+            && crate::build::xml::is_xml_name_text(&name)
         {
             Ok(Self(name))
         } else {

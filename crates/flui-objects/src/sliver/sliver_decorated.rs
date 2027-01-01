@@ -38,10 +38,10 @@
 //! switch `RenderDecoratedBox` keeps for `ColoredBox` has no sliver widget to set it.
 
 use flui_foundation::geometry::Rect;
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions};
 use flui_rendering::constraints::MovesAlong;
-use flui_rendering::layout::{Hooks, Kept, Render, RenderConfig, Shown, Through};
+use flui_rendering::layout::{Hooks, Kept, LaidOutNode, Render, RenderConfig, Through};
 
 use super::kept_place;
 use super::max_paint_rect::MaxPaintRect;
@@ -86,7 +86,10 @@ impl Inspect for RenderDecoratedSliver {
             deprecated,
             reason = "BoxDecoration is a composite with no typed value"
         )]
-        out.value("decoration", Value::Debug(Untyped::new(&self.decoration)));
+        out.value(
+            "decoration",
+            Value::Debug(DebugField::new(&self.decoration)),
+        );
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);
     }
@@ -94,7 +97,7 @@ impl Inspect for RenderDecoratedSliver {
 
 /// The rectangle the decoration covers, in the sliver's paint coordinates; `None` before a layout
 /// and where the rectangle is not finite.
-fn decorated(shown: &Shown<'_, RenderDecoratedSliver>) -> Option<Rect> {
+fn decorated(shown: &LaidOutNode<'_, RenderDecoratedSliver>) -> Option<Rect> {
     let laid = shown.laid()?;
     Some(MaxPaintRect::of(&laid.constraints, &laid.geometry).rect()).filter(Rect::is_finite)
 }

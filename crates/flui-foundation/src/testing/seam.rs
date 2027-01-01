@@ -15,8 +15,9 @@
 //! in any other, so a record cannot be blamed for a part it does not keep. An object nodes
 //! share ([`Value::Shared`](crate::inspect::Value::Shared)) prints as its type and its number
 //! among the objects of that type the record met (`group=BackdropGroup#2`), whether the object
-//! is held by address or is an identity the process minted ([`Shared::minted`]), so two mounts
-//! print one text and two nodes that hold one link still read as holding one (`link=LayerLink#1`).
+//! is held by address or is an identity the process minted ([`SharedObject::minted`]), so two
+//! mounts print one text and two nodes that hold one link still read as holding one
+//! (`link=LayerLink#1`).
 //!
 //! Nothing a process mints is printed, since two runs mint apart. A node has no id: its line is
 //! its place in the walk. A field whose value is a [`Value::Link`](crate::inspect::Value::Link)
@@ -50,7 +51,8 @@ use core::num::NonZeroU32;
 
 use crate::inspect::snapshot::{Numbering, describe, snapshot_numbered};
 use crate::inspect::{
-    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, Shared, SnapshotQuery,
+    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, SharedObject,
+    SnapshotQuery,
 };
 
 /// Which of a node's facts, or of its fields, a record keeps, by name.
@@ -279,7 +281,7 @@ impl<'a> Record<'a> {
     /// The numbering is this record's: an object met first on a line the caller writes takes
     /// the next number, and another record that meets the same objects in another order
     /// numbers them otherwise.
-    pub fn number(&mut self, shared: Shared<'a>) -> NonZeroU32 {
+    pub fn number(&mut self, shared: SharedObject<'a>) -> NonZeroU32 {
         self.shared.number(shared)
     }
 

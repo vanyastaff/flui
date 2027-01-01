@@ -552,7 +552,7 @@ pub struct MessageText { /* a str of a pack, or the formatted String */ }   // D
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Localized { Literal(Rc<str>), Message(Message) }
-impl Localized { pub fn resolve(&self, ctx: &dyn BuildContext) -> MessageText; }
+impl LocalizedLabel { pub fn resolve(&self, ctx: &dyn BuildContext) -> MessageText; }
 // From<&str>, From<String>, From<Rc<str>>, From<Message>
 ```
 
@@ -572,10 +572,10 @@ and `write` take no context and so cannot register a dependency when they meet a
 change of the user's digits, formats region or languages therefore rebuilds the readers of a
 message with an integer argument through `resolve`, and every reader that called
 `Messages::of`, and no others. A reader that only shows strings without numbers and wants none
-of those rebuilds resolves each message with `Message::resolve` or `Localized::resolve`, which
+of those rebuilds resolves each message with `Message::resolve` or `LocalizedLabel::resolve`, which
 register the two fields only where the argument list holds an `Integer`: `Arguments` has the
 associated `const HAS_INTEGER: bool`, which the implementation for each tuple of `Integer` and
-`&str` states, and a `Localized` holds a message without arguments. The two agree because §1
+`&str` states, and a `LocalizedLabel` holds a message without arguments. The two agree because §1
 refuses a literal operand of `:integer`: a message writes a number only through an `Integer`
 argument, so a message whose arguments hold none, `()` included, writes no digit a change of
 the formats could alter. `Messages::of` keeps what
@@ -650,11 +650,11 @@ and none panics.
 
 A value that outlives the build (an announcement made from a gesture callback) clones the
 `Messages` it read in the build and calls `text` later. A widget whose constructor has no context
-holds a `Localized` and resolves it where it builds:
+holds a `LocalizedLabel` and resolves it where it builds:
 
 ```rust
 pub fn new() -> Self { Self { value: None, label: WidgetsMessages::LOADING.into(), /* … */ } }
-pub fn label(mut self, label: impl Into<Localized>) -> Self;
+pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self;
 ```
 
 `resolve`, `text` and `write` go through one function that is not generic, which takes the
@@ -1163,7 +1163,7 @@ not the directory.
 
 - The compiler: the items of a catalog type (a message that does not exist, a wrong argument
   count or kind, does not compile); `checked` over every pack a crate names (§4); `Pack<C>` (a
-  pack of another catalog does not bind); `#[non_exhaustive]` on `Localized`.
+  pack of another catalog does not bind); `#[non_exhaustive]` on `LocalizedLabel`.
 - trybuild, `crates/flui-widgets/tests/message_catalog_ui/`, a test binary of its own in the
   `trybuild` group as `routable_ui` is, each case with its locale files in a directory beside
   it (§2).
@@ -1318,7 +1318,7 @@ text. The four formatted methods become six messages, since a message has no opt
 `actions_for(target)` and `more_actions`, `page_position(page, count)`, `select_row(row)`,
 `moved_item_to(item, position, count)` and `moved_to(position, count)`. `loading`,
 `tab_position`, `alert_dialog` and `percent` are new. The 20 read sites become `resolve` calls,
-the `label` those six constructors fill becomes `Localized`, and the three `German` test types
+the `label` those six constructors fill becomes `LocalizedLabel`, and the three `German` test types
 become bound packs.
 
 Below `flui-widgets` the change touches five crates:
@@ -1560,7 +1560,7 @@ formats a number; and ADR-0081's account of where `GlobalWidgetsLocalizationsDel
   | A generated plural message selects with the template language's rules | `flutter/flutter#53759` | §6, the translation's rules |
   | The untranslated list names messages a regional file inherits on purpose | `flutter/flutter#176020` | §3, `inherits` |
   | A missing message has no fallback to a base language (open proposals) | `flutter/flutter#142621`, `#184535` | §5, fallback by message |
-  | A string resolved once and kept does not follow a change of locale | `flutter/flutter#143729` (open) | §5, a `Localized` or a `Message` is kept and resolved where it is built |
+  | A string resolved once and kept does not follow a change of locale | `flutter/flutter#143729` (open) | §5, a `LocalizedLabel` or a `Message` is kept and resolved where it is built |
   | One file for all of an application's strings in a language | `flutter/flutter#107157` (open) | §2, a catalog for each area |
   | A missing bundled translation is not a compile error | `slint-ui/slint#9001` (open) | §3 |
   | Bundled translations do not reach strings in Rust code | `slint-ui/slint#7949` (open) | §2, the catalog is Rust |

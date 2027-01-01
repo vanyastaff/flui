@@ -16,8 +16,8 @@ use flui_view::{EventContext, EventOutcome};
 use crate::interaction::ControlPlacement;
 
 use super::config::{Config, Layout};
+use super::reorder::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 use super::session::Shared;
-use super::types::{Reorder, ReorderHandles, ReorderPreview, ReorderableItem};
 
 /// A lazy list whose rows the user moves by dragging them, with their move
 /// commands as the drag's alternative — see the module docs.

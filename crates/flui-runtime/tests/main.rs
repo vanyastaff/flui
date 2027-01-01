@@ -86,7 +86,7 @@ mod error_view;
 mod agent_queued;
 #[path = "contracts/agent_service.rs"]
 mod agent_service;
-#[path = "support/agent_wire.rs"]
+#[path = "common/agent_wire.rs"]
 mod agent_wire;
 #[path = "contracts/agent_withdrawal.rs"]
 mod agent_withdrawal;

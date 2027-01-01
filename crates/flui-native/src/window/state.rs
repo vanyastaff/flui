@@ -676,7 +676,7 @@ impl WindowStateCell {
             let journal = crate::journal::capture::Journal::open_stream(
                 flui_protocol::native_recording::Stream::WindowState,
             );
-            journal.record(crate::journal::capture::Captured::WindowState(&initial));
+            journal.record(crate::journal::capture::CapturedCall::WindowState(&initial));
             journal
         };
         Self {
@@ -1066,7 +1066,7 @@ impl WindowStateCell {
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 if changed {
                     self.journal
-                        .record(crate::journal::capture::Captured::WindowState(&next));
+                        .record(crate::journal::capture::CapturedCall::WindowState(&next));
                 }
                 Published {
                     state: next,

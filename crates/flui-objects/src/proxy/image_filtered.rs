@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::{Alignment, paint::ImageFilter};
 use flui_rendering::{
     RenderUpdateImpact,
@@ -141,7 +141,10 @@ impl Inspect for RenderImageFiltered {
             deprecated,
             reason = "ImageFilter is a composite of blur, matrix and compose variants with no typed value"
         )]
-        out.value("filter", Value::Debug(Untyped::new(&self.applied.filter)));
+        out.value(
+            "filter",
+            Value::Debug(DebugField::new(&self.applied.filter)),
+        );
         out.field("alignment", &self.applied.alignment)
             .default(&Alignment::TOP_LEFT);
         out.field("enabled", &self.applied.enabled).default(&true);

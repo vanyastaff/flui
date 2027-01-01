@@ -61,7 +61,7 @@ impl ContactRegistry {
     /// whole detents and the message carries no capability flag.
     #[must_use]
     pub fn wheel(&self, reading: &WheelReading) -> Option<PlatformInput> {
-        journal!(self.journal, super::capture::Captured::Wheel(reading));
+        journal!(self.journal, super::capture::CapturedCall::Wheel(reading));
         let scale = reading.scale;
         let (x, y) = reading.position;
         let position =

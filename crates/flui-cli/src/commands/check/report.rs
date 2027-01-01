@@ -12,7 +12,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_driver::explore::{Exploration, Growth, RepeatedLoop};
 use flui_driver::spare::Spare;
 use flui_protocol::check::{
     CheckPart, CheckReport, CheckVerdict, CheckedView, CheckedWork, LateStep, MAX_LISTED,
@@ -387,7 +387,8 @@ fn memory(explored: &Exploration) -> Part {
     if let Some(why) = &explored.unread_heap {
         return unjudged(why);
     }
-    let count = |is: fn(&Repeated) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
+    let count =
+        |is: fn(&RepeatedLoop) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
     let keep = count(|way| way.keeps().is_some());
     // Those a kept report does not count, for it was made before they were, are at least the ones it holds.
     let untold = explored.ways_back.max(explored.repeated.len());

@@ -53,9 +53,9 @@ use flui_platform::testing::MemoryStorage;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
-use flui_testing::perf::{Baselines, MEASURED_STEPS, Measured};
+use flui_testing::perf::{Baselines, MEASURED_STEPS, WindowMeasure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 
 use crate::app::{AcceptanceApp, Faults};
 
@@ -206,7 +206,7 @@ fn measured(
 }
 
 /// The tester every scenario drives: no agent, so its counts are the application's.
-type UnobservedTester = Tester<Headless<Unobserved>>;
+type UnobservedTester = Tester<Headless<UnobservedWindow>>;
 
 /// A window of the application's size over fresh storage, as a first launch
 /// finds it.

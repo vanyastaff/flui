@@ -3337,7 +3337,7 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_first_eager_winner_wins() {
+    fn first_of_two_early_acceptances_wins() {
         let arena = GestureArena::new();
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);
 

@@ -1,10 +1,7 @@
 //! Shadow types for styling
 
 use crate::styling::Color;
-use flui_foundation::geometry::{
-    Offset,
-    traits::{CoordinateSpace, NumericUnit},
-};
+use flui_foundation::geometry::{CoordinateSpace, NumericUnit, Offset};
 
 /// A single shadow cast by a shape.
 ///

@@ -11,7 +11,7 @@
 //! is asked: it is the user's own, so a call on it comes from the user's
 //! session, and what it carries is read as any launch's arguments are.
 
-use flui_platform::{Launch, OpenTarget, Opened};
+use flui_platform::{Launch, OpenTarget, OpenedItems};
 
 use crate::owner::file_uri::{PathConvention, opened_by_urls};
 
@@ -47,7 +47,7 @@ pub(crate) struct Forwarded {
 
 impl Forwarded {
     /// The longest URI a forwarded launch carries: a link as long as
-    /// [`Opened`] keeps one ([`flui_platform::MAX_OPENED_URL_LEN`], which the
+    /// [`OpenedItems`] keeps one ([`flui_platform::MAX_OPENED_URL_LEN`], which the
     /// first instance applies again as it opens it), or the `file:` URI of a
     /// path as long as Linux names one (`PATH_MAX`, every byte escaped).
     #[cfg(any(feature = "single-instance", test))]
@@ -73,7 +73,7 @@ impl Forwarded {
     /// read them against this process's working directory, which the first
     /// instance does not share), with `token`.
     #[cfg(any(feature = "single-instance", test))]
-    pub(crate) fn of_launch(launch: Opened, token: Option<String>) -> Self {
+    pub(crate) fn of_launch(launch: OpenedItems, token: Option<String>) -> Self {
         let mut uris = launch.urls;
         uris.extend(launch.files.iter().filter_map(|file| {
             let uri = crate::owner::file_uri::file_uri(&file.path);
@@ -90,7 +90,7 @@ impl Forwarded {
 
     /// What a forwarded call opens in this instance: its URIs, split into
     /// links and documents, as reaching the running application as a whole.
-    pub(crate) fn opened(&self) -> Opened {
+    pub(crate) fn opened(&self) -> OpenedItems {
         opened_by_urls(
             self.uris.iter().cloned(),
             PathConvention::Unix,
@@ -776,7 +776,7 @@ mod bus {
 mod tests {
     use std::path::PathBuf;
 
-    use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+    use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
     use super::{Forwarded, launch_token, object_path, platform_data, startup_time, token_of};
 
@@ -795,7 +795,7 @@ mod tests {
     /// launch: links stay links, files come back as their paths.
     #[test]
     fn a_second_launch_forwards_what_it_opens() {
-        let launch = Opened::bounded(
+        let launch = OpenedItems::bounded(
             ["notes:///note/3".to_owned()],
             [OpenedFile::new("/home/ana/Notes/a b.note")],
             OpenTarget::Application,
@@ -818,7 +818,7 @@ mod tests {
 
         // A launch with nothing to open still brings the window forward.
         let bare = Forwarded::of_launch(
-            Opened::bounded([], [], OpenTarget::Application, Launch::Cold).0,
+            OpenedItems::bounded([], [], OpenTarget::Application, Launch::Cold).0,
             None,
         );
         assert!(bare.uris.is_empty() && bare.opened().is_empty());
@@ -827,7 +827,7 @@ mod tests {
         // carries a longer URI runs on its own instead of losing it.
         let long_path = format!("/{}", "ü/".repeat(1365));
         let long = Forwarded::of_launch(
-            Opened::bounded(
+            OpenedItems::bounded(
                 [],
                 [OpenedFile::new(long_path)],
                 OpenTarget::Application,

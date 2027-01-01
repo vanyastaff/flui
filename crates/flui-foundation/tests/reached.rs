@@ -1,6 +1,6 @@
-//! `Reached`: a value is read only where its making was marked (ADR-0594).
+//! `ReachedMark`: a value is read only where its making was marked (ADR-0594).
 
-use flui_foundation::reached::Reached;
+use flui_foundation::reached::ReachedMark;
 
 /// Red-check: `expect_marked` lets every reader through.
 ///
@@ -11,7 +11,7 @@ use flui_foundation::reached::Reached;
 /// ```
 #[test]
 fn a_value_read_before_its_making_is_marked_is_refused_aloud() {
-    static MADE: Reached = Reached::new();
+    static MADE: ReachedMark = ReachedMark::new();
 
     let read = flui_foundation::panic::catch(|| MADE.expect_marked());
     assert!(read.is_err(), "nothing was marked, so nothing may be read");

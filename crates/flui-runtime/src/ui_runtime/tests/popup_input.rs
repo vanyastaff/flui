@@ -14,7 +14,7 @@ use flui_interaction::events::{
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::testing::MockWindow;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferRequest,
@@ -38,7 +38,7 @@ use flui_widgets::{
 };
 
 use super::*;
-use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 use crate::testing::ScriptedSink;
 
 /// Set by a test to have the next question for the popup panic.
@@ -170,7 +170,7 @@ impl Scene {
     }
 
     /// Settles the frame `sink` took last as presented.
-    fn settle(&mut self, sink: &ScriptedSink) -> Settled {
+    fn settle(&mut self, sink: &ScriptedSink) -> SettleOutcome {
         let address = flui_foundation::PresentationAddress {
             ui_runtime_id: self.ui_runtime.id(),
             presentation_id: self.ui_runtime.presentation_id(),
@@ -216,7 +216,7 @@ fn a_queued_page_takes_input_once_its_frame_settles() {
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     scene.frame(&mut sink);
     assert!(!scene.is_shown(), "the frame is not shown yet");
-    assert_eq!(scene.settle(&sink), Settled::Applied);
+    assert_eq!(scene.settle(&sink), SettleOutcome::Applied);
     scene.press(scene.popup);
     assert_eq!(scene.downs(), [0, 0, 1]);
 }
@@ -298,7 +298,7 @@ fn an_agent_presses_the_window_where_a_page_is_not_shown_yet() {
     scene.frame(&mut sink);
     assert!(!scene.is_shown(), "premise");
     agent_press(&scene, &agent);
-    assert_eq!(scene.settle(&sink), Settled::Applied);
+    assert_eq!(scene.settle(&sink), SettleOutcome::Applied);
     assert_eq!(scene.downs(), [1, 0, 0]);
 }
 

@@ -1,11 +1,11 @@
 error[E0061]: this function takes 0 arguments but 1 argument was supplied
  --> tests/compile_fail/transfer_request_is_made_with_its_completer.rs:5:13
   |
-5 |     let _ = flui_platform::transfer::data::TransferRequest::pending(handle);
+5 |     let _ = flui_platform::transfer::TransferRequest::pending(handle);
   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ ------ unexpected argument of type `ClaimHandle<_>`
   |
 note: associated function defined here
- --> src/transfer/data.rs
+ --> src/transfer/offer.rs
   |
   | impl TransferRequest {
 ...
@@ -13,6 +13,6 @@ note: associated function defined here
   |            ^^^^^^^
 help: remove the extra argument
   |
-5 -     let _ = flui_platform::transfer::data::TransferRequest::pending(handle);
-5 +     let _ = flui_platform::transfer::data::TransferRequest::pending();
+5 -     let _ = flui_platform::transfer::TransferRequest::pending(handle);
+5 +     let _ = flui_platform::transfer::TransferRequest::pending();
   |

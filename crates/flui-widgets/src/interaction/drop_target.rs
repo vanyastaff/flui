@@ -25,7 +25,7 @@ use flui_interaction::drag::{
 };
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
-use flui_platform::transfer::data::{DropFeedback, TransferActions};
+use flui_platform::transfer::{DropFeedback, TransferActions};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;

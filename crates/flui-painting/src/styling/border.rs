@@ -1,7 +1,7 @@
 //! Border types for styling
 
 use crate::styling::Color;
-use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
+use flui_foundation::geometry::coordinate::{CoordinateSpace, NumericUnit};
 
 /// Style of a border.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]

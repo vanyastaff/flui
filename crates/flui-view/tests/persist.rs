@@ -20,7 +20,7 @@ use flui_platform::testing::MemoryStorage;
 use flui_platform::{StorageError, UnsupportedReason};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::persist::{
     CodecStep, DecodeError, Document, PersistError, Persisted, ReadOnlyReason, Revision,
     SaveStatus, StorageCapability, StorageHandle,
@@ -197,7 +197,7 @@ impl ViewState<TwoOpeners> for TwoOpenersState {
 }
 
 /// The application of one launch.
-type Run = Tester<Headless<Unobserved>>;
+type Run = Tester<Headless<UnobservedWindow>>;
 
 /// A window of 10 by 10.
 fn window() -> TestWindow {
