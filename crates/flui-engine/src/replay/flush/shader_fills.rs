@@ -505,6 +505,8 @@ impl GpuReplay {
         let mut bound_pipeline = None;
         let mut bound_textures = None;
         let mut bound_vertices = None;
+        let mut bound_sheet = None;
+        let mut active_scissor = None;
         let fills = inputs.segment.shader_fills[range.clone()].iter();
         for (fill, prepared) in fills.zip(&inputs.shader_fills[range]) {
             let (textures, block) = match prepared {
@@ -578,20 +580,35 @@ impl GpuReplay {
                 pass.set_pipeline(pipeline);
                 bound_pipeline = Some(pipeline.clone());
             }
-            if let Some(textures) = textures
-                && bound_textures != Some(textures)
-            {
-                pass.set_bind_group(1, textures, &[]);
-                bound_textures = Some(textures);
+            match textures {
+                Some(textures) => {
+                    if bound_textures != Some(textures) {
+                        pass.set_bind_group(1, textures, &[]);
+                        bound_textures = Some(textures);
+                    }
+                }
+                None => {
+                    // A pipeline without group 1 is a layout barrier for its reuse.
+                    bound_textures = None;
+                }
             }
             block.bind(2, pass);
-            pass.set_scissor(scissor);
+            if active_scissor != Some(scissor) {
+                pass.set_scissor(scissor);
+                active_scissor = Some(scissor);
+            }
             if fill.single_coverage == SingleCoverage::Required {
                 pass.step_single_coverage(PassDepth::single_coverage(depth_use), *size);
             }
             match geometry {
-                FillVertices::None => pass.draw(drawn, 0..1),
-                FillVertices::Patches(count) => pass.draw(drawn, 0..count),
+                FillVertices::None => {
+                    bound_sheet = None;
+                    pass.draw(drawn, 0..1);
+                }
+                FillVertices::Patches(count) => {
+                    bound_sheet = None;
+                    pass.draw(drawn, 0..count);
+                }
                 FillVertices::Lines(points, lengths) => {
                     points.bind(0..4, 0, pass);
                     if let Some(lengths) = lengths {
@@ -599,6 +616,7 @@ impl GpuReplay {
                         lengths.bind(4..6, 1, pass);
                     }
                     bound_vertices = None;
+                    bound_sheet = None;
                     pass.draw(drawn, 0..points.segments);
                 }
                 FillVertices::Area(points, page) => {
@@ -606,6 +624,7 @@ impl GpuReplay {
                     pass.set_vertex_buffer(0, points.page.slice(points.bytes.clone()));
                     pass.set_index_buffer(page.slice(..), wgpu::IndexFormat::Uint32);
                     bound_vertices = None;
+                    bound_sheet = None;
                     pass.draw_indexed(drawn, 0, 0..1);
                 }
                 FillVertices::Mesh(buffers) => {
@@ -616,6 +635,7 @@ impl GpuReplay {
                         buffers.bind(pass);
                         bound_vertices = bound;
                     }
+                    bound_sheet = None;
                     pass.draw_indexed(drawn, 0, 0..1);
                 }
                 FillVertices::Tiles(tiles) => {
@@ -623,8 +643,12 @@ impl GpuReplay {
                     if bound_vertices != bound {
                         pass.set_vertex_buffer(0, tiles.vertices.slice(..));
                         pass.set_index_buffer(tiles.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.set_bind_group(SHEET_GROUP, tiles.sheet, &[]);
                         bound_vertices = bound;
+                    }
+                    let sheet = Some((tile_sheet_family(&fill.paint), tiles.pages));
+                    if bound_sheet != sheet {
+                        pass.set_bind_group(SHEET_GROUP, tiles.sheet, &[]);
+                        bound_sheet = sheet;
                     }
                     pass.draw_indexed(drawn, 0, 0..1);
                 }
@@ -814,6 +838,24 @@ impl GpuReplay {
             fill.blend,
             cropped.scissor,
         )
+    }
+}
+
+/// Pipeline-layout family for group 3 (`SHEET_GROUP`) compatibility across tile fills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TileSheetFamily {
+    Image,
+    Program,
+    Gradient,
+}
+
+fn tile_sheet_family(paint: &ShaderFillPaint) -> TileSheetFamily {
+    match paint {
+        ShaderFillPaint::Image(_) => TileSheetFamily::Image,
+        ShaderFillPaint::Program { .. } | ShaderFillPaint::Mask { .. } => TileSheetFamily::Program,
+        ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) | ShaderFillPaint::Pen(_) => {
+            TileSheetFamily::Gradient
+        }
     }
 }
 
