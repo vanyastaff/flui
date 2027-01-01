@@ -39,7 +39,7 @@ impl StatelessView for NotesScreen {
         ))
     }
 }
-# use flui::testing::scenario::{Tester, find};
+# use flui::testing::{Tester, find};
 # let mut t = Tester::mount(NotesScreen);
 # // The window is 800 wide: both counts end 16 from its right edge, whatever
 # // the length of the title beside them.

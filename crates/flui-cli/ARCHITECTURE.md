@@ -639,7 +639,7 @@ the signal, which rebuilds the element that read it in `build`; `build` only
 describes the current count, and there is no message type.
 
 The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) drive
-the view with `flui::testing::scenario::Tester`, locate widgets with its `find` and
+the view with `flui::testing::Tester`, locate widgets with its `find` and
 check them with its matchers (`t.expect(&find::text("1"), exists())`). Two are
 scenarios over any connection, listed by `flui::testing::scenarios!` with the
 root they mount and a 480 by 320 window, so each runs as the headless test

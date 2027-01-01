@@ -19,7 +19,7 @@ use flui::material::{
 };
 use flui::prelude::*;
 use flui::testing::golden;
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui::testing::{TestWindow, Tester, WindowSpec, find};
 use flui::view::BoxedView;
 
 use crate::sheet::{self, HELD_AT, hover};

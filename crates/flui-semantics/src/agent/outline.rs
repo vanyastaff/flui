@@ -23,7 +23,7 @@ pub(super) struct Entry<'s> {
     pub(super) node: NodeRef<'s>,
     pub(super) id: ElementId,
     /// Itself or an ancestor the tree shows is disabled.
-    disabled: bool,
+    pub(super) disabled: bool,
     parent: Option<usize>,
     /// The last index of this node's subtree.
     end: usize,

@@ -1,6 +1,6 @@
 ---
 name: flui-tests
-description: Write and run tests of a FLUI application as scenarios with flui::testing::scenario::Tester, which find elements the way a user sees them, act on them and check what the screen shows. Use when adding a test, fixing a failing test, or checking that a change to a view works.
+description: Write and run tests of a FLUI application as scenarios with flui::testing::Tester, which find elements the way a user sees them, act on them and check what the screen shows. Use when adding a test, fixing a failing test, or checking that a change to a view works.
 ---
 
 # Testing a FLUI application
@@ -19,7 +19,7 @@ same list on a device or a browser.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{Connection, Tester, WindowSpec, find, matcher::exists};
+    use flui::testing::{Connection, Tester, WindowSpec, find, matcher::exists};
 
     // The project's root view: `CounterView` in a counter project.
     fn app() -> CounterView {

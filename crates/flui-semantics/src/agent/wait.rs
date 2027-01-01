@@ -386,14 +386,20 @@ impl Seen<'_, '_> {
                             let element = ElementRef::new(self.placement.window, id);
                             self.owner.is_shown(self.state, element, self.placement)
                         }
-                        _ => meets(expect, &self.outline.wire(index)),
+                        _ => meets(
+                            expect,
+                            &self.outline.wire(index),
+                            self.outline.entry(index).disabled,
+                        ),
                     })
             }
         }
     }
 }
 
-fn meets(expect: &Expectation, node: &Node) -> bool {
+/// Whether `expect` holds of `node`, which is `disabled` itself or through an ancestor: a node alone
+/// tells only the first.
+fn meets(expect: &Expectation, node: &Node, disabled: bool) -> bool {
     match expect {
         Expectation::Name(name) => node.name.as_deref().is_some_and(|text| name.matches(text)),
         Expectation::Value(value) => node
@@ -404,9 +410,7 @@ fn meets(expect: &Expectation, node: &Node) -> bool {
             state
                 .checked
                 .is_none_or(|checked| node.checked == Some(checked))
-                && state
-                    .disabled
-                    .is_none_or(|disabled| node.disabled == disabled)
+                && state.disabled.is_none_or(|sought| sought == disabled)
                 && state.focused.is_none_or(|focused| node.focused == focused)
                 && state
                     .expanded

@@ -13,8 +13,7 @@
 //! state. Two presentations that need independent clocks are two hosts.
 //!
 //! - [`widgets::lay_out`] mounts a widget tree in a host and adds geometry,
-//!   layer and semantics probes; [`scenario::Tester`] is the application test API
-//!   (ADR-0400), and [`tester::Tester`], which it replaces, is deprecated;
+//!   layer and semantics probes; [`scenario::Tester`] is the application test API (ADR-0400);
 //!   [`fixture`] holds the views a scenario writes around what it lays out.
 //! - [`replay`] scripts pointer input as data on virtual time;
 //!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) and [`LaidOut::replay`](widgets::LaidOut::replay)
@@ -90,7 +89,6 @@ pub mod backend_conformance;
 pub mod close_conformance;
 pub mod control_cost;
 pub mod drop_ledger;
-pub mod find;
 pub mod fixture;
 pub mod frame;
 pub mod gesture_alternatives;
@@ -112,7 +110,6 @@ pub mod portal_exports;
 pub mod recording;
 pub mod replay;
 pub mod scenario;
-pub mod tester;
 pub mod text_store_host;
 pub mod text_store_kit;
 pub mod widgets;

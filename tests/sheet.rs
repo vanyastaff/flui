@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flui::geometry::DevicePixelRatio;
 use flui::testing::golden;
-use flui::testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
+use flui::testing::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
 use flui::view::BoxedView;
 
 /// How long a sheet runs before its frame is held: longer than any transition of the catalogs, and

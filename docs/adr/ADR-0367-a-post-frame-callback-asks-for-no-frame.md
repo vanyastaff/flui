@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-18)
 - **Date:** 2026-11-18
+- **Revised:** 2027-01-01: the tester's verb is named as it is now, `settle`.
 - **Supersedes:** [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) in part (that scheduling
   through a retained handle between segments creates completion demand)
 - **Related:** [ADR-0030](ADR-0030-platform-text-input-ime-capability.md) (the IME cursor-area
@@ -16,7 +17,7 @@ left waiting, but registering one cost a frame. A loop that re-registers from it
 then costs a frame on every vsync: `EditableText`'s IME cursor-area loop (ADR-0030) runs while a
 field holds the focus, so a focused field with nothing changing kept its presentation producing
 completion-only frames forever. On a device that is an idle frame loop that drains the battery;
-under `Tester` the application never settles, so `pump_and_settle` fails in any test that types.
+under `Tester` the application never settles, so `settle` fails in any test that types.
 
 Flutter's `addPostFrameCallback` schedules no frame, and its cursor-area loop
 (`_schedulePeriodicPostFrameCallbacks`) re-registers each frame at no cost while nothing else
@@ -61,7 +62,7 @@ Option 1.
 
 ### Consequences
 
-- Good, because a focused text field leaves its presentation idle, and `Tester::pump_and_settle`
+- Good, because a focused text field leaves its presentation idle, and `Tester::settle`
   settles after typing.
 - Good, because a per-frame loop costs nothing while nothing else runs frames.
 - Bad, because a caller that forgets `schedule_frame` waits for the next frame something else

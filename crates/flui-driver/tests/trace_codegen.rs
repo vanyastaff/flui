@@ -168,7 +168,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     assert!(
         plain.contains(
             "use flui_driver::{Driver, Launch};\n\
-             use flui::testing::scenario::{Connection, Tester, WindowSpec, find};\n"
+             use flui::testing::{Connection, Tester, WindowSpec, find};\n"
         ),
         "only what the test uses is imported: {plain}"
     );

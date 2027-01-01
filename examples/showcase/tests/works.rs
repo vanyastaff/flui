@@ -1,7 +1,7 @@
 //! The screens do what they show: each control moves the state behind it.
 
 use flui::prelude::*;
-use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find, matcher};
+use flui::testing::{Find, TestWindow, Tester, WindowSpec, find, matcher};
 use flui::testing::{Locator, Role};
 use flui_showcase::ScreenSize;
 use flui_showcase::home::{self, Home};

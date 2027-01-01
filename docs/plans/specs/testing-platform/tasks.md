@@ -16,7 +16,7 @@
 | ADR-0400 | Решение о тестере над соединением | сделана | принят 2026-11-24, `docs/adr/ADR-0400-*.md` |
 | TP1 | Протокол: `Connection`, `CallError::Unanswered`, `ClearedBy`, рост словаря | сделана | `crates/flui-protocol/src/client.rs` (`Connection`), `crates/flui-protocol/src/wait.rs` (`ClearedBy`) |
 | TP2 | Рантайм: список причин, ответы на методы, жесты в агенте | сделана | `crates/flui-runtime/tests/main.rs` (модуль `input_lowering`), `crates/flui-runtime/src/agent/dispatch.rs` |
-| TP3 | `Tester` на `Connection` | частично | ядро #3189: `crates/flui-testing/tests/tester_scenario.rs` (`a_read_leaves_the_frame_number_unchanged`); нет: `tests/fixtures/acceptance_app/testing.rs`, `crates/flui-testing/tests/tester.rs` на старом `Tester` |
+| TP3 | `Tester` на `Connection` | сделана | `crates/flui-testing/tests/{tester_scenario,application_run}.rs`, `tests/fixtures/acceptance_app/testing.rs` |
 | TP4 | `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino` | частично | `crates/flui-testing/tests/scenario_frame.rs` (`measure_unobserved_matches_pump_report`), `scenario_macro.rs`, `scenario_window.rs`; `crates/flui-cupertino` без `lay_out`, `LaidOut`, `HeadlessHost`; нет: пометки остальных старых форм, `control_cost` на тестере |
 | TP5 | `flui-view` и `flui-rendering`: `Recorder<V>`, `FrameRun::paint()` | сделана | `crates/flui-view/tests/recorder.rs` (`a_recorder_records_each_lifecycle_call_and_runs_its_hooks`) |
 | TP5a | Чтения кадра на уровне рендера, контракты каждого типа | сделана | `RenderReads`, `crates/flui-objects/tests/render_object_harness.rs` (`harness/frame_contracts.rs`) |
@@ -79,11 +79,8 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 ### TP3. `Tester` на `Connection`
 
-- **Осталось:** `tests/fixtures/acceptance_app/testing.rs`: ему нужны убийство и перезапуск приложения
-  с тем же хранилищем и конец сессии, которых у `scenario` нет (закрытие окна, чтение дерева
-  виджетов и ввод через метод ввода есть), и собственный набор старого `Tester`
-  `crates/flui-testing/tests/tester.rs`, который уходит вместе с ним. Порядок:
-  [test-suite](../test-suite/tasks.md), TS16 и TS17.
+- **Сделано:** старый `Tester`, его `find` и набор удалены, новый в корне `flui::testing`
+  ([test-suite](../test-suite/tasks.md), TS16 и TS17).
 - **Проверка:** `rg '\.to_(exist|be_|have_)' crates packages src tests book`
   = 0; остальные строки проверки TP3 держат тесты в
   `crates/flui-testing/tests/tester_scenario.rs` и trybuild `scenario_ui`.

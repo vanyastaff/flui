@@ -58,7 +58,6 @@ mod tester;
 mod testing;
 pub mod tree;
 pub(crate) mod window;
-pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
 pub use capture::{MissingName, StepCapture};
@@ -78,16 +77,26 @@ pub use flui_protocol::audit::AuditRule;
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`), and the
 /// clock one that moves time asks for as well.
 pub use flui_protocol::client::{Advanced, Connection, FRAME, VirtualClock};
+/// Where an element is in the window: what [`Tester::rect`] answers and a [`Gesture`] starts at.
+pub use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
 /// the text a field holds.
 pub use flui_protocol::input::{Direction, TypeMode};
-pub use flui_protocol::inspect::{InspectLevel, InspectNode, InspectReading, InspectValue};
+/// What [`Tester::inspect_widget_tree`] and [`Tester::inspect_render_tree`] answer.
+pub use flui_protocol::inspect::{
+    InspectField, InspectHandle, InspectLevel, InspectNode, InspectReading, InspectValue,
+};
 /// What a [`Find`] is made of where no function of [`find`] says it.
-pub use flui_protocol::locator::{Locator, Pick, TextMatch};
+pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 /// The motion preference [`Emulated::motion`] takes.
 pub use flui_protocol::native_recording::Motion;
 /// What [`find::role`] looks for, and what [`Tester::semantics_action`] asks an element for.
 pub use flui_protocol::wire::{ActionName, Role};
+/// What [`Tester::find_all`], [`Tester::read`] and [`Tester::snapshot`] answer.
+pub use flui_protocol::{
+    locator::Match,
+    tree::{Node, Place, Preorder, Tree},
+};
 pub use gesture::Gesture;
 pub use headless::{Headless, Observed, Unobserved};
 pub use held_pointer::HeldPointer;

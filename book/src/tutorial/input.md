@@ -54,7 +54,7 @@ impl ViewState<NotesScreen> for NotesState {
         ))
     }
 }
-# use flui::testing::scenario::{Tester, find, matcher::{exists, value}};
+# use flui::testing::{Tester, find, matcher::{exists, value}};
 # let mut t = Tester::mount(NotesScreen);
 # t.type_text(&find::id("new-note"), "Groceries");
 # t.tap(&find::button("Add note"));

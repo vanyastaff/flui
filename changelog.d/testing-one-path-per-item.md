@@ -7,5 +7,5 @@
   FakeHaptics}`), and the others (`MockWindow`, `WindowCall`, `mock_window`) are reached at
   `flui_platform::testing`. `PointerResampling` is reached at `flui_runtime::presentation`, and the
   log capture at `flui_testing::log_capture`. The agent protocol's `Locator`, `Match`, `Node`,
-  `Role` and the other types `Tester` takes and returns are in `flui_testing::tester`.
+  `Role` and the other types `Tester` takes and returns are in `flui_testing::scenario`.
   `flui::testing` is unchanged.
