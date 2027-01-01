@@ -27,4 +27,4 @@ error[E0624]: method `unregister` is private
   ::: crates/flui-animation/src/animation_registry.rs
    |
    |     pub(crate) fn unregister(&self, id: &AnimationRegistration) {
-   |     ------------------------------------------------------- private method defined here
+   |     ----------------------------------------------------------- private method defined here
