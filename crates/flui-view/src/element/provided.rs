@@ -40,9 +40,6 @@ pub trait ProvidedValue: 'static {
 /// replaced value drops while its allocation waits, empty, for the next value
 /// of its type.
 trait ErasedValue: Any {
-    /// The type of the value, `T`.
-    fn value_type(&self) -> TypeId;
-
     /// `old` is the published slot of the same type. Both hold their values.
     fn should_notify(&self, old: &dyn ErasedValue) -> bool;
 
@@ -54,10 +51,6 @@ trait ErasedValue: Any {
 }
 
 impl<T: ProvidedValue> ErasedValue for Option<T> {
-    fn value_type(&self) -> TypeId {
-        TypeId::of::<T>()
-    }
-
     fn should_notify(&self, old: &dyn ErasedValue) -> bool {
         let new = self.as_ref().expect("BUG: a staged slot holds its value");
         // A slot is replaced only by a value of its own type: the caller pairs
@@ -77,19 +70,24 @@ impl<T: ProvidedValue> ErasedValue for Option<T> {
     }
 }
 
-/// One value's slot. Its type is asked of the value rather than kept beside
-/// it: a publishing element holds two lists of slots (its values and its
-/// spares), and a `TypeId` is as wide as the box.
-struct Slot(Box<dyn ErasedValue>);
+/// One value's slot with its `TypeId` and reactive `FieldSet` cached inline
+/// so lookups and commits avoid virtual `value_type()` calls and repeated
+/// linear scans of `ProvidedValues::bits`.
+struct Slot {
+    type_id: TypeId,
+    field: FieldSet,
+    value: Box<dyn ErasedValue>,
+}
 
 impl Slot {
+    #[inline]
     fn value_type(&self) -> TypeId {
-        self.0.value_type()
+        self.type_id
     }
 
     /// The slot as the `Option<T>` its type names.
     fn typed_mut<T: ProvidedValue>(&mut self) -> &mut Option<T> {
-        let value: &mut dyn Any = &mut *self.0;
+        let value: &mut dyn Any = &mut *self.value;
         value
             .downcast_mut::<Option<T>>()
             .expect("BUG: a slot holds a value of the type it names")
@@ -140,7 +138,11 @@ impl ProvidedSlot<'_> {
                     .is_some_and(|spare| spare.value_type() == type_id)
             })
             .and_then(Option::take)
-            .unwrap_or_else(|| Slot(Box::new(None::<T>)));
+            .unwrap_or_else(|| Slot {
+                type_id,
+                field: FieldSet::NONE,
+                value: Box::new(None::<T>),
+            });
         *slot.typed_mut::<T>() = Some(value);
         self.staged.push(slot);
     }
@@ -206,40 +208,23 @@ impl ProvidedValues {
             .map_or(FieldSet::ALL, FieldSet::from_bits)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0549: the bit of a published type, which no typed mask names"
-    )]
-    fn known_field_of(&self, type_id: TypeId) -> FieldSet {
-        self.bits
-            .iter()
-            .position(|known| *known == type_id)
-            .and_then(|index| u32::try_from(index).ok())
-            .and_then(|index| 1u64.checked_shl(index))
-            .map_or(FieldSet::ALL, FieldSet::from_bits)
-    }
-
     /// Compare `staged` with the published values, then publish it.
     ///
     /// Every `update_should_notify` runs before anything is replaced: a panic
     /// in one leaves the published values as they were. Returns the slots it
     /// replaced, whose values the caller drops before it keeps the slots.
-    fn commit(&mut self, staged: SmallVec<[Slot; 2]>) -> (ProvideOutcome, SmallVec<[Slot; 2]>) {
-        for slot in &staged {
-            // Mint the bit of a type seen for the first time.
-            let _: FieldSet = self.field_of(slot.value_type());
+    fn commit(&mut self, mut staged: SmallVec<[Slot; 2]>) -> (ProvideOutcome, SmallVec<[Slot; 2]>) {
+        for slot in &mut staged {
+            // Mint and cache the bit of a type seen for the first time.
+            slot.field = self.field_of(slot.type_id);
         }
         let mut changed = FieldSet::NONE;
         let mut set_changed = staged.len() != self.slots.len();
         for slot in &staged {
-            match self
-                .slots
-                .iter()
-                .find(|old| old.value_type() == slot.value_type())
-            {
+            match self.slots.iter().find(|old| old.type_id == slot.type_id) {
                 Some(old) => {
-                    if slot.0.should_notify(&*old.0) {
-                        changed |= self.known_field_of(slot.value_type());
+                    if slot.value.should_notify(&*old.value) {
+                        changed |= slot.field;
                     }
                 }
                 None => set_changed = true,
@@ -264,18 +249,15 @@ impl ProvidedValues {
 impl crate::element::InheritedElementAccess for ProvidedValues {
     fn provided_types(&self, visit: &mut dyn FnMut(TypeId)) {
         for slot in &self.slots {
-            visit(slot.value_type());
+            visit(slot.type_id);
         }
     }
 
     fn provided(&self, type_id: TypeId) -> Option<crate::element::ProvidedRef<'_>> {
-        let slot = self
-            .slots
-            .iter()
-            .find(|slot| slot.value_type() == type_id)?;
+        let slot = self.slots.iter().find(|slot| slot.type_id == type_id)?;
         Some(crate::element::ProvidedRef {
-            value: slot.0.get(),
-            field: Some(self.known_field_of(type_id)),
+            value: slot.value.get(),
+            field: Some(slot.field),
             source: self.source,
         })
     }
@@ -335,7 +317,7 @@ impl Publication {
         // published, the scope marked and the source marked; the replaced
         // slots not yet emptied drop their values with it.
         for slot in &mut replaced {
-            slot.0.clear();
+            slot.value.clear();
         }
         let mut emptied = replaced.into_iter();
         values.spares = std::array::from_fn(|_| emptied.next());

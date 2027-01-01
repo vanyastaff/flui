@@ -124,12 +124,10 @@ pub struct ElementOwner<'a> {
 
     /// Keep-alive holds, consulted by a lazy host's eviction to decide
     /// which out-of-band children survive, and cleared as holders unmount.
-    /// A clone of the owner's table (one `Rc`), not a borrow, so it does not
-    /// contend with the other split-borrow fields.
-    pub(crate) keep_alive: super::KeepAliveHolds,
+    pub(crate) keep_alive: &'a super::KeepAliveHolds,
 
     /// Unmount hooks, run by the tree right after an element's `dispose`.
-    pub(crate) unmount_hooks: super::UnmountHooks,
+    pub(crate) unmount_hooks: &'a super::UnmountHooks,
 
     /// This frame's `GlobalKey` declarations (`parent -> child -> key`),
     /// verified at the frame boundary by `BuildOwner::finalize_tree`.

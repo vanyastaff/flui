@@ -124,9 +124,9 @@ pub(crate) struct BuildCapabilities<'b> {
     pub(crate) pipeline_owner: Option<flui_rendering::pipeline::PipelineCell>,
     /// The presentation's keep-alive table, so an item can take a hold on the
     /// lazy sliver child it lives inside from `init_state`.
-    pub(crate) keep_alive: crate::owner::KeepAliveHolds,
+    pub(crate) keep_alive: &'b crate::owner::KeepAliveHolds,
     /// The presentation's unmount hooks, for `on_unmount` from `init_state`.
-    pub(crate) unmount_hooks: crate::owner::UnmountHooks,
+    pub(crate) unmount_hooks: &'b crate::owner::UnmountHooks,
     /// The owner's reactive graph with the building element as its reader:
     /// the sink every signal read in this build subscribes through.
     pub(crate) reads: ElementReads<'b>,
