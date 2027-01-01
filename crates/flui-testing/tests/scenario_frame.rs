@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::inspect::Inspect as _;
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
@@ -225,6 +226,42 @@ fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
         layers.kinds().any(|kind| kind == "Picture"),
         "the scene's outline:\n{layers}"
     );
+    t.finish();
+}
+
+/// A layer without a read of its own is read through a closure, each layer once and in the order of
+/// the outline.
+#[test]
+fn a_frame_hands_each_layer_to_a_closure_depth_first() {
+    use flui_layer::Layer;
+
+    let mut t =
+        Tester::mount(Center::new().child(Opacity::new(0.5).child(
+            Transform::scale(2.0, 3.0).child(RepaintBoundary::new().child(Text::new("a"))),
+        )));
+    let frame = t.frame();
+    let kinds = frame.read_layers(|layer| Some(layer.kind()));
+    assert_eq!(kinds, frame.layers().kinds().collect::<Vec<_>>());
+    let scales = frame.read_layers(|layer| match layer {
+        Layer::Transform(layer) => Some(layer.transform().m[0]),
+        _ => None,
+    });
+    assert_eq!(scales, [2.0]);
+    // The tree itself says which layer stands under which.
+    let tree = frame.layer_tree().expect("a scene was presented");
+    let within = |id, kind: &str| {
+        tree.children(id)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find(|child| {
+                tree.layer(*child)
+                    .is_some_and(|layer| layer.kind_name() == kind)
+            })
+            .unwrap_or_else(|| panic!("a {kind} layer stands here"))
+    };
+    let faded = within(tree.root(), "Opacity");
+    let _scaled = within(faded, "Transform");
     t.finish();
 }
 

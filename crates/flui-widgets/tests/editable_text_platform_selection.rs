@@ -4,72 +4,68 @@
 //! and double taps do nothing in it while it holds the input, a press lands
 //! on it only where nothing is drawn over it, and the platform's edit menu
 //! reaches it through its store as `EditCommand`s.
-//!
-//! Every test here stays on the widget harness: each needs the window's text-store host to
-//! answer `SelectionUi::Platform` (iOS's), and most read the focused field's store, send IME
-//! events or read the platform clipboard; the scenario tester gives none of these, as
-//! ADR-0400 in `docs/gaps.md` lists.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Point};
+use flui_foundation::geometry::{EdgeInsets, Point};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::{MainAxisSize, RenderEditable};
+use flui_objects::{MainAxisSize, RenderEditable, RenderFollowerLayer};
 use flui_painting::Alignment;
 use flui_painting::typography::TextStyle;
-use flui_platform::TargetPlatform;
 use flui_platform::text::store::{EditCommand, PressTarget, SelectionUi, TextStore, TextStoreRead};
-use flui_testing::replay::PointerScript;
-use flui_view::{BoxedView, ViewExt};
+use flui_platform::{PlatformInput, TargetPlatform};
+use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, Tester};
+use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     ClipRect, Column, ContactAdmission, DragSlot, EditableText, GestureDetector,
     LongPressSelection, Offstage, OverflowBox, Padding, PlaceholderContent, PlaceholderHandle,
-    Positioned, RawTextField, Row, ScrollController, ScrollView, Scrollbar, SingleChildScrollView,
-    SizedBox, Stack, TextEditingController, WidgetsApp,
+    Positioned, RawTextField, Row, ScrollController, ScrollView, Scrollbar, Semantics,
+    SingleChildScrollView, SizedBox, Stack, TextEditingController, WidgetsApp,
 };
 
-use crate::common::harness::{Harness, mount_with_selection_ui_on};
-use crate::common::{lay_out_with_selection_ui_on, tight};
+use crate::common::{at_the_corner, named_field, selection_drawn_by};
 
 /// What the mounted field's `RenderEditable` draws: its caret, its
 /// selection highlight and its composing underline.
-pub(crate) fn drawn(harness: &Harness) -> (bool, Option<std::ops::Range<usize>>, bool) {
-    harness.pipeline_owner().with(|owner| {
-        let tree = owner.render_tree();
-        tree.iter()
-            .find_map(|(_, node)| {
-                node.as_box()
-                    .and_then(|node| node.render_object().downcast_ref::<RenderEditable>()) // test-only reach to the one concrete render object type this widget mounts, through the storage layer's `&dyn RenderObject<BoxProtocol>` erasure.
-                    .map(|editable| {
-                        (
-                            editable.show_caret(),
-                            editable.selection().cloned(),
-                            editable.rect_for_composing_range().is_some(),
-                        )
-                    })
-            })
-            .expect("a mounted EditableText has a RenderEditable")
-    })
+pub(crate) fn drawn(t: &mut Tester) -> (bool, Option<std::ops::Range<usize>>, bool) {
+    let drawn = t.frame().read_all::<RenderEditable, _>(|editable| {
+        (
+            editable.show_caret(),
+            editable.selection().cloned(),
+            editable.rect_for_composing_range().is_some(),
+        )
+    });
+    let [(_, drawn)] = drawn.as_slice() else {
+        panic!("the page forms one field, saw {drawn:?}");
+    };
+    drawn.clone()
+}
+
+/// `view` at the corner of an iOS window whose host answers `ui`.
+fn served_on_ios(view: impl IntoView, ui: SelectionUi) -> Tester {
+    selection_drawn_by(ui, at_the_corner(view), (800, 600), TargetPlatform::iOS)
 }
 
 /// A field over "hello world" on an iOS window whose host answers `ui`,
 /// focused, with "hello" selected.
-fn focused_field(ui: SelectionUi) -> (Harness, TextEditingController, Rc<FocusNode>) {
+fn focused_field(ui: SelectionUi) -> (Tester, TextEditingController, Rc<FocusNode>) {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("served field");
-    let mut harness = mount_with_selection_ui_on(
-        EditableText::new(controller.clone(), Rc::clone(&node)),
-        TargetPlatform::iOS,
+    let mut t = served_on_ios(
+        named_field(EditableText::new(controller.clone(), Rc::clone(&node))),
         ui,
     );
     let _ = node.request_focus();
     assert!(node.has_primary_focus(), "precondition: focused");
     controller.set_selection(0, 5);
-    harness.tick();
-    (harness, controller, node)
+    t.pump();
+    (t, controller, node)
 }
 
 /// While a host that draws the selection UI serves the field, the field
@@ -88,22 +84,23 @@ fn focused_field(ui: SelectionUi) -> (Harness, TextEditingController, Rc<FocusNo
 #[test]
 pub(crate) fn a_field_leaves_its_selection_ui_to_a_platform_that_draws_it() {
     for (ui, draws_itself) in [(SelectionUi::Field, true), (SelectionUi::Platform, false)] {
-        let (mut harness, controller, node) = focused_field(ui);
-        let (_, selection, _) = drawn(&harness);
+        let (mut t, controller, node) = focused_field(ui);
+        let (_, selection, _) = drawn(&mut t);
         assert_eq!(selection.is_some(), draws_itself, "{ui:?}: the highlight");
         controller.set_caret_byte_offset(11);
-        harness.tick();
-        let (caret, _, _) = drawn(&harness);
+        t.pump();
+        let (caret, _, _) = drawn(&mut t);
         assert_eq!(caret, draws_itself, "{ui:?}: the caret");
 
         // A tap, a drag and a double tap at the field's left edge.
-        harness.dispatch_pointer_down(1.0, 5.0);
-        harness.dispatch_pointer_move(40.0, 5.0);
-        harness.dispatch_pointer_up(40.0, 5.0);
-        harness.pump_for(Duration::from_millis(40));
-        harness.dispatch_pointer_down(1.0, 5.0);
-        harness.dispatch_pointer_up(1.0, 5.0);
-        harness.pump_for(Duration::from_millis(500));
+        let finger = HeldPointer::mouse();
+        finger.press(&mut t, LogicalPoint::new(1.0, 5.0));
+        finger.move_to(&mut t, LogicalPoint::new(40.0, 5.0));
+        finger.release(&mut t);
+        t.pump_for(Duration::from_millis(40));
+        finger.press(&mut t, LogicalPoint::new(1.0, 5.0));
+        finger.release(&mut t);
+        t.pump_for(Duration::from_millis(500));
         assert_eq!(
             controller.selection() == (11..11),
             !draws_itself,
@@ -112,23 +109,24 @@ pub(crate) fn a_field_leaves_its_selection_ui_to_a_platform_that_draws_it() {
 
         // The composition's underline is the field's under either host.
         controller.set_caret_byte_offset(11);
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "ni".to_owned(),
-            cursor: Some((0, 2)),
-        });
-        harness.tick();
-        let (_, _, underline) = drawn(&harness);
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "ni".to_owned(),
+                cursor: Some((0, 2)),
+            }));
+        t.pump();
+        let (_, _, underline) = drawn(&mut t);
         assert!(underline, "{ui:?}: the composing underline");
 
         // Once the field holds the input no more, its gestures are its own
         // again: a press focuses it and places the caret where it lands.
         node.unfocus();
-        harness.tick();
+        t.pump();
         assert!(!node.has_primary_focus());
         controller.set_caret_byte_offset(11);
-        harness.dispatch_pointer_down(1.0, 5.0);
-        harness.dispatch_pointer_up(1.0, 5.0);
-        harness.pump_for(Duration::from_millis(500));
+        finger.press(&mut t, LogicalPoint::new(1.0, 5.0));
+        finger.release(&mut t);
+        t.pump_for(Duration::from_millis(500));
         assert!(
             node.has_primary_focus(),
             "{ui:?}: a press on the unfocused field focuses it"
@@ -138,6 +136,7 @@ pub(crate) fn a_field_leaves_its_selection_ui_to_a_platform_that_draws_it() {
             0..0,
             "{ui:?}: the press placed the caret where it landed"
         );
+        t.finish();
     }
 }
 
@@ -161,28 +160,38 @@ pub(crate) fn the_fields_own_handles_go_when_the_platform_takes_the_selection_ui
             .long_press(LongPressSelection::Word)
             // The rows count the handles' followers; the toolbar would add one.
             .no_menu();
-        let mut laid = lay_out_with_selection_ui_on(
-            WidgetsApp::new(Column::new((SizedBox::new(400.0, 40.0).child(field),))),
-            tight(400.0, 300.0),
-            TargetPlatform::iOS,
+        let mut t = selection_drawn_by(
             ui,
+            WidgetsApp::new(Column::new((
+                SizedBox::new(400.0, 40.0).child(named_field(field)),
+            ))),
+            (400, 300),
+            TargetPlatform::iOS,
         );
-        laid.pump();
-        let editable = laid.find_all_by_render_type("RenderEditable")[0];
-        let at = laid.absolute_offset(editable) + Offset::new(60.0, 10.0);
-        laid.replay(&PointerScript::long_press(at, Duration::from_millis(800)));
+        t.pump();
+        let line = (t.frame().only::<RenderEditable>())
+            .expect("the page forms one field")
+            .rect()
+            .expect("the field is placed");
+        let at = LogicalPoint::new(line.left() + 60.0, line.top() + 10.0);
+        let press = Pointer::touch(at)
+            .down()
+            .hold(Duration::from_millis(800))
+            .up();
+        t.perform(&Gesture::new().pointer(press).build());
         for _ in 0..4 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump_for(Duration::from_millis(16));
         }
         assert!(
             node.has_primary_focus(),
             "{ui:?}: the press focused the field"
         );
         assert_eq!(
-            laid.find_all_by_render_type("RenderFollowerLayer").len(),
+            t.frame().render_all::<Mounted<RenderFollowerLayer>>().len(),
             handles,
             "{ui:?}: the field's own handles"
         );
+        t.finish();
     }
 }
 
@@ -222,18 +231,20 @@ pub(crate) fn a_control_over_the_field_keeps_its_press() {
             .child(SizedBox::new(100.0, 40.0))
     };
     let page = SizedBox::new(400.0, 200.0).child(Stack::new((
-        SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node))),
+        SizedBox::new(200.0, 40.0)
+            .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
         Positioned::new(button(tapped)).left(100.0).top(0.0),
         Positioned::new(button(Rc::new(Cell::new(0))))
             .left(205.0)
             .top(0.0),
     )));
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
 
     assert_eq!(
@@ -256,10 +267,12 @@ pub(crate) fn a_control_over_the_field_keeps_its_press() {
         PressTarget::Nothing,
         "the bare page"
     );
-    harness.dispatch_pointer_down(150.0, 10.0);
-    harness.dispatch_pointer_up(150.0, 10.0);
-    harness.pump_for(Duration::from_millis(500));
+    let finger = HeldPointer::mouse();
+    finger.press(&mut t, LogicalPoint::new(150.0, 10.0));
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(taps.get(), 1, "the button took its tap");
+    t.finish();
 }
 
 /// A chip among the field's words keeps a press its button takes, and leaves the field one on its
@@ -285,13 +298,15 @@ pub(crate) fn a_button_of_a_chip_in_the_field_keeps_its_press() {
     let controller = TextEditingController::new();
     controller.insert_placeholder(Chip).expect("an id is left");
     let node = FocusNode::with_debug_label("field with a chip");
-    let page = SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node)));
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let page = SizedBox::new(200.0, 40.0)
+        .child(named_field(EditableText::new(controller, Rc::clone(&node))));
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     // On the chip, which stands on the baseline of the first line.
     let y = 8.0;
@@ -302,6 +317,7 @@ pub(crate) fn a_button_of_a_chip_in_the_field_keeps_its_press() {
     ] {
         assert_eq!(press_target_at(&store, Point::new(x, y)), target, "at {x}");
     }
+    t.finish();
 }
 
 /// A press the field's own ancestors would take keeps it: a scrollbar's thumb
@@ -318,19 +334,21 @@ pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
     let node = FocusNode::with_debug_label("field under a scrollbar");
     let page = SizedBox::new(400.0, 200.0).child(
         Scrollbar::new(
-            SingleChildScrollView::new().child(SizedBox::new(400.0, 600.0).child(Stack::new((
-                SizedBox::new(300.0, 40.0).child(EditableText::new(controller, Rc::clone(&node))),
-            )))),
+            SingleChildScrollView::new().child(
+                SizedBox::new(400.0, 600.0).child(Stack::new((SizedBox::new(300.0, 40.0)
+                    .child(named_field(EditableText::new(controller, Rc::clone(&node)))),))),
+            ),
         )
         .thumb_visibility(true),
     );
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     for (point, target, case) in [
         ((397.0, 10.0), PressTarget::Other, "the scrollbar's thumb"),
@@ -353,15 +371,18 @@ pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
     let row = GestureDetector::new()
         .behavior(HitTestBehavior::Opaque)
         .on_tap(|_ctx| {})
-        .child(SizedBox::new(400.0, 60.0).child(Stack::new((
-            SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node))),
-        ))));
-    let mut harness =
-        mount_with_selection_ui_on(row.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+        .child(
+            SizedBox::new(400.0, 60.0).child(Stack::new((SizedBox::new(200.0, 40.0)
+                .child(named_field(EditableText::new(controller, Rc::clone(&node)))),))),
+        );
+    t.finish();
+    let mut t = served_on_ios(row.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     assert_eq!(
         press_target_at(&store, Point::new(250.0, 10.0)),
@@ -373,6 +394,7 @@ pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
         PressTarget::Field,
         "the field in the row"
     );
+    t.finish();
 }
 
 /// Only a recognizer that would contend for the press makes a press another
@@ -390,17 +412,20 @@ pub(crate) fn a_control_an_ancestor_draws_beside_the_field_keeps_its_press() {
 pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("raw text field");
-    let mut harness = mount_with_selection_ui_on(
+    let mut t = served_on_ios(
         SizedBox::new(300.0, 60.0)
-            .child(RawTextField::new(controller).focus_node(Rc::clone(&node)))
+            .child(named_field(
+                RawTextField::new(controller).focus_node(Rc::clone(&node)),
+            ))
             .boxed(),
-        TargetPlatform::iOS,
         SelectionUi::Platform,
     );
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     assert_eq!(
         press_target_at(&store, Point::new(4.0, 30.0)),
@@ -411,7 +436,8 @@ pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
     let controller = TextEditingController::with_text("hello world");
     let node = FocusNode::with_debug_label("field beside detectors");
     let page = SizedBox::new(400.0, 200.0).child(Stack::new((
-        SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node))),
+        SizedBox::new(200.0, 40.0)
+            .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
         Positioned::new(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
@@ -430,12 +456,14 @@ pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
         .left(260.0)
         .top(0.0),
     )));
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    t.finish();
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     for (x, case) in [
         (210.0, "a drag with an admission beside the field"),
@@ -447,6 +475,11 @@ pub(crate) fn only_a_recognizer_that_would_take_the_press_keeps_it() {
             "{case}"
         );
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoAlternative,
+        "the detectors stand for their gestures alone",
+    );
+    t.finish();
 }
 
 /// Inside a scroll view, whose gesture detector is on every press's path
@@ -465,7 +498,8 @@ pub(crate) fn a_scroll_view_around_the_field_leaves_the_handles_their_reach() {
     let page = SizedBox::new(400.0, 200.0).child(
         SingleChildScrollView::new().child(
             SizedBox::new(400.0, 400.0).child(Stack::new((
-                SizedBox::new(200.0, 40.0).child(EditableText::new(controller, Rc::clone(&node))),
+                SizedBox::new(200.0, 40.0)
+                    .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
                 Positioned::new(
                     GestureDetector::new()
                         .behavior(HitTestBehavior::Opaque)
@@ -474,21 +508,23 @@ pub(crate) fn a_scroll_view_around_the_field_leaves_the_handles_their_reach() {
                 )
                 .left(100.0)
                 .top(0.0),
-                Positioned::new(SizedBox::new(200.0, 40.0).child(EditableText::new(
-                    TextEditingController::with_text("below"),
-                    other,
-                )))
+                Positioned::new(
+                    SizedBox::new(200.0, 40.0).child(Semantics::new().label("Field below").child(
+                        EditableText::new(TextEditingController::with_text("below"), other),
+                    )),
+                )
                 .left(0.0)
                 .top(100.0),
             ))),
         ),
     );
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
 
     for (point, target, case) in [
@@ -511,6 +547,7 @@ pub(crate) fn a_scroll_view_around_the_field_leaves_the_handles_their_reach() {
             "{case}"
         );
     }
+    t.finish();
 }
 
 /// A field taller than the viewport it scrolls in shows the same part of
@@ -528,21 +565,23 @@ pub(crate) fn a_field_scrolled_inside_a_viewport_it_overflows_says_it_moved() {
         SingleChildScrollView::new()
             .controller(scroll.clone())
             .child(
-                SizedBox::new(400.0, 600.0).child(EditableText::new(controller, Rc::clone(&node))),
+                SizedBox::new(400.0, 600.0)
+                    .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
             ),
     );
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     let notices = Rc::new(CountedNotices::default());
     store.set_observer(Some(
         Rc::clone(&notices) as Rc<dyn flui_platform::text::store::TextStoreObserver>
     ));
-    harness.tick();
+    t.pump();
     let shown = || {
         read_store(&store, |session| session.visible_bounds())
             .expect("laid out")
@@ -551,10 +590,11 @@ pub(crate) fn a_field_scrolled_inside_a_viewport_it_overflows_says_it_moved() {
     let before = shown();
 
     scroll.jump_to(50.0).expect("the scroll view is mounted");
-    harness.tick();
-    harness.tick();
+    t.pump();
+    t.pump();
     assert_eq!(shown(), before, "the field still fills the viewport");
     assert_eq!(notices.moves.get(), 1, "the scrolled field moved once");
+    t.finish();
 }
 
 /// A field the paint walk draws nothing of, offstage, shows no part of
@@ -569,24 +609,29 @@ pub(crate) fn an_offstage_field_shows_nothing() {
     let field = |offstage: bool| {
         Offstage::new()
             .offstage(offstage)
-            .child(EditableText::new(controller.clone(), Rc::clone(&node)))
+            .child(named_field(EditableText::new(
+                controller.clone(),
+                Rc::clone(&node),
+            )))
             .boxed()
     };
-    let mut harness =
-        mount_with_selection_ui_on(field(false), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(field(false), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     let shown = |store: &Rc<dyn TextStore>| {
         read_store(store, |session| session.visible_bounds()).expect("laid out")
     };
     assert!(shown(&store).is_some(), "onstage, the field shows");
 
-    harness.swap_root(field(true));
-    harness.tick();
+    t.replace_root(at_the_corner(field(true)));
+    t.pump();
     assert_eq!(shown(&store), None, "offstage, it shows nothing");
+    t.finish();
 }
 
 /// The part of the field the window shows is its box cut by every clip
@@ -605,16 +650,17 @@ pub(crate) fn a_field_shows_only_what_its_ancestors_clip_leaves() {
                 .alignment(Alignment::TOP_LEFT)
                 .child(
                     SizedBox::new(200.0, 40.0)
-                        .child(EditableText::new(controller, Rc::clone(&node))),
+                        .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
                 ),
         ),
     );
-    let mut harness =
-        mount_with_selection_ui_on(page.boxed(), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(page.boxed(), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     let whole = read_store(&store, |session| session.document_bounds()).expect("laid out");
     let shown = read_store(&store, |session| session.visible_bounds())
@@ -623,6 +669,7 @@ pub(crate) fn a_field_shows_only_what_its_ancestors_clip_leaves() {
     assert_eq!(whole.size.width, 200.0, "the field's own box");
     assert_eq!(shown.size.width, 100.0, "what the clip leaves of it");
     assert_eq!(shown.origin, whole.origin);
+    t.finish();
 }
 
 /// Counts what the field's store tells its observer.
@@ -656,15 +703,19 @@ pub(crate) fn typing_moves_the_caret_and_only_a_moved_field_says_it_moved() {
     let node = FocusNode::with_debug_label("moving field");
     let field = |top: f64| {
         Padding::new(EdgeInsets::only_top(top))
-            .child(EditableText::new(controller.clone(), Rc::clone(&node)))
+            .child(named_field(EditableText::new(
+                controller.clone(),
+                Rc::clone(&node),
+            )))
             .boxed()
     };
-    let mut harness =
-        mount_with_selection_ui_on(field(0.0), TargetPlatform::iOS, SelectionUi::Platform);
+    let mut t = served_on_ios(field(0.0), SelectionUi::Platform);
     let _ = node.request_focus();
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     let notices = Rc::new(CountedNotices::default());
     store.set_observer(Some(
@@ -672,23 +723,26 @@ pub(crate) fn typing_moves_the_caret_and_only_a_moved_field_says_it_moved() {
     ));
 
     for text in ["a", "ab", "abc"] {
-        harness.dispatch_ime(&flui_platform::ImeEvent::Commit(
-            text[text.len() - 1..].to_owned(),
-        ));
-        harness.tick();
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+                text[text.len() - 1..].to_owned(),
+            )));
+        t.pump();
     }
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-        text: "ni".to_owned(),
-        cursor: Some((0, 2)),
-    });
-    harness.tick();
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+            text: "ni".to_owned(),
+            cursor: Some((0, 2)),
+        }));
+    t.pump();
     assert!(notices.layouts.get() > 0, "the caret moved");
     assert_eq!(notices.moves.get(), 0, "the field did not move");
 
-    harness.swap_root(field(30.0));
-    harness.tick();
-    harness.tick();
+    t.replace_root(at_the_corner(field(30.0)));
+    t.pump();
+    t.pump();
     assert_eq!(notices.moves.get(), 1, "the field moved down once");
+    t.finish();
 }
 
 /// The platform's edit menu reaches the focused field through its store:
@@ -701,9 +755,11 @@ pub(crate) fn typing_moves_the_caret_and_only_a_moved_field_says_it_moved() {
 /// none.
 #[test]
 pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
-    let (mut harness, controller, node) = focused_field(SelectionUi::Platform);
-    let store = harness
-        .active_text_store()
+    let (mut t, controller, node) = focused_field(SelectionUi::Platform);
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
 
     assert!(store.edit_command_enabled(EditCommand::Copy));
@@ -712,7 +768,7 @@ pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
         "a selection offers no Select"
     );
     assert!(store.perform_edit_command(EditCommand::Copy));
-    assert_eq!(harness.clipboard().text().as_deref(), Some("hello"));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("hello"));
     assert_eq!(controller.selection(), 0..5, "a copy keeps the selection");
 
     assert!(store.perform_edit_command(EditCommand::SelectAll));
@@ -761,23 +817,24 @@ pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
 
     controller.set_selection(0, 6);
     assert!(store.perform_edit_command(EditCommand::Cut));
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "world");
-    assert_eq!(harness.clipboard().text().as_deref(), Some("hello "));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("hello "));
 
     controller.set_caret_byte_offset(5);
     assert!(store.perform_edit_command(EditCommand::Paste));
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "worldhello ");
 
     node.unfocus();
-    harness.tick();
+    t.pump();
     assert!(
         !store.edit_command_enabled(EditCommand::Paste),
         "a field without the input takes no paste"
     );
     assert!(!store.perform_edit_command(EditCommand::Paste));
     assert_eq!(controller.text(), "worldhello ");
+    t.finish();
 }
 
 /// An obscured field's menu offers no Copy, Cut or Select, as a password
@@ -787,16 +844,17 @@ pub(crate) fn the_platforms_edit_menu_reaches_the_field_through_its_store() {
 pub(crate) fn an_obscured_field_offers_the_platform_no_copy_or_cut() {
     let controller = TextEditingController::with_text("secret");
     let node = FocusNode::with_debug_label("password field");
-    let mut harness = mount_with_selection_ui_on(
-        EditableText::new(controller.clone(), Rc::clone(&node)).obscure_text(true),
-        TargetPlatform::iOS,
+    let mut t = served_on_ios(
+        named_field(EditableText::new(controller.clone(), Rc::clone(&node)).obscure_text(true)),
         SelectionUi::Platform,
     );
     let _ = node.request_focus();
     controller.set_selection(0, 6);
-    harness.tick();
-    let store = harness
-        .active_text_store()
+    t.pump();
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the focused field's store is served");
     for command in [EditCommand::Copy, EditCommand::Cut] {
         assert!(!store.edit_command_enabled(command), "{command:?}");
@@ -807,6 +865,7 @@ pub(crate) fn an_obscured_field_offers_the_platform_no_copy_or_cut() {
     assert!(!store.perform_edit_command(EditCommand::SelectWord));
     assert_eq!(controller.selection(), 3..3);
     assert!(store.edit_command_enabled(EditCommand::SelectAll));
-    assert_eq!(harness.clipboard().text(), None);
+    assert_eq!(t.platform().clipboard().text(), None);
     assert_eq!(controller.text(), "secret");
+    t.finish();
 }

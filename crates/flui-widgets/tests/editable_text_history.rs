@@ -192,7 +192,7 @@ pub(crate) fn a_replaced_text_begins_another_history() {
 /// The history keeps the newest thousand steps, and of long texts about a mebibyte: the newest
 /// step always.
 #[test]
-pub(crate) fn the_history_is_bounded() {
+pub(crate) fn the_undo_history_is_bounded() {
     let controller = TextEditingController::new();
     for _ in 0..1100 {
         controller.insert_str("ab");
@@ -221,7 +221,7 @@ pub(crate) fn the_history_is_bounded() {
 /// What an input method composes is one step once it is committed; until then the controller has
 /// nothing to undo, and a composition given up leaves no step.
 #[test]
-pub(crate) fn a_composition_is_one_step() {
+pub(crate) fn undo_takes_a_composition_back_in_one_step() {
     let mut scene = Scene::new("ab", FieldLines::ONE).focused().caret_at(1);
     scene.t.compose("n", None);
     scene.t.compose("ni", None);

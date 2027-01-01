@@ -59,6 +59,7 @@ use super::indent::Indent;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
+use super::once_width::OnceWidth;
 use super::shape::{
     Hyphenated, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
     narrowest_with_hyphens,
@@ -187,9 +188,11 @@ pub(super) struct Shaping {
     pub(super) language: Option<TextLanguage>,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
-    /// The narrowest and widest width of the text: `(min, max)`, with every soft
-    /// break taken and with none.
-    pub(super) content_widths: (f32, f32),
+    /// The narrowest width of the text, with every soft break taken, once it is known: that of a label
+    /// whose style was known before it is added up where something asks.
+    narrowest: OnceWidth,
+    /// The widest, with no soft break taken.
+    widest: f32,
     /// Whether some of the text is set closer than its font sets it.
     pub(super) set_closer: bool,
     /// Whether a cluster moves the pen back, once something has asked.
@@ -225,8 +228,13 @@ impl Shaping {
 
     /// A shaping of no text, to be made in `layout`.
     pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
+        Self::held_as(Form::unindented(layout))
+    }
+
+    /// A shaping in `form` of which nothing else is known.
+    fn held_as(form: Form) -> Self {
         Self {
-            form: Form::unindented(layout),
+            form,
             has_broken: false,
             room: 0,
             parted: 0,
@@ -234,7 +242,8 @@ impl Shaping {
             breaks: Breaks::default(),
             language: None,
             spans: SmallVec::new(),
-            content_widths: (0.0, 0.0),
+            narrowest: OnceWidth::new(),
+            widest: 0.0,
             set_closer: false,
             steps_back: OnceBool::new(),
             hard_white_space: OnceBool::new(),
@@ -244,6 +253,40 @@ impl Shaping {
             ink: OnceLock::new(),
             overhang: OnceLock::new(),
         }
+    }
+
+    /// The text as `label`, which is all of it, in a style whose span is `span`.
+    pub(super) fn of_label(
+        label: Label,
+        text: SharedText,
+        language: Option<TextLanguage>,
+        span: ShapedSpan,
+        set_closer: bool,
+    ) -> Self {
+        let widest = label.advances();
+        let mut shaping = Self::held_as(Form::Label(label));
+        shaping.widest = widest;
+        shaping.text = text;
+        shaping.language = language;
+        shaping.spans.push(span);
+        shaping.set_closer = set_closer;
+        // One span, of letters alone.
+        shaping.one_line_box = true;
+        shaping
+    }
+
+    /// The narrowest and the widest width of the text: with every soft break taken and with none.
+    pub(super) fn content_widths(&self) -> (f32, f32) {
+        let of_label = || {
+            let of = |label: &Label| label.narrowest(&self.text, &self.breaks);
+            self.label().map_or(0.0, of)
+        };
+        (self.narrowest.get_or_init(of_label), self.widest)
+    }
+
+    pub(super) fn set_content_widths(&mut self, (narrowest, widest): (f32, f32)) {
+        self.narrowest = OnceWidth::known(narrowest);
+        self.widest = widest;
     }
 
     /// The lines as Parley set them; `None` where they are a label.
@@ -331,7 +374,8 @@ impl Shaping {
             text,
             breaks,
             language,
-            content_widths,
+            narrowest,
+            widest,
             set_closer,
             steps_back,
             hard_white_space,
@@ -345,7 +389,7 @@ impl Shaping {
         *text = SharedText::default();
         *breaks = Breaks::default();
         *language = None;
-        *content_widths = (0.0, 0.0);
+        (*narrowest, *widest) = (OnceWidth::new(), 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
         (*moved, *ends) = (OnceLock::new(), OnceLock::new());
@@ -384,7 +428,7 @@ impl Shaping {
         };
         let indent = self.indent();
         let narrowest = narrowest_with_hyphens(self.layout_mut(), of, indent, widths);
-        self.content_widths = indent.with_room((narrowest, widths.1));
+        self.set_content_widths(indent.with_room((narrowest, widths.1)));
         Ok(true)
     }
 
@@ -651,7 +695,7 @@ fn spans_text_is(spans: &[(SharedText, Option<TextStyle>)], text: &str) -> bool 
 
 /// Whether text is shaped the same in both styles, whatever they paint: the fields
 /// [`TextStyle::hash_layout_affecting`] hashes.
-fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
+pub(super) fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
     match (one, other) {
         (None, None) => true,
         (Some(one), Some(other)) => one.layout_affecting_eq(other),

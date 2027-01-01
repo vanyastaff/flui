@@ -8,7 +8,7 @@ use crate::text_layout::TextLayoutError;
 /// Refuses a layout whose metrics or lines are not finite.
 pub(super) fn validate_lines(paragraph: &ParagraphLayout) -> Result<(), TextLayoutError> {
     let lines = &paragraph.lines;
-    let (min, max) = paragraph.shaping.content_widths;
+    let (min, max) = paragraph.shaping.content_widths();
     let finite = [min, max].into_iter().all(f32::is_finite)
         && [
             paragraph.alignment_width,

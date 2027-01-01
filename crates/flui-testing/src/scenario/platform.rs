@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{MotionOverride, Vsync};
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::geometry::{Bounds, DevicePixelRatio};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
@@ -27,14 +27,16 @@ use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
     BackGestureEvent, Cursor, DisplayId, DragDropEvent, InsetCurve, KeyboardPlacement,
     PlatformInput, PlatformWindow, SessionEndAnswer, SessionEndPhase, SoftKeyboard, SystemNotice,
-    SystemPreferences, TargetPlatform, WindowExecutionState, WindowInsets,
+    SystemPreferences, TargetPlatform, WindowCommand, WindowExecutionState, WindowInsets,
 };
+use flui_rendering::pipeline::PipelineCell;
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::SemanticsAnchor;
 use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
+use flui_view::__runtime::BuildOwner;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 use flui_view::{CloseReason, Reactive, WriterSource};
 
@@ -46,6 +48,8 @@ use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_sem
 use crate::host::{
     FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
 };
+use crate::text_store_host::RecordingTextStoreHost;
+use crate::window_commands::AdmitAndApply as _;
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///
@@ -456,6 +460,29 @@ where
         })
     }
 
+    /// The render pipeline of the window, for the fault a test plants there, such as a withdrawn
+    /// layout or an exhausted supply of semantics identities. What a frame produced is read from
+    /// [`Tester::frame`](super::Tester::frame).
+    #[track_caller]
+    pub fn pipeline_owner(&mut self) -> PipelineCell {
+        self.query("platform.pipeline_owner", |host| {
+            host.ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline")
+        })
+    }
+
+    /// Hands `plant` the owner of the window's builds, for the fault a test plants there before the
+    /// widgets under test are mounted, such as a request for a frame that fails or a post-frame
+    /// queue that refuses.
+    #[track_caller]
+    pub fn with_build_owner<R>(&mut self, plant: impl FnOnce(&mut BuildOwner) -> R) -> R {
+        self.query("platform.with_build_owner", |host| {
+            host.ui_runtime().widgets().with_build_owner_mut(plant)
+        })
+    }
+
     /// The signals of the window's tree: a test makes one here, hands it to the widgets, and reads
     /// who reads it. Written through [`writer`](Self::writer). A signal the test need not inspect
     /// is a [`SharedSignal`](crate::fixture::SharedSignal).
@@ -625,6 +652,17 @@ where
         self.report("platform.set_window_mode", |host| {
             let window = host.primary_window();
             host.set_window_mode(window, mode);
+        })
+    }
+
+    /// The application gives its window `frame`: the system's title bar, one of its own, or none.
+    /// The widgets hear of it in the next frame.
+    #[track_caller]
+    pub fn set_window_frame(&mut self, frame: flui_platform::WindowFrame) -> &mut Self {
+        self.report("platform.set_window_frame", |host| {
+            host.window()
+                .admit_and_apply(WindowCommand::SetFrame(frame))
+                .expect("BUG: a headless window takes every frame");
         })
     }
 
@@ -811,11 +849,29 @@ where
         })
     }
 
+    /// The text services the input method reads and edits the focused field through: which field's
+    /// store they serve, and every call the window made on them.
+    ///
+    /// # Panics
+    ///
+    /// Unless the window was made with [`TestWindow::text_services`](super::TestWindow::text_services):
+    /// any other window is told the text, and asks for none.
+    #[track_caller]
+    pub fn text_services(&mut self) -> Rc<RecordingTextStoreHost> {
+        self.query("platform.text_services", |host| {
+            host.text_store_host().cloned()
+        })
+        .expect("the window has no text services: make it with `TestWindow::text_services`")
+    }
+
     /// Whether the window has told the platform that a text field takes input, which shows a
     /// phone's keyboard and turns an input method on.
     #[track_caller]
     pub fn takes_text(&mut self) -> bool {
         self.query("platform.takes_text", |host| {
+            if let Some(services) = host.text_store_host() {
+                return services.focused_store().is_some();
+            }
             let calls = host.window().ime_allowed_calls();
             calls.is_some_and(|calls| calls.last() == Some(&true))
         })
@@ -827,7 +883,21 @@ where
     #[track_caller]
     pub fn text_field_status(&mut self) -> Option<TextStoreStatus> {
         self.query("platform.text_field_status", |host| {
+            if let Some(services) = host.text_store_host() {
+                return services.focused_store().map(|store| store.status());
+            }
             host.window().ime_field_statuses()?.pop()
+        })
+    }
+
+    /// Where the window last told the input method that the caret stands, which is where the
+    /// candidates of a composition open, in the window's logical pixels; `None` before a field took
+    /// input, and always under [`TestWindow::text_services`](super::TestWindow::text_services),
+    /// whose input method asks the field's store for the place.
+    #[track_caller]
+    pub fn text_caret_area(&mut self) -> Option<Bounds<f64>> {
+        self.query("platform.text_caret_area", |host| {
+            host.window().ime_cursor_areas()?.pop()
         })
     }
 

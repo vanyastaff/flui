@@ -15,7 +15,7 @@ use crate::typography::{
     TextRange, TextStyle, TextWrap,
 };
 
-type Spans = Vec<(SharedText, Option<TextStyle>)>;
+pub(in crate::parley_text::shape) type Spans = Vec<(SharedText, Option<TextStyle>)>;
 
 /// A text, how it is set, and whether it is held as a label in a box it fits.
 struct Case {
@@ -148,7 +148,7 @@ const BOXES: [(f32, Option<f32>); 7] = [
 const WIDE_BOXES: usize = 4;
 
 /// All that is read of a paragraph, printed: a number's shortest decimal names its bits.
-fn answers(paragraph: &ParagraphLayout) -> String {
+pub(in crate::parley_text::shape) fn answers(paragraph: &ParagraphLayout) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
@@ -394,4 +394,26 @@ fn a_text_counted_on_one_line_is_a_label() {
         "its lines are counted"
     );
     assert!(laid_out(Some(text), 200.0, Purpose::Commit).is_label());
+}
+
+/// Letters are the label's own only where each is, and none is more or less.
+#[test]
+fn letters_that_differ_from_a_labels_are_told_apart() {
+    let spans = [(SharedText::from("ab"), None)];
+    let layout = TextContext::new(&fonts())
+        .relayout(&on_the_left(&spans, 400.0), None, Purpose::Commit)
+        .expect("the fixture lays out");
+    let label = layout.shaping.label().expect("a text on one line");
+    assert!(label.has_the_letters(&label.letters));
+    assert!(!label.has_the_letters(&label.letters[..1]));
+    let changes: [fn(&mut super::Letter); 3] = [
+        |letter| letter.glyph += 1,
+        |letter| letter.advance = letter.advance.next_up(),
+        |letter| letter.len += 1,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut letters = label.letters.clone();
+        change(&mut letters[1]);
+        assert!(!label.has_the_letters(&letters), "{index}");
+    }
 }

@@ -6,16 +6,19 @@ use crate::{AnimationError, AnimationInput};
 
 impl AnimationController {
     /// What this controller's diagnostics name it by. Reads the state only
-    /// to find the controller span, and never while a command holds it.
+    /// to clone the controller trace handle, and never invokes tracing hooks
+    /// while the state borrow is held.
     pub(crate) fn subject(&self) -> Subject<'_> {
+        #[cfg(feature = "diagnostics")]
+        let trace = self
+            .inner
+            .try_borrow()
+            .ok()
+            .map(|inner| inner.diagnostics.trace());
         Subject {
             origin: &self.origin,
             #[cfg(feature = "diagnostics")]
-            span: self
-                .inner
-                .try_borrow()
-                .ok()
-                .and_then(|inner| inner.diagnostics.span()),
+            span: trace.and_then(|trace| trace.span().cloned()),
         }
     }
 

@@ -3,30 +3,14 @@
 //! obscured-text mapping as the render object sees it, and composing-region
 //! paint.
 //!
-//! The tests of the pointer, the selection contacts, the painted highlight, the ambient
-//! direction and the obscured text run on the scenario tester. The others stay on the widget
-//! harness, each for a read or a verb the tester does not give; what is missing is listed
-//! under ADR-0400 in `docs/gaps.md`:
-//!
-//! - those that mount an input-method host (`mount_with_ime`, `mount_with_push_ime`) share that
-//!   need: they read the host's text store, its recorded calls or its clients, or send it
-//!   events, or read the platform clipboard;
-//! - `a_field_measures_and_hit_tests_the_current_text_scale` reads the render object's
-//!   intrinsic dimensions (`Frame::read` takes `&R`, `crates/flui-testing/src/frame.rs:255`,
-//!   and an intrinsic needs the owner);
-//! - `text_store::editable_paint_places_long_text_under_the_viewport_clip` reads each
-//!   picture's ancestors in the layer tree with their clip behaviour and width, where
-//!   `Frame::layers` names kinds only (`crates/flui-testing/src/frame/layers.rs:12`);
-//! - `arrow_keys_step_toward_the_side_of_the_line_they_name` asserts that the field consumed
-//!   each key, which `Tester::press_keys` does not answer
-//!   (`crates/flui-testing/src/scenario/tester.rs:612`).
 
 use std::rc::Rc;
 
+use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
 use flui_objects::RenderEditable;
 use flui_platform::{
-    EventTime,
+    EventTime, PlatformInput,
     input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers},
 };
 use flui_widgets::{EditableText, TextEditingController};
@@ -39,10 +23,7 @@ use flui_widgets::Semantics;
 
 use flui_testing::scenario::HeldPointer;
 
-/// `field`, heard as "Field", as an application's field is.
-fn named_field(field: EditableText) -> Semantics {
-    Semantics::new().label("Field").child(field)
-}
+use crate::common::{at_the_corner, named_field};
 
 /// The window point `dx`, `dy` from the top left of the one field the test mounted.
 fn field_point(t: &mut Tester, dx: f64, dy: f64) -> LogicalPoint {
@@ -459,7 +440,7 @@ pub(crate) mod native_actions {
         let make_unfocusable = Rc::clone(&node);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let reported = Rc::clone(&changes);
-        let mut harness = crate::common::harness::mount_with_ime(
+        let mut t = crate::common::served(
             EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(
                 move |_ctx, text| {
                     reported.borrow_mut().push(text.to_owned());
@@ -469,25 +450,28 @@ pub(crate) mod native_actions {
                 },
             ),
         );
-        harness.enable_semantics();
-        harness.tick();
-        let id = harness
-            .a11y_tree()
-            .expect("semantics")
+        t.pump();
+        let id = t
+            .platform()
+            .accessibility_tree()
             .find(Role::TextInput)
             .expect("field")
             .id();
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::Focus,
                 target_tree: TreeId::ROOT,
                 target_node: id,
                 data: None,
             })
             .expect("semantic focus");
-        assert_eq!(harness.active_ime_clients(), 1);
-        let store = harness.active_text_store().expect("focused store");
-        harness
+        assert_eq!(usize::from(t.platform().takes_text()), 1);
+        let store = t
+            .platform()
+            .text_services()
+            .focused_store()
+            .expect("focused store");
+        t.platform()
             .post_frame_handle()
             .schedule(move |_| {
                 assert_eq!(
@@ -501,11 +485,11 @@ pub(crate) mod native_actions {
                 panic!("leave the accepted grant queued before its commit anchor");
             })
             .expect("post-frame lane");
-        let failed = flui_foundation::panic::catch(|| harness.tick());
+        let failed = flui_foundation::panic::catch(|| t.pump());
         assert!(failed.is_err());
         assert_eq!(controller.text(), "");
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
                 target_node: id,
@@ -524,8 +508,8 @@ pub(crate) mod native_actions {
             "accepted grant is reported before the semantic edit"
         );
         node.set_can_request_focus(true);
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
                 target_node: id,
@@ -534,6 +518,7 @@ pub(crate) mod native_actions {
             .expect("next setter");
         assert_eq!(controller.text(), "healthy");
         assert_eq!(*changes.borrow(), ["IME", "late", "healthy"]);
+        t.finish_unchecked("a frame unwound on purpose");
     }
 
     #[test]
@@ -600,7 +585,7 @@ pub(crate) mod native_actions {
         let issued = Rc::clone(&authority);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let reported = Rc::clone(&changes);
-        let mut harness = crate::common::harness::mount_with_ime(
+        let mut t = crate::common::served(
             EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(
                 move |_ctx, text| {
                     reported.borrow_mut().push(text.to_owned());
@@ -615,26 +600,27 @@ pub(crate) mod native_actions {
                 },
             ),
         );
-        harness.enable_semantics();
-        harness.tick();
-        let id = harness
-            .a11y_tree()
-            .expect("semantics")
+        t.pump();
+        let id = t
+            .platform()
+            .accessibility_tree()
             .find(Role::TextInput)
             .expect("field")
             .id();
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::Focus,
                 target_tree: TreeId::ROOT,
                 target_node: id,
                 data: None,
             })
             .expect("initial field authority");
-        let store = harness
-            .active_text_store()
+        let store = t
+            .platform()
+            .text_services()
+            .focused_store()
             .expect("semantic focus attached an IME session");
-        harness
+        t.platform()
             .post_frame_handle()
             .schedule(move |_| {
                 assert_eq!(
@@ -648,11 +634,11 @@ pub(crate) mod native_actions {
                 panic!("leave an accepted grant queued before its commit anchor");
             })
             .expect("post-frame lane");
-        let failed = flui_foundation::panic::catch(|| harness.tick());
+        let failed = flui_foundation::panic::catch(|| t.pump());
         assert!(failed.is_err());
         assert_eq!(controller.text(), "");
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
                 target_node: id,
@@ -675,9 +661,9 @@ pub(crate) mod native_actions {
             "resumed setter cannot cross attachment takeover"
         );
         assert_eq!(*changes.borrow(), ["IME"]);
-        harness.focus_manager().unfocus();
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform().focus_manager().unfocus();
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::Focus,
                 target_tree: TreeId::ROOT,
                 target_node: id,
@@ -689,7 +675,7 @@ pub(crate) mod native_actions {
             "lost attachment refuses subsequent focus too"
         );
 
-        harness.swap_root(SizedBox::new(1.0, 1.0));
+        t.replace_root(SizedBox::new(1.0, 1.0));
         let adopted = authority.borrow_mut().take().expect("later owner token");
         assert!(
             adopted.is_attached(),
@@ -698,23 +684,23 @@ pub(crate) mod native_actions {
         let _ = adopted.detach();
         let current = TextEditingController::new();
         let current_node = FocusNode::with_debug_label("healthy after grant takeover");
-        harness.swap_root(EditableText::new(current.clone(), Rc::clone(&current_node)));
-        let current_id = harness
-            .a11y_tree()
-            .expect("semantics")
+        t.replace_root(EditableText::new(current.clone(), Rc::clone(&current_node)));
+        let current_id = t
+            .platform()
+            .accessibility_tree()
             .find(Role::TextInput)
             .expect("new field")
             .id();
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::Focus,
                 target_tree: TreeId::ROOT,
                 target_node: current_id,
                 data: None,
             })
             .expect("new field focus");
-        harness
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::SetValue,
                 target_tree: TreeId::ROOT,
                 target_node: current_id,
@@ -722,13 +708,14 @@ pub(crate) mod native_actions {
             })
             .expect("new field setter");
         assert!(current_node.has_primary_focus());
-        assert_eq!(harness.active_ime_clients(), 1);
+        assert_eq!(usize::from(t.platform().takes_text()), 1);
         assert_eq!(current.text(), "healthy");
         assert_eq!(
             controller.text(),
             "IME",
             "new field never edits the old document"
         );
+        t.finish_unchecked("a frame unwound on purpose");
     }
 
     impl Fixture {
@@ -935,16 +922,7 @@ pub(crate) mod native_actions {
 // ------------------------------------------------------------------
 // IME integration
 //
-// `mount_with_ime` installs a `TextInputHandle` tied to a harness-owned
-// `TextInputOwner`. Application tests separately cover a real
-// presentation-owned platform capability. These tests dispatch through
-// the SAME owner the field attaches to, matching production routing after
-// the platform event has been demultiplexed to its presentation.
 // ------------------------------------------------------------------
-
-fn dispatch_ime(harness: &crate::common::harness::Harness, event: &flui_platform::ImeEvent) {
-    harness.dispatch_ime(event);
-}
 
 fn character_key_event(ch: char) -> KeyEvent {
     KeyEvent::new(
@@ -961,86 +939,36 @@ fn character_key_event(ch: char) -> KeyEvent {
 pub(crate) fn focus_gain_attaches_an_ime_client_and_routes_preedit_to_the_controller() {
     let controller = TextEditingController::new();
     let focus_node = FocusNode::with_debug_label("IME focus gain");
-    let harness = crate::common::harness::mount_with_ime(EditableText::new(
+    let mut t = crate::common::served(named_field(EditableText::new(
         controller.clone(),
         Rc::clone(&focus_node),
-    ));
+    )));
 
     let _ = focus_node.request_focus();
     assert_eq!(
-        harness.active_ime_clients(),
+        usize::from(t.platform().takes_text()),
         1,
         "focus gain must attach an IME client"
     );
 
-    dispatch_ime(
-        &harness,
-        &flui_platform::ImeEvent::Preedit {
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
             text: "ni".to_string(),
             cursor: Some((0, 2)),
-        },
-    );
-
+        }));
     assert_eq!(controller.text(), "ni");
     assert_eq!(controller.composing_range(), Some(0..2));
+    t.finish();
 }
-
-// ------------------------------------------------------------------
-// IME cursor-area tracking (ADR-0030)
-//
-// `CursorAreaLoop`'s `PostFrameHandle::schedule` call
-// addresses the harness's lane directly (a `Weak` pointer, minted once
-// by the UI runtime when it builds the presentation) — it does not need `enter_owner_scope`
-// active to succeed, only the lane and its scheduler to still be alive.
-// These tests still wrap focusing/blurring in `harness.
-// enter_owner_scope(...)` for parity with production's `ui_runtime.enter`
-// shape, but that wrapping is no longer load-bearing for the loop
-// itself; a focus change dispatched outside it starts the loop exactly
-// the same way. A focus change with the harness's binding already
-// dropped would still attach/detach the IME client correctly (that part
-// needs no lane at all), it would just never start the loop — the
-// `PostFrameScheduleError::Closed` path `CursorAreaLoop::schedule`
-// warns on rather than panicking over.
-//
-// Transient-`None` resilience (a fully in-place red-check for "skip
-// the send, keep the loop alive" — one of `CursorAreaLoop::fire`'s
-// two branches) is not constructed here: forcing `global_caret_rect`
-// to observe the inner anchor mid-unmount deterministically would
-// require reaching into the pipeline mid-rebuild, which this
-// harness has no cheap hook for. The branch itself is exercised
-// structurally by every test below during the ordinary frame in which
-// the tree is *not* yet built (`mount_with_ime`'s own initial
-// attach), and its shape (`if let Some(rect) = ... { send } ;
-// self.schedule()` — the reschedule is unconditional, not gated on
-// the `Some` arm) is the same one line the `loop_stops_sending_after_*`
-// tests below would fail to distinguish from a real stop if it were
-// wrong.
-// ------------------------------------------------------------------
 
 // ------------------------------------------------------------------
 // Composing-region underline + hidden caret (ADR-0030)
 // ------------------------------------------------------------------
 
-/// Runs `f` against the mounted field's single `RenderEditable`, found
-/// by downcasting the one render object this widget mounts.
-fn with_render_editable<T>(
-    harness: &crate::common::harness::Harness,
-    f: impl FnOnce(&RenderEditable) -> T,
-) -> Option<T> {
-    let owner = harness.pipeline_owner();
-    owner.with(|owner| {
-        let tree = owner.render_tree();
-        let mut f = Some(f);
-        for (_, node) in tree.iter() {
-            let editable = node
-                .as_box()
-                .and_then(|b| b.render_object().downcast_ref::<RenderEditable>()); // test-only reach to the one concrete render object type this widget mounts, through the storage layer's `&dyn RenderObject<BoxProtocol>` erasure — same sanctioned boundary as `CursorAreaLoop::global_caret_rect` above.
-            if let Some(editable) = editable {
-                return f.take().map(|f| f(editable));
-            }
-        }
-        None
-    })
+/// What `read` answers of the mounted field's single `RenderEditable`.
+fn with_render_editable<T>(t: &mut Tester, read: fn(&RenderEditable) -> T) -> Option<T> {
+    let mut fields = t.frame().read_all::<RenderEditable, T>(read);
+    fields.pop().map(|(_, read)| read)
 }
 
 /// A tap the gesture arena gives the focused field asks the host for the
@@ -1058,32 +986,33 @@ pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
     use flui_testing::text_store_host::StoreHostCall;
     use std::time::Duration;
 
-    let asked = |harness: &crate::common::harness::Harness| {
-        harness
-            .store_host_calls()
+    let asked = |t: &mut Tester| {
+        t.platform()
+            .text_services()
+            .calls()
             .iter()
             .filter(|call| **call == StoreHostCall::ShowKeyboard)
             .count()
     };
     let controller = TextEditingController::with_text("hello");
     let node = FocusNode::with_debug_label("tapped field");
-    let mut harness =
-        crate::common::harness::mount_with_ime(EditableText::new(controller, Rc::clone(&node)));
+    let mut t = crate::common::served(EditableText::new(controller, Rc::clone(&node)));
     let _ = node.request_focus();
-    harness.tick();
-    assert_eq!(asked(&harness), 0, "focus alone asks nothing more");
+    t.pump();
+    assert_eq!(asked(&mut t), 0, "focus alone asks nothing more");
 
-    harness.dispatch_pointer_down(10.0, 5.0);
-    harness.dispatch_pointer_up(10.0, 5.0);
+    let finger = HeldPointer::mouse();
+    finger.press(&mut t, LogicalPoint::new(10.0, 5.0));
+    finger.release(&mut t);
     // The tap waits out the double-tap window before it is the field's.
-    harness.pump_for(Duration::from_millis(500));
-    assert_eq!(asked(&harness), 1, "a tap on the focused field");
+    t.pump_for(Duration::from_millis(500));
+    assert_eq!(asked(&mut t), 1, "a tap on the focused field");
 
-    harness.dispatch_pointer_down(10.0, 5.0);
-    harness.dispatch_pointer_move(200.0, 5.0);
-    harness.dispatch_pointer_up(200.0, 5.0);
-    harness.pump_for(Duration::from_millis(500));
-    assert_eq!(asked(&harness), 1, "a drag from the field is no tap");
+    finger.press(&mut t, LogicalPoint::new(10.0, 5.0));
+    finger.move_to(&mut t, LogicalPoint::new(200.0, 5.0));
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(500));
+    assert_eq!(asked(&mut t), 1, "a drag from the field is no tap");
 }
 
 /// A field's whole bounds, which a host hit-tests a tap or a pen against and
@@ -1092,24 +1021,27 @@ pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
 /// is clipped there and must not draw a tap beside the field into it.
 #[test]
 pub(crate) fn a_fields_bounds_are_its_box() {
-    use flui_view::ViewExt;
     use flui_widgets::SizedBox;
 
     let bounds_of = |text: &str| {
         let controller = TextEditingController::with_text(text);
         let focus = FocusNode::with_debug_label("bounded field");
-        let mut harness = crate::common::harness::mount_with_ime(
-            SizedBox::new(240.0, 40.0)
-                .child(EditableText::new(controller, Rc::clone(&focus)))
-                .boxed(),
-        );
+        let mut t = crate::common::served(at_the_corner(SizedBox::new(240.0, 40.0).child(
+            named_field(EditableText::new(controller, Rc::clone(&focus))),
+        )));
         let _ = focus.request_focus();
-        harness.tick();
-        let store = harness.active_text_store().expect("focused input store");
-        store
+        t.pump();
+        let store = t
+            .platform()
+            .text_services()
+            .focused_store()
+            .expect("focused input store");
+        let bounds = store
             .read_now(|session| session.document_bounds())
             .expect("a free store reads at once")
-            .expect("a laid out field has bounds")
+            .expect("a laid out field has bounds");
+        t.finish();
+        bounds
     };
     let empty = bounds_of("");
     assert!(
@@ -1141,23 +1073,29 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
                 ..MediaQueryData::default()
             },
             crate::media_query_fields::StaticChild {
-                inner: EditableText::new(controller.clone(), Rc::clone(&focus))
-                    .text_style(TextStyle::default().with_font_size(16.0))
-                    .boxed(),
+                inner: named_field(
+                    EditableText::new(controller.clone(), Rc::clone(&focus))
+                        .text_style(TextStyle::default().with_font_size(16.0)),
+                )
+                .boxed(),
             },
         )
     };
-    let geometry = |harness: &crate::common::harness::Harness| {
+    let geometry = |t: &mut Tester| {
         use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 
-        let result = with_render_editable(harness, |render| {
+        let result = with_render_editable(t, |render| {
             (
                 render.local_rect_for_range(0..4).expect("laid out glyphs"),
                 render.local_rect_for_range(4..4).expect("laid out caret"),
             )
         })
         .expect("mounted editable");
-        let store = harness.active_text_store().expect("focused input store");
+        let store = t
+            .platform()
+            .text_services()
+            .focused_store()
+            .expect("focused input store");
         let ime = store
             .read_now(|session| session.rect_for_range(Utf16Range::collapsed(Utf16Offset::new(4))))
             .expect("a free store reads at once")
@@ -1169,14 +1107,14 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
         );
         result
     };
-    let mut harness = crate::common::harness::mount_with_ime(field(2.0));
+    let mut t = crate::common::served(field(2.0));
     let _ = focus.request_focus();
-    harness.tick();
-    let initially_enlarged = geometry(&harness);
-    harness.swap_root(field(1.0));
-    let original = geometry(&harness);
-    harness.swap_root(field(2.0));
-    let enlarged = geometry(&harness);
+    t.pump();
+    let initially_enlarged = geometry(&mut t);
+    t.replace_root(field(1.0));
+    let original = geometry(&mut t);
+    t.replace_root(field(2.0));
+    let enlarged = geometry(&mut t);
     assert_eq!(
         enlarged, initially_enlarged,
         "mount and update resolve the same sizing"
@@ -1188,8 +1126,8 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
             && enlarged.1.height() > original.1.height() * 1.5,
         "editable glyphs and the end caret must follow text sizing: original={original:?}, enlarged={enlarged:?}"
     );
-    harness.swap_root(field(1.0));
-    assert_eq!(geometry(&harness), original);
+    t.replace_root(field(1.0));
+    assert_eq!(geometry(&mut t), original);
 
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::TextSizing;
@@ -1210,9 +1148,11 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
                 ..MediaQueryData::default()
             },
             crate::media_query_fields::StaticChild {
-                inner: EditableText::new(controller.clone(), Rc::clone(&focus))
-                    .text_style(TextStyle::default().with_font_size(16.0))
-                    .boxed(),
+                inner: named_field(
+                    EditableText::new(controller.clone(), Rc::clone(&focus))
+                        .text_style(TextStyle::default().with_font_size(16.0)),
+                )
+                .boxed(),
             },
         )
     };
@@ -1221,8 +1161,8 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
         (exact(40.0), 2.5),
         (TextSizing::fixed(), 1.0),
     ] {
-        harness.swap_root(policy_field(policy));
-        let resolved = geometry(&harness);
+        t.replace_root(policy_field(policy));
+        let resolved = geometry(&mut t);
         assert!(
             (resolved.1.height() - original.1.height() * ratio).abs() < 0.001,
             "exact and removed policies resize the actual caret"
@@ -1251,14 +1191,14 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
                 if let Some(height) = height {
                     view = view.caret_height(height);
                 }
-                view.boxed()
+                named_field(view).boxed()
             } else {
                 let mut view = EditableText::new(controller.clone(), Rc::clone(&focus))
                     .text_style(TextStyle::default().with_font_size(font_size));
                 if let Some(height) = height {
                     view = view.caret_height(height);
                 }
-                view.boxed()
+                named_field(view).boxed()
             };
             MediaQuery::new(
                 MediaQueryData {
@@ -1269,33 +1209,35 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
                 inner,
             )
         };
-        let height = |harness: &crate::common::harness::Harness| {
-            with_render_editable(harness, |render| {
+        let height = |t: &mut Tester| {
+            with_render_editable(t, |render| {
                 let painted = render.caret_local_rect();
                 let ime = render
-                    .local_rect_for_range(text.len()..text.len())
+                    .local_rect_for_range(render.plain_text().len()..render.plain_text().len())
                     .expect("caret geometry");
                 assert_eq!(painted.height(), ime.height());
                 painted.height()
             })
             .expect("editable")
         };
-        let mut harness = crate::common::harness::mount(field(1.0, None));
-        let original = height(&harness);
+        let mut t = Tester::mount(field(1.0, None));
+        let original = height(&mut t);
         assert!(original.is_finite() && original > 0.0);
-        harness.swap_root(field(2.0, None));
-        assert!((height(&harness) - original * 2.0).abs() < 0.001);
+        t.replace_root(field(2.0, None));
+        assert!((height(&mut t) - original * 2.0).abs() < 0.001);
         for scale in [2.0, 1.0] {
-            harness.swap_root(field(scale, Some(18.0)));
-            assert_eq!(height(&harness), 18.0, "explicit override remains logical");
+            t.replace_root(field(scale, Some(18.0)));
+            assert_eq!(height(&mut t), 18.0, "explicit override remains logical");
         }
-        harness.swap_root(field(1.0, None));
+        t.replace_root(field(1.0, None));
         assert_eq!(
-            height(&harness),
+            height(&mut t),
             original,
             "removing override restores line metrics"
         );
+        t.finish();
     }
+    t.finish();
 }
 
 /// An obscured field's real characters never reach the render object.
@@ -1421,18 +1363,18 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
 
     let controller = TextEditingController::with_text("mmmm");
     let focus_node = FocusNode::with_debug_label("scaled field");
-    let mut harness = crate::common::harness::mount_with_ime(
+    let mut t = crate::common::served(named_field(
         EditableText::new(controller.clone(), Rc::clone(&focus_node))
             .text_style(TextStyle::default().with_font_size(16.0)),
-    );
+    ));
     // The laid-out glyphs, and the width the field's intrinsics add to them
     // for the caret.
-    let measure = |harness: &crate::common::harness::Harness| {
-        let glyphs = with_render_editable(harness, |render| {
+    let measure = |t: &mut Tester| {
+        let glyphs = with_render_editable(t, |render| {
             render.local_rect_for_range(0..4).expect("laid out glyphs")
         })
         .expect("mounted editable");
-        let (width, height) = harness.pipeline_owner().with_mut(|owner| {
+        let (width, height) = t.platform().pipeline_owner().with_mut(|owner| {
             let id = owner
                 .render_tree()
                 .iter()
@@ -1458,14 +1400,14 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
         );
         (glyphs, width - glyphs.width())
     };
-    let (unscaled, caret_margin) = measure(&harness);
-    harness.set_system_preferences(
+    let (unscaled, caret_margin) = measure(&mut t);
+    t.platform().set_system_preferences(
         SystemPreferences::default()
             .with_text_scale(2.0)
             .expect("supported scale"),
     );
-    harness.tick();
-    let (glyphs, _) = measure(&harness);
+    t.pump();
+    let (glyphs, _) = measure(&mut t);
     assert!(
         glyphs.width() > unscaled.width() * 1.9,
         "precondition: the scale reached the field: unscaled={unscaled:?}, scaled={glyphs:?}"
@@ -1486,24 +1428,26 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
         ),
     ] {
         if let Some(preferences) = preferences {
-            harness.set_system_preferences(preferences);
-            harness.tick();
+            t.platform().set_system_preferences(preferences);
+            t.pump();
         }
-        let (_, margin) = measure(&harness);
+        let (_, margin) = measure(&mut t);
         assert!(
             (margin - caret_margin).abs() < 0.01,
             "the intrinsic width is the laid-out glyphs plus the caret"
         );
-        harness.dispatch_pointer_down(x, y);
-        harness.dispatch_pointer_up(x, y);
+        let finger = HeldPointer::mouse();
+        finger.press(&mut t, LogicalPoint::new(x, y));
+        finger.release(&mut t);
         assert_eq!(
             controller.caret_byte_offset(),
             expected,
             "a tap at {x} resolves against the current glyphs"
         );
         // Past the double-tap window, so the next tap places a caret again.
-        harness.pump_for(Duration::from_secs(1));
+        t.pump_for(Duration::from_secs(1));
     }
+    t.finish();
 }
 
 /// A pointer-down on a composing field and a paste into one commit the
@@ -1524,31 +1468,34 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
 pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
     use flui_testing::text_store_host::StoreHostCall;
 
-    fn composing(text: &str) -> (crate::common::harness::Harness, TextEditingController) {
+    fn composing(text: &str) -> (Tester, TextEditingController) {
         let controller = TextEditingController::with_text(text);
         let node = FocusNode::with_debug_label("composing field");
-        let mut harness = crate::common::harness::mount_with_ime(EditableText::new(
+        let mut t = crate::common::served(named_field(EditableText::new(
             controller.clone(),
             Rc::clone(&node),
-        ));
+        )));
         let _ = node.request_focus();
-        harness.tick();
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "東京".to_owned(),
-            cursor: Some(("東京".len(), "東京".len())),
-        });
+        t.pump();
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "東京".to_owned(),
+                cursor: Some(("東京".len(), "東京".len())),
+            }));
         assert!(controller.is_composing(), "precondition: composing");
-        (harness, controller)
+        (t, controller)
     }
-    let committed = |harness: &crate::common::harness::Harness| {
-        harness
-            .store_host_calls()
+    let committed = |t: &mut Tester| {
+        t.platform()
+            .text_services()
+            .calls()
             .contains(&StoreHostCall::CompleteComposition)
     };
 
-    let (harness, controller) = composing("ab");
-    harness.dispatch_pointer_down(1.0, 5.0);
-    assert!(committed(&harness), "pointer: the host is asked first");
+    let (mut t, controller) = composing("ab");
+    let finger = HeldPointer::mouse();
+    finger.press(&mut t, LogicalPoint::new(1.0, 5.0));
+    assert!(committed(&mut t), "pointer: the host is asked first");
     assert!(
         !controller.is_composing(),
         "pointer: the composition is committed"
@@ -1560,34 +1507,33 @@ pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
         "pointer: then the caret moves"
     );
 
-    let (mut harness, controller) = composing("ab");
-    harness.clipboard().set_text("!");
+    t.finish();
+    let (mut t, controller) = composing("ab");
+    t.platform().clipboard().set_text("!");
     assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(
-                &KeyEvent::new(
-                    KeyState::Down(KeyPress::First),
-                    Key::character("v"),
-                    Code::KeyV,
-                    EventTime::from_nanos(0)
-                )
-                .with_modifiers(Modifiers::CONTROL)
+        t.platform().key(
+            KeyEvent::new(
+                KeyState::Down(KeyPress::First),
+                Key::character("v"),
+                Code::KeyV,
+                EventTime::from_nanos(0)
             )
-            .is_handled(),
+            .with_modifiers(Modifiers::CONTROL)
+        ),
         "paste: the chord is consumed while composing"
     );
-    assert!(committed(&harness), "paste: the host is asked first");
+    assert!(committed(&mut t), "paste: the host is asked first");
     assert!(
         !controller.is_composing(),
         "paste: the composition is committed"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "ab東京!",
         "paste: lands after the committed text"
     );
+    t.finish();
 }
 
 /// A program that selects takes the caret back from the input method that
@@ -1596,16 +1542,17 @@ pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
 pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_hid() {
     let controller = TextEditingController::with_text("ab");
     let node = FocusNode::with_debug_label("composing field");
-    let mut harness = crate::common::harness::mount_with_ime(EditableText::new(
+    let mut t = crate::common::served(named_field(EditableText::new(
         controller.clone(),
         Rc::clone(&node),
-    ));
+    )));
     let _ = node.request_focus();
-    harness.tick();
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-        text: "東京".to_owned(),
-        cursor: None,
-    });
+    t.pump();
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+            text: "東京".to_owned(),
+            cursor: None,
+        }));
     assert!(controller.caret_hidden_by_ime());
     let heard = Rc::new(std::cell::Cell::new(0));
     let hears = Rc::clone(&heard);
@@ -1618,6 +1565,7 @@ pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_h
     assert!(!controller.caret_hidden_by_ime() && controller.is_composing());
     assert_eq!(heard.get(), 1, "the field hears of it");
     listener.detach();
+    t.finish();
 }
 
 /// Focus moving from a composing field to another commits the composition,
@@ -1629,7 +1577,8 @@ pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_h
 /// own completion then carries a stale token.
 mod moving_focus_off_a_composing_field_commits_it_in_either_mount_order {
     use super::*;
-    use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
+    use crate::common::served;
+    use flui_testing::scenario::Tester;
 
     fn run(pull: bool, compose_in_later: bool) {
         let controllers = [
@@ -1641,26 +1590,35 @@ mod moving_focus_off_a_composing_field_commits_it_in_either_mount_order {
             FocusNode::with_debug_label("later field"),
         ];
         let fields = flui_widgets::Column::new((
-            EditableText::new(controllers[0].clone(), Rc::clone(&nodes[0])),
-            EditableText::new(controllers[1].clone(), Rc::clone(&nodes[1])),
+            named_field(EditableText::new(
+                controllers[0].clone(),
+                Rc::clone(&nodes[0]),
+            )),
+            flui_widgets::Semantics::new()
+                .label("Later field")
+                .child(EditableText::new(
+                    controllers[1].clone(),
+                    Rc::clone(&nodes[1]),
+                )),
         ));
-        let mut harness: Harness = if pull {
-            mount_with_ime(fields)
+        let mut t: Tester = if pull {
+            served(fields)
         } else {
-            mount_with_push_ime(fields)
+            Tester::mount(fields)
         };
         let (source, destination) = if compose_in_later { (1, 0) } else { (0, 1) };
         let _ = nodes[source].request_focus();
-        harness.tick();
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "東京".to_owned(),
-            cursor: Some(("東京".len(), "東京".len())),
-        });
+        t.pump();
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "東京".to_owned(),
+                cursor: Some(("東京".len(), "東京".len())),
+            }));
         let composing = &controllers[source];
         assert!(composing.is_composing(), "precondition: composing");
 
         let _ = nodes[destination].request_focus();
-        harness.tick();
+        t.pump();
         assert!(
             !composing.is_composing(),
             "the blurred field's composition is committed"
@@ -1669,19 +1627,15 @@ mod moving_focus_off_a_composing_field_commits_it_in_either_mount_order {
         assert_eq!(composing.text(), committed, "keeping its text");
 
         let _ = nodes[source].request_focus();
-        harness.tick();
-        assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&character_key_event('x'))
-                .is_handled()
-        );
-        harness.tick();
+        t.pump();
+        assert!(t.platform().key(character_key_event('x')));
+        t.pump();
         assert_eq!(
             composing.text(),
             format!("{committed}x"),
             "typing into the refocused field works"
         );
+        t.finish();
     }
 
     /// Red-check: drop the outgoing commit from `TextInputOwner::attach`, both
@@ -1731,33 +1685,45 @@ mod moving_focus_off_a_composing_field_commits_it_in_either_mount_order {
 /// ```
 #[test]
 pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
+    use flui_interaction::events::{PointerKind, make_down_event};
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use std::cell::{Cell, RefCell};
-    type Slot = Rc<RefCell<Option<&'static crate::common::harness::Harness>>>;
+    // The second press comes from inside the first, and a `Tester` takes one step at a time, so the
+    // window's own host plays both.
+    type Slot = Rc<RefCell<Option<Rc<HeadlessHost>>>>;
+    let press = |x: f64| {
+        PlatformInput::Pointer(
+            make_down_event(Offset::new(x, 5.0), PointerKind::Mouse).expect("a finite point"),
+        )
+    };
     let controller = TextEditingController::with_text("ab");
     let node = FocusNode::with_debug_label("reentered press");
     let slot: Slot = Rc::default();
     let seen = Rc::new(Cell::new(None));
     let (nested, observed, read) = (Rc::clone(&slot), Rc::clone(&seen), controller.clone());
-    let mut harness = crate::common::harness::mount_with_ime(
-        EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, _text| {
-            let harness = nested.borrow_mut().take();
-            if let Some(harness) = harness {
-                harness.dispatch_pointer_down(400.0, 5.0);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600).with_text_store_host());
+    host.attach(
+        &EditableText::new(controller.clone(), Rc::clone(&node)).on_changed(move |_ctx, _text| {
+            let host = nested.borrow_mut().take();
+            if let Some(host) = host {
+                host.dispatch(press(400.0));
                 observed.set(Some(read.caret_byte_offset()));
             }
         }),
-    );
+    )
+    .expect("a fresh host has no root");
+    let _ = host.pump(Duration::ZERO);
     let _ = node.request_focus();
-    harness.tick();
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
+    let _ = host.pump(Duration::ZERO);
+    host.dispatch(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
         text: "東京".to_owned(),
         cursor: Some(("東京".len(), "東京".len())),
-    });
+    }));
     assert!(controller.is_composing(), "precondition: composing");
-    let harness: &'static _ = Box::leak(Box::new(harness));
-    slot.replace(Some(harness));
+    let host = Rc::new(host);
+    slot.replace(Some(Rc::clone(&host)));
 
-    harness.dispatch_pointer_down(1.0, 5.0);
+    host.dispatch(press(1.0));
     let committed = "ab東京".len();
     assert_eq!(
         seen.get(),
@@ -1917,15 +1883,15 @@ pub(crate) fn an_input_method_brings_only_the_breaks_the_field_takes() {
         let node = FocusNode::with_debug_label("field written by an input method");
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let hears = Rc::clone(&heard);
-        let mut harness = crate::common::harness::mount_with_ime(
+        let mut t = crate::common::served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&node))
                 .lines(lines)
                 .on_changed(move |_ctx, text| hears.borrow_mut().push(text.to_owned())),
-        );
+        ));
         let _ = node.request_focus();
-        harness.tick();
-        harness.dispatch_ime(&event);
+        t.pump();
         let case = format!("{event:?} into {set:?}");
+        t.platform().deliver(PlatformInput::Ime(event));
         assert_eq!(controller.text(), text, "{case}");
         assert_eq!(controller.caret_byte_offset(), caret, "{case}");
         let committed = controller.committed_text();
@@ -1934,13 +1900,14 @@ pub(crate) fn an_input_method_brings_only_the_breaks_the_field_takes() {
         } else {
             assert_eq!(*heard.borrow(), [committed], "{case}");
         }
-        harness.dispatch_ime(&commit("!"));
+        t.platform().deliver(PlatformInput::Ime(commit("!")));
         assert!(controller.composing_range().is_none(), "{case}");
         assert_eq!(
             controller.caret_byte_offset(),
             controller.text_len(),
             "{case}"
         );
+        t.finish();
     }
 }
 
@@ -2080,6 +2047,7 @@ pub(crate) mod text_store {
     use std::rc::Rc;
 
     use flui_interaction::focus::FocusNode;
+    use flui_platform::PlatformInput;
     use flui_platform::text::store::{
         LockGrant, LockOutcome, LockTiming, Selection, TextStore, TextStoreEdit, TextStoreError,
         TextStoreRead, utf16::Utf16Offset,
@@ -2087,7 +2055,9 @@ pub(crate) mod text_store {
     use flui_widgets::{EditableText, TextEditingController};
 
     use super::character_key_event;
-    use crate::common::harness::{Harness, mount_with_ime};
+    use crate::common::{at_the_corner, named_field, served};
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_testing::scenario::{HeldPointer, Tester};
 
     /// "a", a supplementary emoji, "e" plus a combining acute, a ZWJ family
     /// and a flag: every offset kind the UTF-16 surface has to map.
@@ -2097,20 +2067,21 @@ pub(crate) mod text_store {
         Utf16Offset::new(units)
     }
 
-    fn focused(controller: &TextEditingController) -> (Harness, Rc<FocusNode>) {
+    fn focused(controller: &TextEditingController) -> (Tester, Rc<FocusNode>) {
         let focus_node = FocusNode::with_debug_label("text store field");
-        let mut harness = mount_with_ime(EditableText::new(
+        let mut t = served(named_field(EditableText::new(
             controller.clone(),
             Rc::clone(&focus_node),
-        ));
+        )));
         let _ = focus_node.request_focus();
-        harness.tick();
-        (harness, focus_node)
+        t.pump();
+        (t, focus_node)
     }
 
-    fn store(harness: &Harness) -> Rc<dyn TextStore> {
-        harness
-            .active_text_store()
+    fn store(t: &mut Tester) -> Rc<dyn TextStore> {
+        t.platform()
+            .text_services()
+            .focused_store()
             .expect("the focused field is the active IME client")
     }
 
@@ -2133,8 +2104,8 @@ pub(crate) mod text_store {
         use flui_foundation::geometry::Point;
         use flui_platform::text::store::{PointMode, utf16::Utf16Range};
         let controller = TextEditingController::with_text("אב");
-        let (harness, _focus) = focused(&controller);
-        let field = store(&harness);
+        let (mut t, _focus) = focused(&controller);
+        let field = store(&mut t);
         read(&field, |session| {
             for scalar in 0..2 {
                 let from = session
@@ -2160,6 +2131,7 @@ pub(crate) mod text_store {
                 );
             }
         });
+        t.finish();
     }
 
     /// The store's UTF-16 offsets and the controller's UTF-8 bytes name the
@@ -2167,8 +2139,8 @@ pub(crate) mod text_store {
     #[test]
     pub(crate) fn store_offsets_match_controller_bytes_across_surrogates_and_graphemes() {
         let controller = TextEditingController::with_text(CORPUS);
-        let (harness, _focus) = focused(&controller);
-        let store = store(&harness);
+        let (mut t, _focus) = focused(&controller);
+        let store = store(&mut t);
 
         // Platform to controller: UTF-16 13 is the flag's start, byte 26.
         let set = edit(&store, |session| {
@@ -2196,6 +2168,7 @@ pub(crate) mod text_store {
             }
         );
         assert_eq!(read(&store, |session| session.document_len()), at(17));
+        t.finish();
     }
 
     /// A commit the input method sent inside a frame is queued; when that
@@ -2211,11 +2184,11 @@ pub(crate) mod text_store {
     #[test]
     pub(crate) fn typing_after_a_deferred_commit_lands_after_the_commit() {
         let controller = TextEditingController::new();
-        let (mut harness, _focus) = focused(&controller);
-        let field = store(&harness);
+        let (mut t, _focus) = focused(&controller);
+        let field = store(&mut t);
         let text_in_frame = Rc::new(RefCell::new(None));
         let (observed_controller, observed_text) = (controller.clone(), Rc::clone(&text_in_frame));
-        harness
+        t.platform()
             .post_frame_handle()
             .schedule(move |_| {
                 let outcome = flui_platform::text::store::project_ime_event(
@@ -2229,12 +2202,12 @@ pub(crate) mod text_store {
             })
             .expect("post-frame handle installed");
         // A post-frame callback asks for no frame; the frame it runs in is asked for.
-        harness
+        t.platform()
             .post_frame_handle()
             .schedule_frame()
             .expect("post-frame handle installed");
 
-        let failed = flui_foundation::panic::catch(|| harness.tick());
+        let failed = flui_foundation::panic::catch(|| t.pump());
         assert!(failed.is_err(), "the failing frame is raised");
         assert_eq!(
             text_in_frame.borrow().as_deref(),
@@ -2247,12 +2220,10 @@ pub(crate) mod text_store {
             "the failed frame never reached its anchor, so the commit is still queued"
         );
 
-        let handled = harness
-            .focus_manager()
-            .dispatch_key_event(&character_key_event('b'))
-            .is_handled();
+        let handled = t.platform().key(character_key_event('b'));
         assert!(handled);
         assert_eq!(controller.text(), "Ab");
+        t.finish_unchecked("a step unwound on purpose");
     }
 
     /// `on_changed` runs once the platform's session has released its lock:
@@ -2293,7 +2264,7 @@ pub(crate) mod text_store {
         type Heard = Rc<RefCell<Vec<(String, Option<Seen>)>>>;
         let heard: Heard = Rc::new(RefCell::new(Vec::new()));
         let (store_slot, sink) = (Rc::clone(&slot), Rc::clone(&heard));
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus_node)).on_changed(
                 move |_ctx, text| {
                     let store = store_slot.borrow().clone();
@@ -2308,10 +2279,10 @@ pub(crate) mod text_store {
                     sink.borrow_mut().push((text.to_owned(), seen));
                 },
             ),
-        );
+        ));
         let _ = focus_node.request_focus();
-        harness.tick();
-        let field = store(&harness);
+        t.pump();
+        let field = store(&mut t);
         *slot.borrow_mut() = Some(Rc::clone(&field));
         let composing = Utf16Range::try_new(at(2), at(6)).expect("ordered");
         edit(&field, move |session| {
@@ -2332,6 +2303,7 @@ pub(crate) mod text_store {
             "one owner notification with the committed text, its lock granted after the session"
         );
         assert_eq!(controller.text(), "東京おおさか");
+        t.finish();
     }
 
     /// The owner reads the controller from `on_changed` and from a listener,
@@ -2367,28 +2339,25 @@ pub(crate) mod text_store {
         let focus_node = FocusNode::with_debug_label("reading field");
         let changed = Rc::new(RefCell::new(Vec::new()));
         let (reader, sink) = (controller.clone(), Rc::clone(&changed));
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus_node)).on_changed(
                 move |_ctx, text| {
                     sink.borrow_mut()
                         .push((text.to_owned(), reader.text(), reader.selection()));
                 },
             ),
-        );
+        ));
         let heard = Rc::new(RefCell::new(Vec::new()));
         let (listened, log) = (controller.clone(), Rc::clone(&heard));
         let _listener = controller.listen(Rc::new(move || {
             log.borrow_mut().push(listened.text());
         }));
         let _ = focus_node.request_focus();
-        harness.tick();
+        t.pump();
 
-        let handled = harness
-            .focus_manager()
-            .dispatch_key_event(&character_key_event('a'))
-            .is_handled();
+        let handled = t.platform().key(character_key_event('a'));
         assert!(handled);
-        edit(&store(&harness), |session| {
+        edit(&store(&mut t), |session| {
             session.insert_at_selection("b").expect("in range");
         });
 
@@ -2401,6 +2370,7 @@ pub(crate) mod text_store {
             "on_changed read the controller after each edit"
         );
         assert_eq!(*heard.borrow(), ["a", "ab"], "the listener read it too");
+        t.finish();
     }
 
     /// A field that gains focus is the store the window's input-method host
@@ -2426,24 +2396,25 @@ pub(crate) mod text_store {
         use flui_testing::text_store_host::StoreHostCall;
 
         let controller = TextEditingController::with_text("ab");
-        let (mut harness, focus_node) = focused(&controller);
-        assert_eq!(harness.store_host_calls(), [StoreHostCall::Focus]);
-        edit(&store(&harness), |session| {
+        let (mut t, focus_node) = focused(&controller);
+        assert_eq!(t.platform().text_services().calls(), [StoreHostCall::Focus]);
+        edit(&store(&mut t), |session| {
             session.insert_at_selection("c").expect("insert");
         });
         assert_eq!(controller.text(), "abc", "the host serves this field");
 
         focus_node.unfocus();
-        harness.tick();
+        t.pump();
         assert_eq!(
-            harness.store_host_calls(),
+            t.platform().text_services().calls(),
             [
                 StoreHostCall::Focus,
                 StoreHostCall::CompleteComposition,
                 StoreHostCall::Unfocus
             ]
         );
-        assert!(harness.active_text_store().is_none());
+        assert!(t.platform().text_services().focused_store().is_none());
+        t.finish();
     }
 
     /// A field that lost the input from inside a grant of the input method, which then failed, owes its commit; the
@@ -2451,22 +2422,23 @@ pub(crate) mod text_store {
     #[test]
     pub(crate) fn a_commit_left_waiting_is_written_as_the_window_closes() {
         let controller = TextEditingController::with_text("ab");
-        let (harness, focus_node) = focused(&controller);
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "とう".to_owned(),
-            cursor: None,
-        });
+        let (mut t, focus_node) = focused(&controller);
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "とう".to_owned(),
+                cursor: None,
+            }));
         let leaves = LockGrant::read(move |_| {
             focus_node.unfocus();
             panic!("the grant");
         });
-        let field = store(&harness);
+        let field = store(&mut t);
         let failed = flui_foundation::panic::catch(|| {
             let _ = field.request_lock(leaves, LockTiming::Sync);
         });
         assert!(failed.is_err(), "the grant fails");
         assert!(controller.is_composing(), "the commit waits");
-        drop(harness);
+        drop(t);
         assert!(!controller.is_composing(), "the window's close writes it");
         assert_eq!(controller.text(), "abとう");
     }
@@ -2475,24 +2447,32 @@ pub(crate) mod text_store {
     /// that call returns, and closes the window there: the word is written, and the application hears of it.
     #[test]
     pub(crate) fn a_word_put_off_as_the_window_closes_is_heard() {
+        use crate::common::owned_window::OwnedWindow;
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
-        type Open = (Harness, Rc<FocusNode>);
+        type Open = (OwnedWindow, Rc<FocusNode>);
 
         let controller = TextEditingController::with_text("ab");
         let heard = Rc::new(RefCell::new(Vec::new()));
-        let window: Rc<RefCell<Option<Open>>> = Rc::default();
-        let (log, closing) = (Rc::clone(&heard), Rc::clone(&window));
-        let (harness, focus_node) = focused_with(&controller, move |text| {
-            log.borrow_mut().push(text.to_owned());
-            let taken = closing.borrow_mut().take();
-            if let Some((harness, focus_node)) = taken {
-                focus_node.unfocus();
-                drop(harness);
-            }
-        });
-        harness.put_completions_off();
-        let field = store(&harness);
-        *window.borrow_mut() = Some((harness, focus_node));
+        let open: Rc<RefCell<Option<Open>>> = Rc::default();
+        let (log, closing) = (Rc::clone(&heard), Rc::clone(&open));
+        let focus_node = FocusNode::with_debug_label("closed field");
+        let mut window = OwnedWindow::pulled(
+            EditableText::new(controller.clone(), Rc::clone(&focus_node)).on_changed(
+                move |_ctx, text| {
+                    log.borrow_mut().push(text.to_owned());
+                    let taken = closing.borrow_mut().take();
+                    if let Some((window, focus_node)) = taken {
+                        focus_node.unfocus();
+                        drop(window);
+                    }
+                },
+            ),
+        );
+        let _ = focus_node.request_focus();
+        window.pump();
+        window.text_services().put_completions_off();
+        let field = window.store().expect("the focused field is served");
+        open.replace(Some((window, focus_node)));
         edit(&field, |session| {
             session.insert_at_selection("c").expect("in range");
             session.insert_at_selection("とう").expect("in range");
@@ -2503,10 +2483,7 @@ pub(crate) mod text_store {
                 }))
                 .expect("in range");
         });
-        assert!(
-            window.borrow().is_none(),
-            "the window closed inside the call"
-        );
+        assert!(open.borrow().is_none(), "the window closed inside the call");
         assert!(!controller.is_composing(), "the composition ended");
         assert_eq!(*heard.borrow(), ["abc", "abcとう"]);
     }
@@ -2529,25 +2506,27 @@ pub(crate) mod text_store {
         let changed = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&changed);
         let focus_node = FocusNode::with_debug_label("unmounted mid-composition");
-        let mut harness = mount_with_ime(
+        let mut t = served(
             EditableText::new(controller.clone(), Rc::clone(&focus_node))
                 .on_changed(move |_ctx, text| sink.borrow_mut().push(text.to_owned())),
         );
         let _ = focus_node.request_focus();
-        harness.tick();
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "とうきょう".to_owned(),
-            cursor: Some(("とうきょう".len(), "とうきょう".len())),
-        });
+        t.pump();
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "とうきょう".to_owned(),
+                cursor: Some(("とうきょう".len(), "とうきょう".len())),
+            }));
         assert!(controller.is_composing(), "precondition: composing");
-        let field = store(&harness);
+        let field = store(&mut t);
 
         // The input method converts at the start of the frame that removes
         // the field, ahead of its build.
         let outcome = Rc::new(RefCell::new(None));
         let (queued, target) = (Rc::clone(&outcome), Rc::clone(&field));
-        let driver = harness
-            .with_build_owner_mut(|owner| owner.async_driver().cloned())
+        let driver = t
+            .platform()
+            .with_build_owner(|owner| owner.async_driver().cloned())
             .expect("the runtime installs its async driver");
         let _task = driver.spawn_local(Box::pin(async move {
             *queued.borrow_mut() = Some(flui_platform::text::store::project_ime_event(
@@ -2556,8 +2535,8 @@ pub(crate) mod text_store {
                 drop,
             ));
         }));
-        harness.swap_root(flui_widgets::SizedBox::square(10.0));
-        harness.tick();
+        t.replace_root(flui_widgets::SizedBox::square(10.0));
+        t.pump();
 
         assert_eq!(
             *outcome.borrow(),
@@ -2580,6 +2559,7 @@ pub(crate) mod text_store {
             Err(TextStoreError::Detached),
             "a later lock is refused"
         );
+        t.finish();
     }
 
     /// Unmounting a composing field commits its preedit into the controller
@@ -2594,7 +2574,8 @@ pub(crate) mod text_store {
 
         use flui_foundation::Listenable as _;
 
-        use crate::common::harness::mount_with_push_ime;
+        use crate::common::served;
+        use flui_testing::scenario::Tester;
 
         fn field(
             controller: &TextEditingController,
@@ -2611,17 +2592,18 @@ pub(crate) mod text_store {
             let node = FocusNode::with_debug_label("composing field");
             let changed = Rc::new(RefCell::new(Vec::new()));
             let view = field(&controller, &node, &changed);
-            let mut harness = if pull {
-                mount_with_ime(view)
+            let mut t = if pull {
+                served(view)
             } else {
-                mount_with_push_ime(view)
+                Tester::mount(view)
             };
             let _ = node.request_focus();
-            harness.tick();
-            harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-                text: "東京".to_owned(),
-                cursor: Some(("東京".len(), "東京".len())),
-            });
+            t.pump();
+            t.platform()
+                .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                    text: "東京".to_owned(),
+                    cursor: Some(("東京".len(), "東京".len())),
+                }));
             assert!(controller.is_composing(), "precondition: composing");
             let notified = Arc::new(AtomicUsize::new(0));
             let count = Arc::clone(&notified);
@@ -2631,11 +2613,11 @@ pub(crate) mod text_store {
 
             if blur_first {
                 node.unfocus();
-                harness.tick();
+                t.pump();
                 assert!(!controller.is_composing(), "the blur committed");
             }
-            harness.swap_root(flui_widgets::SizedBox::square(10.0));
-            harness.tick();
+            t.replace_root(flui_widgets::SizedBox::square(10.0));
+            t.pump();
             assert!(!controller.is_composing(), "the composition is committed");
             assert_eq!(controller.text(), "ab東京", "keeping its text, once");
             assert_eq!(
@@ -2651,10 +2633,10 @@ pub(crate) mod text_store {
             );
 
             let again = FocusNode::with_debug_label("mounted again");
-            harness.swap_root(field(&controller, &again, &changed));
-            harness.tick();
-            harness.swap_root(flui_widgets::SizedBox::square(10.0));
-            harness.tick();
+            t.replace_root(field(&controller, &again, &changed));
+            t.pump();
+            t.replace_root(flui_widgets::SizedBox::square(10.0));
+            t.pump();
             drop(listener);
             assert_eq!(controller.text(), "ab東京", "a second unmount adds nothing");
             assert_eq!(
@@ -2663,6 +2645,7 @@ pub(crate) mod text_store {
                 "a second unmount commits nothing"
             );
             assert_eq!(*changed.borrow(), expected);
+            t.finish();
         }
 
         /// Red-check: have `dispose` only detach, and the focused rows are still
@@ -2717,13 +2700,13 @@ pub(crate) mod text_store {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&calls);
         let focus_node = FocusNode::with_debug_label("listener session field");
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus_node))
                 .on_changed(move |_ctx, text| sink.borrow_mut().push(text.to_owned())),
-        );
+        ));
         let _ = focus_node.request_focus();
-        harness.tick();
-        let field = store(&harness);
+        t.pump();
+        let field = store(&mut t);
         LISTENED_FIELD.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&field)));
         let answered = Arc::new(AtomicBool::new(false));
         let once = Arc::clone(&answered);
@@ -2754,6 +2737,7 @@ pub(crate) mod text_store {
             ["a", "ab"],
             "one on_changed per committed session, in commit order, each with the text it committed"
         );
+        t.finish();
     }
 
     /// The application edits the field while the platform holds a lock (a
@@ -2783,8 +2767,8 @@ pub(crate) mod text_store {
             fn status_changed(&self) {}
         }
         let controller = TextEditingController::new();
-        let (harness, _focus) = focused(&controller);
-        let field = store(&harness);
+        let (mut t, _focus) = focused(&controller);
+        let field = store(&mut t);
         let heard = Rc::new(RefCell::new(Vec::new()));
         field.set_observer(Some(Rc::new(Changes(Rc::clone(&heard)))));
         let app = controller.clone();
@@ -2803,6 +2787,7 @@ pub(crate) mod text_store {
             }],
             "the platform hears of the application's edit after the lock"
         );
+        t.finish();
     }
 
     /// A read the store answers `NoLayout` (the application changed the text
@@ -2829,10 +2814,10 @@ pub(crate) mod text_store {
             fn status_changed(&self) {}
         }
         let controller = TextEditingController::with_text("ab");
-        let (mut harness, _focus) = focused(&controller);
+        let (mut t, _focus) = focused(&controller);
         controller.set_selection(0, 0);
-        harness.tick();
-        let field = store(&harness);
+        t.pump();
+        let field = store(&mut t);
         let heard = Rc::new(std::cell::Cell::new(0));
         field.set_observer(Some(Rc::new(Layouts(Rc::clone(&heard)))));
         // The caret is back at the start of different text: its rect is the one
@@ -2848,13 +2833,14 @@ pub(crate) mod text_store {
             "not laid out yet"
         );
         let before = heard.get();
-        harness.tick();
-        harness.tick();
+        t.pump();
+        t.pump();
         field.set_observer(None);
         assert!(
             heard.get() > before,
             "the observer was told that layout exists"
         );
+        t.finish();
     }
 
     /// The application gives the field another controller while an input
@@ -2874,20 +2860,19 @@ pub(crate) mod text_store {
         let old = TextEditingController::with_text("old");
         let new = TextEditingController::with_text("new");
         let focus_node = FocusNode::with_debug_label("swapped field");
-        let harness = Rc::new(RefCell::new(mount_with_ime(EditableText::new(
+        let t = Rc::new(RefCell::new(served(named_field(EditableText::new(
             old.clone(),
             Rc::clone(&focus_node),
-        ))));
+        )))));
         let _ = focus_node.request_focus();
-        harness.borrow_mut().tick();
-        let field = store(&harness.borrow());
-        let (nested, replacement, node) =
-            (Rc::clone(&harness), new.clone(), Rc::clone(&focus_node));
+        t.borrow_mut().pump();
+        let field = store(&mut t.borrow_mut());
+        let (nested, replacement, node) = (Rc::clone(&t), new.clone(), Rc::clone(&focus_node));
         edit(&field, move |session| {
             session.insert_at_selection("ime").expect("in range");
             nested
                 .borrow_mut()
-                .swap_root(EditableText::new(replacement, node));
+                .replace_root(named_field(EditableText::new(replacement, node)));
         });
         assert_eq!(old.text(), "old", "the replaced controller is not written");
         assert_eq!(
@@ -2895,21 +2880,25 @@ pub(crate) mod text_store {
             "new",
             "the new controller keeps the application's text"
         );
+        let Ok(t) = Rc::try_unwrap(t) else {
+            panic!("the session let go of the tester");
+        };
+        t.into_inner().finish();
     }
 
     /// A focused field whose `on_changed` runs `on_changed`.
     fn focused_with(
         controller: &TextEditingController,
         on_changed: impl Fn(&str) + 'static,
-    ) -> (Harness, Rc<FocusNode>) {
+    ) -> (Tester, Rc<FocusNode>) {
         let focus_node = FocusNode::with_debug_label("owner failure field");
-        let mut harness = mount_with_ime(
+        let mut t = served(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus_node))
                 .on_changed(move |_ctx, text| on_changed(text)),
-        );
+        ));
         let _ = focus_node.request_focus();
-        harness.tick();
-        (harness, focus_node)
+        t.pump();
+        (t, focus_node)
     }
 
     /// The text of the panic `run` raised, if it raised one.
@@ -2935,9 +2924,9 @@ pub(crate) mod text_store {
 
     /// Queue `grants` read-write grants from a post-frame callback, inside
     /// the frame's transaction, so the next commit anchor runs them in order.
-    fn queue_in_a_frame(harness: &mut Harness, field: &Rc<dyn TextStore>, grants: Vec<LockGrant>) {
+    fn queue_in_a_frame(t: &mut Tester, field: &Rc<dyn TextStore>, grants: Vec<LockGrant>) {
         let field = Rc::clone(field);
-        harness
+        t.platform()
             .post_frame_handle()
             .schedule(move |_| {
                 for grant in grants {
@@ -2949,7 +2938,7 @@ pub(crate) mod text_store {
             })
             .expect("post-frame handle installed");
         // A post-frame callback asks for no frame; the frame it runs in is asked for.
-        harness
+        t.platform()
             .post_frame_handle()
             .schedule_frame()
             .expect("post-frame handle installed");
@@ -2965,8 +2954,8 @@ pub(crate) mod text_store {
     fn a_failure_after_a_direct_grant_reaches_the_next_owner_turn_once() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a"]);
-        let (mut harness, _focus) = focused_with(&controller, owner);
-        let field = store(&harness);
+        let (mut t, _focus) = focused_with(&controller, owner);
+        let field = store(&mut t);
         assert_eq!(
             field.request_lock(insert("a"), LockTiming::Sync),
             Ok(LockOutcome::Granted),
@@ -2974,44 +2963,54 @@ pub(crate) mod text_store {
         );
         assert_eq!(controller.text(), "a");
         assert_eq!(
-            raised(|| harness.tick()),
+            raised(|| t.pump()),
             Some("owner failure on a".to_owned()),
             "the next owner turn reports the failure"
         );
-        assert_eq!(raised(|| harness.tick()), None, "and reports it once");
+        assert_eq!(raised(|| t.pump()), None, "and reports it once");
         edit(&field, |session| {
             session.insert_at_selection("b").expect("in range");
         });
         assert_eq!(controller.text(), "ab", "the next grant runs");
         assert_eq!(*calls.borrow(), ["a", "ab"], "and its owner hears of it");
+        t.finish_unchecked("a step unwound on purpose");
     }
 
     #[test]
     fn a_failure_in_a_dispatched_commit_is_raised_by_the_dispatch() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a"]);
-        let (mut harness, _focus) = focused_with(&controller, owner);
+        let (mut t, _focus) = focused_with(&controller, owner);
         assert_eq!(
-            raised(|| harness.dispatch_ime(&flui_platform::ImeEvent::Commit("a".to_owned()))),
+            raised(|| {
+                t.platform()
+                    .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+                        "a".to_owned(),
+                    )));
+            }),
             Some("owner failure on a".to_owned()),
             "the dispatch that ran the grant reports the failure"
         );
         assert_eq!(controller.text(), "a");
-        assert_eq!(raised(|| harness.tick()), None, "it is reported once");
-        harness.dispatch_ime(&flui_platform::ImeEvent::Commit("b".to_owned()));
+        assert_eq!(raised(|| t.pump()), None, "it is reported once");
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+                "b".to_owned(),
+            )));
         assert_eq!(controller.text(), "ab");
         assert_eq!(*calls.borrow(), ["a", "ab"]);
+        t.finish_unchecked("a step unwound on purpose");
     }
 
     #[test]
     fn of_two_failures_at_one_anchor_the_first_is_reported() {
         let controller = TextEditingController::new();
         let (calls, owner) = failing_owner(&["a", "ab"]);
-        let (mut harness, _focus) = focused_with(&controller, owner);
-        let field = store(&harness);
-        queue_in_a_frame(&mut harness, &field, vec![insert("a"), insert("b")]);
+        let (mut t, _focus) = focused_with(&controller, owner);
+        let field = store(&mut t);
+        queue_in_a_frame(&mut t, &field, vec![insert("a"), insert("b")]);
         assert_eq!(
-            raised(|| harness.tick()),
+            raised(|| t.pump()),
             Some("owner failure on a".to_owned()),
             "the first failure stays authoritative"
         );
@@ -3022,7 +3021,7 @@ pub(crate) mod text_store {
         );
         assert_eq!(*calls.borrow(), ["a", "ab"]);
         assert_eq!(
-            raised(|| harness.tick()),
+            raised(|| t.pump()),
             None,
             "the second failure is retained, not reported"
         );
@@ -3034,6 +3033,7 @@ pub(crate) mod text_store {
             ["a", "ab", "abc"],
             "the next grant reaches its owner"
         );
+        t.finish_unchecked("a step unwound on purpose");
     }
 
     #[test]
@@ -3050,28 +3050,25 @@ pub(crate) mod text_store {
         }
         let controller = TextEditingController::new();
         let app = controller.clone();
-        let (mut harness, _focus) = focused_with(&controller, move |text| {
+        let (mut t, _focus) = focused_with(&controller, move |text| {
             if text == "a" {
                 app.set_text("app");
                 panic!("owner failure on {text}");
             }
         });
-        let field = store(&harness);
+        let field = store(&mut t);
         let log = Rc::new(RefCell::new(Vec::new()));
         field.set_observer(Some(Rc::new(Logged(Rc::clone(&log)))));
         let second = Rc::clone(&log);
         queue_in_a_frame(
-            &mut harness,
+            &mut t,
             &field,
             vec![
                 insert("a"),
                 LockGrant::read_write(move |_| second.borrow_mut().push("second grant")),
             ],
         );
-        assert_eq!(
-            raised(|| harness.tick()),
-            Some("owner failure on a".to_owned())
-        );
+        assert_eq!(raised(|| t.pump()), Some("owner failure on a".to_owned()));
         field.set_observer(None);
         assert_eq!(
             *log.borrow(),
@@ -3079,6 +3076,7 @@ pub(crate) mod text_store {
             "the owner's edit is reported before the next grant, though the owner panicked"
         );
         assert_eq!(controller.text(), "app");
+        t.finish_unchecked("a step unwound on purpose");
     }
 
     /// A push-model platform places its candidate window from the area the
@@ -3094,15 +3092,14 @@ pub(crate) mod text_store {
 
         let controller = TextEditingController::new();
         let focus = FocusNode::new();
-        let mut harness = crate::common::harness::mount_with_push_ime(
-            SizedBox::new(60.0, 30.0).child(EditableText::new(controller, Rc::clone(&focus))),
-        );
+        let mut t = Tester::mount(at_the_corner(SizedBox::new(60.0, 30.0).child(named_field(
+            EditableText::new(controller, Rc::clone(&focus)),
+        ))));
         let _ = focus.request_focus();
-        let assert_visible = |harness: &Harness| {
-            let candidate = harness
-                .cursor_area_calls()
-                .last()
-                .copied()
+        let assert_visible = |t: &mut Tester| {
+            let candidate = t
+                .platform()
+                .text_caret_area()
                 .expect("candidate area reported");
             assert!(
                 candidate.origin.x >= -0.001 && candidate.origin.x + candidate.size.width <= 60.001,
@@ -3110,15 +3107,10 @@ pub(crate) mod text_store {
             );
         };
         for ch in "abcdefghijklmnopqrstuvwxyz".chars() {
-            assert!(
-                harness
-                    .focus_manager()
-                    .dispatch_key_event(&super::character_key_event(ch))
-                    .is_handled()
-            );
-            harness.tick();
+            assert!(t.platform().key(super::character_key_event(ch)));
+            t.pump();
         }
-        assert_visible(&harness);
+        assert_visible(&mut t);
         for key in [NamedKey::Home, NamedKey::End] {
             let event = KeyEvent::new(
                 KeyState::Down(KeyPress::First),
@@ -3126,29 +3118,25 @@ pub(crate) mod text_store {
                 Code::Home,
                 EventTime::from_nanos(0),
             );
-            assert!(
-                harness
-                    .focus_manager()
-                    .dispatch_key_event(&event)
-                    .is_handled()
-            );
-            harness.tick();
-            assert_visible(&harness);
+            assert!(t.platform().key(event));
+            t.pump();
+            assert_visible(&mut t);
         }
+        t.finish();
     }
 
     #[test]
-    fn long_latin_input() {
+    fn a_long_latin_line_keeps_its_caret_in_view() {
         long_input("abcdefghijklmnopqrstuvwxyz", false);
     }
 
     #[test]
-    fn long_rtl_input() {
+    fn a_long_right_to_left_line_keeps_its_caret_in_view() {
         long_input("אבגדהוזחטיכלמנסעפצקרשת", false);
     }
 
     #[test]
-    fn long_obscured_input() {
+    fn a_long_obscured_line_keeps_its_caret_in_view() {
         long_input("abcdefghijklmnopqrstuvwxyz", true);
     }
 
@@ -3163,22 +3151,18 @@ pub(crate) mod text_store {
 
         let controller = TextEditingController::new();
         let focus = FocusNode::new();
-        let mut harness = crate::common::harness::mount_with_ime(SizedBox::new(60.0, 30.0).child(
-            EditableText::new(controller.clone(), Rc::clone(&focus)).obscure_text(obscured),
-        ));
+        let mut t =
+            crate::common::served(at_the_corner(SizedBox::new(60.0, 30.0).child(named_field(
+                EditableText::new(controller.clone(), Rc::clone(&focus)).obscure_text(obscured),
+            ))));
         let _ = focus.request_focus();
         for ch in text.chars() {
-            assert!(
-                harness
-                    .focus_manager()
-                    .dispatch_key_event(&super::character_key_event(ch))
-                    .is_handled()
-            );
-            harness.tick();
+            assert!(t.platform().key(super::character_key_event(ch)));
+            t.pump();
         }
         assert_eq!(controller.text(), text);
-        let field = store(&harness);
-        let assert_visible = |_: &Harness| {
+        let field = store(&mut t);
+        let assert_visible = |_: &mut Tester| {
             let caret = controller.caret_byte_offset();
             let units = flui_platform::text::store::utf16::utf16_offset(&controller.text(), caret)
                 .expect("controller caret is a scalar boundary");
@@ -3218,7 +3202,7 @@ pub(crate) mod text_store {
             });
             rect
         };
-        assert_visible(&harness);
+        assert_visible(&mut t);
         let units = flui_platform::text::store::utf16::utf16_len(text);
         let full = read(&field, move |session| {
             session
@@ -3233,14 +3217,9 @@ pub(crate) mod text_store {
                 Code::Home,
                 EventTime::from_nanos(0),
             );
-            assert!(
-                harness
-                    .focus_manager()
-                    .dispatch_key_event(&event)
-                    .is_handled()
-            );
-            harness.tick();
-            assert_visible(&harness);
+            assert!(t.platform().key(event));
+            t.pump();
+            assert_visible(&mut t);
         }
 
         let select = KeyEvent::new(
@@ -3250,13 +3229,8 @@ pub(crate) mod text_store {
             EventTime::from_nanos(0),
         )
         .with_modifiers(Modifiers::SHIFT);
-        assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&select)
-                .is_handled()
-        );
-        harness.tick();
+        assert!(t.platform().key(select));
+        t.pump();
         let selected = read(&field, |session| {
             session
                 .rect_for_range(session.selection().range())
@@ -3272,42 +3246,36 @@ pub(crate) mod text_store {
             Code::End,
             EventTime::from_nanos(0),
         );
-        assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&end)
-                .is_handled()
-        );
-        harness.tick();
+        assert!(t.platform().key(end));
+        t.pump();
 
         // A visible suffix boundary is not the same x as its full-content
         // position. Tapping the caret must retain the byte insertion point.
-        let rect = assert_visible(&harness);
+        let rect = assert_visible(&mut t);
         let before = controller.caret_byte_offset();
-        harness.dispatch_pointer_down(rect.origin.x, rect.origin.y + rect.size.height / 2.0);
-        harness.dispatch_pointer_up(rect.origin.x, rect.origin.y + rect.size.height / 2.0);
+        let finger = HeldPointer::mouse();
+        finger.press(
+            &mut t,
+            LogicalPoint::new(rect.origin.x, rect.origin.y + rect.size.height / 2.0),
+        );
+        finger.release(&mut t);
         assert_eq!(
             controller.caret_byte_offset(),
             before,
             "pointer inverse must include horizontal reveal"
         );
-        assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&super::character_key_event('!'))
-                .is_handled()
-        );
+        assert!(t.platform().key(super::character_key_event('!')));
         assert_eq!(
             controller.text(),
             format!("{text}!"),
             "typing follows the tapped visible boundary"
         );
-        harness.tick();
-        assert_visible(&harness);
+        t.pump();
+        assert_visible(&mut t);
 
-        harness.swap_root(SizedBox::new(30.0, 30.0).child(
+        t.replace_root(at_the_corner(SizedBox::new(30.0, 30.0).child(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus)).obscure_text(obscured),
-        ));
+        ))));
         let units = flui_platform::text::store::utf16::utf16_len(&controller.text());
         let rect = read(&field, move |session| {
             session
@@ -3319,11 +3287,12 @@ pub(crate) mod text_store {
             rect.origin.x >= -0.001 && rect.origin.x + rect.size.width <= 30.001,
             "resize reveals the same active caret: {rect:?}"
         );
-        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-            text: "xy".to_owned(),
-            cursor: Some((0, 2)),
-        });
-        harness.tick();
+        t.platform()
+            .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "xy".to_owned(),
+                cursor: Some((0, 2)),
+            }));
+        t.pump();
         let composition = read(&field, |session| {
             session
                 .rect_for_range(
@@ -3343,6 +3312,7 @@ pub(crate) mod text_store {
                 && composition.bounds.origin.x + composition.bounds.size.width <= 30.001,
             "composition geometry shares the text displacement: {composition:?}"
         );
+        t.finish();
     }
 
     #[test]
@@ -3353,47 +3323,43 @@ pub(crate) mod text_store {
         use flui_widgets::SizedBox;
         let controller = TextEditingController::new();
         let focus = FocusNode::new();
-        let mut laid = crate::common::lay_out(
-            SizedBox::new(60.0, 30.0).child(EditableText::new(controller, Rc::clone(&focus))),
-            crate::common::tight(60.0, 30.0),
+        let mut t = crate::common::in_window(
+            SizedBox::new(60.0, 30.0).child(named_field(EditableText::new(
+                controller,
+                Rc::clone(&focus),
+            ))),
+            60,
+            30,
         );
         let _ = focus.request_focus();
         for ch in "abcdefghijklmnopqrstuvwxyz".chars() {
-            let _ = laid
-                .focus_manager()
-                .dispatch_key_event(&super::character_key_event(ch))
-                .is_handled();
+            let _ = t.platform().key(super::character_key_event(ch));
         }
-        laid.tick();
-        let tree = laid.layer_tree().expect("typing painted a frame");
-        let mut text_pictures = 0;
-        for (id, node) in tree.iter() {
-            let Layer::Picture(picture) = node.layer() else {
-                continue;
-            };
-            if !picture
-                .picture()
-                .iter()
-                .any(|command| matches!(command.op, DrawOp::Paragraph { .. }))
-            {
-                continue;
-            }
-            text_pictures += 1;
-            let mut parent = tree.parent(id);
-            let mut clipped = false;
-            while let Some(id) = parent {
-                if let Some(Layer::ClipRect(clip)) = tree.layer(id) {
-                    clipped |=
-                        clip.clip_behavior() == Clip::HardEdge && clip.clip_rect().width() == 60.0;
-                }
-                parent = tree.parent(id);
-            }
-            assert!(
-                clipped,
-                "the text's actual picture must descend from its viewport clip"
+        t.pump();
+        let texts: Vec<_> = t
+            .frame()
+            .shown_commands()
+            .into_iter()
+            .filter(|shown| matches!(shown.command.op, DrawOp::Paragraph { .. }))
+            .collect();
+        assert!(!texts.is_empty(), "input produced painted text");
+        for text in &texts {
+            let clip = text.clip.expect("the text is drawn under a clip");
+            assert_eq!(
+                clip.width(),
+                60.0,
+                "the field's own viewport clips its text"
             );
         }
-        assert!(text_pictures > 0, "input produced painted text");
+        let edges = t.frame().read_layers(|layer| match layer {
+            Layer::ClipRect(clip) if clip.clip_rect().width() == 60.0 => Some(clip.clip_behavior()),
+            _ => None,
+        });
+        assert!(
+            edges.contains(&Clip::HardEdge),
+            "the viewport clip has hard edges: {edges:?}"
+        );
+        t.finish();
     }
 }
 
@@ -3408,34 +3374,39 @@ pub(crate) mod event_context {
     use flui_widgets::{EditableText, TextEditingController};
 
     use super::character_key_event;
-    use crate::common::harness::{Harness, mount_with_ime};
     use crate::common::{ProbeSignals, SignalProbe};
+    use crate::common::{named_field, served};
+    use flui_testing::scenario::Tester;
 
     /// A focused field built by `field`, below a probe.
     fn mounted(
         field: impl Fn(ProbeSignals, TextEditingController, Rc<FocusNode>) -> EditableText + 'static,
-    ) -> (SignalProbe, Harness, TextEditingController) {
+    ) -> (SignalProbe, Tester, TextEditingController) {
         let controller = TextEditingController::new();
         let focus_node = FocusNode::with_debug_label("event field");
         let (probe_controller, probe_node) = (controller.clone(), Rc::clone(&focus_node));
         let probe = SignalProbe::new(move |signals| {
-            field(signals, probe_controller.clone(), Rc::clone(&probe_node))
+            named_field(field(
+                signals,
+                probe_controller.clone(),
+                Rc::clone(&probe_node),
+            ))
         });
-        let mut harness = mount_with_ime(probe.view());
-        let _ = harness.enter_owner_scope(|| focus_node.request_focus());
-        harness.tick();
-        (probe, harness, controller)
+        let mut t = served(probe.view());
+        let _ = focus_node.request_focus();
+        t.pump();
+        (probe, t, controller)
     }
 
     #[test]
     pub(crate) fn typing_writes_through_on_changed_and_rebuilds_its_reader() {
-        let (probe, mut harness, _controller) = mounted(|signals, controller, node| {
+        let (probe, mut t, _controller) = mounted(|signals, controller, node| {
             let count = signals.count;
             EditableText::new(controller, node)
                 .on_changed(move |ctx, text| count.set(ctx, text.len() as u32))
         });
 
-        let keys = harness.focus_manager();
+        let keys = t.platform().focus_manager();
         let _ = keys
             .dispatch_key_event(&character_key_event('a'))
             .is_handled();
@@ -3444,23 +3415,20 @@ pub(crate) mod event_context {
             .is_handled();
 
         assert_eq!(probe.value(), Ok(2));
-        harness.tick();
+        t.pump();
         assert_eq!(probe.reads().last(), Some(&2), "the reader rebuilt");
+        t.finish();
     }
 
     #[test]
     pub(crate) fn a_refused_write_in_on_changed_is_reported_not_panicked() {
-        let (probe, harness, controller) = mounted(|signals, controller, node| {
+        let (probe, mut t, controller) = mounted(|signals, controller, node| {
             let released = signals.released;
             EditableText::new(controller, node).on_changed(move |ctx, _text| released.set(ctx, 1))
         });
 
-        let (_, log) = flui_testing::log_capture::capture(|| {
-            harness
-                .focus_manager()
-                .dispatch_key_event(&character_key_event('a'))
-                .is_handled()
-        });
+        let (_, log) =
+            flui_testing::log_capture::capture(|| t.platform().key(character_key_event('a')));
 
         assert!(
             log.contains("an event callback's signal write was refused"),
@@ -3468,6 +3436,7 @@ pub(crate) mod event_context {
         );
         assert_eq!(controller.text(), "a", "the edit itself landed");
         assert_eq!(probe.value(), Ok(0));
+        t.finish();
     }
 }
 
@@ -3662,48 +3631,50 @@ pub(crate) fn the_store_reports_the_text_input_the_field_was_built_with() {
     let controller = TextEditingController::new();
     let focus = FocusNode::new();
     let field = |text_input, obscured| {
-        SizedBox::new(60.0, 30.0).child(
+        SizedBox::new(60.0, 30.0).child(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus))
                 .text_input(text_input)
                 .obscure_text(obscured),
-        )
+        ))
     };
     let email = TextInputOptions::new(TextInputPurpose::Email);
-    let mut harness = crate::common::harness::mount_with_ime(field(email, false));
+    let mut t = crate::common::served(field(email, false));
     let _ = focus.request_focus();
-    harness.tick();
-    let status = |harness: &crate::common::harness::Harness| {
-        harness
-            .active_text_store()
+    t.pump();
+    let status = |t: &mut Tester| {
+        t.platform()
+            .text_services()
+            .focused_store()
             .expect("the focused field is the active IME client")
             .status()
     };
-    assert_eq!(status(&harness).text_input, email);
-    assert!(!status(&harness).protected);
+    assert_eq!(status(&mut t).text_input, email);
+    assert!(!status(&mut t).protected);
 
     let asked = TextInputOptions::new(TextInputPurpose::Url)
         .enter_action(EnterAction::Go)
         .capitalization(Capitalization::Sentences)
         .correction(Correction::Suggestions)
         .autofill(Autofill::Username);
-    harness.swap_root(field(asked, false));
-    harness.tick();
-    assert_eq!(status(&harness).text_input, asked, "a rebuild changes it");
+    t.replace_root(field(asked, false));
+    t.pump();
+    assert_eq!(status(&mut t).text_input, asked, "a rebuild changes it");
 
     let next = asked.enter_action(EnterAction::Next);
-    harness.swap_root(field(next, false));
-    harness.tick();
+    t.replace_root(field(next, false));
+    t.pump();
     assert_eq!(
-        status(&harness).text_input,
+        status(&mut t).text_input,
         next,
         "a rebuild that changes only the Enter key's label reaches the store"
     );
 
-    harness.swap_root(field(next, true));
-    harness.tick();
-    let obscured = status(&harness);
+    t.replace_root(field(next, true));
+    t.pump();
+    let obscured = status(&mut t);
     assert!(obscured.protected, "obscuring protects the field");
     assert_eq!(obscured.text_input, next, "and leaves what it asks alone");
+    t.finish();
 }
 
 /// A push platform reads no store, so it is told the focused field's status
@@ -3728,68 +3699,73 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
     let controller = TextEditingController::new();
     let focus = FocusNode::new();
     let field = |text_input, obscured| {
-        SizedBox::new(60.0, 30.0).child(
+        SizedBox::new(60.0, 30.0).child(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus))
                 .text_input(text_input)
                 .obscure_text(obscured),
-        )
+        ))
     };
     let many = |text_input| {
-        SizedBox::new(60.0, 30.0).child(
+        SizedBox::new(60.0, 30.0).child(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus))
                 .text_input(text_input)
                 .obscure_text(false)
                 .lines(flui_widgets::FieldLines::many(..)),
-        )
+        ))
     };
     let email = TextInputOptions::new(TextInputPurpose::Email);
-    let mut harness = crate::common::harness::mount_with_push_ime(field(email, false));
-    harness.tick();
-    assert_eq!(harness.field_status_calls(), [], "no field has focus yet");
+    let mut t = Tester::mount(field(email, false));
+    t.pump();
+    assert_eq!(
+        t.platform().text_field_status(),
+        None,
+        "no field has focus yet"
+    );
 
     let _ = focus.request_focus();
-    harness.tick();
+    t.pump();
     let attached = TextStoreStatus::EDITABLE_SINGLE_LINE.with_text_input(email);
     assert_eq!(
-        harness.field_status_calls(),
-        [attached],
+        t.platform().text_field_status(),
+        Some(attached),
         "told as it attaches"
     );
 
-    harness.swap_root(field(email, true));
-    harness.tick();
+    t.replace_root(field(email, true));
+    t.pump();
     let protected = attached.with_protected(true);
     assert_eq!(
-        harness.field_status_calls().last(),
-        Some(&protected),
+        t.platform().text_field_status(),
+        Some(protected),
         "obscuring reaches the platform"
     );
 
     let url = TextInputOptions::new(TextInputPurpose::Url);
-    harness.swap_root(field(url, true));
-    harness.tick();
+    t.replace_root(field(url, true));
+    t.pump();
     assert_eq!(
-        harness.field_status_calls().last(),
-        Some(&protected.with_text_input(url)),
+        t.platform().text_field_status(),
+        Some(protected.with_text_input(url)),
         "and so does the purpose"
     );
 
     let send = url.enter_action(EnterAction::SendMessage);
-    harness.swap_root(field(send, true));
-    harness.tick();
+    t.replace_root(field(send, true));
+    t.pump();
     assert_eq!(
-        harness.field_status_calls().last(),
-        Some(&protected.with_text_input(send)),
+        t.platform().text_field_status(),
+        Some(protected.with_text_input(send)),
         "and the Enter key's label"
     );
 
-    harness.swap_root(many(send));
-    harness.tick();
+    t.replace_root(many(send));
+    t.pump();
     assert_eq!(
-        harness.field_status_calls().last(),
-        Some(&attached.with_text_input(send).with_single_line(false)),
+        t.platform().text_field_status(),
+        Some(attached.with_text_input(send).with_single_line(false)),
         "and that it takes many lines"
     );
+    t.finish();
 }
 
 /// Enter on a field whose Enter key says Next moves the focus to the next
@@ -4178,15 +4154,16 @@ pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
     use flui_testing::a11y::{Action, Role};
 
     for read_only in [false, true] {
-        let field = EditableText::new(
-            TextEditingController::with_text("abc"),
-            FocusNode::with_debug_label("field"),
-        )
-        .read_only(read_only);
-        let mut harness = crate::common::harness::mount(field);
-        harness.enable_semantics();
-        harness.tick();
-        let tree = harness.a11y_tree().expect("semantics are on");
+        let field = named_field(
+            EditableText::new(
+                TextEditingController::with_text("abc"),
+                FocusNode::with_debug_label("field"),
+            )
+            .read_only(read_only),
+        );
+        let mut t = Tester::mount(field);
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let node = tree.find(Role::TextInput).expect("the field");
         assert_eq!(
             node.raw().is_read_only(),
@@ -4204,6 +4181,7 @@ pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
             node.supports_action(Action::Focus),
             "read-only {read_only}: the field can still be focused"
         );
+        t.finish();
     }
 }
 
@@ -4248,12 +4226,12 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     let field = |direction: TextDirection| {
         Directionality::new(
             direction,
-            EditableText::new(controller.clone(), Rc::clone(&node)),
+            named_field(EditableText::new(controller.clone(), Rc::clone(&node))),
         )
     };
-    let mut harness = crate::common::harness::mount(field(TextDirection::Ltr));
+    let mut t = Tester::mount(field(TextDirection::Ltr));
     let _ = node.request_focus();
-    harness.tick();
+    t.pump();
 
     for (direction, text, letter) in [
         (TextDirection::Ltr, LATIN, 1),
@@ -4261,8 +4239,8 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     ] {
         let from = 2 * letter + 1;
         controller.set_text(text);
-        harness.swap_root(field(direction));
-        harness.tick();
+        t.replace_root(field(direction));
+        t.pump();
         for (key, code) in [
             (NamedKey::ArrowLeft, Code::ArrowLeft),
             (NamedKey::ArrowRight, Code::ArrowRight),
@@ -4285,12 +4263,7 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
                         EventTime::from_nanos(0),
                     )
                     .with_modifiers(modifiers);
-                    assert!(
-                        harness
-                            .focus_manager()
-                            .dispatch_key_event(&event)
-                            .is_handled()
-                    );
+                    assert!(t.platform().key(event));
                     let to = reached(letter, toward_start, by_word);
                     let expected = if shift {
                         from.min(to)..from.max(to)
@@ -4306,6 +4279,7 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
             }
         }
     }
+    t.finish();
 }
 
 /// `RawTextField` and `RawTextFormField` pass `read_only` on to their field: the field is
@@ -4339,13 +4313,13 @@ pub(crate) fn the_raw_fields_pass_read_only_on() {
                 .boxed(),
         ];
         for field in fields {
-            let mut harness = crate::common::harness::mount(field);
-            harness.enable_semantics();
-            harness.tick();
-            let tree = harness.a11y_tree().expect("semantics are on");
+            let mut t = Tester::mount(named_field(field));
+            t.pump();
+            let tree = t.platform().accessibility_tree();
             let node = tree.find(Role::TextInput).expect("the field");
             assert_eq!(node.raw().is_read_only(), read_only);
             assert_eq!(node.supports_action(Action::SetValue), !read_only);
+            t.finish();
         }
     }
 }
@@ -4370,29 +4344,40 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
         let node_a = FocusNode::new();
         let node_b = FocusNode::new();
 
-        let mut harness = crate::common::harness::mount(Column::new(vec![
+        let mut t = Tester::mount(Column::new(vec![
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .child(named_field(EditableText::new(
+                    controller_a.clone(),
+                    Rc::clone(&node_a),
+                )))
                 .boxed(),
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_b.clone(), Rc::clone(&node_b)))
+                .child(named_field(EditableText::new(
+                    controller_b.clone(),
+                    Rc::clone(&node_b),
+                )))
                 .boxed(),
         ]));
         let _ = node_a.request_focus();
-        harness.tick();
+        t.pump();
         assert!(node_a.has_primary_focus(), "setup: field A is focused");
 
         // Try to replace field B's node with field A's already-hosted node AND enabled=false.
         // BuildOwner catches the refused-replacement panic from EditableText B.
-        harness.swap_root(Column::new(vec![
+        t.replace_root(Column::new(vec![
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .child(named_field(EditableText::new(
+                    controller_a.clone(),
+                    Rc::clone(&node_a),
+                )))
                 .boxed(),
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false))
+                .child(named_field(
+                    EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false),
+                ))
                 .boxed(),
         ]));
-        harness.tick();
+        t.pump();
 
         assert!(
             node_a.can_request_focus(),
@@ -4402,11 +4387,9 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
             node_a.has_primary_focus(),
             "refused EditableText replacement must not steal or clear the live owner's primary focus"
         );
-        let handled = harness
-            .focus_manager()
-            .dispatch_key_event(&character_key_event('z'));
+        let handled = t.platform().key(character_key_event('z'));
         assert!(
-            handled.is_handled(),
+            handled,
             "refused EditableText replacement must not wipe the live owner's key handler"
         );
         assert_eq!(
@@ -4414,6 +4397,7 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
             "az",
             "live EditableText must still receive typed input after a refused replacement"
         );
+        t.finish();
     }
 
     // 2. Refused initial mount of a second EditableText onto a live node must not disable or
@@ -4423,24 +4407,32 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
         let controller_b = TextEditingController::with_text("b");
         let node_a = FocusNode::new();
 
-        let mut harness = crate::common::harness::mount(Column::new(vec![
+        let mut t = Tester::mount(Column::new(vec![
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .child(named_field(EditableText::new(
+                    controller_a.clone(),
+                    Rc::clone(&node_a),
+                )))
                 .boxed(),
         ]));
         let _ = node_a.request_focus();
-        harness.tick();
+        t.pump();
         assert!(node_a.has_primary_focus(), "setup: field A is focused");
 
-        harness.swap_root(Column::new(vec![
+        t.replace_root(Column::new(vec![
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_a, Rc::clone(&node_a)))
+                .child(named_field(EditableText::new(
+                    controller_a,
+                    Rc::clone(&node_a),
+                )))
                 .boxed(),
             SizedBox::new(120.0, 30.0)
-                .child(EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false))
+                .child(named_field(
+                    EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false),
+                ))
                 .boxed(),
         ]));
-        harness.tick();
+        t.pump();
 
         assert!(
             node_a.can_request_focus(),
@@ -4450,6 +4442,7 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
             node_a.has_primary_focus(),
             "refused EditableText mount must not unfocus the live owner"
         );
+        t.finish();
     }
 
     // 3. A focus listener panicking during EditableText init_state attach must not leak the node
@@ -4467,10 +4460,11 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
         });
         let _ = node.request_focus();
 
-        let mut harness = crate::common::harness::mount(
-            SizedBox::new(120.0, 30.0).child(EditableText::new(controller, Rc::clone(&node))),
+        let mut t = Tester::mount(
+            SizedBox::new(120.0, 30.0)
+                .child(named_field(EditableText::new(controller, Rc::clone(&node)))),
         );
-        harness.tick();
+        t.pump();
         assert!(
             !armed.get(),
             "setup: attach focus listener ran and panicked"
@@ -4479,5 +4473,6 @@ pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_a
             !node.is_attached(),
             "EditableText must retain FocusAttachment on attach listener panic so dispose detaches the node"
         );
+        t.finish();
     }
 }

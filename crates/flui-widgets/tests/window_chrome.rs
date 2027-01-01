@@ -7,8 +7,7 @@ use flui_painting::styling::Color;
 use flui_platform::input::regions::{
     CaptionButton, ChromeHit, DeviceInputRegion, InputRegionKind, ResizeEdge, chrome_hit,
 };
-use flui_platform::{AppTitleBar, PlatformWindow as _, WindowCommand, WindowFrame, WindowMode};
-use flui_testing::window_commands::AdmitAndApply as _;
+use flui_platform::{AppTitleBar, WindowFrame, WindowMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,7 +20,10 @@ use flui_widgets::{
     WindowMovePassThrough, WindowResizeArea, WindowTitleBar,
 };
 
-use crate::common::{LaidOut, lay_out, tight};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::{HeldPointer, Tester};
+
+use crate::common::in_window;
 
 fn device(
     kind: InputRegionKind,
@@ -66,20 +68,18 @@ fn bar() -> impl View {
     ))
 }
 
-fn with_frame(frame: WindowFrame) -> LaidOut {
-    let mut laid = lay_out(SizedBox::new(200.0, 200.0), tight(200.0, 200.0));
-    laid.window()
-        .admit_and_apply(WindowCommand::SetFrame(frame))
-        .expect("the headless window takes every frame");
-    laid.pump();
-    laid.pump_widget(bar());
-    laid.pump();
-    laid
+fn with_frame(frame: WindowFrame) -> Tester {
+    let mut t = in_window(SizedBox::new(200.0, 200.0), 200, 200);
+    t.platform().set_window_frame(frame);
+    t.pump();
+    t.replace_root(bar());
+    t.pump();
+    t
 }
 
-fn last_sent(laid: &LaidOut) -> Vec<DeviceInputRegion> {
-    laid.window()
-        .input_region_updates()
+fn last_sent(t: &mut Tester) -> Vec<DeviceInputRegion> {
+    t.platform()
+        .input_regions()
         .last()
         .cloned()
         .unwrap_or_default()
@@ -87,8 +87,8 @@ fn last_sent(laid: &LaidOut) -> Vec<DeviceInputRegion> {
 
 #[test]
 pub(crate) fn a_title_bar_moves_the_window_except_where_its_widgets_take_presses() {
-    let laid = with_frame(WindowFrame::AppTitleBar(AppTitleBar::new()));
-    let sent = last_sent(&laid);
+    let mut t = with_frame(WindowFrame::AppTitleBar(AppTitleBar::new()));
+    let sent = last_sent(&mut t);
     assert_eq!(
         sent,
         vec![
@@ -115,47 +115,45 @@ pub(crate) fn a_title_bar_moves_the_window_except_where_its_widgets_take_presses
         "the close button"
     );
     assert_eq!(hit(100, 2), ChromeHit::Resize(ResizeEdge::Top), "the band");
+    t.finish();
 }
 
 #[test]
 pub(crate) fn nothing_is_marked_while_the_system_draws_the_title_bar() {
-    let laid = with_frame(WindowFrame::System);
-    assert_eq!(last_sent(&laid), Vec::new());
+    let mut t = with_frame(WindowFrame::System);
+    assert_eq!(last_sent(&mut t), Vec::new());
+    t.finish();
 }
 
 #[test]
 pub(crate) fn a_frame_change_marks_and_unmarks_the_bar() {
-    let mut laid = with_frame(WindowFrame::System);
-    laid.window()
-        .admit_and_apply(WindowCommand::SetFrame(WindowFrame::None))
-        .expect("the headless window takes every frame");
-    laid.pump();
-    laid.pump();
-    assert_eq!(last_sent(&laid).len(), 4, "{:?}", last_sent(&laid));
+    let mut t = with_frame(WindowFrame::System);
+    t.platform().set_window_frame(WindowFrame::None);
+    t.pump();
+    t.pump();
+    assert_eq!(last_sent(&mut t).len(), 4, "{:?}", last_sent(&mut t));
 
-    laid.window()
-        .admit_and_apply(WindowCommand::SetFrame(WindowFrame::System))
-        .expect("the headless window takes every frame");
-    laid.pump();
-    laid.pump();
-    assert_eq!(last_sent(&laid), Vec::new());
+    t.platform().set_window_frame(WindowFrame::System);
+    t.pump();
+    t.pump();
+    assert_eq!(last_sent(&mut t), Vec::new());
+    t.finish();
 }
 
 #[test]
 pub(crate) fn a_maximized_window_is_not_resized_from_its_border() {
-    let mut laid = with_frame(WindowFrame::None);
-    laid.window()
-        .admit_and_apply(WindowCommand::SetMode(WindowMode::Maximized))
-        .expect("the headless window maximizes");
-    laid.pump();
-    laid.pump();
+    let mut t = with_frame(WindowFrame::None);
+    t.platform().set_window_mode(WindowMode::Maximized);
+    t.pump();
+    t.pump();
     assert!(
-        !last_sent(&laid)
+        !last_sent(&mut t)
             .iter()
             .any(|region| matches!(region.kind(), InputRegionKind::WindowResize(_))),
         "{:?}",
-        last_sent(&laid)
+        last_sent(&mut t)
     );
+    t.finish();
 }
 
 fn caption(button: impl IntoView) -> impl View {
@@ -167,42 +165,47 @@ fn caption(button: impl IntoView) -> impl View {
 
 #[test]
 pub(crate) fn the_maximize_button_maximizes_and_restores() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         caption(WindowCaptionButton::maximize(SizedBox::new(20.0, 20.0))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
-    tap(&mut laid);
-    laid.pump();
-    assert_eq!(laid.window().state().mode, WindowMode::Maximized);
-    tap(&mut laid);
-    laid.pump();
-    assert_eq!(laid.window().state().mode, WindowMode::Normal);
+    tap(&mut t);
+    t.pump();
+    assert_eq!(t.platform().window_mode(), WindowMode::Maximized);
+    tap(&mut t);
+    t.pump();
+    assert_eq!(t.platform().window_mode(), WindowMode::Normal);
+    t.finish();
 }
 
 #[test]
 pub(crate) fn the_minimize_button_minimizes() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         caption(WindowCaptionButton::minimize(SizedBox::new(20.0, 20.0))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
-    tap(&mut laid);
-    laid.pump();
-    assert_eq!(laid.window().state().mode, WindowMode::Minimized);
+    tap(&mut t);
+    t.pump();
+    assert_eq!(t.platform().window_mode(), WindowMode::Minimized);
+    t.finish();
 }
 
 #[test]
 pub(crate) fn the_close_button_asks_to_close() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         caption(WindowCaptionButton::close(SizedBox::new(20.0, 20.0))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
-    tap(&mut laid);
-    laid.pump();
-    assert_eq!(laid.window().close_requests(), 1);
+    tap(&mut t);
+    t.pump();
     assert!(
-        laid.is_closed(),
+        t.platform().is_closed(),
         "nothing holds the close, so the host's turn carried it out"
     );
+    t.finish();
 }
 
 /// Holds the presentation's close open and keeps its guard, so the close a press asks for
@@ -247,42 +250,44 @@ pub(crate) fn the_close_button_asks_as_the_user() {
         guard: Rc::default(),
         holds: Rc::default(),
     };
-    let mut laid = lay_out(held.clone(), tight(200.0, 200.0));
-    tap(&mut laid);
-    laid.pump();
+    let mut t = in_window(held.clone(), 200, 200);
+    tap(&mut t);
+    t.pump();
     let guard = held.guard.borrow().clone().expect("the guard was acquired");
-    assert!(!laid.is_closed(), "the hold refuses the close");
+    assert!(!t.platform().is_closed(), "the hold refuses the close");
     assert_eq!(
         guard.pending().map(|pending| pending.reason()),
         Some(CloseReason::User),
         "a press on the drawn button is the user's close"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn caption_buttons_are_buttons_named_after_what_they_do() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         caption(WindowCaptionButton::maximize(SizedBox::new(20.0, 20.0))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
-    laid.enable_semantics();
-    laid.pump();
-    let named = |laid: &LaidOut, label: &str| {
-        laid.a11y_tree()
-            .expect("semantics enabled")
+    t.pump();
+    let named = |t: &mut Tester, label: &str| {
+        t.platform()
+            .accessibility_tree()
             .find_all_by_label(label)
             .len()
     };
-    assert_eq!(named(&laid, "Maximize"), 1);
-    tap(&mut laid);
-    laid.pump();
-    laid.pump();
-    assert_eq!(named(&laid, "Restore"), 1);
+    assert_eq!(named(&mut t, "Maximize"), 1);
+    tap(&mut t);
+    t.pump();
+    t.pump();
+    assert_eq!(named(&mut t, "Restore"), 1);
+    t.finish();
 }
 
 /// A primary-button tap on the caption button at the window's top-left corner, then a frame.
-fn tap(laid: &mut LaidOut) {
-    laid.dispatch_pointer_down(10.0, 10.0);
-    laid.dispatch_pointer_up(10.0, 10.0);
-    laid.tick();
+fn tap(t: &mut Tester) {
+    let finger = HeldPointer::touch();
+    finger.press(t, LogicalPoint::new(10.0, 10.0));
+    finger.release(t);
 }

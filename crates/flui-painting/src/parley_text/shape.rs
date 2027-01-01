@@ -39,6 +39,7 @@ mod kept_lines;
 mod label;
 mod line_boxes;
 mod line_ink;
+mod prepared;
 mod shaper;
 mod shifted;
 mod shown;
@@ -61,6 +62,7 @@ pub(super) use kept_line::KeptLine;
 pub(super) use kept_lines::KeptLines;
 pub(super) use label::Label;
 pub(crate) use line_ink::LineBand;
+pub(crate) use prepared::PreparedStyles;
 use shaper::one_break_per_crlf;
 pub(crate) use shaper::{Dropped, Purpose};
 use shown::ShownLine;
@@ -133,6 +135,14 @@ pub(super) struct ShapedSpan {
 }
 
 impl ShapedSpan {
+    /// The same of a span `len` bytes long.
+    fn of_length(&self, len: usize) -> Self {
+        Self {
+            len,
+            ..self.clone()
+        }
+    }
+
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
     /// `fill` where it is painted with another than the paragraph
     /// command's.
@@ -294,7 +304,7 @@ impl ParagraphLayout {
             let caret = f64::from(self.shaping.indent().of_line(After::Nothing));
             return (caret, caret);
         }
-        let (min, max) = self.shaping.content_widths;
+        let (min, max) = self.shaping.content_widths();
         let ellipsis = self.cutting.as_ref().map_or(0.0, |cutting| {
             box_for(cutting.ellipsis_width, self.shaping.indent().amount())
         });

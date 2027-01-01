@@ -457,7 +457,7 @@ impl Vsync {
             }
         };
         let mut retirement = Retirement::new();
-        if self.has_frame_demand(None) {
+        if self.has_frame_demand(self.inherited_ancestor_tick()) {
             Self::request_frame_from(&self.inner, &mut retirement.scope());
         }
         retirement.retire(outgoing);
@@ -608,7 +608,7 @@ impl Vsync {
         self.invalidate_walks();
         self.clear_quiet_chain();
         let mut retirement = Retirement::new();
-        let tick = self.inner.borrow().last_tick;
+        let tick = self.effective_tick();
         if child.has_frame_demand(tick) {
             registration.request_frame(&mut retirement.scope());
         }
@@ -885,12 +885,50 @@ impl Vsync {
         let mut retirement = Retirement::new();
         if !muted {
             self.clear_quiet_chain();
-            if self.has_frame_demand(None) {
+            if self.has_frame_demand(self.inherited_ancestor_tick()) {
                 Self::request_frame_from(&self.inner, &mut retirement.scope());
             }
         }
         self.tell_pace(&mut retirement.scope());
         retirement.finish();
+    }
+
+    /// The effective tick inherited from live ancestors above `self`, folded
+    /// top-down with `hold_after` so unmuting a nested registry sees policy
+    /// transitions delivered to its parents while it was muted.
+    fn inherited_ancestor_tick(&self) -> Option<FrameTick> {
+        let mut ticks = Vec::new();
+        let mut current = self
+            .inner
+            .borrow()
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.owner.upgrade())
+            .map(|inner| Vsync { inner });
+        while let Some(ancestor) = current {
+            let inner = ancestor.inner.borrow();
+            if let Some(tick) = inner.last_tick {
+                ticks.push(tick);
+            }
+            current = inner
+                .parent
+                .as_ref()
+                .and_then(|parent| parent.owner.upgrade())
+                .map(|inner| Vsync { inner });
+        }
+        ticks.into_iter().rev().reduce(FrameTick::hold_after)
+    }
+
+    /// The effective tick at `self`, folding live ancestor ticks above `self`
+    /// with `self`'s own `last_tick` so attaching a child sees policy changes
+    /// delivered to ancestors while `self` was bypassed by a muted parent.
+    fn effective_tick(&self) -> Option<FrameTick> {
+        let own = self.inner.borrow().last_tick;
+        match (self.inherited_ancestor_tick(), own) {
+            (Some(inherited), Some(own)) => Some(inherited.hold_after(own)),
+            (Some(inherited), None) => Some(inherited),
+            (None, own) => own,
+        }
     }
 
     /// Include one-shot settlement and resumption in wake demand, without

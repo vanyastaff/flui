@@ -1963,3 +1963,74 @@ fn a_refusal_and_a_failing_span_close_keep_the_typed_error() {
 fn a_refusal_and_a_failing_span_close_contract() {
     child::of_this_test().run(a_refusal_and_a_failing_span_close_keep_the_typed_error);
 }
+
+#[cfg(feature = "diagnostics")]
+fn refusal_clone_span_may_reenter_controller_mutably() {
+    use tracing::span::{Attributes, Id, Record};
+
+    struct ReenterOnCloneSpan {
+        clones: Arc<AtomicUsize>,
+        mutated: Arc<AtomicBool>,
+    }
+    impl Subscriber for ReenterOnCloneSpan {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+        fn clone_span(&self, id: &Id) -> Id {
+            self.clones.fetch_add(1, Ordering::Relaxed);
+            OBSERVED.with(|observed| {
+                if let Some(controller) = observed.borrow().clone() {
+                    // Mutating the controller calls `self.inner.borrow_mut()`,
+                    // which panics with `BorrowMutError` if `subject()` still
+                    // holds `self.inner.try_borrow()` while cloning the span.
+                    controller.set_value(0.5).expect("mutable reentry succeeds");
+                    self.mutated.store(true, Ordering::Relaxed);
+                }
+            });
+            id.clone()
+        }
+    }
+
+    let clones = Arc::new(AtomicUsize::new(0));
+    let mutated = Arc::new(AtomicBool::new(false));
+    flui_testing::log_capture::disarm_interest_cache();
+    tracing::subscriber::with_default(
+        ReenterOnCloneSpan {
+            clones: Arc::clone(&clones),
+            mutated: Arc::clone(&mutated),
+        },
+        || {
+            let controller = AnimationController::builder(Duration::from_secs(1)).build();
+            OBSERVED.with(|observed| *observed.borrow_mut() = Some(controller.clone()));
+            let result = controller.animate_to(f64::NAN, None);
+            OBSERVED.with(|observed| *observed.borrow_mut() = None);
+            assert!(result.is_err(), "NaN target is refused");
+            assert!(
+                (controller.value() - 0.5).abs() < 1e-12,
+                "mutable reentry inside clone_span committed"
+            );
+        },
+    );
+    assert!(
+        clones.load(Ordering::Relaxed) > 0,
+        "clone_span hook was reached"
+    );
+    assert!(
+        mutated.load(Ordering::Relaxed),
+        "controller was mutated from inside clone_span without BorrowMutError"
+    );
+}
+
+#[cfg(feature = "diagnostics")]
+#[test]
+fn refusal_clone_span_reentry_contract() {
+    child::of_this_test().run(refusal_clone_span_may_reenter_controller_mutably);
+}

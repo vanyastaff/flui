@@ -1,0 +1,512 @@
+//! Labels set in a style that an earlier label was set in (ADR-0637).
+//!
+//! Of all that Parley finds out for a short text on one line, only the letters are the text's own. The
+//! face, its size, the line's box and the features the letters are shaped with are the style's, and a
+//! page shows hundreds of texts in each of a few styles. So the first two labels of a style are Parley's, and
+//! what the second says of the style is kept: the next ones are shaped by the same shaper with the same settings,
+//! each as a whole, and take the rest as it was.
+//!
+//! What the style does not tell goes to Parley: a text another face may have to draw, one of two scripts
+//! or directions, one that a box breaks or an ellipsis cuts. A style is kept only where the text it is
+//! learnt from comes out of here bit for bit as Parley set it.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
+
+use flui_foundation::TextDirection;
+use harfrust::{Buffer, BufferFlags, ClusterLevel, Direction, Feature, ShapePlan, ShaperFont, Tag};
+use parley::FontContext;
+
+use super::bold_advance::{features_under_spacing, grown_by, span_weight};
+use super::breaking::{allocated, break_width, line_limit, placing_alignment};
+use super::display::FaceTraits;
+use super::label::{Label, Letter, MOST_TEXT};
+use super::shifted::{asked_face, shift_of};
+use super::{KeptLines, ParagraphLayout, ParagraphSpec, ShapedSpan};
+use crate::parley_text::line_ends::hangs;
+use crate::parley_text::shape_cache::{Shaping, shapes_alike};
+use crate::parley_text::stable_widths::StableWidths;
+use crate::text_layout::fallback_chain::{Han, shaping_language};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextIndent, TextLanguage, TextStyle, WordBreak,
+};
+
+/// How many styles are kept: a page has a dozen or two.
+const MOST_STYLES: usize = 32;
+
+/// How wide a letter is on average at the least, in font sizes. A text that so narrow ones would take past
+/// its box is left to Parley, which breaks it, before its letters are shaped.
+const NARROW_LETTER: f32 = 0.3;
+
+/// The styles labels were set in, for one generation of a font collection.
+pub(crate) struct PreparedStyles {
+    generation: u64,
+    styles: Vec<PreparedStyle>,
+    /// How many times a style has been asked for.
+    asked: u64,
+    /// What the letters are shaped in.
+    buffer: Buffer,
+    /// How many labels were set here.
+    #[cfg(test)]
+    set: u64,
+}
+
+/// A style, and what its labels share.
+struct PreparedStyle {
+    key: StyleKey,
+    taught: Taught,
+    /// When a label of it was last asked for, by [`PreparedStyles::asked`].
+    asked: u64,
+}
+
+/// What the labels of a style have told of it.
+enum Taught {
+    /// One was set in it. A text whose size moves with each frame has a style of its own in each, which
+    /// no other label is set in.
+    Once,
+    /// All its texts are Parley's.
+    Nothing,
+    Settings(Box<Settings>),
+}
+
+impl PreparedStyle {
+    fn settings(&self) -> Option<&Settings> {
+        match &self.taught {
+            Taught::Settings(settings) => Some(settings),
+            Taught::Once | Taught::Nothing => None,
+        }
+    }
+}
+
+/// What a text is shaped from beside its letters.
+struct StyleKey {
+    script: harfrust::Script,
+    span: Option<TextStyle>,
+    default_style: Option<TextStyle>,
+    font_size: f32,
+    font_weight_adjustment: i32,
+    line_height: Option<f32>,
+    language: Option<TextLanguage>,
+}
+
+/// What the labels of a style share.
+struct Settings {
+    letters: LetterShaper,
+    /// The one the style was learnt from, without its letters.
+    label: Label,
+    lines: KeptLines,
+    span: ShapedSpan,
+    set_closer: bool,
+}
+
+/// Shapes the letters of a style as Parley has them shaped.
+struct LetterShaper {
+    font: harfrust::Font,
+    plan: ShapePlan,
+    features: Box<[Feature]>,
+    language: Option<harfrust::Language>,
+    script: harfrust::Script,
+    size: f32,
+    /// What follows each letter.
+    spacing: f32,
+}
+
+impl PreparedStyles {
+    pub(crate) fn new() -> Self {
+        Self {
+            generation: 0,
+            styles: Vec::new(),
+            asked: 0,
+            buffer: Buffer::new(),
+            #[cfg(test)]
+            set: 0,
+        }
+    }
+
+    /// Forgets the styles of any other generation of the fonts.
+    pub(super) fn retire_older_than(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.styles.clear();
+            self.generation = generation;
+        }
+    }
+
+    /// `paragraph` as a label in its box, as laying out its spans makes it; `None` where its style is
+    /// not known or a label is not all it needs.
+    pub(super) fn set(&mut self, paragraph: &ParagraphSpec<'_>) -> Option<ParagraphLayout> {
+        let (text, script) = plain_text(paragraph)?;
+        let at = self.find(paragraph, script)?;
+        let settings = self.styles[at].settings()?;
+        // The width lines are broken at, which no line of a text that does not wrap is.
+        let width = break_width(paragraph.shaped_width());
+        if NARROW_LETTER * settings.label.size * characters(text) > width {
+            return None;
+        }
+        let letters = settings.letters.shape(text, &mut self.buffer)?;
+        let label = settings.label.with_letters(letters, text.len());
+        let advance = label.line.advance;
+        let wraps = paragraph.wrap.wraps();
+        let box_width = break_width(paragraph.max_width);
+        let alignment_width = allocated(paragraph.min_width, box_width, advance, wraps);
+        if advance > width || !advance.is_finite() || !alignment_width.is_finite() {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.set += 1;
+        }
+        let shaping = Shaping::of_label(
+            label,
+            text.clone(),
+            paragraph.language,
+            settings.span.of_length(text.len()),
+            settings.set_closer,
+        );
+        Some(ParagraphLayout {
+            shaping: Arc::new(shaping),
+            lent: None,
+            lines: KeptLines {
+                reach: advance,
+                widest: advance,
+                ..settings.lines
+            },
+            alignment_width,
+            alignment: placing_alignment(false, paragraph),
+            max_lines: line_limit(paragraph.max_lines),
+            wrap: paragraph.wrap,
+            cutting: None,
+            dropped: false,
+            stands_as_lent: false,
+            kept_text: text.len(),
+            placed: OnceLock::new(),
+            stable_widths: StableWidths::around(width, advance, f32::INFINITY),
+            counted: None,
+            read: AtomicBool::new(false),
+        })
+    }
+
+    /// Keeps the style of `paragraph`, which Parley set as `layout`, a label, unless that is known: the second label of it is what
+    /// tells.
+    pub(super) fn learn(
+        &mut self,
+        fonts: &mut FontContext,
+        host_han: Option<Han>,
+        paragraph: &ParagraphSpec<'_>,
+        layout: &ParagraphLayout,
+    ) {
+        let plain = plain_text(paragraph).zip(layout.shaping.label());
+        let Some(((text, script), label)) = plain else {
+            return;
+        };
+        // Letters that are joined say nothing of a style that the next text may not.
+        if label.count() != text.chars().count() {
+            return;
+        }
+        let Some(at) = self.find(paragraph, script) else {
+            self.make_room();
+            self.styles.push(PreparedStyle {
+                key: StyleKey::of(paragraph, script),
+                taught: Taught::Once,
+                asked: self.asked,
+            });
+            return;
+        };
+        let style = &self.styles[at];
+        if !matches!(style.taught, Taught::Once) {
+            return;
+        }
+        let letters = LetterShaper::of(fonts, host_han, &style.key, label, self.opened(label));
+        let settings = letters
+            .filter(|letters| {
+                let again = letters.shape(text, &mut self.buffer);
+                again.is_some_and(|letters| label.has_the_letters(&letters))
+            })
+            .zip(layout.shaping.spans.first())
+            .map(|(letters, span)| {
+                Box::new(Settings {
+                    letters,
+                    label: label.with_letters(Box::default(), 0),
+                    lines: layout.lines,
+                    span: span.clone(),
+                    set_closer: layout.shaping.set_closer,
+                })
+            });
+        self.styles[at].taught = settings.map_or(Taught::Nothing, Taught::Settings);
+    }
+
+    /// The file `label` is drawn from, where another style has it open.
+    fn opened(&self, label: &Label) -> Option<&harfrust::Font> {
+        self.styles
+            .iter()
+            .filter_map(PreparedStyle::settings)
+            .find(|known| {
+                let (known, font) = (&known.label.font, &label.font);
+                known.data.id() == font.data.id() && known.index == font.index
+            })
+            .map(|known| &known.letters.font)
+    }
+
+    /// Where the style of `paragraph` is. It moves ahead of the one before it, so that those asked for
+    /// often are found first.
+    fn find(&mut self, paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> Option<usize> {
+        self.asked += 1;
+        let at = self
+            .styles
+            .iter()
+            .position(|style| style.key.is_of(paragraph, script))?;
+        self.styles[at].asked = self.asked;
+        let ahead = at.saturating_sub(1);
+        self.styles.swap(at, ahead);
+        Some(ahead)
+    }
+
+    /// Lets go of the style that was asked for the longest ago, where there is none to spare.
+    fn make_room(&mut self) {
+        if self.styles.len() < MOST_STYLES {
+            return;
+        }
+        let styles = self.styles.iter().enumerate();
+        if let Some((oldest, _)) = styles.min_by_key(|(_, style)| style.asked) {
+            self.styles.swap_remove(oldest);
+        }
+    }
+}
+
+impl StyleKey {
+    fn of(paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> Self {
+        let ParagraphSpec {
+            spans,
+            default_style,
+            font_size,
+            font_weight_adjustment,
+            line_height,
+            language,
+            // The same in every paragraph `plain_text` lets through, or nothing to a text of its
+            // characters. Every field is named, so that one added does not compile until it is thought
+            // of here.
+            inline_boxes: _,
+            direction: _,
+            hyphens: _,
+            word_break: _,
+            indent: _,
+            overflow: _,
+            max_height: _,
+            // What `PreparedStyles::set` reads of each.
+            max_width: _,
+            min_width: _,
+            text_align: _,
+            max_lines: _,
+            wrap: _,
+        } = *paragraph;
+        Self {
+            script,
+            span: spans.first().and_then(|(_, style)| style.clone()),
+            default_style: default_style.cloned(),
+            font_size,
+            font_weight_adjustment,
+            line_height,
+            language,
+        }
+    }
+
+    fn is_of(&self, paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> bool {
+        let span = paragraph
+            .spans
+            .first()
+            .and_then(|(_, style)| style.as_ref());
+        self.script == script
+            && self.font_size.to_bits() == paragraph.font_size.to_bits()
+            && self.font_weight_adjustment == paragraph.font_weight_adjustment
+            && self.line_height.map(f32::to_bits) == paragraph.line_height.map(f32::to_bits)
+            && self.language == paragraph.language
+            && shapes_alike(self.span.as_ref(), span)
+            && shapes_alike(self.default_style.as_ref(), paragraph.default_style)
+    }
+
+    /// The span's own setting, or the one it has of the paragraph.
+    fn set<T>(&self, read: impl Fn(&TextStyle) -> Option<T>) -> Option<T> {
+        let of = |style: Option<&TextStyle>| style.and_then(&read);
+        of(self.span.as_ref()).or_else(|| of(self.default_style.as_ref()))
+    }
+}
+
+impl LetterShaper {
+    /// The shaper of the texts styled as `key` says, `label` being one of them; `None` where a text of
+    /// the style may have another face or stand otherwise than that one.
+    fn of(
+        fonts: &mut FontContext,
+        host_han: Option<Han>,
+        key: &StyleKey,
+        label: &Label,
+        opened: Option<&harfrust::Font>,
+    ) -> Option<Self> {
+        let (span, default) = (key.span.as_ref(), key.default_style.as_ref());
+        let spaces_words = key.set(TextStyle::word_spacing).is_some_and(|by| by != 0.0);
+        if spaces_words || shift_of(span, default).is_some() {
+            return None;
+        }
+        // Parley draws a character in the first face of the style's families that has it: where that
+        // is the one the label has, it draws every text that it has all the letters of.
+        let asked = asked_face(fonts, span, default, key.font_weight_adjustment)?;
+        let is_asked = asked.blob.id() == label.font.data.id()
+            && asked.index == label.font.index
+            && asked.unicode_range.is_none();
+        if !is_asked {
+            return None;
+        }
+
+        let weight = span_weight(span, default, key.font_weight_adjustment);
+        let traits = FaceTraits::of(&label.font);
+        let grown = grown_by(&label.synthesis, weight, &traits, label.size);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Parley's letter spacing is f32, as the span's own is pushed"
+        )]
+        let authored = key.set(TextStyle::letter_spacing).unwrap_or(0.0) as f32;
+        let features = features_under_spacing(span, default, authored, grown)
+            .into_iter()
+            .map(|feature| {
+                let tag = Tag::new(&feature.tag.to_bytes());
+                Feature::new(tag, u32::from(feature.value), ..)
+            })
+            .collect::<Box<[Feature]>>();
+        let language = key
+            .set(TextStyle::language)
+            .or(key.language)
+            .map(|language| shaping_language(language, host_han))
+            .and_then(|language| language.as_str().parse::<harfrust::Language>().ok());
+
+        // An instance shares what the shaper reads of its file with the others of it.
+        let opened = if let Some(opened) = opened {
+            opened.clone()
+        } else {
+            let (data, _) = label.font.data.clone().into_raw_parts();
+            harfrust::Font::new(data, label.font.index)?
+        };
+        let coords = label.coords.iter();
+        let font = opened
+            .instance_builder()
+            .normalized_coords(coords.map(|&bits| harfrust::font::NormalizedCoord::from_bits(bits)))
+            .build();
+        let plan = ShapePlan::new(
+            &font,
+            Direction::LeftToRight,
+            Some(key.script),
+            language.as_ref(),
+            &features,
+        );
+        Some(Self {
+            font,
+            plan,
+            features,
+            language,
+            script: key.script,
+            size: label.size,
+            spacing: authored + grown.unwrap_or(0.0),
+        })
+    }
+
+    /// The letters of `text`, each with its glyph; `None` where the face lacks one or sets some of them
+    /// otherwise than one after another.
+    fn shape(&self, text: &str, buffer: &mut Buffer) -> Option<Box<[Letter]>> {
+        buffer.clear();
+        buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
+        buffer.set_flags(BufferFlags::empty());
+        buffer.reserve(text.len());
+        for (at, c) in (0..).zip(text.chars()) {
+            buffer.push(u32::from(c), at);
+        }
+        buffer.set_direction(Direction::LeftToRight);
+        buffer.set_script(Some(self.script));
+        buffer.set_language(self.language.clone());
+        let options = harfrust::ShapeOptions::new()
+            .plan(Some(&self.plan))
+            .features(&self.features)
+            .point_size(Some(self.size));
+        harfrust::shape(&ShaperFont::new(&self.font), buffer, options).ok()?;
+
+        let scale = self.size / f32::from(self.font.units_per_em());
+        let glyphs = buffer.glyph_infos().iter().zip(buffer.glyph_positions());
+        let mut characters = text.chars();
+        // Each glyph is of one character alone, the next of the text.
+        let mut letters = Vec::with_capacity(buffer.len());
+        for (next, (glyph, place)) in (0..).zip(glyphs) {
+            let character = characters.next()?;
+            let at_its_pen = place.x_offset == 0 && place.y_offset == 0;
+            if glyph.cluster != next || glyph.glyph_id == 0 || !at_its_pen {
+                return None;
+            }
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "an advance in font units, as Parley scales it"
+            )]
+            let advance = place.x_advance as f32 * scale + self.spacing;
+            letters.push(Letter::new(advance, glyph.glyph_id, character)?);
+        }
+        characters
+            .next()
+            .is_none()
+            .then(|| letters.into_boxed_slice())
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "at most as many as a label is long"
+)]
+fn characters(text: &str) -> f32 {
+    text.chars().count() as f32
+}
+
+/// The text of `paragraph` and the script it is shaped as, where it may be a label and its letters alone
+/// tell it from another in its style.
+fn plain_text<'a>(paragraph: &ParagraphSpec<'a>) -> Option<(&'a SharedText, harfrust::Script)> {
+    let [(text, _)] = paragraph.spans else {
+        return None;
+    };
+    let is_plain = paragraph.inline_boxes.is_empty()
+        && paragraph.direction == TextDirection::Ltr
+        && paragraph.hyphens != Hyphens::Auto
+        && paragraph.word_break == WordBreak::Normal
+        && paragraph.indent == TextIndent::None
+        && !paragraph.overflow.is_ellipsis()
+        && paragraph.text_align != TextAlign::Justify
+        && (1..=MOST_TEXT).contains(&text.len())
+        && !text.ends_with(hangs);
+    is_plain
+        .then(|| script_of(text))
+        .flatten()
+        .map(|script| (text, script))
+}
+
+/// The script Parley shapes `text` as, where every character of it is one of a script's or of none,
+/// stands left to right and is a cluster of its own. `None` for any other, also where that is so.
+fn script_of(text: &str) -> Option<harfrust::Script> {
+    if text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return Some(harfrust::Script::LATIN);
+    }
+    let mut script = None;
+    for c in text.chars() {
+        let own = match c {
+            'A'..='Z' | 'a'..='z' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ſ' => {
+                harfrust::Script::LATIN
+            }
+            'Ѐ'..='џ' | 'Ґ' | 'ґ' => harfrust::Script::CYRILLIC,
+            'Ά' | 'Έ'..='Ί' | 'Ό' | 'Ύ'..='Ρ' | 'Σ'..='ώ' => harfrust::Script::GREEK,
+            ' '..='~' | '£' | '§' | '«' | '°' | '±' | '·' | '»' | '×' | '÷' => continue,
+            '–' | '—' | '‘'..='‚' | '“'..='„' | '•' | '…' | '€' | '₽' | '№' | '−' =>
+            {
+                continue;
+            }
+            _ => return None,
+        };
+        if *script.get_or_insert(own) != own {
+            return None;
+        }
+    }
+    // Parley has a text of no script for Latin.
+    Some(script.unwrap_or(harfrust::Script::LATIN))
+}
+
+#[cfg(test)]
+mod tests;

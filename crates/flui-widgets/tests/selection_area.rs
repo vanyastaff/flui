@@ -1,35 +1,29 @@
 //! Static text inside a [`SelectionArea`] publishes runs and is selected by
 //! assistive technology as one document (ADR-0214), read back through
 //! `accesskit_consumer` as an adapter reads it.
-//!
-//! Every test here stays on the widget harness: each reads the AccessKit tree and its text
-//! runs through `accesskit_consumer`, sends a node `SetTextSelection` or another action by
-//! name, or reads the primary selection, none of which `flui_testing::scenario::Tester`
-//! has. The reads and verbs it lacks are the `A11yQuery` and `Harness` entries of ADR-0400 in
-//! `docs/gaps.md`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::common::at_the_corner;
 use accesskit::{
     Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId,
 };
 use flui_foundation::TextDirection;
+use flui_objects::RenderParagraph;
+use flui_platform::TargetPlatform;
+use flui_protocol::audit::AuditRule;
 use flui_semantics::ActionDecodeError;
 use flui_testing::a11y::InvokeActionError;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_view::IntoView;
 use flui_widgets::{
     Column, MergeSemantics, Row, SelectionArea, SelectionContainer, Semantics, SizedBox, Text,
 };
 
-use crate::common::{LaidOut, lay_out_on, loose, painted_selection, rgba};
-use flui_foundation::inspect::Rgba;
-
 /// An adapter's view of the tree the presentation publishes now.
-fn consumer(laid: &LaidOut) -> accesskit_consumer::Tree {
-    accesskit_consumer::Tree::new(
-        laid.a11y_tree().expect("semantics enabled").raw().clone(),
-        true,
-    )
+fn consumer(t: &mut Tester) -> accesskit_consumer::Tree {
+    accesskit_consumer::Tree::new(t.platform().accessibility_tree().raw().clone(), true)
 }
 
 /// Every node of `role` beneath the root, in tree order.
@@ -105,13 +99,11 @@ fn recorded_area(
     (area, seen)
 }
 
-/// `view` laid out on Linux, where an area offers its selection as the
-/// primary selection, with semantics on.
-fn mounted(view: impl flui_view::View) -> LaidOut {
-    let mut laid = lay_out_on(view, loose(4000.0), flui_platform::TargetPlatform::Linux);
-    laid.enable_semantics();
-    laid.tick();
-    laid
+/// `view` in a Linux window, where an area offers its selection as the
+/// primary selection.
+fn mounted(view: impl IntoView) -> Tester {
+    let window = WindowSpec::new(4000, 4000).platform(TargetPlatform::Linux);
+    Tester::mount_in(at_the_corner(view), TestWindow::new(window))
 }
 
 /// Several paragraphs each publish runs under a document node that reads
@@ -120,12 +112,12 @@ fn mounted(view: impl flui_view::View) -> LaidOut {
 #[test]
 pub(crate) fn selection_area_text_publishes_runs() {
     let long = "a".repeat(300);
-    let laid = mounted(SelectionArea::new(Column::new((
+    let mut t = mounted(SelectionArea::new(Column::new((
         Text::new("Alpha beta"),
         Text::new("שלום עולם").direction(TextDirection::Rtl),
         Text::new(long.clone()),
     ))));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     let documents = find_all(state, Role::Document);
     assert_eq!(documents.len(), 1, "the area is one document node");
@@ -164,6 +156,7 @@ pub(crate) fn selection_area_text_publishes_runs() {
         format!("Alpha betaשלום עולם{long}"),
         "the document reads every text beneath it"
     );
+    t.finish();
 }
 
 /// A screen reader's selection inside one paragraph and across two reaches
@@ -174,9 +167,9 @@ pub(crate) fn selection_area_accepts_assistive_selection() {
         Text::new("Alpha beta"),
         Text::new("Gamma delta"),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (first, second, document) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha beta")),
@@ -186,22 +179,24 @@ pub(crate) fn selection_area_accepts_assistive_selection() {
     };
 
     // Sent to a run, as an adapter does for a caret inside one paragraph.
-    laid.invoke_semantics_action(selection_request(
-        first[0],
-        at(first[0], 0),
-        at(first[0], 5),
-    ))
-    .expect("a selection in one paragraph is accepted");
-    laid.tick();
+    t.platform()
+        .accessibility_action(selection_request(
+            first[0],
+            at(first[0], 0),
+            at(first[0], 5),
+        ))
+        .expect("a selection in one paragraph is accepted");
+    t.pump();
     // Sent to the document; the focus index past its run's end reads as the
     // run's end.
-    laid.invoke_semantics_action(selection_request(
-        document,
-        at(first[0], 6),
-        at(second[0], 99),
-    ))
-    .expect("a selection across paragraphs is accepted");
-    laid.tick();
+    t.platform()
+        .accessibility_action(selection_request(
+            document,
+            at(first[0], 6),
+            at(second[0], 99),
+        ))
+        .expect("a selection across paragraphs is accepted");
+    t.pump();
 
     assert_eq!(
         *seen.borrow(),
@@ -211,7 +206,7 @@ pub(crate) fn selection_area_accepts_assistive_selection() {
         ],
         "each selection is reported in reading order"
     );
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     let document = find_all(state, Role::Document)[0];
     let range = document
@@ -222,6 +217,7 @@ pub(crate) fn selection_area_accepts_assistive_selection() {
         "betaGamma delta",
         "an adapter reads the selection"
     );
+    t.finish();
 }
 
 /// An end in another area's runs, or in a run an edit retired, refuses the
@@ -234,9 +230,9 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
             SelectionArea::new(Text::new("Other")),
         ))
     };
-    let mut laid = mounted(view("Alpha\nBeta"));
+    let mut t = mounted(view("Alpha\nBeta"));
     let (mine, foreign) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha\nBeta")),
@@ -252,7 +248,7 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
         )
     };
     assert!(
-        refused(laid.invoke_semantics_action(selection_request(
+        refused(t.platform().accessibility_action(selection_request(
             mine[0],
             at(mine[0], 0),
             at(foreign[0], 1)
@@ -260,11 +256,11 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
         "an end in another area is refused"
     );
 
-    laid.pump_widget(view("Alpine"));
-    let current = runs_of(&paragraph(consumer(&laid).state(), "Alpine"));
+    t.replace_root(at_the_corner(view("Alpine")));
+    let current = runs_of(&paragraph(consumer(&mut t).state(), "Alpine"));
     assert_eq!(current, mine[..1], "the edit took the second line away");
     assert!(
-        refused(laid.invoke_semantics_action(selection_request(
+        refused(t.platform().accessibility_action(selection_request(
             current[0],
             at(current[0], 0),
             at(mine[1], 1)
@@ -274,12 +270,13 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
 
     // An area nested in another holds its own texts: the outer document
     // refuses ends in the inner one's runs.
-    let nested = mounted(SelectionArea::new(Column::new((
+    t.finish();
+    let mut nested = mounted(SelectionArea::new(Column::new((
         Text::new("Outer"),
         SelectionArea::new(Text::new("Inner")),
     ))));
     let (outer, inner) = {
-        let tree = consumer(&nested);
+        let tree = consumer(&mut nested);
         let state = tree.state();
         (
             find_all(state, Role::Document)[0].locate().0,
@@ -287,13 +284,14 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
         )
     };
     assert!(
-        refused(nested.invoke_semantics_action(selection_request(
+        refused(nested.platform().accessibility_action(selection_request(
             outer,
             at(inner[0], 0),
             at(inner[0], 2)
         ))),
         "an end in a nested area's runs is refused by the outer one"
     );
+    nested.finish();
 }
 
 /// Under a merging ancestor the texts keep their runs and still take a
@@ -301,22 +299,24 @@ pub(crate) fn selection_area_refuses_stale_or_foreign_positions() {
 #[test]
 pub(crate) fn selectable_text_under_a_merging_ancestor_keeps_its_runs() {
     let (area, seen) = recorded_area(Column::new((Text::new("Alpha"), Text::new("Beta"))));
-    let laid = mounted(MergeSemantics::new().child(area));
-    let runs = runs_of(&paragraph(consumer(&laid).state(), "Alpha"));
+    let mut t = mounted(MergeSemantics::new().child(area));
+    let runs = runs_of(&paragraph(consumer(&mut t).state(), "Alpha"));
     assert!(!runs.is_empty(), "the runs survive the outer merge");
-    laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
+    t.platform()
+        .accessibility_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
         .expect("and a selection in them is accepted");
     assert_eq!(*seen.borrow(), vec![Some("Alp".to_owned())]);
+    t.finish();
 }
 
 /// Text outside an area, or opted out of one, is a label with no runs.
 #[test]
 pub(crate) fn static_text_outside_selection_area_publishes_no_runs() {
-    let laid = mounted(Column::new((
+    let mut t = mounted(Column::new((
         Text::new("Plain"),
         SelectionArea::new(SelectionContainer::disabled(Text::new("Opted out"))),
     )));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     assert!(
         find_all(state, Role::TextRun).is_empty(),
@@ -324,22 +324,23 @@ pub(crate) fn static_text_outside_selection_area_publishes_no_runs() {
     );
     assert!(!paragraph(state, "Plain").supports_text_ranges());
     assert!(
-        laid.a11y_tree()
-            .expect("semantics enabled")
+        t.platform()
+            .accessibility_tree()
             .find_by_label("Opted out")
             .is_ok(),
         "opted-out text is still read, as plain text"
     );
+    t.finish();
 }
 
 /// A text inside a merge inside the area is a nested merger: it keeps its
 /// own node and its run nodes rather than joining the merged label.
 #[test]
 pub(crate) fn nested_merger_paragraph_keeps_its_run_nodes() {
-    let laid = mounted(SelectionArea::new(
+    let mut t = mounted(SelectionArea::new(
         MergeSemantics::new().child(Row::new((Text::new("Alpha"), Text::new("Beta")))),
     ));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     for text in ["Alpha", "Beta"] {
         assert!(
@@ -347,13 +348,14 @@ pub(crate) fn nested_merger_paragraph_keeps_its_run_nodes() {
             "{text:?} keeps its run nodes inside the merge"
         );
     }
+    t.finish();
 }
 
 /// A control inside an area that an outer merger holds keeps its own node:
 /// the area stops the merge without merging its descendants.
 #[test]
 pub(crate) fn a_control_inside_a_selection_area_under_an_outer_merger_keeps_its_node() {
-    let laid = mounted(
+    let mut t = mounted(
         MergeSemantics::new().child(Column::new((
             Text::new("Tile"),
             SelectionArea::new(Column::new((
@@ -366,7 +368,7 @@ pub(crate) fn a_control_inside_a_selection_area_under_an_outer_merger_keeps_its_
             ))),
         ))),
     );
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let tree = t.platform().accessibility_tree();
     let go = tree
         .find_by_label("Go")
         .expect("the control keeps its own node");
@@ -375,6 +377,11 @@ pub(crate) fn a_control_inside_a_selection_area_under_an_outer_merger_keeps_its_
         tree.find_by_label("Tile").is_ok(),
         "the outer merge still holds the text outside the area"
     );
+    t.expect_finding(
+        AuditRule::NoKeyboard,
+        "the control is told by its click alone",
+    );
+    t.finish();
 }
 
 /// A document selection naming a byte past its text, a byte inside a
@@ -464,8 +471,8 @@ pub(crate) fn a_document_selection_snaps_into_its_texts_or_is_withheld() {
             None,
         ),
     ] {
-        let laid = mounted(document(anchor, focus));
-        let tree = consumer(&laid);
+        let mut t = mounted(document(anchor, focus));
+        let tree = consumer(&mut t);
         let state = tree.state();
         let node = find_all(state, Role::Document)
             .into_iter()
@@ -482,6 +489,7 @@ pub(crate) fn a_document_selection_snaps_into_its_texts_or_is_withheld() {
         if let Some(range) = node.text_selection() {
             let _ = range.text();
         }
+        t.finish();
     }
 }
 
@@ -502,7 +510,7 @@ pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&opened);
-    let mut laid = mounted(SelectionArea::new(
+    let mut t = mounted(SelectionArea::new(
         Text::rich(TextSpan::with_children(vec![
             TextSpan::new("Read the "),
             TextSpan::new("terms").with_link("app://terms"),
@@ -512,7 +520,7 @@ pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
         .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
     ));
     let (terms, privacy) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let links = find_all(state, Role::Link);
         let labels: Vec<_> = links
@@ -527,20 +535,22 @@ pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
         (links[0].locate().0, links[1].locate().0)
     };
     for link in [privacy, terms] {
-        laid.invoke_semantics_action(ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: link,
-            data: None,
-        })
-        .expect("a link node is activated");
-        laid.tick();
+        t.platform()
+            .accessibility_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: link,
+                data: None,
+            })
+            .expect("a link node is activated");
+        t.pump();
     }
     assert_eq!(
         *opened.borrow(),
         ["app://privacy", "app://terms"],
         "each link opens its own target"
     );
+    t.finish();
 }
 
 /// An end between the pieces of a grapheme cut for the 255-byte run limit
@@ -558,9 +568,9 @@ pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
     let grapheme = format!("e{}", "\u{301}".repeat(130));
     let text = format!("ab{grapheme}c");
     let (area, seen) = recorded_area(Text::new(text.clone()));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let runs = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let node = paragraph(state, &text);
         let runs = runs_of(&node);
@@ -576,14 +586,16 @@ pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
         runs
     };
     assert_eq!(runs.len(), 1, "one line is one run");
-    laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
+    t.platform()
+        .accessibility_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
         .expect("a selection inside one paragraph is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         *seen.borrow(),
         vec![Some("ab".to_owned())],
         "the end inside the grapheme moves to its start"
     );
+    t.finish();
 }
 
 /// An offstage paragraph between two selected ones is not in the document,
@@ -614,23 +626,25 @@ pub(crate) fn offstage_text_is_left_out_of_the_selection() {
         ))
         .cross_axis_alignment(CrossAxisAlignment::Start),
     );
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (first, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha")),
             runs_of(&paragraph(state, "Omega")),
         )
     };
-    laid.invoke_semantics_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
+    t.platform()
+        .accessibility_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
         .expect("a selection across the visible texts is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         *seen.borrow(),
         vec![Some("Alpha\nOmega".to_owned())],
         "the offstage text is not selected"
     );
+    t.finish();
 }
 
 /// A frame request that panics while a selection commits still lets the area's
@@ -651,23 +665,24 @@ pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
     // An element keeps the frame-request hook of its mount, so the hook is
     // installed before the area mounts and armed once it has.
     let armed = Arc::new(AtomicBool::new(false));
-    let mut laid = mounted(SizedBox::new(1.0, 1.0));
+    let mut t = mounted(SizedBox::new(1.0, 1.0));
     let arm = Arc::clone(&armed);
-    laid.with_build_owner_mut(|owner| {
+    t.platform().with_build_owner(|owner| {
         owner.set_on_build_scheduled(move || {
             assert!(!arm.load(Ordering::SeqCst), "the frame request failed");
         });
     });
     let (area, seen) = recorded_area(Text::new("Alpha beta"));
-    laid.pump_widget(area);
-    laid.tick();
+    t.replace_root(at_the_corner(area));
+    t.pump();
     let runs = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         runs_of(&paragraph(tree.state(), "Alpha beta"))
     };
     armed.store(true, Ordering::SeqCst);
     let ((), log) = flui_testing::log_capture::capture(|| {
-        laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 5)))
+        t.platform()
+            .accessibility_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 5)))
             .expect("the selection is accepted");
     });
     armed.store(false, Ordering::SeqCst);
@@ -680,6 +695,7 @@ pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
         vec![Some("Alpha".to_owned())],
         "the listener heard of the committed selection"
     );
+    t.finish();
 }
 
 /// A document reads its texts where they are laid out: line by line from the
@@ -760,9 +776,9 @@ pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
     ];
     for (name, direction, content, expected) in cases {
         let (area, seen) = recorded_area(content);
-        let mut laid = mounted(Directionality::new(direction, area));
+        let mut t = mounted(Directionality::new(direction, area));
         let (first, last, text) = {
-            let tree = consumer(&laid);
+            let tree = consumer(&mut t);
             let state = tree.state();
             (
                 runs_of(&paragraph(state, expected[0])),
@@ -771,14 +787,16 @@ pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
             )
         };
         assert_eq!(text, expected.concat(), "{name}: the document's reading");
-        laid.invoke_semantics_action(selection_request(first[0], at(first[0], 0), at(last[0], 2)))
+        t.platform()
+            .accessibility_action(selection_request(first[0], at(first[0], 0), at(last[0], 2)))
             .expect("a selection across the texts is accepted");
-        laid.tick();
+        t.pump();
         assert_eq!(
             *seen.borrow(),
             vec![Some(expected.join("\n"))],
             "{name}: the report reads as the document does"
         );
+        t.finish();
     }
 }
 
@@ -801,9 +819,9 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
         Text::rich(TextSpan::new("shown\nhidden")).max_lines(1),
         Text::new("Omega"),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (first, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let document = find_all(state, Role::Document)[0];
         assert!(
@@ -820,14 +838,17 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
             .expect("the cut paragraph is published");
         (runs_of(&first), runs_of(&paragraph(state, "Omega")))
     };
-    laid.invoke_semantics_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
+    t.platform()
+        .accessibility_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
         .expect("a selection across both texts is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         *seen.borrow(),
         vec![Some("shown\nOmega".to_owned())],
         "the cut line is not reported"
     );
+    t.expect_finding(AuditRule::TextCut, "the second line is cut on purpose");
+    t.finish();
 }
 
 /// A text cut by its overflow publishes the runs of all of it, those an ellipsis stands for
@@ -847,9 +868,9 @@ pub(crate) fn a_cut_text_is_read_and_reported_whole() {
     ] {
         let text = Text::new(NAME).wrap(TextWrap::NoWrap).overflow(overflow);
         let (area, seen) = recorded_area(SizedBox::width(200.0).child(text));
-        let mut laid = mounted(area);
+        let mut t = mounted(area);
         let (runs, end) = {
-            let tree = consumer(&laid);
+            let tree = consumer(&mut t);
             let state = tree.state();
             let document = find_all(state, Role::Document)[0];
             assert_eq!(document.document_range().text(), NAME, "{overflow:?}");
@@ -858,10 +879,20 @@ pub(crate) fn a_cut_text_is_read_and_reported_whole() {
             (runs_of(&label), last.data().character_lengths().len())
         };
         let last = runs[runs.len() - 1];
-        laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(last, end)))
+        t.platform()
+            .accessibility_action(selection_request(runs[0], at(runs[0], 0), at(last, end)))
             .expect("a selection of the whole text is accepted");
-        laid.tick();
+        t.pump();
         assert_eq!(*seen.borrow(), [Some(NAME.to_owned())], "{overflow:?}");
+        if matches!(overflow, TextOverflow::Visible | TextOverflow::Clip) {
+            let rule = if overflow == TextOverflow::Clip {
+                AuditRule::TextCut
+            } else {
+                AuditRule::ContentOverflow
+            };
+            t.expect_finding(rule, "the text has no room");
+        }
+        t.finish();
     }
 }
 
@@ -885,9 +916,9 @@ pub(crate) fn blocked_text_refuses_assistive_selection() {
             .block_user_actions(true)
             .child(Text::new("Blocked")),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (open, blocked, document) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha")),
@@ -895,20 +926,23 @@ pub(crate) fn blocked_text_refuses_assistive_selection() {
             find_all(state, Role::Document)[0].locate().0,
         )
     };
-    laid.invoke_semantics_action(selection_request(
-        blocked[0],
-        at(blocked[0], 0),
-        at(blocked[0], 3),
-    ))
-    .expect_err("a blocked text refuses a selection in its runs");
-    laid.invoke_semantics_action(selection_request(
-        document,
-        at(open[0], 0),
-        at(blocked[0], 3),
-    ))
-    .expect_err("a document refuses an end in a blocked text");
-    laid.tick();
+    t.platform()
+        .accessibility_action(selection_request(
+            blocked[0],
+            at(blocked[0], 0),
+            at(blocked[0], 3),
+        ))
+        .expect_err("a blocked text refuses a selection in its runs");
+    t.platform()
+        .accessibility_action(selection_request(
+            document,
+            at(open[0], 0),
+            at(blocked[0], 3),
+        ))
+        .expect_err("a document refuses an end in a blocked text");
+    t.pump();
     assert!(seen.borrow().is_empty(), "the area saw no selection");
+    t.finish();
 }
 
 /// A text whose semantics label is empty publishes nothing, so a selection
@@ -931,23 +965,25 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
         Text::rich(TextSpan::new("silent").with_semantics_label("")),
         Text::new("Omega"),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (first, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha")),
             runs_of(&paragraph(state, "Omega")),
         )
     };
-    laid.invoke_semantics_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
+    t.platform()
+        .accessibility_action(selection_request(first[0], at(first[0], 0), at(last[0], 5)))
         .expect("a selection across the published texts is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         *seen.borrow(),
         vec![Some("Alpha\nOmega".to_owned())],
         "the silenced text is not selected"
     );
+    t.finish();
 }
 
 /// A span's accessibility override is the reading of a region of its own,
@@ -992,9 +1028,9 @@ pub(crate) fn span_overrides_read_their_override_and_hold_their_runs() {
         ]))
         .on_link(|_ctx, _link| {}),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (document, hi, there) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let labels = find_all(state, Role::Label);
         let doctor = labels
@@ -1027,24 +1063,25 @@ pub(crate) fn span_overrides_read_their_override_and_hold_their_runs() {
             runs_of(there)[0],
         )
     };
-    laid.invoke_semantics_action(selection_request(document, at(hi, 0), at(there, 6)))
+    t.platform()
+        .accessibility_action(selection_request(document, at(hi, 0), at(there, 6)))
         .expect("a selection across the silenced span is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         seen.borrow().last().cloned().flatten().as_deref(),
         Some("Hi secret there"),
         "the selection covers the silenced characters"
     );
+    t.finish();
 }
 
 /// The painted selection of every paragraph, sorted so the rows read
 /// independently of render-tree order.
-fn painted_selections(laid: &LaidOut) -> Vec<Option<std::ops::Range<usize>>> {
-    let mut selections: Vec<_> = laid
-        .find_all_by_render_type("RenderParagraph")
-        .into_iter()
-        .map(|id| painted_selection(laid, id))
-        .collect();
+fn painted_selections(t: &mut Tester) -> Vec<Option<std::ops::Range<usize>>> {
+    let read = t
+        .frame()
+        .read_all::<RenderParagraph, _>(RenderParagraph::selection);
+    let mut selections: Vec<_> = read.into_iter().map(|(_, selection)| selection).collect();
     selections.sort_by_key(|range| range.as_ref().map(|range| (range.start, range.end)));
     selections
 }
@@ -1066,31 +1103,34 @@ pub(crate) fn a_selection_highlights_the_parts_it_covers() {
         Text::new("Gamma delta"),
         Text::new("Omega"),
     )));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (first, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha beta")),
             runs_of(&paragraph(state, "Omega")),
         )
     };
-    laid.invoke_semantics_action(selection_request(first[0], at(first[0], 6), at(last[0], 2)))
+    t.platform()
+        .accessibility_action(selection_request(first[0], at(first[0], 6), at(last[0], 2)))
         .expect("a selection across three texts is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
-        painted_selections(&laid),
+        painted_selections(&mut t),
         [Some(0..2), Some(0..11), Some(6..10)],
         "each text paints its part, the middle one whole"
     );
-    laid.invoke_semantics_action(selection_request(last[0], at(last[0], 1), at(last[0], 4)))
+    t.platform()
+        .accessibility_action(selection_request(last[0], at(last[0], 1), at(last[0], 4)))
         .expect("a selection in one text is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
-        painted_selections(&laid),
+        painted_selections(&mut t),
         [None, None, Some(1..4)],
         "the texts the selection left paint nothing"
     );
+    t.finish();
 }
 
 /// A text edited while selected highlights what it holds now: a text between
@@ -1113,30 +1153,35 @@ pub(crate) fn an_edited_text_keeps_its_highlight_current() {
             Text::new("Omega"),
         )))
     };
-    let mut laid = mounted(view("Alpha beta", "Gamma delta"));
+    let mut t = mounted(view("Alpha beta", "Gamma delta"));
     let (first, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha beta")),
             runs_of(&paragraph(state, "Omega")),
         )
     };
-    laid.invoke_semantics_action(selection_request(first[0], at(first[0], 6), at(last[0], 2)))
+    t.platform()
+        .accessibility_action(selection_request(first[0], at(first[0], 6), at(last[0], 2)))
         .expect("a selection across three texts is accepted");
-    laid.tick();
-    laid.pump_widget(view("Alpha beta gamma", "Gamma delta epsilon"));
+    t.pump();
+    t.replace_root(at_the_corner(view(
+        "Alpha beta gamma",
+        "Gamma delta epsilon",
+    )));
     assert_eq!(
-        painted_selections(&laid),
+        painted_selections(&mut t),
         [Some(0..2), Some(0..19), Some(6..16)],
         "the edited texts highlight their new text"
     );
-    laid.pump_widget(view("Alpha", "Gamma"));
+    t.replace_root(at_the_corner(view("Alpha", "Gamma")));
     assert_eq!(
-        painted_selections(&laid),
+        painted_selections(&mut t),
         [None, Some(0..2), Some(0..5)],
         "a text shrunk under the selection's start highlights nothing"
     );
+    t.finish();
 }
 
 /// The highlight takes the area's own style, else the nearest
@@ -1164,24 +1209,27 @@ pub(crate) fn the_highlight_colour_follows_the_area_style() {
     ] {
         let area = SelectionArea::new(Text::new("Alpha"));
         let area = if own_style { area.style(own) } else { area };
-        let mut laid = if wrap {
+        let mut t = if wrap {
             mounted(DefaultSelectionStyle::new(inherited, area))
         } else {
             mounted(area)
         };
         let runs = {
-            let tree = consumer(&laid);
+            let tree = consumer(&mut t);
             runs_of(&paragraph(tree.state(), "Alpha"))
         };
-        laid.invoke_semantics_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
+        t.platform()
+            .accessibility_action(selection_request(runs[0], at(runs[0], 0), at(runs[0], 3)))
             .expect("a selection is accepted");
-        laid.tick();
-        let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
+        t.pump();
+        let colors = t
+            .frame()
+            .read_all::<RenderParagraph, _>(RenderParagraph::selection_color);
         assert_eq!(
-            laid.render_node(paragraph).get::<Rgba>("selection_color"),
-            Ok(rgba(expected)),
+            colors[0].1, expected,
             "own style {own_style}, inherited {wrap}"
         );
+        t.finish();
     }
 }
 
@@ -1193,23 +1241,24 @@ pub(crate) fn the_highlight_colour_follows_the_area_style() {
 /// Fails without the change: nothing claimed the primary selection.
 #[test]
 pub(crate) fn selection_area_offers_its_selection_as_the_primary_selection() {
-    let mut laid = mounted(SelectionArea::new(Column::new((
+    let mut t = mounted(SelectionArea::new(Column::new((
         Text::new("Alpha beta"),
         Text::new("Gamma delta"),
     ))));
     let (first, second) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         (
             runs_of(&paragraph(state, "Alpha beta")),
             runs_of(&paragraph(state, "Gamma delta")),
         )
     };
-    let primary = laid.primary_selection();
+    let primary = t.platform().primary_selection();
     let mut select = |anchor: TextPosition, focus: TextPosition| {
-        laid.invoke_semantics_action(selection_request(first[0], anchor, focus))
+        t.platform()
+            .accessibility_action(selection_request(first[0], anchor, focus))
             .expect("the selection is accepted");
-        laid.tick();
+        t.pump();
     };
 
     select(at(first[0], 0), at(first[0], 5));
@@ -1228,6 +1277,7 @@ pub(crate) fn selection_area_offers_its_selection_as_the_primary_selection() {
 
     select(at(second[0], 2), at(second[0], 2));
     assert!(!primary.is_claimed(), "a collapsed selection lets go");
+    t.finish();
 }
 
 /// A paragraph rebuilt with other text keeps the selection's stored ends,
@@ -1235,25 +1285,29 @@ pub(crate) fn selection_area_offers_its_selection_as_the_primary_selection() {
 /// ends snapped against the text as it is, as the highlight paints it.
 #[test]
 pub(crate) fn the_primary_selection_snaps_to_a_paragraph_rebuilt_since() {
-    let mut laid = mounted(SelectionArea::new(Column::new((Text::new("Hello"),))));
-    let first = runs_of(&paragraph(consumer(&laid).state(), "Hello"));
-    let primary = laid.primary_selection();
-    laid.invoke_semantics_action(selection_request(
-        first[0],
-        at(first[0], 0),
-        at(first[0], 4),
-    ))
-    .expect("the selection is accepted");
-    laid.tick();
+    let mut t = mounted(SelectionArea::new(Column::new((Text::new("Hello"),))));
+    let first = runs_of(&paragraph(consumer(&mut t).state(), "Hello"));
+    let primary = t.platform().primary_selection();
+    t.platform()
+        .accessibility_action(selection_request(
+            first[0],
+            at(first[0], 0),
+            at(first[0], 4),
+        ))
+        .expect("the selection is accepted");
+    t.pump();
     assert_eq!(primary.text().as_deref(), Some("Hell"));
 
-    laid.pump_widget(SelectionArea::new(Column::new((Text::new("東京"),))));
-    laid.tick();
+    t.replace_root(at_the_corner(SelectionArea::new(Column::new((Text::new(
+        "東京",
+    ),)))));
+    t.pump();
     assert_eq!(
         primary.text().as_deref(),
         Some("東"),
         "byte 4 splits 京, so the end moves down to the boundary before it"
     );
+    t.finish();
 }
 
 /// The values of the text runs a node holds, in order.
@@ -1266,7 +1320,7 @@ fn run_values(node: &accesskit_consumer::NodeRef<'_>) -> Vec<String> {
 
 /// "Read the terms and the privacy notice", its two stretches of link
 /// routed, in an area that records what it selects.
-fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
+fn linked_area(width: f64) -> (Tester, Rc<RefCell<Vec<Option<String>>>>) {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
 
@@ -1304,9 +1358,9 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// ```
 #[test]
 pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
-    let (mut laid, seen) = linked_area(4000.0);
+    let (mut t, seen) = linked_area(4000.0);
     let (document, before, privacy) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let links = find_all(state, Role::Link);
         assert_eq!(run_values(&links[0]), ["terms"]);
@@ -1327,13 +1381,15 @@ pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
             runs_of(&links[1])[0],
         )
     };
-    laid.invoke_semantics_action(selection_request(document, at(before, 5), at(privacy, 7)))
+    t.platform()
+        .accessibility_action(selection_request(document, at(before, 5), at(privacy, 7)))
         .expect("a selection into a link is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         seen.borrow().last().cloned().flatten().as_deref(),
         Some("the terms and the privacy")
     );
+    t.finish();
 }
 
 /// A link that wraps holds a run on each of its lines, and an assistive
@@ -1347,9 +1403,9 @@ pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
 /// ```
 #[test]
 pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
-    let (mut laid, seen) = linked_area(60.0);
+    let (mut t, seen) = linked_area(60.0);
     let (document, runs) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let privacy = find_all(state, Role::Link)
             .into_iter()
@@ -1364,13 +1420,15 @@ pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
         )
     };
     let last = *runs.last().expect("runs");
-    laid.invoke_semantics_action(selection_request(document, at(runs[0], 0), at(last, 99)))
+    t.platform()
+        .accessibility_action(selection_request(document, at(runs[0], 0), at(last, 99)))
         .expect("a selection across the link's lines is accepted");
-    laid.tick();
+    t.pump();
     assert_eq!(
         seen.borrow().last().cloned().flatten().as_deref(),
         Some("privacy notice")
     );
+    t.finish();
 }
 
 /// Text that moved takes the runs its links hold along: each lies on its link, which is a node
@@ -1400,12 +1458,12 @@ pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
             ),
         )
     };
-    let mut laid = mounted(moved(0.0));
+    let mut t = mounted(moved(0.0));
     let mut top = None;
     for dy in [0.0, 30.0, 70.0] {
-        laid.pump_widget(moved(dy));
-        laid.tick();
-        let tree = consumer(&laid);
+        t.replace_root(at_the_corner(moved(dy)));
+        t.pump();
+        let tree = consumer(&mut t);
         let link = find_all(tree.state(), Role::Link)[0];
         let run = link.children().next().expect("the link holds its run");
         let [link, run] = [link, run].map(|node| node.bounding_box().expect("it has an area"));
@@ -1416,6 +1474,7 @@ pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
         let first = *top.get_or_insert(run.y0);
         assert!((run.y0 - first - dy).abs() < 0.01, "moved by {dy}: {run:?}");
     }
+    t.finish();
 }
 
 /// The text of `linked_area`, its links routed to a handler that does
@@ -1458,19 +1517,22 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
         )
         .0
     };
-    let mut laid = mounted(view(400.0));
-    let live = Rc::new(std::cell::RefCell::new(consumer(&laid)));
+    let mut t = mounted(view(400.0));
+    let live = Rc::new(std::cell::RefCell::new(consumer(&mut t)));
     let delivered = Rc::clone(&live);
-    laid.pipeline_owner().with_mut(|owner| {
+    t.platform().pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
                 .borrow_mut()
                 .update_and_process_changes(packet.clone(), &mut NoChanges);
         }));
     });
-    laid.pump_widget(view(18.0));
-    laid.tick();
-    let full = consumer(&laid);
+    t.replace_root(at_the_corner(view(18.0)));
+    t.pump();
+    // The same page built as it ends up, whose tree is published whole.
+    let mut whole = mounted(view(18.0));
+    let full = consumer(&mut whole);
+    whole.finish();
     let live = live.borrow();
     for (tree, name) in [(&full, "full"), (&*live, "live")] {
         let state = tree.state();
@@ -1495,6 +1557,7 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
             "{name}: each run is listed once"
         );
     }
+    t.finish();
 }
 
 /// A link that starts inside a grapheme cluster (a combining accent after
@@ -1511,20 +1574,21 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
 pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
     use flui_painting::typography::TextSpan;
 
-    let laid = mounted(SelectionArea::new(
+    let mut t = mounted(SelectionArea::new(
         flui_widgets::Text::rich(TextSpan::with_children(vec![
             TextSpan::new("Cafe"),
             TextSpan::new("\u{301} menu").with_link("app://menu"),
         ]))
         .on_link(|_ctx, _link| {}),
     ));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     let links = find_all(state, Role::Link);
     assert_eq!(links.len(), 1);
     assert_eq!(run_values(&links[0]), Vec::<String>::new());
     let text = links[0].parent().expect("the link is in its text");
     assert_eq!(run_values(&text).concat(), "Cafe\u{301} menu");
+    t.finish();
 }
 
 /// Linked selectable text under a merging ancestor keeps its node, its link
@@ -1538,15 +1602,16 @@ pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
 /// ```
 #[test]
 pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
-    let laid = mounted(SelectionArea::new(
+    let mut t = mounted(SelectionArea::new(
         MergeSemantics::new().child(linked_text()),
     ));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     let links = find_all(state, Role::Link);
     assert_eq!(links.len(), 2, "each link keeps its node");
     assert_eq!(run_values(&links[0]), ["terms"]);
     assert_eq!(run_values(&links[1]), ["privacy notice"]);
+    t.finish();
 }
 
 /// Linked selectable text whose runs no transform can place publishes no
@@ -1564,12 +1629,14 @@ pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
 pub(crate) fn linked_text_too_large_to_place_withholds_its_runs() {
     use flui_widgets::Transform;
 
-    let laid = mounted(SelectionArea::new(
+    let mut t = mounted(SelectionArea::new(
         Transform::scale(1e39, 1.0).child(linked_text()),
     ));
-    let tree = consumer(&laid);
+    let tree = consumer(&mut t);
     let state = tree.state();
     assert_eq!(find_all(state, Role::TextRun).len(), 0);
+    t.expect_finding(AuditRule::Unreachable, "no place holds the links");
+    t.finish();
 }
 
 /// A change handler that ignores the changes.
@@ -1604,9 +1671,9 @@ fn a_selectable_paragraph_hosts_a_placeholders_run_in_a_region() {
         .text(" today")
         .build();
     let (area, seen) = recorded_area(Column::new((Text::rich(content), Text::new("Second"))));
-    let mut laid = mounted(area);
+    let mut t = mounted(area);
     let (document, first, name, last) = {
-        let tree = consumer(&laid);
+        let tree = consumer(&mut t);
         let state = tree.state();
         let mut holding: Vec<_> = Vec::new();
         for role in [Role::Label, Role::GenericContainer, Role::Unknown] {
@@ -1639,12 +1706,14 @@ fn a_selectable_paragraph_hosts_a_placeholders_run_in_a_region() {
         (at(first, 0), at(last, 6), "by Ada today"),
         (at(first, 0), at(name, 2), "by Ad"),
     ] {
-        laid.invoke_semantics_action(selection_request(document, anchor, focus))
+        t.platform()
+            .accessibility_action(selection_request(document, anchor, focus))
             .expect("the selection is accepted");
-        laid.tick();
+        t.pump();
         assert_eq!(
             seen.borrow().last().cloned().flatten().as_deref(),
             Some(expected)
         );
     }
+    t.finish();
 }

@@ -14,8 +14,6 @@ use flui_widgets::{
     ScrollController, ScrollView as _, Semantics, SizedBox, Stack, Text,
 };
 
-use crate::common::{lay_out, loose};
-
 fn button(name: &'static str) -> RawButton {
     RawButton::new(Text::new(name)).on_pressed(|_ctx| {})
 }
@@ -233,20 +231,20 @@ fn the_order_stands_while_the_layout_is_withdrawn() {
             .span(TextSpan::new("inner").with_link("app://inner"))
             .text("outer");
     });
-    let laid = lay_out(
-        window(Column::new(vec![
-            button("before").boxed(),
-            Text::rich(linked.build()).on_link(|_ctx, _link| {}).boxed(),
-            button("after").boxed(),
-        ])),
-        loose(700.0),
-    );
-    let order = || -> Vec<_> {
-        let nodes = laid.focus_manager().traversal_order();
+    let mut t = Tester::mount(window(Column::new(vec![
+        button("before").boxed(),
+        Text::rich(linked.build()).on_link(|_ctx, _link| {}).boxed(),
+        button("after").boxed(),
+    ])));
+    t.pump();
+    let order = |t: &mut Tester| -> Vec<_> {
+        let nodes = t.platform().focus_manager().traversal_order();
         nodes.iter().map(|node| node.id()).collect()
     };
-    let shown = order();
+    let shown = order(&mut t);
     assert_eq!(shown.len(), 4);
-    laid.pipeline_owner().withdraw_layout();
-    assert_eq!(order(), shown);
+    t.platform().pipeline_owner().withdraw_layout();
+    assert_eq!(order(&mut t), shown);
+    t.pump();
+    t.finish();
 }
