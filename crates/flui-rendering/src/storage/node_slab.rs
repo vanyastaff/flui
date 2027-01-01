@@ -212,6 +212,18 @@ impl NodeSlab {
         }
     }
 
+    #[inline]
+    pub(super) fn get_with_parent(&self, id: RenderId) -> Option<(&RenderNode, Option<RenderId>)> {
+        let slot = self.resolve(id)?;
+        let parent = slot.parent.get();
+        // SAFETY: `&self` excludes a lease (a lease holds `&mut NodeSlab`) and every `&mut` into
+        // a slot, so a shared read of the state is the only access.
+        match unsafe { &*slot.state.get() } {
+            SlotState::Occupied(node) => Some((node, parent)),
+            SlotState::Vacant { .. } | SlotState::Retired => None,
+        }
+    }
+
     pub(super) fn get_mut(&mut self, id: RenderId) -> Option<&mut RenderNode> {
         let Self { slots, ledger, .. } = self;
         let slot = slots
@@ -219,6 +231,22 @@ impl NodeSlab {
             .filter(|slot| holds(slot, ledger, id))?;
         match slot.state.get_mut() {
             SlotState::Occupied(node) => Some(node),
+            SlotState::Vacant { .. } | SlotState::Retired => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_mut_with_parent(
+        &mut self,
+        id: RenderId,
+    ) -> Option<(&mut RenderNode, Option<RenderId>)> {
+        let Self { slots, ledger, .. } = self;
+        let slot = slots
+            .get_mut(id.index() as usize)
+            .filter(|slot| holds(slot, ledger, id))?;
+        let parent = slot.parent.get();
+        match slot.state.get_mut() {
+            SlotState::Occupied(node) => Some((node, parent)),
             SlotState::Vacant { .. } | SlotState::Retired => None,
         }
     }

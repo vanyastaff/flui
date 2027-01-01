@@ -789,9 +789,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`hit_test_transform`](Self::hit_test_transform) and no
     /// [`hit_slop_area`](Self::hit_slop_area). Typed render objects answer
     /// through `RenderBox::HIT_TEST_STAYS_IN_SIZE`, so the answer is a property
-    /// of the type. A parent's layout records its children's answers, so an
-    /// implementor whose answer changes marks its parent for layout when it
-    /// does. Default: `false`.
+    /// of the type. The pipeline caches this answer in
+    /// `RenderFlags::HIT_TEST_STAYS_IN_SIZE` when the node is constructed, so
+    /// an implementor's answer must remain constant for its lifetime. Default:
+    /// `false`.
     fn hit_test_stays_in_size(&self) -> bool {
         false
     }

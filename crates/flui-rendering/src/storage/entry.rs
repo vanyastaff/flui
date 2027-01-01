@@ -195,9 +195,15 @@ impl<P: Protocol> RenderEntry<P> {
     /// - Depth 0
     #[must_use]
     pub fn new(render_object: Box<dyn RenderObject<P>>) -> Self {
+        let state = RenderState::new();
+        if render_object.hit_test_stays_in_size() {
+            state
+                .flags()
+                .set(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE);
+        }
         Self {
             render_object: Some(render_object),
-            state: RenderState::new(),
+            state,
             links: NodeLinks::new(),
             attachment: AttachmentState::NEW,
             site: flui_foundation::CreationSite::unknown(),

@@ -597,15 +597,13 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         self.committed_clips
             .child_clips
             .fill(CommittedChildClip::default());
-        for position in &staged {
+        for position in staged.drain(..) {
             if let Some(slot) = self.committed_clips.child_clips.get_mut(position.slot) {
                 *slot = CommittedChildClip {
                     correction: position.paint_clip_correction,
                     growth_direction: position.growth_direction,
                 };
             }
-        }
-        for position in staged.drain(..) {
             ctx.position_child(
                 position.slot,
                 self.compute_absolute_paint_offset(
