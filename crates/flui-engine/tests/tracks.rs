@@ -26,8 +26,9 @@ use flui_foundation::{
     geometry::{DeviceSize, Matrix4},
 };
 use flui_layer::{
-    DamageRegion, Layer, LayerTree, MotionTrack, RepeatTrack, Scene, SceneSnapshot, Spring,
-    SpringTrack, TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
+    DamageRegion, Layer, LayerTree, MotionTrack, PathTrack, RepeatTrack, Scene, SceneSnapshot,
+    ScrollRange, ScrollTrack, Spring, SpringTrack, TrackCadence, TrackSample, TrackSettled,
+    TrackTime, TransformLayer, TransformTrack,
 };
 
 /// One refresh of a 120 Hz display.
@@ -996,11 +997,53 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
+    draws_each_tick_of_a_blocked_owner(track, Duration::from_millis(80));
+}
+
+/// The owner sends one frame of a list that coasts at 4000 px a second and does nothing for 200 ms:
+/// the thread shows the list at 24 or 25 places one refresh apart (ADR-0637 §3).
+///
+/// Red-check: that of the spring above.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_raster_thread_scrolls_a_list_while_the_owner_is_blocked() {
+    draws_each_tick_of_a_blocked_owner(coast, Duration::from_millis(200));
+}
+
+/// The content of a list laid out at 1000 px, on its way from `start` at 4000 px a second, with the
+/// rows of 1000 px to come.
+#[cfg(not(target_arch = "wasm32"))]
+fn coast(start: TrackTime) -> TransformTrack {
+    const STEP: Duration = Duration::from_millis(16);
+    const SPEED: f64 = 4000.0;
+    let samples: [TrackSample; 16] = std::array::from_fn(|step| TrackSample {
+        value: SPEED * STEP.as_secs_f64() * f64::from(u32::try_from(step).expect("sixteen")),
+        velocity: SPEED,
+    });
+    let path = PathTrack::try_new(start, STEP, samples).expect("a path");
+    let scroll = ScrollTrack::new(
+        path,
+        1000.0,
+        ScrollRange::new(0.0, 50_000.0),
+        DevicePixelRatio::ONE,
+        (1000.0, 2000.0),
+    );
+    TransformTrack::scrolled(Arc::new(scroll), Offset::new(0.0, -1.0))
+}
+
+/// Sends a frame of `track_from` to a raster thread, blocks the owner for so long, and holds that the
+/// thread drew every tick of that time, each at a place further on.
+#[cfg(not(target_arch = "wasm32"))]
+fn draws_each_tick_of_a_blocked_owner(
+    track_from: fn(TrackTime) -> TransformTrack,
+    blocked: Duration,
+) {
     use flui_foundation::SystemClock;
 
-    const BLOCKED: Duration = Duration::from_millis(80);
     const ATTEMPTS: usize = 5;
 
+    let ticks = usize::try_from(blocked.as_nanos() / INTERVAL.as_nanos()).expect("some ticks");
+    let far = |(x, y): (f64, f64)| x.hypot(y);
     let mut gaps = Vec::new();
     for _ in 0..ATTEMPTS {
         let backend = ScriptedSlots::new();
@@ -1009,11 +1052,11 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
                 .expect("the raster thread starts");
         let (slot, address, generation) = attach(&sender);
         let start = TrackTime::now(&SystemClock);
-        let track = track(start);
+        let track = track_from(start);
         let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
         let stamp = FrameStamp::new(address, FrameEpoch::ZERO.next(), generation);
         let _receipt = sender
-            .send(frame(slot, stamp, tracked_scene(track), Some(cadence)))
+            .send(frame(slot, stamp, tracked_scene(track.clone()), Some(cadence)))
             .expect("the frame is accepted");
 
         // The owner is blocked: it sends nothing and drains nothing.
@@ -1021,13 +1064,13 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
             clippy::disallowed_methods,
             reason = "ADR-0634: an owner that is blocked does nothing for so long"
         )]
-        std::thread::sleep(BLOCKED);
+        std::thread::sleep(blocked);
         let end = TrackTime::now(&SystemClock);
         let sampled = backend
             .sampled()
             .into_iter()
             .map(|(_, at)| at)
-            .filter(|at| *at <= cadence.tick_drawn_at(start.saturating_add(BLOCKED)))
+            .filter(|at| *at <= cadence.tick_drawn_at(start.saturating_add(blocked)))
             .collect::<Vec<TrackTime>>();
         drop(sender);
         drop(handle);
@@ -1035,26 +1078,26 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         // Every draw is on the cadence, later than the one before, and somewhere new.
         let places = sampled
             .iter()
-            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0).0)
-            .collect::<Vec<f64>>();
+            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0))
+            .collect::<Vec<(f64, f64)>>();
         for (pair, moved) in sampled.windows(2).zip(places.windows(2)) {
             assert!(pair[0] < pair[1], "{sampled:?}");
             assert_eq!(cadence.tick_drawn_at(pair[1]), pair[1], "{sampled:?}");
-            assert!(moved[0] < moved[1], "{places:?}");
+            assert!(far(moved[0]) < far(moved[1]), "{places:?}");
         }
         assert!(
             end < track.settles_at(),
-            "the spring outlasts the blocked owner"
+            "the motion outlasts the blocked owner"
         );
         let steady = sampled
             .windows(2)
             .all(|pair| pair[1].saturating_duration_since(pair[0]) == INTERVAL);
-        if steady && (9..=10).contains(&sampled.len()) {
+        if steady && (ticks..=ticks + 1).contains(&sampled.len()) {
             return;
         }
         gaps.push(sampled.len());
     }
-    panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
+    panic!("no attempt of {ATTEMPTS} drew {ticks} frames or one more, one refresh apart: {gaps:?}");
 }
 
 /// A raster thread asks before each tick whether it has room, and draws none without.

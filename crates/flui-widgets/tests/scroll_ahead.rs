@@ -25,7 +25,8 @@ use flui_rendering::testing::frame::shown_commands;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    CustomScrollView, GestureDetector, PinnedHeaderSliver, ScrollController, Scrollbar, SliverList,
+    CustomScrollView, GestureDetector, ListView, NestedScroll, NestedScrollConnection,
+    PinnedHeaderSliver, ScrollController, Scrollbar, SliverList, StickyRows,
 };
 
 const WIDTH: f64 = 400.0;
@@ -35,6 +36,11 @@ const ROW: f64 = 40.0;
 const REFRESH: Duration = Duration::from_micros(16_667);
 /// The refreshes of 200 ms.
 const BUSY: usize = 12;
+
+/// A row that says which it is.
+fn row(index: usize) -> impl View + Clone {
+    SizedBox::new(WIDTH, ROW).child(Text::new(format!("Order {index}")))
+}
 
 /// A list under a pinned header, with a bar that always shows; each row counts its taps.
 fn orders(controller: &ScrollController, taps: &Rc<Cell<u32>>) -> impl View + Clone + use<> {
@@ -48,7 +54,7 @@ fn orders(controller: &ScrollController, taps: &Rc<Cell<u32>>) -> impl View + Cl
             (index < ROWS).then(|| {
                 GestureDetector::new()
                     .on_tap(move |_| taps.set(taps.get() + 1))
-                    .child(SizedBox::new(WIDTH, ROW).child(Text::new(format!("Order {index}"))))
+                    .child(row(index))
                     .boxed()
             })
         }),
@@ -60,12 +66,15 @@ fn orders(controller: &ScrollController, taps: &Rc<Cell<u32>>) -> impl View + Cl
         .thumb_visibility(true)
 }
 
+/// Builds a list that scrolls by the controller and counts the taps on its rows.
+type List<'a> = &'a dyn Fn(&ScrollController, &Rc<Cell<u32>>) -> BoxedView;
+
 /// What the window draws.
 struct Picture {
     /// The rows and the header, each with its place.
     content: Vec<String>,
-    /// The upper end of the thumb of the bar.
-    thumb: f64,
+    /// The leading end of the thumb of the bar, where there is one.
+    thumb: Option<f64>,
 }
 
 struct App {
@@ -75,12 +84,21 @@ struct App {
 }
 
 impl App {
-    /// The list, `warm` frames into what `go` starts.
+    /// The list under its header, `warm` frames into what `go` starts.
     fn running(go: &dyn Fn(&mut Self), warm: usize) -> Self {
+        Self::showing(
+            &|controller, taps| orders(controller, taps).boxed(),
+            go,
+            warm,
+        )
+    }
+
+    /// What `list` builds, `warm` frames into what `go` starts.
+    fn showing(list: List<'_>, go: &dyn Fn(&mut Self), warm: usize) -> Self {
         let controller = ScrollController::new();
         let taps = Rc::default();
         let host = HeadlessHost::new(HeadlessWindow::new(400, 600));
-        host.attach(&orders(&controller, &taps)).expect("a root");
+        host.attach(&list(&controller, &taps)).expect("a root");
         let mut app = Self {
             host,
             controller,
@@ -121,8 +139,8 @@ impl App {
         let window = (version.node(version.root()))
             .and_then(|node| node.content().slots().next())
             .expect("the window's layer");
-        let mut thumb = f64::NAN;
-        let content = shown_commands(version, window, at, |_| true)
+        let mut thumb = None;
+        let mut content: Vec<String> = shown_commands(version, window, at, |_| true)
             .into_iter()
             .filter_map(|shown| {
                 let command = shown.command.command();
@@ -131,16 +149,18 @@ impl App {
                     // A row past an edge is there or not as the tree laid it out.
                     DrawOp::Paragraph { paragraph, .. } => {
                         let text = paragraph.text();
-                        let is_seen = -paragraph.size().height < down && down < HEIGHT;
+                        let size = paragraph.size();
+                        let is_seen = (-size.height < down && down < HEIGHT)
+                            && (-size.width < along && along < WIDTH);
                         is_seen.then(|| format!("{text} at {along}, {down}"))
                     }
                     DrawOp::Rect { rect, paint } => {
+                        let rect = rect.translate_offset(Offset::new(along, down));
                         let is_bar = rect.width() < 10.0;
                         if is_bar {
-                            thumb = rect.top() + down;
+                            thumb = Some(rect.top());
                             return None;
                         }
-                        let rect = rect.translate_offset(Offset::new(along, down));
                         Some(format!("{rect:?} {paint:?}"))
                     }
                     DrawOp::Save | DrawOp::Restore => None,
@@ -148,6 +168,10 @@ impl App {
                 }
             })
             .collect();
+        // Of the headers of sections, drawn over the rows, the stuck one is the last in a frame alone.
+        if let Some(first) = content.iter().position(|line| line.starts_with("Section")) {
+            content[first..].sort();
+        }
         Picture { content, thumb }
     }
 
@@ -227,46 +251,113 @@ impl App {
     }
 }
 
-/// A coast, an animation and a wheel's easing go on for 200 ms of an application that makes no
-/// frame, drawn tick by tick as an application that is never late draws them: rows, header and bar.
-#[test]
-pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
-    let wheel = |app: &mut App| app.wheel(ScrollPrecision::Notched, 400.0);
-    let runs: [(&str, &dyn Fn(&mut App), usize, usize); 3] = [
-        ("a coast", &App::fling, 8, 11),
-        ("an animation", &App::animate, 8, 11),
-        // The easing of a wheel lasts 150 ms.
-        ("a wheel", &wheel, 2, 6),
-    ];
-    for (name, go, warm, places) in runs {
-        let mut on_time = App::running(go, warm);
-        let expected: BTreeMap<u64, Picture> = (0..=BUSY)
-            .map(|_| {
-                let at = on_time.now();
-                let picture = on_time.picture(at);
-                on_time.pump(1);
-                (at.as_nanos(), picture)
-            })
-            .collect();
-        let app = App::running(go, warm);
-        let mut seen = Vec::new();
-        for tick in 0..BUSY {
-            app.busy(1);
-            let at = app.shown_at();
-            let picture = app.picture(at);
-            let expected = &expected[&at.as_nanos()];
-            assert_eq!(picture.content, expected.content, "{name}, tick {tick}");
-            // The thumb moves by whole pixels between two frames.
-            let apart = (picture.thumb - expected.thumb).abs();
+/// Holds that 200 ms in which the application that shows `list` makes no frame, `warm` frames into
+/// what `go` starts, are drawn tick by tick as one that is never late draws them, at no less than
+/// `places` places.
+fn goes_on_alone(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize, places: usize) {
+    let mut on_time = App::showing(list, go, warm);
+    let expected: BTreeMap<u64, Picture> = (0..=BUSY)
+        .map(|_| {
+            let at = on_time.now();
+            let picture = on_time.picture(at);
+            on_time.pump(1);
+            (at.as_nanos(), picture)
+        })
+        .collect();
+    let app = App::showing(list, go, warm);
+    let mut seen = Vec::new();
+    for tick in 0..BUSY {
+        app.busy(1);
+        let at = app.shown_at();
+        let picture = app.picture(at);
+        let expected = &expected[&at.as_nanos()];
+        assert_eq!(picture.content, expected.content, "{name}, tick {tick}");
+        // The thumb moves by whole pixels between two frames.
+        if let (Some(thumb), Some(expected)) = (picture.thumb, expected.thumb) {
+            let apart = (thumb - expected).abs();
             assert!(
                 apart <= 0.5,
                 "{name}, tick {tick}: the thumb is {apart} off"
             );
-            seen.push(picture.content);
         }
-        seen.dedup();
-        assert!(seen.len() >= places, "{name}: {} places", seen.len());
+        seen.push(picture.content);
     }
+    seen.dedup();
+    assert!(seen.len() >= places, "{name}: {} places", seen.len());
+}
+
+/// A coast, an animation and a wheel's easing of a list under a header go on.
+#[test]
+pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
+    let wheel = |app: &mut App| app.wheel(ScrollPrecision::Notched, 400.0);
+    let list: List<'_> = &|controller, taps| orders(controller, taps).boxed();
+    goes_on_alone("a coast", list, &App::fling, 8, 11);
+    goes_on_alone("an animation", list, &App::animate, 8, 11);
+    // The easing of a wheel lasts 150 ms.
+    goes_on_alone("a wheel", list, &wheel, 2, 6);
+}
+
+/// The headers of sections take each other's place as the sections pass.
+#[test]
+pub(crate) fn sections_change_their_header_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        let sections = StickyRows::try_new((0..100).step_by(4)).expect("rising");
+        let build = |index| {
+            let text = if index % 4 == 0 { "Section" } else { "Order" };
+            let text = Text::new(format!("{text} {index}"));
+            Some(SizedBox::new(WIDTH, ROW).child(text).boxed())
+        };
+        ListView::builder(100, ROW, build)
+            .sticky_rows(sections)
+            .controller(controller.clone())
+            .boxed()
+    };
+    goes_on_alone("a coast", list, &App::fling, 8, 11);
+    goes_on_alone("an animation", list, &App::animate, 8, 11);
+}
+
+/// A list that runs to the left goes on as one that runs down does.
+#[test]
+pub(crate) fn a_sideways_list_goes_on_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        ListView::builder(100, ROW, |index| Some(row(index).boxed()))
+            .scroll_direction(Axis::Horizontal)
+            .reverse(true)
+            .controller(controller.clone())
+            .boxed()
+    };
+    goes_on_alone("an animation", list, &App::animate, 8, 11);
+}
+
+/// A list whose application is busy for a second stops where its rows end and shows no empty window.
+#[test]
+pub(crate) fn a_long_freeze_leaves_the_window_full_of_rows() {
+    let app = App::running(&App::fling, 20);
+    let whole = app.picture(app.shown_at()).content.len();
+    let mut offset = app.offset_shown();
+    for tick in 0..60 {
+        app.busy(1);
+        let content = app.picture(app.shown_at()).content;
+        assert!(content.len() >= whole - 1, "tick {tick}: {content:#?}");
+        let went = app.offset_shown();
+        assert!(went >= offset, "tick {tick}: back from {offset} to {went}");
+        offset = went;
+    }
+}
+
+/// A list under a connection of the application's, which may take a part of each step, goes nowhere
+/// without it.
+#[test]
+pub(crate) fn a_list_under_a_connection_waits_for_the_application() {
+    struct Listens;
+    impl NestedScrollConnection for Listens {}
+    let list: List<'_> =
+        &|controller, taps| NestedScroll::new(Rc::new(Listens), orders(controller, taps)).boxed();
+    let app = App::showing(list, &App::fling, 8);
+    let stands = app.controller.pixels();
+    assert!(stands > 0.0, "the list coasts");
+    app.busy(BUSY);
+    assert_eq!(app.offset_shown(), stands);
 }
 
 /// A finger that comes down while the application is busy stops the list where the window shows it
