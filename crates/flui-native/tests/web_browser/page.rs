@@ -87,7 +87,7 @@ export function hearStarts() {
         addEventListener(name, (event) => {
             event.preventDefault();
             starts.push([name, event.detail?.reason, event.defaultPrevented && 'taken'].filter(Boolean).join(':'));
-        }, { once: true });
+        });
     }
 }
 export function startsHeard() { return starts.join(' '); }
