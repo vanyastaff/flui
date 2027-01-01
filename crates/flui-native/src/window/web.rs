@@ -51,6 +51,7 @@ use crate::owner::web::{
 };
 
 pub(crate) mod history;
+mod leaving;
 mod native_views;
 mod page_screen;
 mod root;
@@ -93,6 +94,8 @@ pub struct WebWindow {
     /// Single-entry browser history and `popstate` bridge for system Back.
     system_navigation: Rc<history::WebSystemNavigation>,
     screen_on: ScreenOn<screen::LitScreen>,
+    /// The question before the page goes, while the window holds unsaved work.
+    leaving: RefCell<Option<leaving::LeaveQuestion>>,
     /// Whether the page is wanted fullscreen, and the orientation it holds.
     page_screen: Rc<page_screen::PageScreen>,
     native_views: Rc<native_views::PageViews>,
@@ -641,6 +644,7 @@ impl WebWindow {
             cursor_image: RefCell::new(None),
             system_navigation,
             screen_on: ScreenOn::default(),
+            leaving: RefCell::new(None),
             page_screen: Rc::default(),
             native_views,
         })
@@ -1159,6 +1163,8 @@ impl WebWindow {
         }
         failure.contain(|| self.system_navigation.retire());
         failure.contain(|| self.screen_on.let_go());
+        let leaving = self.leaving.borrow_mut().take();
+        failure.contain(|| drop(leaving));
         failure.contain(|| self.page_screen.retire(&self.filling()));
         failure.contain(|| drop(registration));
         self.native_views.close(&mut failure);
@@ -1771,6 +1777,15 @@ impl PlatformWindow for WebWindow {
         // report at once.
         self.publisher().publish();
         Ok(())
+    }
+
+    fn mark_unsaved_work(&self, held: bool) {
+        if self.registration.borrow().is_none() {
+            return;
+        }
+        let question = held.then(leaving::LeaveQuestion::ask).flatten();
+        let earlier = self.leaving.replace(question);
+        drop(earlier);
     }
 
     /// The browser paces `requestAnimationFrame` to the display; a page asks

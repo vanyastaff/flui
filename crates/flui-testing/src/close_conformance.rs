@@ -48,6 +48,9 @@ pub trait ClosingApp {
     /// Whether `window` has closed.
     fn is_closed(&self, window: usize) -> bool;
 
+    /// Whether `window` says that it holds unsaved work.
+    fn marks_unsaved_work(&self, window: usize) -> bool;
+
     /// The application asks itself to quit.
     fn request_quit(&mut self);
 
@@ -97,6 +100,10 @@ const RULES: &[(&str, Rule)] = &[
     (
         "a_decided_close_is_carried_out_past_the_hold",
         a_decided_close_is_carried_out_past_the_hold,
+    ),
+    (
+        "a_window_says_whether_its_content_holds_work",
+        a_window_says_whether_its_content_holds_work,
     ),
     (
         "each_window_holds_its_own_close",
@@ -373,6 +380,37 @@ fn a_decided_close_is_carried_out_past_the_hold(host: &dyn CloseHost) {
     assert!(app.is_closed(0), "closed past the hold");
     assert_eq!(seen.detached.get(), 1);
     drop(decision);
+}
+
+/// A window says that closing it would lose work while its content holds any,
+/// each window for its own, a hold of the first build included, and stops
+/// once the last hold is gone.
+fn a_window_says_whether_its_content_holds_work(host: &dyn CloseHost) {
+    let (held, held_seen) = holding();
+    let (other, other_seen) = free();
+    let mut app = host.start(vec![held, other], None);
+    calm_turn(&mut *app);
+    assert!(app.marks_unsaved_work(0), "held since its first build");
+    assert!(!app.marks_unsaved_work(1));
+
+    let decision = other_seen.guard().require_decision();
+    let work = other_seen.guard().hold();
+    held_seen.release();
+    calm_turn(&mut *app);
+    assert!(!app.marks_unsaved_work(0), "its hold is gone");
+    assert!(app.marks_unsaved_work(1));
+
+    drop(decision);
+    calm_turn(&mut *app);
+    assert!(app.marks_unsaved_work(1), "one hold is left");
+    // Gone and back between two turns: the window hears nothing of it.
+    drop(work);
+    let work = other_seen.guard().hold();
+    calm_turn(&mut *app);
+    assert!(app.marks_unsaved_work(1));
+    drop(work);
+    calm_turn(&mut *app);
+    assert!(!app.marks_unsaved_work(1));
 }
 
 /// Each window has a guard of its own: a hold in one window keeps that window

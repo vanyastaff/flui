@@ -38,6 +38,8 @@ enum QueuedOperation {
     /// Carry out a close the window's close guard recorded and has now let
     /// through, without asking again.
     DueClose,
+    /// Tell the window whether it holds unsaved work.
+    UnsavedWork(bool),
 }
 
 /// A window's queued work and the way back to the window.
@@ -103,6 +105,7 @@ impl WindowQueue {
                         batch.rest.clear();
                     }
                 }
+                QueuedOperation::UnsavedWork(held) => window.mark_unsaved_work(held),
                 QueuedOperation::DueClose => {
                     if self.close_now() {
                         batch.rest.clear();
@@ -287,6 +290,16 @@ impl WindowCommandQueues {
     /// guard has let through: carried out on the next turn without asking
     /// again. Nothing happens once the window is gone.
     pub(crate) fn close_due(&self, address: PresentationAddress) {
+        self.queue_for(address, QueuedOperation::DueClose);
+    }
+
+    /// Queue what the window presented at `address` says of the work it holds,
+    /// for the next turn. Nothing happens once the window is gone.
+    pub(crate) fn unsaved_work(&self, address: PresentationAddress, held: bool) {
+        self.queue_for(address, QueuedOperation::UnsavedWork(held));
+    }
+
+    fn queue_for(&self, address: PresentationAddress, operation: QueuedOperation) {
         let queue = self
             .queues
             .borrow()
@@ -296,10 +309,7 @@ impl WindowCommandQueues {
         if let Some(queue) = queue
             && let Some(window) = queue.window.upgrade()
         {
-            queue
-                .pending
-                .borrow_mut()
-                .push_back(QueuedOperation::DueClose);
+            queue.pending.borrow_mut().push_back(operation);
             queue.ask_for_turn(&*window);
         }
     }

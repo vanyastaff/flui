@@ -666,6 +666,12 @@ impl ClosingApp for HeadlessApp {
         self.host.is_closed(self.windows[window])
     }
 
+    fn marks_unsaved_work(&self, window: usize) -> bool {
+        self.host
+            .window_of(self.windows[window])
+            .marks_unsaved_work()
+    }
+
     fn request_quit(&mut self) {
         self.host.request_quit();
     }

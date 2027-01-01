@@ -1531,7 +1531,8 @@ late never removes a newer recording of the same reason. Releasing the last hold
 makes one close due and consumes every recording; `discard_and_close` does the
 same past the holds. Every transition commits and drops its `RefCell` borrow
 before it signals `OwnerNotify`, and nothing wakes inside the transition: the
-owner's `settle` returns the due close and the wakers, and the owner wakes them
+owner's `settle` returns the due close, whether the presentation now holds
+anything where that changed (its window is told, ADR-0645), and the wakers, which it wakes
 inside its own containment boundary. A signal the owner cannot receive loses
 nothing, since the next settle finds the transition.
 

@@ -63,6 +63,12 @@ export async function cursorImageSides(cursor) {
     await image.decode();
     return `${image.naturalWidth}x${image.naturalHeight}`;
 }
+// Whether the browser would ask its user, as the page is told that it goes.
+export function asksBeforeItGoes() {
+    const leaving = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leaving);
+    return leaving.defaultPrevented;
+}
 export function keyWith(type, key, code, shift, repeat) {
     canvas().dispatchEvent(new KeyboardEvent(type, {
         bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
@@ -156,6 +162,8 @@ extern "C" {
     fn starts_heard() -> String;
     #[wasm_bindgen(js_name = hasRawUpdates)]
     fn has_raw_updates() -> bool;
+    #[wasm_bindgen(js_name = asksBeforeItGoes)]
+    fn asks_before_it_goes() -> bool;
     #[wasm_bindgen(js_name = moveThrough)]
     fn move_through(kind: &str);
 }
@@ -180,6 +188,31 @@ impl Drop for RunningPage {
     fn drop(&mut self) {
         self.owner.quit();
     }
+}
+
+/// The browser asks before the page goes while the window holds unsaved work, and only then: a page that
+/// listens all the time may be kept out of the back/forward cache.
+#[wasm_bindgen_test]
+fn the_page_asks_before_it_goes_while_it_holds_work() {
+    let canvas = HostedCanvas::open();
+    assert!(!asks_before_it_goes());
+    canvas.window.mark_unsaved_work(true);
+    canvas.window.mark_unsaved_work(true);
+    assert!(asks_before_it_goes());
+    canvas.window.mark_unsaved_work(false);
+    assert!(!asks_before_it_goes());
+
+    canvas.window.mark_unsaved_work(true);
+    canvas
+        .window
+        .admit_and_apply(WindowCommand::Close)
+        .expect("a page retires its canvas");
+    assert!(
+        !asks_before_it_goes(),
+        "a window that is gone holds nothing"
+    );
+    canvas.window.mark_unsaved_work(true);
+    assert!(!asks_before_it_goes());
 }
 
 /// The page's title is the window's, and the snapshot holds it.

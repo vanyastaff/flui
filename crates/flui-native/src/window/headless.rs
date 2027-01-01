@@ -832,6 +832,8 @@ struct HeadlessWindowSetup {
 struct HeadlessHostWindowState {
     /// Every [`PlatformWindow::set_frame_rate_hint`] the window took, in order.
     frame_rate_hints: Vec<flui_platform::FrameRateHint>,
+    /// What [`PlatformWindow::mark_unsaved_work`] said last.
+    marks_unsaved_work: bool,
     /// Every [`PlatformWindow::request_frame_at`] the window took, in order.
     timed_frame_requests: Vec<Option<flui_platform::EventTime>>,
     /// Every [`WindowCommand::SetMaterial`] the window applied, in order.
@@ -1220,6 +1222,7 @@ impl HeadlessHostWindow {
         let frame = display.as_ref().map(DesktopFrame::of);
         let mut model = HeadlessHostWindowState {
             frame_rate_hints: Vec::new(),
+            marks_unsaved_work: false,
             timed_frame_requests: Vec::new(),
             materials: Vec::new(),
             material: if capabilities.material().is_available() {
@@ -1653,6 +1656,13 @@ impl HeadlessHostWindow {
     #[must_use]
     pub fn frame_rate_hints(&self) -> Vec<flui_platform::FrameRateHint> {
         self.state.borrow_mut().frame_rate_hints.clone()
+    }
+
+    /// Whether the window says that it holds unsaved work
+    /// ([`PlatformWindow::mark_unsaved_work`]).
+    #[must_use]
+    pub fn marks_unsaved_work(&self) -> bool {
+        self.state.borrow().marks_unsaved_work
     }
 
     /// Every timed frame request the window took
@@ -2148,6 +2158,10 @@ impl PlatformWindow for HeadlessHostWindow {
         takes(&state, availability)?;
         state.frame_rate_hints.push(hint);
         Ok(())
+    }
+
+    fn mark_unsaved_work(&self, held: bool) {
+        self.state.borrow_mut().marks_unsaved_work = held;
     }
 
     /// Taken while the window's

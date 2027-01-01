@@ -159,6 +159,15 @@ impl HeadlessHost {
                 SettledStep::Close(address) => {
                     first.contain(|| self.close_presentation(address.presentation_id));
                 }
+                SettledStep::UnsavedWork(address, held) => {
+                    if let Some(window) = self
+                        .open
+                        .iter()
+                        .find(|one| one.id == address.presentation_id)
+                    {
+                        flui_platform::PlatformWindow::mark_unsaved_work(&*window.window, held);
+                    }
+                }
                 SettledStep::QuitConsented(address) => {
                     let verdict = self.quit.consented(address);
                     self.follow_quit(verdict);

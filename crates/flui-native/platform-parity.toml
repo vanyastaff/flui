@@ -196,7 +196,7 @@ id = "close-request-with-veto"
 nightly = { windows = "contract::test_window_lifecycle_contract", macos = "a_close_the_handler_refuses_keeps_the_window", wayland = "the_frame_buttons_maximize_and_close_the_window", x11 = "the_window_managers_close_asks_the_handler" }
 feature = 'Close request with veto'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "yes", ios = "na", android = "na", web = "missing", headless = "yes" }
-note = "The window's handler answers a close the user asks for with `KeepOpen` or `Close`; an application's own close command asks nothing. The Web has no `beforeunload`. The macOS run came before the quit order of ADR-0350 §1, which the nightly Mac runs with no window open (`a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent`)."
+note = "The window's handler answers a close the user asks for with `KeepOpen` or `Close`; an application's own close command asks nothing. A page refuses no close; its browser asks the user while the window holds unsaved work (`beforeunload`, ADR-0645), and macOS puts the dot in its close button (`setDocumentEdited:`), which nobody has seen on a Mac yet. The macOS run came before the quit order of ADR-0350 §1, which the nightly Mac runs with no window open (`a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent`)."
 evidence = "X11 gave both answers to a window manager's `WM_DELETE_WINDOW` under openbox on Xvfb (`the_window_managers_close_asks_the_handler`), not yet under a desktop's window manager; on Win32 the command side is `a_close_command_asks_no_veto`"
 
 [[group.section.row]]

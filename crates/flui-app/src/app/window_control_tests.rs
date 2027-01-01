@@ -820,3 +820,21 @@ fn commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply() {
         "a vetoed close leaves the window and the rest of the batch"
     );
 }
+
+#[test]
+fn a_window_hears_of_unsaved_work_on_its_owners_turn() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let window: Rc<dyn PlatformWindow> = Rc::new(MockWindow::new().with_observer(move |call| {
+        if let WindowCall::MarkUnsavedWork(held) = call {
+            log.borrow_mut().push(held);
+        }
+    }));
+    let rig = rig(&window, 3);
+    rig.queues.unsaved_work(address(3), true);
+    rig.queues.unsaved_work(address(4), true);
+    assert!(heard.borrow().is_empty(), "nothing is told inline");
+    assert_eq!(rig.wakes.get(), 1);
+    rig.queues.apply_pending();
+    assert_eq!(*heard.borrow(), [true]);
+}

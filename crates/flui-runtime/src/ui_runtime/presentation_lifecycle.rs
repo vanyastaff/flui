@@ -373,6 +373,9 @@ impl UiRuntime {
                     drop(payload);
                 }
             }
+            closes
+                .unsaved_work
+                .extend(settled.unsaved_work.map(|held| (id, held)));
             closes.due.extend(settled.close.map(|reason| (id, reason)));
             closes
                 .declined
@@ -1003,6 +1006,16 @@ pub struct SettledCloses {
     /// The recorded closes the application resolved by keeping the
     /// presentation open (`PendingClose::stay_open`).
     pub declined: Vec<(PresentationId, flui_view::CloseReason)>,
+    /// The presentations that came to hold work, or hold none any more.
+    pub unsaved_work: Vec<(PresentationId, bool)>,
+}
+
+impl SettledCloses {
+    /// Whether the host has nothing to carry out.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.due.is_empty() && self.declined.is_empty() && self.unsaved_work.is_empty()
+    }
 }
 
 #[cfg(test)]

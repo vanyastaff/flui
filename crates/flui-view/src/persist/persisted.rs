@@ -19,6 +19,7 @@ use flui_scheduler::Instant;
 
 use super::{CodecStep, Document, PersistError, ReadOnlyReason, Revision, SaveStatus};
 use super::{StorageCapability, StorageHandle};
+use crate::close_guard::HoldKind;
 use crate::context::CrateToken;
 use crate::flush_registry::{FlushPublisher, FlushRegistry, FlushState};
 use crate::{AppLifecycleState, CloseGuard, CloseHold, LifecycleSubscription};
@@ -167,15 +168,6 @@ enum Restart {
     /// They are kept; the initial value is written only over this version,
     /// the one the failed load read.
     Copied(StoredVersion),
-}
-
-/// Which close hold a document keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HoldKind {
-    /// A write in flight: [`CloseGuard::hold`].
-    Work,
-    /// A failed write: [`CloseGuard::require_decision`].
-    Decision,
 }
 
 /// What a document's listeners are told about: its status, the latest
@@ -886,7 +878,7 @@ impl<D: Document> OpenDocument<D> {
     ///
     /// The released hold and the stale watch are destroyed, the watch
     /// started and the listeners' delivery queued after the borrow ends,
-    /// each contained: a hold whose release signals a panicking owner leaves
+    /// each contained: a hold that signals a panicking owner leaves
     /// the watch started all the same.
     fn refresh(self: &Rc<Self>) {
         commit(&self.state, |state, out| {
@@ -944,13 +936,11 @@ impl<D: Document> OpenDocument<D> {
             };
             if state.hold.as_ref().map(|(kind, _)| *kind) != wanted {
                 let taken = wanted.zip(self.guard.as_ref()).map(|(kind, guard)| {
-                    let hold = match kind {
-                        HoldKind::Work => guard.hold(),
-                        HoldKind::Decision => guard.require_decision(),
-                    };
+                    let (hold, signal) = guard.take_unsignalled(kind);
+                    out.call(move || signal.send());
                     (kind, hold)
                 });
-                // A hold's release signals the owner.
+                // Taking a hold and letting one go both signal the owner.
                 if let Some(released) = std::mem::replace(&mut state.hold, taken) {
                     out.release(released);
                 }
