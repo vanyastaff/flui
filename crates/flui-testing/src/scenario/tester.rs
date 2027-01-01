@@ -2001,7 +2001,9 @@ impl<C: Target + VirtualClock> Tester<C> {
     }
 
     /// Move the clock by `by`, in frames of [`FRAME`], the last one shorter when `by` is not a
-    /// whole number of frames.
+    /// whole number of frames. By zero, a window mounted in memory runs one frame at the time of the
+    /// last: what was asked since is shown, and an animation started since counts from there. An
+    /// application run whole has the turn of its loop, and its frame at the next refresh.
     ///
     /// # Panics
     ///
@@ -2068,7 +2070,7 @@ impl<C: Target + VirtualClock> Tester<C> {
 
     /// Run the application for `after`, then hold the frame at that instant with the causes
     /// still running named: a screen with a repeating animation has a still frame at a stated
-    /// instant, and no switch in the widget.
+    /// instant, and no switch in the widget. At zero, the frame held is the one shown now.
     ///
     /// # Panics
     ///
@@ -2076,7 +2078,9 @@ impl<C: Target + VirtualClock> Tester<C> {
     #[track_caller]
     pub fn freeze_at(&mut self, after: Duration) -> Settled<'_, C> {
         let caller = Location::caller();
-        self.advance("freeze_at", caller, after);
+        if !after.is_zero() {
+            self.advance("freeze_at", caller, after);
+        }
         let step = self.step("freeze_at", caller);
         let _running = self.report.guard(step.verb, step.caller);
         let running = match self.connection.settle(Duration::ZERO) {

@@ -32,33 +32,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{Vsync, VsyncRegistrationError};
+use flui_foundation::RenderId;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::Matrix4;
-use flui_foundation::geometry::{Offset, RRect, Rect, Size};
-use flui_foundation::{ElementId, RenderId};
+use flui_foundation::geometry::{Offset, RRect, Size};
 use flui_interaction::events::{
     PointerButtons, PointerEvent, PointerKind, make_cancel_event_for_id, make_down_event_for_id,
-    make_down_event_for_id_with_button, make_move_event_for_id, make_up_event_for_id,
-    make_up_event_for_id_with_button,
+    make_move_event_for_id, make_up_event_for_id,
 };
 use flui_interaction::ids::PointerId;
 use flui_objects::{
-    RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
-    RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
-    RenderFittedBox, RenderGrid, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
-    RenderPhysicalModel, RenderPhysicalShape, RenderStack, RenderWrap,
+    RenderAnimatedOpacity, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRect,
+    RenderConstraintsTransformBox, RenderContainer, RenderFittedBox, RenderOpacity,
+    RenderParagraph, RenderPhysicalModel, RenderPhysicalShape,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
-use flui_painting::styling::BorderRadius;
 use flui_platform::EventTime;
 use flui_rendering::constraints::{BoxConstraints, SliverGeometry};
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineCell;
-use flui_rendering::storage::{IntrinsicDimension, RenderNode};
+use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::inspect;
 use flui_view::BoxedView;
-use flui_view::InheritedView;
 use flui_view::View;
 use flui_view::ViewExt;
 
@@ -781,27 +777,6 @@ impl LaidOut {
         self.root()
     }
 
-    /// Number of nodes in the caller's logical render subtree.
-    ///
-    /// Presentation-owned traversal anchors are deliberately excluded: this
-    /// helper measures the widget tree supplied to [`lay_out`], not the
-    /// infrastructure that owns and presents it.
-    pub fn render_node_count(&self) -> usize {
-        let root = self.current_root();
-        self.pipeline_owner.with(|owner| {
-            let render_tree = owner.render_tree();
-            let mut pending = vec![root];
-            let mut count = 0;
-
-            while let Some(id) = pending.pop() {
-                count += 1;
-                pending.extend(render_tree.children(id).iter().copied());
-            }
-
-            count
-        })
-    }
-
     /// Count live elements whose concrete view type is `V` in the tree under
     /// test (the UI runtime's root scopes above it are not counted).
     ///
@@ -816,52 +791,6 @@ impl LaidOut {
                 .filter(|(id, node)| node.element().view_type_id() == expected && under_test(*id))
                 .count()
         })
-    }
-
-    /// How many elements depend on the mounted inherited view of type `V`.
-    ///
-    /// Answers a question no other seam can: whether a widget took an
-    /// inherited dependency. Rebuild counting cannot substitute — changing an
-    /// inherited value means rebuilding the widget that provides it, which
-    /// rebuilds the whole subtree regardless of who depends on what, so a
-    /// rebuild-counting oracle reports the same thing for a dependent and a
-    /// non-dependent child.
-    ///
-    /// # Panics
-    ///
-    /// If the tree holds no `V`, or more than one. A zero from an absent
-    /// provider is indistinguishable from the real "nothing depends on it"
-    /// such a test is usually establishing; and with two providers mounted
-    /// (nested or sibling `Directionality` subtrees are ordinary) picking
-    /// whichever occupies the first slab slot would let a dependency on the
-    /// OTHER one read as zero — a broken test passing quietly. Both are
-    /// refused rather than guessed.
-    pub fn inherited_dependent_count<V: InheritedView>(&mut self) -> usize {
-        let expected = TypeId::of::<V>();
-        let providers: Vec<ElementId> = self.host.with_tree_under_test(|tree, under_test| {
-            tree.iter_nodes()
-                .filter(|(id, node)| node.element().view_type_id() == expected && under_test(*id))
-                .map(|(id, _node)| id)
-                .collect()
-        });
-        match providers.as_slice() {
-            [only] => self
-                .host
-                .with_build_owner(|owner| owner.inherited_dependents(*only).len()),
-            [] => panic!(
-                "no mounted inherited element of type {} — a zero here would \
-                 be indistinguishable from a real 'nothing depends on it'",
-                std::any::type_name::<V>()
-            ),
-            many => panic!(
-                "{} mounted inherited elements of type {} — this oracle cannot \
-                 say which one a dependency was registered against, and \
-                 picking the first would let a dependency on another read as \
-                 zero",
-                many.len(),
-                std::any::type_name::<V>()
-            ),
-        }
     }
 
     /// The `i`-th render-tree child of `id`.
@@ -909,19 +838,6 @@ impl LaidOut {
     pub fn render_node(&self, id: RenderId) -> flui_foundation::inspect::SnapshotNode {
         self.pipeline_owner
             .with(|owner| inspect::node_snapshot(owner, id))
-    }
-
-    /// The `Debug` text of a render node's untyped field `name` — a field its object could
-    /// only describe by `Debug` (`Value::Debug`, counted as untyped by the snapshot), such as
-    /// a `RenderDecoratedBox`'s `decoration`. `None` when the node has no such field or the
-    /// field is typed; prefer [`render_node`](Self::render_node) and a typed `get` for those.
-    pub fn render_debug_field(&self, id: RenderId, name: &str) -> Option<String> {
-        use flui_foundation::inspect::OwnedValue;
-
-        match self.render_node(id).field(name)?.value {
-            OwnedValue::Debug(ref text) => Some(text.clone()),
-            _ => None,
-        }
     }
 
     /// The committed sliver geometry of a render node.
@@ -999,30 +915,6 @@ impl LaidOut {
         a11y_tree(&self.pipeline_owner)
     }
 
-    /// The published ids of the nodes that declare `anchor`
-    /// ([`Semantics::anchor`](flui_widgets::Semantics::anchor)), in the
-    /// vocabulary of [`a11y_tree`](Self::a11y_tree): how a test finds the
-    /// node a widget named without naming it by label. Empty until
-    /// [`enable_semantics`](Self::enable_semantics) has been called and a
-    /// frame has run, and while no addressable node declares the anchor.
-    #[must_use]
-    pub fn a11y_nodes_named_by(
-        &self,
-        anchor: &flui_semantics::SemanticsAnchor,
-    ) -> Vec<crate::a11y::NodeId> {
-        self.pipeline_owner.with(|owner| {
-            owner.semantics_owner().map_or_default(|semantics| {
-                semantics
-                    .tree()
-                    .iter()
-                    .filter(|(_, node)| node.config().anchors().contains(anchor))
-                    .filter_map(|(_, node)| node.accessibility_id())
-                    .map(|identity| crate::a11y::NodeId(identity.as_u64()))
-                    .collect()
-            })
-        })
-    }
-
     /// Drive one more frame after external state has changed — the headless
     /// equivalent of what `setState` schedules: mark the root dirty, then pump a
     /// zero-time frame (rebuild the subtree + re-run layout/paint). Used by the
@@ -1055,31 +947,6 @@ impl LaidOut {
     /// `setState`/`pump` one.
     pub fn tick(&mut self) {
         self.host.pump(Duration::ZERO);
-    }
-
-    /// Stop frames running background work; see
-    /// [`HeadlessHost::hold_background`](crate::host::HeadlessHost::hold_background).
-    pub fn hold_background(&mut self) {
-        self.host.ui_runtime_mut().hold_background();
-    }
-
-    /// Let frames run background work again; see
-    /// [`HeadlessHost::release_background`](crate::host::HeadlessHost::release_background).
-    pub fn release_background(&mut self) {
-        self.host.ui_runtime_mut().release_background();
-    }
-
-    /// Run queued background work now; see
-    /// [`HeadlessHost::run_background`](crate::host::HeadlessHost::run_background).
-    pub fn run_background(&mut self) -> usize {
-        self.host.ui_runtime_mut().run_background()
-    }
-
-    /// Background work queued and not yet finished; see
-    /// [`HeadlessHost::pending_background`](crate::host::HeadlessHost::pending_background).
-    #[must_use]
-    pub fn pending_background(&self) -> usize {
-        self.host.ui_runtime().pending_background()
     }
 
     /// Hot-reload entry point: mark every mounted element dirty, without
@@ -1211,41 +1078,6 @@ impl LaidOut {
         })
     }
 
-    /// The opacity component of the [`RenderOpacity`] node's `paint_effects`
-    /// — `None` when the node paints via a fast-path passthrough (opacity
-    /// `1.0`, no `OpacityLayer` needed) or when it is fully transparent
-    /// (opacity `0.0`, subtree skipped, also no layer needed); `Some(alpha)`
-    /// otherwise. This is the exact quantity the pipeline reads through
-    /// `&dyn RenderObject<BoxProtocol>` to decide whether to push an opacity
-    /// layer. Panics if `id` is not a `RenderOpacity`.
-    pub fn opacity_paint_alpha(&self, id: RenderId) -> Option<f64> {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            node.downcast_render_object::<Mounted<RenderOpacity>>()
-                .expect("render node should be a RenderOpacity");
-            node.paint_effects()
-                .and_then(|effects| effects.opacity)
-                .map(flui_rendering::traits::PaintOpacity::alpha)
-        })
-    }
-
-    /// Whether the [`RenderOpacity`] node at `id` suppresses painting its
-    /// child entirely (a fully transparent opacity paints nothing). Panics if `id` is not a `RenderOpacity`.
-    pub fn opacity_skip_paint(&self, id: RenderId) -> bool {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            node.downcast_render_object::<Mounted<RenderOpacity>>()
-                .expect("render node should be a RenderOpacity");
-            node.skip_paint()
-        })
-    }
-
     /// The [`Clip`] behavior of a clip-family render node (`RenderClipRect`,
     /// `RenderClipRRect`, `RenderClipOval`, `RenderClipPath`), a
     /// [`RenderFittedBox`] (which stores `clip_behavior` today even though
@@ -1294,85 +1126,6 @@ impl LaidOut {
         })
     }
 
-    /// Whether the render node at `id` must clip its children to its size. It is one of the boxes
-    /// that clip at their overflow (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-    /// `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-    /// `RenderAnimatedInset`), and the call panics for another.
-    ///
-    /// It is `true` when a child of the last layout that committed an answer lies outside the box,
-    /// and after a layout that failed, that a descendant degraded or whose size the walk refused.
-    /// It answers by the clip the box reports: `false` under `Clip::None` and before the first layout.
-    pub fn has_visual_overflow(&self, id: RenderId) -> bool {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            if node
-                .downcast_render_object::<Mounted<RenderStack>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderIndexedStack>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderWrap>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderGrid>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderFittedBox>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderAnimatedSize>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            if node
-                .downcast_render_object::<Mounted<RenderAnimatedInset>>()
-                .is_some()
-            {
-                return clips_a_child(node);
-            }
-            panic!("render node should be a box that clips at its overflow");
-        })
-    }
-
-    /// The installed [`BorderRadius`] of a `RenderClipRRect` node. Panics if
-    /// `id` is not a `RenderClipRRect`.
-    pub fn clip_rrect_border_radius(&self, id: RenderId) -> BorderRadius {
-        self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<Mounted<RenderClipRRect>>(id)
-                .expect("render node should be a RenderClipRRect")
-                .configuration()
-                .shape()
-                .0
-        })
-    }
-
     /// The paint transform of a [`RenderContainer`] node, painted or not (a
     /// collapsed matrix pushes no layer). Panics if `id` is not a `RenderContainer`.
     pub fn container_transform(&self, id: RenderId) -> Option<Matrix4> {
@@ -1402,101 +1155,6 @@ impl LaidOut {
         self.pipeline_owner
             .with_mut(|owner| owner.box_intrinsic_dimension(id, dimension, extent))
             .expect("box_intrinsic_dimension should succeed for a live box-protocol node")
-    }
-
-    /// Whether a [`RenderImage`] node currently holds a decoded image (as
-    /// opposed to the empty placeholder it paints nothing for). Panics if
-    /// `id` is not a `RenderImage`.
-    pub fn image_has_image(&self, id: RenderId) -> bool {
-        self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<RenderImage>(id)
-                .map(|render| render.image().is_some())
-                .expect("render node should be a RenderImage")
-        })
-    }
-
-    /// The forced logical width of a [`RenderImage`] node (`Image::width`),
-    /// or `None` when unset — used to prove a builder's config actually
-    /// reaches the render object it currently owns after a rebuild/reorder
-    /// (not just at initial creation). Panics if `id` is not a `RenderImage`.
-    pub fn image_width(&self, id: RenderId) -> Option<f64> {
-        self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<RenderImage>(id)
-                .map(RenderImage::width)
-                .expect("render node should be a RenderImage")
-        })
-    }
-
-    /// The decorated/colored area of a [`RenderContainer`] inside its margin.
-    ///
-    /// [`size`](Self::size) on the same id includes the margin (the collapsed
-    /// `Padding` level). Probes that used to read a nested `RenderDecoratedBox`
-    /// want this instead. Panics if `id` is not a `RenderContainer`.
-    pub fn container_inner_size(&self, id: RenderId) -> Size {
-        let margin = self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<Mounted<RenderContainer>>(id)
-                .map(|node| node.configuration().margin())
-                .expect("render node should be a RenderContainer")
-        });
-        let size = self.size(id);
-        Size::new(
-            (size.width - margin.horizontal_total()).max(0.0),
-            (size.height - margin.vertical_total()).max(0.0),
-        )
-    }
-
-    /// The destination rectangle [`RenderImage::paint_rect_in`] computes for
-    /// its CURRENT committed box size — where the image content actually
-    /// paints once `fit`/`alignment` are applied, not merely the box's own
-    /// size. `None` when the node carries no image (nothing to paint) or a
-    /// degenerate (zero) intrinsic size. Panics if `id` is not a
-    /// `RenderImage`.
-    pub fn image_paint_rect(&self, id: RenderId) -> Option<Rect> {
-        let box_size = self.size(id);
-        self.pipeline_owner.with(|owner| {
-            owner
-                .render_object::<RenderImage>(id)
-                .map(|render| render.paint_rect_in(box_size))
-                .expect("render node should be a RenderImage")
-        })
-    }
-
-    /// The paint-space left edge of a `RenderParagraph` node's first laid-out
-    /// line — where `TextAlign` actually shifts the glyph run, as opposed to
-    /// the node's own box (which stays whatever size layout constrained it
-    /// to, regardless of alignment).
-    ///
-    /// Backed by `flui_painting::TextPainter::boxes_for_selection`, which
-    /// folds in
-    /// the alignment-driven paint offset (unlike `line_metrics`, whose
-    /// `left` is the pre-alignment layout-local value). Panics if `id` is
-    /// not a `RenderParagraph`, carries no text, or has no laid-out line —
-    /// all of which indicate the paragraph was queried before layout ran.
-    pub fn paragraph_first_line_left(&self, id: RenderId) -> f64 {
-        self.pipeline_owner.with(|owner| {
-            let node = owner
-                .render_tree()
-                .get(id)
-                .expect("render node should exist");
-            let paragraph = node
-                .downcast_render_object::<RenderParagraph>()
-                .expect("render node should be a RenderParagraph");
-            let text_len = paragraph
-                .painter()
-                .text()
-                .expect("a laid-out RenderParagraph carries a text span")
-                .to_plain_text()
-                .len();
-            paragraph
-                .painter()
-                .boxes_for_selection(0, text_len)
-                .first()
-                .map(|text_box| text_box.rect.left())
-                .expect("a laid-out non-empty paragraph has at least one selection box")
-        })
     }
 
     /// The alphabetic baseline the `RenderParagraph` at `id` reported at its
@@ -1546,26 +1204,6 @@ impl LaidOut {
         self.host.swap(wrapped);
     }
 
-    /// Every `RenderSemanticsAnnotations` node that describes a control —
-    /// the nodes a widget's own `Semantics` wrapper mounts — as opposed to
-    /// the helper annotations the framework adds beneath it: the actions-only
-    /// one a `GestureDetector` mounts to advertise its tap (see
-    /// `GestureDetector`'s "Assistive-technology activation" and
-    /// `SemanticsConfiguration::is_actions_only`), and the focus-state one a
-    /// `Focus` mounts (`SemanticsConfiguration::is_focus_state_only`). A
-    /// widget test asserting "my Semantics wrapper is there and sized so"
-    /// wants these.
-    pub fn find_semantics_wrappers(&self) -> Vec<RenderId> {
-        self.render_ids_named("RenderSemanticsAnnotations")
-            .into_iter()
-            .filter(|&id| {
-                let node = self.render_node(id);
-                node.get::<bool>("actions_only") == Ok(false)
-                    && node.get::<bool>("focus_state_only") == Ok(false)
-            })
-            .collect()
-    }
-
     /// All render nodes whose short type name equals `render_type_name`.
     ///
     /// Walks the caller's logical render subtree and matches each node's
@@ -1587,8 +1225,7 @@ impl LaidOut {
     }
 
     /// Every render node of the caller's logical subtree whose short type name is
-    /// `render_type_name`: what the `*_by_render_type` reads and
-    /// [`find_semantics_wrappers`](Self::find_semantics_wrappers) select from.
+    /// `render_type_name`: what the `*_by_render_type` reads select from.
     fn render_ids_named(&self, render_type_name: &str) -> Vec<RenderId> {
         let logical_root = self.current_root();
         self.pipeline_owner.with(|owner| {
@@ -1806,36 +1443,6 @@ impl LaidOut {
         }
     }
 
-    /// The unique render node whose short type name equals
-    /// `render_type_name`, or `None` when nothing matches.
-    ///
-    /// The value-returning sibling of
-    /// [`find_by_render_type`](Self::find_by_render_type): callers that
-    /// assert "not (yet) mounted" need the no-match case to be a value, not
-    /// a panic.
-    ///
-    /// # Panics
-    ///
-    /// Panics when more than one node matches (use
-    /// `Frame::render_all::<R>` (`flui_testing::frame`) when
-    /// duplicates are expected).
-    #[deprecated(
-        note = "use `Tester::frame` and `Frame::only::<R>` (flui_testing::frame), which selects \
-                by type rather than by name and names how many it found"
-    )]
-    pub fn try_find_by_render_type(&self, render_type_name: &str) -> Option<RenderId> {
-        let matches = self.render_ids_named(render_type_name);
-        match matches.as_slice() {
-            [id] => Some(*id),
-            [] => None,
-            _ => panic!(
-                "try_find_by_render_type: {} render nodes named {render_type_name:?}; \
-                 read `Frame::render_all::<R>` when duplicates are expected",
-                matches.len()
-            ),
-        }
-    }
-
     /// Find the unique `RenderParagraph` node that contains `text` as its
     /// plain-text content.
     ///
@@ -1875,39 +1482,6 @@ impl LaidOut {
                 })
                 .collect()
         })
-    }
-
-    /// Hit-test at a root-local position for a pointer of `kind` and return
-    /// the canonical data-only path, as the UI runtime's input path would
-    /// route it.
-    ///
-    /// Hit-testing runs inside the UI runtime's owner scope: production
-    /// (`UiRuntime::enter` around every addressed event) hit-tests and
-    /// dispatches from inside the same entry, and hit-testing itself can
-    /// resolve lane-registered owner-local state (`ClipPath`'s custom path
-    /// clipper via `resolve_path_clip_target`), which falls back to the
-    /// default (whole-box) clip outside an active lane.
-    pub fn hit_test_pointer(
-        &self,
-        position: Offset,
-        kind: flui_interaction::events::PointerKind,
-    ) -> flui_interaction::pointer::HitTestResult {
-        use flui_interaction::pointer::HitTestResult;
-
-        self.host.ui_runtime().enter(|_| {
-            let mut result = HitTestResult::new();
-            self.pipeline_owner.with(|owner| {
-                owner.hit_test(position, kind, &mut result);
-                result
-            })
-        })
-    }
-
-    /// The platform reported the pointer leaving the hosting window
-    /// (`CursorLeft`): sweep hover state — every hovered
-    /// `MouseRegion` gets its `on_exit`, and the cursor resets.
-    pub fn dispatch_window_hover_left(&self) {
-        self.host.ui_runtime().dispatch_hover_left();
     }
 
     /// Replay a script's pointer contacts on this tree: before each step a
@@ -1998,7 +1572,7 @@ impl LaidOut {
     /// [`dispatch_pointer_down_with_kind`](Self::dispatch_pointer_down_with_kind)
     /// presses with another device.
     ///
-    /// See [`hit_test_pointer`](Self::hit_test_pointer) for why hit-testing runs inside
+    /// A hit-test context may own callbacks the presentation makes, so hit testing runs inside
     /// the lane scope alongside dispatch. Spends no virtual clock time — see
     /// `advance_pointer_clock`.
     pub fn dispatch_pointer_down(&self, x: f64, y: f64) {
@@ -2088,98 +1662,12 @@ impl LaidOut {
         dispatch_synthetic_pointer(&self.host, event);
     }
 
-    /// As [`dispatch_scroll`](Self::dispatch_scroll), with a modifier chord
-    /// held — for the ctrl+wheel zoom-vs-scroll contract.
-    pub fn dispatch_scroll_with_modifiers(
-        &self,
-        x: f64,
-        y: f64,
-        dx: f64,
-        dy: f64,
-        modifiers: flui_interaction::events::Modifiers,
-    ) {
-        let event = flui_interaction::events::make_scroll_event_with_modifiers(
-            offset(x, y),
-            offset(dx, dy),
-            modifiers,
-        )
-        .expect("headless scroll positions and deltas must be finite");
-        dispatch_synthetic_pointer(&self.host, event);
-    }
-
     /// Cancel the in-flight contact on its cached Down route.
     pub fn dispatch_pointer_cancel(&self) {
         let event = make_cancel_event_for_id(self.current_contact(), self.contact_kind.get());
         dispatch_synthetic_pointer(&self.host, event);
         self.contacts.end();
     }
-
-    /// Hit-test at root-local `(x, y)` and dispatch a synthetic secondary-button
-    /// (right-click) pointer-down event — the headless analogue of a right-mouse
-    /// button press reaching the framework. Used by `GestureDetector` tests to
-    /// assert `on_secondary_tap` fires on right-click.
-    /// Spends no virtual clock time — see `advance_pointer_clock`.
-    pub fn dispatch_secondary_down(&self, x: f64, y: f64) {
-        use flui_interaction::events::pointer::PointerButton;
-
-        self.contact_kind.set(PointerKind::Mouse);
-        let event = make_down_event_for_id_with_button(
-            self.begin_contact(),
-            offset(x, y),
-            PointerKind::Mouse,
-            PointerButton::SECONDARY,
-        )
-        .expect("headless pointer positions must be finite");
-        dispatch_synthetic_pointer(&self.host, event);
-    }
-
-    /// As [`dispatch_secondary_down`](Self::dispatch_secondary_down), but a
-    /// secondary-button pointer-up — to complete the right-click gesture.
-    pub fn dispatch_secondary_up(&self, x: f64, y: f64) {
-        use flui_interaction::events::pointer::PointerButton;
-
-        let event = make_up_event_for_id_with_button(
-            self.current_contact(),
-            offset(x, y),
-            PointerKind::Mouse,
-            PointerButton::SECONDARY,
-        )
-        .expect("headless pointer positions must be finite");
-        dispatch_synthetic_pointer(&self.host, event);
-        self.contacts.end();
-    }
-}
-
-/// Whether a laid out box reports a clip for a child it shows.
-fn clips_a_child(node: &RenderNode) -> bool {
-    node.as_box().is_some_and(|entry| {
-        entry.state().geometry().is_some_and(|size| {
-            (0..node.children().len()).any(|slot| {
-                entry
-                    .render_object()
-                    .describe_approximate_paint_clip(slot, size)
-                    .is_some()
-            })
-        })
-    })
-}
-
-/// Drives a lazy sliver adaptor's (`SliverList`/`SliverGrid`) request ->
-/// service -> re-layout settle sequence to completion: two ticks.
-///
-/// Lazy children build **after** paint, not during layout
-/// (`SliverChildBuilderDelegate`'s "First-frame settling" doc,
-/// `crates/flui-widgets/src/scroll/sliver_list.rs`) — so a triggering change
-/// (initial mount, a root swap via [`LaidOut::pump_widget`], or a
-/// scroll-position change) needs one tick to emit build requests for the
-/// newly-demanded residents and a second to re-lay-out with them actually
-/// built. Call this after every such change, not only the initial mount —
-/// this is the one settle helper every lazy-sliver parity test shares
-/// (previously duplicated verbatim across `viewport_test.rs`,
-/// `sliver_list_test.rs`, and `sliver_list_constructors_test.rs`).
-pub fn settle_lazy(laid: &mut LaidOut) {
-    laid.tick();
-    laid.tick();
 }
 
 /// Convenience: a `Size` in logical pixels.

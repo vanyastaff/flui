@@ -1166,6 +1166,31 @@ fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
     t.finish();
 }
 
+/// A move of the clock by zero is a frame: an animation started before it counts from there, so
+/// the time moved after it is the animation's own.
+///
+/// Fails where a move by zero runs nothing: the run then starts at the first frame that follows,
+/// and is a frame behind.
+#[test]
+fn a_move_by_zero_is_a_frame_an_animation_counts_from() {
+    use flui_animation::Animation as _;
+
+    let mut t = Tester::mount(SizedBox::new(10.0, 10.0));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&t.platform().vsync()));
+    let controller = owner.controller();
+    controller.forward().expect("a fresh controller forwards");
+    t.pump_for(Duration::ZERO);
+    assert_eq!(controller.value(), 0.0, "the run starts here");
+    t.pump_for(Duration::from_millis(50));
+    assert!(
+        (controller.value() - 0.5).abs() < 1e-9,
+        "half of the run has passed: {}",
+        controller.value()
+    );
+    t.finish();
+}
+
 /// Records every lifecycle state its window's lifecycle reports after the mount.
 #[derive(Clone, StatefulView)]
 struct HearsLifecycle {

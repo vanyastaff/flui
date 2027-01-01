@@ -11,7 +11,7 @@ use std::panic::Location;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::MotionOverride;
+use flui_animation::{MotionOverride, Vsync};
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
@@ -34,8 +34,8 @@ use flui_semantics::SemanticsAnchor;
 use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
-use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
+use flui_view::{CloseReason, Reactive, WriterSource};
 
 use super::error::TestError;
 use super::headless::{Headless, Observed};
@@ -416,6 +416,103 @@ where
     pub fn back_gesture(&mut self, event: BackGestureEvent) -> bool {
         self.query("platform.back_gesture", |host| {
             host.simulate_back_gesture(host.primary_window(), event)
+        })
+    }
+
+    /// The registry the window's frames tick, which `VsyncScope` gives the widgets: a controller
+    /// the test owns is built on it to run with the window, and it counts what is registered.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use std::time::Duration;
+    ///
+    /// use flui_animation::{Animation as _, AnimationController};
+    /// use flui_testing::scenario::Tester;
+    /// use flui_widgets::{FadeTransition, SizedBox};
+    ///
+    /// let mut t = Tester::mount(SizedBox::shrink());
+    /// let fade = AnimationController::builder(Duration::from_millis(100))
+    ///     .build_on(Some(&t.platform().vsync()));
+    /// let opacity = Rc::new(fade.controller().clone());
+    /// t.replace_root(FadeTransition::new(opacity).child(SizedBox::shrink()));
+    /// fade.controller().forward()?;
+    /// t.settle();
+    /// assert_eq!(fade.controller().value(), 1.0);
+    /// t.finish();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[track_caller]
+    pub fn vsync(&mut self) -> Vsync {
+        self.query("platform.vsync", |host| host.ui_runtime().vsync())
+    }
+
+    /// The signals of the window's tree: a test makes one here, hands it to the widgets, and reads
+    /// who reads it. Written through [`writer`](Self::writer). A signal the test need not inspect
+    /// is a [`SharedSignal`](crate::fixture::SharedSignal).
+    #[track_caller]
+    pub fn signals(&mut self) -> Reactive {
+        self.query("platform.signals", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(|owner| owner.signal_graph().clone())
+        })
+    }
+
+    /// What writes the [`signals`](Self::signals) of the window's tree outside any widget.
+    #[track_caller]
+    pub fn writer(&mut self) -> WriterSource {
+        self.query("platform.writer", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(flui_view::__runtime::BuildOwner::writer_source)
+        })
+    }
+
+    /// What a hot reload asks of the window once the new code is in: the next
+    /// [`pump`](Tester::pump) builds, lays out and paints the whole tree anew, the state kept.
+    #[track_caller]
+    pub fn hot_reload(&mut self) -> &mut Self {
+        self.report("platform.hot_reload", |host| {
+            host.ui_runtime()
+                .command_sender()
+                .request_reassemble()
+                .expect("BUG: a mounted window takes commands");
+        })
+    }
+
+    /// How many times a frame goes back to build the rows its lists ask for before it leaves the
+    /// rest to the next frame. A frame of the window takes as many as it needs of a large number.
+    #[track_caller]
+    pub fn set_lazy_passes(&mut self, passes: usize) -> &mut Self {
+        self.report("platform.set_lazy_passes", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner_mut(|owner| owner.set_lazy_band_pass_budget_for_test(passes));
+        })
+    }
+
+    /// Keep background work from here on, such as the decode of an image, queued until
+    /// [`release_background`](Self::release_background): a frame between shows what waits for it.
+    #[track_caller]
+    pub fn hold_background(&mut self) -> &mut Self {
+        self.report("platform.hold_background", |host| {
+            host.hold_background();
+        })
+    }
+
+    /// Let the work [`hold_background`](Self::hold_background) kept go on.
+    #[track_caller]
+    pub fn release_background(&mut self) -> &mut Self {
+        self.report("platform.release_background", |host| {
+            host.release_background();
+        })
+    }
+
+    /// How many pieces of background work are queued or running.
+    #[track_caller]
+    pub fn pending_background(&mut self) -> usize {
+        self.query("platform.pending_background", |host| {
+            host.pending_background()
         })
     }
 

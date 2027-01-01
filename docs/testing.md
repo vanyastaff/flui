@@ -1365,7 +1365,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 | `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
-| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}` for the `flui-widgets` cases the tester cannot reach yet |
+| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut}` and `widgets::harness::{mount, mount_with_ime}` for the `flui-widgets` cases the tester cannot reach yet |
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -1494,7 +1494,7 @@ writing an assertion on it:
 
 - **Lazy children build after paint**, not during layout, so a
   triggering change (initial mount, a root swap, a scroll) needs two ticks to
-  settle. Use `settle_lazy`.
+  settle: call `tick` twice.
 - **A contact's route is captured on its Down** and reused for that contact's
   remaining events, so a harness hit-test hook fires once per contact, not once
   per event. Give each contact its own `PointerId`.

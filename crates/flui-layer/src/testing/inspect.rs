@@ -9,7 +9,7 @@
 
 use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Rect};
 use flui_foundation::inspect::Inspect;
-use flui_painting::paint::{ImageFilter, Path};
+use flui_painting::paint::{Clip, ImageFilter, Path};
 use flui_painting::styling::Color;
 
 use crate::{Layer, LayerTree, TrackTime};
@@ -164,6 +164,18 @@ pub fn first_transform_matrix(tree: &LayerTree) -> Option<Matrix4> {
 pub fn clip_rects(tree: &LayerTree) -> Vec<Rect> {
     collect_moved(tree, |layer, by| match layer {
         Layer::ClipRect(clip) => Some(clip.clip_rect().translate_offset(by)),
+        _ => None,
+    })
+}
+
+/// Every `ClipRect` layer that clips, in pre-order: how it clips and its rectangle, moved by the
+/// translations above it. A layer under `Clip::None` is left out, since it lets everything through.
+#[must_use]
+pub fn clipping_rects(tree: &LayerTree) -> Vec<(Clip, Rect)> {
+    collect_moved(tree, |layer, by| match layer {
+        Layer::ClipRect(clip) if clip.clip_behavior() != Clip::None => {
+            Some((clip.clip_behavior(), clip.clip_rect().translate_offset(by)))
+        }
         _ => None,
     })
 }

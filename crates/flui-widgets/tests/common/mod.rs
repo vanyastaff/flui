@@ -247,3 +247,61 @@ impl Registry {
         t.pump_for(after);
     }
 }
+
+/// The width of every sized box the frame lays out, in tree order.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn box_widths(t: &mut flui_testing::scenario::Tester) -> Vec<f64> {
+    t.frame()
+        .render_all::<flui_rendering::layout::Mounted<flui_objects::RenderConstrainedBox>>()
+        .into_iter()
+        .filter_map(|geometry| geometry.size)
+        .map(|size| size.width)
+        .collect()
+}
+
+/// Added to the clock of a tester just mounted before times that 60 Hz meets are read off the window:
+/// the mount leaves the clock at 32 ms, and the tick of the display at 33.3 ms is due 0.12 ms late.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub const TICK_DUE: std::time::Duration = std::time::Duration::from_micros(1_600);
+
+/// The opacity the window shows a rectangle of `color` at; `None` where it shows none.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn fill_opacity(
+    t: &mut flui_testing::scenario::Tester,
+    color: flui_painting::styling::Color,
+) -> Option<f64> {
+    let shown = t.frame().shown_commands();
+    shown.iter().find_map(|shown| match &shown.command.op {
+        flui_painting::DrawOp::Rect { paint, .. } if paint.color == color => Some(shown.opacity),
+        _ => None,
+    })
+}
+
+/// The size of each image the window draws, in paint order.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn drawn_image_sizes(
+    t: &mut flui_testing::scenario::Tester,
+) -> Vec<flui_foundation::geometry::Size> {
+    let drawn = t.frame().draw_list();
+    drawn
+        .iter()
+        .filter_map(|command| match &command.op {
+            flui_painting::DrawOp::ImageRegion { region, .. } => {
+                Some(command.payload(*region).dst.size())
+            }
+            _ => None,
+        })
+        .collect()
+}

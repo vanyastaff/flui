@@ -214,7 +214,7 @@
 
 ### Deprecated
 
-- `LaidOut::find_by_render_type`, `try_find_by_render_type` and `find_all_by_render_type`, which
+- `LaidOut::find_by_render_type` and `find_all_by_render_type`, which
   select render objects by their type's name: use `Tester::frame` and `Frame::only::<R>`,
   `Frame::render_all::<R>` or `Frame::geometry::<R>` (`flui_testing::frame`).
 - `LaidOut::pump_report`: use `Frame::report` after `Tester::pump`, or `Tester::measure` for the

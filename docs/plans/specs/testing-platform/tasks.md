@@ -23,12 +23,12 @@
 | TP6 | `flui-material`: кнопки и элементы выбора | сделана | `crates/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
 | TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | сделана | `crates/flui-material/tests` без `lay_out`, `LaidOut`, `HeadlessHost` |
 | TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
-| TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
+| TP9 | `flui-widgets`: раскладка | сделано | все файлы раскладки на `scenario::Tester`; обрезку читает `Frame::clip_rects`, зависимых `Frame::inherited_dependents` |
 | TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs` |
 | TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`; нет: названные ниже |
 | TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`, `anchored_drag.rs`, `reorderable.rs`, `gesture_alternatives.rs`, `context_menu_area.rs`, `dismissible.rs` без одного теста; нет: остаток, названный ниже |
-| TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs` целиком, часть `implicit_animations.rs`, `transitions.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
-| TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` на `scenario::Tester`; нет: `image*.rs` и тесты, названные ниже |
+| TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs`, `animated_icon.rs`, `symbol_effect.rs`, `particles.rs`, `page_indicator.rs`, `page_transitions.rs`, `transitions.rs`, `binding_animation.rs`, `frame_partitions.rs` целиком, часть `implicit_animations.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
+| TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` , `image.rs`, `image_async.rs`, `image_background.rs` на `scenario::Tester`; нет: тесты, названные ниже |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
@@ -111,9 +111,6 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 - **Проверка в каждом:** nextest `-p flui-widgets`; счётчик использований падает на число
   области. Рукописные `pump` и `const FRAME` удаляются вместе с файлом.
-- **TP9, остались на `lay_out`:** обрезка `Stack` в `stack_positioned.rs` (в контуре слоёв нет
-  прямоугольника обрезки), `overflow_probe.rs` (`has_visual_overflow`), четыре теста
-  `directionality_dependency.rs`, которые считают зависимых `Directionality`.
 - **TP10, остались на старой форме:** четыре теста `text.rs` (рост фрагмента при масштабе
   текста, счёт зависимых от `Directionality`, курсор над ссылкой, действие фокуса
   вспомогательной технологии); шесть тестов `editable_text_handles.rs` (паника слушателя во
@@ -128,17 +125,16 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
 - **TP11, остались на старой форме:** `animated_list.rs` (прозрачность строки
-  как произведение, переопределение движения, паника при сбросе элемента), `lazy_list.rs`
-  (бюджет проходов полосы, размер не размещённого элемента).
+  как произведение, переопределение движения, паника при сбросе элемента).
 - **TP12, остались на старой форме:** `dismissal_updates_follow_owner_lifetime` в `dismissible.rs`
   (свой обратный вызов после кадра рядом с обновлениями, паника позднего деструктора).
 - **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
-  `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs`, `transitions.rs` и
+  `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs` и
   `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).
 - **TP14, остались на старой форме:** 8 тестов `semantics.rs` (обновления, которые окно отдаёт
   платформе по одному, прозрачность слоя, исчерпание номеров узлов, коэффициент
   пикселей у владельца конвейера, паника подписчика журнала), по одному в `focus.rs` (сбой запроса
-  кадра) и `tab_order.rs` (снятая раскладка) и все `image*.rs`.
+  кадра) и `tab_order.rs` (снятая раскладка), и остаток `image_display_size.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 

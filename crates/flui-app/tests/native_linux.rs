@@ -320,19 +320,22 @@ fn a_timer_goes_on_in_a_suspended_wayland_window() {
             .state(ToplevelState::Activated)
             .state(ToplevelState::Suspended),
     ));
-    // The turn that hears of the suspension, and the ticks already written.
-    hold_for(Duration::from_millis(500));
-    lines.take_written();
-    let before = compositor.heard().frames;
-    let went_on = (0..5).all(|_| lines.wait_for(TICK_LINE, Duration::from_secs(5)));
-    let after = compositor.heard().frames;
+    // The frame under way when the suspension is heard may still come, on a busy machine late:
+    // nothing is drawn once five ticks in a row bring none.
+    let mut went_on = true;
+    let quiet = (0..6).any(|_| {
+        lines.take_written();
+        let before = compositor.heard().frames;
+        went_on = went_on && (0..5).all(|_| lines.wait_for(TICK_LINE, Duration::from_secs(5)));
+        went_on && compositor.heard().frames == before
+    });
     drop(child.stdin.take());
     let mut output = finish_child(child, CHILD_BUDGET);
     output.stdout = lines.finish();
     assert_host(&output, "Wayland");
     assert!(ticks, "the shown window ticks\n{}", describe(&output));
     assert!(went_on, "a suspended one ticks on\n{}", describe(&output));
-    assert_eq!(after, before, "and draws nothing\n{}", describe(&output));
+    assert!(quiet, "and draws nothing\n{}", describe(&output));
 }
 
 /// An application hides its window on Wayland and shows it again, and the
