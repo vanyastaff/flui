@@ -404,6 +404,11 @@ impl Ledger {
         owned
     }
 
+    /// Whether `owner` owns a source, which most elements do not.
+    pub(super) fn owns_any(&self, owner: ElementId) -> bool {
+        self.first_owned(owner) != SourceAt::FREE
+    }
+
     /// The source `owner` publishes through: its one owned source with no value.
     #[cfg(any(test, feature = "testing"))]
     pub(super) fn published_by(&self, owner: ElementId) -> Option<u32> {

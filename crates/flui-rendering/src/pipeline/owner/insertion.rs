@@ -117,7 +117,8 @@ impl PipelineOwner {
                 if !wake.is_held() {
                     return id;
                 }
-                let mut removed = self.take_removed_render_object(id);
+                let mut removed = self.start_removal();
+                self.remove_into(id, &mut removed);
                 // A hook that panics on the way out panics second.
                 removed.failure = wake;
                 removed
@@ -213,7 +214,8 @@ impl PipelineOwner {
         if !refused.is_held() {
             return Ok(InsertedRenderObject { id, wake });
         }
-        let mut removed = self.take_removed_render_object(id);
+        let mut removed = self.start_removal();
+        self.remove_into(id, &mut removed);
         // A hook that panics on the way out panics second.
         removed.failure = refused;
         Err(removed)

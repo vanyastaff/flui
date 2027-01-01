@@ -24,7 +24,7 @@ use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
 
 use crate::protocol::Protocol;
-use crate::storage::{RemovedNode, RenderNode};
+use crate::storage::{CheckedOutObject, RemovedNode, RenderNode};
 use crate::traits::RenderObject;
 
 use super::removed_nodes::RemovedNodes;
@@ -86,6 +86,42 @@ struct PipelineSlot {
     /// borrowing the owner, so a reader during a frame sees the
     /// presentation's ratio (ADR-0415 §3).
     device_pixel_ratio: Rc<Cell<DevicePixelRatio>>,
+}
+
+/// A render object lent out of its slot with no borrow of the cell held. Dropping it, a panic of
+/// the borrower included, puts the object back and applies `impact`.
+struct Lent<'a> {
+    cell: &'a PipelineCell,
+    id: flui_foundation::RenderId,
+    /// `None` once the object is back, or taken by who puts it back.
+    object: Option<CheckedOutObject>,
+    impact: crate::RenderUpdateImpact,
+}
+
+impl Lent<'_> {
+    fn object(&mut self) -> &mut dyn std::any::Any {
+        self.object
+            .as_mut()
+            .map(CheckedOutObject::as_any_mut)
+            .expect("BUG: a lent render object is held until it goes back")
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        let Some(object) = self.object.take() else {
+            return;
+        };
+        let leftover = self.cell.with_mut(|owner| {
+            let leftover = owner.check_in(self.id, object);
+            if leftover.is_none() && self.impact != crate::RenderUpdateImpact::NONE {
+                owner.apply_render_update_impact(self.id, self.impact);
+            }
+            leftover
+        });
+        // Drop any un-restorable object outside the pipeline borrow.
+        drop(leftover);
+    }
 }
 
 impl PipelineCell {
@@ -322,57 +358,15 @@ impl PipelineCell {
         type_id: std::any::TypeId,
         update: &mut dyn FnMut(&mut dyn std::any::Any) -> crate::RenderUpdateImpact,
     ) -> Option<crate::RenderUpdateImpact> {
-        use crate::RenderUpdateImpact;
-        use crate::storage::CheckedOutObject;
-
-        let checked_out = self.with_mut(|owner| {
-            owner
-                .render_tree
-                .get_mut(id)
-                .and_then(|node| node.checkout_render_object(type_id))
-        })?;
-
-        struct RestoreGuard<'a> {
-            cell: &'a PipelineCell,
-            id: flui_foundation::RenderId,
-            object: Option<CheckedOutObject>,
-            impact: RenderUpdateImpact,
-        }
-
-        impl Drop for RestoreGuard<'_> {
-            fn drop(&mut self) {
-                let Some(object) = self.object.take() else {
-                    return;
-                };
-                let leftover = self.cell.with_mut(|owner| {
-                    let leftover = match owner.render_tree.get_mut(self.id) {
-                        Some(node) => node.restore_render_object(object),
-                        None => Some(object),
-                    };
-                    if leftover.is_none() && self.impact != RenderUpdateImpact::NONE {
-                        owner.apply_render_update_impact(self.id, self.impact);
-                    }
-                    leftover
-                });
-                // Drop any un-restorable object outside the pipeline borrow.
-                drop(leftover);
-            }
-        }
-
-        let mut guard = RestoreGuard {
+        let mut lent = Lent {
             cell: self,
             id,
-            object: Some(checked_out),
-            impact: RenderUpdateImpact::NONE,
+            object: Some(self.check_out(id, type_id)?),
+            impact: crate::RenderUpdateImpact::NONE,
         };
-        let render_object = guard
-            .object
-            .as_mut()
-            .map(CheckedOutObject::as_any_mut)
-            .expect("BUG: the guard holds the object until it drops");
-        let impact = update(render_object);
-        guard.impact = impact;
-        drop(guard);
+        let impact = update(lent.object());
+        lent.impact = impact;
+        drop(lent);
         Some(impact)
     }
 
@@ -423,6 +417,67 @@ impl PipelineCell {
     #[must_use]
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
         let removed = self.with_mut(|owner| owner.take_removed_render_object(id));
+        self.retire_taken(removed)
+    }
+
+    /// Lends the render object at `id` to `release`, as
+    /// [`update_render_object_any`](Self::update_render_object_any) lends it, and then removes it, as
+    /// [`remove_render_object`](Self::remove_render_object) does: the two steps of an unmount, with
+    /// one borrow of this owner between them in place of four. `release` does not run when `id`
+    /// holds no object of the type `type_id` names; the removal runs all the same.
+    ///
+    /// # Panics
+    ///
+    /// As `remove_render_object`. A panic of `release` goes on once the object is back, and
+    /// nothing is removed.
+    #[inline(never)]
+    pub fn release_render_object(
+        &self,
+        id: flui_foundation::RenderId,
+        type_id: std::any::TypeId,
+        release: &mut dyn FnMut(&mut dyn std::any::Any),
+    ) -> usize {
+        let Some(object) = self.check_out(id, type_id) else {
+            return self.remove_render_object(id);
+        };
+        let mut lent = Lent {
+            cell: self,
+            id,
+            object: Some(object),
+            impact: crate::RenderUpdateImpact::NONE,
+        };
+        release(lent.object());
+        let object = lent.object.take();
+        drop(lent);
+        let (leftover, removed) = self.with_mut(|owner| {
+            let leftover = object.and_then(|object| owner.check_in(id, object));
+            (leftover, owner.take_removed_render_object(id))
+        });
+        // Dropped outside the borrow, as the removed ones are.
+        drop(leftover);
+        self.retire_taken(removed)
+    }
+
+    /// Takes the render object at `id` out of its slot, when it is one of `type_id`.
+    fn check_out(
+        &self,
+        id: flui_foundation::RenderId,
+        type_id: std::any::TypeId,
+    ) -> Option<CheckedOutObject> {
+        self.with_mut(|owner| {
+            owner
+                .render_tree
+                .get_mut(id)
+                .and_then(|node| node.checkout_render_object(type_id))
+        })
+    }
+
+    /// [`retire`](Self::retire) for what a removal took, and how many nodes that was. `None` is a
+    /// node an open teardown leaves to its topmost one: nothing left, and nothing is kept.
+    fn retire_taken(&self, removed: Option<RemovedNodes>) -> usize {
+        let Some(removed) = removed else {
+            return 0;
+        };
         let count = removed.count();
         self.retire(removed);
         count

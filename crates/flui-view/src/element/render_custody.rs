@@ -514,6 +514,8 @@ pub(crate) fn unmount<V, A, R>(
 /// The part of [`unmount`] that names neither the view nor the render object,
 /// compiled once (ADR-0405).
 ///
+/// The hook and the removal are one call of the pipeline cell
+/// ([`PipelineCell::release_render_object`](flui_rendering::pipeline::PipelineCell::release_render_object)).
 /// The removal runs the render object's `detach` and destructor. A panic of
 /// one is recorded like the hook's, once the render object is out of the tree:
 /// raised from here, it would leave the element half unmounted, a child of its
@@ -530,7 +532,8 @@ fn unmount_any(
     let Building { core, view_type } = element;
     // The unmount hook runs contained; the element still unmounts.
     let mut caught = FirstPanic::new();
-    if let Some(render_id) = *slot
+    let mut removal = FirstPanic::new();
+    if let Some(render_id) = slot.take()
         && let Some(pipeline_owner) = core.pipeline_owner.as_ref()
     {
         let ctx = RenderObjectContext::new(
@@ -538,13 +541,19 @@ fn unmount_any(
             Some(owner.reactive),
             owner.collects_semantics,
         );
-        // The node is removed below; releasing it schedules no work and runs
-        // with no pipeline borrow held.
-        let _ =
-            pipeline_owner.update_render_object_any(render_id, object_type, &mut |render_object| {
+        // The hook runs with no pipeline borrow held. The removal cascades: what is left of the
+        // subtree comes down with its node. The dirty entries are evicted and the slots freed
+        // here; the render objects wait in the pipeline cell until the frame is out (ADR-0541).
+        removal.contain(|| {
+            pipeline_owner.release_render_object(render_id, object_type, &mut |render_object| {
                 let _ = caught.contain(|| release(&ctx, render_object));
-                RenderUpdateImpact::NONE
             });
+            tracing::debug!(
+                "{}::on_unmount removed render_id={:?}",
+                behavior_name,
+                render_id
+            );
+        });
     }
     let mut record = |caught: FirstPanic, context: &'static str| {
         owner.record_hook_panic(
@@ -558,10 +567,5 @@ fn unmount_any(
         // Recorded, the payload is destroyed under containment.
     };
     record(caught, "unmounting the render object of RenderElement");
-    let render_id = slot.take();
-    let mut removal = FirstPanic::new();
-    removal.contain(|| {
-        super::behavior_commons::remove_render_object_from_tree(core, render_id, behavior_name);
-    });
     record(removal, "removing the render object of RenderElement");
 }

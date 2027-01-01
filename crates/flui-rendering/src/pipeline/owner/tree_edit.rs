@@ -12,7 +12,7 @@ use flui_foundation::{CreationSite, RenderId};
 use crate::{
     RenderUpdateImpact,
     parent_data::ParentData,
-    storage::{ParentEdge, RemovedNode, RenderNode, RenderTree, SubtreeBuffers},
+    storage::{CheckedOutObject, ParentEdge, RemovedNode, RenderNode, RenderTree, SubtreeBuffers},
 };
 
 use super::eviction::{evict_members, evict_records};
@@ -184,23 +184,39 @@ impl PipelineOwner {
     /// wake, after the whole subtree has left the tree: a panicking hook keeps
     /// no node in it.
     pub fn remove_render_object(&mut self, id: RenderId) -> usize {
-        let removed = self.take_removed_render_object(id);
+        let Some(removed) = self.take_removed_render_object(id) else {
+            return 0;
+        };
         let count = removed.count();
         let room = removed.destroy();
         self.keep_removal_room(room);
         count
     }
 
+    /// Puts a render object lent out of the node `id` back, or hands it back
+    /// when the node is gone.
+    pub(super) fn check_in(
+        &mut self,
+        id: RenderId,
+        object: CheckedOutObject,
+    ) -> Option<CheckedOutObject> {
+        match self.render_tree.get_mut(id) {
+            Some(node) => node.restore_render_object(object),
+            None => Some(object),
+        }
+    }
+
     /// Steps 1 to 5 of [`remove_render_object`](Self::remove_render_object):
     /// the nodes leave the tree, and the caller destroys them, outside the
-    /// borrow of this owner where it has one.
-    pub(super) fn take_removed_render_object(&mut self, id: RenderId) -> RemovedNodes {
+    /// borrow of this owner where it has one. `None` is a node the open
+    /// teardown takes out with its parent.
+    pub(super) fn take_removed_render_object(&mut self, id: RenderId) -> Option<RemovedNodes> {
         if self.teardown_takes(id) {
-            return RemovedNodes::default();
+            return None;
         }
         let mut removed = self.start_removal();
         self.remove_into(id, &mut removed);
-        removed
+        Some(removed)
     }
 
     /// A removal that has taken nothing yet, in the kept buffer.

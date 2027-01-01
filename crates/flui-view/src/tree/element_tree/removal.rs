@@ -66,6 +66,17 @@ impl RemovalScratch {
     }
 }
 
+/// The steps of an unmount that run an application's code before the element leaves the tree, in
+/// their order: each runs once, whatever the one before it did.
+#[derive(Clone, Copy)]
+enum UnmountStep {
+    ReleaseReads,
+    Unmount,
+    RunHooks,
+    Announce,
+    Done,
+}
+
 impl ElementTree {
     /// Run the unmount hooks `id`'s state registered, right after its
     /// `dispose`; the first panic among them is recorded as the element's
@@ -298,17 +309,44 @@ impl ElementTree {
     ) -> bool {
         // Drops any stale `did_change_dependencies` flag as well: the dependent
         // leaves the tree before its rebuild ever runs.
-        failure.contain(|| Self::release_reads(id, owner));
-        failure.contain(|| self.nodes[index].element_mut().unmount(owner));
-        failure.contain(|| self.run_unmount_hooks(index, id, owner));
-        if announce {
-            // ADR-0040: `Element::unmount` ran and the slot is about to free.
-            failure.contain(|| {
-                crate::owner::emit_observation(owner.tree_observer, |o| {
-                    o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
-                });
-            });
-        }
+        //
+        // One containment for the four steps, entered again after a step that panics: nearly
+        // every element passes through once.
+        let mut next = UnmountStep::ReleaseReads;
+        while failure
+            .contain(|| {
+                loop {
+                    // Moved on before the step runs, so that one that panics is not run again.
+                    match next {
+                        UnmountStep::ReleaseReads => {
+                            next = UnmountStep::Unmount;
+                            Self::release_reads(id, owner);
+                        }
+                        UnmountStep::Unmount => {
+                            next = UnmountStep::RunHooks;
+                            self.nodes[index].element_mut().unmount(owner);
+                        }
+                        UnmountStep::RunHooks => {
+                            next = UnmountStep::Announce;
+                            self.run_unmount_hooks(index, id, owner);
+                        }
+                        UnmountStep::Announce => {
+                            next = UnmountStep::Done;
+                            if announce {
+                                // ADR-0040: `Element::unmount` ran and the slot is about to free.
+                                crate::owner::emit_observation(owner.tree_observer, |o| {
+                                    o.element_unmounted(
+                                        &flui_foundation::observe::ElementUnmounted::new(id),
+                                    );
+                                });
+                            }
+                        }
+                        UnmountStep::Done => return,
+                    }
+                }
+            })
+            .is_none()
+        {}
 
         let mut node = self
             .nodes

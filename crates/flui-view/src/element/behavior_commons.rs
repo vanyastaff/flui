@@ -30,7 +30,6 @@
 
 use std::any::TypeId;
 
-use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
 
 use super::{
@@ -292,38 +291,6 @@ where
     let child = crate::view::ChildViews::shared(child_view);
     finish_child_views(core.state(), behavior_name);
     child
-}
-
-// ============================================================================
-// RenderBehavior helpers
-// ============================================================================
-
-/// The removal half of `render_custody::unmount`: remove the associated
-/// `RenderObject` from the `RenderTree`. No-op if the behavior never
-/// got a `RenderId` (e.g. unmount before mount with no `PipelineOwner`).
-#[inline(never)]
-pub(crate) fn remove_render_object_from_tree(
-    core: &CoreState,
-    render_id: Option<RenderId>,
-    behavior_name: &'static str,
-) {
-    if let Some(render_id) = render_id
-        && let Some(pipeline_owner) = core.pipeline_owner.as_ref()
-    {
-        // `remove_render_object` cascades; the non-cascading primitive is
-        // `RenderTree::remove_shallow`. Element unmount wants the cascade —
-        // when a parent element unmounts, all descendant render objects must
-        // come down with it.
-
-        // The dirty entries are evicted and the slots freed here; the render objects wait
-        // in the pipeline cell until the frame is out (ADR-0541).
-        let _removed = pipeline_owner.remove_render_object(render_id);
-        tracing::debug!(
-            "{}::on_unmount removed render_id={:?}",
-            behavior_name,
-            render_id
-        );
-    }
 }
 
 // ============================================================================
