@@ -1251,6 +1251,18 @@ fn installed_frame_driver_contract() {
                 unfinished_installation_closes_its_native_window as fn(),
             ),
             (
+                "a_refused_window_closes_as_one_no_longer_installing",
+                a_refused_window_closes_as_one_no_longer_installing,
+            ),
+            (
+                "a_host_torn_down_answers_the_installation_in_its_queue",
+                a_host_torn_down_answers_the_installation_in_its_queue,
+            ),
+            (
+                "an_installation_dropped_with_no_step_run_is_answered",
+                an_installation_dropped_with_no_step_run_is_answered,
+            ),
+            (
                 "unpublished_window_retires_native_resources_independently",
                 unpublished_window_retires_native_resources_independently as fn(),
             ),
@@ -3027,6 +3039,111 @@ fn unfinished_installation_closes_its_native_window() {
             );
         }
         drop(window);
+    }
+}
+
+fn installing() -> bool {
+    super::super::host::APP_RUNTIME.with(|slot| slot.borrow().installed_host.has_pending_installs())
+}
+
+/// The platform asks whether the application may exit as the refused window closes. It asks once,
+/// so the window may not count as still being installed by then.
+fn a_refused_window_closes_as_one_no_longer_installing() {
+    let _clear = OwnerHostClearGuard::arm();
+    let outer = installed_runtime();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (queued, closing) = (Rc::clone(&asked), Rc::clone(&asked));
+    let installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
+        UiRuntime::for_test(),
+        crate::app::window_test_support::headless_test_window(),
+    );
+    installation.on_close(move || closing.borrow_mut().push(("closes", installing())));
+    dispatch_platform_ui_runtime(
+        outer,
+        RuntimeTask::TestCallback(Box::new(move |_| {
+            let receipt = installation.submit();
+            // Read outside: the owner contains a panic of this callback.
+            queued.borrow_mut().push(("queued", installing()));
+            drop(receipt);
+        })),
+    )
+    .expect("drain the cancelled installation");
+    assert_eq!(*asked.borrow(), [("queued", true), ("closes", false)]);
+}
+
+fn a_host_torn_down_answers_the_installation_in_its_queue() {
+    use super::super::installed_host::InstallError;
+    use flui_runtime::owner::PublicationError;
+
+    let _clear = OwnerHostClearGuard::arm();
+    let outer = installed_runtime();
+    let waiting = Rc::new(RefCell::new(None));
+    let admitted = Rc::clone(&waiting);
+    let installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
+        UiRuntime::for_test(),
+        crate::app::window_test_support::headless_test_window(),
+    );
+    dispatch_platform_ui_runtime(
+        outer,
+        RuntimeTask::TestCallback(Box::new(move |_| {
+            let receipt = installation.submit();
+            let queued = receipt.outcome().is_none();
+            *admitted.borrow_mut() = Some((receipt, queued));
+            teardown_platform_ui_runtime();
+        })),
+    )
+    .expect("the callback is delivered");
+    let (receipt, queued) = waiting.borrow_mut().take().expect("admitted");
+    assert!(queued, "it waits behind the callback");
+    assert!(
+        matches!(
+            receipt.outcome(),
+            Some(Err(InstallError::Logical(PublicationError::Closed)))
+        ),
+        "{:?}",
+        receipt.outcome()
+    );
+}
+
+/// An unwind drops a half or a receipt with no step run. Whoever waits is answered before the
+/// window closes, and the window is off the list by then.
+fn an_installation_dropped_with_no_step_run_is_answered() {
+    use super::super::installed_host::{InstallError, SplitInstall};
+    use flui_runtime::owner::{NativeInstall, RecoveryState};
+
+    for committed in [false, true] {
+        let _clear = OwnerHostClearGuard::arm();
+        let _outer = installed_runtime();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let closing = Rc::clone(&asked);
+        let installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
+            UiRuntime::for_test(),
+            crate::app::window_test_support::headless_test_window(),
+        );
+        installation.on_close(move || closing.borrow_mut().push(installing()));
+        let SplitInstall {
+            prepared,
+            native,
+            receipt,
+        } = installation.split();
+        assert!(installing());
+        assert!(receipt.outcome().is_none());
+        if committed {
+            let published = Box::new(native).commit(prepared, RecoveryState::Healthy);
+            drop(published.expect("an open host publishes it"));
+        } else {
+            drop(native);
+            drop(prepared);
+        }
+        assert!(
+            matches!(
+                receipt.outcome(),
+                Some(Err(InstallError::InitializationFailed))
+            ),
+            "committed={committed}: {:?}",
+            receipt.outcome()
+        );
+        assert_eq!(*asked.borrow(), [false], "committed={committed}");
     }
 }
 

@@ -115,48 +115,12 @@ impl OwnerHost {
 mod tests {
     use std::{rc::Rc, sync::Arc};
 
-    use flui_foundation::{PresentationAddress, UiRuntimeId, geometry::WindowMetrics};
     use flui_platform::SystemPreferences;
 
     use super::SystemPreferencesSnapshot;
-    use crate::owner::{
-        DispatchError, InitializationOutcome, InstallInitialization, InstallToken, OwnerEffects,
-        OwnerHost, RecoveryState,
-    };
+    use crate::owner::{DispatchError, OwnerHost};
+    use crate::testing::ScriptedHost;
     use crate::ui_runtime::UiRuntime;
-
-    /// A host with no native side, to which nothing is ever installed or drawn.
-    struct Effects;
-
-    impl OwnerEffects for Effects {
-        fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-        fn runtimes_stopped(&self, _: RecoveryState) {}
-        fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-        fn commit_install(
-            &self,
-            _: InstallToken,
-            _: RecoveryState,
-        ) -> Option<InstallInitialization> {
-            unreachable!("no install is pending")
-        }
-        fn finish_install(
-            &self,
-            _: PresentationAddress,
-            _: InitializationOutcome,
-            _: RecoveryState,
-        ) {
-        }
-        fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
-            unreachable!("no install is pending")
-        }
-        fn resize_surface(&self, _: PresentationAddress, _: WindowMetrics) {}
-        fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
-        fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-        fn after_turn(&self, _: RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            true
-        }
-    }
 
     fn text_scale(scale: f64) -> SystemPreferences {
         SystemPreferences::default()
@@ -185,7 +149,9 @@ mod tests {
             });
         }
         assert!(
-            owner.update_preferences(text_scale(2.0), &Effects).is_ok(),
+            owner
+                .update_preferences(text_scale(2.0), &ScriptedHost::new())
+                .is_ok(),
             "the last revision is still issued"
         );
         let accepted = owner
@@ -195,7 +161,7 @@ mod tests {
         assert_eq!(accepted.revision, u64::MAX);
         for offered in [text_scale(3.0), SystemPreferences::default()] {
             assert_eq!(
-                owner.update_preferences(offered, &Effects),
+                owner.update_preferences(offered, &ScriptedHost::new()),
                 Err(DispatchError::PreferenceRevisionExhausted),
                 "a revision past the last must be refused, never reissued or saturated"
             );

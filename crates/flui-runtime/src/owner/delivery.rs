@@ -9,8 +9,8 @@ use crate::ui_runtime::popups::OpenPopups;
 
 use super::text_sizing::{AnsweringDelivery, FrameRun};
 use super::{
-    DeliveryClaim, InstallToken, OwnerCore, OwnerHost, OwnerWork, PublicationError, RecoveryState,
-    Residence, RetiredRuntime, RuntimeWork, retire_value, retire_work,
+    DeliveryClaim, OwnerCore, OwnerHost, OwnerWork, PublicationError, RecoveryState, Residence,
+    RetiredRuntime, RuntimeWork, retire_value, retire_work,
 };
 
 /// Native work borrowed for one owner delivery, never stored in the registry.
@@ -24,21 +24,6 @@ pub trait OwnerEffects {
     /// Active driver leases retain resources until return; bindings from another
     /// host incarnation must remain untouched. Called once for host shutdown.
     fn retire_host(&self, presentations: &[PresentationAddress], recovery: RecoveryState);
-    /// Take the complete native bundle and attempt its pure joint publication.
-    fn commit_install(
-        &self,
-        token: InstallToken,
-        recovery: RecoveryState,
-    ) -> Option<super::InstallInitialization>;
-    /// Settle the native installation after initial observations and lease return.
-    fn finish_install(
-        &self,
-        address: PresentationAddress,
-        outcome: super::InitializationOutcome,
-        recovery: RecoveryState,
-    );
-    /// Remove and retire an unpublished native bundle after shutdown.
-    fn cancel_install(&self, token: InstallToken, recovery: RecoveryState);
     /// Apply native surface metrics before the addressed logical metrics change.
     fn resize_surface(
         &self,
@@ -49,11 +34,8 @@ pub trait OwnerEffects {
     fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime);
     /// Give `runtime` its turn without a frame
     /// ([`RuntimeOperation::Background`](super::RuntimeOperation::Background)).
-    /// A host whose drivers have work of their own in such a turn overrides it
-    /// and runs the pump in it.
-    fn background(&self, _id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
-        runtime.pump_background();
-    }
+    /// The host runs [`UiRuntime::pump_background`] in it, with the work its drivers have.
+    fn background(&self, id: UiRuntimeId, runtime: &mut UiRuntime);
     /// Withdraw native routing and retire resources before terminal UI callbacks.
     fn retire_presentation(
         &self,
@@ -67,16 +49,12 @@ pub trait OwnerEffects {
     fn text_sizing(
         &self,
         frontier: super::TextSizingFrontier,
-        _recovery: RecoveryState,
-    ) -> Option<super::TextSizingFrontier> {
-        Some(frontier)
-    }
+        recovery: RecoveryState,
+    ) -> Option<super::TextSizingFrontier>;
     /// Whether this host acts on a presentation's demand for its display's
-    /// highest refresh rate. Off by default: a host that answers `false` is
-    /// never told, and its runtimes arm no hold and report no hold deadline.
-    fn tracks_frame_rate_demand(&self) -> bool {
-        false
-    }
+    /// highest refresh rate. A host that answers `false` is never told, and its
+    /// runtimes arm no hold and report no hold deadline.
+    fn tracks_frame_rate_demand(&self) -> bool;
     /// A presentation's demand for its display's highest refresh rate changed.
     ///
     /// Delivered after the runtime that decided it has returned to the owner,
@@ -86,10 +64,9 @@ pub trait OwnerEffects {
     /// change into a request to the presentation's window.
     fn frame_rate_demand_changed(
         &self,
-        _address: PresentationAddress,
-        _demand: crate::frame_rate_demand::FrameRateDemand,
-    ) {
-    }
+        address: PresentationAddress,
+        demand: crate::frame_rate_demand::FrameRateDemand,
+    );
     /// Request another owner opportunity without fabricating a frame delivery.
     fn request_continuation(&self) -> bool;
 }
@@ -343,11 +320,11 @@ impl OwnerHost {
         });
         for work in queued {
             match work {
-                OwnerWork::CommitInstall(token) => {
-                    // cancel_install host code runs contained so the rest are cancelled.
+                OwnerWork::Install(install) => {
+                    // A cancelled installation runs contained so the rest are cancelled.
                     let recovery = RecoveryState::current(&first_failure);
                     first_failure.contain(|| {
-                        effects.cancel_install(token, recovery);
+                        install.cancel(recovery);
                     });
                 }
                 work @ (OwnerWork::Runtime(_) | OwnerWork::StopRuntimes) => {
@@ -778,15 +755,15 @@ impl OwnerCore {
                     completing_stop |= first.is_held();
                     first
                 }
-                OwnerWork::CommitInstall(token) => {
+                OwnerWork::Install(install) => {
                     self.state.borrow_mut().claim = DeliveryClaim::Completing;
-                    // commit_install host code runs contained so the first failure is kept.
+                    // An installation's commit runs contained so the first failure is kept.
                     let mut commit_failure = FirstPanic::new();
                     let recovery = RecoveryState::current(&first_failure);
-                    match commit_failure.contain(|| effects.commit_install(token, recovery)) {
+                    match commit_failure.contain(|| install.commit(recovery)) {
                         None => commit_failure,
                         Some(None) => FirstPanic::new(),
-                        Some(Some(initial)) => {
+                        Some(Some(super::CommittedInstall { initial, receipt })) => {
                             self.state.borrow_mut().claim = DeliveryClaim::Executing;
                             let address = initial.address;
                             let work = RuntimeWork::Initialize(initial);
@@ -849,9 +826,9 @@ impl OwnerCore {
                             } else {
                                 RecoveryState::current(&first_failure)
                             };
-                            // finish_install host code runs contained so the lease is returned.
+                            // Its receipt is settled contained so the lease is returned.
                             first.contain(|| {
-                                effects.finish_install(address, outcome, recovery);
+                                receipt.finish(outcome, recovery);
                             });
                             // Its window is asked once installed: a failed one is retired.
                             if outcome == super::InitializationOutcome::Ready {

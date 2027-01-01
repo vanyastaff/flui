@@ -23,10 +23,12 @@ fn applied_after_pending(updates: &[Option<WindowDisplay>]) -> Option<WindowDisp
     let (owner, address, effects) = crate::owner_input::fixture(true);
     let frame = owner.frame_dispatcher(address).expect("frame");
     {
-        let _callback = owner.begin_callback(&effects).expect("native callback");
+        let _callback = owner
+            .begin_callback(&effects.host)
+            .expect("native callback");
         for _ in 0..32 {
             frame
-                .deliver(crate::VSYNC, &effects)
+                .deliver(crate::VSYNC, &effects.host)
                 .expect("consume callback budget");
         }
         for update in updates {
@@ -34,12 +36,12 @@ fn applied_after_pending(updates: &[Option<WindowDisplay>]) -> Option<WindowDisp
                 .input
                 .observe(
                     WindowObservation::Display(DisplayUpdate::new(*update)),
-                    &effects,
+                    &effects.host,
                 )
                 .expect("admit a pending display update");
         }
     }
-    owner.continue_work(&effects);
+    owner.continue_work(&effects.host);
     let seen = Rc::new(Cell::new(None));
     let observed = Rc::clone(&seen);
     effects
@@ -48,10 +50,10 @@ fn applied_after_pending(updates: &[Option<WindowDisplay>]) -> Option<WindowDisp
             Box::new(move |runtime| {
                 observed.set(Some(runtime.window_display(address.presentation_id)));
             }),
-            &effects,
+            &effects.host,
         )
         .expect("read the presentation");
-    owner.shutdown(&effects);
+    owner.shutdown(&effects.host);
     seen.get().expect("the presentation was read")
 }
 

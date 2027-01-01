@@ -789,7 +789,7 @@ here is where the code keeps it.
   window being installed at most `MAX_HELD_PER_WINDOW`. Its `Debug` prints counts, never a URL.
 - Every URL that enters a window before its installation commits is on loan: `OpenedLoan`, a guard
   `build_lending_ui_runtime` returns and the runner hands to its `WindowInstall`
-  (`lend_opened`); `finish_install` adds the URLs it opens as the installation becomes ready
+  (`lend_opened`); `WindowReceipt::finish` adds the URLs it opens as the installation becomes ready
   (`lend_to_installing`). `InstallationWindow::publish` commits it; any other end drops the
   `InstallationWindow` (`OpenedLoan::window_closed` when the window was closed) or the guard,
   before the installation is prepared. The drop only moves the URLs into `OpenRouting::returned`
@@ -797,7 +797,7 @@ here is where the code keeps it.
   `ready`), on every runner, from any borrow of the loop's state (no window needed): no log line,
   no route, no navigation, so it is safe in an unwinding destructor. A loan whose navigation
   panicked (`OpenedLoan::open_each`) ends as that panic, and its URLs are refused for it. Nothing
-  infers a loan from the registry; `finish_install` lends only its own presentation's URLs and
+  infers a loan from the registry; `WindowReceipt::finish` lends only its own presentation's URLs and
   navigates no other window.
 - `destination` is the one authority: the routing step, the loans (`open_held_in`,
   `lend_to_installing`) and the reopen ask it. A URL for the application goes to the main window

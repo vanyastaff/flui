@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use flui_foundation::PresentationAddress;
 use flui_runtime::owner::{
-    Delivery, DispatchError, FrameDispatcher, OwnerEffects, OwnerHost, PreparedInstall,
-    PublicationError, RuntimeDispatcher, RuntimeOperation,
+    Delivery, DispatchError, OwnerHost, PublicationError, RecoveryState, RuntimeOperation,
 };
+use flui_runtime::testing::{HostCall, ScriptedHost};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::prelude::*;
 
@@ -19,99 +19,38 @@ fn install(owner: &OwnerHost, runtime: UiRuntime) -> PresentationAddress {
 }
 
 fn shared_preparation_survives_checkout_and_publishes_after_return() {
-    struct Effects {
-        owner: OwnerHost,
-        pending: RefCell<Option<PreparedInstall>>,
-        published: Cell<Option<PresentationAddress>>,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
-            assert_eq!(runtime.id(), address.ui_runtime_id);
-            let prepared = self
-                .owner
-                .prepare_presentation(address, window())
-                .expect("assembly capabilities survive checkout");
-            let refused = self
-                .owner
-                .publication(prepared)
-                .expect_err("lease is active");
-            assert_eq!(refused.error, PublicationError::Busy);
-            self.pending.replace(Some(refused.prepared));
-        }
-
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {
-            let pending = self.pending.take().expect("complete proposal retained");
-            let address = self
-                .owner
-                .publication(pending)
-                .expect("lease returned")
-                .commit();
-            self.published.set(Some(address));
-        }
-
-        fn request_continuation(&self) -> bool {
-            panic!("no work remains");
-        }
-    }
     let owner = OwnerHost::new();
     let primary = install(&owner, runtime());
-    let effects = Effects {
-        owner: owner.clone(),
-        pending: RefCell::new(None),
-        published: Cell::new(None),
+    let published = Rc::new(Cell::new(None));
+    let host = {
+        let pending = Rc::new(RefCell::new(None));
+        let (preparing, publishing) = (owner.clone(), owner.clone());
+        let (kept, published) = (Rc::clone(&pending), Rc::clone(&published));
+        ScriptedHost::new()
+            .on_frame(move |_, address, runtime| {
+                assert_eq!(runtime.id(), address.ui_runtime_id);
+                let prepared = preparing
+                    .prepare_presentation(address, window())
+                    .expect("assembly capabilities survive checkout");
+                let refused = preparing
+                    .publication(prepared)
+                    .expect_err("lease is active");
+                assert_eq!(refused.error, PublicationError::Busy);
+                kept.replace(Some(refused.prepared));
+            })
+            .after_turn(move |_, _| {
+                let pending = pending.take().expect("complete proposal retained");
+                let permit = publishing.publication(pending).expect("lease returned");
+                published.set(Some(permit.commit()));
+            })
     };
     owner
         .frame_dispatcher(primary)
         .expect("frame authority")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("drive");
-    let sibling = effects.published.get().expect("sibling published");
+    assert_eq!(host.continuations(), 0, "no work remains");
+    let sibling = published.get().expect("sibling published");
     assert_eq!(primary.ui_runtime_id, sibling.ui_runtime_id);
     assert_ne!(primary.presentation_id, sibling.presentation_id);
     owner
@@ -126,92 +65,6 @@ fn shutdown_withdraws_admission_before_leased_runtime_retires() {
             self.0.set(self.0.get() + 1);
         }
     }
-    struct Effects {
-        owner: OwnerHost,
-        dispatcher: FrameDispatcher,
-        retired: Rc<Cell<usize>>,
-        completed: Cell<bool>,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {
-            let phase = self
-                .owner
-                .phase()
-                .expect("active phase")
-                .expect("leased runtime");
-            self.owner.shutdown(self);
-            assert_eq!(self.owner.runtime_count(), 0);
-            assert_eq!(self.owner.runtime_ids().expect("closed membership"), []);
-            assert_eq!(
-                self.owner.phase(),
-                Ok(Some(phase)),
-                "retiring frame remains visible to the platform fence"
-            );
-            assert_eq!(self.owner.next_wake(), Err(DispatchError::Busy));
-            assert_eq!(
-                self.dispatcher.deliver(crate::VSYNC, self),
-                Err(DispatchError::Closed)
-            );
-            assert_eq!(
-                self.retired.get(),
-                0,
-                "frame still owns the checked-out runtime"
-            );
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {
-            assert_eq!(self.retired.get(), 1, "lease retired before completion");
-            self.completed.set(true);
-        }
-        fn request_continuation(&self) -> bool {
-            panic!("shutdown leaves no deliverable work");
-        }
-    }
     let owner = OwnerHost::new();
     let runtime = runtime();
     let retired = Rc::new(Cell::new(0));
@@ -223,98 +76,57 @@ fn shutdown_withdraws_admission_before_leased_runtime_retires() {
         .expect("capture admitted");
     let address = install(&owner, runtime);
     let dispatcher = owner.frame_dispatcher(address).expect("frame authority");
-    let effects = Effects {
-        owner: owner.clone(),
-        dispatcher: dispatcher.clone(),
-        retired,
-        completed: Cell::new(false),
+    let host = {
+        let (owner, frames) = (owner.clone(), dispatcher.clone());
+        let leased = Rc::clone(&retired);
+        ScriptedHost::new()
+            .on_frame(move |host, _, _| {
+                let phase = owner
+                    .phase()
+                    .expect("active phase")
+                    .expect("leased runtime");
+                owner.shutdown(host);
+                assert_eq!(owner.runtime_count(), 0);
+                assert_eq!(owner.runtime_ids().expect("closed membership"), []);
+                assert_eq!(
+                    owner.phase(),
+                    Ok(Some(phase)),
+                    "retiring frame remains visible to the platform fence"
+                );
+                assert_eq!(owner.next_wake(), Err(DispatchError::Busy));
+                assert_eq!(
+                    frames.deliver(crate::VSYNC, host),
+                    Err(DispatchError::Closed)
+                );
+                assert_eq!(leased.get(), 0, "frame still owns the checked-out runtime");
+                host.mark("frame returned");
+            })
+            .after_turn(move |_, _| {
+                assert_eq!(retired.get(), 1, "lease retired before completion");
+            })
     };
     assert_eq!(
-        dispatcher.deliver(crate::VSYNC, &effects),
+        dispatcher.deliver(crate::VSYNC, &host),
         Ok(Delivery::Driven)
     );
-    assert!(effects.completed.get());
+    assert_eq!(
+        host.calls(),
+        [
+            HostCall::Frame(address),
+            HostCall::RetireHost(vec![address], RecoveryState::Healthy),
+            HostCall::Mark("frame returned"),
+            HostCall::AfterTurn(RecoveryState::Healthy),
+        ]
+    );
     assert_eq!(owner.runtime_count(), 0);
     assert_eq!(owner.phase(), Ok(None));
     assert_eq!(
-        dispatcher.deliver(crate::VSYNC, &effects),
+        dispatcher.deliver(crate::VSYNC, &host),
         Err(DispatchError::Closed)
     );
 }
 
 fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
-    struct Effects {
-        first: FrameDispatcher,
-        second: FrameDispatcher,
-        delivered: RefCell<Vec<PresentationAddress>>,
-        requests: Cell<usize>,
-        fail: Cell<bool>,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
-            assert_eq!(address.ui_runtime_id, runtime.id());
-            self.delivered.borrow_mut().push(address);
-            if self.fail.replace(false) {
-                assert_eq!(
-                    self.second.deliver(crate::VSYNC, self),
-                    Ok(Delivery::Queued)
-                );
-                assert_eq!(self.first.deliver(crate::VSYNC, self), Ok(Delivery::Queued));
-                panic!("frame failed");
-            }
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            self.requests.set(self.requests.get() + 1);
-            false
-        }
-    }
     let owner = OwnerHost::new();
     let failures = Rc::new(RefCell::new(Vec::new()));
     let reports = Rc::clone(&failures);
@@ -330,17 +142,25 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
     ));
     let first = install(&owner, first_runtime);
     let second = install(&owner, runtime());
-    let effects = Effects {
-        first: owner.frame_dispatcher(first).expect("first"),
-        second: owner.frame_dispatcher(second).expect("second"),
-        delivered: RefCell::new(Vec::new()),
-        requests: Cell::new(0),
-        fail: Cell::new(true),
+    let frames = [first, second].map(|address| owner.frame_dispatcher(address).expect("frames"));
+    let host = {
+        let frames = frames.clone();
+        ScriptedHost::new().on_frame(move |host, address, runtime| {
+            if runtime.id() != address.ui_runtime_id {
+                host.mark("drawn by the other runtime");
+            }
+            if host.frames().len() == 1 {
+                for again in [&frames[1], &frames[0]] {
+                    assert_eq!(again.deliver(crate::VSYNC, host), Ok(Delivery::Queued));
+                }
+                panic!("frame failed");
+            }
+        })
     };
     // ADR-0258 §1: the frame's panic is contained, not resumed, and the FIFO
     // tail queued behind it runs in the same turn.
     assert_eq!(
-        effects.first.deliver(crate::VSYNC, &effects),
+        frames[0].deliver(crate::VSYNC, &host),
         Ok(Delivery::Driven),
         "a contained frame panic does not leave the delivery"
     );
@@ -349,10 +169,11 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
         [first],
         "the production owner boundary reports its contained failure exactly once"
     );
-    assert_eq!(*effects.delivered.borrow(), [first, second, first]);
-    owner.continue_work(&effects);
+    assert_eq!(host.frames(), [first, second, first]);
+    assert_eq!(host.marks(), [""; 0]);
+    owner.continue_work(&host);
     assert_eq!(
-        *effects.delivered.borrow(),
+        host.frames(),
         [first, second, first],
         "nothing is left over for the next opportunity"
     );
@@ -362,55 +183,6 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
 /// (the next listener still runs) and reaches the UI runtime's failure report
 /// as one contained callback panic, with its own message.
 fn listener_panic_reaches_the_realm_report() {
-    struct Effects {
-        notifier: flui_foundation::ChangeNotifier,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {
-            self.notifier.notify_listeners();
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            false
-        }
-    }
-
     let owner = OwnerHost::new();
     let reports = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&reports);
@@ -433,12 +205,12 @@ fn listener_panic_reaches_the_realm_report() {
     let _failing = notifier.listen(Rc::new(|| panic!("listener failed")));
     let counted = Rc::clone(&later);
     let _counted = notifier.listen(Rc::new(move || counted.set(counted.get() + 1)));
-    let effects = Effects { notifier };
+    let host = ScriptedHost::new().on_frame(move |_, _, _| notifier.notify_listeners());
     let dispatcher = owner.frame_dispatcher(address).expect("dispatcher");
 
     // ADR-0258 §1: the owner turn contains the panic instead of unwinding.
     dispatcher
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("frame admitted");
 
     assert_eq!(later.get(), 1, "the round finished: the next listener ran");
@@ -450,107 +222,41 @@ fn listener_panic_reaches_the_realm_report() {
 }
 
 fn bounded_opportunities_preserve_every_frame_when_waking_fails() {
-    struct Effects {
-        owner: OwnerHost,
-        first: FrameDispatcher,
-        second: FrameDispatcher,
-        delivered: RefCell<Vec<PresentationAddress>>,
-        seeded: Cell<bool>,
-        requests: Cell<usize>,
-        wake: Result<bool, &'static str>,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, address: PresentationAddress, _: &mut UiRuntime) {
-            self.delivered.borrow_mut().push(address);
-            if !self.seeded.replace(true) {
-                for index in 1..80 {
-                    let target = if index % 2 == 0 {
-                        &self.first
-                    } else {
-                        &self.second
-                    };
-                    assert_eq!(target.deliver(crate::VSYNC, self), Ok(Delivery::Queued));
-                }
-            }
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            self.requests.set(self.requests.get() + 1);
-            self.owner.continue_work(self);
-            match self.wake {
-                Ok(posted) => posted,
-                Err(message) => std::panic::panic_any(message),
-            }
-        }
-    }
     for wake in [Ok(true), Ok(false), Err("wake failed")] {
         let owner = OwnerHost::new();
         let first = install(&owner, runtime());
         let second = install(&owner, runtime());
-        let effects = Effects {
-            owner: owner.clone(),
-            first: owner.frame_dispatcher(first).expect("first"),
-            second: owner.frame_dispatcher(second).expect("second"),
-            delivered: RefCell::new(Vec::new()),
-            seeded: Cell::new(false),
-            requests: Cell::new(0),
-            wake,
+        let frames =
+            [first, second].map(|address| owner.frame_dispatcher(address).expect("frames"));
+        let host = {
+            let (owner, frames) = (owner.clone(), frames.clone());
+            ScriptedHost::new()
+                .on_frame(move |host, _, _| {
+                    if host.frames().len() == 1 {
+                        for index in 1..80 {
+                            assert_eq!(
+                                frames[index % 2].deliver(crate::VSYNC, host),
+                                Ok(Delivery::Queued)
+                            );
+                        }
+                    }
+                })
+                .on_request_continuation(move |host| {
+                    owner.continue_work(host);
+                    match wake {
+                        Ok(posted) => posted,
+                        Err(message) => std::panic::panic_any(message),
+                    }
+                })
         };
         for expected_count in [32, 64, 80] {
             let result = flui_foundation::panic::catch(|| {
                 if expected_count == 32 {
-                    effects
-                        .first
-                        .deliver(crate::VSYNC, &effects)
+                    frames[0]
+                        .deliver(crate::VSYNC, &host)
                         .expect("initial frame");
                 } else {
-                    owner.continue_work(&effects);
+                    owner.continue_work(&host);
                 }
             });
             if wake.is_err() && expected_count != 80 {
@@ -567,101 +273,42 @@ fn bounded_opportunities_preserve_every_frame_when_waking_fails() {
             let expected: Vec<_> = (0..expected_count)
                 .map(|index| if index % 2 == 0 { first } else { second })
                 .collect();
-            assert_eq!(*effects.delivered.borrow(), expected);
+            assert_eq!(host.frames(), expected);
         }
-        assert_eq!(effects.requests.get(), 2);
-        owner.continue_work(&effects);
-        assert_eq!(effects.delivered.borrow().len(), 80);
-        assert_eq!(effects.requests.get(), 2);
+        assert_eq!(host.continuations(), 2);
+        owner.continue_work(&host);
+        assert_eq!(host.frames().len(), 80);
+        assert_eq!(host.continuations(), 2);
     }
 }
 
 fn nested_native_callbacks_share_one_delivery_budget() {
-    struct Effects<'a> {
-        owner: &'a OwnerHost,
-        delivered: RefCell<Vec<PresentationAddress>>,
-        requests: Cell<usize>,
-    }
-    impl OwnerEffects for Effects<'_> {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, address: PresentationAddress, _: &mut UiRuntime) {
-            assert!(!self.owner.drives_now(), "an operation runs");
-            self.delivered.borrow_mut().push(address);
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            self.requests.set(self.requests.get() + 1);
-            true
-        }
-    }
     let owner = OwnerHost::new();
     let first = install(&owner, runtime());
     let second = install(&owner, runtime());
     let first_driver = owner.frame_dispatcher(first).expect("first");
     let second_driver = owner.frame_dispatcher(second).expect("second");
-    let effects = Effects {
-        owner: &owner,
-        delivered: RefCell::new(Vec::new()),
-        requests: Cell::new(0),
+    let host = {
+        let owner = owner.clone();
+        ScriptedHost::new().on_frame(move |host, _, _| {
+            if owner.drives_now() {
+                host.mark("drives inside an operation");
+            }
+        })
     };
     {
         assert!(!owner.drives_now(), "no callback runs");
-        let outer = owner.begin_callback(&effects).expect("native callback");
+        let outer = owner.begin_callback(&host).expect("native callback");
         assert!(!outer.resumes_carried_work());
         assert!(owner.drives_now());
         for _ in 0..20 {
             assert_eq!(
-                first_driver.deliver(crate::VSYNC, &effects),
+                first_driver.deliver(crate::VSYNC, &host),
                 Ok(Delivery::Driven)
             );
         }
         {
-            let nested = owner.begin_callback(&effects).expect("nested callback");
+            let nested = owner.begin_callback(&host).expect("nested callback");
             assert!(!nested.resumes_carried_work());
             for index in 0..20 {
                 let expected = if index < 12 {
@@ -670,129 +317,84 @@ fn nested_native_callbacks_share_one_delivery_budget() {
                     Delivery::Queued
                 };
                 assert_eq!(owner.drives_now(), expected == Delivery::Driven);
-                assert_eq!(second_driver.deliver(crate::VSYNC, &effects), Ok(expected));
+                assert_eq!(second_driver.deliver(crate::VSYNC, &host), Ok(expected));
             }
         }
-        assert_eq!(effects.delivered.borrow().len(), 32);
+        assert_eq!(host.frames().len(), 32);
         assert_eq!(
-            effects.requests.get(),
+            host.continuations(),
             0,
             "post only after the physical callback"
         );
     }
-    assert_eq!(effects.requests.get(), 1);
+    assert_eq!(host.continuations(), 1);
     {
-        let continuation = owner
-            .begin_callback(&effects)
-            .expect("continuation callback");
+        let continuation = owner.begin_callback(&host).expect("continuation callback");
         assert!(continuation.resumes_carried_work());
     }
     let expected: Vec<_> = std::iter::repeat_n(first, 20)
         .chain(std::iter::repeat_n(second, 20))
         .collect();
-    assert_eq!(*effects.delivered.borrow(), expected);
-    assert_eq!(effects.requests.get(), 1);
+    assert_eq!(host.marks(), [""; 0], "an operation runs");
+    assert_eq!(host.frames(), expected);
+    assert_eq!(host.continuations(), 1);
 }
 
 fn runtime_background_work_shares_frame_order_without_an_extra_frame() {
-    struct Effects {
-        frame: FrameDispatcher,
-        background: RuntimeDispatcher,
-        trace: Rc<RefCell<Vec<&'static str>>>,
-        seeded: Cell<bool>,
-    }
-    impl OwnerEffects for Effects {
-        fn finish_install(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {
-            self.trace.borrow_mut().push("frame");
-            if !self.seeded.replace(true) {
-                assert_eq!(
-                    self.background.deliver(RuntimeOperation::Background, self),
-                    Ok(Delivery::Queued)
-                );
-                assert_eq!(self.frame.deliver(crate::VSYNC, self), Ok(Delivery::Queued));
-            }
-        }
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("no pending install");
-        }
-        fn retire_host(
-            &self,
-            _: &[flui_foundation::PresentationAddress],
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-            panic!("no pending install");
-        }
-        fn resize_surface(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(
-            &self,
-            _: flui_foundation::PresentationAddress,
-            _: Option<flui_foundation::PresentationAddress>,
-        ) {
-        }
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            panic!("three operations fit one callback");
-        }
-    }
     let owner = OwnerHost::new();
     let first = install(&owner, runtime());
     let background = runtime();
-    let trace = Rc::new(RefCell::new(Vec::new()));
-    let task_trace = Rc::clone(&trace);
+    let ran = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&ran);
     let _task = background
         .owner_frame()
         .async_driver()
         .spawn_local(Box::pin(async move {
-            task_trace.borrow_mut().push("background");
+            ran.set(true);
         }));
     let second = install(&owner, background);
-    let effects = Effects {
-        frame: owner.frame_dispatcher(first).expect("frame target"),
-        background: owner
-            .runtime_dispatcher(second.ui_runtime_id)
-            .expect("runtime authority"),
-        trace,
-        seeded: Cell::new(false),
+    let frames = owner.frame_dispatcher(first).expect("frame target");
+    let work = owner
+        .runtime_dispatcher(second.ui_runtime_id)
+        .expect("runtime authority");
+    let host = {
+        let (frames, work) = (frames.clone(), work.clone());
+        ScriptedHost::new()
+            .on_frame(move |host, _, _| {
+                if host.frames().len() == 1 {
+                    assert_eq!(
+                        work.deliver(RuntimeOperation::Background, host),
+                        Ok(Delivery::Queued)
+                    );
+                    assert_eq!(frames.deliver(crate::VSYNC, host), Ok(Delivery::Queued));
+                }
+            })
+            .after_turn(move |host, _| {
+                if seen.take() {
+                    host.mark("the task ran");
+                }
+            })
     };
-    effects
-        .frame
-        .deliver(crate::VSYNC, &effects)
+    frames
+        .deliver(crate::VSYNC, &host)
         .expect("drive shared FIFO");
-    assert_eq!(*effects.trace.borrow(), ["frame", "background", "frame"]);
-    owner.shutdown(&effects);
+    let turn_ended = HostCall::AfterTurn(RecoveryState::Healthy);
     assert_eq!(
-        effects
-            .background
-            .deliver(RuntimeOperation::Background, &effects),
+        host.calls(),
+        [
+            HostCall::Frame(first),
+            turn_ended.clone(),
+            HostCall::Background(second.ui_runtime_id),
+            turn_ended.clone(),
+            HostCall::Mark("the task ran"),
+            HostCall::Frame(first),
+            turn_ended,
+        ],
+        "three operations fit one callback"
+    );
+    owner.shutdown(&host);
+    assert_eq!(
+        work.deliver(RuntimeOperation::Background, &host),
         Err(DispatchError::Closed)
     );
 }
@@ -898,42 +500,8 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         authored_size: Rc<Cell<f64>>,
         rebuild: Rc<RefCell<Option<flui_view::RebuildHandle>>>,
     }
-    impl OwnerEffects for Effects {
-        fn runtime_lifecycle(
-            &self,
-            _: flui_foundation::UiRuntimeId,
-            _: flui_scheduler::AppLifecycleState,
-        ) {
-        }
-        fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            panic!("this fixture publishes its owner before frame delivery");
-        }
-        fn finish_install(
-            &self,
-            _: PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn cancel_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: flui_runtime::owner::RecoveryState,
-        ) {
-        }
-        fn resize_surface(
-            &self,
-            _: PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
+    impl Effects {
+        fn draw(&self, runtime: &mut UiRuntime) {
             let _ = runtime.pump(
                 &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
                 &mut Sink {
@@ -942,15 +510,10 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                 },
             );
         }
-        fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-        fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-        fn request_continuation(&self) -> bool {
-            true
-        }
-        fn text_sizing(
+        fn size(
             &self,
+            host: &ScriptedHost,
             frontier: flui_runtime::owner::TextSizingFrontier,
-            _: flui_runtime::owner::RecoveryState,
         ) -> Option<flui_runtime::owner::TextSizingFrontier> {
             self.requests.set(self.requests.get() + 1);
             assert_eq!(self.scenes.get(), 0, "partial geometry was not submitted");
@@ -967,10 +530,10 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                 self.owner
                     .presentation_dispatcher(frontier.address())
                     .expect("current native service target")
-                    .close(self)
+                    .close(host)
                     .expect("native reentry closes the exact presentation");
                 assert_eq!(
-                    frontier.settle(flui_runtime::ui_runtime::TextSizingSettlement::Ready, self),
+                    frontier.settle(flui_runtime::ui_runtime::TextSizingSettlement::Ready, host),
                     Err(DispatchError::PresentationClosing),
                     "a late numeric reply cannot cross close admission"
                 );
@@ -1001,7 +564,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                                         handle
                                             .schedule(flui_foundation::RebuildReason::StateChange);
                                     }),
-                                    self
+                                    host
                                 ),
                             Ok(Delivery::Queued),
                             "authored input is accepted before the old numeric settlement"
@@ -1024,77 +587,11 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                     .admit(answers)
                     .expect("host admits into its sole numeric source");
                 frontier
-                    .settle(flui_runtime::ui_runtime::TextSizingSettlement::Ready, self)
+                    .settle(flui_runtime::ui_runtime::TextSizingSettlement::Ready, host)
                     .expect("same owner accepts the detached reply");
             }
             None
         }
-    }
-    struct DefaultEffects<'a>(&'a Effects);
-    impl OwnerEffects for DefaultEffects<'_> {
-        fn runtime_lifecycle(
-            &self,
-            id: flui_foundation::UiRuntimeId,
-            state: flui_scheduler::AppLifecycleState,
-        ) {
-            self.0.runtime_lifecycle(id, state);
-        }
-        fn runtimes_stopped(&self, recovery: flui_runtime::owner::RecoveryState) {
-            self.0.runtimes_stopped(recovery);
-        }
-        fn retire_host(
-            &self,
-            addresses: &[PresentationAddress],
-            recovery: flui_runtime::owner::RecoveryState,
-        ) {
-            self.0.retire_host(addresses, recovery);
-        }
-        fn commit_install(
-            &self,
-            token: flui_runtime::owner::InstallToken,
-            recovery: flui_runtime::owner::RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            self.0.commit_install(token, recovery)
-        }
-        fn finish_install(
-            &self,
-            address: PresentationAddress,
-            outcome: flui_runtime::owner::InitializationOutcome,
-            recovery: flui_runtime::owner::RecoveryState,
-        ) {
-            self.0.finish_install(address, outcome, recovery);
-        }
-        fn cancel_install(
-            &self,
-            token: flui_runtime::owner::InstallToken,
-            recovery: flui_runtime::owner::RecoveryState,
-        ) {
-            self.0.cancel_install(token, recovery);
-        }
-        fn resize_surface(
-            &self,
-            address: PresentationAddress,
-            metrics: flui_foundation::geometry::WindowMetrics,
-        ) {
-            self.0.resize_surface(address, metrics);
-        }
-        fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
-            self.0.frame(address, runtime);
-        }
-        fn retire_presentation(
-            &self,
-            address: PresentationAddress,
-            surviving: Option<PresentationAddress>,
-        ) {
-            self.0.retire_presentation(address, surviving);
-        }
-        fn after_turn(&self, recovery: flui_runtime::owner::RecoveryState) {
-            self.0.after_turn(recovery);
-        }
-        fn request_continuation(&self) -> bool {
-            self.0.request_continuation()
-        }
-        // Deliberately inherit OwnerEffects::text_sizing's default refusal.
     }
     let owner = OwnerHost::new();
     let host = flui_testing::text_store_host::RecordingTextStoreHost::new();
@@ -1140,7 +637,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     }
     let address = install(&owner, runtime);
     let (_, admission) = flui_painting::TextSizing::captured();
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         owner: owner.clone(),
         admission: RefCell::new(admission),
         scenes: Cell::new(0),
@@ -1149,34 +646,34 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         case,
         authored_size,
         rebuild,
-    };
-    let defaults = DefaultEffects(&effects);
+    });
+    let drawing = Rc::clone(&effects);
+    // A host that measures no text refuses every request for a size.
+    let mut native = ScriptedHost::new().on_frame(move |_, _, runtime| drawing.draw(runtime));
+    if case != TextServiceCase::Unavailable {
+        let sizing = Rc::clone(&effects);
+        native = native.on_text_sizing(move |host, frontier, _| sizing.size(host, frontier));
+    }
     let dispatcher = owner.frame_dispatcher(address).expect("frame authority");
     if case == TextServiceCase::Unavailable {
         dispatcher
-            .deliver(crate::VSYNC, &defaults)
+            .deliver(crate::VSYNC, &native)
             .expect("commit original editable geometry");
         let _ = focus.request_focus();
         dispatcher
-            .deliver(crate::VSYNC, &defaults)
+            .deliver(crate::VSYNC, &native)
             .expect("attach the focused native text store");
         assert!(host.focused_store().is_some());
         effects.scenes.set(0);
         effects.painted.borrow_mut().clear();
     }
     let source = effects.admission.borrow().source();
-    let delivery_effects: &dyn OwnerEffects = if case == TextServiceCase::Unavailable {
-        &defaults
-    } else {
-        &effects
-    };
     owner
         .presentation_dispatcher(address)
         .expect("captured policy authority")
-        .install_captured_text_sizing(source.clone(), delivery_effects)
+        .install_captured_text_sizing(source.clone(), &native)
         .expect("install the native owner's read source");
-    let delivered =
-        flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, delivery_effects));
+    let delivered = flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, &native));
     if case == TextServiceCase::Panic {
         let failure = delivered.expect_err("native failure remains authoritative");
         assert_eq!(
@@ -1213,7 +710,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         };
         for _ in 0..3 {
             dispatcher
-                .deliver(crate::VSYNC, &defaults)
+                .deliver(crate::VSYNC, &native)
                 .expect("unchanged unavailable source remains parked");
         }
         assert_eq!(effects.scenes.get(), 0);
@@ -1241,22 +738,25 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
             Ok(LockOutcome::Granted)
         );
         dispatcher
-            .deliver(crate::VSYNC, &defaults)
+            .deliver(crate::VSYNC, &native)
             .expect("changed document remains unavailable without a producer");
         assert_eq!(effects.scenes.get(), 0);
+        // The host gains its native service.
+        let sizing = Rc::clone(&effects);
+        let native = native.on_text_sizing(move |host, frontier, _| sizing.size(host, frontier));
         owner
             .presentation_dispatcher(address)
             .expect("exact native readiness target")
-            .service_text_sizing_source(&source, &effects)
+            .service_text_sizing_source(&source, &native)
             .expect("actual native authority now accepts the frontier");
         dispatcher
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &native)
             .expect("edited document resumes after numeric admission");
         assert_eq!(effects.scenes.get(), 1);
         assert_eq!(
             effects.requests.get(),
             1,
-            "default effects never called an invented native producer"
+            "the host without a native service was asked nothing of it"
         );
         let painted = effects.painted.borrow();
         let (_, sizes) = painted
@@ -1269,7 +769,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     }
     if case == TextServiceCase::Close {
         assert!(matches!(
-            dispatcher.deliver(crate::VSYNC, &effects),
+            dispatcher.deliver(crate::VSYNC, &native),
             Err(DispatchError::UnknownPresentation | DispatchError::UnknownRuntime)
         ));
     } else {
@@ -1277,11 +777,11 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
             owner
                 .presentation_dispatcher(address)
                 .expect("retained native authority")
-                .service_text_sizing_source(&source, &effects)
+                .service_text_sizing_source(&source, &native)
                 .expect("explicit ready opportunity recovers the accepted tail");
         }
         dispatcher
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &native)
             .expect("resume admitted text");
         if case == TextServiceCase::Replace {
             assert_eq!(

@@ -21,7 +21,7 @@ workspace = true
 [features]
 # Test hooks (`ExecutionServices::with_limits`/`default_pools_started`, the
 # UI runtime's `for_test` constructors and `*_for_test` probes), and the
-# `testing` module's `ScriptedSink` and
+# `testing` module's `ScriptedHost`, `ScriptedInstall`, `ScriptedSink` and
 # `SceneTotals`, and decoding a recording's rows (`__runtime::record_from_wire`,
 # which names a window by value), for this crate's own tests, `flui-app`'s dev
 # edge, and `flui-testing`, the host of the headless test loop (ADR-0083 §4).

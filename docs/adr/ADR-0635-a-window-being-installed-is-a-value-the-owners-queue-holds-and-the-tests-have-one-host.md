@@ -1,6 +1,6 @@
 # ADR-0635: A window being installed is a value the owner's queue holds, and the tests have one host
 
-- **Status:** Accepted (2027-01-01)
+- **Status:** Implemented (2027-01-01)
 - **Date:** 2026-12-31
 - **Related:** [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) (what a failed work item leaves behind),
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (what becomes of a failure already contained),
@@ -136,8 +136,8 @@ assert_eq!(host.calls(), [HostCall::Frame(address), HostCall::AfterTurn(Recovery
 - That something did not happen is read from the record. No default of the host panics: inside a turn the owner contains
   a panic, and it could be taken for the failure the test is about.
 
-`ScriptedInstall`, beside it, is the native half and the receipt for tests. It is made by `host.install(…)`, writes
-`HostCall::Commit`, `Finish` and `Cancel` into the record of that host, and its closures take the host, so a test can shut
+`ScriptedInstall`, beside it, is the native half and the receipt for tests. It is made by `host.install()`, writes
+`HostCall::Commit`, `CommitRefused`, `Finish` and `Cancel` into the record of that host, and its closures take the host, so a test can shut
 the owner down or queue another installation from inside each step.
 
 No other implementation of the three traits stands in a test of `flui-runtime`.
@@ -170,7 +170,7 @@ What each does with the three orders that are easy to get wrong:
 - Bad, because the trait stays one of twelve methods: a test can still script work it is not about.
 - Bad, because a closure of a test holds clones of what it uses where a type of its own had fields.
 
-The change that builds this moves the records of the old shape with it: the frame-rate paragraph of
+The records of the old shape moved with it: the frame-rate paragraph of
 `crates/flui-runtime/ARCHITECTURE.md`, the loans of opened URLs in `crates/flui-app/ARCHITECTURE.md` and the entry of
 `docs/gaps.md` on an installation's end.
 
@@ -178,13 +178,14 @@ The change that builds this moves the records of the old shape with it: the fram
 
 - The compiler: the moves of §1, the missing default bodies of §2.
 - `git grep 'OwnerEffects for'` names `HostState`, `ScriptedHost` and nothing else.
-- The tests under `crates/flui-runtime/tests/contracts/` keep their names and their expected order of calls.
-- New tests in `owner_registry`: an installation whose `commit` panics, and one dropped with its owner, answer their
-  caller; a proposal whose destructor panics does not stop the next installation from being cancelled; the owner is shut
+- The tests under `crates/flui-runtime/tests/contracts/` keep their expected order of calls and their names, but for the
+  refusal of a foreign owner, which returns two halves in place of a token. The rows of `owner_registry` are tests of their own.
+- New tests in `owner_registry`: an installation whose `commit` panics, and one dropped with its owner, leave nobody to keep their
+  half; a proposal whose destructor panics does not stop the next installation from being cancelled; the owner is shut
   down from `commit` and from `finish`; `commit` queues another installation; a proposal of another owner is refused with
   both halves returned.
 - New tests in `flui-app`: the last window, refused before it was published, lets the application exit; a host dropped
-  with an installation in its queue answers it.
+  with an installation in its queue answers it; a half or a receipt dropped with no step run answers too.
 - The count of allocations in a frame (`cargo test -p flui --test perf`) does not change.
 
 ## Pros and cons of the options

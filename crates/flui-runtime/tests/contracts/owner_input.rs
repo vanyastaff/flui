@@ -4,9 +4,8 @@ use std::rc::Rc;
 use flui_foundation::PresentationAddress;
 use flui_interaction::{events::Code, testing::input::KeyEventBuilder};
 use flui_platform::{PlatformInput, WindowExecutionState};
-use flui_runtime::owner::{
-    Delivery, InputOutcome, OwnerEffects, OwnerHost, PresentationDispatcher,
-};
+use flui_runtime::owner::{Delivery, InputOutcome, OwnerHost, PresentationDispatcher};
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::UiRuntime;
 
 use crate::HostInputExt as _;
@@ -85,14 +84,10 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let effects = Effects {
-        input: owner
-            .presentation_dispatcher(address)
-            .expect("input authority"),
-        trace: Rc::new(RefCell::new(Vec::new())),
-        nested_input: Cell::new(false),
-        wakes: Cell::new(0),
-    };
+    let input = owner
+        .presentation_dispatcher(address)
+        .expect("input authority");
+    let effects = Effects::new(input, Rc::default());
     let event = |state| {
         PlatformInput::Keyboard(
             KeyEvent::new(
@@ -107,7 +102,7 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     assert_eq!(
         effects
             .input
-            .input(event(KeyState::Down(KeyPress::First)), &effects),
+            .input(event(KeyState::Down(KeyPress::First)), &effects.host),
         Ok(InputOutcome::Handled)
     );
     assert_eq!(
@@ -117,7 +112,7 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     );
     effects
         .input
-        .observe(WindowObservation::Focus(false), &effects)
+        .observe(WindowObservation::Focus(false), &effects.host)
         .expect("native focus loss");
     assert!(
         field.has_primary_focus(),
@@ -128,7 +123,7 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     // only the return observation and subsequently owned key packets here.
     effects
         .input
-        .observe(WindowObservation::Focus(true), &effects)
+        .observe(WindowObservation::Focus(true), &effects.host)
         .expect("native focus return");
     assert!(
         field.has_primary_focus(),
@@ -141,7 +136,7 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     );
     for state in [KeyState::Up, KeyState::Down(KeyPress::AutoRepeat)] {
         assert_eq!(
-            effects.input.input(event(state), &effects),
+            effects.input.input(event(state), &effects.host),
             Ok(InputOutcome::Unhandled)
         );
         assert_eq!(
@@ -153,7 +148,7 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
     assert_eq!(
         effects
             .input
-            .input(event(KeyState::Down(KeyPress::First)), &effects),
+            .input(event(KeyState::Down(KeyPress::First)), &effects.host),
         Ok(InputOutcome::Handled)
     );
     assert_eq!(
@@ -165,77 +160,36 @@ fn mounted_shortcut_recovers_after_native_focus_loss_without_replay() {
 
 pub(super) struct Effects {
     pub(super) input: PresentationDispatcher,
+    /// Writes its frames and resizes into the trace its runtime's keys are written into.
+    pub(super) host: ScriptedHost,
     trace: Rc<RefCell<Vec<&'static str>>>,
-    nested_input: Cell<bool>,
-    wakes: Cell<usize>,
+    nested_input: Rc<Cell<bool>>,
 }
 
-impl OwnerEffects for Effects {
-    fn finish_install(
-        &self,
-        _: flui_foundation::PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {
-        self.trace.borrow_mut().push("frame");
-        if self.nested_input.replace(false) {
-            assert_eq!(
-                self.input.input(key(Code::F4), self),
-                Ok(InputOutcome::Queued)
-            );
-            assert_eq!(
-                *self.trace.borrow(),
-                ["frame"],
-                "input did not reenter the runtime"
-            );
+impl Effects {
+    fn new(input: PresentationDispatcher, trace: Rc<RefCell<Vec<&'static str>>>) -> Self {
+        let nested_input = Rc::new(Cell::new(false));
+        let (target, nested) = (input.clone(), Rc::clone(&nested_input));
+        let [frames, resizes] = [(), ()].map(|()| Rc::clone(&trace));
+        let host = ScriptedHost::new()
+            .on_frame(move |host, _, _| {
+                frames.borrow_mut().push("frame");
+                if nested.replace(false) {
+                    assert_eq!(target.input(key(Code::F4), host), Ok(InputOutcome::Queued));
+                    assert_eq!(
+                        *frames.borrow(),
+                        ["frame"],
+                        "input did not reenter the runtime"
+                    );
+                }
+            })
+            .on_resize_surface(move |_, _, _| resizes.borrow_mut().push("resize"));
+        Self {
+            input,
+            host,
+            trace,
+            nested_input,
         }
-    }
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn retire_host(
-        &self,
-        _: &[flui_foundation::PresentationAddress],
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(
-        &self,
-        _: flui_foundation::PresentationAddress,
-        _: flui_foundation::geometry::WindowMetrics,
-    ) {
-        self.trace.borrow_mut().push("resize");
-    }
-    fn retire_presentation(
-        &self,
-        _: flui_foundation::PresentationAddress,
-        _: Option<flui_foundation::PresentationAddress>,
-    ) {
-    }
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        self.wakes.set(self.wakes.get() + 1);
-        true
     }
 }
 
@@ -269,14 +223,10 @@ pub(super) fn fixture(handled: bool) -> (OwnerHost, PresentationAddress, Effects
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let effects = Effects {
-        input: owner
-            .presentation_dispatcher(address)
-            .expect("input authority"),
-        trace,
-        nested_input: Cell::new(false),
-        wakes: Cell::new(0),
-    };
+    let input = owner
+        .presentation_dispatcher(address)
+        .expect("input authority");
+    let effects = Effects::new(input, trace);
     (owner, address, effects)
 }
 
@@ -284,7 +234,7 @@ fn keyboard_preserves_accepted_order_and_shares_the_callback_budget() {
     for handled in [false, true] {
         let (owner, address, effects) = fixture(handled);
         assert_eq!(
-            effects.input.input(key(Code::F5), &effects),
+            effects.input.input(key(Code::F5), &effects.host),
             Ok(if handled {
                 InputOutcome::Handled
             } else {
@@ -294,10 +244,12 @@ fn keyboard_preserves_accepted_order_and_shares_the_callback_budget() {
         effects.trace.borrow_mut().clear();
         let frame = owner.frame_dispatcher(address).expect("frame authority");
         {
-            let _callback = owner.begin_callback(&effects).expect("native callback");
+            let _callback = owner
+                .begin_callback(&effects.host)
+                .expect("native callback");
             for index in 0..80 {
                 assert_eq!(
-                    frame.deliver(crate::VSYNC, &effects),
+                    frame.deliver(crate::VSYNC, &effects.host),
                     Ok(if index < 32 {
                         Delivery::Driven
                     } else {
@@ -306,26 +258,26 @@ fn keyboard_preserves_accepted_order_and_shares_the_callback_budget() {
                 );
             }
             assert_eq!(
-                effects.input.input(key(Code::F4), &effects),
+                effects.input.input(key(Code::F4), &effects.host),
                 Ok(InputOutcome::Queued)
             );
             assert_eq!(effects.trace.borrow().len(), 32);
         }
-        assert_eq!(effects.wakes.get(), 1);
+        assert_eq!(effects.host.continuations(), 1);
         let reply = effects
             .input
-            .input(key(Code::F5), &effects)
+            .input(key(Code::F5), &effects.host)
             .expect("fresh input");
         assert_eq!(reply, InputOutcome::Queued);
         let mut expected = vec!["frame"; 64];
         assert_eq!(*effects.trace.borrow(), expected);
-        assert_eq!(effects.wakes.get(), 2);
-        owner.continue_work(&effects);
+        assert_eq!(effects.host.continuations(), 2);
+        owner.continue_work(&effects.host);
         expected.extend(std::iter::repeat_n("frame", 16));
         expected.push("queued key");
         expected.push("fresh key");
         assert_eq!(*effects.trace.borrow(), expected);
-        assert_eq!(effects.wakes.get(), 2);
+        assert_eq!(effects.host.continuations(), 2);
     }
 }
 
@@ -333,9 +285,9 @@ fn queued_resize_and_input_remain_ordered_across_native_callbacks() {
     let (owner, address, effects) = fixture(true);
     let frame = owner.frame_dispatcher(address).expect("frame");
     {
-        let _callback = owner.begin_callback(&effects).expect("callback");
+        let _callback = owner.begin_callback(&effects.host).expect("callback");
         for _ in 0..32 {
-            frame.deliver(crate::VSYNC, &effects).expect("frame");
+            frame.deliver(crate::VSYNC, &effects.host).expect("frame");
         }
         for width in [810.0, 820.0] {
             effects
@@ -344,12 +296,12 @@ fn queued_resize_and_input_remain_ordered_across_native_callbacks() {
                     flui_runtime::owner::WindowObservation::Metrics(crate::window_metrics(
                         width, 600.0, 1.0,
                     )),
-                    &effects,
+                    &effects.host,
                 )
                 .expect("metrics");
             if width == 810.0 {
                 assert_eq!(
-                    effects.input.input(key(Code::F4), &effects),
+                    effects.input.input(key(Code::F4), &effects.host),
                     Ok(InputOutcome::Queued)
                 );
             }
@@ -357,7 +309,7 @@ fn queued_resize_and_input_remain_ordered_across_native_callbacks() {
     }
     effects.trace.borrow_mut().clear();
     assert_eq!(
-        effects.input.input(key(Code::F5), &effects),
+        effects.input.input(key(Code::F5), &effects.host),
         Ok(InputOutcome::Handled)
     );
     assert_eq!(
@@ -370,23 +322,23 @@ fn non_keyboard_input_reports_deferred_delivery_when_carried_work_uses_the_budge
     let (owner, address, effects) = fixture(true);
     let frame = owner.frame_dispatcher(address).expect("frame");
     {
-        let _callback = owner.begin_callback(&effects).expect("callback");
+        let _callback = owner.begin_callback(&effects.host).expect("callback");
         for _ in 0..80 {
-            frame.deliver(crate::VSYNC, &effects).expect("frame");
+            frame.deliver(crate::VSYNC, &effects.host).expect("frame");
         }
     }
     assert_eq!(
         effects.input.input(
             PlatformInput::Ime(flui_platform::ImeEvent::Enabled),
-            &effects
+            &effects.host
         ),
         Ok(InputOutcome::Queued)
     );
-    owner.continue_work(&effects);
+    owner.continue_work(&effects.host);
     assert_eq!(
         effects.input.input(
             PlatformInput::Ime(flui_platform::ImeEvent::Disabled),
-            &effects
+            &effects.host
         ),
         Ok(InputOutcome::Handled)
     );
@@ -398,10 +350,10 @@ fn reentrant_keyboard_is_queued_until_the_frame_returns() {
     owner
         .frame_dispatcher(address)
         .expect("frame authority")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &effects.host)
         .expect("frame");
     assert_eq!(*effects.trace.borrow(), ["frame", "queued key"]);
-    assert_eq!(effects.wakes.get(), 0);
+    assert_eq!(effects.host.continuations(), 0);
 }
 
 fn pending_metrics_do_not_cross_ordered_operations() {
@@ -425,32 +377,34 @@ fn pending_metrics_do_not_cross_ordered_operations() {
             .commit();
         let frame = owner.frame_dispatcher(address).expect("frame");
         {
-            let _callback = owner.begin_callback(&effects).expect("native callback");
+            let _callback = owner
+                .begin_callback(&effects.host)
+                .expect("native callback");
             for _ in 0..32 {
                 frame
-                    .deliver(crate::VSYNC, &effects)
+                    .deliver(crate::VSYNC, &effects.host)
                     .expect("consume callback budget");
             }
             let metrics =
                 |width| WindowObservation::Metrics(crate::window_metrics(width, 600.0, 1.0));
             effects
                 .input
-                .observe(metrics(800.0), &effects)
+                .observe(metrics(800.0), &effects.host)
                 .expect("older metrics");
             effects
                 .input
-                .observe(metrics(810.0), &effects)
+                .observe(metrics(810.0), &effects.host)
                 .expect("replace pending metrics");
             match barrier {
                 "input" => {
                     effects
                         .input
-                        .input(key(Code::F4), &effects)
+                        .input(key(Code::F4), &effects.host)
                         .expect("input barrier");
                 }
                 "frame" => {
                     frame
-                        .deliver(crate::VSYNC, &effects)
+                        .deliver(crate::VSYNC, &effects.host)
                         .expect("frame barrier");
                 }
                 "lifecycle" => {
@@ -459,7 +413,7 @@ fn pending_metrics_do_not_cross_ordered_operations() {
                         .expect("runtime")
                         .deliver(
                             RuntimeOperation::Lifecycle(flui_scheduler::AppLifecycleState::Resumed),
-                            &effects,
+                            &effects.host,
                         )
                         .expect("lifecycle barrier");
                 }
@@ -469,7 +423,7 @@ fn pending_metrics_do_not_cross_ordered_operations() {
                         .expect("other window")
                         .observe(
                             WindowObservation::Brightness(flui_platform::Brightness::Dark),
-                            &effects,
+                            &effects.host,
                         )
                         .expect("other window barrier");
                 }
@@ -490,28 +444,28 @@ fn pending_metrics_do_not_cross_ordered_operations() {
                     };
                     effects
                         .input
-                        .observe(observation, &effects)
+                        .observe(observation, &effects.host)
                         .expect("observation barrier");
                 }
             }
             effects
                 .input
-                .observe(metrics(820.0), &effects)
+                .observe(metrics(820.0), &effects.host)
                 .expect("later metrics");
             effects
                 .input
-                .observe(metrics(830.0), &effects)
+                .observe(metrics(830.0), &effects.host)
                 .expect("replace later metrics");
         }
         effects.trace.borrow_mut().clear();
-        owner.continue_work(&effects);
+        owner.continue_work(&effects.host);
         let expected: &[&str] = match barrier {
             "input" => &["resize", "queued key", "resize"],
             "frame" => &["resize", "frame", "resize"],
             _ => &["resize", "resize"],
         };
         assert_eq!(*effects.trace.borrow(), expected, "{barrier}");
-        owner.shutdown(&effects);
+        owner.shutdown(&effects.host);
     }
 }
 
@@ -697,12 +651,7 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
             listening,
         ));
     }
-    let effects = Effects {
-        input: installed[0].0.clone(),
-        trace: Rc::new(RefCell::new(Vec::new())),
-        nested_input: Cell::new(false),
-        wakes: Cell::new(0),
-    };
+    let effects = Effects::new(installed[0].0.clone(), Rc::default());
     for observation in [
         WindowObservation::Focus(false),
         WindowObservation::Visibility(false),
@@ -714,7 +663,7 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
         },
     ] {
         assert_eq!(
-            installed[0].0.observe(observation, &effects),
+            installed[0].0.observe(observation, &effects.host),
             Ok(InputOutcome::Handled)
         );
     }
@@ -850,14 +799,10 @@ fn accessibility_input_reaches_the_semantics_owner() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let effects = Effects {
-        input: owner
-            .presentation_dispatcher(address)
-            .expect("input authority"),
-        trace: Rc::new(RefCell::new(Vec::new())),
-        nested_input: Cell::new(false),
-        wakes: Cell::new(0),
-    };
+    let input = owner
+        .presentation_dispatcher(address)
+        .expect("input authority");
+    let effects = Effects::new(input, Rc::default());
     let click = |target_node| {
         HostInput::Accessibility(accesskit::ActionRequest {
             action: accesskit::Action::Click,
@@ -866,12 +811,15 @@ fn accessibility_input_reaches_the_semantics_owner() {
             data: None,
         })
     };
-    let dispatch = |node| effects.input.dispatch(click(node), &effects);
+    let dispatch = |node| effects.input.dispatch(click(node), &effects.host);
     let owner_turn = || {
         owner
             .runtime_dispatcher(address.ui_runtime_id)
             .expect("runtime authority")
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(
+                flui_runtime::owner::RuntimeOperation::Background,
+                &effects.host,
+            )
             .expect("background turn");
     };
     for (node, ran) in [(accesskit::NodeId(u64::MAX), 0), (send, 1)] {
@@ -925,7 +873,7 @@ fn accessibility_input_reaches_the_semantics_owner() {
     owner
         .frame_dispatcher(address)
         .expect("frames")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &effects.host)
         .expect("frame");
     assert_eq!(clicks.get(), 1, "the frame applied the queued request");
     assert_eq!(*rows.borrow(), ["accessibility", "frame"]);
@@ -1162,14 +1110,10 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish")
         .commit();
-    let effects = Effects {
-        input: owner
-            .presentation_dispatcher(address)
-            .expect("input authority"),
-        trace: Rc::new(RefCell::new(Vec::new())),
-        nested_input: Cell::new(false),
-        wakes: Cell::new(0),
-    };
+    let input = owner
+        .presentation_dispatcher(address)
+        .expect("input authority");
+    let effects = Effects::new(input, Rc::default());
     let press = flui_interaction::events::make_down_event(
         flui_foundation::geometry::Offset::new(4.0, 6.0),
         flui_interaction::events::PointerKind::Mouse,
@@ -1177,7 +1121,7 @@ fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
     .expect("finite test position");
     let _ = effects
         .input
-        .input(PlatformInput::Pointer(press), &effects)
+        .input(PlatformInput::Pointer(press), &effects.host)
         .expect("the press is delivered");
 
     assert_eq!(
