@@ -2537,3 +2537,86 @@ mod lines {
         );
     }
 }
+
+/// An unattached node that holds a track (finite or repeating) is not reachable
+/// from the root, so `tracks_settle_at` and `tracks_rest_at` must ignore it
+/// until it is slotted into the attached tree.
+#[test]
+fn unattached_tracks_do_not_report_settle_or_rest_times() {
+    let mut owner = flui_layer::SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let orphan_finite = writer.mint_node();
+    let orphan_repeat = writer.mint_node();
+
+    let finite: MotionTrack = CubicBezierTrack::try_new(
+        CubicBezier::EASE,
+        START,
+        Duration::from_millis(200),
+        0.0,
+        10.0,
+    )
+    .expect("finite track")
+    .into();
+    let repeat: MotionTrack = RepeatTrack::try_new(START, Duration::from_millis(100), 0.0, 10.0)
+        .expect("repeat track")
+        .into();
+
+    let mut b_finite = flui_layer::BoundaryContent::builder();
+    b_finite.push_effect(
+        flui_layer::TransformLayer::tracked(
+            flui_foundation::geometry::Matrix4::IDENTITY,
+            flui_layer::TransformTrack::translation(finite, finite),
+        ),
+        flui_foundation::RenderId::new(1),
+        0,
+    );
+    b_finite.pop_effect();
+
+    let mut b_repeat = flui_layer::BoundaryContent::builder();
+    b_repeat.push_effect(
+        flui_layer::TransformLayer::tracked(
+            flui_foundation::geometry::Matrix4::IDENTITY,
+            flui_layer::TransformTrack::translation(repeat, repeat),
+        ),
+        flui_foundation::RenderId::new(2),
+        0,
+    );
+    b_repeat.pop_effect();
+
+    writer.push(flui_layer::SceneOp::Publish {
+        node: orphan_finite,
+        content: Arc::new(b_finite.finish()),
+    });
+    writer.push(flui_layer::SceneOp::Publish {
+        node: orphan_repeat,
+        content: Arc::new(b_repeat.finish()),
+    });
+    owner.apply(SURFACE).expect("orphans apply");
+
+    let unattached = owner.current();
+    assert_eq!(
+        unattached.tracks_settle_at(),
+        None,
+        "unattached tracks must not report settle time"
+    );
+    assert_eq!(
+        unattached.tracks_rest_at(),
+        None,
+        "unattached tracks must not report rest time"
+    );
+
+    // Once slotted under root, both settle and rest times are reported.
+    let mut root_builder = flui_layer::BoundaryContent::builder();
+    root_builder.slot(orphan_finite);
+    root_builder.slot(orphan_repeat);
+    owner.writer().push(flui_layer::SceneOp::Publish {
+        node: root,
+        content: Arc::new(root_builder.finish()),
+    });
+    owner.apply(SURFACE).expect("attached applies");
+
+    let attached = owner.current();
+    assert_eq!(attached.tracks_settle_at(), Some(TrackTime::REST));
+    assert_eq!(attached.tracks_rest_at(), Some(after(200.0)));
+}

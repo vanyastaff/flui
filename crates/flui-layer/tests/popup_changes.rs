@@ -971,3 +971,48 @@ fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
         assert_eq!(on_page, meets, "{x}");
     }
 }
+
+/// A backdrop filter inside a popup belongs to that popup's page, not the
+/// window surface (ADR-0536 §5): damaging the window under the popup's
+/// coordinates must not expand window damage by the popup's blur radius.
+#[test]
+fn a_popup_backdrop_filter_does_not_expand_window_damage() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let moved = writer.mint_node();
+    let mut moved_content = BoundaryContent::builder();
+    let ink = recorded(&mut writer);
+    moved_content.chunk(ink);
+    writer.push(publish(moved, moved_content.finish()));
+
+    let mut content = BoundaryContent::builder();
+    content.slot(moved);
+    under(&mut content, popup_layer(menu, 100.0), |page| {
+        let sigma = flui_painting::paint::FilterLength::new(20.0);
+        let blur = flui_layer::BackdropFilterLayer::new(
+            flui_painting::paint::ImageFilter::blur(sigma),
+            flui_painting::paint::BlendMode::SrcOver,
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        );
+        under(page, blur, |_| {});
+    });
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the initial scene applies");
+
+    owner.writer().push(place(moved, 5.0, 0.0));
+    owner.apply(SURFACE).expect("the window update applies");
+    // The 10x10 chunk moved from (0,0) to (5,0), so window damage stays
+    // inside [0..15, 0..10] and must NOT expand to the popup's 100x100 blur.
+    match owner.patch_damage() {
+        flui_layer::DamageRegion::Region(region) => {
+            let bounds = region.bounds();
+            assert!(
+                bounds.right() <= 20 && bounds.bottom() <= 20,
+                "popup backdrop filter expanded window damage: {bounds:?}"
+            );
+        }
+        other => panic!("expected small partial damage, got {other:?}"),
+    }
+}
