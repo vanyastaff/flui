@@ -46,12 +46,25 @@ fn picture_file(density: &str) -> String {
 /// remove one.
 pub(crate) fn sync(project: &Path, icon: Option<&AppIcon>) -> BuildResult<Vec<PathBuf>> {
     let directory = resources::directory(project);
+    let pictures = || PICTURES.map(|(density, _)| directory.join(picture_file(density)));
+    // A picture carries no header; those of a build lie beside the files that have one.
+    if !resources::is_generated(&directory.join(VALUES))?
+        && let Some(own) = pictures().into_iter().find(|picture| picture.exists())
+    {
+        return match icon {
+            None => Ok(Vec::new()),
+            Some(_) => Err(resources::not_generated(&own)),
+        };
+    }
     let Some(icon) = icon else {
-        for (density, _) in PICTURES {
-            resources::remove(&directory.join(picture_file(density)))?;
+        for picture in pictures() {
+            resources::remove(&picture)?;
         }
         for file in [ADAPTIVE, VALUES] {
-            resources::remove(&directory.join(file))?;
+            let file = directory.join(file);
+            if resources::is_generated(&file)? {
+                resources::remove(&file)?;
+            }
         }
         return Ok(Vec::new());
     };
@@ -125,6 +138,24 @@ mod tests {
         );
         for path in written {
             assert!(!path.exists(), "{}", path.display());
+        }
+    }
+
+    /// A file of these names that the application made is never taken away, nor written over.
+    #[test]
+    fn a_file_of_the_applications_own_stays() {
+        let icon = app_icon::sample();
+        for file in [VALUES.to_owned(), ADAPTIVE.to_owned(), picture_file("hdpi")] {
+            let project = tempfile::tempdir().expect("a project");
+            let own = resources::directory(project.path()).join(&file);
+            resources::write(&own, b"<resources />").expect("a file");
+            sync(project.path(), None).expect("nothing to remove");
+            sync(project.path(), Some(&icon)).expect_err("not the build's file");
+            assert_eq!(
+                std::fs::read(&own).expect("it is there"),
+                b"<resources />",
+                "{file}"
+            );
         }
     }
 }

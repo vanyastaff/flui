@@ -1623,7 +1623,8 @@ the ones made.
 
 The page is light or dark as the device is until the first frame, shows that it
 loads after half a second, and says so when the application cannot start: a file
-that did not arrive, a browser with neither WebGPU nor WebGL 2, a crash. Its own
+that did not arrive, a browser with neither WebGPU nor WebGL 2, an application that
+ended before it drew. Its own
 scripts hear the same on `window`: `flui-first-frame`, and `flui-start-failed`,
 whose `event.detail.reason` is `load`, `browser` or `crash` and which
 `event.preventDefault()` takes over. A template with content of its own shows that

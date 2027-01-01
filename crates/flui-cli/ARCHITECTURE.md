@@ -1179,8 +1179,9 @@ one it keeps is given the icons of `[app] icon` where it names no icons
 The page asks for the module and its code as it is read (`modulepreload`, `preload`) rather than one
 after the other once each has arrived, which at a round trip of 150 ms starts the download of the
 code 550 ms earlier. `flui.js` (`templates/web/flui.js`) shows the page loading until the event
-`flui-first-frame` and says why it cannot start at `flui-start-failed`; it raises the second itself
-for a file that did not arrive or a module that trapped, and the runtime raises both for what only it
+`flui-first-frame` and says why it cannot start at `flui-start-failed`. It fetches the code itself, so
+a file that did not arrive is told from code the browser cannot run, and raises the second event for
+either and for a trap before the first frame; the runtime raises both for what only it
 knows (`flui_native::page_start`). Events rather than calls, so a page of the application's own hears
 them and may answer the second with `preventDefault()`
 (`a_page_loads_until_its_first_frame_and_says_why_it_cannot_start`).

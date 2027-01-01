@@ -1,7 +1,8 @@
 //! What a page hears of the application's start, as events on its `window`:
 //! `flui-first-frame` once a frame has been drawn, and `flui-start-failed`,
-//! whose `detail.reason` is `browser`, where the browser gives the application
-//! no GPU context. The script `flui build web` writes (`flui.js`) shows the
+//! whose `detail.reason` is `browser` where the browser gives the application
+//! no GPU context and `crash` where `main` returned an error. The script
+//! `flui build web` writes (`flui.js`) shows the
 //! page loading until the first and the reason at the second; a page of the
 //! application's own may listen for either.
 
@@ -16,6 +17,8 @@ pub enum PageStart {
     FirstFrame,
     /// The browser has neither WebGPU nor WebGL 2 to draw with, now or later.
     NoGraphics,
+    /// It ended before it drew.
+    Ended,
 }
 
 /// Tell the page's scripts of `start`, from a task of its own: a listener is
@@ -26,6 +29,7 @@ pub fn announce(start: PageStart) {
         let event = match start {
             PageStart::FirstFrame => Event::new("flui-first-frame"),
             PageStart::NoGraphics => start_failed("browser"),
+            PageStart::Ended => start_failed("crash"),
         };
         let (Some(window), Ok(event)) = (web_sys::window(), event) else {
             return;

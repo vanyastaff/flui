@@ -26,9 +26,10 @@ function element(tag, text, attributes = {}) {
     return made;
 }
 
-// A page with content of its own shows that while it loads.
+// A page with content of its own shows that while it loads. The canvas the
+// application draws into shows nothing yet.
 const loading = element('div', '', { class: 'flui-loading', role: 'progressbar', 'aria-label': 'Loading' });
-if (!document.body.querySelector(':scope > :not(script, link, style, noscript, template)')) {
+if (!document.body.querySelector(':scope > :not(script, link, style, noscript, template, #flui-canvas)')) {
     document.body.append(loading);
 }
 addEventListener('flui-first-frame', () => loading.remove(), { once: true });
@@ -43,27 +44,55 @@ addEventListener('flui-start-failed', (event) => {
         const again = element('button', 'Try again', { type: 'button' });
         again.addEventListener('click', () => location.reload());
         failed.append(element('p', what), element('p', next), again);
+        // Over the application's own root, in a page without `flui.css` too.
+        Object.assign(failed.style, { position: 'fixed', inset: '0', zIndex: '1' });
         document.body.append(failed);
     });
 }, { once: true });
 
-function reasonOf(error) {
-    if (typeof WebAssembly === 'undefined') return 'browser';
-    if (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) return 'browser';
-    // A trap of the application's code; `main` may also throw what is no error.
-    if (error instanceof WebAssembly.RuntimeError || !(error instanceof Error)) return 'crash';
-    // What `import()`, `fetch` and the module itself fail with when a file does
-    // not arrive.
-    return 'load';
+// The application starts once, and is out of this script's hands from its first
+// frame or from its own word that it cannot start.
+let starting = true;
+addEventListener('flui-first-frame', () => { starting = false; }, { once: true });
+addEventListener('flui-start-failed', () => { starting = false; }, { once: true });
+
+function fail(reason, error) {
+    if (!starting) return;
+    dispatchEvent(new CustomEvent('flui-start-failed', { cancelable: true, detail: { reason, error } }));
 }
 
-try {
-    const { default: start } = await import('./app.js');
-    await start();
-} catch (error) {
-    console.error(error);
-    dispatchEvent(new CustomEvent('flui-start-failed', {
-        cancelable: true,
-        detail: { reason: reasonOf(error), error },
-    }));
+// The first frame is drawn in a task of its own, after `main` has returned: a
+// trap there reaches the page as an error nobody caught.
+function trapped(error) {
+    if (typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.RuntimeError) fail('crash', error);
 }
+addEventListener('error', (event) => trapped(event.error));
+addEventListener('unhandledrejection', (event) => trapped(event.reason));
+
+// The compiled application, fetched under the address the page preloads.
+async function compiled() {
+    const response = await fetch(new URL('app_bg.wasm', import.meta.url));
+    const type = response.headers.get('Content-Type') ?? '';
+    // A server may answer a missing file with its home page.
+    if (!response.ok || type.startsWith('text/html')) {
+        throw new Error(`${response.url}: ${response.status} ${type}`);
+    }
+    return type.startsWith('application/wasm')
+        ? WebAssembly.compileStreaming(response)
+        : WebAssembly.compile(await response.arrayBuffer());
+}
+
+async function start() {
+    if (typeof WebAssembly === 'undefined') throw { reason: 'browser', error: new Error('no WebAssembly') };
+    const [{ default: run }, module] = await Promise.all([import('./app.js'), compiled()]).catch((error) => {
+        throw { reason: error instanceof WebAssembly.CompileError ? 'browser' : 'load', error };
+    });
+    await run({ module_or_path: module }).catch((error) => {
+        throw { reason: error instanceof WebAssembly.LinkError ? 'browser' : 'crash', error };
+    });
+}
+
+start().catch(({ reason, error }) => {
+    console.error(error);
+    fail(reason, error);
+});

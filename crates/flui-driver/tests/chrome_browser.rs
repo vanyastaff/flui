@@ -575,50 +575,71 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
 /// the page takes that over.
 #[test]
 fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
-    // The module; what the page's own script does; what the page shows of
-    // the loader, and what of the message.
-    let waits = "export default async () => {};";
+    const EMPTY: &[u8] = b"\0asm\x01\0\0\0";
+    const LOADS: &str = "This page did not load.";
+    const BROWSER: &str = "This browser cannot show this page.";
+    const CRASH: &str = "This page stopped while it was starting.";
+    let runs = |body: &str| Some(format!("export default async () => {{ {body} }};"));
+    let draws = "dispatchEvent(new Event('flui-first-frame'));";
+    let traps = "throw new WebAssembly.RuntimeError('trap');";
+    // The module; the application it starts; what the page's own script does; whether the page shows
+    // itself loading, and what it says.
     let cases = [
-        (Some(waits), "", true, ""),
+        (runs(""), Some(EMPTY), "", true, ""),
+        (runs(draws), Some(EMPTY), "", false, ""),
+        (None, Some(EMPTY), "", false, LOADS),
+        (runs(""), None, "", false, LOADS),
+        (runs(""), Some(b"no module".as_slice()), "", false, BROWSER),
+        (runs(traps), Some(EMPTY), "", false, CRASH),
         (
-            Some("export default async () => dispatchEvent(new Event('flui-first-frame'));"),
+            runs("throw 'what main answered';"),
+            Some(EMPTY),
             "",
             false,
-            "",
+            CRASH,
         ),
-        (None, "", false, "This page did not load."),
+        // An import the application calls fails as JavaScript does.
         (
-            Some("export default async () => { throw new Error('failed to fetch Wasm: 404'); };"),
+            runs("localStorage.none.such;"),
+            Some(EMPTY),
             "",
             false,
-            "This page did not load.",
+            CRASH,
+        ),
+        // The first frame is drawn after `main` has returned.
+        (
+            runs(&format!("requestAnimationFrame(() => {{ {traps} }});")),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
         ),
         (
-            Some("export default async () => { throw new WebAssembly.CompileError('no'); };"),
+            runs(&format!("Promise.resolve().then(() => {{ {traps} }});")),
+            Some(EMPTY),
             "",
             false,
-            "This browser cannot show this page.",
+            CRASH,
         ),
+        // A frame after the first is the application's own affair.
         (
-            Some("export default async () => { throw new WebAssembly.RuntimeError('trap'); };"),
+            runs(&format!(
+                "{draws} requestAnimationFrame(() => {{ {traps} }});"
+            )),
+            Some(EMPTY),
             "",
             false,
-            "This page stopped while it was starting.",
-        ),
-        (
-            Some("export default async () => { throw 'what main answered'; };"),
             "",
-            false,
-            "This page stopped while it was starting.",
         ),
         (
             None,
+            Some(EMPTY),
             "addEventListener('flui-start-failed', (event) => event.preventDefault());",
             false,
             "",
         ),
     ];
-    for (module, script, loading, says) in cases {
+    for (module, application, script, loading, says) in cases {
         let site = tempfile::tempdir().expect("a temporary directory");
         let write = |name: &str, text: &str| {
             std::fs::write(site.path().join(name), text).expect("a file of the page");
@@ -637,7 +658,10 @@ fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
             "flui.css",
             include_str!("../../flui-cli/templates/web/flui.css"),
         );
-        if let Some(module) = module {
+        if let Some(application) = application {
+            std::fs::write(site.path().join("app_bg.wasm"), application).expect("the application");
+        }
+        if let Some(module) = &module {
             write("app.js", module);
         }
         let page = match ChromePage::open(site.path(), (400, 800)) {

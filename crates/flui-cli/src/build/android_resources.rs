@@ -19,6 +19,23 @@ pub(crate) fn xml(elements: &str) -> String {
     format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- {GENERATED} -->\n{elements}")
 }
 
+/// Whether there is a file at `path` that a build wrote.
+pub(crate) fn is_generated(path: &Path) -> BuildResult<bool> {
+    match std::fs::read(path) {
+        Ok(existing) => Ok(String::from_utf8_lossy(&existing).contains(GENERATED)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// What a build says of a file at `path` that is not its own.
+pub(crate) fn not_generated(path: &Path) -> BuildError {
+    BuildError::invalid_config(
+        path.display().to_string(),
+        "is not the file `flui build` writes there; rename it and build again",
+    )
+}
+
 /// Write `text` at `path` where it differs.
 ///
 /// # Errors
@@ -29,10 +46,7 @@ pub(crate) fn write_xml(path: &Path, text: &str) -> BuildResult<()> {
     match std::fs::read_to_string(path) {
         Ok(existing) if existing == text => return Ok(()),
         Ok(existing) if !existing.contains(GENERATED) => {
-            return Err(BuildError::invalid_config(
-                path.display().to_string(),
-                "is not the file `flui build` writes there; rename it and build again",
-            ));
+            return Err(not_generated(path));
         }
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         Ok(_) | Err(_) => {}

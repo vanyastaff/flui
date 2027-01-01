@@ -613,7 +613,7 @@ pub(crate) fn manifest_icons() -> serde_json::Value {
 
 /// The web app manifest of the application named `name`, with `page`'s
 /// description and theme colour: what a build writes when the project keeps
-/// none and what `flui platform add web` scaffolds.
+/// none.
 #[must_use]
 pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
     let mut manifest = serde_json::json!({
