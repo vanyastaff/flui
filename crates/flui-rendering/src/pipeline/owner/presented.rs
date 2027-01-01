@@ -70,7 +70,7 @@ pub struct PresentedNode {
 
 /// The state the walk threads from a node to its children.
 #[derive(Clone, Copy)]
-struct Inherited {
+struct InheritedState {
     parent: Option<RenderId>,
     slot: usize,
     placement: PresentedPlacement,
@@ -103,7 +103,7 @@ impl PipelineOwner {
         let Some(placement) = self.root_placement(root) else {
             return nodes;
         };
-        let inherited = Inherited {
+        let inherited = InheritedState {
             parent: None,
             slot: 0,
             placement,
@@ -114,14 +114,19 @@ impl PipelineOwner {
         nodes
     }
 
-    fn collect_presented(&self, id: RenderId, inherited: Inherited, out: &mut Vec<PresentedNode>) {
+    fn collect_presented(
+        &self,
+        id: RenderId,
+        inherited: InheritedState,
+        out: &mut Vec<PresentedNode>,
+    ) {
         ensure_stack(|| self.collect_presented_impl(id, inherited, out));
     }
 
     fn collect_presented_impl(
         &self,
         id: RenderId,
-        inherited: Inherited,
+        inherited: InheritedState,
         out: &mut Vec<PresentedNode>,
     ) {
         let Some(node) = self.render_tree.get(id) else {
@@ -200,7 +205,7 @@ impl PipelineOwner {
             };
             self.collect_presented(
                 child_id,
-                Inherited {
+                InheritedState {
                     parent: Some(id),
                     slot,
                     placement,

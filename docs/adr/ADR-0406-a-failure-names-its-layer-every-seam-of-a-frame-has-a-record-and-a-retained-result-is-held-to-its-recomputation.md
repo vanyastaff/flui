@@ -7,7 +7,7 @@
 - **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
-  to which §5 adds; its `Settled`, its end checks
+  to which §5 adds; its `StillFrame`, its end checks
   and their order stand as they are);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
   retained scene, whose content §3 compares; its §11 holds damage by containment and is a
@@ -319,8 +319,8 @@ frame's. Where one does not, §2's rule names the layer:
 | `Scene` | a scene node the patch left stale |
 | `Pixels` | what the engine kept (§5): a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
 
-`recompute` is a verb of the tester, not of `Settled`: it presents frames, so it ends any
-`Settled` the test held. It changes the tree it checks: after it the window holds a frame
+`recompute` is a verb of the tester, not of `StillFrame`: it presents frames, so it ends any
+`StillFrame` the test held. It changes the tree it checks: after it the window holds a frame
 computed whole, whether the comparison held or parted, and a test that goes on calls `settle`
 again and reads no incremental path until its next change. A window that presents no frame for
 the reassemble (it is hidden) is refused with `TestError::NotRecomputed`, not passed. The verb

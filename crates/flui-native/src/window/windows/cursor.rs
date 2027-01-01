@@ -157,7 +157,7 @@ const MOUSE: u16 = 0x02;
 /// coordinates, so the clip follows the window when it moves, resizes or
 /// changes scale without rounding drift.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Held {
+pub(crate) enum PointerHold {
     /// The pointer stays inside the client area.
     Confined,
     /// The pointer stays on this logical point of the client area, resolved
@@ -205,7 +205,7 @@ pub(crate) fn hold(
     hwnd: HWND,
     locked: bool,
     scale: DevicePixelRatio,
-) -> Result<Held, PlatformFailure> {
+) -> Result<PointerHold, PlatformFailure> {
     let held = if locked {
         let client = client_on_screen(hwnd)?;
         let mut at = POINT::default();
@@ -222,9 +222,9 @@ pub(crate) fn hold(
             )
         };
         let (x, y) = lock_anchor_from_physical(px, py, scale);
-        Held::Locked { x, y }
+        PointerHold::Locked { x, y }
     } else {
-        Held::Confined
+        PointerHold::Confined
     };
     clip(hwnd, held, scale)?;
     if locked && let Err(error) = register_raw_mouse(Some(hwnd)) {
@@ -245,14 +245,18 @@ pub(crate) fn hold(
 /// # Errors
 /// [`PlatformFailure::Failed`] when no display shows any of the client area,
 /// a grab no pointer can be held to, or when Win32 refuses the clip.
-pub(crate) fn clip(hwnd: HWND, held: Held, scale: DevicePixelRatio) -> Result<(), PlatformFailure> {
+pub(crate) fn clip(
+    hwnd: HWND,
+    held: PointerHold,
+    scale: DevicePixelRatio,
+) -> Result<(), PlatformFailure> {
     let client = client_on_screen(hwnd)?;
     let rect = match held {
-        Held::Confined => {
+        PointerHold::Confined => {
             shown_part(client, None).ok_or_else(no_display)?;
             client
         }
-        Held::Locked { x, y } => {
+        PointerHold::Locked { x, y } => {
             let at = lock_anchor_to_physical(x, y, scale);
             let point = POINT {
                 x: client.left.saturating_add(at.x),

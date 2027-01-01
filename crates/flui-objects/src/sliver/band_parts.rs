@@ -34,7 +34,7 @@ use flui_rendering::virtualization::Virtualizer;
 
 use super::item_effect::{ItemEffects, ItemsLaidOut};
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::sticky_rows::{StickyRows, leading_edge};
 use super::virtualized_band::{BandExtents, point, stored_extent};
 use crate::shown::PartsBuilder;
@@ -50,7 +50,7 @@ pub(super) struct BandParts<'a> {
     /// The children the walk positioned in the band, in slot order, without the stuck header:
     /// the list takes it out before its placement runs, so a header the walk placed is
     /// neither slid nor shown by the band step.
-    pub(super) placed: &'a [Placed],
+    pub(super) placed: &'a [PlacedChild],
     /// The list's sticky rows.
     pub(super) rows: Option<&'a StickyRows>,
     /// The list's sticky rows and the header this pass sticks
@@ -60,7 +60,7 @@ pub(super) struct BandParts<'a> {
 
 /// What the sticky step leaves for the list's geometry and its element.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Stuck {
+pub(super) struct StickyOutcome {
     /// The stuck header, resident or not, in the band or outside it: the list wants it built
     /// wherever it lies.
     pub(super) kept: Option<usize>,
@@ -93,12 +93,12 @@ impl BandParts<'_> {
         mut place_pinned: impl FnMut(&Virtualizer, usize) -> Option<PinnedPlace>,
         extents: &BandExtents<'_>,
         pending_correction: &mut f64,
-    ) -> flui_rendering::RenderResult<Stuck> {
+    ) -> flui_rendering::RenderResult<StickyOutcome> {
         let stuck = self.sticky.map(|(_, header)| header);
 
         // Band.
         let rows = self.rows.filter(|_| self.effects.is_empty());
-        let is_header = |child: &&Placed| {
+        let is_header = |child: &&PlacedChild| {
             rows.is_some_and(|rows| rows.header_of(child.logical) == Some(child.logical))
         };
         for child in self.placed {
@@ -126,7 +126,7 @@ impl BandParts<'_> {
 
         // Sticky.
         let Some((rows, header)) = self.sticky else {
-            return Ok(Stuck::default());
+            return Ok(StickyOutcome::default());
         };
         let outside = !self.band.contains(&header);
         let slot = (0..ctx.child_count()).find(|&slot| {
@@ -138,7 +138,7 @@ impl BandParts<'_> {
                 // The walk did not name it; the region the list commits keeps it.
                 let _owed = demand.want(header);
             }
-            return Ok(Stuck {
+            return Ok(StickyOutcome {
                 kept: Some(header),
                 obstruction: 0.0,
             });
@@ -147,7 +147,7 @@ impl BandParts<'_> {
             // The walk moved the anchor, so the viewport lays the list out again and the header is
             // settled then: a header that moved the anchor back here would leave no correction to
             // return, and the rows would stay where the walk put them before it.
-            return Ok(Stuck {
+            return Ok(StickyOutcome {
                 kept: Some(header),
                 obstruction: 0.0,
             });
@@ -186,7 +186,7 @@ impl BandParts<'_> {
         } else {
             pass.show(slot, None);
         }
-        Ok(Stuck {
+        Ok(StickyOutcome {
             kept: Some(header),
             obstruction: extent,
         })

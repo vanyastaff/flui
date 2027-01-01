@@ -170,7 +170,7 @@ impl ScrollListener {
 }
 
 /// One scroll view a listener follows.
-struct Followed {
+struct FollowedScrollView {
     scroll: ObservedScroll,
     /// The metrics at the position's last notification, or those it had
     /// when the listener began to follow it.
@@ -182,7 +182,7 @@ struct Followed {
     subscriptions: RefCell<Option<(Subscription, Subscription)>>,
 }
 
-impl Followed {
+impl FollowedScrollView {
     /// `change` with the metrics the position has now.
     fn notification(&self, change: ScrollChange) -> ScrollNotification {
         self.notification_at(
@@ -225,7 +225,7 @@ struct Hearing {
     /// The presentation the listener is in, whose ratio each notification
     /// carries (ADR-0415 §5).
     pipeline: RefCell<Option<WeakPipelineCell>>,
-    followed: RefCell<Vec<Rc<Followed>>>,
+    followed: RefCell<Vec<Rc<FollowedScrollView>>>,
 }
 
 impl Hearing {
@@ -235,8 +235,8 @@ impl Hearing {
     /// middle of its scroll is heard to start.
     fn resolve(self: &Rc<Self>) {
         let mut left = std::mem::take(&mut *self.followed.borrow_mut());
-        let mut next: Vec<Rc<Followed>> = Vec::with_capacity(left.len());
-        let mut taken_up: Vec<Rc<Followed>> = Vec::new();
+        let mut next: Vec<Rc<FollowedScrollView>> = Vec::with_capacity(left.len());
+        let mut taken_up: Vec<Rc<FollowedScrollView>> = Vec::new();
         for scroll in self.observer.all_observed() {
             if next.iter().any(|held| held.scroll.same_as(&scroll)) {
                 continue;
@@ -270,9 +270,9 @@ impl Hearing {
         first.resume();
     }
 
-    fn follow(self: &Rc<Self>, scroll: ObservedScroll) -> Rc<Followed> {
+    fn follow(self: &Rc<Self>, scroll: ObservedScroll) -> Rc<FollowedScrollView> {
         let position = scroll.controller.position();
-        let followed = Rc::new(Followed {
+        let followed = Rc::new(FollowedScrollView {
             last: Cell::new(ScrollMetrics::from(&position)),
             scrolling: Cell::new(false),
             subscriptions: RefCell::new(None),
@@ -296,7 +296,7 @@ impl Hearing {
 
     /// The position notified: its offset moved, layout changed its extents,
     /// or neither.
-    fn moved(&self, followed: &Followed) {
+    fn moved(&self, followed: &FollowedScrollView) {
         let now = ScrollMetrics::from(&followed.scroll.controller.position());
         let before = followed.last.replace(now);
         let delta = now.pixels - before.pixels;
@@ -318,7 +318,7 @@ impl Hearing {
 
     /// The position's activity changed: a scroll started or ended, or the
     /// user's direction changed, which is not reported.
-    fn activity_changed(&self, followed: &Followed) {
+    fn activity_changed(&self, followed: &FollowedScrollView) {
         let scrolling = followed.scroll.controller.position().is_scrolling();
         if followed.scrolling.replace(scrolling) == scrolling {
             return;

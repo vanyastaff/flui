@@ -35,7 +35,7 @@ const WAITS_FOR_ROOM: Duration = Duration::from_millis(50);
 const WAITS_AT_MOST: u32 = 200;
 
 /// A tile that is asked for. Dropped, its request is.
-struct Asked {
+struct TileRequest {
     _request: TaskToken,
 }
 
@@ -52,7 +52,7 @@ struct Means {
 
 /// What the tiles of a server are made into.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Wanted {
+pub(crate) enum TileFormat {
     Pictures {
         /// Whether twice as many pixels of a tile are kept, and `{r}` is `@2x`
         /// ([`TileSource::is_dense_at`]).
@@ -85,7 +85,7 @@ impl Depot {
     pub(crate) fn view(
         self: &Rc<Self>,
         source: &TileSource,
-        wanted: Wanted,
+        wanted: TileFormat,
         services: &Services,
         came: impl Fn() + 'static,
     ) -> Viewer {
@@ -180,7 +180,7 @@ impl Viewer {
         &self.loader.source
     }
 
-    pub(crate) fn wanted(&self) -> &Wanted {
+    pub(crate) fn wanted(&self) -> &TileFormat {
         &self.loader.wanted
     }
 
@@ -258,13 +258,13 @@ struct Watch {
 /// The tiles of one source, those that are here and those on their way.
 pub(crate) struct Loader {
     source: TileSource,
-    wanted: Wanted,
+    wanted: TileFormat,
     timer: TimerHandle,
     turns: Rc<Turns>,
     /// Nothing where there is no client: a map of what is here, which is nothing.
     means: Option<Means>,
     tiles: RefCell<Tiles>,
-    under_way: RefCell<BTreeMap<Tile, Asked>>,
+    under_way: RefCell<BTreeMap<Tile, TileRequest>>,
     /// The views of them.
     watches: RefCell<Vec<Watch>>,
     /// What the next view is told apart by.
@@ -340,7 +340,7 @@ impl Services {
 
 impl Loader {
     /// Loads with the services of the runtime, which are the same for each of its windows.
-    fn new(source: TileSource, wanted: Wanted, services: &Services) -> Self {
+    fn new(source: TileSource, wanted: TileFormat, services: &Services) -> Self {
         let means = services.http.clone().zip(services.driver.clone());
         Self {
             source,
@@ -435,7 +435,7 @@ impl Loader {
             let request = self.request(means, tile, now);
             self.under_way
                 .borrow_mut()
-                .insert(tile, Asked { _request: request });
+                .insert(tile, TileRequest { _request: request });
         }
         self.ask_again(means, later, now);
     }
@@ -480,11 +480,11 @@ impl Loader {
         tile: Tile,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Content, Failure>>>> {
         match &self.wanted {
-            Wanted::Pictures { dense } => {
+            TileFormat::Pictures { dense } => {
                 let picture = self.picture(means, tile, *dense);
                 Box::pin(async move { Ok(Content::Picture(picture.await?)) })
             }
-            Wanted::Shapes(picks) => {
+            TileFormat::Shapes(picks) => {
                 let address = self.source.address_of(tile, false);
                 let shapes = shapes(
                     address,
@@ -628,7 +628,7 @@ mod tests {
 
     /// What a picture of these tests takes.
     const PICTURE: usize = 16;
-    const PICTURES: Wanted = Wanted::Pictures { dense: false };
+    const PICTURES: TileFormat = TileFormat::Pictures { dense: false };
 
     fn tile(x: u32) -> Tile {
         Tile { level: 5, x, y: 0 }

@@ -36,11 +36,11 @@ impl std::fmt::Display for PaintPanicSeen {
 
 /// The reports not yet taken, shared with the host's frame-failure handler.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct KeptPaintPanics(Rc<RefCell<Kept>>);
+pub(crate) struct KeptPaintPanics(Rc<RefCell<PaintPanicReports>>);
 
 /// At most [`PAINT_PANIC_REPORT_BOUND`] reports, and a count of those past it.
 #[derive(Debug, Default)]
-struct Kept {
+struct PaintPanicReports {
     reports: Vec<PaintPanicSeen>,
     /// The reports past the bound, those the pipeline counted past its own bound included.
     unreported: u64,

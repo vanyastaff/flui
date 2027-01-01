@@ -11,7 +11,7 @@ use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
 use super::blocker::BlockerCause;
-use super::guard::{Admitted, NavigationCause, Redirects, Stopped, leaves_out_root};
+use super::guard::{AdmittedEntry, NavigationCause, Redirects, RefusedEntry, leaves_out_root};
 use super::handle::RouterError;
 use super::parked::of_one_branch;
 use super::placement::{PopTarget, StartedRuns};
@@ -190,7 +190,7 @@ impl<R: Routable> RouterShared<R> {
         self.check_blockers(|| Some(route.to_path()), BlockerCause::Push)?;
         self.require_current(within)?;
         let awaited = result.is_some();
-        let Admitted {
+        let AdmittedEntry {
             route,
             returning,
             within,
@@ -338,7 +338,7 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         self.check_blockers(|| Some(route.to_path()), BlockerCause::Replace)?;
         self.require_current(within)?;
-        let Admitted {
+        let AdmittedEntry {
             route,
             mut returning,
             within,
@@ -621,7 +621,7 @@ impl<R: Routable> RouterShared<R> {
                         admitted = matched;
                         continue;
                     }
-                    Some(Stopped { at: 0, .. })
+                    Some(RefusedEntry { at: 0, .. })
                         if matched == 0 && leaves_out_root::<R>(&target.0) =>
                     {
                         drop(target.0.remove(0));
@@ -631,12 +631,12 @@ impl<R: Routable> RouterShared<R> {
                         admitted -= 1;
                         continue;
                     }
-                    Some(Stopped { at, redirect: None }) => {
+                    Some(RefusedEntry { at, redirect: None }) => {
                         return Err(RouterError::Refused {
                             to: target.0[matched + at].to_path(),
                         });
                     }
-                    Some(Stopped {
+                    Some(RefusedEntry {
                         redirect: Some(to), ..
                     }) => {
                         let at = || {

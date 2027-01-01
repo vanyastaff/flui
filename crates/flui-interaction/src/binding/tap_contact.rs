@@ -44,7 +44,7 @@ pub(super) enum TapEnd {
 
 /// The committed end and what it owes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Committed {
+enum CommittedTap {
     Up { tap: bool },
     Cancel,
 }
@@ -84,7 +84,7 @@ pub(super) struct TapContact {
     /// A delivery of the `Down` is on the stack: an end committed meanwhile is told by it.
     delivering: Cell<bool>,
     /// The committed end; the first end wins.
-    end: Cell<Option<Committed>>,
+    end: Cell<Option<CommittedTap>>,
 }
 
 impl TapContact {
@@ -308,11 +308,11 @@ impl TapContact {
                 if let Some(at) = at {
                     self.latch_motion(at);
                 }
-                Committed::Up {
+                CommittedTap::Up {
                     tap: !self.slop_exceeded.get() && !self.held_by_other.get(),
                 }
             }
-            TapEnd::Cancel => Committed::Cancel,
+            TapEnd::Cancel => CommittedTap::Cancel,
         };
         self.end.set(Some(committed));
         (!self.delivering.get()).then(|| OwedTap(Rc::clone(self)))
@@ -322,13 +322,13 @@ impl TapContact {
     /// to every member that heard the `Down`, stopping if `withheld` becomes true.
     fn tell_committed(&self, withheld: &impl Fn() -> bool, first: &mut FirstPanic) {
         match self.end.get() {
-            Some(Committed::Up { tap }) => {
+            Some(CommittedTap::Up { tap }) => {
                 self.tell(TapPhase::Up, withheld, first);
                 if tap && !withheld() {
                     self.tell(TapPhase::Tap, withheld, first);
                 }
             }
-            Some(Committed::Cancel) | None => self.tell(TapPhase::Cancel, withheld, first),
+            Some(CommittedTap::Cancel) | None => self.tell(TapPhase::Cancel, withheld, first),
         }
     }
 

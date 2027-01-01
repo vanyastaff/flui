@@ -832,7 +832,7 @@ pub(super) struct ChainLine {
 
 /// What the boxes [`distance_to_actual_baseline`] entered are to its reader.
 #[derive(Debug, Clone, Copy, Default)]
-struct Crossed {
+struct CrossedBoxes {
     boundary: bool,
     unbuilt: bool,
 }
@@ -851,7 +851,7 @@ pub(super) fn distance_to_actual_baseline(
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut crossed = Crossed::default();
+    let mut crossed = CrossedBoxes::default();
     let line = line_below(lease, id, None, baseline, &mut crossed);
     ChainLine {
         line,
@@ -867,7 +867,7 @@ fn line_below(
     id: RenderId,
     mut above: Option<(RenderId, u32)>,
     baseline: crate::traits::TextBaseline,
-    crossed: &mut Crossed,
+    crossed: &mut CrossedBoxes,
 ) -> crate::error::RenderResult<Option<f64>> {
     let mut node_id = id;
     let mut offset_y = 0.0;

@@ -167,7 +167,8 @@ use crate::owner::window_delivery::{NativeFate, Publication, WindowDelivery};
 use crate::window::desktop::DisplayFrame;
 use crate::window::screen_on::ScreenOn;
 use crate::window::state::{
-    Published, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of, not_carried_out,
+    PublishedState, ReportedFacts, Sample, SampledGeometry, WindowStateCell, mode_of,
+    not_carried_out,
 };
 
 /// `_NET_WM_STATE` and `WM_STATE` are read this far, in 4-byte units.
@@ -668,7 +669,7 @@ impl X11Window {
     /// command's own at its end, or the next turn's, which the read asks for
     /// so that a command that ends early (refused, failed, unwound) leaves
     /// nobody waiting for something else to wake the loop.
-    fn read_if_stale(&self) -> Published {
+    fn read_if_stale(&self) -> PublishedState {
         let published = self.cell.read_unannounced(&self.delivery, || self.sample());
         if published.changed {
             self.unannounced.set(true);

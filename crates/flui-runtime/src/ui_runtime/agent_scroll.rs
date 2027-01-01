@@ -60,13 +60,14 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReadingOwed, ReplySender, Room, Way, record_issued_outcome,
 };
 use super::agent_gesture::{
-    Aimed, Checks, Forms, Readiness, answer, deadline_of, no_point, readiness, takes_semantic_path,
+    Checks, Forms, GestureTarget, Readiness, answer, deadline_of, no_point, readiness,
+    takes_semantic_path,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, widen};
 use super::agent_lease::{InputThrough, hold};
 use super::agent_serve::{Answer, Serve, ServeContext};
-use super::agent_step::{Step, Stepped};
+use super::agent_step::{Step, StepProgress};
 use super::agent_trail::ActTrail;
 
 /// The most of a scrollable's descendants one step reads, to find the element under it and to
@@ -111,7 +112,7 @@ impl Content {
 
 /// `element.scroll_until_visible`, held while it scrolls.
 pub(super) struct ScrollSearch {
-    scrollable: Aimed,
+    scrollable: GestureTarget,
     /// Whose held input it turns the wheel through.
     through: InputThrough,
     until: Locator,
@@ -179,7 +180,7 @@ struct Turn {
 }
 
 /// What the locator names under the scrollable, showing.
-struct Shown {
+struct ScrollSighting {
     element: ElementRef,
     /// The middle of its bounds.
     middle: LogicalPoint,
@@ -276,13 +277,13 @@ impl ScrollSearch {
         if let Some(step) = &mut self.stepping {
             match step.poll(ctx) {
                 // The step under way finishes before the next one is sent.
-                Stepped::Waiting => return Attempt::Hold,
-                Stepped::Failed(failed) => {
+                StepProgress::Waiting => return Attempt::Hold,
+                StepProgress::Failed(failed) => {
                     return answer(reply, Err(AgentError::InputFailed(failed)));
                 }
                 // The deadline passed first: the window is looked at once more below.
-                Stepped::Stopped { .. } => {}
-                Stepped::Played(stepped) => {
+                StepProgress::Stopped { .. } => {}
+                StepProgress::Played(stepped) => {
                     self.observed = widen(self.observed, stepped.observed);
                 }
             }
@@ -413,7 +414,7 @@ impl ScrollSearch {
         &self,
         ctx: &mut AttemptContext<'_>,
         scrollable: ElementRef,
-        shown: &Shown,
+        shown: &ScrollSighting,
         bounds: LogicalRect,
     ) -> Result<Option<Turn>, AgentError> {
         let going = self.named.or(self.ways.going.map(|way| way.direction));
@@ -455,7 +456,7 @@ impl ScrollSearch {
         &self,
         ctx: &mut AttemptContext<'_>,
         content: &Content,
-    ) -> Result<Option<Shown>, AgentError> {
+    ) -> Result<Option<ScrollSighting>, AgentError> {
         let mut every = self.until.clone();
         every.pick = Pick::Strict;
         let mut params = LocateParams::new(every);
@@ -496,7 +497,7 @@ impl ScrollSearch {
         let Some(rect) = facts.rect.filter(|_| facts.visible) else {
             return Ok(None);
         };
-        Ok(Some(Shown {
+        Ok(Some(ScrollSighting {
             element,
             middle: LogicalPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
             is_covered,
@@ -583,7 +584,7 @@ impl Serve for method::ElementScrollUntilVisible {
             return Answer::Now(Err(error));
         }
         let lease = ctx.lease;
-        let scrollable = match Aimed::try_new(&params.target, ctx.window) {
+        let scrollable = match GestureTarget::try_new(&params.target, ctx.window) {
             Ok(scrollable) => scrollable,
             Err(error) => return Answer::Now(Err(error)),
         };

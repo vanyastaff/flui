@@ -29,7 +29,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use super::link::server::Listener;
-use super::link::{Display, Received};
+use super::link::{Display, ReceivedData};
 use super::wire::{AttrDecl, Message};
 use super::{
     PREEDIT_CALLBACKS, PREEDIT_NOTHING, STATUS_NOTHING, XimReach, keysym_char, server_name,
@@ -118,9 +118,9 @@ async fn stand_in(listener: Listener, heard: Heard, mut control: mpsc::Unbounded
             received = link.receive() => received,
         };
         let bytes = match received {
-            Received::Message(bytes) => bytes,
-            Received::Other => continue,
-            Received::Gone => return,
+            ReceivedData::Message(bytes) => bytes,
+            ReceivedData::Other => continue,
+            ReceivedData::Gone => return,
         };
         let Ok(message) = Message::decode(&bytes) else {
             heard.lock().push("unreadable".to_owned());

@@ -14,7 +14,7 @@ use super::registered::ProgramTable;
 use super::samplers::Tiling;
 use super::variants::{blend_state_for, folded_entry_point, isolation_targets};
 use crate::device::{
-    built_once::Found,
+    built_once::ObjectOrigin,
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::{PipelineDevice, PipelineRequest},
     pipeline_table::{GroupLayout, PipelineLayout},
@@ -1039,7 +1039,7 @@ impl FragmentProgramPipelines {
                     last_used: serial,
                 },
             );
-            request.answered(Found::Built);
+            request.answered(ObjectOrigin::Built);
         }
 
         let entry = self
@@ -1522,8 +1522,8 @@ mod tests {
     /// -                    last_used: serial,
     /// -                },
     /// -            );
-    /// -            request.answered(Found::Built);
-    /// +            request.answered(Found::Built);
+    /// -            request.answered(ObjectOrigin::Built);
+    /// +            request.answered(ObjectOrigin::Built);
     /// +            self.fragment_pipelines.insert(
     /// +                key,
     /// +                CachedFragmentPipeline {

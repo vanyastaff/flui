@@ -157,7 +157,7 @@ pub(crate) use agent::{DevAgentSlot, PendingActRead};
 pub(crate) use agent_events::{EventHub, FrameCut, SettledFrame, WINDOW_EVENTS};
 pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
-pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
+pub(crate) use agent_input::{AbandonedJob as AbandonedInput, AgentInput};
 pub(crate) use agent_inspect::{PendingLayerRead, StagedLayerRead, deliver_each};
 pub(crate) use agent_perf::FrameFact;
 pub use agent_record::{NativeForms, NativeLines};

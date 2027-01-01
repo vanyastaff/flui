@@ -353,7 +353,7 @@ fn coverage_mask(
 
 /// What a key asks the rasterizer for, read once by [`FontRasterizer::admit`]
 /// for a raster and for the box of its colour image alike.
-struct Admitted {
+struct AdmittedKey {
     size: f32,
     skew: Option<Transform>,
     offset: Vector,
@@ -413,7 +413,7 @@ impl FontRasterizer {
             // A picture is seen on any ground.
             return None;
         }
-        let Admitted {
+        let AdmittedKey {
             size,
             skew,
             offset,
@@ -491,7 +491,7 @@ impl FontRasterizer {
     /// not positive, synthesis past its limits, a face it does not hold, or a
     /// variation id its registry did not mint, which is not drawn as the
     /// default instance since that would cache a wrong bitmap under the key.
-    fn admit(&mut self, key: GlyphKey) -> Option<Admitted> {
+    fn admit(&mut self, key: GlyphKey) -> Option<AdmittedKey> {
         let size = key.size();
         if !size.is_finite() || size <= 0.0 {
             return None;
@@ -519,7 +519,7 @@ impl FontRasterizer {
                 Angle::from_degrees(0.0),
             )
         });
-        Some(Admitted {
+        Some(AdmittedKey {
             size,
             skew,
             offset: Vector::new(key.x_bin().offset(), 0.0),
@@ -628,7 +628,7 @@ impl FontRasterizer {
         if synthesis.halo != 0 && self.color_image(key.with_synthesis(plain)).is_some() {
             return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Mask, Vec::new()).ok();
         }
-        let Admitted {
+        let AdmittedKey {
             size,
             skew,
             offset,

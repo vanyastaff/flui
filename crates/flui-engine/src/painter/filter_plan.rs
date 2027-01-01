@@ -18,20 +18,20 @@ use crate::{
 
 /// Why a filter draws nothing.
 #[derive(Debug)]
-pub(super) enum Unplanned {
+pub(super) enum NoFilterReason {
     /// No pixel of it shows.
     Unseen,
     /// The frame cannot record it.
     Refused(RecordError),
 }
 
-impl From<RecordError> for Unplanned {
+impl From<RecordError> for NoFilterReason {
     fn from(error: RecordError) -> Self {
         Self::Refused(error)
     }
 }
 
-impl From<GeometryError> for Unplanned {
+impl From<GeometryError> for NoFilterReason {
     fn from(error: GeometryError) -> Self {
         Self::Refused(RecordError::Geometry(error))
     }
@@ -79,7 +79,7 @@ impl FilterPlan {
         demand: FilterDemand,
         layer: LayerReads,
         limits: FrameLimits,
-    ) -> Result<Self, Unplanned> {
+    ) -> Result<Self, NoFilterReason> {
         let chain = Chain::asked_for(passes, demand, layer.content, limits)?;
         let source = chain.source;
         let required = chain.reach.expand_to_int();
@@ -121,7 +121,7 @@ impl FilterPlan {
         let (input, last) = (frames[0], frames[passes.len()]);
         let output_support = within(stages[passes.len()].support, last);
         if output_support.is_empty() {
-            return Err(Unplanned::Unseen);
+            return Err(NoFilterReason::Unseen);
         }
         Ok(Self {
             required,
@@ -176,7 +176,7 @@ impl<'a> Chain<'a> {
         demand: FilterDemand,
         content: ContentBounds,
         limits: FrameLimits,
-    ) -> Result<Self, Unplanned> {
+    ) -> Result<Self, NoFilterReason> {
         let creates_alpha = passes
             .iter()
             .any(ImageFilterPass::modifies_transparent_black);
@@ -235,7 +235,7 @@ impl<'a> Chain<'a> {
     }
 
     /// Where each pass finds and leaves anything, from `input` on.
-    fn stages(&self, input: Rect<f64>) -> Result<Stages, Unplanned> {
+    fn stages(&self, input: Rect<f64>) -> Result<Stages, NoFilterReason> {
         let mut stage = Stage {
             support: input,
             period: input,
@@ -243,7 +243,7 @@ impl<'a> Chain<'a> {
         let mut stages = Stages::with_capacity(self.demands.len());
         for (index, (pass, demand)) in self.passes.iter().zip(&self.demands[1..]).enumerate() {
             if stage.support.is_empty() && !self.creates_alpha {
-                return Err(Unplanned::Unseen);
+                return Err(NoFilterReason::Unseen);
             }
             stages.push(stage);
             let output = |input: Rect<f64>| {
@@ -268,7 +268,7 @@ impl<'a> Chain<'a> {
             };
         }
         if stage.support.is_empty() {
-            return Err(Unplanned::Unseen);
+            return Err(NoFilterReason::Unseen);
         }
         stages.push(stage);
         Ok(stages)
@@ -282,7 +282,7 @@ impl<'a> Chain<'a> {
         &self,
         stages: &Stages,
         read_inside: Rect<f64>,
-    ) -> Result<SmallVec<[FilterFrame; 5]>, Unplanned> {
+    ) -> Result<SmallVec<[FilterFrame; 5]>, NoFilterReason> {
         let mut frames = SmallVec::with_capacity(stages.len());
         let only_blur = matches!(
             self.passes,
@@ -310,7 +310,7 @@ impl<'a> Chain<'a> {
         last: usize,
         stages: &Stages,
         read_inside: Rect<f64>,
-    ) -> Result<FilterFrame, Unplanned> {
+    ) -> Result<FilterFrame, NoFilterReason> {
         let demand = self.demands[first];
         let run = &stages[first..=last];
         let periodic = || {
@@ -361,7 +361,7 @@ impl<'a> Chain<'a> {
         // where a texture could not hold it.
         let read = demand.held_to_a_texture(read, self.limits.texture);
         if read.is_empty() {
-            return Err(Unplanned::Unseen);
+            return Err(NoFilterReason::Unseen);
         }
         match frame_over(read, self.limits.texture) {
             // An edge the transforms do not ask for lies past every pixel a frame can be placed at:
@@ -369,7 +369,7 @@ impl<'a> Chain<'a> {
             Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
                 if smeared && !demand.asks_for(read) =>
             {
-                Err(Unplanned::Unseen)
+                Err(NoFilterReason::Unseen)
             }
             frame => Ok(frame?),
         }
@@ -381,9 +381,9 @@ fn source(
     passes: &[ImageFilterPass],
     content: ContentBounds,
     creates_alpha: bool,
-) -> Result<Option<Rect<f64>>, Unplanned> {
+) -> Result<Option<Rect<f64>>, NoFilterReason> {
     Ok(match content {
-        ContentBounds::Empty if !creates_alpha => return Err(Unplanned::Unseen),
+        ContentBounds::Empty if !creates_alpha => return Err(NoFilterReason::Unseen),
         ContentBounds::Empty | ContentBounds::Unbounded => None,
         ContentBounds::Bounded(bounds) => {
             Some(if passes.iter().any(ImageFilterPass::tiles_its_input) {

@@ -70,7 +70,7 @@ struct State<W> {
 ///
 /// The icons' thread compares it with what it shows, so a picture nobody saw is
 /// passed over, and there is no queue. `W` is how its window is reached.
-pub(super) struct Wanted<W: Send>(CrossThreadMutex<State<W>>);
+pub(super) struct WantedIcons<W: Send>(CrossThreadMutex<State<W>>);
 
 /// What differs from what is shown.
 pub(super) struct Difference {
@@ -80,7 +80,7 @@ pub(super) struct Difference {
     pub(super) is_over: bool,
 }
 
-impl<W: Copy + Send> Wanted<W> {
+impl<W: Copy + Send> WantedIcons<W> {
     pub(super) fn new() -> Self {
         Self(CrossThreadMutex::new(State {
             icons: BTreeMap::new(),

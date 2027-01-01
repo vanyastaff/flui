@@ -10,7 +10,7 @@
   `SearchStep`, `Typed` is `ClusterInput`, `Unchecked` is `UncheckedRule`, `Walked` is
   `WalkedElement`
 - **`flui-embed`**: `Drawn` is `DrawOutcome`
-- **`flui-foundation`**: `Closed` is `ClosedId`, `Counted` is `CountingSystemAllocator`, `Hosted`
+- **`flui-foundation`**: `Counted` is `CountingSystemAllocator`, `Hosted`
   is `SharedListenable`, `Ran` is `TrailStep`, `Reached` is `ReachedMark`, `Retired` is
   `RetiredStack`, `Shared` is `SharedObject`, `Untyped` is `DebugField`
 - **`flui-layer`**: `Applied` is `AppliedPatch`, `Reclaimed` is `SpareStorage`

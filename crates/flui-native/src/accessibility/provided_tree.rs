@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use accesskit::{ActivationHandler, TreeUpdate};
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::accessibility::bridge::{Action, Activation, BridgeShared, Held};
+use crate::accessibility::bridge::{Action, Activation, AdapterTree, BridgeShared};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
 /// What the tree needs of an AccessKit adapter: its first state, which holds
@@ -67,7 +67,7 @@ pub(crate) trait ProvidedAdapter: Default + Send {
 struct Watch {
     /// Whether Android reports an accessibility service enabled.
     services_enabled: AtomicBool,
-    held: CrossThreadMutex<Held>,
+    held: CrossThreadMutex<AdapterTree>,
 }
 
 /// The adapter's activation handler: the bridge's own while a service is
@@ -90,9 +90,9 @@ impl ActivationHandler for ServiceActivation {
                     None
                 };
                 *self.watch.held.lock() = if answer.is_some() {
-                    Held::Tree
+                    AdapterTree::Tree
                 } else {
-                    Held::Placeholder
+                    AdapterTree::Placeholder
                 };
                 answer
             },
@@ -101,7 +101,7 @@ impl ActivationHandler for ServiceActivation {
 }
 
 /// The adapter with the handlers it calls.
-pub(crate) struct Provided<A> {
+pub(crate) struct AdapterWithHandlers<A> {
     pub(crate) adapter: A,
     pub(crate) activation: ServiceActivation,
     pub(crate) action: Action,
@@ -116,7 +116,7 @@ pub(crate) struct Busy;
 /// The tree one view's node provider answers from (see the module doc).
 pub(crate) struct ProvidedTree<A: Send> {
     shared: Arc<BridgeShared>,
-    provided: CrossThreadMutex<Option<Provided<A>>>,
+    provided: CrossThreadMutex<Option<AdapterWithHandlers<A>>>,
     watch: Arc<Watch>,
     /// Set by a report of no service that must tell the composition root;
     /// it takes effect once no call is inside the adapter.
@@ -129,10 +129,10 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     pub(crate) fn new(shared: Arc<BridgeShared>) -> Self {
         let watch = Arc::new(Watch {
             services_enabled: AtomicBool::new(false),
-            held: CrossThreadMutex::new(Held::Nothing),
+            held: CrossThreadMutex::new(AdapterTree::Nothing),
         });
         Self {
-            provided: CrossThreadMutex::new(Some(Provided {
+            provided: CrossThreadMutex::new(Some(AdapterWithHandlers {
                 adapter: A::default(),
                 activation: ServiceActivation {
                     activation: Activation(Arc::clone(&shared)),
@@ -152,10 +152,13 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     /// # Errors
     ///
     /// [`Busy`] when a call on this thread is already inside the adapter.
-    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Provided<A>) -> R) -> Result<R, Busy> {
+    pub(crate) fn with<R>(
+        &self,
+        f: impl FnOnce(&mut AdapterWithHandlers<A>) -> R,
+    ) -> Result<R, Busy> {
         struct Lease<'a, A: Send> {
-            slot: &'a CrossThreadMutex<Option<Provided<A>>>,
-            provided: Option<Provided<A>>,
+            slot: &'a CrossThreadMutex<Option<AdapterWithHandlers<A>>>,
+            provided: Option<AdapterWithHandlers<A>>,
         }
         impl<A: Send> Drop for Lease<'_, A> {
             fn drop(&mut self) {
@@ -192,14 +195,14 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
         let events = self.with(|provided| {
             let held = *self.watch.held.lock();
             match held {
-                Held::Nothing => None,
-                Held::Placeholder if update.tree.is_none() => {
+                AdapterTree::Nothing => None,
+                AdapterTree::Placeholder if update.tree.is_none() => {
                     fragment_refused = true;
                     None
                 }
-                Held::Placeholder | Held::Tree => {
+                AdapterTree::Placeholder | AdapterTree::Tree => {
                     let events = provided.adapter.update_if_active(update);
-                    *self.watch.held.lock() = Held::Tree;
+                    *self.watch.held.lock() = AdapterTree::Tree;
                     events
                 }
             }
@@ -238,7 +241,7 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     fn settle(&self) {
         let tell = self.stop_pending.load(Ordering::Acquire);
         let unread = !self.watch.services_enabled.load(Ordering::Acquire)
-            && *self.watch.held.lock() != Held::Nothing;
+            && *self.watch.held.lock() != AdapterTree::Nothing;
         if !tell && !unread {
             return;
         }
@@ -248,7 +251,7 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
                 return;
             };
             self.stop_pending.store(false, Ordering::Release);
-            *self.watch.held.lock() = Held::Nothing;
+            *self.watch.held.lock() = AdapterTree::Nothing;
             std::mem::take(&mut provided.adapter)
         };
         drop(ended);
@@ -270,7 +273,7 @@ mod tests {
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     use flui_foundation::sync::CrossThreadMutex;
 
-    use super::{Busy, Provided, ProvidedAdapter, ProvidedTree};
+    use super::{AdapterWithHandlers, Busy, ProvidedAdapter, ProvidedTree};
     use crate::accessibility::bridge::BridgeShared;
 
     /// What `accesskit_android`'s adapter holds.
@@ -312,7 +315,7 @@ mod tests {
 
     /// A question reaching the adapter (node info, a hover), as
     /// `accesskit_android` runs it: the activation when it holds nothing.
-    fn question(provided: &mut Provided<HeldTree>) {
+    fn question(provided: &mut AdapterWithHandlers<HeldTree>) {
         if matches!(provided.adapter.state, AdapterState::Inactive) {
             provided.adapter.state = match provided.activation.request_initial_tree() {
                 Some(tree) => AdapterState::Active(tree),
@@ -488,8 +491,8 @@ mod tests {
     /// fragment and the adapter panics).
     /// ```diff
     /// src/accessibility/provided_tree.rs
-    /// -                Held::Placeholder if update.tree.is_none() => {
-    /// +                Held::Placeholder if false => {
+    /// -                AdapterTree::Placeholder if update.tree.is_none() => {
+    /// +                AdapterTree::Placeholder if false => {
     /// ```
     #[test]
     fn a_fragment_never_reaches_a_placeholder() {

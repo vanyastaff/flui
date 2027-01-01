@@ -3,7 +3,7 @@ use super::{
         command_ir::{CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource},
         image_source::ImageColoring,
         instancing::TextureInstance,
-        state_stack::{Fitted, GpuStateStack, NotSnapped},
+        state_stack::{GpuStateStack, GridRect, NotSnapped},
         texel_read::{Footprint, ImageSampling, TexelRead, TexelWindow},
     },
     DrawBatcher, RecordTarget,
@@ -27,7 +27,7 @@ use tiling::ImageTiling;
 
 /// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
 /// grid does not hold, so an atlas draws between pixels (ADR-0425 §4).
-const SPRITE: Result<Fitted, NotSnapped> = Err(NotSnapped::Grid);
+const SPRITE: Result<GridRect, NotSnapped> = Err(NotSnapped::Grid);
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExternalTexturePlacement {

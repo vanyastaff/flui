@@ -208,7 +208,7 @@ enum Change<V> {
     Continue(Turn<V>),
 }
 
-struct Prepared<T: MotionValue> {
+struct PreparedRetarget<T: MotionValue> {
     seam: crate::controller::ValueSeam,
     goal: T::Vector,
     run: Option<PreparedRun<T>>,
@@ -563,7 +563,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         motion: &Terminal<MotionSpec>,
         change: Change<T::Vector>,
         origin: Option<&Rc<T>>,
-    ) -> Result<Prepared<T>, AnimationError> {
+    ) -> Result<PreparedRetarget<T>, AnimationError> {
         let controller = self.driven.controller().clone();
         let seam = controller.value_seam()?;
         let goal = target.to_vector();
@@ -572,7 +572,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         let (turn, segment_motion) = match change {
             Change::Animate => {
                 let Some(turn) = self.underway().turn(goal, motion) else {
-                    return Ok(Prepared {
+                    return Ok(PreparedRetarget {
                         seam,
                         goal,
                         run: None,
@@ -700,7 +700,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         }));
         let source = Rc::clone(run.get()) as Rc<dyn ValueMotion>;
         drop(run);
-        Ok(Prepared {
+        Ok(PreparedRetarget {
             seam,
             goal,
             run: Some(PreparedRun {
@@ -715,7 +715,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
 
     fn install(
         &mut self,
-        prepared: Prepared<T>,
+        prepared: PreparedRetarget<T>,
         target: &mut Terminal<Rc<T>>,
         motion: &mut Terminal<MotionSpec>,
         recovery: &mut RecoveryScope<'_>,

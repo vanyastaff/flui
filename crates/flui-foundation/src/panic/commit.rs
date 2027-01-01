@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 use super::{FirstPanic, PanicRecovery};
 
 /// One piece of user code a mutation queued.
-enum Deferred {
+enum DeferredCall {
     Call(Box<dyn FnMut()>),
     Wake(Waker),
     Release(Box<dyn Any>),
@@ -29,7 +29,7 @@ enum Deferred {
 /// borrow is released: in queue order, each item contained. A call that
 /// commits again runs its own queue before the rest of this one.
 pub struct Outbox {
-    queue: SmallVec<[Deferred; 4]>,
+    queue: SmallVec<[DeferredCall; 4]>,
 }
 
 impl std::fmt::Debug for Outbox {
@@ -48,20 +48,20 @@ impl Outbox {
     /// call: they are destroyed after it, contained, a panic included, never
     /// during its unwind (ADR-0281 §3).
     pub fn call(&mut self, call: impl FnMut() + 'static) {
-        self.queue.push(Deferred::Call(Box::new(call)));
+        self.queue.push(DeferredCall::Call(Box::new(call)));
     }
 
     /// Wake `waker` by value once the state is released, after a mutation
     /// that panicked too: a spurious wake costs a poll, a lost one hangs a
     /// task.
     pub fn wake(&mut self, waker: Waker) {
-        self.queue.push(Deferred::Wake(waker));
+        self.queue.push(DeferredCall::Wake(waker));
     }
 
     /// Destroy `value` once the state is released: its destructor is user
     /// code (a replaced listener, a withdrawn capture).
     pub fn release<T: 'static>(&mut self, value: T) {
-        self.queue.push(Deferred::Release(Box::new(value)));
+        self.queue.push(DeferredCall::Release(Box::new(value)));
     }
 
     /// Run the queue in order, each item contained by `sink`. After a failed
@@ -69,14 +69,14 @@ impl Outbox {
     fn deliver(self, committed: bool, sink: &mut impl Contain) {
         for item in self.queue {
             match item {
-                Deferred::Call(mut call) => {
+                DeferredCall::Call(mut call) => {
                     if committed {
                         sink.contain_unit(&mut call);
                     }
                     sink.contain_unit(move || drop(call));
                 }
-                Deferred::Wake(waker) => sink.contain_unit(move || waker.wake()),
-                Deferred::Release(value) => sink.contain_unit(move || drop(value)),
+                DeferredCall::Wake(waker) => sink.contain_unit(move || waker.wake()),
+                DeferredCall::Release(value) => sink.contain_unit(move || drop(value)),
             }
         }
     }

@@ -4,7 +4,7 @@
 use parley::{FontData, Glyph};
 use smallvec::SmallVec;
 
-use super::display::{FaceTraits, Placed, PlacedGlyphs, synthesis_of};
+use super::display::{FaceTraits, GlyphPlacement, PlacedGlyphs, synthesis_of};
 use super::kept_line::KeptRun;
 use super::{ParagraphLayout, ShownLine};
 use crate::glyphs::OutlineSpans;
@@ -86,7 +86,7 @@ impl ParagraphLayout {
     ) {
         let starts_with = |byte: usize| self.shaping.text.get(byte..)?.chars().next();
         let place = |byte: usize, across: f32| {
-            (!starts_with(byte).is_some_and(skips)).then_some(Placed {
+            (!starts_with(byte).is_some_and(skips)).then_some(GlyphPlacement {
                 across,
                 fill: None,
                 hyphen: None,

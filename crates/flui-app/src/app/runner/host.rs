@@ -485,12 +485,12 @@ pub(super) fn build_lending_ui_runtime(
 fn feed_service_lifecycle(ui_runtime: &crate::app::ui_runtime::UiRuntime) {
     /// Takes the runtime out of the services' lifecycle as the listener
     /// retires: with the runtime's scheduler, or when the loop ends.
-    struct Fed {
+    struct RuntimeAttachment {
         lifecycle: Rc<crate::app::lifecycle::ServiceLifecycle>,
         runtime: flui_foundation::UiRuntimeId,
     }
 
-    impl Drop for Fed {
+    impl Drop for RuntimeAttachment {
         fn drop(&mut self) {
             self.lifecycle.forget(self.runtime);
         }
@@ -499,7 +499,7 @@ fn feed_service_lifecycle(ui_runtime: &crate::app::ui_runtime::UiRuntime) {
     let lifecycle = APP_RUNTIME.with(|slot| slot.borrow().service_lifecycle());
     let scheduler = ui_runtime.scheduler();
     lifecycle.note(ui_runtime.id(), scheduler.lifecycle_state());
-    let fed = Fed {
+    let fed = RuntimeAttachment {
         lifecycle: Rc::clone(&lifecycle),
         runtime: ui_runtime.id(),
     };

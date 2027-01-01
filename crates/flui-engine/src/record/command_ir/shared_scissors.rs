@@ -76,14 +76,14 @@ fn around(one: ScissorRect, other: ScissorRect) -> ScissorRect {
 }
 
 /// A span of instances that draw under one scissor.
-trait Scissored {
+trait ScissorSpan {
     fn scissor(&mut self) -> &mut ScissorRect;
     fn count(&mut self) -> &mut u32;
     /// Whether one call can draw this span and `next`, were their scissors the same.
     fn draws_with(&self, next: &Self) -> bool;
 }
 
-impl Scissored for ScissorRegion {
+impl ScissorSpan for ScissorRegion {
     fn scissor(&mut self) -> &mut ScissorRect {
         &mut self.scissor
     }
@@ -95,7 +95,7 @@ impl Scissored for ScissorRegion {
     }
 }
 
-impl Scissored for GradientRun {
+impl ScissorSpan for GradientRun {
     fn scissor(&mut self) -> &mut ScissorRect {
         &mut self.scissor
     }
@@ -117,7 +117,7 @@ pub(crate) struct SpanShare {
 }
 
 /// Joins each of `spans` with the one before where one call can draw both.
-fn join_spans<T: Scissored>(
+fn join_spans<T: ScissorSpan>(
     budget: &mut RecordingBudget,
     spans: &mut BudgetVec<T>,
     shares: &[SpanShare],
@@ -146,7 +146,7 @@ fn join_spans<T: Scissored>(
 }
 
 /// Cuts to `within` each of `spans` that holds an instance of `range`.
-fn cut_spans<T: Scissored + InstanceSpan>(
+fn cut_spans<T: ScissorSpan + InstanceSpan>(
     spans: &mut BudgetVec<T>,
     range: &Range<usize>,
     within: RootRect,

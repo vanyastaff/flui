@@ -24,7 +24,7 @@ use flui_foundation::TextDirection;
 
 /// One cluster where it is painted.
 #[derive(Clone, Debug)]
-pub(super) struct Placed {
+pub(super) struct PlacedCluster {
     range: Range<usize>,
     left: f32,
     right: f32,
@@ -34,7 +34,7 @@ pub(super) struct Placed {
     hyphen: f32,
 }
 
-impl Placed {
+impl PlacedCluster {
     /// The x of the edge a caret before the cluster sits on.
     fn leading(&self) -> f32 {
         if self.rtl { self.right } else { self.left }
@@ -174,7 +174,7 @@ impl LineView<'_> {
             Among::Between(at) => self.clusters.split_at(at),
             Among::Inside(at) => (&self.clusters[..=at], &self.clusters[at..]),
         };
-        let shown = |cluster: &&Placed| cluster.range.start < self.line.text_end;
+        let shown = |cluster: &&PlacedCluster| cluster.range.start < self.line.text_end;
         match side {
             LineSide::Left => run_of(left.iter().rev().filter(shown), among, offset, side),
             LineSide::Right => run_of(right.iter().filter(shown), among, offset, side),
@@ -184,7 +184,7 @@ impl LineView<'_> {
 
 /// The first stretch of one direction of `clusters`, which go away from a caret to `side`.
 fn run_of<'a>(
-    clusters: impl Iterator<Item = &'a Placed>,
+    clusters: impl Iterator<Item = &'a PlacedCluster>,
     among: Among,
     offset: usize,
     side: LineSide,
@@ -245,7 +245,7 @@ pub(super) struct PlacedLine {
 pub(super) struct PlacedLines {
     lines: Vec<PlacedLine>,
     /// The clusters of every line, each line's after those of the one above.
-    clusters: Vec<Placed>,
+    clusters: Vec<PlacedCluster>,
     /// The lines by run and grapheme, for `TextPainter::line_layouts`; built on the first query.
     layouts: OnceLock<Vec<TextLineLayout>>,
 }
@@ -254,7 +254,7 @@ pub(super) struct PlacedLines {
 #[derive(Clone, Copy)]
 struct LineView<'a> {
     line: &'a PlacedLine,
-    clusters: &'a [Placed],
+    clusters: &'a [PlacedCluster],
 }
 
 impl PlacedLines {
@@ -294,7 +294,7 @@ impl ParagraphLayout {
                     Shows::Ellipsis(hidden) => (hidden.clone(), false),
                 };
                 if range.start < self.kept_text {
-                    clusters.push(Placed {
+                    clusters.push(PlacedCluster {
                         range,
                         left: piece.left,
                         right: piece.right,
@@ -496,7 +496,7 @@ impl ParagraphLayout {
                 .count();
         let mut reading = None;
         for line in placed.views(start..end + 1) {
-            let mut last: Option<&Placed> = None;
+            let mut last: Option<&PlacedCluster> = None;
             for next in line.clusters.iter().filter(|cluster| {
                 let text = self.shaping.text.get(cluster.range.clone());
                 text.is_some_and(|text| text.contains(char::is_alphanumeric))
@@ -705,7 +705,11 @@ impl ParagraphLayout {
     /// `line`'s runs: its clusters grouped into stretches that share a
     /// direction and are contiguous in the text, in logical order, each
     /// described by grapheme. `ordered` is room for one stretch of them.
-    fn line_runs<'a>(&self, line: LineView<'a>, ordered: &mut Vec<&'a Placed>) -> Vec<TextLineRun> {
+    fn line_runs<'a>(
+        &self,
+        line: LineView<'a>,
+        ordered: &mut Vec<&'a PlacedCluster>,
+    ) -> Vec<TextLineRun> {
         let mut runs = Vec::new();
         for stretch in line.clusters.chunk_by(|one, next| one.rtl == next.rtl) {
             // A stretch of one direction in visual order is contiguous in the
@@ -713,7 +717,8 @@ impl ParagraphLayout {
             ordered.clear();
             ordered.extend(stretch);
             ordered.sort_unstable_by_key(|cluster| cluster.range.start);
-            let contiguous = |one: &&Placed, next: &&Placed| one.range.end == next.range.start;
+            let contiguous =
+                |one: &&PlacedCluster, next: &&PlacedCluster| one.range.end == next.range.start;
             runs.extend(
                 ordered
                     .chunk_by(contiguous)
@@ -727,7 +732,7 @@ impl ParagraphLayout {
     }
 
     /// One run of logically ordered, contiguous `clusters`, by grapheme.
-    fn line_run(&self, clusters: &[&Placed]) -> TextLineRun {
+    fn line_run(&self, clusters: &[&PlacedCluster]) -> TextLineRun {
         let start = clusters[0].range.start;
         let end = clusters[clusters.len() - 1].range.end;
         let mut cluster_idx = 0;

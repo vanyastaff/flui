@@ -20,7 +20,7 @@ pub(in super::super) const MAX_OWED: usize = 64;
 
 /// The abandons owed, each ID with the tries made for it.
 pub(super) struct Abandons {
-    owed: BTreeMap<u64, Owed>,
+    owed: BTreeMap<u64, PendingAbandon>,
     /// The pause after the first unanswered try of an ID.
     backoff: Duration,
     /// When the next try is due.
@@ -29,7 +29,7 @@ pub(super) struct Abandons {
 
 /// One ID owed.
 #[derive(Clone, Copy, Debug)]
-struct Owed {
+struct PendingAbandon {
     /// The tries made for it that the page did not answer.
     tries: u32,
     /// Whether a try naming it reached the link: the page runs it behind the ID's connect call,
@@ -54,7 +54,7 @@ impl Abandons {
         }
         self.owed.insert(
             id,
-            Owed {
+            PendingAbandon {
                 tries: 0,
                 sent: false,
             },

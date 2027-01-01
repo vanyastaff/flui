@@ -59,9 +59,9 @@ impl PartialEq for Session {
 
 /// The answer owed to whoever asks for a representation, given once: where it is let go unanswered,
 /// the asker hears that there is nothing.
-struct Owed(Cell<Option<RcBlock<Answer>>>);
+struct PendingReply(Cell<Option<RcBlock<Answer>>>);
 
-impl Owed {
+impl PendingReply {
     fn answer(&self, data: &NSData) {
         if let Some(completion) = self.0.take() {
             completion.call((std::ptr::from_ref(data).cast_mut(), std::ptr::null_mut()));
@@ -69,7 +69,7 @@ impl Owed {
     }
 }
 
-impl Drop for Owed {
+impl Drop for PendingReply {
     fn drop(&mut self) {
         if let Some(completion) = self.0.take() {
             // SAFETY: the domain is Foundation's constant, and there is no user info.
@@ -88,7 +88,7 @@ impl Drop for Owed {
 struct AskIvars {
     /// The type asked for.
     name: String,
-    owed: Owed,
+    owed: PendingReply,
 }
 
 define_class!(
@@ -105,7 +105,7 @@ impl Ask {
     fn new(name: &str, completion: &DynBlock<Answer>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(AskIvars {
             name: name.to_owned(),
-            owed: Owed(Cell::new(Some(completion.copy()))),
+            owed: PendingReply(Cell::new(Some(completion.copy()))),
         });
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
         unsafe { msg_send![super(this), init] }

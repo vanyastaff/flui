@@ -24,21 +24,21 @@ use crate::interaction::{GestureCommand, MenuEntry, MenuItem};
 
 /// A command of the bar as the table of ids tells one from another.
 #[derive(Clone, Debug)]
-struct Known(GestureCommand);
+struct MenuCommandKey(GestureCommand);
 
-impl PartialEq for Known {
+impl PartialEq for MenuCommandKey {
     fn eq(&self, other: &Self) -> bool {
         self.0.same_command(&other.0)
     }
 }
 
-impl Eq for Known {}
+impl Eq for MenuCommandKey {}
 
 /// The bar's place in the system.
 pub(super) struct SystemBar {
     /// Until the bar is unmounted.
     window: RefCell<Option<WindowMenuBar>>,
-    table: RefCell<MenuTable<Known>>,
+    table: RefCell<MenuTable<MenuCommandKey>>,
     /// The picture the window was given last.
     given: RefCell<Option<MenuBarPicture>>,
     /// Where the user worked as they went to the bar.
@@ -153,7 +153,7 @@ impl Bar {
     fn system_item(&self, id: MenuEntryId) -> Option<MenuItem> {
         let system = self.system.as_ref()?;
         let choice = system.table.borrow().choice(id);
-        let MenuChoice::Command(Known(command)) = choice else {
+        let MenuChoice::Command(MenuCommandKey(command)) = choice else {
             return None;
         };
         let user = system.user.borrow().clone();
@@ -173,14 +173,17 @@ impl Bar {
 }
 
 /// `menus` as the system takes them, each command with the first of its keys.
-fn system_menus(menus: &[BarMenu], keys: &BoundKeys) -> Result<MenuBarMenus<Known>, MenuError> {
+fn system_menus(
+    menus: &[BarMenu],
+    keys: &BoundKeys,
+) -> Result<MenuBarMenus<MenuCommandKey>, MenuError> {
     let (mut settings, mut quit) = (None, None);
     let mut placed = Vec::new();
     for (menu, keys) in menus.iter().zip(keys.iter()) {
         let mut keys = keys.iter();
         let mut draw = |command: &GestureCommand| {
             let key = keys.next().and_then(|keys| keys.first());
-            let mut drawn = MenuCommand::new(command.label(), Known(command.clone()));
+            let mut drawn = MenuCommand::new(command.label(), MenuCommandKey(command.clone()));
             if let Some(key) = key {
                 drawn = drawn.key(key.menu_key());
             }
@@ -189,7 +192,7 @@ fn system_menus(menus: &[BarMenu], keys: &BoundKeys) -> Result<MenuBarMenus<Know
                 None => drawn,
             }
         };
-        let single = |draw: &mut dyn FnMut(&GestureCommand) -> MenuCommand<Known>| {
+        let single = |draw: &mut dyn FnMut(&GestureCommand) -> MenuCommand<MenuCommandKey>| {
             menu.commands().next().map(draw)
         };
         match menu.stands {

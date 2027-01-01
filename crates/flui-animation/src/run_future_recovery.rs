@@ -14,8 +14,8 @@ impl Drop for Bomb {
         panic!("capture retirement");
     }
 }
-struct Counted(Arc<AtomicUsize>);
-impl Drop for Counted {
+struct DropCounter(Arc<AtomicUsize>);
+impl Drop for DropCounter {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
@@ -91,7 +91,10 @@ fn competing_payloads(mode: &str) {
 
 fn captured_callback_failure(resolved: bool) {
     let drops = Arc::new(AtomicUsize::new(0));
-    let captures = (Counted(Arc::clone(&drops)), Counted(Arc::clone(&drops)));
+    let captures = (
+        DropCounter(Arc::clone(&drops)),
+        DropCounter(Arc::clone(&drops)),
+    );
     if resolved {
         let (completer, future) = AnimationRunFuture::pending();
         completer.cancel().deliver();

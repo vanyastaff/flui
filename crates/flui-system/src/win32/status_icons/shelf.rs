@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use flui_platform::menu::{MenuEntryId, MenuPicture};
 
-use super::wanted::{IconNumber, Wanted};
+use super::wanted::{IconNumber, WantedIcons};
 use crate::status_icon::{Presence, StatusDrawing, StatusFeed, StatusPicture};
 
 /// The shell as the icons' thread reaches it.
@@ -79,7 +79,7 @@ pub(super) enum Next {
 }
 
 /// An icon this thread shows.
-struct Shown {
+struct ShownIcon {
     revision: u64,
     drawing: StatusDrawing,
     feed: StatusFeed,
@@ -94,8 +94,8 @@ struct Shown {
 /// call of the shell or of a feed, which wakes the application's code.
 pub(super) struct Shelf<S, W: Send> {
     shell: S,
-    wanted: Arc<Wanted<W>>,
-    shown: RefCell<BTreeMap<IconNumber, Shown>>,
+    wanted: Arc<WantedIcons<W>>,
+    shown: RefCell<BTreeMap<IconNumber, ShownIcon>>,
     look: Cell<Look>,
     /// The icon whose menu is open.
     open: Cell<Option<IconNumber>>,
@@ -117,7 +117,7 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(32);
 
 impl<S: Shell, W: Copy + Send> Shelf<S, W> {
-    pub(super) fn new(shell: S, wanted: Arc<Wanted<W>>) -> Self {
+    pub(super) fn new(shell: S, wanted: Arc<WantedIcons<W>>) -> Self {
         let look = Cell::new(shell.look());
         Self {
             shell,
@@ -157,11 +157,11 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
                 let before = shown.remove(&number);
                 // An icon shown under the number of one just taken away is on the
                 // area already, and hears where it is for the first time.
-                let was_there = before.as_ref().is_some_and(Shown::is_there);
+                let was_there = before.as_ref().is_some_and(ShownIcon::is_there);
                 let presence = (before.as_ref())
                     .filter(|before| before.feed.is_same(&icon.feed))
                     .and_then(|before| before.presence);
-                let now = Shown {
+                let now = ShownIcon {
                     revision: icon.revision,
                     drawing: icon.drawing,
                     feed: icon.feed,
@@ -209,7 +209,7 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
     pub(super) fn try_again(&self) {
         self.is_waiting.set(false);
         for number in self.numbers() {
-            let is_there = (self.shown.borrow().get(&number)).is_some_and(Shown::is_there);
+            let is_there = (self.shown.borrow().get(&number)).is_some_and(ShownIcon::is_there);
             if !is_there {
                 self.draw(number, false);
             }
@@ -323,7 +323,7 @@ impl<S: Shell, W: Copy + Send> Shelf<S, W> {
     }
 }
 
-impl Shown {
+impl ShownIcon {
     fn is_there(&self) -> bool {
         self.presence == Some(Presence::Shown)
     }

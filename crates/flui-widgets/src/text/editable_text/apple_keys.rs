@@ -27,12 +27,12 @@ pub(super) struct AppleTextKeys {
     pub(super) obscure: Rc<Cell<bool>>,
     pub(super) rules: Rc<KeyRules>,
     pub(super) edits: EditObserver,
-    pub(super) killed: Rc<RefCell<Killed>>,
+    pub(super) killed: Rc<RefCell<KilledText>>,
 }
 
 /// What Ctrl+K took out last, for Ctrl+Y to put back.
 #[derive(Default)]
-pub(super) struct Killed {
+pub(super) struct KilledText {
     text: String,
     /// The controller's revision once the last Ctrl+K is done: one more with
     /// nothing in between adds to what was taken.

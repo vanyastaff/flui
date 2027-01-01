@@ -36,7 +36,7 @@ enum Failure {
 }
 
 /// What a restart composed, until the install of its main window settles.
-pub(super) struct Composed {
+pub(super) struct RestartComposition {
     unapplied: UnappliedConfiguration,
     /// The application the loop's agent answers for from then on, where the loop serves one.
     account: Option<LaterAccount>,
@@ -195,7 +195,7 @@ fn request_exit_question() {
 /// over (§4 steps 1 to 3), and say what of it the loop did not apply. A
 /// failure after step 1 leaves the loop with its
 /// kept windows and no application.
-fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
+fn restart(reload: &CodeReload) -> Result<RestartComposition, Failure> {
     // The loop holds the kept window from here: whatever fails after this,
     // it stays open for the next restart.
     keep(retire_application());
@@ -239,7 +239,7 @@ fn restart(reload: &CodeReload) -> Result<Composed, Failure> {
             // With no window kept (an earlier restart failed installing
             // into it), the main window opens as at a start.
             super::main_window::open_main_window_after_restart();
-            return Ok(Composed { unapplied, account });
+            return Ok(RestartComposition { unapplied, account });
         }
         Ok(Err(error)) => Failure::Launch(error),
         Err(payload) => {

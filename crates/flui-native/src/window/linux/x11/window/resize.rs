@@ -13,7 +13,7 @@ use crate::owner::frame_hold::FrameHold;
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_timing::{frame_request_now, frame_request_of};
 use crate::window::linux::x11::presented::PresentCount;
-use crate::window::linux::x11::resize_sync::{CounterWrites, Drawn};
+use crate::window::linux::x11::resize_sync::{CounterWrites, DrawnFrame};
 use crate::window::linux::x11::window_presents::OnItsWay;
 
 impl X11Window {
@@ -101,7 +101,7 @@ impl X11Window {
             return;
         };
         let became = self.presents.became_of(frame);
-        if became != Drawn::By(Some(OnItsWay::Frame(frame))) {
+        if became != DrawnFrame::By(Some(OnItsWay::Frame(frame))) {
             let writes = (self.resize_sync.borrow_mut()).frame_became(became, Instant::now());
             self.write_counters(writes);
         }

@@ -68,9 +68,9 @@ impl InputJournal {
             .expect("BUG: a window journals fewer than 2^64 inputs");
         if !injected {
             match step.counted {
-                Counted::Nothing => {}
-                Counted::Input => self.counts.count(step.kind),
-                Counted::Text(units) => self.counts.count_text(units),
+                StepCounts::Nothing => {}
+                StepCounts::Input => self.counts.count(step.kind),
+                StepCounts::Text(units) => self.counts.count_text(units),
             }
         }
         let mut entry = JournalEntry::new(self.last, step.device, step.kind, step.time_us)
@@ -151,7 +151,7 @@ struct Step {
     device: DeviceClass,
     kind: InputKind,
     at: Option<LogicalPoint>,
-    counted: Counted,
+    counted: StepCounts,
     time_us: u64,
 }
 
@@ -162,7 +162,7 @@ struct Step {
 /// an input method committed it or the platform wrote it into the field, and the keys that typed it
 /// are not counted beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Counted {
+enum StepCounts {
     /// A step that some platforms add to the same act and others do not.
     Nothing,
     /// One input of its kind.
@@ -171,7 +171,7 @@ enum Counted {
     Text(u64),
 }
 
-impl Counted {
+impl StepCounts {
     /// What `key` adds, by the rule a driver expects by ([`KeyCount`]); nothing for a repeat and
     /// for a key an input method composes with.
     fn key(key: &KeyEvent) -> Self {
@@ -202,12 +202,12 @@ impl Step {
             device,
             kind,
             at: None,
-            counted: Counted::Input,
+            counted: StepCounts::Input,
             time_us: time.as_nanos() / 1_000,
         }
     }
 
-    fn counting(self, counted: Counted) -> Self {
+    fn counting(self, counted: StepCounts) -> Self {
         Self { counted, ..self }
     }
 }
@@ -225,7 +225,7 @@ fn steps_of(input: &PlatformInput, now: impl Fn() -> EventTime) -> Vec<Step> {
         PlatformInput::Ime(ImeEvent::Commit(text)) => {
             vec![
                 Step::new(DeviceClass::Ime, InputKind::Text, now())
-                    .counting(Counted::Text(text_units(text))),
+                    .counting(StepCounts::Text(text_units(text))),
             ]
         }
         PlatformInput::Ime(ImeEvent::Preedit { .. }) => {
@@ -242,7 +242,7 @@ fn key_step(key: &KeyEvent) -> Step {
         KeyState::Down(_) => InputKind::KeyDown,
         KeyState::Up => InputKind::KeyUp,
     };
-    Step::new(DeviceClass::Keyboard, kind, key.time).counting(Counted::key(key))
+    Step::new(DeviceClass::Keyboard, kind, key.time).counting(StepCounts::key(key))
 }
 
 fn pointer_step(event: &PointerEvent, now: &impl Fn() -> EventTime) -> Option<Step> {

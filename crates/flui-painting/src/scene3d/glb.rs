@@ -35,7 +35,7 @@ use buffers::Buffers;
 use files::Files;
 pub use files::{ModelFile3d, NeededFile3d};
 use json::{JsonObject, JsonValue};
-use nodes::Placed;
+use nodes::PlacedNodes;
 use std::ops::Range;
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -167,7 +167,7 @@ impl Model3d {
 /// The model of the container `bytes`, with the animations `animations` reads from it.
 fn read(
     bytes: &[u8],
-    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &PlacedNodes) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
     let (json, binary) = chunks(bytes)?;
     let root = read_root(&bytes[json])?;
@@ -188,7 +188,7 @@ fn read_root(json: &[u8]) -> Result<JsonObject, GlbError> {
 fn read_model(
     root: &JsonObject,
     files: Files<'_>,
-    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &PlacedNodes) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
     let mut buffers = Buffers::read(root, files)?;
     let materials = materials::read_materials(root, &buffers)?;

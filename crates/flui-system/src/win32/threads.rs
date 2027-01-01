@@ -68,7 +68,7 @@ impl Drop for Apartment {
 /// The work was refused: the runtime's off-owner places are all taken, or no
 /// thread could be started.
 #[derive(Debug)]
-pub(crate) struct Refused;
+pub(crate) struct WorkRefusal;
 
 /// The runtime's off-owner places ([`crate::off_owner`]) as its shell
 /// threads take them: what any thread that starts shell work takes a place
@@ -85,15 +85,15 @@ impl ShellPool {
     ///
     /// # Errors
     ///
-    /// [`Refused`] when every place is taken, or the thread could not be
+    /// [`WorkRefusal`] when every place is taken, or the thread could not be
     /// started; `work` is dropped unrun, on this thread.
     pub(crate) fn spawn(
         &self,
         name: &str,
         kind: ApartmentKind,
         work: impl FnOnce() + Send + 'static,
-    ) -> Result<Arc<Place>, Refused> {
-        let taken = self.places.place().ok_or(Refused)?;
+    ) -> Result<Arc<Place>, WorkRefusal> {
+        let taken = self.places.place().ok_or(WorkRefusal)?;
         let place = Arc::new(Place(CrossThreadMutex::new(Some(taken))));
         let held = PlaceHold(Arc::clone(&place));
         std::thread::Builder::new()
@@ -104,7 +104,7 @@ impl ShellPool {
                 let _apartment = Apartment::enter_kind(kind);
                 work();
             })
-            .map_err(|_| Refused)?;
+            .map_err(|_| WorkRefusal)?;
         Ok(place)
     }
 }
@@ -228,7 +228,7 @@ impl ShellThreads {
                 place,
                 abandon: Some(Box::new(move || here.resolve(refused))),
             }),
-            Err(Refused) => here.resolve(refused),
+            Err(WorkRefusal) => here.resolve(refused),
         }
     }
 

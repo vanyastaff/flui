@@ -14,7 +14,7 @@
 //! text and writes the value back to the controller once, when the session
 //! ends: the field sees a platform session as one change, whatever it did
 //! inside. The placeholders of the value follow the places the session wrote
-//! (`Replaced`), edits that touch read as one, so a session that deletes a
+//! (`ReplacedRanges`), edits that touch read as one, so a session that deletes a
 //! placeholder's character and brings it back keeps the placeholder.
 //! The write is dropped if the application changed the controller since the
 //! snapshot (its generation moved), so an application edit is never
@@ -83,7 +83,7 @@ use super::editable_text::{
 };
 use super::editing_text::{EditingSnapshot, Orphans};
 use super::placeholder_press::PlaceholderPress;
-use super::replaced::{Beside, Replaced};
+use super::replaced::{Beside, ReplacedRanges};
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -133,9 +133,9 @@ struct Doc {
 /// nothing while no input method is attached, so a value kept here would keep the contents of
 /// placeholders the field can no longer show.
 #[derive(Clone, Debug)]
-struct Told(Doc);
+struct PlatformText(Doc);
 
-impl Told {
+impl PlatformText {
     fn of(doc: &Doc) -> Self {
         Self(Doc {
             text: doc.text.text_alone(),
@@ -146,7 +146,7 @@ impl Told {
 
 enum Publication {
     Idle,
-    Snapshot(Told),
+    Snapshot(PlatformText),
     Settling,
 }
 
@@ -194,7 +194,12 @@ impl Doc {
     /// Takes the line breaks a session wrote as a field of `lines` takes them
     /// from any other outside source ([`admitted`]). `replaced` holds what it
     /// wrote, and what is left of it after; every other break is the application's own and stays.
-    fn admit_breaks(&mut self, lines: FieldLines, replaced: &mut Replaced, since: &mut Replaced) {
+    fn admit_breaks(
+        &mut self,
+        lines: FieldLines,
+        replaced: &mut ReplacedRanges,
+        since: &mut ReplacedRanges,
+    ) {
         // The last first, so the places before it are still the ones the session wrote at.
         let written: Vec<_> = replaced.written().rev().collect();
         for range in written {
@@ -250,13 +255,13 @@ impl Doc {
     }
 
     /// Replaces `range` with `text` and notes the place in `replaced`. The
-    /// copy written to is text alone; [`Replaced::apply`] settles its
+    /// copy written to is text alone; [`ReplacedRanges::apply`] settles its
     /// placeholders when the lock is released.
     fn replace(
         &mut self,
         range: Utf16Range,
         text: &str,
-        replaced: &mut Replaced,
+        replaced: &mut ReplacedRanges,
     ) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.text.as_str(), range)?;
         self.text.replace_text(bytes.clone(), text);
@@ -291,7 +296,7 @@ pub(super) struct EditableTextStore {
     observer: RefCell<Option<Rc<dyn TextStoreObserver>>>,
     /// The text and selection last reported to the observer (or written by a
     /// platform session), which app-side edits are diffed against.
-    reported: RefCell<Told>,
+    reported: RefCell<PlatformText>,
     /// A frozen view while one observer publishes an application change.
     publication: RefCell<Publication>,
     /// `false` once the field is disposed: every lock is then refused.
@@ -313,7 +318,7 @@ pub(super) struct EditableTextStore {
     /// controller's listeners and
     /// `on_changed`, in commit order: delivered in [`Self::settle`], once
     /// the lock is released.
-    owed: RefCell<Vec<Owed>>,
+    owed: RefCell<Vec<SessionDebt>>,
     /// The contents a session was the last to hold: their `Drop` is application
     /// code, so it runs in [`Self::settle`] too, after the owner heard.
     orphans: RefCell<Orphans>,
@@ -360,13 +365,13 @@ impl Drop for EditableTextStore {
         let mut calls = OwnerCalls::new();
         calls.retire(commands);
         calls.retire(observer);
-        for Owed {
+        for SessionDebt {
             controller,
             written,
         } in owed
         {
             calls.retire(controller);
-            if let Some(Written { change }) = written {
+            if let Some(WrittenSession { change }) = written {
                 calls.retire(change);
             }
         }
@@ -396,7 +401,7 @@ pub(super) struct FieldParts {
 
 impl EditableTextStore {
     pub(super) fn new(parts: FieldParts) -> Rc<Self> {
-        let reported = Told::of(&Doc::from_controller(&parts.controller.borrow()).0);
+        let reported = PlatformText::of(&Doc::from_controller(&parts.controller.borrow()).0);
         Rc::new(Self {
             controller: parts.controller,
             arbiter: LockArbiter::new(),
@@ -597,7 +602,7 @@ impl EditableTextStore {
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
         let now = self.read_doc();
         let (changed, moved, composition_changed) = {
-            let Told(old) = &*self.reported.borrow();
+            let PlatformText(old) = &*self.reported.borrow();
             // The platform's document holds the characters: another placeholder at
             // the same character is no change of it.
             let changed = !old.text.reads_as(&now.text);
@@ -605,7 +610,7 @@ impl EditableTextStore {
             let composition_changed = old.composing != now.composing || old.origin != now.origin;
             (changed, moved, composition_changed)
         };
-        let told = (moved || composition_changed).then(|| Told::of(&now));
+        let told = (moved || composition_changed).then(|| PlatformText::of(&now));
         // The value goes before the observer hears: application code that clears the field then
         // would leave this the last to hold its contents, to drop outside `calls`.
         Orphans::retire_value(now.text, calls);
@@ -683,7 +688,7 @@ impl EditableTextStore {
         match grant {
             LockGrant::Read(body) => {
                 let doc = match &*self.publication.borrow() {
-                    Publication::Snapshot(Told(doc)) => doc.clone(),
+                    Publication::Snapshot(PlatformText(doc)) => doc.clone(),
                     Publication::Idle | Publication::Settling => self.read_doc(),
                 };
                 let ledger = doc.ledger();
@@ -691,8 +696,8 @@ impl EditableTextStore {
                     store: self,
                     doc,
                     ledger,
-                    replaced: Replaced::default(),
-                    since: Replaced::default(),
+                    replaced: ReplacedRanges::default(),
+                    since: ReplacedRanges::default(),
                 };
                 body(&session);
                 self.orphans.borrow_mut().let_go(session.doc.text);
@@ -704,7 +709,7 @@ impl EditableTextStore {
                     store: self,
                     doc: original.clone(),
                     ledger: original.ledger(),
-                    replaced: Replaced::default(),
+                    replaced: ReplacedRanges::default(),
                     since,
                 };
                 body(&mut session);
@@ -728,7 +733,7 @@ impl EditableTextStore {
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
                 self.orphans.borrow_mut().let_go(original.text);
-                self.owed.borrow_mut().push(Owed {
+                self.owed.borrow_mut().push(SessionDebt {
                     controller,
                     written,
                 });
@@ -752,10 +757,10 @@ impl EditableTextStore {
         controller: &TextEditingController,
         generation: EditGeneration,
         mut doc: Doc,
-        mut since: Replaced,
-        replaced: &mut Replaced,
+        mut since: ReplacedRanges,
+        replaced: &mut ReplacedRanges,
         original: &Doc,
-    ) -> Option<Written> {
+    ) -> Option<WrittenSession> {
         // A grant that unmounted the field (its owner code detached the
         // store) is dropped: a detached store writes nothing.
         if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
@@ -770,7 +775,7 @@ impl EditableTextStore {
         }
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
-        let reported = Told::of(&doc);
+        let reported = PlatformText::of(&doc);
         if breaks {
             doc.admit_breaks(self.lines.get(), replaced, &mut since);
         }
@@ -821,7 +826,7 @@ impl EditableTextStore {
         // The `on_changed` owed is the one installed now, when the session is
         // accepted, as for a key edit: owner code that runs before settle
         // (an earlier obligation's listeners) may rebuild the field.
-        Some(Written {
+        Some(WrittenSession {
             change: committed_after
                 .filter(|after| *after != original.committed())
                 .and_then(|after| self.edits.accept().map(|on_changed| (after, on_changed))),
@@ -844,12 +849,12 @@ impl EditableTextStore {
     fn settle(&self, calls: &mut OwnerCalls) {
         let owed = std::mem::take(&mut *self.owed.borrow_mut());
         let orphans = std::mem::take(&mut *self.orphans.borrow_mut());
-        for Owed {
+        for SessionDebt {
             controller,
             written,
         } in owed
         {
-            if let Some(Written { change }) = written {
+            if let Some(WrittenSession { change }) = written {
                 if let Some((committed, on_changed)) = change {
                     if self.alive.get() {
                         self.edits.deliver(on_changed, committed.as_str(), calls);
@@ -954,15 +959,15 @@ impl EditableTextStore {
 /// What one writing session leaves for the time its lock is released: the
 /// controller it opened on, which it may be the last to hold, and what it
 /// wrote there, unless it was dropped.
-struct Owed {
+struct SessionDebt {
     controller: TextEditingController,
-    written: Option<Written>,
+    written: Option<WrittenSession>,
 }
 
 /// What a session written back owes besides the controller's listeners, fixed
 /// when it was written: when the committed text changed, the text it produced
 /// with the `on_changed` installed then, which receives it.
-struct Written {
+struct WrittenSession {
     change: Option<(EditingSnapshot, TextChanged)>,
 }
 
@@ -1118,9 +1123,9 @@ struct Session<'a> {
     /// What the composition stands for as the session edits it.
     ledger: CompositionLedger,
     /// What the session wrote, by place, for the value it leaves.
-    replaced: Replaced,
+    replaced: ReplacedRanges,
     /// [`ControllerInner::since`](controller::ControllerInner::since) and what the session wrote.
-    since: Replaced,
+    since: ReplacedRanges,
 }
 
 impl Session<'_> {
@@ -1505,7 +1510,7 @@ impl TextStoreEdit for Session<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::text::replaced::Replaced;
+    use crate::text::replaced::ReplacedRanges;
     use flui_foundation::geometry::Rect;
     use flui_objects::FieldLines;
     use flui_view::{BoxedView, ViewExt as _};
@@ -1541,9 +1546,9 @@ mod tests {
             let ids =
                 |doc: &Doc| -> Vec<_> { doc.text.placeholders().map(|chip| chip.id()).collect() };
             let before = ids(&doc);
-            let mut whole = Replaced::default();
+            let mut whole = ReplacedRanges::default();
             whole.record(&(0..0), doc.text.as_str().len());
-            doc.admit_breaks(lines, &mut whole, &mut Replaced::default());
+            doc.admit_breaks(lines, &mut whole, &mut ReplacedRanges::default());
             let text = format!(
                 "{}{}é",
                 format!("a\u{FFFC}{kept}").repeat(chips),

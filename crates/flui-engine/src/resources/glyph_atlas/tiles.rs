@@ -215,7 +215,7 @@ pub(super) struct Page<K> {
     /// The tile new glyphs go to, and its free room.
     open: Option<(TileId, Skyline)>,
     /// What found no room in this frame.
-    dropped: Dropped,
+    dropped: DroppedGlyphs,
     /// The draw whose frame dropped a glyph of several cells, and the free
     /// cells held back for it: a tile of one cell takes them last. The page
     /// gives them up where no such glyph has come for a while.
@@ -231,14 +231,14 @@ pub(super) struct Page<K> {
 
 /// The glyphs a frame found no room for.
 #[derive(Debug, Default)]
-struct Dropped {
+struct DroppedGlyphs {
     /// The texels of those of one cell.
     texels: u64,
     /// The sizes in cells of the others, each once, the largest first.
     blocks: SmallVec<[[u32; 2]; 2]>,
 }
 
-impl Dropped {
+impl DroppedGlyphs {
     fn add(&mut self, cells: [u32; 2], texels: u32) {
         if cells == [1, 1] {
             self.texels += u64::from(texels);
@@ -272,7 +272,7 @@ impl<K: Copy> Page<K> {
             grid: Grid::EMPTY,
             tiles: Vec::new(),
             open: None,
-            dropped: Dropped::default(),
+            dropped: DroppedGlyphs::default(),
             kept: None,
             crowded: None,
             cleaned: None,
@@ -809,7 +809,7 @@ impl<K: Copy> Page<K> {
         self.grid = Grid::EMPTY;
         self.cleaned = None;
         self.crowded = None;
-        self.dropped = Dropped::default();
+        self.dropped = DroppedGlyphs::default();
         self.kept = None;
     }
 }

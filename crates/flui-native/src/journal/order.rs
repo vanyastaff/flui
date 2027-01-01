@@ -151,9 +151,9 @@ impl RowOrder {
 #[cfg(all(debug_assertions, feature = "native-capture"))]
 pub(super) fn line_bytes<T: serde::Serialize>(value: Result<T, CodecError>) -> usize {
     /// A writer that keeps only how many bytes it was given.
-    struct Counted(usize);
+    struct ByteCounter(usize);
 
-    impl std::io::Write for Counted {
+    impl std::io::Write for ByteCounter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0 = self.0.saturating_add(bytes.len());
             Ok(bytes.len())
@@ -168,7 +168,7 @@ pub(super) fn line_bytes<T: serde::Serialize>(value: Result<T, CodecError>) -> u
         return 0;
     };
     // The newline is the first byte counted.
-    let mut counted = Counted(1);
+    let mut counted = ByteCounter(1);
     serde_json::to_writer(&mut counted, &value).map_or(0, |()| counted.0)
 }
 

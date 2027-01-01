@@ -131,7 +131,7 @@ pub(crate) fn content_filter(filters: &[FileFilter]) -> Result<Option<ContentFil
 
 /// What the contract's rule makes of one item a dialog shows or answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Judged {
+pub(crate) enum ItemVerdict {
     /// One of the filters names it (`FileFilter::names`, ADR-0360 §3), or
     /// its type is one of the MIME patterns'.
     Admitted,
@@ -150,14 +150,14 @@ pub(crate) fn judge_item(
     name: Option<&[u8]>,
     filters: &[FileFilter],
     conforms: impl FnOnce() -> Option<bool>,
-) -> Judged {
+) -> ItemVerdict {
     if name.is_some_and(|name| filters.iter().any(|filter| filter.names(name))) {
-        return Judged::Admitted;
+        return ItemVerdict::Admitted;
     }
     match conforms() {
-        Some(true) => Judged::Admitted,
-        Some(false) => Judged::Refused,
-        None => Judged::Unread,
+        Some(true) => ItemVerdict::Admitted,
+        Some(false) => ItemVerdict::Refused,
+        None => ItemVerdict::Unread,
     }
 }
 
@@ -186,7 +186,7 @@ mod foundation {
     use objc2_foundation::{NSString, NSURL};
 
     use super::super::url_path;
-    use super::{ContentFilter, ContentType, Judged, judge_item};
+    use super::{ContentFilter, ContentType, ItemVerdict, judge_item};
     use crate::dialog::FileFilter;
 
     /// Evidence that the running system has `UTType` and its dialogs'
@@ -293,7 +293,7 @@ mod foundation {
             &self,
             item: &NSURL,
             conforms: impl FnOnce() -> Option<bool>,
-        ) -> Judged {
+        ) -> ItemVerdict {
             use std::os::unix::ffi::OsStrExt as _;
 
             let path = url_path(item);
@@ -356,7 +356,7 @@ mod foundation {
 mod tests {
     use flui_platform::{Unsupported, UnsupportedReason};
 
-    use super::{ContentType, Judged, content_filter, judge_item};
+    use super::{ContentType, ItemVerdict, content_filter, judge_item};
     use crate::dialog::{DialogError, FileDialogCapability, FileFilter};
 
     fn extensions(list: &[&str]) -> Vec<String> {
@@ -456,7 +456,7 @@ mod tests {
             (b"main.swift", false),
         ] {
             assert_eq!(
-                judge_item(Some(name), &build.filters, || Some(false)) == Judged::Admitted,
+                judge_item(Some(name), &build.filters, || Some(false)) == ItemVerdict::Admitted,
                 admitted,
                 "{}",
                 String::from_utf8_lossy(name)
@@ -512,7 +512,7 @@ mod tests {
         ];
         for (name, matches) in cases {
             assert_eq!(
-                judge_item(Some(name), &rule, || Some(false)) == Judged::Admitted,
+                judge_item(Some(name), &rule, || Some(false)) == ItemVerdict::Admitted,
                 matches,
                 "{}",
                 String::from_utf8_lossy(name)
@@ -529,19 +529,19 @@ mod tests {
             judge_item(Some(b"photo.PNG"), &rule, || panic!(
                 "a name that admits its file reads nothing of it"
             )),
-            Judged::Admitted
+            ItemVerdict::Admitted
         );
         /// An item's name, what its type's read answers, and the verdict.
-        type Case<'a> = (Option<&'a [u8]>, Option<bool>, Judged);
+        type Case<'a> = (Option<&'a [u8]>, Option<bool>, ItemVerdict);
         let cases: [Case<'_>; 5] = [
             // A file whose type is one of the MIME patterns'.
-            (Some(b"scan"), Some(true), Judged::Admitted),
-            (Some(b"main.swift"), Some(false), Judged::Refused),
+            (Some(b"scan"), Some(true), ItemVerdict::Admitted),
+            (Some(b"main.swift"), Some(false), ItemVerdict::Refused),
             // A file gone since it was listed, a volume that stopped
             // answering: not read, so not refused.
-            (Some(b"scan"), None, Judged::Unread),
-            (Some(b"notes.gz"), None, Judged::Unread),
-            (None, Some(false), Judged::Refused),
+            (Some(b"scan"), None, ItemVerdict::Unread),
+            (Some(b"notes.gz"), None, ItemVerdict::Unread),
+            (None, Some(false), ItemVerdict::Refused),
         ];
         for (name, conforms, judged) in cases {
             assert_eq!(

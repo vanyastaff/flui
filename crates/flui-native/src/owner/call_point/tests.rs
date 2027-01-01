@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::sync::CrossThreadMutex;
 
-use super::{Called, Field, call, install, retire};
+use super::{CallOutcome, Field, call, install, retire};
 
 type Handler = Box<dyn FnMut() -> u32 + Send>;
 
@@ -62,7 +62,7 @@ fn witness(state: &Arc<CrossThreadMutex<State>>, panics: bool) -> (Witness, Obse
 fn a_vacant_slot_runs_nothing() {
     let state = CrossThreadMutex::new(State::default());
     let called = call(&slot(&state), |handler| handler());
-    assert!(matches!(called, Called::Vacant));
+    assert!(matches!(called, CallOutcome::Vacant));
     assert_eq!(call(&slot(&state), |handler| handler()).or_resume(9), 9);
 }
 
@@ -129,7 +129,7 @@ fn a_panicking_handler_keeps_its_place_and_its_payload() {
         assert_ne!(call, 0, "first call fails");
         7
     }));
-    let Called::Panicked(failure) = call(&slot(&state), |handler| handler()) else {
+    let CallOutcome::Panicked(failure) = call(&slot(&state), |handler| handler()) else {
         panic!("the handler's panic is the call's failure");
     };
     let resumed = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");

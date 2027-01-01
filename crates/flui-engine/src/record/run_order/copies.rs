@@ -14,7 +14,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::{Placed, PlacedBoxes};
+use super::{OrderedRun, PlacedBoxes};
 use crate::{
     record::command_ir::{DrawRun, DrawSegment, ResidentMeshBatch, ResidentMeshDraw},
     resources::{generation::Generation, recency::EntryId},
@@ -114,7 +114,7 @@ impl CopyOrder {
                 self.latest.insert(shape_of(batch), place);
             }
             self.group_of.push(place);
-            self.boxes.place(Placed { ink, place });
+            self.boxes.place(OrderedRun { ink, place });
         }
         moved
     }

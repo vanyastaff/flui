@@ -161,12 +161,12 @@ impl Stack for Agents {
 struct Names<R = DefaultResolver> {
     system: R,
     /// The one server an agent serves at a time, or its proxy.
-    last: CrossThreadMutex<Option<Known>>,
+    last: CrossThreadMutex<Option<LookupResult>>,
 }
 
 /// What a lookup answered.
 #[derive(Debug)]
-struct Known {
+struct LookupResult {
     /// The server, as `host:port`.
     server: String,
     addresses: ResolvedSocketAddrs,
@@ -202,7 +202,7 @@ impl<R: Resolver> Resolver for Names<R> {
             (Err(_), Some(known)) => known.addresses,
             (Err(error), None) => return Err(error),
         };
-        *last = server.map(|server| Known {
+        *last = server.map(|server| LookupResult {
             server,
             addresses: addresses.clone(),
             since: now,

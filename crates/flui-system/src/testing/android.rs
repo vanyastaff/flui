@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use flui_platform::capability::{IntentFrame, JniFrame, RequestKey, ResultKey};
 
 use crate::android::documents::{
-    Described, DocumentPicker, Interrupt, LetGo, PickedDocuments, PickerIntent, read_bounded,
+    DocumentFacts, DocumentPicker, Interrupt, LetGo, PickedDocuments, PickerIntent, read_bounded,
 };
 use crate::dialog::DialogError;
 
@@ -57,7 +57,7 @@ pub(crate) fn key_of(capability: &'static str, key: ResultKey) -> RequestKey {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Document {
     /// What its provider says of it.
-    pub(crate) described: Described,
+    pub(crate) described: DocumentFacts,
     /// What it holds.
     pub(crate) contents: Vec<u8>,
     /// What a write to it answers instead of writing.
@@ -76,7 +76,7 @@ impl Document {
     /// declared truthfully.
     pub(crate) fn new(name: &str, mime_type: &str, contents: &[u8]) -> Self {
         Self {
-            described: Described {
+            described: DocumentFacts {
                 name: Some(name.to_owned()),
                 mime_type: Some(mime_type.to_owned()),
                 size: Some(u64::try_from(contents.len()).expect("a test's document is small")),
@@ -160,7 +160,7 @@ impl PickedDocuments for DocumentsStandIn {
         self.documents.len()
     }
 
-    fn describe(&mut self, index: usize) -> Described {
+    fn describe(&mut self, index: usize) -> DocumentFacts {
         self.steps.push(Step::Described(index));
         self.documents[index].described.clone()
     }

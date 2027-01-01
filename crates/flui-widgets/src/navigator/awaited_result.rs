@@ -13,12 +13,12 @@ pub(crate) trait AwaitedResult {
     fn give(&mut self, value: AnyResult) -> Option<AnyResult>;
 }
 
-struct Awaited<T> {
+struct PendingResult<T> {
     completer: Completer<T>,
     value: Option<T>,
 }
 
-impl<T: 'static> AwaitedResult for Awaited<T> {
+impl<T: 'static> AwaitedResult for PendingResult<T> {
     fn give(&mut self, value: AnyResult) -> Option<AnyResult> {
         match value.downcast() {
             Ok(value) => {
@@ -31,7 +31,7 @@ impl<T: 'static> AwaitedResult for Awaited<T> {
     }
 }
 
-impl<T> Drop for Awaited<T> {
+impl<T> Drop for PendingResult<T> {
     fn drop(&mut self) {
         self.completer.complete(self.value.take());
     }
@@ -45,7 +45,7 @@ pub(crate) fn awaited<T: 'static>() -> (Box<dyn AwaitedResult>, RouteResult<T>) 
 
 /// `completer`, taken from the route that owned it.
 pub(super) fn claimed<T: 'static>(completer: Completer<T>) -> Box<dyn AwaitedResult> {
-    Box::new(Awaited {
+    Box::new(PendingResult {
         completer,
         value: None,
     })

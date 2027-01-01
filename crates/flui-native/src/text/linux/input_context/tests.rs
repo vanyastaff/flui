@@ -4,15 +4,15 @@
 use web_time::Instant;
 
 use super::{
-    ANSWER_TIMEOUT, ContentType, Daemon, Endpoint, KeyHold, MAX_HELD_KEYS, Told, byte_of_char,
-    chars_before, deletion, endpoints, fcitx_capability, ibus_content, preedit_caret,
+    ANSWER_TIMEOUT, ContentType, Daemon, Endpoint, KeyHold, MAX_HELD_KEYS, SentSurroundingText,
+    byte_of_char, chars_before, deletion, endpoints, fcitx_capability, ibus_content, preedit_caret,
 };
 
 /// The variables set and the daemon they name.
 type EnvironmentCase<'a> = (&'a [(&'a str, &'a str)], Option<Daemon>);
 
 /// What the input method was told, its deletion, and the bytes deleted.
-type DeletionCase = (Told, i32, u32, Option<(u32, u32)>);
+type DeletionCase = (SentSurroundingText, i32, u32, Option<(u32, u32)>);
 
 #[test]
 fn keys_behind_an_unanswered_key_wait_in_order() {
@@ -246,7 +246,7 @@ fn offsets_count_characters_where_the_daemons_do() {
 
 #[test]
 fn a_deletion_in_characters_is_told_as_bytes_around_the_selection() {
-    let told = |text: &str, cursor: usize, anchor: usize| Told {
+    let told = |text: &str, cursor: usize, anchor: usize| SentSurroundingText {
         text: text.to_owned(),
         cursor,
         anchor,

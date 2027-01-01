@@ -2,12 +2,12 @@
 
 use flui_foundation::geometry::Matrix4;
 
-use super::super::model::{Followed, Joint, Skin};
+use super::super::model::{InstanceAnchor, Joint, Skin};
 use super::{
     GlbError,
     buffers::Buffers,
     json::{JsonObject, JsonValue, whole_number},
-    nodes::Placed,
+    nodes::PlacedNodes,
 };
 
 /// The joints of all the skins of a file: as many as a vertex can name in one.
@@ -18,12 +18,12 @@ const MAX_JOINTS: usize = 1 << 16;
 pub(super) fn read_skins(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-    placed: &Placed,
+    placed: &PlacedNodes,
 ) -> Result<Vec<Skin>, GlbError> {
     let listed = root.get("skins").and_then(JsonValue::as_arr).unwrap_or(&[]);
     let mut needed = vec![0; listed.len()];
     for (held, instance) in placed.held.iter().zip(placed.scene.instances()) {
-        if let (Followed::Skin(skin), Some(mesh)) = (held.by, instance.mesh.skin()) {
+        if let (InstanceAnchor::Skin(skin), Some(mesh)) = (held.by, instance.mesh.skin()) {
             let needed = needed.get_mut(skin).ok_or(GlbError::MalformedChunk)?;
             *needed = mesh.joint_count().max(*needed);
         }
@@ -47,7 +47,7 @@ pub(super) fn read_skins(
 fn read_skin(
     skin: &JsonObject,
     buffers: &Buffers<'_>,
-    placed: &Placed,
+    placed: &PlacedNodes,
     left: &mut usize,
 ) -> Result<Skin, GlbError> {
     let joints = skin.get("joints").and_then(JsonValue::as_arr);

@@ -10,7 +10,7 @@ use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::{Leaving, ThreadLink};
 use super::{
-    CarriedSlot, DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory,
+    CarriedSlot, DeviceReports, Executor, HostPrograms, HostSlot, PlacedExecutor, RasterFactory,
     RasterHost, Redraws, RestorePace, WindowHandles, damage_mode, in_flight_limit, refused,
     send_refusal,
 };
@@ -374,7 +374,7 @@ impl RasterHost {
         &self,
         first: Arc<dyn SurfaceTarget>,
         bootstrap: Option<flui_engine::GpuInit>,
-    ) -> Result<(Placed, SlotTarget), EngineError> {
+    ) -> Result<(PlacedExecutor, SlotTarget), EngineError> {
         let (mut backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) =
             match &self.factory {
                 RasterFactory::Gpu => {
@@ -460,7 +460,10 @@ impl RasterHost {
                 return Err(refused("the web has no raster thread"));
             }
         };
-        Ok((Placed::new(executor, sender, surfaces, redraws), target))
+        Ok((
+            PlacedExecutor::new(executor, sender, surfaces, redraws),
+            target,
+        ))
     }
 
     /// The application's GPU context over `first`, the first window,

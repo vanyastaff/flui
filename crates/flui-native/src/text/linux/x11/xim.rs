@@ -2,7 +2,7 @@
 //! X11 host's text input speaks XIM to the server `XMODIFIERS` names.
 //!
 //! XIM is a second transport behind the bus's seam: it takes the same
-//! commands and posts the same [`Heard`] to the same [`Inbox`], so the
+//! commands and posts the same [`BusEvent`] to the same [`Inbox`], so the
 //! owner's key hold, fences and context replacement apply to it unchanged.
 //!
 //! A key is forwarded to the server as its X event, then a sync: the server
@@ -27,9 +27,9 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 
-use self::link::{Display, Link, Received};
+use self::link::{Display, Link, ReceivedData};
 use self::wire::{AttrDecl, AttrValue, FORWARD_SYNCHRONOUS, KEY_PRESS, KEY_RELEASE, Message};
-use super::bus::{CREATE_TIMEOUT, Command, ContextId, Heard, Inbox, MAX_WAITING, Request};
+use super::bus::{BusEvent, CREATE_TIMEOUT, Command, ContextId, Inbox, MAX_WAITING, Request};
 use super::fence::Fence;
 use crate::text::linux::input_context::Ticket;
 
@@ -252,9 +252,9 @@ fn deliver(link: &mut Link, message: &Message) -> bool {
 async fn expect<T>(link: &mut Link, mut pick: impl FnMut(Message) -> Option<T>) -> Option<T> {
     loop {
         let bytes = match link.receive().await {
-            Received::Message(bytes) => bytes,
-            Received::Other => continue,
-            Received::Gone => return None,
+            ReceivedData::Message(bytes) => bytes,
+            ReceivedData::Other => continue,
+            ReceivedData::Gone => return None,
         };
         let message = Message::decode(&bytes).ok()?;
         if let Message::Error { code, .. } = message {
@@ -357,9 +357,9 @@ pub(super) async fn serve(
                 session.command(&mut link, command)
             }
             received = link.receive() => match received {
-                Received::Message(bytes) => session.heard(&mut link, &bytes),
-                Received::Other => true,
-                Received::Gone => false,
+                ReceivedData::Message(bytes) => session.heard(&mut link, &bytes),
+                ReceivedData::Other => true,
+                ReceivedData::Gone => false,
             },
         };
         if !live {
@@ -407,7 +407,7 @@ impl Session {
             }
             Command::Send(context, request) => {
                 let Some(held) = self.contexts.get_mut(&context) else {
-                    if let Some(heard) = Heard::unanswered(context, &request) {
+                    if let Some(heard) = BusEvent::unanswered(context, &request) {
                         self.inbox.post(heard);
                     }
                     return true;
@@ -419,7 +419,7 @@ impl Session {
                         // As on the bus: what the field told the context
                         // before it was made is no longer whole. A key dropped
                         // goes as typed with the context retired.
-                        self.inbox.post(Heard::Spilled(context));
+                        self.inbox.post(BusEvent::Spilled(context));
                     }
                     return true;
                 };
@@ -495,7 +495,7 @@ impl Session {
                 };
                 if held.forward & mask == 0 {
                     // The server wants none of these: typed as it is.
-                    self.inbox.post(Heard::Answer(context, ticket, false));
+                    self.inbox.post(BusEvent::Answer(context, ticket, false));
                     return true;
                 }
                 let window = held.window;
@@ -577,9 +577,9 @@ impl Session {
         if held.syncs.len() >= MAX_WAITING {
             tracing::debug!("the XIM server is behind on a context: it is retired");
             if let Entry::Key { ticket, .. } = entry {
-                self.inbox.post(Heard::Answer(context, ticket, false));
+                self.inbox.post(BusEvent::Answer(context, ticket, false));
             }
-            self.inbox.post(Heard::Spilled(context));
+            self.inbox.post(BusEvent::Spilled(context));
             return false;
         }
         held.syncs
@@ -610,7 +610,7 @@ impl Session {
                 held.ic = Some(ic);
                 let waiting = std::mem::take(&mut held.waiting);
                 self.ics.insert(ic, context);
-                self.inbox.post(Heard::Ready(context));
+                self.inbox.post(BusEvent::Ready(context));
                 for request in waiting {
                     if !self.request(link, context, ic, request) {
                         return false;
@@ -655,12 +655,12 @@ impl Session {
                     };
                     match committed {
                         Some(text) if !text.is_empty() => {
-                            self.inbox.post(Heard::Commit(context, text));
+                            self.inbox.post(BusEvent::Commit(context, text));
                         }
                         Some(_) => {}
                         None => {
                             tracing::debug!("an unreadable commit from the XIM server");
-                            self.inbox.post(Heard::Spilled(context));
+                            self.inbox.post(BusEvent::Spilled(context));
                         }
                     }
                 }
@@ -696,7 +696,8 @@ impl Session {
                         held.preedit.clear();
                         held.caret = 0;
                     }
-                    self.inbox.post(Heard::Preedit(context, String::new(), 0));
+                    self.inbox
+                        .post(BusEvent::Preedit(context, String::new(), 0));
                 }
                 true
             }
@@ -749,7 +750,7 @@ impl Session {
             _ => None,
         });
         if let Some(ticket) = found {
-            self.inbox.post(Heard::Answer(context, ticket, false));
+            self.inbox.post(BusEvent::Answer(context, ticket, false));
         }
     }
 
@@ -767,9 +768,9 @@ impl Session {
                 ticket,
                 forwarded_back: false,
                 ..
-            } => self.inbox.post(Heard::Answer(context, ticket, true)),
+            } => self.inbox.post(BusEvent::Answer(context, ticket, true)),
             Entry::Key { .. } => {}
-            Entry::Fence(fence) => self.inbox.post(Heard::Fenced(context, fence)),
+            Entry::Fence(fence) => self.inbox.post(BusEvent::Fenced(context, fence)),
         }
     }
 
@@ -792,7 +793,7 @@ impl Session {
         };
         let Some(drawn) = drawn else {
             tracing::debug!("an unreadable preedit from the XIM server");
-            self.inbox.post(Heard::Spilled(context));
+            self.inbox.post(BusEvent::Spilled(context));
             return;
         };
         let Some(held) = self.contexts.get_mut(&context) else {
@@ -807,12 +808,12 @@ impl Session {
             tracing::debug!("a preedit past the longest held: its context is retired");
             held.preedit.clear();
             held.caret = 0;
-            self.inbox.post(Heard::Spilled(context));
+            self.inbox.post(BusEvent::Spilled(context));
             return;
         }
         held.caret = clamp_index(caret, held.preedit.len());
         let (text, caret) = preedit_of(held);
-        self.inbox.post(Heard::Preedit(context, text, caret));
+        self.inbox.post(BusEvent::Preedit(context, text, caret));
     }
 
     /// Move the caret to `position` when the server names one; the caret
@@ -827,7 +828,7 @@ impl Session {
         if direction == CARET_ABSOLUTE {
             held.caret = clamp_index(position, held.preedit.len());
             let (text, caret) = preedit_of(held);
-            self.inbox.post(Heard::Preedit(context, text, caret));
+            self.inbox.post(BusEvent::Preedit(context, text, caret));
         }
         i32::try_from(held.caret).unwrap_or(i32::MAX)
     }
@@ -870,10 +871,10 @@ impl Session {
                     ..
                 } = entry
                 {
-                    self.inbox.post(Heard::Answer(context, ticket, false));
+                    self.inbox.post(BusEvent::Answer(context, ticket, false));
                 }
             }
-            self.inbox.post(Heard::Spilled(context));
+            self.inbox.post(BusEvent::Spilled(context));
         }
         true
     }
@@ -885,7 +886,7 @@ impl Session {
                 self.ics.remove(&ic);
             }
             for request in held.waiting {
-                if let Some(heard) = Heard::unanswered(context, &request) {
+                if let Some(heard) = BusEvent::unanswered(context, &request) {
                     self.inbox.post(heard);
                 }
             }
@@ -895,13 +896,13 @@ impl Session {
                         ticket,
                         forwarded_back: false,
                         ..
-                    } => self.inbox.post(Heard::Answer(context, ticket, false)),
+                    } => self.inbox.post(BusEvent::Answer(context, ticket, false)),
                     Entry::Key { .. } => {}
-                    Entry::Fence(fence) => self.inbox.post(Heard::Fenced(context, fence)),
+                    Entry::Fence(fence) => self.inbox.post(BusEvent::Fenced(context, fence)),
                 }
             }
         }
-        self.inbox.post(Heard::Lost(context));
+        self.inbox.post(BusEvent::Lost(context));
     }
 }
 

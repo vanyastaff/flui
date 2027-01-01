@@ -25,7 +25,7 @@ const KEPT: usize = AWAIT_GPU + 2;
 
 /// A frame that started and is not measured yet.
 #[derive(Clone, Copy, Debug)]
-struct Timed {
+struct UnmeasuredFrame {
     ticket: Ticket,
     /// When it was to start.
     planned: Instant,
@@ -44,7 +44,7 @@ pub(crate) type FramesTook = SmallVec<[Took; AWAIT_GPU]>;
 #[derive(Debug, Default)]
 pub(crate) struct FrameTimes {
     /// The oldest first.
-    frames: SmallVec<[Timed; KEPT]>,
+    frames: SmallVec<[UnmeasuredFrame; KEPT]>,
     /// The newest frame named.
     newest: Option<FrameStamp>,
     /// When the GPU was done with the last frame it told of.
@@ -64,7 +64,7 @@ impl FrameTimes {
         if let Some((ticket, planned)) =
             start.and_then(|start| Some((start.ticket, start.planned?)))
         {
-            self.frames.push(Timed {
+            self.frames.push(UnmeasuredFrame {
                 ticket,
                 planned,
                 stamp: None,

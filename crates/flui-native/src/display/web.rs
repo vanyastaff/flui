@@ -2230,7 +2230,7 @@ mod events {
         permission: RefCell<Option<(JsValue, Option<Listener>)>>,
         /// The `ScreenDetails` object being followed and the screen it named as
         /// current when last looked at.
-        followed: RefCell<Option<Followed>>,
+        followed: RefCell<Option<FollowedScreen>>,
         /// The listeners on the `ScreenDetails` object.
         details: RefCell<Vec<Listener>>,
         /// The listeners on each listed screen: its size or pixel ratio changed.
@@ -2243,7 +2243,7 @@ mod events {
     const PERMISSION_NAMES: [&str; 2] = ["window-management", "window-placement"];
 
     /// A `ScreenDetails` object and the `currentScreen` it last named.
-    struct Followed {
+    struct FollowedScreen {
         details: JsValue,
         current: Option<JsValue>,
     }
@@ -2371,7 +2371,7 @@ mod events {
 
         /// Follow the screen list and the screen the window is on.
         fn watch_details(&self, this: &Rc<Self>, details: &JsValue) {
-            *self.followed.borrow_mut() = Some(Followed {
+            *self.followed.borrow_mut() = Some(FollowedScreen {
                 details: details.clone(),
                 current: get(details, "currentScreen"),
             });

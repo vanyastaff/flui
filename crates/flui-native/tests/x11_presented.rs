@@ -433,7 +433,7 @@ fn ask_to_resize(fixture: &X11Fixture, value: i64) -> f64 {
 /// ```diff linux
 /// src/window/linux/x11/window_presents.rs
 /// -if self.drawn == drawn && (asks || self.turns.newest_sent().is_some()) {
-/// -    return Drawn::NotYet;
+/// -    return DrawnFrame::NotYet;
 /// -}
 /// ```
 fn a_resize_waits_past_the_frames_from_before_it() {

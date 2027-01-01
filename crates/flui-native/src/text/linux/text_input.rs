@@ -58,7 +58,7 @@ mod composed;
 mod tests;
 
 pub(crate) use composed::LastWord;
-use composed::{Composed, SentAs};
+use composed::{CompositionSlot, SentAs};
 
 /// The most bytes of surrounding text one request carries: the protocol
 /// caps the whole request at 4000 bytes, its header included.
@@ -450,10 +450,10 @@ pub(crate) struct TextInputClient {
     /// `enable`.
     content: Cell<Option<ContentType>>,
     /// The state of the field it was last told under this `enable`.
-    told: RefCell<Option<Told>>,
+    told: RefCell<Option<SentFieldState>>,
     /// What the input method composed in the focused field as it sent its last
     /// `done`.
-    composed: RefCell<Rc<Composed>>,
+    composed: RefCell<Rc<CompositionSlot>>,
     /// The input method has yet to be enabled afresh for a status the field took: the
     /// field composes, or the query of the status failed.
     pending_restatus: Cell<bool>,
@@ -479,12 +479,12 @@ impl std::fmt::Debug for TextInputClient {
 /// for a protected field, and the caret's rectangle, none where the field is not laid
 /// out.
 #[derive(Clone, Debug, PartialEq)]
-struct Told {
+struct SentFieldState {
     surrounding: Option<Surrounding>,
     caret: Option<Bounds<f64>>,
 }
 
-impl Told {
+impl SentFieldState {
     fn of(field: &dyn TextStoreRead) -> Self {
         Self {
             surrounding: surrounding(field),
@@ -743,7 +743,7 @@ impl TextInputClient {
         self.composed.replace(Rc::default());
     }
 
-    fn composed(&self) -> Rc<Composed> {
+    fn composed(&self) -> Rc<CompositionSlot> {
         Rc::clone(&self.composed.borrow())
     }
 
@@ -813,7 +813,7 @@ impl TextInputClient {
     /// the text is dropped, in this field and in the next ([`LastWord`]). And what is
     /// sent toward a word
     /// that was committed where it stood is dropped up to the text that closes it
-    /// ([`Composed`]), or the word would stand there twice.
+    /// ([`CompositionSlot`]), or the word would stand there twice.
     pub(crate) fn done(&self, wire: &dyn TextInputWire, serial: u32) {
         if !self.serves(wire) {
             return;
@@ -880,14 +880,14 @@ impl TextInputClient {
         let Some(wire) = self.wire_of(session) else {
             return;
         };
-        let state = Told::of(field);
+        let state = SentFieldState::of(field);
         if self.told.borrow().as_ref() != Some(&state) {
             self.tell(&*wire, state, ChangeCause::InputMethod);
         }
     }
 
     /// Send the field's `state` on `wire`, which it took for `cause`.
-    fn tell(&self, wire: &dyn TextInputWire, state: Told, cause: ChangeCause) {
+    fn tell(&self, wire: &dyn TextInputWire, state: SentFieldState, cause: ChangeCause) {
         state.send(wire, cause);
         self.told.replace(Some(state));
     }
@@ -903,7 +903,7 @@ impl TextInputClient {
     /// word, which stands in the `field`, and send it the state of that. A word it closed
     /// itself needs no reset, nor does one in a field that lost the focus, nor one that an
     /// `enable` on its way ends. Whether it was owed one.
-    fn reset_past(&self, ended: &Rc<Composed>, field: &dyn TextStoreRead) -> bool {
+    fn reset_past(&self, ended: &Rc<CompositionSlot>, field: &dyn TextStoreRead) -> bool {
         let session = self.session.get();
         let wire = || {
             self.wire_of(session)
@@ -925,7 +925,7 @@ impl TextInputClient {
         self.drain();
         if let Some(wire) = wire() {
             self.send_enable(&*wire, content);
-            self.tell(&*wire, Told::of(field), ChangeCause::Other);
+            self.tell(&*wire, SentFieldState::of(field), ChangeCause::Other);
         }
         true
     }
@@ -1001,7 +1001,7 @@ impl TextInputClient {
                 if let Some(client) = this.upgrade()
                     && let Some(wire) = client.wire_of(Some(session))
                 {
-                    client.tell(&*wire, Told::of(field), ChangeCause::Other);
+                    client.tell(&*wire, SentFieldState::of(field), ChangeCause::Other);
                 }
             }
         };
@@ -1063,7 +1063,7 @@ impl TextInputClient {
                 return;
             };
             if !(composed.has_ended_in(field) && client.reset_past(&composed, field)) {
-                client.tell(&*wire, Told::of(field), ChangeCause::Other);
+                client.tell(&*wire, SentFieldState::of(field), ChangeCause::Other);
             }
         });
         self.restatus_if_due();

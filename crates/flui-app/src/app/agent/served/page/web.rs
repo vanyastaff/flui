@@ -20,7 +20,7 @@ use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
 use super::super::super::Disconnect;
-use super::super::account::Composed;
+use super::super::account::ServedApplication;
 use super::super::launch::Launch;
 use super::{Conversation, Peer, converse};
 
@@ -87,7 +87,7 @@ impl Drop for Running {
 pub(in super::super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: Composed,
+    composed: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> Result<Running, PlatformError> {

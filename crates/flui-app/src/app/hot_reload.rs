@@ -126,7 +126,7 @@ pub(crate) struct DueRestart {
 
 /// What lending the hook for one call produced.
 #[cfg(not(target_arch = "wasm32"))]
-enum Lent<R> {
+enum HookLoan<R> {
     /// No hook: none was installed, a call already has it, or it panicked
     /// earlier.
     Absent,
@@ -194,10 +194,10 @@ impl CodeReload {
         let reload = self.reload.as_ref()?;
         let wake = ReloadWake::new(move || wake());
         match reload.lend("attach", |hook| hook.attach(wake)) {
-            Lent::Returned(()) => Some(HookAttachment {
+            HookLoan::Returned(()) => Some(HookAttachment {
                 reload: Rc::clone(reload),
             }),
-            Lent::Absent | Lent::Panicked => None,
+            HookLoan::Absent | HookLoan::Panicked => None,
         }
     }
 
@@ -247,7 +247,7 @@ impl CodeReload {
             return;
         }
         let polled = reload.lend("poll", DevReloadHook::poll);
-        if let Lent::Returned(event) = polled {
+        if let HookLoan::Returned(event) = polled {
             let mut slot = reload.state.borrow_mut();
             if let Some(version) = slot.record.report(event) {
                 slot.restart_to(version);
@@ -289,8 +289,8 @@ impl CodeReload {
         match reload.lend("run_entry", |hook| {
             hand_over::run_entry(|| hook.run_entry())
         }) {
-            Lent::Returned(handed) => handed,
-            Lent::Absent | Lent::Panicked => Err(hand_over::EntryFailure::NoApplication),
+            HookLoan::Returned(handed) => handed,
+            HookLoan::Absent | HookLoan::Panicked => Err(hand_over::EntryFailure::NoApplication),
         }
     }
 
@@ -378,8 +378,8 @@ impl RuntimeReload {
         let (restart, due, wake) = {
             let mut slot = reload.state.borrow_mut();
             let restart = match polled {
-                Lent::Returned(event) => slot.record.report(event),
-                Lent::Absent | Lent::Panicked => None,
+                HookLoan::Returned(event) => slot.record.report(event),
+                HookLoan::Absent | HookLoan::Panicked => None,
             };
             let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
             let restart = restart.and_then(|version| {
@@ -422,8 +422,10 @@ impl RuntimeReload {
             // own, so no user code runs while the hook is lent (ADR-0394 §2); a version the hook
             // lends no image for keeps none.
             let image = match reload.lend("image_code", |hook| hook.image_code(version)) {
-                Lent::Returned(Some(image)) => flui_view::dev_reload::ReassembleImage::Lent(image),
-                Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
+                HookLoan::Returned(Some(image)) => {
+                    flui_view::dev_reload::ReassembleImage::Lent(image)
+                }
+                HookLoan::Returned(None) | HookLoan::Absent | HookLoan::Panicked => {
                     flui_view::dev_reload::ReassembleImage::Without
                 }
             };

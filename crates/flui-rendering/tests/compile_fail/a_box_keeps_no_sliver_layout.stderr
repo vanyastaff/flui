@@ -1,4 +1,4 @@
-error[E0599]: the method `laid` exists for reference `&Shown<'_, Forgetting>`, but its trait bounds were not satisfied
+error[E0599]: the method `laid` exists for reference `&LaidOutNode<'_, Forgetting>`, but its trait bounds were not satisfied
   --> tests/compile_fail/a_box_keeps_no_sliver_layout.rs:20:76
    |
 16 | struct Forgetting {}

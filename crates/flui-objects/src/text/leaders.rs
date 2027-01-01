@@ -89,10 +89,10 @@ pub(super) trait LaidOutText {
 
 /// The leaders of one text, each measured once per layout.
 #[derive(Debug, Default)]
-pub(super) struct TextLeaders(Vec<Measured>);
+pub(super) struct TextLeaders(Vec<MeasuredLeader>);
 
 #[derive(Debug)]
-struct Measured {
+struct MeasuredLeader {
     leader: TextLeader,
     /// Where the place is in the text as it is laid out, once a paint asked; `None` inside for a
     /// place that has none.
@@ -131,7 +131,7 @@ impl TextLeaders {
             .iter()
             .map(|leader| {
                 let Some(index) = held.iter().position(|old| old.leader.link == leader.link) else {
-                    return Measured {
+                    return MeasuredLeader {
                         leader: leader.clone(),
                         at: OnceCell::new(),
                         before: None,
@@ -176,7 +176,7 @@ impl TextLeaders {
     }
 }
 
-impl Measured {
+impl MeasuredLeader {
     fn forget(&mut self) {
         if let Some(Some(place)) = self.at.take() {
             self.before = Some(place.parts);

@@ -187,7 +187,7 @@ impl Matrix4 {
     /// ```
     #[must_use]
     pub fn lerp(self, other: Self, t: f64) -> Self {
-        use super::matrix4_decompose::{Decomposed, decompose};
+        use super::matrix4_decompose::{DecomposedEndpoint, decompose};
 
         if t == 0.0 {
             return self;
@@ -207,15 +207,17 @@ impl Matrix4 {
             };
         }
         let (from, to) = match (decompose(&self), decompose(&other)) {
-            (Decomposed::Singular, _) | (_, Decomposed::Singular) => {
+            (DecomposedEndpoint::Singular, _) | (_, DecomposedEndpoint::Singular) => {
                 return if t < 0.5 { self } else { other };
             }
-            (Decomposed::Full(from), Decomposed::Full(to))
-            | (Decomposed::Collapsed(from), Decomposed::Collapsed(to)) => (from, to),
-            (Decomposed::Full(from), Decomposed::Collapsed(to)) => {
+            (DecomposedEndpoint::Full(from), DecomposedEndpoint::Full(to))
+            | (DecomposedEndpoint::Collapsed(from), DecomposedEndpoint::Collapsed(to)) => {
+                (from, to)
+            }
+            (DecomposedEndpoint::Full(from), DecomposedEndpoint::Collapsed(to)) => {
                 (from, to.with_orientation_of(&from))
             }
-            (Decomposed::Collapsed(from), Decomposed::Full(to)) => {
+            (DecomposedEndpoint::Collapsed(from), DecomposedEndpoint::Full(to)) => {
                 (from.with_orientation_of(&to), to)
             }
         };

@@ -1243,7 +1243,7 @@ fn an_input_method_the_session_does_not_name_is_not_started() {
         heard = text.inbox().take();
         heard.is_some()
     });
-    assert_eq!(heard, Some(super::bus::Heard::Lost(context)));
+    assert_eq!(heard, Some(super::bus::BusEvent::Lost(context)));
     assert!(!started.exists(), "the bus started the portal");
 }
 

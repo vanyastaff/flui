@@ -28,7 +28,7 @@ use web_time::Instant;
 
 use super::frame_lead::Start;
 #[cfg(any(room_host, test))]
-use super::frame_lead::{Asked, ChainState, FrameLead};
+use super::frame_lead::{ChainState, FrameLead, StartQuery};
 use super::frame_pace::FramePace;
 #[cfg(any(room_host, test))]
 use super::frame_times::Took;
@@ -112,7 +112,7 @@ impl RoomWait {
     /// later ones keep.
     pub(crate) fn hold(
         &mut self,
-        asked: Asked,
+        asked: StartQuery,
         took: impl IntoIterator<Item = Took>,
         now: Instant,
     ) -> FrameHold {
@@ -160,10 +160,10 @@ impl RoomWait {
     /// The frame starts at `now`, in a window of that `pace`, where its display's period is
     /// known. One that waits for no chain, or that starts before its time as those under a menu
     /// do, does not keep to it: it says nothing of when the next one follows.
-    pub(crate) fn start_frame(&mut self, pace: Option<FramePace>, now: Instant) -> Begun {
+    pub(crate) fn start_frame(&mut self, pace: Option<FramePace>, now: Instant) -> FrameStart {
         let overrun = self.until.take().is_some();
         self.unanswered = self.unanswered.saturating_add(u32::from(overrun));
-        Begun {
+        FrameStart {
             overrun,
             start: self.lead.start_frame(overrun, pace),
             pace,
@@ -175,7 +175,7 @@ impl RoomWait {
 /// How a window's frame started.
 #[cfg(any(lead_host, test))]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Begun {
+pub(crate) struct FrameStart {
     /// It went ahead without room, having waited its grace out unanswered.
     #[cfg_attr(
         not(any(windows, test)),
@@ -289,8 +289,8 @@ mod tests {
     }
 
     /// The chain as a frame of a window whose display has no known pace finds it.
-    fn chain(room: bool) -> Asked {
-        Asked {
+    fn chain(room: bool) -> StartQuery {
+        StartQuery {
             chain: ChainState::Holds {
                 presents: 2 - u32::from(room),
                 room,
@@ -366,7 +366,7 @@ mod tests {
     fn a_frame_with_room_waits_for_its_time_alone() {
         let (start, refresh) = (Instant::now(), Duration::from_millis(10));
         let mut wait = RoomWait::default();
-        let asked = |presents, refreshed| Asked {
+        let asked = |presents, refreshed| StartQuery {
             chain: ChainState::Holds {
                 presents,
                 room: true,
@@ -422,7 +422,7 @@ mod tests {
         // once.
         let mut frame = |number: u32, state, at_once: bool| {
             let refreshed = first + refresh * 2 * number;
-            let asked = Asked {
+            let asked = StartQuery {
                 chain: state,
                 refreshed: Some(refreshed),
                 wanted: Some(refreshed),

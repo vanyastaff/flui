@@ -20,11 +20,11 @@ use crate::storage::RenderTree;
 /// [`ChildRects::NONE`] lends nothing, and a reader then tests every child.
 #[derive(Clone, Copy)]
 pub struct ChildRects<'a> {
-    lent: Option<Lent<'a>>,
+    lent: Option<ChildRectsLease<'a>>,
 }
 
 #[derive(Clone, Copy)]
-struct Lent<'a> {
+struct ChildRectsLease<'a> {
     tree: &'a RenderTree,
     parent: RenderId,
     /// The parent's layout generation: a child stamped with another was not laid out by the
@@ -93,7 +93,7 @@ impl<'a> ChildRects<'a> {
         children: &'a [RenderId],
     ) -> Self {
         Self {
-            lent: Some(Lent {
+            lent: Some(ChildRectsLease {
                 tree,
                 parent,
                 generation,

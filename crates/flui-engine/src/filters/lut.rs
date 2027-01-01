@@ -10,7 +10,9 @@ use crate::{
         pass::{FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
         sheet::{Between, StepDraw},
     },
-    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::memory::{
+        DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
+    },
     resources::uniform_pool::UniformPool,
 };
 
@@ -136,9 +138,9 @@ impl MemoryHolder for LutCache {
             .min()
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         // At most 32 entries: every one older than `before` goes at once.
         let held = self.bytes();
@@ -149,7 +151,7 @@ impl MemoryHolder for LutCache {
         }
         let bytes = held - self.bytes();
         self.dropped.add(MemoryClass::Cache, bytes);
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 }
 

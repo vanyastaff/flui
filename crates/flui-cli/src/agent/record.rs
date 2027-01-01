@@ -55,7 +55,7 @@ pub(crate) enum Ending {
 
 /// A recording that ended with its `end` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Recorded {
+pub(crate) struct FinishedRecording {
     /// What the app says it came to.
     pub(crate) summary: RecordSummary,
     /// Why it ended.
@@ -86,7 +86,7 @@ pub(crate) enum RecordFailure {
 /// One recording on its way to its files: the connection's thread writes the rows, the command
 /// starts it, waits for its end and stops it ([`Self::run`]).
 pub(crate) struct Recording<W: Send> {
-    written: Arc<CrossThreadMutex<Written<W>>>,
+    written: Arc<CrossThreadMutex<RecordingWriter<W>>>,
     /// Closed by the sink once the recording is over, and with the conversation.
     over: mpsc::Receiver<Infallible>,
 }
@@ -98,7 +98,7 @@ impl<W: Write + Send + 'static> Recording<W> {
         out: W,
         native: Option<NativeFiles>,
     ) -> (Self, impl FnMut(Event) + Send + 'static) {
-        let written = Arc::new(CrossThreadMutex::new(Written {
+        let written = Arc::new(CrossThreadMutex::new(RecordingWriter {
             out,
             native,
             rows: 0,
@@ -127,7 +127,7 @@ impl<W: Write + Send + 'static> Recording<W> {
         app: &mut Driver,
         params: RecordParams,
         stop: impl Fn() -> bool,
-    ) -> Result<Recorded, RecordFailure> {
+    ) -> Result<FinishedRecording, RecordFailure> {
         let started = app
             .call::<RecordingStart>(params)
             .map_err(|error| RecordFailure::Start(of_its_run(error, app)))?;
@@ -158,7 +158,7 @@ impl<W: Write + Send + 'static> Recording<W> {
 }
 
 /// The rows of one recording, as they are written.
-struct Written<W: Send> {
+struct RecordingWriter<W: Send> {
     out: W,
     /// Where the native streams go, when the recording holds them.
     native: Option<NativeFiles>,
@@ -185,14 +185,14 @@ enum Stage {
         /// The rows the tap lost, as the `end` row counts them.
         lost_rows: u64,
     },
-    /// Nothing more is written; the failure until it is told ([`Written::outcome`]).
+    /// Nothing more is written; the failure until it is told ([`RecordingWriter::outcome`]).
     Failed(Option<RecordFailure>),
 }
 
 /// The window a recording was started on and its number, which counts in that window alone.
 type Of = (WindowId, RecordingNumber);
 
-impl<W: Write + Send> Written<W> {
+impl<W: Write + Send> RecordingWriter<W> {
     /// Whether the recording needs no more rows.
     fn is_over(&self) -> bool {
         matches!(self.stage, Stage::Ended { .. } | Stage::Failed(_))
@@ -287,7 +287,7 @@ impl<W: Write + Send> Written<W> {
         &mut self,
         stopped: Option<Result<RecordSummary, Error>>,
         lost: u64,
-    ) -> Result<Recorded, RecordFailure> {
+    ) -> Result<FinishedRecording, RecordFailure> {
         let failure = match (&mut self.stage, stopped) {
             (Stage::Failed(failure), _) => {
                 failure.take().unwrap_or_else(|| RecordFailure::Broken {
@@ -299,7 +299,7 @@ impl<W: Write + Send> Written<W> {
                 self.broken(format!("{lost} events were lost before they were written"))
             }
             (Stage::Ended { .. }, Some(Ok(summary))) => {
-                return Ok(Recorded {
+                return Ok(FinishedRecording {
                     summary,
                     ending: Ending::Stopped,
                 });
@@ -307,7 +307,7 @@ impl<W: Write + Send> Written<W> {
             // It ended before it was asked to, or while it was: the `end` row carries what the
             // summary would.
             (Stage::Ended { lost_rows, .. }, None | Some(Err(_))) => {
-                return Ok(Recorded {
+                return Ok(FinishedRecording {
                     summary: RecordSummary::new(self.rows, *lost_rows, true),
                     ending: Ending::ByApp,
                 });

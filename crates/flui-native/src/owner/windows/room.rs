@@ -32,17 +32,17 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
 use crate::owner::counted_room::CountedRoom;
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait, ShownWait};
-use crate::owner::frame_lead::{Asked, ChainState, beside_refreshes};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait, ShownWait};
+use crate::owner::frame_lead::{ChainState, StartQuery, beside_refreshes};
 use crate::owner::frame_pace::FramePace;
 
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
 #[derive(Debug, Default)]
-pub(crate) struct SwapChainRoom(CrossThreadMutex<Kept>);
+pub(crate) struct SwapChainRoom(CrossThreadMutex<KeptRoom>);
 
 #[derive(Debug, Default)]
-struct Kept {
+struct KeptRoom {
     /// The chain's signal; `None` while there is no chain, or one that gives
     /// none, whose room nobody waits for.
     signal: Option<Arc<OwnedHandle>>,
@@ -113,14 +113,14 @@ impl SwapChainRoom {
         }
         let mut count = std::mem::take(&mut kept.count);
         count.on_chain_replaced();
-        *kept = Kept {
+        *kept = KeptRoom {
             signal: signal.map(Arc::new),
             latency,
             count,
             display_refreshed: kept.display_refreshed,
             period: kept.period,
             before_size: kept.before_size,
-            ..Kept::default()
+            ..KeptRoom::default()
         };
     }
 
@@ -129,7 +129,7 @@ impl SwapChainRoom {
     pub(crate) fn on_present(&self, frame: Option<FrameStamp>) {
         let now = Instant::now();
         let mut kept = self.0.lock();
-        let Kept { signal, count, .. } = &mut *kept;
+        let KeptRoom { signal, count, .. } = &mut *kept;
         // A signal the system refuses is given up by the next frame's look at it.
         count.on_present(frame, now, || {
             signal
@@ -177,7 +177,7 @@ impl SwapChainRoom {
         if matches!(chain, ChainState::Holds { presents: 0, .. }) {
             kept.shown = ShownWait::default();
         }
-        let asked = Asked {
+        let asked = StartQuery {
             chain,
             refreshed: kept.refreshed,
             left: kept.woke.take(),
@@ -273,7 +273,7 @@ impl SwapChainRoom {
         asked: impl FnOnce(&mut CountedRoom, u32, &mut dyn FnMut() -> bool) -> T,
     ) -> Option<T> {
         let mut kept = self.0.lock();
-        let Kept {
+        let KeptRoom {
             signal,
             latency,
             count,
@@ -314,7 +314,7 @@ impl SwapChainRoom {
     }
 
     /// A frame has `begun` at `now` ([`CountedRoom::on_frame_started`]).
-    pub(crate) fn on_frame_started(&self, begun: Begun, now: Instant) {
+    pub(crate) fn on_frame_started(&self, begun: FrameStart, now: Instant) {
         let mut kept = self.0.lock();
         kept.period = begun.pace.map(FramePace::refresh);
         kept.count.on_frame_started(begun, now);
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn a_frame_that_waits_for_its_size_is_not_measured() {
         let room = SwapChainRoom::default();
-        let begun = |number| Begun {
+        let begun = |number| FrameStart {
             overrun: false,
             start: Some(Start {
                 ticket: Ticket {
@@ -644,7 +644,7 @@ mod tests {
         let period = Duration::from_millis(10);
         let pace = Some(FramePace::of(period, false));
         room.chain(Some(StandInChain::new(Low).told(Low)));
-        let begun = Begun {
+        let begun = FrameStart {
             overrun: false,
             start: None,
             pace,

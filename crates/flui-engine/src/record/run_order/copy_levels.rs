@@ -20,7 +20,7 @@ const MAX_PIECES: usize = 8;
 
 /// The draws that wait for a copy, by the pixels each may change.
 #[derive(Debug, Default)]
-struct Raised {
+struct CopyWaiters {
     draws: Vec<(PixelBox, usize)>,
     /// What each [`BLOCK`] of them come to: a box around them and the highest level.
     blocks: Vec<(PixelBox, usize)>,
@@ -28,7 +28,7 @@ struct Raised {
     floor: usize,
 }
 
-impl Raised {
+impl CopyWaiters {
     fn clear(&mut self) {
         self.draws.clear();
         self.blocks.clear();
@@ -84,7 +84,7 @@ struct Piece {
 /// The scratch of [`Self::order`], kept between segments.
 #[derive(Debug, Default)]
 pub(super) struct CopyLevels {
-    raised: Raised,
+    raised: CopyWaiters,
     /// The highest level of what is ordered so far.
     top: usize,
     /// The boxes of one run's draws.

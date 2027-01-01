@@ -46,10 +46,10 @@ const MAX_RADIANCE: f32 = 65_408.0;
 /// [`EnvironmentLight3d::from_map`](super::EnvironmentLight3d::from_map).
 #[derive(Clone)]
 pub struct EnvironmentMap {
-    shared: Arc<Filtered>,
+    shared: Arc<FilteredFace>,
 }
 
-struct Filtered {
+struct FilteredFace {
     id: NonZeroU64,
     content_hash: u64,
     face: u32,
@@ -127,7 +127,7 @@ impl EnvironmentMap {
             .next()
             .map_err(|_| EnvironmentMapError::IdExhausted)?;
         Ok(Self {
-            shared: Arc::new(Filtered {
+            shared: Arc::new(FilteredFace {
                 id,
                 content_hash: content_hash(face, &texels, &radiance),
                 face,

@@ -46,10 +46,10 @@ pub enum SandboxKind {
 /// inside a folder that leads out of it is the sandbox's to refuse when the
 /// path is opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sandbox(Option<Confined>);
+pub struct Sandbox(Option<SandboxRoots>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Confined {
+struct SandboxRoots {
     kind: SandboxKind,
     roots: Box<[PathBuf]>,
 }
@@ -73,7 +73,7 @@ impl Sandbox {
         roots
             .iter()
             .all(|root| is_plain(root))
-            .then_some(Self(Some(Confined { kind, roots })))
+            .then_some(Self(Some(SandboxRoots { kind, roots })))
     }
 
     /// The kind of sandbox; `None` for a process that has none.
@@ -106,7 +106,7 @@ impl Sandbox {
 /// A sandbox of `kind` over the `roots` that are absolute and plain.
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", test))]
 fn confined(kind: SandboxKind, roots: impl IntoIterator<Item = PathBuf>) -> Sandbox {
-    Sandbox(Some(Confined {
+    Sandbox(Some(SandboxRoots {
         kind,
         roots: roots.into_iter().filter(|root| is_plain(root)).collect(),
     }))
@@ -231,7 +231,7 @@ pub(crate) fn ios_app(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Sandb
 /// contents, so it reaches no path.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_app() -> Sandbox {
-    Sandbox(Some(Confined {
+    Sandbox(Some(SandboxRoots {
         kind: SandboxKind::AndroidApp,
         roots: Box::default(),
     }))

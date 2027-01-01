@@ -13,7 +13,7 @@ use flui_foundation::panic::FirstPanic;
 use super::level::RouteValue;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
-use super::run::{PageContent, RunKey, RunPath, ShellRoute, Shown, Slot};
+use super::run::{PageContent, PageContents, RunKey, RunPath, ShellRoute, Slot};
 use crate::navigator::NavigatorHandle;
 use crate::navigator::maybe_pop::{PopAnswer, PopRequest, tell, tell_entry_left};
 use crate::navigator::page_stack::PageStack;
@@ -137,7 +137,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// Whether what `shown` stands for is in a slot that is not shown: parked,
     /// or below the top entry's.
-    pub(super) fn slot_is_hidden(&self, shown: Shown) -> bool {
+    pub(super) fn slot_is_hidden(&self, shown: PageContents) -> bool {
         let beside = {
             let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
             let stands = |entry: &&RouterEntry<R>| shown.stands_for(entry);

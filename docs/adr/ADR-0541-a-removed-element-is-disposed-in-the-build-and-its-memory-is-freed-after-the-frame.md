@@ -123,7 +123,7 @@ impl<T> Retired<T> {
 }
 ```
 
-`BuildOwner` holds a `Retired<ElementNode>` and `PipelineCell` a `Retired<RemovedNode>`. `ElementTree::remove`
+`BuildOwner` holds a `RetiredStack<ElementNode>` and `PipelineCell` a `RetiredStack<RemovedNode>`. `ElementTree::remove`
 and `remove_finalized` answer whether the element left, and no longer hand its node to the caller.
 
 The newest goes first, so a parent is freed before its children. A view written inline owns its children's

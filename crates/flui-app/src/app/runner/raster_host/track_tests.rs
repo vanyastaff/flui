@@ -317,7 +317,7 @@ fn tracks_that_could_not_be_drawn_move_on_with_the_next_frame() {
 ///          if !slot.visibility.is_shown() || tracked.frame.stamp.surface_generation != slot.applied {
 ///              slot.owe_full(RESET);
 /// -            return Self::cut_tracks(slot, tracked, None, first);
-/// +            return Ticked::default();
+/// +            return TickResult::default();
 /// ```
 #[test]
 fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {

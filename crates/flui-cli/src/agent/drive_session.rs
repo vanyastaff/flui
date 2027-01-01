@@ -32,8 +32,8 @@ use flui_protocol::session::{ClientRole, CloseReply, Epoch, HelloReply};
 use serde_json::Value;
 
 use super::serving::{
-    Answer, Answering, Answers, Awaited, Call, FLUSH_WAIT, GREETING_WAIT, Served, Taken, busy,
-    handed_on, refused,
+    Answer, Answering, Answers, Call, CallDisposition, FLUSH_WAIT, GREETING_WAIT, PendingReply,
+    ServedEndpoint, busy, handed_on, refused,
 };
 use super::{Credentials, Endpoint, launch_token, write_private};
 use crate::error::{CliError, CliResult, ResultExt as _};
@@ -124,7 +124,7 @@ impl Place {
     }
 
     /// What the session that holds the lock wrote; `None` before it did, and once it is ending.
-    fn read(&self) -> io::Result<Option<Named>> {
+    fn read(&self) -> io::Result<Option<SessionRecord>> {
         match fs::read(&self.file) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -135,7 +135,7 @@ impl Place {
 
 /// What a session's file says.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct Named {
+struct SessionRecord {
     /// Where its app is reached. A newer `flui run` in the project writes its own app into the
     /// session file beside this one, and the session goes on with the app it began with.
     app: Endpoint,
@@ -237,7 +237,7 @@ pub(crate) fn unread(row: &MethodRow) -> Option<&'static str> {
 
 /// Why a session ended.
 #[derive(Debug)]
-pub(crate) enum Ended {
+pub(crate) enum EndReason {
     /// A command closed it.
     Closed,
     /// The person interrupted it.
@@ -250,7 +250,7 @@ pub(crate) enum Ended {
 
 /// The trace a session was to keep of what its commands did (ADR-0241).
 #[derive(Debug)]
-pub(crate) enum Traced {
+pub(crate) enum SessionTrace {
     /// It runs to the session's end; its `gaps` count what the app sent and it has not.
     Whole(TraceSummary),
     /// It stops before the session did, for this reason: it still reads, up to there.
@@ -264,7 +264,7 @@ pub(crate) struct Session {
     calls: thread::JoinHandle<()>,
     is_traced: bool,
     // Before the claim: until the lock goes, nobody else begins a session.
-    served: Served,
+    served: ServedEndpoint,
     claim: Claim,
 }
 
@@ -331,7 +331,7 @@ impl Session {
         hello.capabilities = Some(capabilities);
         let queue = Arc::new(Queue::default());
         let token = launch_token()?;
-        let served = Served::start(
+        let served = ServedEndpoint::start(
             "drive",
             token.clone(),
             GREETING_WAIT,
@@ -340,7 +340,7 @@ impl Session {
                 queue: Arc::clone(&queue),
             },
         )?;
-        let named = Named {
+        let named = SessionRecord {
             app: app.endpoint,
             session: Credentials {
                 endpoint: Endpoint::Local(served.address().to_owned()),
@@ -388,7 +388,7 @@ impl Session {
     /// Serves until a command closes the session, the app goes, or `stop` is set, and answers which,
     /// with what came of the trace when it keeps one. A call that waits for its turn then is not made,
     /// and its command is told so.
-    pub(crate) fn run(self, stop: &AtomicBool) -> (Ended, Option<Traced>) {
+    pub(crate) fn run(self, stop: &AtomicBool) -> (EndReason, Option<SessionTrace>) {
         let Self {
             ends,
             calls,
@@ -401,10 +401,10 @@ impl Session {
             match ends.recv_timeout(LOOK) {
                 Ok(end) => break end.settle(&claim),
                 Err(RecvTimeoutError::Timeout) if served.has_failed() => {
-                    break (Ended::Failed, None);
+                    break (EndReason::Failed, None);
                 }
                 Err(RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => {
-                    break (Ended::Interrupted, None);
+                    break (EndReason::Interrupted, None);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => Self::resume_panic(calls),
@@ -421,7 +421,7 @@ impl Session {
                     .1
                     .expect("BUG: a traced session's calls end its trace"),
                 Err(RecvTimeoutError::Timeout) => {
-                    Traced::CutShort("the app had not answered its last call".into())
+                    SessionTrace::CutShort("the app had not answered its last call".into())
                 }
                 Err(RecvTimeoutError::Disconnected) => Self::resume_panic(calls),
             });
@@ -468,7 +468,7 @@ fn locked(place: &Place) -> CliResult<File> {
 
 /// A call a client made, waiting for its turn.
 #[derive(Debug)]
-struct Asked {
+struct PendingCall {
     row: &'static MethodRow,
     params: Value,
     answer: Answering,
@@ -478,14 +478,14 @@ struct Asked {
 /// thread that holds the driver takes them.
 #[derive(Debug, Default)]
 struct Queue {
-    asked: CrossThreadMutex<VecDeque<Asked>>,
+    asked: CrossThreadMutex<VecDeque<PendingCall>>,
     came: CrossThreadCondvar,
 }
 
 impl Queue {
     /// Adds a call, and lets go of those whose clients went: a client waits for one call at a time, so
     /// no more wait than the endpoint has clients.
-    fn add(&self, call: Asked) {
+    fn add(&self, call: PendingCall) {
         let mut asked = self.asked.lock();
         asked.retain(|asked| asked.answer.is_awaited());
         asked.push_back(call);
@@ -494,7 +494,7 @@ impl Queue {
     }
 
     /// The call whose turn it is, waited for as long as [`LOOK`].
-    fn next(&self) -> Option<Asked> {
+    fn next(&self) -> Option<PendingCall> {
         let mut asked = self.asked.lock();
         let _ =
             self.came
@@ -507,7 +507,7 @@ impl Queue {
 #[derive(Debug)]
 struct End {
     why: Why,
-    traced: Option<Traced>,
+    traced: Option<SessionTrace>,
 }
 
 #[derive(Debug)]
@@ -523,16 +523,16 @@ enum Why {
 
 impl End {
     /// What it is for the session of `claim`; the command that closed it is answered.
-    fn settle(self, claim: &Claim) -> (Ended, Option<Traced>) {
+    fn settle(self, claim: &Claim) -> (EndReason, Option<SessionTrace>) {
         let ended = match self.why {
             Why::Closed { asked, closed } => {
                 // A command that reads the answer to its `session.close` finds no session after it.
                 claim.remove_file();
                 asked.with(Answer::of(&closed));
-                Ended::Closed
+                EndReason::Closed
             }
-            Why::AppWent(why) => Ended::AppWent(why),
-            Why::NobodyAsks => Ended::Failed,
+            Why::AppWent(why) => EndReason::AppWent(why),
+            Why::NobodyAsks => EndReason::Failed,
         };
         (ended, self.traced)
     }
@@ -551,7 +551,7 @@ impl Calls {
     fn make(mut self, queue: &Arc<Queue>) -> End {
         // The endpoint holds the queue's other end.
         while Arc::strong_count(queue) > 1 {
-            if let Some(Asked {
+            if let Some(PendingCall {
                 row,
                 params,
                 answer,
@@ -595,12 +595,12 @@ impl Calls {
         }
     }
 
-    fn end_trace(&mut self) -> Option<Traced> {
+    fn end_trace(&mut self) -> Option<SessionTrace> {
         self.is_traced.then(|| {
             // Kept whatever the calls came to: the verdict is of whoever made them.
             match self.driver.finish_trace(&mut Report::new()) {
-                Ok(summary) => Traced::Whole(summary),
-                Err(error) => Traced::CutShort(error.to_string()),
+                Ok(summary) => SessionTrace::Whole(summary),
+                Err(error) => SessionTrace::CutShort(error.to_string()),
             }
         })
     }
@@ -631,9 +631,9 @@ impl Answers for Turnstile {
         hello
     }
 
-    fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> Taken {
+    fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> CallDisposition {
         self.ask(call, role, is_waiting)
-            .map_or_else(Taken::from, Taken::HandedOn)
+            .map_or_else(CallDisposition::from, CallDisposition::HandedOn)
     }
 }
 
@@ -648,7 +648,7 @@ impl Turnstile {
         Call { method, params }: Call,
         role: ClientRole,
         is_waiting: bool,
-    ) -> Result<Awaited, ErrorObject> {
+    ) -> Result<PendingReply, ErrorObject> {
         if is_waiting {
             return Err(busy("this connection waits for an answer already"));
         }
@@ -671,7 +671,7 @@ impl Turnstile {
             "the drive session ended before it answered this call",
             call_repeats(row.name, &params),
         );
-        self.queue.add(Asked {
+        self.queue.add(PendingCall {
             row,
             params,
             answer,
@@ -693,7 +693,7 @@ mod tests {
         let row = method::find(SessionClose::NAME).expect("a method of the table");
         let ask = || {
             let (answer, awaited) = handed_on("ended", false);
-            queue.add(Asked {
+            queue.add(PendingCall {
                 row,
                 params: Value::Null,
                 answer,
@@ -723,7 +723,7 @@ mod tests {
             panic!("the endpoint fails")
         }
 
-        fn take(&mut self, _call: Call, _role: ClientRole, _is_waiting: bool) -> Taken {
+        fn take(&mut self, _call: Call, _role: ClientRole, _is_waiting: bool) -> CallDisposition {
             unreachable!("no request comes")
         }
     }
@@ -734,7 +734,7 @@ mod tests {
     fn a_session_whose_endpoint_failed_ends_as_failed() {
         let dir = tempfile::tempdir().expect("a directory");
         let place = Place::of(Some(&dir.path().join("app.json"))).expect("a place");
-        let served = Served::start("failing", "token".into(), GREETING_WAIT, Panics)
+        let served = ServedEndpoint::start("failing", "token".into(), GREETING_WAIT, Panics)
             .expect("the endpoint is served");
         let credentials = Credentials {
             endpoint: Endpoint::Local(served.address().to_owned()),
@@ -762,7 +762,7 @@ mod tests {
         assert!(client.is_err(), "nobody greets it");
         let (ended, traced) = session.run(&AtomicBool::new(false));
         assert!(
-            matches!(ended, Ended::Failed) && traced.is_none(),
+            matches!(ended, EndReason::Failed) && traced.is_none(),
             "{ended:?}"
         );
     }
@@ -790,7 +790,7 @@ mod tests {
                 std::panic::resume_unwind(Box::new("a bug of the calls"))
             }),
             is_traced: true,
-            served: Served::start("calls", "token".into(), GREETING_WAIT, Panics)
+            served: ServedEndpoint::start("calls", "token".into(), GREETING_WAIT, Panics)
                 .expect("the endpoint is served"),
             claim: Claim {
                 _lock: locked(&place).expect("the lock"),

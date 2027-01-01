@@ -226,12 +226,12 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         // a connection is refused with a 503 on its own thread, at most
         // `MAX_REFUSALS` at once; past those it is closed at once, so a client
         // that opens connections without end gets no thread for each.
-        let (held, work): (Held, fn(&mut TcpStream, &Shared)) =
-            if let Some(held) = Held::take(shared, Count::Connections) {
+        let (held, work): (ConnectionSlot, fn(&mut TcpStream, &Shared)) =
+            if let Some(held) = ConnectionSlot::take(shared, Count::Connections) {
                 (held, |stream, shared| {
                     let _ = serve_connection(stream, shared);
                 })
-            } else if let Some(held) = Held::take(shared, Count::Refusals) {
+            } else if let Some(held) = ConnectionSlot::take(shared, Count::Refusals) {
                 (held, |stream, _| {
                     let busy = Response::text("503 Service Unavailable", "too many connections\n");
                     refuse(stream, busy, Instant::now() + REFUSAL);
@@ -254,7 +254,7 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
     }
 }
 
-/// What a [`Held`] place counts.
+/// What a [`ConnectionSlot`] place counts.
 #[derive(Clone, Copy)]
 enum Count {
     /// A connection being served, at most `MAX_CONNECTIONS`.
@@ -281,12 +281,12 @@ impl Count {
 
 /// A connection's place, given back however its thread ends, a panic
 /// included.
-struct Held {
+struct ConnectionSlot {
     shared: Arc<Shared>,
     count: Count,
 }
 
-impl Held {
+impl ConnectionSlot {
     /// A place of `count`, or `None` when all are taken.
     fn take(shared: &Arc<Shared>, count: Count) -> Option<Self> {
         if count.of(shared).fetch_add(1, Ordering::SeqCst) >= count.max() {
@@ -300,7 +300,7 @@ impl Held {
     }
 }
 
-impl Drop for Held {
+impl Drop for ConnectionSlot {
     fn drop(&mut self) {
         self.count.of(&self.shared).fetch_sub(1, Ordering::SeqCst);
     }

@@ -1288,7 +1288,7 @@ lowered by `input_lowering` into the events a window takes (`input_lowering::low
 the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
 text, a composition caret outside its text). The same module holds the held
 input that steps each lowered input into the `PlatformInput` a platform would deliver
-(`Held::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
+(`PressedInput::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
 the two streams a platform reports a trackpad as (ADR-0217 §4), a `PanZoom` of the cumulative
 pinch and rotation and a precise `Scroll` with a phase for a pan, each stream started by the
 first step of its kind and ended with the gesture; a step outside a gesture, a gesture begun
@@ -1346,7 +1346,7 @@ full, whenever an event of the sequence reached the window: none in full include
 tick that stopped may have sent inputs ahead of the one that stopped it
 (`Injection::stopped_by`). A failure with nothing sent is the failure alone. What the ticks
 before it pressed or began stays held after an `input.inject`, until a release, and an act lets
-go of what it pressed since it started (`Held::let_go_since`). A window that closes
+go of what it pressed since it started (`PressedInput::let_go_since`). A window that closes
 answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
 `input_lowering.rs`.
 
@@ -1398,7 +1398,7 @@ answers `timeout` with the ticks played. An act's input is a gesture whole: when
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
 as `input.release_actions` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
-and what the lease held before it started stays held, button by button (`Held::let_go_since`),
+and what the lease held before it started stays held, button by button (`PressedInput::let_go_since`),
 but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
 the cancel, so
 the lease's next gesture
@@ -1458,7 +1458,7 @@ once more, so no scroll goes out after the answer; a read of more than 4096 desc
 refused, never taken for the whole. The conversation asks every window it calls through one
 lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
 counts a gesture's act timeout and the time its input plays in the reply's deadline
-(`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
+(`RouteTarget::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
 
 `element.perform_action` is held the same way until its element is there, for its own timeout, and then

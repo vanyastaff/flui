@@ -93,7 +93,7 @@
 use flui_foundation::panic::FirstPanic;
 use std::any::Any;
 
-use super::lock::{CommitGate, Parked};
+use super::lock::{CommitGate, HeldFailure};
 
 /// One operation's containment of owner code: runs each call, retires each
 /// snapshot, and keeps the first failure for the caller to resume or park.
@@ -225,7 +225,7 @@ impl OwnerCalls {
     fn keep_in_order(
         &mut self,
         payload: Box<dyn Any + Send>,
-        parked: Option<Parked>,
+        parked: Option<HeldFailure>,
         unwinding: bool,
     ) {
         match parked {

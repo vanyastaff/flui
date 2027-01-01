@@ -38,7 +38,7 @@ pub(super) const CANCEL_RETRY: Duration = Duration::from_secs(1);
 /// source with [`Reads::begin`] and gives its place back with
 /// [`Reads::finish`], under its `ticket`.
 #[derive(Debug)]
-pub(super) struct Placed<J> {
+pub(super) struct PlacedRead<J> {
     /// The read's place among the [`MAX_TRANSFERS`].
     pub(super) ticket: NonZeroU64,
     /// What to read.
@@ -51,7 +51,7 @@ pub(super) struct Placed<J> {
 #[derive(Debug)]
 pub(super) struct After<J> {
     /// Reads that found a place, to start.
-    pub(super) start: Vec<Placed<J>>,
+    pub(super) start: Vec<PlacedRead<J>>,
     /// Requests to answer [`TransferError::SourceGone`]: their offer retired,
     /// or their read could not start.
     pub(super) gone: Vec<TransferCompleter>,
@@ -93,7 +93,7 @@ impl<J> After<J> {
 
 /// A read waiting for a place.
 #[derive(Debug)]
-struct Wanted<J> {
+struct WaitingRead<J> {
     offer: DataTransferId,
     job: J,
     completer: TransferCompleter,
@@ -146,7 +146,7 @@ pub(super) struct Reads<J> {
     reading: FxHashMap<NonZeroU64, Reading>,
     /// The reads waiting for a place, in the order they were asked for, at
     /// most [`MAX_WAITING_TRANSFERS`].
-    waiting: VecDeque<Wanted<J>>,
+    waiting: VecDeque<WaitingRead<J>>,
     /// Reads the cancel worker is to stop, at most one per read holding a
     /// place.
     cancels: VecDeque<NonZeroU64>,
@@ -190,7 +190,7 @@ impl<J> Reads<J> {
             return TransferRequest::ready(Err(TransferError::Busy));
         }
         let (request, completer) = TransferRequest::pending();
-        self.waiting.push_back(Wanted {
+        self.waiting.push_back(WaitingRead {
             offer,
             job,
             completer,
@@ -206,8 +206,11 @@ impl<J> Reads<J> {
 
     /// Take the waiting reads that match out of the queue, the others keeping
     /// their order: the requests to answer.
-    fn take_waiting(&mut self, matches: impl Fn(&Wanted<J>) -> bool) -> Vec<TransferCompleter> {
-        let (taken, kept): (VecDeque<Wanted<J>>, VecDeque<Wanted<J>>) =
+    fn take_waiting(
+        &mut self,
+        matches: impl Fn(&WaitingRead<J>) -> bool,
+    ) -> Vec<TransferCompleter> {
+        let (taken, kept): (VecDeque<WaitingRead<J>>, VecDeque<WaitingRead<J>>) =
             std::mem::take(&mut self.waiting)
                 .into_iter()
                 .partition(matches);
@@ -254,7 +257,7 @@ impl<J> Reads<J> {
                     cancelled: false,
                 },
             );
-            after.start.push(Placed {
+            after.start.push(PlacedRead {
                 ticket,
                 job: wanted.job,
             });
@@ -494,7 +497,7 @@ pub(super) enum Spawn<J> {
     /// The watch ([`watch`]).
     Watch,
     /// A read, which answers through [`Reads::finish`].
-    Read(Placed<J>),
+    Read(PlacedRead<J>),
 }
 
 /// Do what a change of the reads left, with them unlocked: answer the requests
@@ -620,9 +623,9 @@ fn spawn<S: ReadSource>(source: &S, job: Spawn<JobOf<S>>) -> std::io::Result<()>
 
 /// Read what `read` names unless its request is gone, and answer it unless its
 /// offer retired or its deadline passed first; then hand its place on.
-fn read_on_thread<S: ReadSource>(source: &S, read: Placed<JobOf<S>>) {
+fn read_on_thread<S: ReadSource>(source: &S, read: PlacedRead<JobOf<S>>) {
     let mut failure = FirstPanic::new();
-    let Placed { ticket, job } = read;
+    let PlacedRead { ticket, job } = read;
     let wanted = source.held().lock().reads().begin(ticket);
     let result = if wanted {
         failure

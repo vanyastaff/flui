@@ -281,7 +281,7 @@ fn is_finite(matrix: &Matrix4) -> bool {
 
 /// The track of an animated value with what it draws over the box it was last asked for: working that
 /// out looks for the time a spring settles, too long to do at each question of a paint and a hit test.
-struct Fitted<M: Movement> {
+struct FittedTrack<M: Movement> {
     stated: M::Track,
     fit: RefCell<Option<Fit<M>>>,
 }
@@ -293,7 +293,7 @@ struct Fit<M> {
     drawn: Option<Arc<TransformTrack>>,
 }
 
-impl<M: Movement> Fitted<M> {
+impl<M: Movement> FittedTrack<M> {
     const fn new(stated: M::Track) -> Self {
         Self {
             stated,
@@ -328,19 +328,19 @@ impl<M: Movement> Fitted<M> {
 }
 
 /// The same motion stated again is the same, over whatever box.
-impl<M: Movement> PartialEq for Fitted<M> {
+impl<M: Movement> PartialEq for FittedTrack<M> {
     fn eq(&self, other: &Self) -> bool {
         self.stated == other.stated
     }
 }
 
-impl<M: Movement> fmt::Debug for Fitted<M> {
+impl<M: Movement> fmt::Debug for FittedTrack<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.stated.fmt(f)
     }
 }
 
-impl<M: Movement> Track<InMotion<M::Value>> for Fitted<M> {
+impl<M: Movement> Track<InMotion<M::Value>> for FittedTrack<M> {
     /// The track in the units of the value has a rest distance of its own, and it is the
     /// drawn one whose rest is reported.
     fn has_settled_at(&self, shown: &InMotion<M::Value>, at: TrackTime) -> bool {
@@ -382,7 +382,7 @@ pub struct RenderAnimatedTransform<M: Movement> {
     #[affects(by = turned_over)]
     movement: M,
     #[affects(by = change::<M>)]
-    value: Tracked<InMotion<M::Value>, Fitted<M>>,
+    value: Tracked<InMotion<M::Value>, FittedTrack<M>>,
     // A hit test reads it as it asks.
     #[affects(none)]
     transform_hit_tests: bool,
@@ -399,7 +399,9 @@ fn turned_over<M: Movement>(shown: &M, next: &M) -> RenderUpdateImpact {
 }
 
 /// The track of `reading` that is drawn: one that is not finite over the box leaves the value to draw.
-fn drawn<M: Movement>(reading: Reading<'_, InMotion<M::Value>, Fitted<M>>) -> Option<&Fitted<M>> {
+fn drawn<M: Movement>(
+    reading: Reading<'_, InMotion<M::Value>, FittedTrack<M>>,
+) -> Option<&FittedTrack<M>> {
     reading.track.filter(|track| track.can_be_drawn())
 }
 
@@ -407,15 +409,15 @@ fn drawn<M: Movement>(reading: Reading<'_, InMotion<M::Value>, Fitted<M>>) -> Op
 /// has a layer in every size but those that leave none of its way, zero and one the product
 /// overflows, where the layer update finds no layer and paints.
 fn change<M: Movement>(
-    shown: Reading<'_, InMotion<M::Value>, Fitted<M>>,
-    next: Reading<'_, InMotion<M::Value>, Fitted<M>>,
+    shown: Reading<'_, InMotion<M::Value>, FittedTrack<M>>,
+    next: Reading<'_, InMotion<M::Value>, FittedTrack<M>>,
 ) -> RenderUpdateImpact {
     // The coordinates are those of the rest of a track.
-    let place = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
+    let place = |reading: Reading<'_, InMotion<M::Value>, FittedTrack<M>>| {
         drawn(reading).map_or(reading.value.value, |track| M::rest(track.stated))
     };
     let is_moved = place(shown) != place(next);
-    let stands = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
+    let stands = |reading: Reading<'_, InMotion<M::Value>, FittedTrack<M>>| {
         let InMotion { value, motion } = *reading.value;
         let matrix = M::default().matrix(value, Size::new(1.0, 1.0));
         Pose::from(PaintTransform::new(matrix, motion)).keeps_layer()
@@ -423,7 +425,7 @@ fn change<M: Movement>(
     if drawn(shown).is_none() && drawn(next).is_none() {
         return transform_change(Some(&stands(shown)), Some(&stands(next)), is_moved);
     }
-    let has_layer = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
+    let has_layer = |reading: Reading<'_, InMotion<M::Value>, FittedTrack<M>>| {
         drawn(reading).is_some() || stands(reading).needs_layer()
     };
     let picture = if drawn(shown) == drawn(next) {
@@ -458,7 +460,7 @@ impl<M: Movement> RenderAnimatedTransform<M> {
     /// size of the child leaves the value to draw.
     #[must_use]
     pub fn with_track(mut self, track: Option<M::Track>) -> Self {
-        self.value = self.value.with_track(track.map(Fitted::new));
+        self.value = self.value.with_track(track.map(FittedTrack::new));
         self
     }
 

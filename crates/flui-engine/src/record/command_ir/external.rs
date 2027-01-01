@@ -100,7 +100,7 @@ pub(crate) struct PlacedQuad {
     blend: BlendMode,
     /// Whether it is mixed with a copy of what is under it, not by the blender.
     reads_beneath: bool,
-    /// [`Mixed::is_coverage`].
+    /// [`ContentBlend::is_coverage`].
     is_coverage: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring<QuadFilter>,
@@ -218,7 +218,7 @@ impl DrawSegment {
             pixels: on.pixels.within(op.scissor),
             ..on
         };
-        let over = Mixed::by(op.blend, Some(&op.clip));
+        let over = ContentBlend::by(op.blend, Some(&op.clip));
         let quads = PlacedQuad::of(shown.output, over, op.coloring(), on)
             .expect("BUG: the clip has bounds");
         for placed in &quads {
@@ -249,9 +249,9 @@ impl PendingOpacityLayer {
     }
 
     fn quads_through(&self, coloring: ImageColoring<QuadFilter>, on: Onto) -> Option<PlacedQuads> {
-        let over = Mixed {
+        let over = ContentBlend {
             never_clamps: self.half.is_some(),
-            ..Mixed::by(self.blend, self.composite_clip.as_ref())
+            ..ContentBlend::by(self.blend, self.composite_clip.as_ref())
         };
         PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
     }
@@ -261,7 +261,7 @@ impl FilterOp {
     /// The quad that composites what the filter makes, cut to the pixels it is placed `on`; `None` where the
     /// clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        let over = Mixed::by(BlendMode::SrcOver, self.composite_clip.as_ref());
+        let over = ContentBlend::by(BlendMode::SrcOver, self.composite_clip.as_ref());
         PlacedQuad::of(self.output_support, over, ImageColoring::PLAIN, on)
     }
 
@@ -282,7 +282,7 @@ impl FilterOp {
 impl PicturePart {
     /// The quad that shows the part, cut to the pixels it is placed `on`; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        let mixed = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+        let mixed = ContentBlend::by(BlendMode::SrcOver, self.clip.as_ref());
         PlacedQuad::of(self.output, mixed, ImageColoring::PLAIN, on)
     }
 }
@@ -299,9 +299,9 @@ impl PathShadowOp {
             ..on
         };
         let reached = ShadowTile::reached(self.device_bounds, self.blur, self.offset);
-        let over = Mixed {
+        let over = ContentBlend {
             is_coverage: true,
-            ..Mixed::by(self.blend_mode, self.clip.as_ref())
+            ..ContentBlend::by(self.blend_mode, self.clip.as_ref())
         };
         match reached {
             Some(reached) => PlacedQuad::of(reached, over, ImageColoring::tinted(tint), on),
@@ -320,7 +320,7 @@ impl SpatialOp {
             pixels: on.pixels.within(self.scissor),
             ..on
         };
-        let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+        let over = ContentBlend::by(BlendMode::SrcOver, self.clip.as_ref());
         let mut quads = PlacedQuad::of(self.place.reach(), over, ImageColoring::PLAIN, on)?;
         if let PicturePlace::Between(quad) = self.place {
             for placed in &mut quads {
@@ -333,7 +333,7 @@ impl SpatialOp {
 
 /// How the quad of a content is mixed with what is under it, and what cuts it.
 #[derive(Clone, Copy, Debug)]
-struct Mixed<'a> {
+struct ContentBlend<'a> {
     blend: BlendMode,
     /// Whether the sum with what is under it stays below one at every coverage, as that of the second half of a
     /// layer with a native view does ([`GroupHalf`](crate::record::compositor::GroupHalf)): the blender may add it then.
@@ -345,7 +345,7 @@ struct Mixed<'a> {
     clip: Option<&'a GroupClip>,
 }
 
-impl<'a> Mixed<'a> {
+impl<'a> ContentBlend<'a> {
     const fn by(blend: BlendMode, clip: Option<&'a GroupClip>) -> Self {
         Self {
             blend,
@@ -377,11 +377,11 @@ impl PlacedQuad {
     /// writes no pixel. `None` where the clip has no finite bounds, which replay reports.
     fn of(
         bounds: Rect<f64>,
-        over: Mixed<'_>,
+        over: ContentBlend<'_>,
         coloring: ImageColoring<QuadFilter>,
         on: Onto,
     ) -> Option<PlacedQuads> {
-        let Mixed {
+        let ContentBlend {
             blend,
             never_clamps,
             is_coverage,
@@ -433,7 +433,7 @@ struct Quad<'a> {
     output: Rect<f64>,
     blend: BlendMode,
     reads_beneath: bool,
-    /// [`Mixed::is_coverage`].
+    /// [`ContentBlend::is_coverage`].
     is_coverage: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring<QuadFilter>,

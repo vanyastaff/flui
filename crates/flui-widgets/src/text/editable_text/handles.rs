@@ -146,7 +146,7 @@ impl LongPressSelection {
 
 /// Which handles a field shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shown {
+pub(super) enum ShownHandles {
     /// The one under the caret.
     Caret,
     /// One under each end of the selection.
@@ -237,7 +237,7 @@ pub(super) struct HandleParts {
 /// A field's handles: which are shown, the links the field publishes its
 /// ends under, and the overlay entry that holds them while shown.
 pub(super) struct FieldHandles {
-    shown: Cell<Option<Shown>>,
+    shown: Cell<Option<ShownHandles>>,
     links: [LayerLink; 2],
     overlay: RefCell<Option<OverlayHandle>>,
     entry: RefCell<Option<OverlayEntry>>,
@@ -393,7 +393,7 @@ impl FieldHandles {
     /// The toolbar was dismissed (an item chosen, a tap away): a caret
     /// published for it alone goes with it.
     fn toolbar_dismissed(&self, failure: &mut FirstPanic) {
-        if self.shown.get() == Some(Shown::CaretToolbar) {
+        if self.shown.get() == Some(ShownHandles::CaretToolbar) {
             self.hide(failure);
         } else {
             self.hide_toolbar(failure);
@@ -403,7 +403,7 @@ impl FieldHandles {
     /// A caret published for the toolbar alone goes when no toolbar shows
     /// over it: the menu has none, or a wake failed before it showed.
     fn drop_bare_caret(&self, failure: &mut FirstPanic) {
-        if self.shown.get() == Some(Shown::CaretToolbar) && !self.menu.toolbar_shown() {
+        if self.shown.get() == Some(ShownHandles::CaretToolbar) && !self.menu.toolbar_shown() {
             self.hide(failure);
         }
     }
@@ -492,7 +492,7 @@ impl FieldHandles {
                     // A stopped timer settles too: only one whose time
                     // ran out, with no finger on the handle, hides it.
                     let ran_out = handles.timer.borrow().controller().value() >= 1.0;
-                    if handles.shown.get() == Some(Shown::Caret)
+                    if handles.shown.get() == Some(ShownHandles::Caret)
                         && handles.grip.get().is_none()
                         && !handles.held.get()
                         && ran_out
@@ -520,8 +520,10 @@ impl FieldHandles {
     /// or a long press shows the magnifier over the end it moves.
     pub(super) fn published_links(&self) -> (Option<LayerLink>, Option<LayerLink>) {
         match (self.shown.get(), self.pressing.get()) {
-            (Some(Shown::Caret | Shown::CaretToolbar), _) => (Some(self.links[0]), None),
-            (Some(Shown::Selection), _) | (None, Some(_)) => {
+            (Some(ShownHandles::Caret | ShownHandles::CaretToolbar), _) => {
+                (Some(self.links[0]), None)
+            }
+            (Some(ShownHandles::Selection), _) | (None, Some(_)) => {
                 (Some(self.links[0]), Some(self.links[1]))
             }
             (None, None) => (None, None),
@@ -561,7 +563,7 @@ impl FieldHandles {
             self.caret_handle.replace(caret_handle).hides_after() != caret_handle.hides_after();
         let old = self.look.borrow_mut().replace(look.clone());
         let mut failure = FirstPanic::new();
-        if self.shown.get() == Some(Shown::Caret) && !caret_handle.shows_on_tap() {
+        if self.shown.get() == Some(ShownHandles::Caret) && !caret_handle.shows_on_tap() {
             self.hide(&mut failure);
         } else {
             // A shown caret handle runs on the new timeout from now, or
@@ -632,15 +634,15 @@ impl FieldHandles {
         };
         let shown = if selection.is_empty() {
             if self.caret_handle.get().shows_on_tap() {
-                Shown::Caret
+                ShownHandles::Caret
             } else if bare_caret {
-                Shown::CaretToolbar
+                ShownHandles::CaretToolbar
             } else {
                 self.hide(failure);
                 return;
             }
         } else {
-            Shown::Selection
+            ShownHandles::Selection
         };
         // A new touch takes the toolbar the last one showed.
         self.menu.stop_toolbar();
@@ -931,8 +933,8 @@ impl FieldHandles {
                 .is_some_and(|(selection, _, _)| selection.is_empty());
             self.show_for_touch(caret && toolbar, failure);
             let over = match self.shown.get() {
-                Some(Shown::Selection) => true,
-                Some(Shown::Caret | Shown::CaretToolbar) => caret,
+                Some(ShownHandles::Selection) => true,
+                Some(ShownHandles::Caret | ShownHandles::CaretToolbar) => caret,
                 None => false,
             };
             if toolbar && over {
@@ -1004,8 +1006,8 @@ impl FieldHandles {
         if self.shown.get().is_some() && controller.revision() == own {
             *self.expected.borrow_mut() = self.controller_state();
             let shown = match self.expected.borrow().as_ref() {
-                Some((selection, _, _)) if !selection.is_empty() => Shown::Selection,
-                _ => Shown::Caret,
+                Some((selection, _, _)) if !selection.is_empty() => ShownHandles::Selection,
+                _ => ShownHandles::Caret,
             };
             if self.shown.replace(Some(shown)) != Some(shown) {
                 self.repaint_field(&mut failure);
@@ -1161,7 +1163,7 @@ impl FieldHandles {
     /// selection's handles show.
     fn shown_side(&self, link: HandleSide) -> HandleSide {
         match (link, self.shown.get()) {
-            (HandleSide::Start, Some(Shown::Selection)) | (HandleSide::End, _) => link,
+            (HandleSide::Start, Some(ShownHandles::Selection)) | (HandleSide::End, _) => link,
             _ => HandleSide::Collapsed,
         }
     }
@@ -1254,7 +1256,7 @@ impl FieldHandles {
         let controller = timer.controller();
         match self.caret_handle.get().hides_after() {
             Some(timeout)
-                if self.shown.get() == Some(Shown::Caret)
+                if self.shown.get() == Some(ShownHandles::Caret)
                     && !self.held.get()
                     && self.vsync.borrow().is_some() =>
             {
@@ -1391,9 +1393,9 @@ impl StatelessView for HandlesView {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let shown: Vec<BoxedView> = self.handles.upgrade().map_or_default(|handles| {
             let sides: &[(HandleSide, usize)] = match handles.shown.get() {
-                Some(Shown::Caret) => &[(HandleSide::Collapsed, 0)],
-                Some(Shown::Selection) => &[(HandleSide::Start, 0), (HandleSide::End, 1)],
-                Some(Shown::CaretToolbar) | None => &[],
+                Some(ShownHandles::Caret) => &[(HandleSide::Collapsed, 0)],
+                Some(ShownHandles::Selection) => &[(HandleSide::Start, 0), (HandleSide::End, 1)],
+                Some(ShownHandles::CaretToolbar) | None => &[],
             };
             let mut shown: Vec<BoxedView> = sides
                 .iter()
@@ -1528,8 +1530,10 @@ fn drag_magnifier(handles: &Rc<FieldHandles>, ctx: &dyn BuildContext) -> Option<
 /// Choosing an item takes it away.
 fn toolbar(handles: &Rc<FieldHandles>) -> Option<BoxedView> {
     let (first, last) = match handles.shown.get()? {
-        Shown::Caret | Shown::CaretToolbar => (HandleSide::Collapsed, HandleSide::Collapsed),
-        Shown::Selection => (HandleSide::Start, HandleSide::End),
+        ShownHandles::Caret | ShownHandles::CaretToolbar => {
+            (HandleSide::Collapsed, HandleSide::Collapsed)
+        }
+        ShownHandles::Selection => (HandleSide::Start, HandleSide::End),
     };
     let start = handles.end_line(first)?;
     let end = handles.end_line(last)?;

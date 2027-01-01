@@ -11,16 +11,16 @@ use crate::record::ink::PixelBox;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OpaquePlace {
     /// What was painted opaque.
-    boxes: SmallVec<[Marked; Self::MOST_BOXES]>,
+    boxes: SmallVec<[OpaqueBox; Self::MOST_BOXES]>,
     /// What may have been made translucent.
-    holes: SmallVec<[Marked; 2]>,
+    holes: SmallVec<[OpaqueBox; 2]>,
     /// The boxes and holes told so far.
     told: u32,
 }
 
 /// A box, and when it was told: a later one lies above an earlier one.
 #[derive(Clone, Copy, Debug)]
-struct Marked {
+struct OpaqueBox {
     held: PixelBox,
     at: u32,
 }
@@ -60,7 +60,7 @@ impl OpaquePlace {
         self.holes.retain(|hole| !held.contains(hole.held));
         self.boxes.retain(|painted| !held.contains(painted.held));
         let at = self.next();
-        self.boxes.push(Marked { held, at });
+        self.boxes.push(OpaqueBox { held, at });
         if self.boxes.len() > Self::MOST_BOXES {
             let smallest = (0..self.boxes.len()).min_by(|&first, &second| {
                 let area = |index: usize| self.boxes[index].held.area();
@@ -90,7 +90,7 @@ impl OpaquePlace {
         } else {
             reached
         };
-        self.holes.push(Marked { held, at });
+        self.holes.push(OpaqueBox { held, at });
     }
 
     fn next(&mut self) -> u32 {

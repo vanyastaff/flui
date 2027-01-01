@@ -131,7 +131,7 @@ pub(super) fn painted_texts(
 /// where a clip leaves a part of it. A shadow and a blurred shape are no part of it: they run out
 /// past the thing they are cast by. Neither is what is drawn in no colour.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) struct Drawn {
+pub(crate) struct OwnDrawing {
     /// The box of its shapes and pictures.
     shapes: Option<Rect<f64>>,
     /// The box of its lines of text, as wide as the letters on them.
@@ -148,7 +148,7 @@ pub(crate) struct Drawn {
     pub(crate) upright: Option<f64>,
 }
 
-impl Drawn {
+impl OwnDrawing {
     /// Whether it draws text.
     pub(crate) fn is_text(&self) -> bool {
         self.lines.is_some()
@@ -166,7 +166,7 @@ impl Drawn {
 pub(crate) fn drawn_by_each(
     version: &SceneVersion,
     frame: SceneNodeId,
-) -> Option<FxHashMap<RenderId, Drawn>> {
+) -> Option<FxHashMap<RenderId, OwnDrawing>> {
     let mut walk = Walk::over(version, frame)?;
     walk.reads = Reads::Drawings;
     walk.run(frame, Scope::window());
@@ -198,7 +198,7 @@ fn joined(rect: Option<Rect<f64>>, other: Option<Rect<f64>>) -> Option<Rect<f64>
 
 /// The translucent solid fills among `after` that cover the whole of `rect`, in paint order;
 /// [`ContrastUnknown::PaintedOver`] when anything else painted after a text touches its box.
-fn painted_over(after: &[Painted], rect: &Rect<f64>) -> Result<Vec<Color>, ContrastUnknown> {
+fn painted_over(after: &[PaintReport], rect: &Rect<f64>) -> Result<Vec<Color>, ContrastUnknown> {
     let mut over = Vec::new();
     for paint in after.iter().filter(|paint| paint.touches(rect)) {
         match &paint.mark {
@@ -403,7 +403,7 @@ impl Scope {
 
 /// What one paint did, as the backdrop read sees it.
 #[derive(Debug)]
-struct Painted {
+struct PaintReport {
     /// What it may touch; `None` for anywhere.
     may: Option<Rect<f64>>,
     mark: Mark,
@@ -424,7 +424,7 @@ enum Mark {
     Other(ContrastUnknown),
 }
 
-impl Painted {
+impl PaintReport {
     fn touches(&self, rect: &Rect<f64>) -> bool {
         self.may
             .is_none_or(|may| may.overlaps(&rect.inflate(-EDGE_EPSILON, -EDGE_EPSILON)))
@@ -467,10 +467,10 @@ struct Walk<'v> {
     /// The frame's own layer that scales it to device pixels, which the walk leaves out.
     device_scale: Option<EntryAddress>,
     /// Every paint so far, in paint order.
-    paints: Vec<Painted>,
+    paints: Vec<PaintReport>,
     texts: Vec<PaintedText>,
     /// What each render object draws.
-    drawn: FxHashMap<RenderId, Drawn>,
+    drawn: FxHashMap<RenderId, OwnDrawing>,
     /// Whose commands are read.
     owner: Option<RenderId>,
     /// What it is walked for.
@@ -516,11 +516,11 @@ impl Walk<'_> {
     }
 
     /// What `owner` draws so far, in its place among those that draw something.
-    fn drawn_by(&mut self, owner: RenderId) -> &mut Drawn {
+    fn drawn_by(&mut self, owner: RenderId) -> &mut OwnDrawing {
         let place = self.drawn.len();
-        self.drawn.entry(owner).or_insert_with(|| Drawn {
+        self.drawn.entry(owner).or_insert_with(|| OwnDrawing {
             place,
-            ..Drawn::default()
+            ..OwnDrawing::default()
         })
     }
 
@@ -1186,7 +1186,7 @@ impl Walk<'_> {
             },
             None => None,
         };
-        self.paints.push(Painted { may, mark });
+        self.paints.push(PaintReport { may, mark });
     }
 
     /// The halo of a word, whose lines take `bounds`, in `color`. A text whose box is in that of the
@@ -1272,7 +1272,7 @@ impl Walk<'_> {
                 over: Vec::new(),
             }))
         };
-        self.paints.push(Painted {
+        self.paints.push(PaintReport {
             may: Some(shown),
             mark: Mark::Other(ContrastUnknown::UnresolvedBackdrop),
         });

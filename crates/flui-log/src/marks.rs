@@ -59,7 +59,7 @@ pub fn trail() -> Option<Trail> {
 
 impl<S: Subscriber> Layer<S> for Marks {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let mut said = Said::default();
+        let mut said = MarkText::default();
         event.record(&mut said);
         let metadata = event.metadata();
         // An event a program writes to the target itself has its place in its own metadata.
@@ -78,12 +78,12 @@ impl<S: Subscriber> Layer<S> for Marks {
 
 /// What a mark's event says.
 #[derive(Default)]
-struct Said {
+struct MarkText {
     text: String,
     place: Option<Place>,
 }
 
-impl Visit for Said {
+impl Visit for MarkText {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         match field.name() {
             "message" => self.text = mark_text(format_args!("{value:?}")),

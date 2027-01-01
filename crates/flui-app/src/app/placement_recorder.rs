@@ -59,7 +59,7 @@ const READ_LIMIT: u64 = 4096;
 
 /// What a window's stored placement turned out to be.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Recalled {
+pub(crate) enum RestoredPlacement {
     /// The placement stored, decoded and checked by
     /// [`WindowPlacement::from_bytes`].
     Placement(WindowPlacement),
@@ -77,7 +77,7 @@ pub(crate) enum Recalled {
     Panicked,
 }
 
-impl Recalled {
+impl RestoredPlacement {
     /// What storage answered for a read of `name`.
     fn of_stored(answer: Result<StoredValue, StorageError>, name: &StorageName) -> Self {
         match answer {
@@ -217,7 +217,7 @@ enum RecallState {
         /// answers on.
         wake_owner: Waker,
     },
-    Settled(Recalled),
+    Settled(RestoredPlacement),
 }
 
 impl PlacementRecall {
@@ -227,7 +227,7 @@ impl PlacementRecall {
     /// Asks storage once, here, and polls the read once: a store that answers
     /// at once settles the recall before this returns. The storage's `read` and
     /// its future are the application's code when it overrides the storage:
-    /// a panic in either settles the recall as [`Recalled::Panicked`].
+    /// a panic in either settles the recall as [`RestoredPlacement::Panicked`].
     pub(crate) fn start(
         storage: &StorageHandle,
         name: StorageName,
@@ -241,7 +241,7 @@ impl PlacementRecall {
                 deadline: now + RECALL_BOUND,
                 wake_owner,
             },
-            None => RecallState::Settled(Recalled::Panicked),
+            None => RecallState::Settled(RestoredPlacement::Panicked),
         };
         report_panic(first, &name, "starting the read");
         let mut recall = Self { name, state };
@@ -250,7 +250,7 @@ impl PlacementRecall {
     }
 
     /// A recall that settled before it started: what the run already knows.
-    pub(crate) fn settled(name: StorageName, recalled: Recalled) -> Self {
+    pub(crate) fn settled(name: StorageName, recalled: RestoredPlacement) -> Self {
         Self {
             name,
             state: RecallState::Settled(recalled),
@@ -259,7 +259,7 @@ impl PlacementRecall {
 
     /// Take storage's answer if it has one, or give up on it once `now` is at
     /// the deadline. `None` while the window still waits.
-    pub(crate) fn poll(&mut self, now: Instant) -> Option<&Recalled> {
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<&RestoredPlacement> {
         if let RecallState::Reading {
             read,
             deadline,
@@ -269,8 +269,8 @@ impl PlacementRecall {
             let mut first = FirstPanic::new();
             let answer = first.contain(|| read.as_mut().poll(&mut Context::from_waker(wake_owner)));
             let settled = match answer {
-                None => Some(Recalled::Panicked),
-                Some(Poll::Ready(answer)) => Some(Recalled::of_stored(answer, &self.name)),
+                None => Some(RestoredPlacement::Panicked),
+                Some(Poll::Ready(answer)) => Some(RestoredPlacement::of_stored(answer, &self.name)),
                 Some(Poll::Pending) if now >= *deadline => {
                     tracing::warn!(
                         storage = self.name.as_str(),
@@ -278,7 +278,7 @@ impl PlacementRecall {
                         "storage did not answer the window placement read in time; \
                          the window opens from its configuration"
                     );
-                    Some(Recalled::TimedOut)
+                    Some(RestoredPlacement::TimedOut)
                 }
                 Some(Poll::Pending) => None,
             };
@@ -293,7 +293,7 @@ impl PlacementRecall {
     }
 
     /// What the read settled as; `None` while it waits.
-    pub(crate) fn outcome(&self) -> Option<&Recalled> {
+    pub(crate) fn outcome(&self) -> Option<&RestoredPlacement> {
         match &self.state {
             RecallState::Settled(recalled) => Some(recalled),
             RecallState::Reading { .. } => None,
@@ -319,8 +319,10 @@ impl Drop for PlacementRecall {
         // A read still out is the storage's future: its drop is the storage's
         // code, contained like its poll.
         if matches!(self.state, RecallState::Reading { .. }) {
-            let state =
-                std::mem::replace(&mut self.state, RecallState::Settled(Recalled::TimedOut));
+            let state = std::mem::replace(
+                &mut self.state,
+                RecallState::Settled(RestoredPlacement::TimedOut),
+            );
             drop_contained(state);
         }
     }
@@ -431,11 +433,11 @@ struct WriteRecord {
     /// The window's last report and what it was measured against, so the
     /// next one can be attributed ([`ChangeOrigin`]) and a change of the
     /// displays alone measured again ([`PlacementRecorder::redisplay`]).
-    seen: Option<Seen>,
+    seen: Option<PlacementReport>,
 }
 
 /// One report of the window, as the recorder measured it.
-struct Seen {
+struct PlacementReport {
     state: WindowState,
     bytes: Vec<u8>,
 }
@@ -682,7 +684,7 @@ impl PlacementRecorder {
         } else {
             record.origin_of(state, &bytes)
         };
-        record.seen = Some(Seen {
+        record.seen = Some(PlacementReport {
             state: state.clone(),
             bytes: bytes.clone(),
         });

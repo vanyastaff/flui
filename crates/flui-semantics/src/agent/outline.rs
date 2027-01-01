@@ -185,7 +185,7 @@ impl<'s> Outline<'s> {
     /// Whether `entry` meets each of `locator`'s own criteria, not its scoping.
     fn describes(&self, locator: &Locator, entry: &Entry<'_>) -> bool {
         (!locator.root || entry.parent.is_none())
-            && locator.describes(&Shown {
+            && locator.describes(&OutlineEntry {
                 fields: self.fields(entry),
                 disabled: entry.disabled,
             })
@@ -214,13 +214,13 @@ impl<'s> Outline<'s> {
 }
 
 /// An entry as a locator asks of it: each field is read off the published node when it is compared.
-struct Shown<'e, 's> {
+struct OutlineEntry<'e, 's> {
     fields: WireFields<'e, 's>,
     /// Itself or an ancestor the tree shows.
     disabled: bool,
 }
 
-impl LocatorSubject for Shown<'_, '_> {
+impl LocatorSubject for OutlineEntry<'_, '_> {
     fn role(&self) -> Role {
         wire_role(self.fields.node.role())
     }

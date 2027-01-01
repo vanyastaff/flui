@@ -241,7 +241,7 @@ decides what an application writes and hears. The rules of the code:
   `Shown` while the watcher has a host. A stencil follows the portal's colour scheme, and is light on GNOME, whose
   panel is dark in both.
 - **Windows (`win32/status_icons`):** one thread with a hidden top-level window for the icons of a runtime,
-  started by the first. `Wanted` is what the application wants, written by its thread; `Shelf` is what the shell was
+  started by the first. `WantedIcons` is what the application wants, written by its thread; `Shelf` is what the shell was
   given, and follows it. What is sent to the window is posted on, so nothing runs inside a call of the shell, and
   nothing is borrowed while a menu runs the thread's messages. The shell keeps the user's place for an icon by the
   executable and a number, so the number comes from the icon's name. `TaskbarCreated` puts the icons back; a shell
@@ -781,7 +781,7 @@ dismissal; a grantee that opened it keeps its own descriptor after that. At most
 `FluiDocuments.MAX_OFFERED` are served at once; one more is refused rather than replacing an
 offer whose grant may be in use, classified from `offer` alone, and answers the launch or the
 share `Failed(Os(EMFILE))` (`TOO_MANY_OFFERED`). A file unlinked between its open and the read of
-its final name is refused by the `fstat` already made (`Held::Unlinked`), not judged by the
+its final name is refused by the `fstat` already made (`PathContents::Unlinked`), not judged by the
 `(deleted)` name the kernel gives it.
 
 **Sharing** is `ACTION_SEND`, or `ACTION_SEND_MULTIPLE` for several files, through the chooser: the
@@ -894,7 +894,7 @@ what is not built is in [`docs/gaps.md`](../../docs/gaps.md#sandbox-aware-file-a
   for the sandbox leaves the queue; one the backend runs drops its `ResolveHold`: on Android the
   read's let-go is set and its signal cancelled, so the worker stops before its next chunk and
   its place comes back (a read that finished cancels nothing); on macOS and iOS the resolution
-  finishes but starts no scope (`Waited::hold`, the resolve's whole wiring, tested on every
+  finishes but starts no scope (`WaitFlag::hold`, the resolve's whole wiring, tested on every
   host); a path's `metadata` call cannot be called back, and its answer
   is dropped.
 - The sandbox is `flui_platform::sandbox`'s detection, the one the data folders use: a handle

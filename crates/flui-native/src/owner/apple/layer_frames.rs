@@ -33,7 +33,7 @@ use web_time::Instant;
 use super::server_depth::{ServerDepth, ShownPresent};
 use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::{FrameHold, RoomWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_lead::{ChainState, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_times::FrameTimes;
 use crate::owner::frame_timing::{
@@ -245,7 +245,7 @@ impl LayerPresents {
 
 /// What the present of one drawable writes for the drawable's presented handler.
 #[derive(Debug, Clone, Copy)]
-struct Presented {
+struct PresentRecord {
     /// The present's number in the layer.
     number: u64,
     /// The frame it shows, `None` for one that shows no frame of the window.
@@ -255,7 +255,7 @@ struct Presented {
 /// Where the present of one drawable says what it shows: empty for a drawable that nothing
 /// is presented in.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DrawableSlot(Arc<OnceLock<Presented>>);
+pub(crate) struct DrawableSlot(Arc<OnceLock<PresentRecord>>);
 
 /// The frames of one window: shared by the window, which asks for them, its layer, whose
 /// drawables they are drawn in, the handlers Metal calls as it shows them, on a thread of
@@ -344,14 +344,14 @@ impl LayerFrames {
             return;
         };
         let number = self.presents.lock().on_present_started(now);
-        let _ = slot.0.set(Presented { number, frame });
+        let _ = slot.0.set(PresentRecord { number, frame });
     }
 
     /// Metal is done with the drawable of `slot`, as its handler hears at `now`: it went on
     /// the screen `at_secs` of the media clock, or was skipped, which is 0. The frame is
     /// reported, and a window that holds one back looks again.
     pub(crate) fn shown(&self, slot: &DrawableSlot, at_secs: f64, now: MediaNow) {
-        let Some(&Presented { number, frame }) = slot.0.get() else {
+        let Some(&PresentRecord { number, frame }) = slot.0.get() else {
             return;
         };
         let stamped = now.with_stamp(at_secs);
@@ -442,7 +442,7 @@ impl FrameRoom {
             let depth = presents.depth.refreshes();
             (presents.room(now, period), presents.refreshed, depth)
         };
-        let asked = Asked {
+        let asked = StartQuery {
             chain: if waits { chain } else { ChainState::Unawaited },
             refreshed,
             left: refreshed,
@@ -479,7 +479,7 @@ impl FrameRoom {
         self.let_go.set(false);
         let mut wait = self.wait.borrow_mut();
         if held {
-            let unasked = Asked {
+            let unasked = StartQuery {
                 chain: ChainState::Unawaited,
                 refreshed: None,
                 left: None,

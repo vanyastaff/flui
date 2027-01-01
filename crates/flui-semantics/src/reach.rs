@@ -50,13 +50,13 @@ enum Reach {
 
 /// What an adapter was last told of a node.
 #[derive(Debug, Clone, Copy)]
-struct Told {
+struct ReportedNode {
     reach: Reach,
     /// The node is published with the flag of one told of anew.
     flagged: bool,
 }
 
-impl Told {
+impl ReportedNode {
     /// In reach and published without the flag: what a node without an entry is.
     const PLAINLY: Self = Self {
         reach: Reach::Within,
@@ -86,10 +86,10 @@ struct SettleLists {
 #[derive(Debug, Default)]
 pub(crate) struct ReachTable {
     /// What the last delivered update told.
-    told: FxHashMap<AccessibilityNodeId, Told>,
+    told: FxHashMap<AccessibilityNodeId, ReportedNode>,
     /// What the publication under way tells: [`Self::commit`] takes it over
     /// once it is delivered, so a retry tells the same again.
-    telling: FxHashMap<AccessibilityNodeId, Told>,
+    telling: FxHashMap<AccessibilityNodeId, ReportedNode>,
     lists: SettleLists,
     /// How many nodes the last [`Self::settle`] went over among the children of
     /// the nodes it looked at.
@@ -189,11 +189,11 @@ impl ReachTable {
     /// Tells that `id` has `reach`; `true` when the adapter has to hear of it
     /// again.
     fn tell(&mut self, id: AccessibilityNodeId, reach: Reach) -> bool {
-        let last = self.told.get(&id).copied().unwrap_or(Told::PLAINLY);
+        let last = self.told.get(&id).copied().unwrap_or(ReportedNode::PLAINLY);
         let anew = last.reach != reach || reach == Reach::Unsure;
         if anew {
             let flagged = !last.flagged;
-            self.telling.insert(id, Told { reach, flagged });
+            self.telling.insert(id, ReportedNode { reach, flagged });
         }
         anew
     }

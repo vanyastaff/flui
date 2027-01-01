@@ -18,12 +18,12 @@ use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 use x11rb::x11_utils::X11Error;
 
-use super::super::command::{Command, Generation, Name, Notice, Owed, Reader};
-use super::super::connection::{Replied, connect, reply_within};
+use super::super::command::{Command, Generation, Name, Notice, PendingReply, Reader};
+use super::super::connection::{ReplyOutcome, connect, reply_within};
 use super::super::tests::PrivateServer;
 use super::answer::{Ask, not_before};
 use super::marks::SENT_EVENT;
-use super::own::{Content, Encodings, Owned};
+use super::own::{Content, Encodings, SelectionOwnership};
 use super::read::append;
 use super::report::Diagnostic;
 use super::representation::{Body, Representation};
@@ -353,7 +353,7 @@ fn a_server_heard_again_after_a_late_reply_is_waited_on() {
     assert!(
         matches!(
             reply_within(&selections.connection, late).expect("the connection holds"),
-            Replied::Late
+            ReplyOutcome::Late
         ),
         "the reply is late while the server is held"
     );
@@ -519,7 +519,7 @@ fn a_clear_in_the_batch_that_stops_the_thread_is_not_asked() {
         ClipboardExpiry::try_new(std::time::Duration::from_secs(30))
             .expect("thirty seconds expire"),
     );
-    selections.clipboard.owned = Some(Owned {
+    selections.clipboard.owned = Some(SelectionOwnership {
         content: Content::Text(Encodings::new(expiring)),
         time: x11rb::CURRENT_TIME,
     });
@@ -550,7 +550,7 @@ fn a_clear_in_the_batch_that_stops_the_thread_is_not_asked() {
 #[test]
 fn a_requestor_that_cannot_be_heard_is_refused_unless_it_is_gone() {
     let refused = |error_kind| {
-        Replied::Reply(Err(X11Error {
+        ReplyOutcome::Reply(Err(X11Error {
             error_kind,
             error_code: 0,
             sequence: 0,
@@ -562,14 +562,14 @@ fn a_requestor_that_cannot_be_heard_is_refused_unless_it_is_gone() {
         }))
     };
     let table = [
-        ("heard", Replied::Reply(Ok(())), Ok(())),
+        ("heard", ReplyOutcome::Reply(Ok(())), Ok(())),
         ("gone", refused(ErrorKind::Window), Err(NotHeard::Gone)),
         ("access", refused(ErrorKind::Access), Err(NotHeard::Refused)),
         ("alloc", refused(ErrorKind::Alloc), Err(NotHeard::Refused)),
-        ("late", Replied::Late, Err(NotHeard::Refused)),
+        ("late", ReplyOutcome::Late, Err(NotHeard::Refused)),
         (
             "not asked as the thread stops",
-            Replied::Stopping,
+            ReplyOutcome::Stopping,
             Err(NotHeard::Refused),
         ),
     ];
@@ -616,7 +616,7 @@ fn a_read_takes_no_stamp_but_its_own() {
     let asks = || {
         let (completion, answer) = owner.pending::<ClipboardPayloadRead>();
         let ask = ClipboardAsk::formats_only(vec![ClipboardFormat::Html]);
-        (completion, Reader::Payload(Owed::new(answer), ask))
+        (completion, Reader::Payload(PendingReply::new(answer), ask))
     };
     let stamp = |selections: &Selections, response_type| {
         Event::PropertyNotify(xproto::PropertyNotifyEvent {
@@ -678,8 +678,8 @@ fn a_failing_subscriber_costs_no_read_of_the_own_copy_its_answer() {
             .with_limits(TransferLimits::default().with_max_bytes(limit))
     };
     selections.clipboard.readers = vec![
-        Reader::Payload(Owed::new(past), ask(1)),
-        Reader::Payload(Owed::new(text), ask(100)),
+        Reader::Payload(PendingReply::new(past), ask(1)),
+        Reader::Payload(PendingReply::new(text), ask(100)),
     ];
     let mut failure = FirstPanic::new();
     let (connection, window, _, clipboard) = selections.split(Name::Clipboard);
@@ -739,7 +739,7 @@ fn names_that_come_late_leave_the_clipboard_as_it_was() {
                 .command(Command::Read(
                     Name::Clipboard,
                     Reader::Payload(
-                        Owed::new(answer),
+                        PendingReply::new(answer),
                         ClipboardAsk::formats_only(vec![ClipboardFormat::Html]),
                     ),
                 ))
@@ -768,7 +768,7 @@ fn names_that_come_late_leave_the_clipboard_as_it_was() {
         assert!(
             matches!(
                 reply_within(&selections.connection, settled),
-                Ok(Replied::Reply(_))
+                Ok(ReplyOutcome::Reply(_))
             ),
             "{case}: the server carried out what the thread asked"
         );

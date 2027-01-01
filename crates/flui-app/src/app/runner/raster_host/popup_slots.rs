@@ -12,7 +12,7 @@ use web_time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::{Leaving, SlotWait, ThreadLink};
-use super::{HostSlot, Placed, RasterFactory, RasterHost, RestorePace};
+use super::{HostSlot, PlacedExecutor, RasterFactory, RasterHost, RestorePace};
 
 use flui_engine::{
     Error as EngineError, RasterSender, SwapMode,
@@ -47,14 +47,14 @@ type Page = (SceneVersionId, PopupView);
 
 /// What a popup's slot takes from its window's, as it was last told.
 #[derive(Clone, Copy, PartialEq)]
-struct Followed {
+struct PopupSlotState {
     display: Option<DisplayColor>,
     frame_latency: FrameLatency,
     debug_overlays: DebugOverlays,
     visibility: SlotVisibility,
 }
 
-impl Followed {
+impl PopupSlotState {
     fn of(window: &HostSlot) -> Self {
         Self {
             display: window.display,
@@ -88,7 +88,7 @@ pub(super) struct PopupSlot {
     surface: PopupSurface,
     /// `None` until the executor was sent a slot over the surface.
     slot: Option<SlotId>,
-    followed: Followed,
+    followed: PopupSlotState,
     /// The executor could not attach a slot over the surface: another device, or word of the
     /// surface from its host, is what may change that.
     refused: bool,
@@ -159,7 +159,7 @@ impl PopupSlot {
     /// Bring the slot to what the window's has. Another colour or latency sets the surface up
     /// again, so the page is drawn on it again.
     fn follow(&mut self, window: &HostSlot, sender: &RasterSender) -> Result<(), RasterSendError> {
-        let next = Followed::of(window);
+        let next = PopupSlotState::of(window);
         let last = std::mem::replace(&mut self.followed, next);
         let Some(slot) = self.slot else {
             return Ok(());
@@ -217,7 +217,7 @@ impl RasterHost {
                 }
             }
             PopupSurfaceChange::Shown(surface) => {
-                let window = placed.slots.get(&address).map(Followed::of);
+                let window = placed.slots.get(&address).map(PopupSlotState::of);
                 let held = placed.popups.iter_mut().find(|slot| found(slot));
                 if let Some(held) = held {
                     // The same native surface, at another size or scale.
@@ -370,7 +370,7 @@ impl RasterHost {
     /// Bring the slots of `address`'s popups to what the window's was told: its display's colour,
     /// its latency, the overlays, and whether it can be seen.
     pub(super) fn follow_window(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         caught: &mut FirstPanic,
     ) {
@@ -391,7 +391,7 @@ impl RasterHost {
     /// frame needs. Answers whether anything was sent.
     fn draw_popup(
         factory: &RasterFactory,
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         at: usize,
         now: Instant,
         attached: impl FnOnce((SlotId, PopupId), Arc<dyn SurfaceTarget>),
@@ -400,7 +400,7 @@ impl RasterHost {
         if placed.is_given_up() {
             return Ok(false);
         }
-        let Placed {
+        let PlacedExecutor {
             sender,
             surfaces,
             slots,
@@ -486,7 +486,7 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return;
         };
-        let Placed {
+        let PlacedExecutor {
             sender,
             slots,
             popups,

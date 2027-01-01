@@ -26,7 +26,7 @@ use crate::{
             InstanceBatch, LinearGradientInstance, RadialGradientInstance, SweepGradientInstance,
         },
         ramps::PackedRamp,
-        state_stack::{Fitted, GpuStateStack},
+        state_stack::{GpuStateStack, GridRect},
     },
     shaders::keys::lays_a_mask,
 };
@@ -318,7 +318,7 @@ impl DrawBatcher {
             ShaderGeometry::RoundedBox { .. } => state.fit_edges(bounds).ok(),
             ShaderGeometry::Mesh { .. } => None,
         };
-        let bounds = fitted.as_ref().map_or(bounds, Fitted::local);
+        let bounds = fitted.as_ref().map_or(bounds, GridRect::local);
 
         let fill = match shader {
             Shader::Image(image) => Some(ShaderFillPaint::Image(image.clone())),

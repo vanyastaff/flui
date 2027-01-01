@@ -35,7 +35,7 @@ use flui_protocol::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::outline::Outline;
-use super::{Placement, Published, WireFields, WireReadError, needs_the_focus, wire_role};
+use super::{NoTreeReason, Placement, WireFields, WireReadError, needs_the_focus, wire_role};
 use crate::owner::SemanticsOwner;
 
 /// The most scopes, one inside another, a locator is given: past them it reads worse than the
@@ -76,8 +76,8 @@ impl SemanticsOwner {
             Some(DerivedLocator::new(locator, revision))
         })
         .map_err(|error| match error {
-            Published::NoTree => WireReadError::NoTree,
-            Published::Malformed => WireReadError::Malformed,
+            NoTreeReason::NoTree => WireReadError::NoTree,
+            NoTreeReason::Malformed => WireReadError::Malformed,
         })?
         .ok_or(WireReadError::NotFound { element })
     }

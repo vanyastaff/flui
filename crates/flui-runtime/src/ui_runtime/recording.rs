@@ -32,7 +32,7 @@ use crate::owner::InputOutcome;
 use crate::{HostInput, InputTaps};
 
 /// One arena decision an observer reported, not yet admitted.
-struct Observed {
+struct PendingDecision {
     window: WindowId,
     t: EventTime,
     decision: ObservedDecision,
@@ -82,7 +82,7 @@ impl MemberNumbers {
 /// decisions they reported since the last admission, and the members' numbers.
 #[derive(Default)]
 pub(crate) struct DecisionRecorder {
-    observed: Rc<RefCell<Vec<Observed>>>,
+    observed: Rc<RefCell<Vec<PendingDecision>>>,
     members: Rc<RefCell<MemberNumbers>>,
     observers: RefCell<Vec<(PresentationId, ObserverHandle)>>,
 }
@@ -216,7 +216,7 @@ impl UiRuntime {
                             );
                             return;
                         };
-                        observed.borrow_mut().push(Observed {
+                        observed.borrow_mut().push(PendingDecision {
                             window,
                             t,
                             decision,

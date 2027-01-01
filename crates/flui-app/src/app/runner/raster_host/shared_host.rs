@@ -29,7 +29,7 @@ use flui_platform::popup::PopupSurfaceChange;
 #[derive(Clone)]
 pub(crate) struct SharedRasterHost {
     host: Rc<RefCell<RasterHost>>,
-    deferred: Rc<Deferred>,
+    deferred: Rc<DeferredWork>,
     /// Where the executor turns, read by each frame's sink for its in-flight
     /// limit.
     pub(super) placement: RasterPlacement,
@@ -65,7 +65,7 @@ impl Default for SharedRasterHost {
 
 /// Work that met a busy host.
 #[derive(Default)]
-pub(super) struct Deferred {
+pub(super) struct DeferredWork {
     detach: RefCell<Vec<PresentationAddress>>,
     /// Surfaces the platform released or gave back, in the order it did.
     surfaces: RefCell<Vec<(PresentationAddress, bool)>>,
@@ -96,7 +96,7 @@ pub(super) fn resume_unless_unwinding(caught: FirstPanic) {
     caught.resume();
 }
 
-impl Drop for Deferred {
+impl Drop for DeferredWork {
     fn drop(&mut self) {
         // The run ended before a wake resumed it: said, not lost silently.
         if let Some(caught) = std::mem::take(self.panic.get_mut()).into_caught() {

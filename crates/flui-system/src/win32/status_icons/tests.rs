@@ -16,10 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::shelf::{Look, Next, Point, Shelf, Shell};
-use super::wanted::{IconNumber, Wanted};
+use super::wanted::{IconNumber, WantedIcons};
 use super::{Popup, StatusThread, WindowsStatusArea, menu_text, point_of, shown_text, size_u32};
 use crate::status_icon::{
-    Presence, StatusArea as _, StatusDrawing, StatusFeed, StatusIconId, StatusPicture, Told,
+    ChoiceReport, Presence, StatusArea as _, StatusDrawing, StatusFeed, StatusIconId, StatusPicture,
 };
 
 const HERE: Point = Point { x: 10, y: 20 };
@@ -121,7 +121,7 @@ impl Shell for Scripted {
 /// The icons of an application and the shell they are shown to.
 struct Run {
     script: Scripted,
-    wanted: Arc<Wanted<()>>,
+    wanted: Arc<WantedIcons<()>>,
     shelf: Rc<Shelf<Scripted, ()>>,
 }
 
@@ -129,7 +129,7 @@ impl Run {
     fn new() -> Self {
         let script = Scripted::default();
         script.0.borrow_mut().side = 16;
-        let wanted = Arc::new(Wanted::new());
+        let wanted = Arc::new(WantedIcons::new());
         let shelf = Rc::new(Shelf::new(script.clone(), Arc::clone(&wanted)));
         wanted.listen(());
         Self {
@@ -178,8 +178,8 @@ fn with_default() -> MenuPicture {
 fn chosen(feed: &StatusFeed) -> Vec<MenuEntryId> {
     (feed.take().0.into_iter())
         .filter_map(|told| match told {
-            Told::Chosen { id, .. } => Some(id),
-            Told::Missed(_) => None,
+            ChoiceReport::Chosen { id, .. } => Some(id),
+            ChoiceReport::Missed(_) => None,
         })
         .collect()
 }

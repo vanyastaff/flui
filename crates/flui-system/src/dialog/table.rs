@@ -43,7 +43,7 @@ type Heard = Resolver<Result<ReplyOutcome, ReplyRefused>>;
 const DIGESTED_BY_OWNER: usize = 256 * 1024;
 
 /// One dialog a window asks: what ends it and how its caller hears.
-pub(super) struct Shown {
+pub(super) struct OpenDialog {
     window: WindowId,
     number: QuestionNumber,
     question: Question,
@@ -64,7 +64,7 @@ pub(super) struct Shown {
     watch: Cell<Option<WindowCloseWatch>>,
 }
 
-impl Shown {
+impl OpenDialog {
     fn is_shown(&self) -> bool {
         self.unshown.borrow().is_none()
     }
@@ -137,7 +137,7 @@ struct Runtime {
 /// one-dialog rule.
 #[derive(Default)]
 pub(super) struct OpenDialogs {
-    table: RefCell<FxHashMap<WindowId, Rc<Shown>>>,
+    table: RefCell<FxHashMap<WindowId, Rc<OpenDialog>>>,
     /// Numbers the questions, from 1.
     numbers: IdMint<NonZeroU32>,
     /// Set as the first handle is acquired, before anything is asked.
@@ -164,16 +164,16 @@ impl OpenDialogs {
         table
     }
 
-    fn current(&self, window: WindowId) -> Option<Rc<Shown>> {
+    fn current(&self, window: WindowId) -> Option<Rc<OpenDialog>> {
         self.table.borrow().get(&window).map(Rc::clone)
     }
 
-    fn is_current(&self, shown: &Rc<Shown>) -> bool {
+    fn is_current(&self, shown: &Rc<OpenDialog>) -> bool {
         (self.table.borrow().get(&shown.window)).is_some_and(|entry| Rc::ptr_eq(entry, shown))
     }
 
     /// The question `number` of `window`, while it is open.
-    fn numbered(&self, window: WindowId, number: QuestionNumber) -> Option<Rc<Shown>> {
+    fn numbered(&self, window: WindowId, number: QuestionNumber) -> Option<Rc<OpenDialog>> {
         self.current(window).filter(|shown| shown.number == number)
     }
 
@@ -192,13 +192,13 @@ impl OpenDialogs {
     ///
     /// What it ends runs provider and caller code (the hold's drop, the
     /// refusal, the watch's drop), each after the table's borrow ends.
-    pub(super) fn end(&self, shown: &Rc<Shown>, ending: Ending) -> bool {
+    pub(super) fn end(&self, shown: &Rc<OpenDialog>, ending: Ending) -> bool {
         self.end_with(shown, ending, || {})
     }
 
     /// As [`end`](Self::end), running `deliver` once the window is free and before the system's
     /// dialog is dismissed.
-    fn end_with(&self, shown: &Rc<Shown>, ending: Ending, deliver: impl FnOnce()) -> bool {
+    fn end_with(&self, shown: &Rc<OpenDialog>, ending: Ending, deliver: impl FnOnce()) -> bool {
         let current = {
             let mut table = self.table.borrow_mut();
             match table.get(&shown.window) {
@@ -231,7 +231,7 @@ impl OpenDialogs {
     }
 
     /// Has the system show `shown`, if it was not asked to yet.
-    fn put_to_system(&self, shown: &Rc<Shown>) {
+    fn put_to_system(&self, shown: &Rc<OpenDialog>) {
         let unshown = shown.unshown.borrow_mut().take();
         let Some(ask) = unshown else {
             return;
@@ -295,7 +295,7 @@ impl OpenDialogs {
         let replied = Rc::clone(&answer);
         let (backend_answered, backend_answer) = completions.pending();
         let modal_to = window.clone();
-        let shown = Rc::new(Shown {
+        let shown = Rc::new(OpenDialog {
             window: id,
             number: self.next_number(),
             question,
@@ -379,7 +379,7 @@ impl OpenDialogs {
     }
 
     /// The question of `asked`, if a client may answer it.
-    fn answerable(&self, asked: &Weak<Shown>) -> Result<Rc<Shown>, ReplyRefused> {
+    fn answerable(&self, asked: &Weak<OpenDialog>) -> Result<Rc<OpenDialog>, ReplyRefused> {
         let shown = (asked.upgrade())
             .filter(|shown| self.is_current(shown))
             .ok_or(ReplyRefused::Ended)?;
@@ -390,7 +390,7 @@ impl OpenDialogs {
     }
 
     /// Takes `reply` to `asked`, whose turn in the order of answers has come.
-    fn take_reply(&self, asked: &Weak<Shown>, reply: Reply, heard: Heard) {
+    fn take_reply(&self, asked: &Weak<OpenDialog>, reply: Reply, heard: Heard) {
         let taken = self.answerable(asked).and_then(|shown| {
             let (deliver, unwritten) = (shown.read)(reply)?;
             if self.end_with(&shown, Ending::Answered, deliver) {
@@ -409,7 +409,7 @@ impl OpenDialogs {
 
     /// Tells the client that its reply to `asked` was not taken, which leaves the question to the
     /// system where no client answers it any more.
-    fn refuse_reply(&self, asked: &Weak<Shown>, refused: ReplyRefused, heard: Heard) {
+    fn refuse_reply(&self, asked: &Weak<OpenDialog>, refused: ReplyRefused, heard: Heard) {
         let mut first = FirstPanic::new();
         first.contain(|| {
             let _ = heard.resolve(Err(refused));
@@ -419,7 +419,7 @@ impl OpenDialogs {
     }
 
     /// Puts `asked` to the system if its client has gone and no reply of it is on its way.
-    fn leave_to_system(&self, asked: &Weak<Shown>) {
+    fn leave_to_system(&self, asked: &Weak<OpenDialog>) {
         let Some(shown) = asked.upgrade().filter(|shown| self.is_current(shown)) else {
             return;
         };
@@ -480,19 +480,19 @@ impl OpenDialogs {
     ///
     /// A look may wait on a stalled volume for good, so a question whose client went is not kept from
     /// the person for one: it is the system's while the look runs, and the first answer is the caller's.
-    fn look_then_take(self: Rc<Self>, asked: Weak<Shown>, reply: Reply, heard: Heard) {
+    fn look_then_take(self: Rc<Self>, asked: Weak<OpenDialog>, reply: Reply, heard: Heard) {
         if let Some(shown) = asked.upgrade() {
             shown.replies.set(shown.replies.get().saturating_sub(1));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use super::question::Named;
+            use super::question::NamedItem;
             use crate::off_owner::NotRun;
 
             // What the question cannot have is refused by what it says alone: a look takes one of a
             // few places, and a stalled volume may hold it for good.
             let named = self.answerable(&asked).and_then(|shown| {
-                let named = Named::of(&shown.question, &reply);
+                let named = NamedItem::of(&shown.question, &reply);
                 if named.is_some() {
                     drop((shown.read)(reply.clone())?);
                 }

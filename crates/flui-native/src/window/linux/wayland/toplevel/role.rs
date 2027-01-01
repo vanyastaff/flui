@@ -6,7 +6,7 @@
 //! `wl_surface` outlives both, and so does everything that names the window by it
 //! (its input, its drags, its accessibility, the renderer's target). What the
 //! compositor forgets with the role is made again from what the window keeps
-//! ([`Applied`](super::Applied)), by the same code that opens it.
+//! ([`AppliedState`](super::AppliedState)), by the same code that opens it.
 //!
 //! The renderer lets go of its swap chain before the role goes: a present over a
 //! surface without a role leaves a buffer on it, with which it can take none, and
@@ -134,9 +134,9 @@ impl RoleMaker {
 /// (`xdg_toplevel.set_parent`) and an owner shown again finds the windows it
 /// owns.
 #[derive(Clone, Default)]
-pub(super) struct ShownToplevels(Rc<RefCell<FxHashMap<WindowId, Shown>>>);
+pub(super) struct ShownToplevels(Rc<RefCell<FxHashMap<WindowId, ShownToplevel>>>);
 
-struct Shown {
+struct ShownToplevel {
     toplevel: XdgToplevel,
     owner: Option<WindowId>,
 }
@@ -147,7 +147,9 @@ impl ShownToplevels {
     }
 
     fn insert(&self, id: WindowId, toplevel: XdgToplevel, owner: Option<WindowId>) {
-        self.0.borrow_mut().insert(id, Shown { toplevel, owner });
+        self.0
+            .borrow_mut()
+            .insert(id, ShownToplevel { toplevel, owner });
     }
 
     pub(super) fn remove(&self, id: WindowId) {

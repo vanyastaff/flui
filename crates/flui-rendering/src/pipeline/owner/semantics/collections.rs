@@ -12,7 +12,7 @@ use flui_semantics::{
 use rustc_hash::FxHashMap;
 
 use super::{
-    Assembled, AssembledTree, BuiltSemanticsNode, SemanticsChild, regions::SemanticsSource,
+    AssembledSemantics, AssembledTree, BuiltSemanticsNode, SemanticsChild, regions::SemanticsSource,
 };
 
 /// A set as a member below it is held to it.
@@ -50,8 +50,8 @@ pub(super) struct Membership {
 }
 
 impl Membership {
-    fn found(&self) -> Found {
-        Found {
+    fn found(&self) -> SubtreeFindings {
+        SubtreeFindings {
             any: true,
             withholds: self.withholds,
         }
@@ -80,7 +80,7 @@ pub(super) struct CollectionsChanged;
 /// under, and those publish what they did, so it must have the same to do with them.
 /// `memberships` receives that of each node with something to hold, for the record of it.
 pub(super) fn reconcile_collections(
-    assembled: &mut Assembled<'_>,
+    assembled: &mut AssembledSemantics<'_>,
     memberships: &mut FxHashMap<AccessibilityNodeId, Membership>,
 ) -> Result<(), CollectionsChanged> {
     let mut reconciliation = Reconciliation {
@@ -105,7 +105,7 @@ pub(super) fn reconcile_collections(
 
 /// What the nodes above one learn from its subtree.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Found {
+struct SubtreeFindings {
     /// Something in it has a place, or is a set or a table.
     any: bool,
     /// A member in it belongs to none of the sets above it.
@@ -122,7 +122,7 @@ impl Reconciliation<'_> {
         &mut self,
         node: &mut BuiltSemanticsNode<'_>,
         nearest: Option<&Rc<NearestCollections>>,
-    ) -> Result<Found, CollectionsChanged> {
+    ) -> Result<SubtreeFindings, CollectionsChanged> {
         ensure_stack(|| {
             let above = nearest.map_or_default(|nearest| **nearest);
             // A position is held to its own set's size only: a node that
@@ -136,7 +136,7 @@ impl Reconciliation<'_> {
                 is_member && member_matches(node.config.index_origin(), above.set.as_ref());
             let effective_size = own_set_size
                 .or_else(|| above.set.filter(|_| member_of_nearest).map(|set| set.size));
-            let mut found = Found {
+            let mut found = SubtreeFindings {
                 any: has_place(&node.config),
                 withholds: is_member && !member_of_nearest,
             };
@@ -232,9 +232,9 @@ impl Reconciliation<'_> {
         &mut self,
         membership: Option<&Membership>,
         nearest: Option<&Rc<NearestCollections>>,
-    ) -> Result<Found, CollectionsChanged> {
+    ) -> Result<SubtreeFindings, CollectionsChanged> {
         let Some(membership) = membership else {
-            return Ok(Found::default());
+            return Ok(SubtreeFindings::default());
         };
         if membership.nearest.as_ref() != nearest {
             return Err(CollectionsChanged);

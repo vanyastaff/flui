@@ -51,7 +51,7 @@ const FLUI_ROOTS: [&str; 2] = ["flui", "flui-sdk"];
 
 /// One skill a FLUI dependency ships.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Shipped {
+pub(crate) struct DependencySkill {
     /// The package's name.
     pub(crate) package: String,
     /// The version the application resolves it to.
@@ -62,14 +62,14 @@ pub(crate) struct Shipped {
     pub(crate) dir: String,
 }
 
-impl Shipped {
+impl DependencySkill {
     /// What [`MARKER`] holds for this skill.
     fn marker(&self) -> String {
         format!("{} {}\n", self.package, self.version)
     }
 }
 
-impl fmt::Display for Shipped {
+impl fmt::Display for DependencySkill {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} ({})", self.package, self.version, self.dir)
     }
@@ -78,7 +78,7 @@ impl fmt::Display for Shipped {
 /// The skills the FLUI dependencies in `metadata` ship, by directory under [`SYNC_DIR`]. Two
 /// skills that would take one directory keep the first, by package and skill name, and the
 /// second is a finding.
-pub(crate) fn shipped(metadata: &Metadata) -> (Vec<Shipped>, Vec<Finding>) {
+pub(crate) fn shipped(metadata: &Metadata) -> (Vec<DependencySkill>, Vec<Finding>) {
     let members: BTreeSet<_> = metadata.workspace_members.iter().collect();
     let mut packages: Vec<&Package> = metadata
         .packages
@@ -86,7 +86,7 @@ pub(crate) fn shipped(metadata: &Metadata) -> (Vec<Shipped>, Vec<Finding>) {
         .filter(|package| !members.contains(&package.id) && is_flui_package(package))
         .collect();
     packages.sort_by(|a, b| (a.name.as_str(), &a.version).cmp(&(b.name.as_str(), &b.version)));
-    let mut by_dir: BTreeMap<String, Shipped> = BTreeMap::new();
+    let mut by_dir: BTreeMap<String, DependencySkill> = BTreeMap::new();
     let mut findings = Vec::new();
     for package in packages {
         let Some(root) = package.manifest_path.parent() else {
@@ -102,7 +102,7 @@ pub(crate) fn shipped(metadata: &Metadata) -> (Vec<Shipped>, Vec<Finding>) {
             } else {
                 format!("{name}-{skill}")
             };
-            let shipped = Shipped {
+            let shipped = DependencySkill {
                 package: name.to_owned(),
                 version: package.version.to_string(),
                 source: source.clone(),
@@ -164,7 +164,7 @@ impl Copy {
     ///
     /// A file cannot be read, or the skill holds more than [`MAX_FILES`] files or
     /// [`MAX_BYTES`] bytes; the message starts lowercase.
-    pub(crate) fn of(skill: &Shipped) -> Result<Self, String> {
+    pub(crate) fn of(skill: &DependencySkill) -> Result<Self, String> {
         let mut files = BTreeMap::new();
         let mut bytes = 0;
         read_tree(&skill.source, Path::new(""), &mut files, &mut bytes)?;
@@ -280,7 +280,7 @@ fn named(text: &str, dir: &str) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Sync {
     /// The skills copied, or copied again because they differed.
-    pub(crate) copied: Vec<Shipped>,
+    pub(crate) copied: Vec<DependencySkill>,
     /// The skills whose copy already matched.
     pub(crate) unchanged: usize,
     /// The copies removed because no FLUI dependency ships them any more.
@@ -292,7 +292,7 @@ pub(crate) struct Sync {
 
 /// Copies every skill in `shipped` into `root`'s [`SYNC_DIR`] and removes the copies no skill
 /// in it names.
-pub(crate) fn sync(root: &Path, shipped: &[Shipped]) -> Sync {
+pub(crate) fn sync(root: &Path, shipped: &[DependencySkill]) -> Sync {
     let target = root.join(SYNC_DIR);
     let mut done = Sync::default();
     let wanted: BTreeSet<&str> = shipped.iter().map(|skill| skill.dir.as_str()).collect();
@@ -350,11 +350,11 @@ pub(crate) struct Check {
     /// depends on.
     pub(crate) findings: Vec<Finding>,
     /// Shipped skills with no copy yet.
-    pub(crate) missing: Vec<Shipped>,
+    pub(crate) missing: Vec<DependencySkill>,
 }
 
 /// Compares the copies in `root`'s [`SYNC_DIR`] with `shipped`.
-pub(crate) fn check(root: &Path, shipped: &[Shipped]) -> Check {
+pub(crate) fn check(root: &Path, shipped: &[DependencySkill]) -> Check {
     let target = root.join(SYNC_DIR);
     let mut found = Check::default();
     let wanted: BTreeSet<&str> = shipped.iter().map(|skill| skill.dir.as_str()).collect();
@@ -463,7 +463,7 @@ mod tests {
         for file in 0..MAX_FILES {
             fs::write(source.join(format!("{file}.md")), "x").expect("a file");
         }
-        let skill = Shipped {
+        let skill = DependencySkill {
             package: "flui-big".to_owned(),
             version: "0.1.0".to_owned(),
             source,

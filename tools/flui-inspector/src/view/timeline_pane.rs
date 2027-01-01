@@ -24,7 +24,7 @@ use super::along::{Along, leap, strip};
 use crate::desk::Desk;
 use crate::facts::frame::{ms, rest_us, summary};
 use crate::ledger::Did;
-use crate::look::{Chosen, Way};
+use crate::look::{ChosenItem, Way};
 use crate::timeline::{ChosenFrame, Frame, KEPT, Strip, raster_work_us};
 
 /// How high the marks over the bars are, and those under them.
@@ -229,9 +229,9 @@ impl PartialEq for Frames {
 
 impl Frames {
     /// The frame that is `chosen`, if it is one of the window `strip` is of.
-    fn chosen_of(strip: &Strip, chosen: Option<&Chosen>) -> Option<ChosenFrame> {
+    fn chosen_of(strip: &Strip, chosen: Option<&ChosenItem>) -> Option<ChosenFrame> {
         match chosen {
-            Some(Chosen::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.clone()),
+            Some(ChosenItem::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.clone()),
             _ => None,
         }
     }
@@ -273,7 +273,7 @@ impl Frames {
 
     fn choose(&self, ctx: &mut EventContext<'_>, place: usize) -> Result<(), SignalError> {
         let chosen = self.strip.choose(place.min(self.last()));
-        self.desk.look.choose(ctx, chosen.map(Chosen::Frame))
+        self.desk.look.choose(ctx, chosen.map(ChosenItem::Frame))
     }
 
     /// The place of the frame next to the one that is told of, if there is one.
@@ -357,7 +357,7 @@ impl Along for Frames {
         x: f64,
         width: f64,
     ) -> Result<(), SignalError> {
-        let spread = Spread::new(width, self.strip.frames.len());
+        let spread = FrameSpacing::new(width, self.strip.frames.len());
         self.choose(ctx, spread.nearest_to(x))
     }
 
@@ -367,7 +367,7 @@ impl Along for Frames {
         x: Option<f64>,
         width: f64,
     ) -> Result<(), SignalError> {
-        let spread = Spread::new(width, self.strip.frames.len());
+        let spread = FrameSpacing::new(width, self.strip.frames.len());
         let place = x.and_then(|x| spread.place_at(x));
         let frame = place.and_then(|place| self.strip.frames.get(place));
         self.pointed
@@ -401,14 +401,14 @@ const fn as_number(frame: u64) -> f64 {
 
 /// Where the frames are drawn: the last one at the right end, each as wide as the others.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Spread {
+struct FrameSpacing {
     width: f64,
     count: usize,
     /// From one frame to the next.
     pitch: f64,
 }
 
-impl Spread {
+impl FrameSpacing {
     /// `count` frames in a room of `width`, wide enough for as many as are kept where it can be.
     fn new(width: f64, count: usize) -> Self {
         Self {
@@ -457,7 +457,7 @@ struct Bars {
 impl CustomPainter for Bars {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let spread = Spread::new(size.width, self.strip.frames.len());
+        let spread = FrameSpacing::new(size.width, self.strip.frames.len());
         let scale = Scale {
             floor: size.height - MARKS,
             height: size.height - 2.0 * MARKS,

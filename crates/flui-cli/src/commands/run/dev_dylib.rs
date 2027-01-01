@@ -280,7 +280,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 /// A dependency the dylib holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Held {
+struct DylibDependency {
     id: PackageId,
     /// The key the dylib's manifest names it by: its package's name, numbered where several
     /// held packages share one.
@@ -297,7 +297,7 @@ pub(crate) struct Plan {
     /// The application's library and the workspace members it depends on by path.
     reloadable: BTreeSet<PackageId>,
     /// The dependencies of the reloadable crates the dylib holds, by key.
-    held: Vec<Held>,
+    held: Vec<DylibDependency>,
     /// The reload package, from the facade's source.
     reload: Source,
 }
@@ -368,14 +368,14 @@ impl Plan {
                 } else {
                     name.to_owned()
                 };
-                Some(Source::of(package).map(|source| Held {
+                Some(Source::of(package).map(|source| DylibDependency {
                     id: id.clone(),
                     key,
                     package: package.name.to_string(),
                     source,
                 }))
             })
-            .collect::<Result<Vec<Held>, DevDylibError>>()?;
+            .collect::<Result<Vec<DylibDependency>, DevDylibError>>()?;
         // The launcher links the facade from the dylib: one held copy, never a reloadable one,
         // which the image would hold beside the launcher's.
         let facades = held
@@ -411,7 +411,7 @@ impl Plan {
     }
 
     /// The facade among the held dependencies, which the launcher names too.
-    fn facade(&self) -> Option<&Held> {
+    fn facade(&self) -> Option<&DylibDependency> {
         self.held.iter().find(|held| held.package == FACADE_PACKAGE)
     }
 }
@@ -505,7 +505,7 @@ pub(crate) struct Builds<'a> {
     /// has one, `None` where nothing is counted.
     pub(crate) export_budget: Option<usize>,
     /// The `flui` an image's build names cargo's rustc wrapper, which records the image's
-    /// compile ([`Recorded`](image_compile::Recorded)); `None` records none.
+    /// compile ([`CompileCommand`](image_compile::CompileCommand)); `None` records none.
     pub(crate) recorder: Option<&'a Path>,
 }
 

@@ -8,7 +8,7 @@ use flui_platform::DisplayConnection;
 use super::{CheckedWindow, DeviceProbe};
 use crate::{
     device::{
-        backend::{Attempt, BackendRefusal, GpuBackend, Refused, first_answering},
+        backend::{Attempt, AttemptRefusal, BackendRefusal, GpuBackend, first_answering},
         recipe::GpuDevice,
     },
     error::{Error, Result},
@@ -38,7 +38,7 @@ async fn ask(
     attempt: Attempt,
     display: &Arc<dyn DisplayConnection>,
     canvas: Option<&Arc<dyn WindowTarget>>,
-) -> std::result::Result<(GpuDevice, Option<wgpu::Surface<'static>>), Refused> {
+) -> std::result::Result<(GpuDevice, Option<wgpu::Surface<'static>>), AttemptRefusal> {
     let instance = super::instance_for(attempt, display);
     let surface = || {
         canvas
@@ -64,9 +64,9 @@ async fn device_for(
     instance: &wgpu::Instance,
     attempt: Attempt,
     surface: Option<&wgpu::Surface<'static>>,
-) -> std::result::Result<GpuDevice, Refused> {
+) -> std::result::Result<GpuDevice, AttemptRefusal> {
     let adapter = crate::device::adapter::adapter_for(instance, attempt, surface)
         .await
-        .map_err(|error| Refused::new(BackendRefusal::NoAdapter, error))?;
+        .map_err(|error| AttemptRefusal::new(BackendRefusal::NoAdapter, error))?;
     super::device_of(instance, adapter, attempt).await
 }

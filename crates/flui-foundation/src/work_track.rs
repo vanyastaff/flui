@@ -183,7 +183,7 @@ pub struct WorkRead {
 
 /// A closed entry as the ring keeps it: where its events are, not the events.
 #[derive(Debug)]
-struct Closed {
+struct ClosedEntry {
     seq: u64,
     segment: u64,
     is_last: bool,
@@ -197,7 +197,7 @@ struct Ring {
     capacity: usize,
     /// Closed entries' events, oldest first, then the open segment's.
     events: VecDeque<WorkEvent>,
-    closed: VecDeque<Closed>,
+    closed: VecDeque<ClosedEntry>,
     /// The number the last closed entry took; 0 before the first.
     last_seq: u64,
     /// The number the last ended segment took.
@@ -343,7 +343,7 @@ impl WorkTrack {
             let is_last = open == 0;
             let seq = ring.last_seq.saturating_add(1);
             ring.last_seq = seq;
-            ring.closed.push_back(Closed {
+            ring.closed.push_back(ClosedEntry {
                 seq,
                 segment,
                 is_last,

@@ -185,7 +185,7 @@ impl fmt::Display for Violation {
 
 /// What an error of a step says.
 #[derive(Debug)]
-pub(super) enum Refused {
+pub(super) enum StepRefusal {
     /// The step could not be taken on this screen: its element is not there, or refuses it.
     Missed,
     /// Its element is there, in plain view and enabled, and a pointer aimed at it reaches nothing.
@@ -205,7 +205,7 @@ pub(super) enum Refused {
 }
 
 /// What `error`, answered to a step, says of the app `driver` talks to.
-pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
+pub(super) fn refused(error: Error, driver: &mut Driver) -> StepRefusal {
     let error = driver.came_of(error);
     match error {
         Error::Gone {
@@ -215,9 +215,9 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
             ..
         } => {
             if exit == Some(0) {
-                Refused::Left
+                StepRefusal::Left
             } else {
-                Refused::Wrong(Violation::Ended { exit, message })
+                StepRefusal::Wrong(Violation::Ended { exit, message })
             }
         }
         // Or a dialog is over the window: a person answers it, and the steps end there.
@@ -225,23 +225,23 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
         | Error::NotActionable {
             failed: Some(ActionabilityCheck::Unblocked),
             ..
-        } => Refused::Left,
+        } => StepRefusal::Left,
         Error::Timeout {
             awaited: AwaitedCondition::App,
             message,
             ..
-        } => Refused::Late(message),
+        } => StepRefusal::Late(message),
         Error::Timeout {
             awaited: AwaitedCondition::Agent,
             message,
             ..
-        } => Refused::Wrong(Violation::Unresponsive { message }),
+        } => StepRefusal::Wrong(Violation::Unresponsive { message }),
         // It is attached, shown and enabled, and the press falls through it.
         Error::NotActionable {
             failed: Some(ActionabilityCheck::Receives),
             covered_by: None,
             ..
-        } => Refused::FellThrough,
+        } => StepRefusal::FellThrough,
         Error::NotFound { .. }
         | Error::Gone { .. }
         | Error::Disabled { .. }
@@ -256,9 +256,9 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
         | Error::NotActionable { .. }
         | Error::Stale { .. }
         // The app contained a failure of its own code in the call and logged it, where it is read.
-        | Error::Platform { .. } => Refused::Missed,
-        error if error.retry() == Retry::Soon => Refused::Busy(error),
-        error => Refused::Broke(error),
+        | Error::Platform { .. } => StepRefusal::Missed,
+        error if error.retry() == Retry::Soon => StepRefusal::Busy(error),
+        error => StepRefusal::Broke(error),
     }
 }
 

@@ -31,7 +31,7 @@
 //! The scissor and clip are not in the key, so one recording serves a chunk
 //! scrolled under a fixed clip and a chunk drawn under two clips.
 //! A recording that left glyphs out serves only where its window holds the
-//! pixels the chunk can change (`Kept`).
+//! pixels the chunk can change (`CachedRecording`).
 //!
 //! [`Generation`]: crate::resources::generation::Generation
 
@@ -64,12 +64,12 @@ use crate::record::command_ir::ScissorRect;
 use crate::record::pixel_shift::PixelOrigin;
 use crate::record::tallied_map::TalliedMap;
 use crate::resources::glyph_atlas::FontSource;
-use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
+use crate::resources::memory::{DrawTick, EvictionResult, HolderReport, MemoryClass, MemoryHolder};
 use crate::resources::recency::{EntryId, RecencyList};
 
 /// What the cache holds of a chunk drawn at one place ([`RecordingCache::kept`]).
 #[derive(Debug)]
-pub(crate) enum Kept<'a> {
+pub(crate) enum CachedRecording<'a> {
     /// No recording.
     Nothing,
     /// A recording of all that shows there.
@@ -326,20 +326,20 @@ impl RecordingCache {
         key: &RecordingKey,
         shown: ScissorRect,
         origin: PixelOrigin,
-    ) -> Kept<'_> {
+    ) -> CachedRecording<'_> {
         let Some(place) = self.place(key) else {
-            return Kept::Nothing;
+            return CachedRecording::Nothing;
         };
         let frame = self.frame;
         let entry = self.recency.get(place);
         if !entry.recording.shows(shown, origin) {
-            return Kept::Elsewhere {
+            return CachedRecording::Elsewhere {
                 drawn: entry.last_rastered == frame,
             };
         }
         let entry = self.recency.touch(place);
         entry.last_rastered = frame;
-        Kept::Here(&entry.recording)
+        CachedRecording::Here(&entry.recording)
     }
 
     /// The recording `key` names, stamped as rastered this frame.
@@ -770,9 +770,9 @@ impl MemoryHolder for RecordingCache {
         (oldest < now).then_some(oldest)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         let held = self.bytes;
         while u64::try_from(held - self.bytes).unwrap_or(u64::MAX) < need
@@ -786,7 +786,7 @@ impl MemoryHolder for RecordingCache {
             self.evict(oldest);
         }
         self.release_if_empty();
-        Evicted {
+        EvictionResult {
             bytes: u64::try_from(held - self.bytes).unwrap_or(u64::MAX),
         }
     }
@@ -826,7 +826,7 @@ mod tests {
     }
 
     /// `rect`, whole pixels already, through the grid of the identity.
-    fn fitted(rect: Rect<f64>) -> crate::record::state_stack::Fitted {
+    fn fitted(rect: Rect<f64>) -> crate::record::state_stack::GridRect {
         crate::record::state_stack::GpuStateStack::new()
             .fit_edges(rect)
             .expect("a rect of whole pixels fits under the identity")

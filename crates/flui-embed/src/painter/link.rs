@@ -108,7 +108,7 @@ pub(crate) enum PictureOwed {
 
 /// What the painters of an interface said since its last turn.
 #[derive(Default)]
-struct Said {
+struct PainterMessages {
     /// The ticket of the newest link.
     newest: u64,
     owed: Option<PictureOwed>,
@@ -117,7 +117,7 @@ struct Said {
     panics: Vec<CaughtPanic>,
 }
 
-impl Said {
+impl PainterMessages {
     fn owe(&mut self, owed: PictureOwed) {
         self.owed = self.owed.max(Some(owed));
         self.words += 1;
@@ -127,7 +127,7 @@ impl Said {
 /// The side of the link the interface keeps, shared with each [`PaintLink`] it makes.
 pub(crate) struct PainterLink {
     frames: Arc<FrameLink>,
-    said: CrossThreadMutex<Said>,
+    said: CrossThreadMutex<PainterMessages>,
     textures: LentTextures,
     wake: Arc<LoopWake>,
 }
@@ -167,7 +167,7 @@ impl PainterLink {
 
     /// Leaves word for the interface's next turn and asks for it; one of an older link is not
     /// heard.
-    fn say(&self, ticket: u64, word: impl FnOnce(&mut Said)) {
+    fn say(&self, ticket: u64, word: impl FnOnce(&mut PainterMessages)) {
         {
             let mut said = self.said.lock();
             if said.newest != ticket {
