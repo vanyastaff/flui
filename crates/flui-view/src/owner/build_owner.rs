@@ -170,8 +170,8 @@ pub struct BuildOwner {
     /// [`ElementOwner`](super::ElementOwner) split-borrow.
     pub(crate) tree_observer: Option<Rc<dyn flui_foundation::observe::TreeObserver>>,
 
-    /// The seal of the [`ElementTree`] this owner drives, bound when paired
-    /// with a tree (ADR-0635). Once set, by-id methods refuse ids carrying any
+    /// The seal of the [`ElementTree`](crate::tree::ElementTree) this owner drives, bound when paired
+    /// with a tree (ADR-0636). Once set, by-id methods refuse ids carrying any
     /// other seal or fixture seal 0.
     tree_seal: Option<flui_foundation::generation::ArenaSeal>,
 
@@ -505,13 +505,14 @@ impl BuildOwner {
         owner
     }
 
-    /// Binds this owner to the [`ArenaSeal`] of its [`ElementTree`] (ADR-0635).
+    /// Binds this owner to the [`ArenaSeal`](flui_foundation::generation::ArenaSeal) of its
+    /// [`ElementTree`](crate::tree::ElementTree) (ADR-0636).
     #[inline]
     pub(crate) fn bind_tree_seal(&mut self, seal: flui_foundation::generation::ArenaSeal) {
         self.tree_seal.get_or_insert(seal);
     }
 
-    /// Whether `id` belongs to the [`ElementTree`] bound to this owner.
+    /// Whether `id` belongs to the [`ElementTree`](crate::tree::ElementTree) bound to this owner.
     ///
     /// An unbound standalone `BuildOwner` accepts any id (for isolated unit
     /// tests); once paired with a tree, only ids carrying that tree's seal pass.
@@ -529,8 +530,8 @@ impl BuildOwner {
     /// (see `rekey_dirty_depths`), so a caller that
     /// only knows the sibling slot index cannot mis-order the drain.
     ///
-    /// A foreign [`ElementId`] belonging to another [`ElementTree`] is ignored
-    /// without queuing or waking the scheduler (ADR-0635).
+    /// A foreign [`ElementId`] belonging to another [`ElementTree`](crate::tree::ElementTree) is ignored
+    /// without queuing or waking the scheduler (ADR-0636).
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
         if !self.owns_element(id) {
             return;

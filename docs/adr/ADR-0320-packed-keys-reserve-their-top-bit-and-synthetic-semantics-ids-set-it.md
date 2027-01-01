@@ -15,7 +15,7 @@
   the packed `SlotName`), and for §2's "and `RenderId::from_u64` refuses a synthetic value" (a
   `RenderId` has no `from_u64`; `SlotName::from_u64` refuses one). A plain key, `DOMAIN_BIT` and
   the rest of §2 remain in force
-- **Superseded-by:** [ADR-0635](ADR-0635-an-element-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+- **Superseded-by:** [ADR-0636](ADR-0636-an-element-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §1 for `ElementId` only: `ElementId` is a sealed key over `SealedGenSlots` and has no
   `Deserialize` raw decoder; outside its owner it is named by `SlotName`
 - **Related:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2–§3 (the

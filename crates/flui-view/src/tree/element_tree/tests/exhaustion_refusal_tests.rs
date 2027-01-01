@@ -1,4 +1,4 @@
-//! Sealed `ElementId` isolation and slot-exhaustion retirement (ADR-0635).
+//! Sealed `ElementId` isolation and slot-exhaustion retirement (ADR-0636).
 //!
 //! - An `ElementId` minted by one `ElementTree` resolves nowhere in another
 //!   `ElementTree` or its `BuildOwner` (and neither does a fixture id with seal 0).

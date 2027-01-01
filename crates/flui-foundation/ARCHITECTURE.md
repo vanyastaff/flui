@@ -61,7 +61,7 @@ No id-based registration or withdrawal is a `Listenable` method
 `NotificationCallback` over by value),
 reached through concrete types, not through the trait.
 
-## Slot generations and sealed counts (ADR-0313, ADR-0320, ADR-0565, ADR-0635)
+## Slot generations and sealed counts (ADR-0313, ADR-0320, ADR-0565, ADR-0636)
 
 A generational domain's marker names the form of its key (`GenDomain::Key`), and there are two.
 A plain key (`UiRuntimeId`, `PresentationId`, `DataTransferId`, the engine's, the scene's and the

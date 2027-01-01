@@ -101,7 +101,7 @@ any_tree_id(render_id);
 | **Plain `Id<T>`**, slab slot + 1 | `ViewId`, `LayerId`, `SemanticsId` |
 | **Minted**, opaque `NonZeroU64` (no slot, no numeric constructor) | `ListenerId`, `FrameCallbackId`, `InputSequenceId` |
 | **Generational** (slab index + generation) | `UiRuntimeId`, `DataTransferId`, `PresentationId` |
-| **Sealed generational** (seal + count + slab index, ADR-0565, ADR-0635) | `RenderId`, `ElementId` |
+| **Sealed generational** (seal + count + slab index, ADR-0565, ADR-0636) | `RenderId`, `ElementId` |
 | **Composite** | `PresentationAddress` (a `UiRuntimeId` plus a `PresentationId`) |
 
 ### Keys for Widget Identity
@@ -234,7 +234,7 @@ The plain generational keys (`UiRuntimeId`, `DataTransferId`, `PresentationId`) 
 follow this 1-based `zip`/`unzip` convention. Mint one with
 `new_gen(slab_index, generation)` and read the slab slot with `.index()`; the
 generation guards against stale ids addressing a reused slot. `RenderId` (ADR-0565) and
-`ElementId` (ADR-0635) are sealed and have no `new_gen`: their owner's `SealedGenSlots` mints
+`ElementId` (ADR-0636) are sealed and have no `new_gen`: their owner's `SealedGenSlots` mints
 them, and a test builds `fixture(slot, count)`.
 
 ## Architecture

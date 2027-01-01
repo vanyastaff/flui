@@ -604,7 +604,7 @@ impl ElementTree {
         };
 
         // Peek the slot's release before unregistering or unmounting; an
-        // exhausted slot retires cleanly on vacate (ADR-0635).
+        // exhausted slot retires cleanly on vacate (ADR-0636).
         let next_generation = self.nodes.peek_release(index);
 
         // Unregister the GlobalKey if this element had one. We do it

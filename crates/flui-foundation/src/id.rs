@@ -14,7 +14,7 @@
 //! # Design Notes
 //!
 //! - `Id<T>` uses `NonZeroUsize` for niche optimization (`Option<Id<T>>` = `Id<T>` size)
-//! - `RenderId` (ADR-0565) and `ElementId` (ADR-0635) are sealed keys (`GenId` over `SealedKey`):
+//! - `RenderId` (ADR-0565) and `ElementId` (ADR-0636) are sealed keys (`GenId` over `SealedKey`):
 //!   12-bit `ArenaSeal` + 25-bit `Count` + 26-bit slot in a `NonZeroU64`.
 //! - Generational and sealed ids do NOT implement `Identifier` (which exposes `get() -> Index`,
 //!   stripping the generation/count). Use `.index()` inside owning trees only.
@@ -626,7 +626,7 @@ ids! {
     generational: {
         /// Element ID - a **sealed** key into the `Element` tree of one owner.
         ///
-        /// Sealed ([`GenId`] of [`SealedKey`], ADR-0635): each `ElementTree`
+        /// Sealed ([`GenId`] of [`SealedKey`], ADR-0636): each `ElementTree`
         /// leases a seal from `ELEMENT_SEALS` and compares seal and count on
         /// every resolve, so a stale id and an id of another owner both miss;
         /// there is no bare-index `get()`.
@@ -804,7 +804,7 @@ impl SealedDomain for markers::Render {
 }
 
 /// The seal table of the element id domain: one per image, 16 KiB of zeroed
-/// data. Permanent process state that ADR-0097 §2 lists (ADR-0635).
+/// data. Permanent process state that ADR-0097 §2 lists (ADR-0636).
 static ELEMENT_SEALS: SealPool<markers::Element> = SealPool::new();
 
 impl SealedDomain for markers::Element {
@@ -1130,7 +1130,7 @@ const _: () = assert!(
 
 const _: () = assert!(
     core::mem::size_of::<ElementId>() == 8,
-    "an element id is 64 bits (ADR-0635)"
+    "an element id is 64 bits (ADR-0636)"
 );
 
 // =========================================================================

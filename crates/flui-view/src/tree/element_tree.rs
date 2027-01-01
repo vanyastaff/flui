@@ -56,7 +56,7 @@ pub(crate) use render_place::RenderPlace;
 /// }
 /// ```
 pub struct ElementTree {
-    /// Sealed paged slab storage for element nodes (ADR-0635).
+    /// Sealed paged slab storage for element nodes (ADR-0636).
     nodes: slab::ElementSlab,
     /// Root element ID.
     root: Option<ElementId>,
@@ -102,7 +102,7 @@ impl ElementTree {
     ///
     /// # Errors
     ///
-    /// Returns [`SealRefused`] if all 4 095 seals are leased or spent (ADR-0635).
+    /// Returns [`SealRefused`] if all 4 095 seals are leased or spent (ADR-0636).
     pub fn try_new() -> Result<Self, SealRefused> {
         Ok(Self {
             nodes: slab::ElementSlab::try_new()?,
@@ -129,7 +129,7 @@ impl ElementTree {
         self.nodes.named(name)
     }
 
-    /// The seal leased for this tree's ids (ADR-0635).
+    /// The seal leased for this tree's ids (ADR-0636).
     #[inline]
     pub(crate) const fn seal(&self) -> ArenaSeal {
         self.nodes.seal()
@@ -151,7 +151,7 @@ impl ElementTree {
     }
 
     /// Resolve an [`ElementId`] to its live slab index, applying the
-    /// seal-and-count compare (ADR-0635).
+    /// seal-and-count compare (ADR-0636).
     #[inline]
     fn resolve_index(&self, id: ElementId) -> Option<usize> {
         self.nodes.resolve(id)

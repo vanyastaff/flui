@@ -218,7 +218,7 @@ impl WidgetsBinding {
         Self::with_focus_manager_and_tree(focus_manager, tap_regions, ElementTree::new())
     }
 
-    /// Create a binding over an already-leased [`ElementTree`] (ADR-0635),
+    /// Create a binding over an already-leased [`ElementTree`] (ADR-0636),
     /// binding its [`BuildOwner`] to that tree's seal.
     pub fn with_focus_manager_and_tree(
         focus_manager: Rc<FocusManager>,

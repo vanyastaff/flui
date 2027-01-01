@@ -38,7 +38,7 @@ pub struct SceneLayer {
 #[non_exhaustive]
 pub enum Link {
     /// An element (the widget tree), by its name: its slot and count, which its owner resolves
-    /// (ADR-0635).
+    /// (ADR-0636).
     Element(SlotName),
     /// A render object, by its name: its slot and count, which its owner resolves (ADR-0565 §4).
     Render(SlotName),
@@ -139,7 +139,7 @@ impl fmt::Display for InspectId {
 /// A node's links to its counterparts in the other trees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Links {
-    /// The element that built it, by its name (ADR-0635).
+    /// The element that built it, by its name (ADR-0636).
     pub element: Option<SlotName>,
     /// Its render object, by its name (ADR-0565 §4).
     pub render: Option<SlotName>,

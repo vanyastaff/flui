@@ -22,7 +22,7 @@ beside this one.
 
 **ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `UiRuntimeId` and
 `DataTransferId` are plain generational keys: minted with `new_gen(slab_index, generation)`, read
-with `.index()`. `RenderId` (ADR-0565) and `ElementId` (ADR-0635) are sealed: each owner's
+with `.index()`. `RenderId` (ADR-0565) and `ElementId` (ADR-0636) are sealed: each owner's
 `SealedGenSlots` mints them, a test builds `fixture(slot, count)`, and outside their owner they
 are named by `name()`, a `SlotName`.
 

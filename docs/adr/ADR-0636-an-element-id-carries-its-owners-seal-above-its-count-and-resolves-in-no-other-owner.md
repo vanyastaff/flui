@@ -1,4 +1,4 @@
-# ADR-0635: An element id carries its owner's seal above its count and resolves in no other owner
+# ADR-0636: An element id carries its owner's seal above its count and resolves in no other owner
 
 - **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-31

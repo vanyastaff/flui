@@ -1,4 +1,4 @@
-//! Sealed slot storage for [`ElementTree`](super::ElementTree) (ADR-0635).
+//! Sealed slot storage for [`ElementTree`](super::ElementTree) (ADR-0636).
 //!
 //! Each slot holds its occupant's count (0 when vacant or retired) beside its
 //! state. Resolving an [`ElementId`] checks `u64::from(slot.occupant) ==
@@ -77,7 +77,7 @@ impl ElementSlab {
         self.len == 0
     }
 
-    /// The seal leased for this slab's ids (ADR-0635).
+    /// The seal leased for this slab's ids (ADR-0636).
     #[inline]
     pub(super) const fn seal(&self) -> ArenaSeal {
         self.ledger.arena_seal()
@@ -133,7 +133,7 @@ impl ElementSlab {
         } else {
             let id = self.ledger.mint_fresh().unwrap_or_else(|_| {
                 panic!(
-                    "an element tree holds at most 2^{SEALED_SLOT_BITS} slots (ADR-0635); \
+                    "an element tree holds at most 2^{SEALED_SLOT_BITS} slots (ADR-0636); \
                      slot {} is past it",
                     self.slots.len()
                 )
