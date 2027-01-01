@@ -135,7 +135,7 @@ impl<'v> Geometry<'v> {
                     .extend(parts.map(|over| Outward::Parts(mapped(&ctm, over).spread(carried))));
             }
             match *link {
-                Link::Hidden => return None,
+                Link::Popup(_) | Link::Hidden => return None,
                 Link::Swept(motion) => outward.push(Outward::Swept(motion.under(&ctm))),
                 Link::Clip(clip, _) if around_a_camera => {
                     outward.push(Outward::Clip(pixels_of(mapped(&ctm, clip)), carried));
