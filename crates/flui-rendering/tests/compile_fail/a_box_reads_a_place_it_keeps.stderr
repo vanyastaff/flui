@@ -8,4 +8,4 @@ error[E0599]: the method `child_rect` exists for reference `&LaidOutNode<'_, For
    |                                                       ^^^^^^^^^^ method cannot be called on `&LaidOutNode<'_, Forgets>` due to unsatisfied trait bounds
    |
    = note: the following trait bounds were not satisfied:
-           `<Forgets as flui_rendering::layout::Render>::Children = flui_rendering::layout::One<BoxProtocol, flui_rendering::layout::Kept>`
+           `<Forgets as flui_rendering::layout::Render>::Children = flui_rendering::layout::One<BoxProtocol, Kept>`
