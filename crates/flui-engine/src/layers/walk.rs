@@ -834,8 +834,8 @@ mod tests {
     /// Red-check: trust a held boundary for what lies under its effects, too.
     /// ```diff
     /// src/layers/walk.rs
-    /// -    let held = outer_held && open.is_empty() && !matches!(entry, Entry::Effect { .. });
-    /// +    let held = outer_held && !matches!(entry, Entry::Effect { .. });
+    /// -    outer_held && open.is_empty() && !matches!(entry, Entry::Effect { .. });
+    /// +    outer_held && !matches!(entry, Entry::Effect { .. });
     /// ```
     #[test]
     fn a_walk_of_whole_boundaries_enters_what_asking_about_each_entry_does() {
