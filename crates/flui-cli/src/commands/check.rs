@@ -638,7 +638,7 @@ mod tests {
             Preorder::under(node("SizedBox"), [inner])
         });
         let mut reading = InspectReading::default();
-        reading.nodes = Preorder::under(node("Column"), chains.collect::<Vec<_>>());
+        reading.nodes = Preorder::under(node("Column"), chains);
         reading
     }
 

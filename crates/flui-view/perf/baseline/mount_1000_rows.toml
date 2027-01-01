@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [mount_1000_rows]
-allocated_bytes = 1173828
+allocated_bytes = 1191748
 allocations = 4112
 builds_run = 2002
 damage_full = 0

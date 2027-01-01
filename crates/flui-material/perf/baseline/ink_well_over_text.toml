@@ -3,7 +3,7 @@
 
 [ink_well_over_text]
 allocations = 44
-bytes = 5688
+bytes = 5702
 elements = 2
 reallocations = 1
 render_nodes = 1

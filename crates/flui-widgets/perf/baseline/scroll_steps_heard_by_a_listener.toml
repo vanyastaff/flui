@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [scroll_steps_heard_by_a_listener]
-allocated_bytes = 170370
-allocations = 810
+allocated_bytes = 141090
+allocations = 750
 notifications = 120
 reallocations = 0
