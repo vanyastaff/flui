@@ -1,6 +1,6 @@
 ### Changed
 
-- **`flui-animation`**: `Vsync` is `AnimationRegistry`, the registry of running controllers it always was; "vsync"
+- **`flui-animation`**: `Vsync`, which registers controllers and ticks them, is `AnimationRegistry`; "vsync"
   now names the display's refresh alone. With it `VsyncRegistration` and `VsyncRegistrationError` are
   `AnimationRegistration` and `AnimationRegistrationError`, and `VsyncUpdate`, `VsyncPublication`, `VsyncDriver` and
   `VsyncRetirement` start with `AnimationRegistry`.
