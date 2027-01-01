@@ -18,6 +18,7 @@ use super::WindowRoutes;
 /// Every input that arrives before the input route is kept in order and
 /// answered with its deferred form; the route hears them all, in order, when
 /// it is set, then the input after them.
+#[test]
 fn the_input_route_hears_everything_before_it_in_order() {
     let routes = WindowRoutes::new();
     let pen = InputCapabilities::builder()
@@ -70,6 +71,7 @@ fn the_input_route_hears_everything_before_it_in_order() {
 /// their route are kept, the newest of each, and handed over when it is set;
 /// the frame request was declined when it arrived, and one that arrives
 /// after the route is answered by the route.
+#[test]
 fn state_frame_and_surface_wait_for_their_routes() {
     let routes = WindowRoutes::new();
     routes.state_changed();
@@ -127,6 +129,7 @@ fn state_frame_and_surface_wait_for_their_routes() {
 
 /// A window that closed before its close route was set still runs it, once,
 /// when it is set; a close request with no route keeps the window.
+#[test]
 fn a_close_heard_early_runs_its_route() {
     let routes = WindowRoutes::new();
     assert_eq!(routes.close_requested(), CloseDecision::KeepOpen);
@@ -141,6 +144,7 @@ fn a_close_heard_early_runs_its_route() {
 /// panics stays, so the next call still reaches the presentation. The panic
 /// does not leave the method: the first is held as the loop's terminal
 /// failure.
+#[test]
 fn a_route_survives_its_panic_and_yields_to_its_successor() {
     let routes = WindowRoutes::new();
     let calls = Rc::new(Cell::new(0));
@@ -175,6 +179,7 @@ fn a_route_survives_its_panic_and_yields_to_its_successor() {
 /// A close request before the close route keeps the window and is asked of
 /// the route exactly once when it is set, however many came; granted, the
 /// window is closed then, refused, it is not.
+#[test]
 fn a_close_request_before_its_route_is_asked_once() {
     for (answer, closes) in [(CloseDecision::Close, 1), (CloseDecision::KeepOpen, 0)] {
         let routes = WindowRoutes::new();
@@ -216,6 +221,7 @@ fn a_close_request_before_its_route_is_asked_once() {
 
 /// A frame route that panics answers `Failed`, so the platform keeps what
 /// waited on the frame owed; the panic is not the loop's terminal failure.
+#[test]
 fn a_failed_frame_is_answered_and_not_terminal() {
     let routes = WindowRoutes::new();
     routes.route_frame_requested(|_| panic!("the frame fails"));
@@ -232,6 +238,7 @@ fn a_failed_frame_is_answered_and_not_terminal() {
 /// Each system Back that arrives before its route is kept, every one of them,
 /// and handed over in order when the route is set; one after the route is
 /// heard at once, and re-entrant or panicking calls drain in FIFO order.
+#[test]
 fn every_back_request_reaches_its_route() {
     let routes = WindowRoutes::new();
     routes.back_requested();
@@ -287,6 +294,7 @@ fn every_back_request_reaches_its_route() {
 /// queue (so installing `route_back_requested` first does not overtake an
 /// earlier `location_requested`), and re-entrant or panicking calls on both
 /// `route_location_requested` and `route_back_gesture` drain in FIFO order.
+#[test]
 fn every_location_request_and_back_gesture_reaches_its_route() {
     use flui_platform::{BackGestureEdge, BackGestureEvent};
 
@@ -522,6 +530,7 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
 /// -            self.deliver_held_popups();
 /// +            let _ = self.popup.call((id, event));
 /// ```
+#[test]
 fn every_popup_report_reaches_its_route_in_order() {
     let ids = flui_foundation::IdMint::<PopupId>::new();
     let (menu, submenu) = (ids.next().expect("an id"), ids.next().expect("an id"));
@@ -565,6 +574,7 @@ fn every_popup_report_reaches_its_route_in_order() {
 /// -            self.deliver_held_native_views();
 /// +            let _ = self.native_view.call((id, event));
 /// ```
+#[test]
 fn every_native_view_report_reaches_its_route_in_order() {
     let ids = flui_foundation::IdMint::<NativeViewId>::new();
     let (page, map) = (ids.next().expect("an id"), ids.next().expect("an id"));
@@ -607,6 +617,7 @@ fn every_native_view_report_reaches_its_route_in_order() {
 ///
 /// If reverted: drop the displaced route plainly and the capture's panic
 /// replaces the route's.
+#[test]
 fn a_displaced_route_is_destroyed_under_containment() {
     struct FailsOnDrop;
     impl Drop for FailsOnDrop {
@@ -645,6 +656,7 @@ fn a_displaced_route_is_destroyed_under_containment() {
 ///
 /// If reverted: emit the diagnostic outside containment and the
 /// subscriber's panic escapes the frame's answer.
+#[test]
 fn a_failed_frame_is_answered_when_its_diagnostic_panics() {
     use crate::app::window_test_support::PanicsOnEvent;
 
@@ -673,6 +685,7 @@ fn a_failed_frame_is_answered_when_its_diagnostic_panics() {
 ///
 /// If reverted: log the refused failure outside containment and the
 /// subscriber's panic escapes the window's handler.
+#[test]
 fn a_refused_terminal_failure_is_logged_under_containment() {
     use crate::app::window_test_support::PanicsOnEvent;
 
@@ -693,70 +706,6 @@ fn a_refused_terminal_failure_is_logged_under_containment() {
         flui_foundation::panic::payload_text(held.as_ref()),
         Some("the first route fails")
     );
-}
-
-#[test]
-fn window_routes_contract() {
-    let rows: &[(&str, fn())] = &[
-        (
-            "every back request reaches its route",
-            every_back_request_reaches_its_route,
-        ),
-        (
-            "every location request and back gesture reaches its route",
-            every_location_request_and_back_gesture_reaches_its_route,
-        ),
-        (
-            "every popup report reaches its route in order",
-            every_popup_report_reaches_its_route_in_order,
-        ),
-        (
-            "every native view report reaches its route in order",
-            every_native_view_report_reaches_its_route_in_order,
-        ),
-        (
-            "the input route hears everything before it in order",
-            the_input_route_hears_everything_before_it_in_order,
-        ),
-        (
-            "state, frame and surface wait for their routes",
-            state_frame_and_surface_wait_for_their_routes,
-        ),
-        (
-            "a close request before its route is asked once",
-            a_close_request_before_its_route_is_asked_once,
-        ),
-        (
-            "a close heard early runs its route",
-            a_close_heard_early_runs_its_route,
-        ),
-        (
-            "a route survives its panic and yields to its successor",
-            a_route_survives_its_panic_and_yields_to_its_successor,
-        ),
-        (
-            "a failed frame is answered and not terminal",
-            a_failed_frame_is_answered_and_not_terminal,
-        ),
-        (
-            "a displaced route is destroyed under containment",
-            a_displaced_route_is_destroyed_under_containment,
-        ),
-        (
-            "a failed frame is answered when its diagnostic panics",
-            a_failed_frame_is_answered_when_its_diagnostic_panics,
-        ),
-        (
-            "a refused terminal failure is logged under containment",
-            a_refused_terminal_failure_is_logged_under_containment,
-        ),
-    ];
-    let failed: Vec<_> = rows
-        .iter()
-        .filter(|(_, row)| flui_foundation::panic::catch(*row).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
@@ -883,6 +832,7 @@ mod runner_paths {
         (waiting > 0 || !routes.input.is_set()).then_some(waiting)
     }
 
+    #[test]
     fn the_main_window() {
         let run = started();
         let windows = run.open_windows();
@@ -895,6 +845,7 @@ mod runner_paths {
         run.join().expect("the run ends");
     }
 
+    #[test]
     fn a_window_opened_through_windows() {
         let run = HeadlessRun::start(
             Application::new().on_ready(|_, windows| {
@@ -922,6 +873,7 @@ mod runner_paths {
         run.join().expect("the run ends");
     }
 
+    #[test]
     fn location_and_back_gesture_reach_the_mounted_router() {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -989,23 +941,5 @@ mod runner_paths {
             "WindowHandler::back_gesture Committed must pop the mounted Router end-to-end"
         );
         run.join().expect("the run ends");
-    }
-
-    #[test]
-    fn every_runner_path_routes_input_by_the_end_of_its_installing_turn() {
-        crate::table_test::run_table(
-            "every_runner_path_routes_input_by_the_end_of_its_installing_turn",
-            &[
-                ("the main window", the_main_window as fn()),
-                (
-                    "a window opened through Windows",
-                    a_window_opened_through_windows as fn(),
-                ),
-                (
-                    "location and back gesture reach the mounted router",
-                    location_and_back_gesture_reach_the_mounted_router as fn(),
-                ),
-            ],
-        );
     }
 }

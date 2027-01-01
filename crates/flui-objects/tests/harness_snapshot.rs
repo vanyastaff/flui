@@ -104,7 +104,8 @@ fn decorated_box_snapshot() {
 /// in-band index is "absent" on every pass and re-requested in full — this
 /// test is about the freshly computed window each pass, not about anything
 /// persisting across passes.
-pub fn scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded() {
+#[test]
+fn scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded() {
     use super::lazy_demand::take_wanted;
     use flui_objects::RenderSliverList;
     use flui_rendering::constraints::AxisDirection;

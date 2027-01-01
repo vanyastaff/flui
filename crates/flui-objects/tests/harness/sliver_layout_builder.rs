@@ -78,7 +78,8 @@ fn at_main_offset(axis: AxisDirection, viewport: Size, along: f64) -> (f64, f64)
 
 /// A viewport publishes no range while a builder in it was not built, however often it is laid out
 /// before the build: the range of an empty builder would clamp a restored offset for good.
-pub(super) fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass() {
+#[test]
+fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass() {
     let axis = AxisDirection::TopToBottom;
     for shrink_wrapping in [false, true] {
         let position = ScrollPosition::fixed(500.0);
@@ -164,7 +165,8 @@ fn page_viewports(
 /// The box twin: a box between the viewport and the builder would serve the size it took around
 /// an empty builder. A viewport laid out again before the build walks down to the builder and
 /// publishes no range; built, the boxes are laid out once more, and then served.
-pub(super) fn harness_layout_builder_unbuilt_holds_the_range_over_every_pass() {
+#[test]
+fn harness_layout_builder_unbuilt_holds_the_range_over_every_pass() {
     for kind in 0..3 {
         let position = ScrollPosition::fixed(500.0);
         let cell = Rc::new(LayoutConstraintsCell::new());
@@ -207,7 +209,8 @@ pub(super) fn harness_layout_builder_unbuilt_holds_the_range_over_every_pass() {
 /// A box of a tight size is as large before the builder in it is built as after, and the build
 /// lays out nothing above it. So its page has its range at once, and the box is served, as the
 /// builder is, its own size being fixed, when the box is laid out again.
-pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range() {
+#[test]
+fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range() {
     for kind in 0..3 {
         let position = ScrollPosition::fixed(500.0);
         let page = || {
@@ -249,7 +252,8 @@ pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_r
 /// under them, taking the child's geometry. The cell asks for a build on the
 /// first pass; after a commit, a scroll asks again only of a builder built from
 /// its whole constraints, and a resize asks again of both.
-pub(super) fn harness_sliver_layout_builder_passes_its_dimensions_to_its_cell() {
+#[test]
+fn harness_sliver_layout_builder_passes_its_dimensions_to_its_cell() {
     const CONTENT: f64 = 300.0;
     const SCROLLED: f64 = 30.0;
     for axis in AXES {
@@ -323,7 +327,8 @@ pub(super) fn harness_sliver_layout_builder_passes_its_dimensions_to_its_cell() 
 /// The constraints a viewport hands a sliver report the user's scroll
 /// direction in scroll-offset terms, as its position states it, in each of the
 /// four axis directions: a reversed axis does not flip it (Flutter #79250).
-pub(super) fn harness_sliver_constraints_report_the_logical_scroll_direction() {
+#[test]
+fn harness_sliver_constraints_report_the_logical_scroll_direction() {
     for axis in AXES {
         for direction in [
             ScrollDirection::Idle,
@@ -355,7 +360,8 @@ pub(super) fn harness_sliver_constraints_report_the_logical_scroll_direction() {
 /// hit after the leading one. A resized viewport pads by its new extent with
 /// no other change. A viewport whose main-axis extent is not finite pads
 /// nothing, and a fraction that is negative or not finite is refused.
-pub(super) fn harness_sliver_fractional_padding_pads_by_the_viewport_fraction() {
+#[test]
+fn harness_sliver_fractional_padding_pads_by_the_viewport_fraction() {
     const FRACTION: f64 = 0.25;
     const CONTENT: f64 = 40.0;
     for axis in AXES {

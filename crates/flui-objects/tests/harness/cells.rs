@@ -67,7 +67,8 @@ const THIRDS: [TrackSize; 3] = [
 
 /// Two cells of the first row fail in columns that became narrower, and keep the width they had, so that
 /// each lies over the ones after it. Every point of them is found.
-pub(super) fn harness_a_cell_that_failed_is_hit_where_it_lies() {
+#[test]
+fn harness_a_cell_that_failed_is_hit_where_it_lies() {
     let boxes = [
         ("table", box_node(Mounted::new(RenderTable::new(THIRDS)))),
         (
@@ -126,7 +127,8 @@ pub(super) fn harness_a_cell_that_failed_is_hit_where_it_lies() {
 
 /// The width of a table is that of its columns, so no cell is asked for a height, which could shape its
 /// text once more; and a last row that is not whole still has the columns.
-pub(super) fn harness_a_table_asked_for_its_width_asks_for_no_height() {
+#[test]
+fn harness_a_table_asked_for_its_width_asks_for_no_height() {
     let knobs = Rc::<Knobs>::default();
     let columns = [TrackSize::Intrinsic { flex: None }, TrackSize::Fixed(40.0)];
     let table = box_node(Mounted::new(RenderTable::new(columns)));

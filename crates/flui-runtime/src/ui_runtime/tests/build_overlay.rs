@@ -198,6 +198,7 @@ fn texts(chunk: &Chunk) -> Vec<String> {
 /// in and leaving the frame node's content as it was; an equal report records nothing; another
 /// replaces it at the same node; `Succeeded` retires it. Fails if a report never reaches the
 /// scene, repaints the pipeline or records again while it holds still.
+#[test]
 fn a_report_shows_a_node_until_it_succeeds() {
     let (ui_runtime, _log, window) = ui_runtime_at(1.0);
     let first = draw(&ui_runtime).expect("the first frame paints");
@@ -275,6 +276,7 @@ fn a_report_shows_a_node_until_it_succeeds() {
 /// scale, and kept clear of its bounds while the readout is on screen: the overlay switched off
 /// leaves its readout until a frame paints, and the banner a report publishes before then still
 /// keeps clear of it. Fails if the two overlap or the banner is not scaled.
+#[test]
 fn the_banner_and_the_performance_overlay_show_apart() {
     let (ui_runtime, _log, window) = ui_runtime_at(2.0);
     ui_runtime.set_performance_overlay(true);
@@ -318,6 +320,7 @@ fn the_banner_and_the_performance_overlay_show_apart() {
 /// alone, and a detached root takes its frame node out of the scene at the next frame, with the
 /// overlays its render object filed: the root slots nothing. Fails if an overlay's node is counted
 /// as the pipeline's, or if a node of the detached root stays published.
+#[test]
 fn the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays() {
     let (ui_runtime, _log, window) = ui_runtime_at(1.0);
     ui_runtime.set_performance_overlay(true);
@@ -360,6 +363,7 @@ fn the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays() {
 
 /// On a zero, tiny or small surface every clip and recording the banner publishes is finite and
 /// inside the surface. Fails on a negative or non-finite rectangle.
+#[test]
 fn zero_and_tiny_surfaces_publish_finite_geometry() {
     let (ui_runtime, _log, window) = ui_runtime_at(1.0);
     let _first = draw(&ui_runtime).expect("the first frame paints");
@@ -437,6 +441,7 @@ fn tap(ui_runtime: &UiRuntime, id: PresentationId, at: Offset<f64>) {
 /// A tap inside the drawn chip or failure panel reaches the application's widget under it, its
 /// down, move and up each, and the banner stays shown until the next report. Fails if the banner
 /// takes any of a contact's events, or a tap on it dismisses it.
+#[test]
 fn a_tap_on_the_banner_reaches_the_app_under_it() {
     let (ui_runtime, log, window) = ui_runtime_at(1.0);
     let id = presented(&ui_runtime);
@@ -466,33 +471,4 @@ fn a_tap_on_the_banner_reaches_the_app_under_it() {
             "the banner stays shown after a tap on it"
         );
     }
-}
-
-#[test]
-fn build_overlay_matrix() {
-    crate::table_test::run_table(
-        "build_overlay_matrix",
-        &[
-            (
-                "a_report_shows_a_node_until_it_succeeds",
-                a_report_shows_a_node_until_it_succeeds,
-            ),
-            (
-                "the_banner_and_the_performance_overlay_show_apart",
-                the_banner_and_the_performance_overlay_show_apart,
-            ),
-            (
-                "the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays",
-                the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays,
-            ),
-            (
-                "zero_and_tiny_surfaces_publish_finite_geometry",
-                zero_and_tiny_surfaces_publish_finite_geometry,
-            ),
-            (
-                "a_tap_on_the_banner_reaches_the_app_under_it",
-                a_tap_on_the_banner_reaches_the_app_under_it,
-            ),
-        ],
-    );
 }

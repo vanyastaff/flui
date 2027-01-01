@@ -197,6 +197,7 @@ pub(super) const AT: Offset<f64> = Offset::new(100.0, 50.0);
 
 /// A boundary that changed reaches the executor as the rectangle it covers;
 /// only the window's first frame is full.
+#[test]
 fn a_changed_boundary_reaches_the_backend_as_a_dirty_rect() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
@@ -217,6 +218,7 @@ fn a_changed_boundary_reaches_the_backend_as_a_dirty_rect() {
 
 /// A version with nothing changed since the one shown reaches the executor
 /// as unchanged, for the backend to skip.
+#[test]
 fn an_unchanged_scene_reaches_the_backend_unchanged() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
@@ -232,6 +234,7 @@ fn an_unchanged_scene_reaches_the_backend_unchanged() {
 
 /// `FLUI_DAMAGE` turns damage off with `off`, in any case and with spaces
 /// around it, and nothing else does, a typo included.
+#[test]
 fn the_damage_variable_selects_the_mode() {
     for off in ["off", "OFF", " Off "] {
         assert_eq!(damage_mode_from(Some(off)), DamageMode::Off, "{off:?}");
@@ -249,6 +252,7 @@ fn the_damage_variable_selects_the_mode() {
 }
 
 /// With damage off every frame reaches the executor full.
+#[test]
 fn damage_off_sends_every_frame_full_and_retains_nothing() {
     let (mut host, slots) = host();
     host.placed
@@ -276,6 +280,7 @@ fn damage_off_sends_every_frame_full_and_retains_nothing() {
 
 /// A publication whose base the window never showed cannot apply its
 /// damage: it draws full.
+#[test]
 fn a_base_mismatch_renders_full() {
     let (mut host, slots) = host();
     // The window shows a version of another lineage.
@@ -480,6 +485,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// -            updates.changed(),
 /// +            std::iter::empty(),
 /// ```
+#[test]
 fn a_texture_frame_damages_only_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let shown = registry.register().expect("a texture id");
@@ -543,6 +549,7 @@ fn a_texture_frame_damages_only_its_users() {
 /// -            users => self.mode.thresholded(own.union(users), surface.size),
 /// +            users => own.union(users),
 /// ```
+#[test]
 fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -589,6 +596,7 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// -            return own;
 /// -        }
 /// ```
+#[test]
 fn a_full_frame_reads_no_texture_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -621,6 +629,7 @@ fn a_full_frame_reads_no_texture_users() {
 /// /crates/flui-engine/src/executor/sender.rs
 /// -                snapshot.damage = snapshot.damage.union(pending.damage);
 /// ```
+#[test]
 fn a_replaced_texture_frame_still_damages_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -662,51 +671,6 @@ fn a_replaced_texture_frame_still_damages_its_users() {
             covering_on_surface(300.0, 200.0, 10.0, 10.0)
         ],
         "the plain box the patches damaged and the replaced frame's texture user"
-    );
-}
-
-#[test]
-fn raster_host_damage_matrix() {
-    crate::table_test::run_table(
-        "raster_host_damage_matrix",
-        &[
-            (
-                "a_changed_boundary_reaches_the_backend_as_a_dirty_rect",
-                a_changed_boundary_reaches_the_backend_as_a_dirty_rect as fn(),
-            ),
-            (
-                "an_unchanged_scene_reaches_the_backend_unchanged",
-                an_unchanged_scene_reaches_the_backend_unchanged as fn(),
-            ),
-            (
-                "the_damage_variable_selects_the_mode",
-                the_damage_variable_selects_the_mode as fn(),
-            ),
-            (
-                "damage_off_sends_every_frame_full_and_retains_nothing",
-                damage_off_sends_every_frame_full_and_retains_nothing as fn(),
-            ),
-            (
-                "a_base_mismatch_renders_full",
-                a_base_mismatch_renders_full as fn(),
-            ),
-            (
-                "a_texture_frame_damages_only_its_users",
-                a_texture_frame_damages_only_its_users as fn(),
-            ),
-            (
-                "a_texture_frame_over_most_of_the_surface_draws_in_full",
-                a_texture_frame_over_most_of_the_surface_draws_in_full as fn(),
-            ),
-            (
-                "a_full_frame_reads_no_texture_users",
-                a_full_frame_reads_no_texture_users as fn(),
-            ),
-            (
-                "a_replaced_texture_frame_still_damages_its_users",
-                a_replaced_texture_frame_still_damages_its_users as fn(),
-            ),
-        ],
     );
 }
 

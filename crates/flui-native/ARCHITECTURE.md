@@ -1224,11 +1224,11 @@ trait depends on `flui-platform` instead.
   (`host::Input`, sealed: nothing outside the crate calls it, ADR-0151 §9): one
   `LayoutCallback` per loop, where a registration
   replaces the callback before it on every host, and a callback's panic is
-  its turn's failure (below). Tests: `owner::app_delivery::tests::app_delivery_contracts`,
+  its turn's failure (below). Tests: `owner::app_delivery::tests`,
   `owner::layout_callback::tests`, the row "a layout callback registered twice
-  is replaced" of `handlers_run_outside_every_lock_of_the_headless_platform`,
-  `tests/app_handler.rs::app_handler_obligation_table` and the application
-  rows of `tests/handler_reentry.rs`.
+  is replaced" of `tests/handler_reentry.rs`,
+  `tests/app_handler.rs` and the application
+  tests of `tests/handler_reentry.rs`.
 - **A quit the user asks for is the application's to decide; a phone holds
   its background for its writes (ADR-0350).** AppKit cancels
   `applicationShouldTerminate:` for a quit outside a session end and asks
@@ -1242,7 +1242,7 @@ trait depends on `flui-platform` instead.
   whose `Block` iOS holds as a UIKit background task, ended exactly once on
   release, expiry or the scene's return (`owner::background`), and
   Android needs no task for. Tests: the row "a quit the user asks for is the
-  handler's to decide" of `app_handler_obligation_table`,
+  handler's to decide" of `tests/app_handler.rs`,
   `owner::background` tests.
 - **The OS enters the crate through one boundary (ADR-0151 §16).** An entry is
   code the operating system calls, or a library from inside its own entry: a
@@ -2114,7 +2114,7 @@ not release the newer owner's capture. Retirement removes all of its native
 admissions before the first release, which itself may reenter the host.
 Terminal close, clear and retirement notices finish after an admitted callback unwinds;
 ordinary nested events from the aborted transaction remain discarded. The
-portable `panics_in_callbacks_and_tasks_leave_the_dispatcher_usable` family
+portable `tests/window_callback_unwind.rs`
 pins capture release, the original failure, a competing retirement failure and
 a subsequent healthy owner. Terminal close preserves the application's actual
 cancellation hook before clearing captures; ordinary aborted events are not
@@ -2226,7 +2226,7 @@ or a style opts out with a fixed policy or a fixed intent; the paragraph
 resolves each span once, from its own authored size, which
 `the_system_text_scale_grows_each_span_once` pins.
 
-The private `android_capture_delivery_receipt` matrix exercises dropped and
+The private `text::android::tests` exercises dropped and
 stale receipts, bounded retry, settled inboxes, deadline expiry and late healing
 through the acquisition protocol. It also runs on a non-Android test host, which
 does not execute JNI conversion. Native Android and UIKit conversion require
@@ -2436,7 +2436,7 @@ released: the browser may never deliver its release. The browser's context
 menu is answered as the application answered the secondary press that opened
 it; one no secondary press opened (the menu key) is prevented.
 
-`web_pinch_table` pins the decoders in Linux CI. `tests/web_browser.rs` runs
+`pinch::tests` pins the decoders in Linux CI. `tests/web_browser.rs` runs
 in headless Chrome:
 `a_wheel_scroll_is_answered_with_its_dispatch_result`,
 `a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom` (End from the
@@ -2487,7 +2487,7 @@ ends `Cancelled` and the `dragstart` is cancelled, since no `dragend` follows a
 refused drag. Close restores the canvas's draggable attribute and ends a
 waiting or running session cancelled.
 
-`html_drag_drop_table` pins the mapping in Linux CI. In headless Chrome,
+`mapping::tests` pins the mapping in Linux CI. In headless Chrome,
 `an_html_drag_over_the_canvas_is_offered_and_dropped`,
 `a_declined_drag_is_refused_and_its_leave_retires_the_offer`,
 `an_unprevented_dragenter_leaves_the_drag_to_the_page` and
@@ -2632,7 +2632,7 @@ Safari on iOS and Chrome on Android open the keyboard is a device run
 (`platform-parity.toml`, "Input purpose and hints").
 
 `the_purpose_picks_the_input_mode`,
-`a_key_of_the_input_method_is_marked_composing` and `mirror_text_table` pin
+`a_key_of_the_input_method_is_marked_composing` and `ime::tests` pin
 the rules in Linux CI, and the conformance table's
 `a_key_during_composition_is_the_input_methods` holds them for the web
 profile. In headless Chrome, `an_edit_context_serves_the_focused_field`,
@@ -2853,7 +2853,7 @@ default procedure derives `WM_MOVE` and `WM_SIZE` from it) and on
 `WM_DPICHANGED`, which holds publishing until the new rectangle has landed.
 An equal sample keeps the revision, so a drag on one monitor announces no
 display change, and a move across monitors of different DPI announces one
-snapshot per change. Rows: `os_display_classification` and `os_capability_table`
+snapshot per change. Tests: `display::windows::tests` and `ndk::tests`
 (pure), `display_change_message_invalidates_the_snapshot_and_wakes_the_owner`
 (in `src`, it counts samples, as do the DPI and work-area rows) and the
 native contract rows `refresh_is_the_rational_active_mode`,
@@ -2919,14 +2919,14 @@ native interfaces and subscriptions. Foreign reads are refused. Direct
 `RoActivateInstance` avoids generated process-wide factory caching: recreating a
 host after its apartment ended reproduced a stale-factory access violation with
 `UISettings::new`. `windows_reads_preferences_before_a_user_window_exists` in
-`preferences_contract` exercises successive host lifetimes, refusal, repeated
+`tests/preferences.rs` exercises successive host lifetimes, refusal, repeated
 native reads and subsequent native window creation. Its independent `UISettings`
 reader compares the public motion observation with the current Windows animation
 setting; merely returning a present value cannot satisfy the assertion.
 
 UI languages use `GetUserPreferredUILanguages`, sharing this source's broadcasts,
 cache and retry lifetime (ADR-0173). The private
-`preferred_language_buffer_contract` injects capacity races and malformed UTF-16
+`languages::tests` injects capacity races and malformed UTF-16
 lists that cannot be produced deterministically through the public OS API. It
 pins ordered complete tags, count/terminator validation and bounded retries;
 failed query outputs never become a preference observation.
@@ -4545,7 +4545,7 @@ signal's lock with their panics contained, and the request is answered with the
 window's identity or why it did not open; a request whose `PendingWindow` was
 dropped opens nothing, and a quit or close answers what is still queued with
 `OwnerGone`. The window stays with the loop's own table, as the windows the
-owner opens do. Tests: `proxy_open_window_contract`,
+owner opens do. Tests: `tests/proxy_open_window.rs`,
 `a_window_asked_for_on_another_thread_opens_on_the_loop`.
 
 macOS posts through GCD, and Win32
@@ -4875,7 +4875,7 @@ moment (`web_window_names_the_display_the_snapshot_describes`).
   object, the only identity the API offers.
 
 **Coverage:** the rules are free-standing and run on every host
-(`web_refresh_estimate_table`, `dpr_change_arms_the_query_for_the_new_ratio`,
+(`display::web::tests`, `dpr_change_arms_the_query_for_the_new_ratio`,
 `retained_screen_keeps_its_id`, `web_feature_absent_gives_no_handle`); the browser
 glue runs on Node in the wasm lane against a controlled boundary
 (`tests/wasm32/display.rs`) and by hand in a browser.
@@ -5914,7 +5914,7 @@ needs no event of its own: the thread wakes the owner and the host derives every
 window's display from the new snapshot.
 
 **What was not run.** The pure rows run on every host. The thread is tested
-against a scripted session on Linux (`display_thread_contract`: change, wake,
+against a scripted session on Linux (`source::tests`: change, wake,
 stop-and-join, failure, panic, closed owner, dropped signal). The Wayland and X11
 adapters were run live against WSLg (Wayland and XWayland), a headless weston and
 an Xorg dummy server whose modes `xrandr` changed. A window
@@ -5988,7 +5988,7 @@ however the two paths are spelled: the store never compares paths. No
 `StorageName` starts with `.`, so neither that directory, the lock file nor a
 staged file collides with a value.
 
-`storage::file_store::tests::file_store_interruption_matrix` stops a write at
+`storage::file_store::tests` stops a write at
 each step and reads the old whole value until the rename and the new one after
 it; `two_threads_interleave_and_exactly_one_conflicts` holds one writer between
 its comparison and its rename until the other has tried, and fails without the
@@ -5998,8 +5998,8 @@ keeps a young one until it is old enough, and a foreign file;
 the age of a leftover, `a_copy_cut_short_has_no_name` stops a copy before it
 takes its name, and `a_copy_takes_the_first_free_name` refuses it the hard link.
 `storage::os_error::tests::os_error_classification_table`
-pins the mapping of codes to `StorageError`, including the lock codes. The
-`file_store_contract` table in `tests/file_store.rs` covers the directory
+pins the mapping of codes to `StorageError`, including the lock codes.
+`tests/file_store.rs` covers the directory
 created on the first write, a directory in the file's place, the lock, the
 read limit, the two scopes under separate roots, one root and one root spelled
 two ways, a long non-ASCII path; on Unix only, a pipe in the file's place and a
@@ -6042,7 +6042,7 @@ press sequence stays on the contact for a native drag start. Decoding allocates
 nothing per event once contacts are open; a coalesced batch allocates the
 vocabulary's sample buffer.
 
-`pointer_assembly_contracts` in `input::assembly::tests` pins label reuse after
+`input::assembly::tests` pins label reuse after
 Up, primary admission, the mouse cursor's identity and cancellation, the
 reserved contact across devices (`the_reserved_contact_is_one_cursor_across_devices`), the pen
 contact rule, a lifted pen's hover until its leave, an entered touch's leave at its end, the originating reading, device hot-plug, identity exhaustion, click
@@ -6055,7 +6055,7 @@ path with a positive control. The backends' own rows (Win32
 `native_pointer_decoding_contracts`, AppKit
 `native_pinch_and_rotation_share_one_cumulative_gesture`, UIKit
 `native_touch_readings_keep_sensor_presence_and_pen_angles`, Android
-`android_motion_translation`) pin only the copy into readings. Scroll phases
+`motion::tests`) pin only the copy into readings. Scroll phases
 go through the shared `ScrollPhases` grammar, and a two-finger pan is a phased
 scroll on every backend; a pinch's translation is
 its focal point, which every `Update` refreshes (ADR-0217 §4;
@@ -6069,7 +6069,7 @@ into plain facts (`input::android::motion::Motion`: source, action, buttons,
 and each pointer's tool, axes and history) and discovers its device's motion
 ranges through Java; `input::android::motion::AndroidMotion` turns the facts
 into readings, so Linux CI runs what the device runs
-(`android_motion_translation` in `input::android::motion::tests`). Two decisions are
+(`input::android::motion::tests`). Two decisions are
 the translation's own:
 
 - Android ends a hover with `ACTION_HOVER_EXIT` at the instant a pen or a
@@ -6409,7 +6409,7 @@ Its `app_title_bar_snapshots_keep_their_wire_values_and_replay` row records actu
 headless snapshots with shown, hidden and asymmetrically offset controls. It checks the
 wire fields independently, replays the exact payload and distinct frame capability
 slots, and refuses negative offsets; the format rejection row refuses both version 1
-and a future version. `window_state_contract` checks the same authored frames at open,
+and a future version. `tests/window_state.rs` checks the same authored frames at open,
 after commands and after leaving fullscreen. On Windows, `native_window_commands`
 checks the system-frame fallback against the native caption style and refuses an
 unsupported app-titlebar command without changing the snapshot.
@@ -6441,7 +6441,7 @@ point, the tail behind it is still delivered in order, and the first payload
 is resurfaced afterwards; remaining work is resumed by an owner turn the
 backend's `OwnerSignal` schedules (`OwnerSignal::owner_wake` into `OwnerTurnSlot`), so an idle
 application still drains it.
-The rows of `input_capabilities_contracts` in `tests/input_capabilities.rs` pin
+The tests of `tests/input_capabilities.rs` pin
 the order (`the_first_event_after_open_reaches_the_handler`,
 `capability_change_is_ordered_with_input`,
 `input_raised_from_input_is_delivered_after_it`) and the panic
@@ -6471,9 +6471,9 @@ there ([gaps](../../docs/gaps.md#pointer-and-keyboard-gaps)). The rows
 `haptics::degradation`, the haptics model, holds each backend's ADR-0210 §7 row as a
 function from the device's facts (OS version, API level, primitives, pen
 waveforms) to the native call and its `HapticOutcome`; the native backends call
-it, and Linux CI runs every row (`haptic_degradation_table`). A source the backend
+it, and Linux CI runs every row (`degradation::tests`). A source the backend
 does not know plays on the window's actuator (`actuator_for`,
-`stale_haptic_source_plays_on_the_window_actuator`), and the conformance table's
+`degradation::tests`), and the conformance table's
 haptics rows hold every backend to that and to its claimed capabilities. Where a
 backend can only step between values, a step takes the lower of its two ends, so
 no table raises an intensity.
@@ -6529,7 +6529,7 @@ amplitude control, no primitives) a device run played the
 semantic feedback and a continuous swell as touch vibrations, and
 a two-tap pattern falls back, as the table says. Android 15 also files a short
 effect sent without attributes as touch, so the usage is not observable there;
-`haptic_degradation_table` pins it.
+`degradation::tests` pins it.
 
 A Win32 window has no actuator of its own (`InputHapticsManager` is
 unpublished), so it plays on the pen in range of it (ADR-0210 §5): the pen a
@@ -6541,7 +6541,7 @@ request since the pen behind a pointer is the OS's; with no pen in range, or no
 controller, both tiers report `Unavailable`. The controller's calls come from
 `pen_timeline`, which hands a continuous waveform its length where the
 controller takes a play duration and stops it at its end otherwise
-(`haptic_degradation_table`'s `pen_timeline` row), and a per-window worker
+(`degradation::tests::pen_timeline_rows`), and a per-window worker
 thread, in the multithreaded apartment, makes each at its time; a newer request
 replaces what is left of an older one, and dropping the window's actuator stops
 what still plays. The worker's mailbox holds one request: one the worker has not
@@ -6617,7 +6617,7 @@ contact starts it again) rather than placing it at the origin. The
 viewport's content rectangle is far larger than the window so the system
 never rubber-bands a manipulation.
 
-The decoder rows (`direct_manipulation_contracts`), the recording and the
+The decoder rows (`manipulation::tests`), the recording and the
 capability table run everywhere. On Windows,
 `touchpad_viewport_initialises_and_survives_its_messages` initialises a real
 viewport and sends it its messages, and the in-crate rows
@@ -6788,7 +6788,7 @@ window's frames while the loop rests, a drop into a FLUI window through the
 real loop, woken by posted mouse moves rather than the system pointer (on the
 desktop that takes input, ADR-0355 §4), and
 `window_at` across two placed real windows.
-`ole_drag_drop_contracts` pins the pure half everywhere, and
+`crossing::tests` pins the pure half everywhere, and
 `a_delivery_sets_the_timer_for_what_is_due_and_nothing_else` the pace. Not run: a drag to
 or from another process (Explorer, a browser), a held mouse button, pen or
 touch, and a whole `flui-app` with two runtimes.
@@ -7047,10 +7047,10 @@ view reports of its editor (`EditorState`) is the view's own vocabulary. A pen t
 reads is offered to `InputMethod::pen_down`; stylus handwriting has not run on a device (the
 S21 has no S Pen).
 
-`android_ime_adapter` (`src/text/android/ime/tests.rs`), `android_drag_mapping` (beside
-`drag::android::clip`) and `android_drop_state` (beside `drag::android::drops`) pin the pure
+`ime::tests` (`src/text/android/ime/tests.rs`), `clip::tests` (beside
+`drag::android::clip`) and `drops::tests` (beside `drag::android::drops`) pin the pure
 halves in Linux CI, with the Android rows of
-`backend_conformance` and `input_capabilities_contracts`. A run on a device
+`backend_conformance` and `tests/input_capabilities.rs`. A run on a device
 covered the JNI half: a drag started there dropped on its own window, and the default
 keyboard composed, committed, passed Escape on while composing and sent its action key.
 
@@ -7110,7 +7110,7 @@ the configured directory's precedence over the application ID, sharing with the
 platform's store, isolation between applications and platforms, and disk readback
 after a fresh platform starts. A handle retained after the run ends refuses new
 requests, and a subsequent unconfigured run inherits no storage. The native
-`file_store_contract` covers versions, limits and copy names;
+`tests/file_store.rs` covers versions, limits and copy names;
 `copies_preserve_bytes_per_name_and_scope` also checks the retained backup bytes
 after their source is replaced. `debug_releases_storage_before_calling_the_writer`
 checks that a formatter may read the store without a lock held across its call.
@@ -7308,8 +7308,8 @@ the window's `frame_rate_hint` capability is `Unavailable` and the hint answers
 **Trade-off:** below API 30 an adaptive-rate switch that raises no configuration
 change goes unnoticed until the next one or a resume. The JNI path, the
 choreographer registration and the frame-rate request run only on a device; the
-host tests cover the level lookup (`os_capability_table`), the value
-classification (`android_display_table`) and the poll timeout
+host tests cover the level lookup (`ndk::tests`), the value
+classification (`display::android::tests`) and the poll timeout
 (`a_stopped_loop_blocks_until_it_is_woken`), and CI type-checks the rest for
 `aarch64-linux-android`.
 
@@ -7546,7 +7546,7 @@ application's handler is asked through the call point, and stays bound when it
 panics.
 
 **Verified by:** `android_lifecycle_mapping*`, `a_paused_activity_that_stays_visible_keeps_running`
-and `app_delivery_contracts` on the host, and `the_host_queue_is_read_as_the_java_classes_lay_it_out`
+and `app_delivery::tests` on the host, and `the_host_queue_is_read_as_the_java_classes_lay_it_out`
 and `only_the_activity_that_owns_the_queues_binds_and_reads_them`, and `owner::android::admission`'s
 tests; the `MainEvent` match
 and the queue's JNI run only on a device.

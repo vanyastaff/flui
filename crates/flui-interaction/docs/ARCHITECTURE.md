@@ -960,8 +960,8 @@ In `tests/focus_retention.rs`, `scoped_keys_withdraw_only_their_owner`,
 `scoped_keys_retire_outside_borrows_and_recover` and their `scoped_keys_*` siblings
 cover independent owners, snapshot
 revocation, weak ownership, rejection, hostile retirement, reentry, competing
-observer failures and recovery. The private terminal-counter row of
-`focus_traversal_matrix` proves identities cannot be reused.
+observer failures and recovery. The private terminal-counter test of
+`manager::tests` proves identities cannot be reused.
 `remove_manager_listener_after_failure`, `drop_second_subscription_after_failure`
 and `clear_global_keys_after_failure` in `tests/focus_retention.rs` pin the same cleanup
 policy for an individual subscription drop and the second subscription's
@@ -982,7 +982,7 @@ notifications stop after failure or during an outer unwind. Key dispatch uses
 registry identities and weak snapshots, so removing a still-owned handler
 prevents its invocation in the current turn. The protected current callback is
 retired separately after invocation. The existing
-`focus_failure_and_reentrancy_matrix` covers committed terminal state, independent
+`manager::tests` covers committed terminal state, independent
 capture retirement with each capture destroyed exactly once, reentrant close
 during key delivery, removed live handlers and subsequent healthy delivery. A
 destructor that panics while it is itself unwinding aborts, as in std, and has

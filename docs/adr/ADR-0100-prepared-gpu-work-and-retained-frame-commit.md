@@ -15,6 +15,7 @@
     distinction between GPU completion and surface present stand.
 - **Related:** ADR-0006 (record/replay), ADR-0068 (presentation disposition),
   ADR-0091 (UI runtime and GPU ownership).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -105,8 +106,8 @@ predicate used by the native recovery loop, independently of the driver callback
   baseline. Update architecture and supersession metadata when the implementation
   passes its behavior and recovery tests.
 
-The executable checks are `gradients_read_back_as_specified`,
-`painter_images_and_offscreen_results_read_back_as_specified`,
+The executable checks are `tests::gradient_blend_readback`,
+`painter::tests`,
 `prepared_quota_failure_and_retirement`,
 `an_invalid_target_promotes_to_full` and `every_failure_boundary_retires_its_ticket`.
 Private quota/fault seams exercise inaccessible failures; rendering assertions use

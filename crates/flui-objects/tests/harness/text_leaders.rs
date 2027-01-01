@@ -108,7 +108,8 @@ fn width(text: &str) -> f64 {
 ///
 /// Fails where the parts stand in the text's space and not the leader's, or the end of a wrapped
 /// range on the line after it.
-pub(super) fn harness_paragraph_publishes_a_range_with_its_parts() {
+#[test]
+fn harness_paragraph_publishes_a_range_with_its_parts() {
     let text = "alpha beta gamma";
     let width = width("alpha beta") + 1.0;
     for (range, stretches) in [(6..10, 1), (6..16, 2), (6..11, 1)] {
@@ -164,7 +165,8 @@ pub(super) fn harness_paragraph_publishes_a_range_with_its_parts() {
 /// leaves free covers no glyph of the range.
 ///
 /// Fails where an end takes the paragraph's direction, or that of the run on its other side.
-pub(super) fn harness_paragraph_ends_a_range_by_the_direction_of_its_runs() {
+#[test]
+fn harness_paragraph_ends_a_range_by_the_direction_of_its_runs() {
     let arabic = "سعر";
     let hebrew = "שלום";
     let number = format!("{arabic} 100");
@@ -236,7 +238,8 @@ pub(super) fn harness_paragraph_ends_a_range_by_the_direction_of_its_runs() {
 /// holds nothing is no place.
 ///
 /// Fails where a range is measured at the bytes it was given.
-pub(super) fn harness_paragraph_places_a_range_on_its_graphemes() {
+#[test]
+fn harness_paragraph_places_a_range_on_its_graphemes() {
     let family = "👨‍👩‍👧";
     let text = format!("a{family}b");
     let after = 1 + family.len();
@@ -267,7 +270,8 @@ pub(super) fn harness_paragraph_places_a_range_on_its_graphemes() {
 ///
 /// Fails where another overflow keeps the places of the one before, or a hidden range stands at
 /// the ellipsis.
-pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
+#[test]
+fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     let text = "alpha beta gamma";
     let words = [0..5, 6..10, 11..16];
     let links = [(); 3].map(|()| LayerLink::new());
@@ -378,7 +382,8 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
 ///
 /// Fails where a place that is nowhere ends the walk, an ellipsis beside a range counts as in it,
 /// or a paragraph that clips a text with a child publishes nothing.
-pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
+#[test]
+fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
     let link = LayerLink::new();
     let mut two = paragraph("alpha beta");
     let _ = two.set_leaders(&[
@@ -447,7 +452,8 @@ pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
 /// parts; a place that moves in the text gets new ones, and one no longer asked for goes.
 ///
 /// Fails where the parts are made anew each time, or a place keeps the ones of another range.
-pub(super) fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
+#[test]
+fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
     let link = LayerLink::new();
     let place = |range: Range<usize>| TextLeader::new(link, AnchoredText::Range(range));
     let mut text = paragraph("alpha beta");
@@ -509,7 +515,8 @@ pub(super) fn harness_paragraph_keeps_the_parts_a_layout_leaves_equal() {
 /// leader with the parts it has.
 ///
 /// Fails where the scroll is in the parts.
-pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
+#[test]
+fn harness_editable_moves_its_places_with_its_scroll() {
     let text = "one\ntwo\nthree\nfour\nfive";
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let mut field = RenderEditable::new(text, TextStyle::default(), LTR)
@@ -565,7 +572,8 @@ pub(super) fn harness_editable_moves_its_places_with_its_scroll() {
 /// thousand lines asks no more of the heap than a caret does, which is what any leader asks.
 ///
 /// Fails where a repaint computes a box: each box of a range is bytes of a `Vec`.
-pub(super) fn harness_text_measures_its_places_once_per_layout() {
+#[test]
+fn harness_text_measures_its_places_once_per_layout() {
     let text = "alpha beta\n".repeat(1000);
     let warm_repaint = |run: &mut FrameRun, repaint: fn(&mut FrameRun)| {
         for _ in 0..4 {

@@ -52,7 +52,8 @@ fn content(width: f64, height: f64) -> TreeNode {
 /// leaves unbounded, along the scroll axis or across it, that is the child's extent; the child is
 /// laid out unbounded along the scroll axis whatever the viewport is given there, and the offset
 /// is told what does not fit.
-pub(super) fn harness_single_child_viewport_takes_the_size_of_its_child() {
+#[test]
+fn harness_single_child_viewport_takes_the_size_of_its_child() {
     use AxisDirection::{LeftToRight, TopToBottom};
     const UNBOUNDED: f64 = f64::INFINITY;
 
@@ -207,7 +208,8 @@ fn clips(run: &FrameRun) -> Vec<Rect> {
 
 /// The content stands at its offset in each direction, follows a write of the position without
 /// being laid out again, and is painted clipped to the window and hit only inside it.
-pub(super) fn harness_single_child_viewport_scrolls_its_child() {
+#[test]
+fn harness_single_child_viewport_scrolls_its_child() {
     for direction in DIRECTIONS {
         let (position, writer) = ScrollPosition::with_writer(0.0);
         let mut run = scrolled(direction, &position);
@@ -255,7 +257,8 @@ pub(super) fn harness_single_child_viewport_scrolls_its_child() {
 }
 
 /// A new direction places the content along the new axis, and an equal one asks for nothing.
-pub(super) fn harness_single_child_viewport_turns_with_its_direction() {
+#[test]
+fn harness_single_child_viewport_turns_with_its_direction() {
     let position = ScrollPosition::fixed(30.0);
     let mut run = scrolled(AxisDirection::TopToBottom, &position);
     let (viewport, content) = (run.id("viewport"), run.id("content"));
@@ -276,7 +279,8 @@ pub(super) fn harness_single_child_viewport_turns_with_its_direction() {
 
 /// Content that fits is not clipped, and content that shrinks under the offset takes the offset
 /// back with it.
-pub(super) fn harness_single_child_viewport_follows_the_size_of_its_content() {
+#[test]
+fn harness_single_child_viewport_follows_the_size_of_its_content() {
     let position = ScrollPosition::fixed(150.0);
     let mut run = scrolled(AxisDirection::TopToBottom, &position);
     assert_eq!(
@@ -310,7 +314,8 @@ pub(super) fn harness_single_child_viewport_follows_the_size_of_its_content() {
 
 /// A layout over a stand-in for a child whose layout failed keeps the offset and what there is
 /// to scroll: the stand-in's extent is not the content's.
-pub(super) fn harness_single_child_viewport_keeps_its_offset_over_a_stand_in() {
+#[test]
+fn harness_single_child_viewport_keeps_its_offset_over_a_stand_in() {
     let position = ScrollPosition::fixed(150.0);
     let layouts = Arc::new(AtomicUsize::new(0));
     let fragile = box_node(PanicAfterNBoxLayouts {
@@ -347,7 +352,8 @@ pub(super) fn harness_single_child_viewport_keeps_its_offset_over_a_stand_in() {
 
 /// A window resized over a stand-in is as large as its constraints say where they leave no choice,
 /// and keeps the extent it had where the content decides it; neither moves the offset.
-pub(super) fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in() {
+#[test]
+fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in() {
     const NARROWER: f64 = 60.0;
     let tight = |height: f64| BoxConstraints::tight(Size::new(100.0, height));
     let loose = |height: f64| BoxConstraints::loose(Size::new(100.0, height));
@@ -395,7 +401,8 @@ pub(super) fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in
 
 /// A child whose layout failed is drawn at a size this viewport did not see, so the pass over its
 /// stand-in clips, though the content of the pass before it fitted.
-pub(super) fn harness_single_child_viewport_clips_over_a_stand_in() {
+#[test]
+fn harness_single_child_viewport_clips_over_a_stand_in() {
     let fitting = Size::new(100.0, 80.0);
     let layouts = Arc::new(AtomicUsize::new(0));
     let fragile = box_node(PanicAfterNBoxLayouts {
@@ -437,7 +444,8 @@ pub(super) fn harness_single_child_viewport_clips_over_a_stand_in() {
 
 /// The child's extent along the scroll axis is asked for with the viewport's extent across it,
 /// and its extent across it with none along it, as the layout gives it.
-pub(super) fn harness_single_child_viewport_asks_its_child_as_it_lays_it_out() {
+#[test]
+fn harness_single_child_viewport_asks_its_child_as_it_lays_it_out() {
     for (direction, width_at_50, height_at_50) in [
         // The ratio answers a bounded extent with twice or half of it, and an unbounded one with
         // its child's.
@@ -474,7 +482,8 @@ pub(super) fn harness_single_child_viewport_asks_its_child_as_it_lays_it_out() {
 
 /// Content past the edge of the window is published to semantics within the cache extent of a
 /// sliver viewport, and dropped beyond it.
-pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
+#[test]
+fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
     let row = |label: &'static str| {
         annotated(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
@@ -503,7 +512,8 @@ pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
 }
 
 /// The inspector shows the direction the viewport scrolls in and the offset type it reads.
-pub(super) fn harness_single_child_viewport_describes_its_configuration() {
+#[test]
+fn harness_single_child_viewport_describes_its_configuration() {
     let position = ScrollPosition::fixed(30.0);
     let run = scrolled(AxisDirection::LeftToRight, &position);
     let tree = run.render_snapshot();
@@ -555,7 +565,8 @@ pub(super) fn harness_single_child_viewport_describes_its_configuration() {
 /// +        self.wraps_first = wraps_first;
 /// +        RenderUpdateImpact::NONE
 /// ```
-pub(super) fn harness_single_child_viewport_wraps_its_child_before_it_scrolls() {
+#[test]
+fn harness_single_child_viewport_wraps_its_child_before_it_scrolls() {
     use AxisDirection::{LeftToRight, RightToLeft, TopToBottom};
     /// `along` the axis of `direction` and `across` it.
     fn sized(direction: AxisDirection, along: f64, across: f64) -> Size {

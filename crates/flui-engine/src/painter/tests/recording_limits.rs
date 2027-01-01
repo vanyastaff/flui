@@ -6,7 +6,8 @@ use flui_foundation::geometry::Rect;
 
 use super::{FramePainter, READBACK_FORMAT, pixel_at, test_device_and_queue};
 
-pub(super) fn cumulative_frame_submit_limit_survives_gpu_retirement() {
+#[test]
+fn cumulative_frame_submit_limit_survives_gpu_retirement() {
     let (device, queue) = test_device_and_queue();
     let domain = crate::device::domain::DeviceDomain::with_limits(
         Arc::clone(&device),
@@ -136,7 +137,8 @@ pub(super) fn recording_failure_case(
     );
 }
 
-pub(super) fn recording_quota_refuses_then_next_frame_renders() {
+#[test]
+fn recording_quota_refuses_then_next_frame_renders() {
     recording_quota_case(0, 0, |painter| {
         painter.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -144,7 +146,8 @@ pub(super) fn recording_quota_refuses_then_next_frame_renders() {
         );
     });
 }
-pub(super) fn recording_quota_is_shared_by_isolated_layers() {
+#[test]
+fn recording_quota_is_shared_by_isolated_layers() {
     recording_quota_case(1024 * 1024, 3, |painter| {
         use flui_painting::{paint::Paint, styling::Color};
         painter.draw_rect(
@@ -159,7 +162,8 @@ pub(super) fn recording_quota_is_shared_by_isolated_layers() {
         painter.restore_layer();
     });
 }
-pub(super) fn draws_that_are_mixed_charge_one_frame_budget() {
+#[test]
+fn draws_that_are_mixed_charge_one_frame_budget() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::{
         paint::{BlendMode, Image, ImageRepeat, Paint, Shader, TileMode},
@@ -343,7 +347,8 @@ pub(super) fn draws_that_are_mixed_charge_one_frame_budget() {
 /// src/painter.rs
 /// -        self.resources.reset_frame_work();
 /// ```
-pub(super) fn clip_and_effect_work_restart_each_frame() {
+#[test]
+fn clip_and_effect_work_restart_each_frame() {
     let (device, queue) = test_device_and_queue();
     let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
@@ -378,7 +383,8 @@ pub(super) fn clip_and_effect_work_restart_each_frame() {
     painter.finish_frame();
 }
 
-pub(super) fn foreground_filter_renders_within_recording_allowance() {
+#[test]
+fn foreground_filter_renders_within_recording_allowance() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
     let (target, view) = crate::tests::support::create_sampleable_target(

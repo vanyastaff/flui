@@ -1,6 +1,7 @@
 use super::*;
 
-pub(crate) fn closed_presentation_animation_cannot_wake_a_surviving_window() {
+#[test]
+fn closed_presentation_animation_cannot_wake_a_surviving_window() {
     use flui_animation::AnimationController;
     use flui_foundation::ManualClock;
     use std::time::Duration;
@@ -40,7 +41,8 @@ pub(crate) fn closed_presentation_animation_cannot_wake_a_surviving_window() {
     );
 }
 
-pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame() {
+#[test]
+fn starting_an_idle_presentation_animation_requests_its_first_frame() {
     use flui_animation::{Animation as _, AnimationController};
     use flui_foundation::ManualClock;
     use std::time::Duration;
@@ -88,7 +90,8 @@ pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame()
     );
 }
 
-pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_frame() {
+#[test]
+fn agent_playback_drives_independent_windows_and_one_paused_step_frame() {
     use flui_animation::{Animation as _, AnimationController};
     use flui_foundation::ManualClock;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
@@ -229,7 +232,8 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
 /// After a pause and a step, resuming the motion clock to normal speed wakes
 /// the window and produces the next frame, and the run advances again from
 /// where the step left it, at the raw time that passed since the resume.
-pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
+#[test]
+fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     use flui_animation::{Animation as _, AnimationController};
     use flui_foundation::ManualClock;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
@@ -303,7 +307,8 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     );
 }
 
-pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
+#[test]
+fn gated_presentations_hold_samples_then_catch_up_when_visible() {
     use flui_animation::{Animation as _, AnimationController, AnimationStatus};
     use flui_animation::{SpringDescription, SpringSimulation, Tolerance};
     use flui_foundation::ManualClock;
@@ -482,7 +487,8 @@ fn mount_root_on(clock: &flui_foundation::ManualClock) -> UiRuntime {
 /// | true  | false         | true          |
 /// | false | true          | true          |
 /// | true  | true          | true          |
-pub(crate) fn segment_runs_iff_woken_or_has_pending_work_over_the_full_table() {
+#[test]
+fn segment_runs_iff_woken_or_has_pending_work_over_the_full_table() {
     for (case, woken, attach_root, expect_segment_runs) in [
         ("neither", false, false, false),
         ("woken_only", true, false, true),
@@ -534,7 +540,8 @@ pub(crate) fn segment_runs_iff_woken_or_has_pending_work_over_the_full_table() {
 /// lifts the throttle and produces ALSO re-arms and wakes again in that
 /// SAME callback (the check runs after `poll()` already reset the latch),
 /// not on a SEPARATE, later callback.
-pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rearm() {
+#[test]
+fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rearm() {
     use std::time::Duration;
 
     use flui_animation::AnimationController;
@@ -609,7 +616,8 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
 /// pump again. Without the unconditional wake in
 /// `set_presentation_hidden`, this demand would strand: nothing
 /// self-wakes a loop blocked with nothing due.
-pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_exactly_once() {
+#[test]
+fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_exactly_once() {
     use flui_foundation::ManualClock;
     use std::time::Duration;
 
@@ -727,7 +735,8 @@ pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_
 /// already empty and carry no attribution at all. Drives the exact
 /// sequence the finding names: input -> `SurfaceLost` -> retry ->
 /// the presented frame still carries the original epoch.
-pub(crate) fn surface_lost_retry_preserves_the_original_input_epoch_for_the_presented_frame() {
+#[test]
+fn surface_lost_retry_preserves_the_original_input_epoch_for_the_presented_frame() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_down_event};
 
@@ -798,7 +807,8 @@ pub(crate) fn surface_lost_retry_preserves_the_original_input_epoch_for_the_pres
 /// A running animation does not keep a presentation at its in-flight limit pumping: the gated
 /// pump leaves no redraw owed, and the settlement that frees a place asks for the next frame
 /// (ADR-0305 §5).
-pub(crate) fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
+#[test]
+fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
     use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
     use flui_animation::AnimationController;
     use flui_foundation::{ManualClock, PresentationAddress};

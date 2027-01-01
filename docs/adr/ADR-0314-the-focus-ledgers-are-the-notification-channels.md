@@ -13,6 +13,7 @@
   (destructor containment at retirement),
   [ADR-0177](ADR-0177-controller-ordered-delivery.md) (the ordered-round shape the focus
   manager keeps; the channels are per-set ledgers inside that order)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -141,9 +142,9 @@ reentrant-queue drain.
 
 ## Verification and limits
 
-The `focus_traversal_matrix` row `focus_node_identity_exhaustion_preserves_notifications`
+The test `focus_node_identity_exhaustion_preserves_notifications`
 holds both endpoints' subscriptions (`held_listeners`) and pins independent
-delivery at a refused mint; `focus_failure_and_reentrancy_matrix` pins the
+delivery at a refused mint; `manager::tests` pins the
 failure-custody rows (node and manager origins, competing queued failures,
 listener replacement under a failed round, queue drops when the manager closes
 mid-drain, preservation of a caught failure across withdrawal);

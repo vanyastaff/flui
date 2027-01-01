@@ -266,6 +266,7 @@ mod tests {
         rows
     }
 
+    #[test]
     fn fast_with_a_diagnostic_line() {
         let mut text = TextContext::new(&FontCollection::new());
         let readout = readout(&mut text, 99.0, Some("present_p99=16ms"));
@@ -280,6 +281,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn middling_without_a_diagnostic_line() {
         let mut text = TextContext::new(&FontCollection::new());
         let readout = readout(&mut text, 42.0, None);
@@ -289,6 +291,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn slow_with_a_one_digit_fps() {
         let mut text = TextContext::new(&FontCollection::new());
         let readout = readout(&mut text, 5.0, Some("dropped=3"));
@@ -307,6 +310,7 @@ mod tests {
     /// its runs name that collection's faces and none of a second
     /// collection's. Fails if the readout is shaped through a context of its
     /// own, or its labels are left unshaped (no runs).
+    #[test]
     fn readout_is_shaped_over_the_given_collection() {
         fn blob_ids(runs: impl Iterator<Item = u64>) -> BTreeSet<u64> {
             runs.collect()
@@ -348,28 +352,5 @@ mod tests {
             }
         }
         assert_eq!(labels, 7);
-    }
-
-    /// The readout records the background and one paragraph per label, at
-    /// the label's offset and colour, for fast, middling and slow frames with
-    /// and without the diagnostic line; and it is shaped over the caller's
-    /// collection.
-    #[test]
-    fn performance_overlay_readout_rows() {
-        crate::table_test::run_table(
-            "performance_overlay_readout_rows",
-            &[
-                ("fast_with_a_diagnostic_line", fast_with_a_diagnostic_line),
-                (
-                    "middling_without_a_diagnostic_line",
-                    middling_without_a_diagnostic_line,
-                ),
-                ("slow_with_a_one_digit_fps", slow_with_a_one_digit_fps),
-                (
-                    "readout_is_shaped_over_the_given_collection",
-                    readout_is_shaped_over_the_given_collection,
-                ),
-            ],
-        );
     }
 }

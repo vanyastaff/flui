@@ -642,6 +642,7 @@ mod tests {
         Seen::Debugged(REDACTED_VALUE.to_owned())
     }
 
+    #[test]
     fn the_private_marker_wins_over_the_public_marker() {
         // `a.public.private` ends with `.private`, and only the trailing
         // segment is the marker; deny beats allow when both could match.
@@ -651,6 +652,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_dynamic_string_field_is_redacted_by_default() {
         let capture = behind_redaction(|| {
             tracing::info!(path = "/home/user/secret.txt", "asset loaded");
@@ -666,6 +668,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_public_marker_publishes_a_dynamic_field_verbatim() {
         let capture = behind_redaction(|| {
             tracing::info!(phase.public = "commit", detail.public = ?(1, 2), "ok");
@@ -685,6 +688,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_bridged_log_message_is_redacted_by_default() {
         // Writes the process-global `log` logger slot — the only unit test in
         // this crate that touches it (the `tests/` bridge scenarios each own a
@@ -732,6 +736,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_public_debug_value_is_rendered_once_with_no_private_sibling() {
         let renders = core::cell::Cell::new(0);
         let capture = behind_redaction(|| {
@@ -751,6 +756,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_public_debug_value_is_rendered_once_beside_a_private_one() {
         let renders = core::cell::Cell::new(0);
         let capture = behind_redaction(|| {
@@ -771,6 +777,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn event_enabled_redacts_private_fields_before_inner_layer_observes_them() {
         #[derive(Clone, Default)]
         struct EnabledInspectingSink {
@@ -805,39 +812,5 @@ mod tests {
             redacted(),
             "RedactLayer::event_enabled must not leak unredacted private fields to inner layers"
         );
-    }
-
-    #[test]
-    fn redaction_contract() {
-        crate::test_support::run_cases(&[
-            (
-                "the private marker wins over the public marker",
-                the_private_marker_wins_over_the_public_marker,
-            ),
-            (
-                "a dynamic string field is redacted by default",
-                a_dynamic_string_field_is_redacted_by_default,
-            ),
-            (
-                "a public marker publishes a dynamic field verbatim",
-                a_public_marker_publishes_a_dynamic_field_verbatim,
-            ),
-            (
-                "a bridged log message is redacted by default",
-                a_bridged_log_message_is_redacted_by_default,
-            ),
-            (
-                "a public Debug value is rendered once with no private sibling",
-                a_public_debug_value_is_rendered_once_with_no_private_sibling,
-            ),
-            (
-                "a public Debug value is rendered once beside a private one",
-                a_public_debug_value_is_rendered_once_beside_a_private_one,
-            ),
-            (
-                "event_enabled redacts private fields before inner layer observes them",
-                event_enabled_redacts_private_fields_before_inner_layer_observes_them,
-            ),
-        ]);
     }
 }

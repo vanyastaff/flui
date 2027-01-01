@@ -1217,6 +1217,7 @@ mod tests {
     assert_not_impl_any!(PostFrameHandle: Send, Sync);
     assert_not_impl_any!(crate::FrameCompletionFuture: Send, Sync);
 
+    #[test]
     fn post_frame_panic_restores_idle_and_later_scheduling_works() {
         let scheduler = UpdateScheduler::new();
         let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -1243,6 +1244,7 @@ mod tests {
         assert!(fired.get());
     }
 
+    #[test]
     fn post_frame_panic_preserves_uninvoked_mixed_tail_before_reentrant_work() {
         let scheduler = UpdateScheduler::new();
         let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -1304,6 +1306,7 @@ mod tests {
 
     /// Retirement drops queued owner-local callbacks once, unrun, keeps the
     /// first destructor panic, and closes the queue to later registrations.
+    #[test]
     fn retirement_destroys_failed_callback_tail_and_closes_the_queue() {
         struct Capture {
             drops: Rc<Cell<usize>>,
@@ -1351,26 +1354,5 @@ mod tests {
             "a refused frame must not revive retired callbacks"
         );
         assert_eq!(drops.get(), 2, "refusal destroys nothing twice");
-    }
-
-    #[test]
-    fn post_frame_panic_matrix() {
-        crate::table_test::run_table(
-            "post_frame_panic_matrix",
-            &[
-                (
-                    "post_frame_panic_restores_idle_and_later_scheduling_works",
-                    post_frame_panic_restores_idle_and_later_scheduling_works as fn(),
-                ),
-                (
-                    "post_frame_panic_preserves_uninvoked_mixed_tail_before_reentrant_work",
-                    post_frame_panic_preserves_uninvoked_mixed_tail_before_reentrant_work as fn(),
-                ),
-                (
-                    "retirement_destroys_failed_callback_tail_and_closes_the_queue",
-                    retirement_destroys_failed_callback_tail_and_closes_the_queue as fn(),
-                ),
-            ],
-        );
     }
 }

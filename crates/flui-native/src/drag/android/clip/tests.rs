@@ -40,6 +40,7 @@ fn identity_mime() -> String {
 /// FLUI's identity with its parameters and no length, any other media type
 /// as the bytes behind the clip's URI; an intent and a repeated type are not
 /// offered.
+#[test]
 fn a_description_offers_its_media_types() {
     let session = identity_mime();
     let types = [
@@ -82,6 +83,7 @@ fn a_description_offers_its_media_types() {
 /// bytes as the format they were announced as (an image as the bytes of its
 /// container, another type as raw bytes of its essence), and the session
 /// identity from its descriptor alone, with nothing read.
+#[test]
 fn a_read_of_the_held_clip_resolves_as_announced() {
     let offer = offered([
         "text/plain",
@@ -138,6 +140,7 @@ fn a_read_of_the_held_clip_resolves_as_announced() {
 /// let go of, the provider failed) is gone; a read within the view's count but
 /// past the limit once delivered is still too large; text that is not UTF-8
 /// does not decode.
+#[test]
 fn a_read_of_the_held_clip_is_held_to_its_limits() {
     let limit = |max_bytes| TransferLimits::default().with_max_bytes(max_bytes);
     let text = RepresentationDescriptor {
@@ -239,6 +242,7 @@ fn a_read_of_the_held_clip_is_held_to_its_limits() {
 
 /// Android has no drop effects: a drag from another app is a copy, and one
 /// this process started permits what its source advertised.
+#[test]
 fn a_foreign_drag_is_a_copy_and_ours_permits_what_it_advertised() {
     assert_eq!(incoming_allowed(None), TransferActions::COPY);
     assert_eq!(
@@ -250,6 +254,7 @@ fn a_foreign_drag_is_a_copy_and_ours_permits_what_it_advertised() {
 /// A FLUI drag carries its text and HTML in one item and each content URI in
 /// its own; a `file:` URI and bytes stay out, and the identity travels as a
 /// media type of the description alone.
+#[test]
 fn a_flui_drag_puts_what_a_clip_can_carry_in_its_clip() {
     let representations = [
         RepresentationDescriptor {
@@ -310,6 +315,7 @@ fn a_flui_drag_puts_what_a_clip_can_carry_in_its_clip() {
 /// The source hears a refused drag as cancelled, a drop on its own target as
 /// the action that target took or as cancelled when it did not get the data,
 /// and another app's drop as a copy when it may be one.
+#[test]
 fn the_source_learns_how_its_drag_ended() {
     let copy_move = TransferActions::COPY | TransferActions::MOVE;
     assert_eq!(source_end(false, None, copy_move), OsDragEnd::Cancelled);
@@ -386,6 +392,7 @@ impl TypeNames for Elements {
 /// over-long one among them left out and counted, a `null` skipped, and one
 /// element's local reference lives at a time, so the native frame stays
 /// bounded however many it named.
+#[test]
 fn a_drag_offers_no_more_types_than_every_host_reads() {
     use crate::drag::offers::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 
@@ -430,6 +437,7 @@ fn a_drag_offers_no_more_types_than_every_host_reads() {
 /// reads, refuses one past the request's limit with that size counted (the
 /// model reads it as `TooLarge`), and only then opens the stream, which
 /// still stops at the limit.
+#[test]
 fn a_dropped_uri_is_refused_on_its_stated_size_before_it_is_read() {
     let clip = crate::owner::android::java_host::java_source("dev.flui.platform.FluiClip");
     let at = |needle: &str| {
@@ -462,45 +470,4 @@ fn a_dropped_uri_is_refused_on_its_stated_size_before_it_is_read() {
         ),
         Err(TransferError::TooLarge { .. })
     ));
-}
-
-#[test]
-fn android_drag_mapping() {
-    crate::table_test::run_table(
-        "android_drag_mapping",
-        &[
-            (
-                "a_dropped_uri_is_refused_on_its_stated_size_before_it_is_read",
-                a_dropped_uri_is_refused_on_its_stated_size_before_it_is_read,
-            ),
-            (
-                "a_drag_offers_no_more_types_than_every_host_reads",
-                a_drag_offers_no_more_types_than_every_host_reads,
-            ),
-            (
-                "a_description_offers_its_media_types",
-                a_description_offers_its_media_types,
-            ),
-            (
-                "a_read_of_the_held_clip_resolves_as_announced",
-                a_read_of_the_held_clip_resolves_as_announced,
-            ),
-            (
-                "a_read_of_the_held_clip_is_held_to_its_limits",
-                a_read_of_the_held_clip_is_held_to_its_limits,
-            ),
-            (
-                "a_foreign_drag_is_a_copy_and_ours_permits_what_it_advertised",
-                a_foreign_drag_is_a_copy_and_ours_permits_what_it_advertised,
-            ),
-            (
-                "a_flui_drag_puts_what_a_clip_can_carry_in_its_clip",
-                a_flui_drag_puts_what_a_clip_can_carry_in_its_clip,
-            ),
-            (
-                "the_source_learns_how_its_drag_ended",
-                the_source_learns_how_its_drag_ended,
-            ),
-        ],
-    );
 }

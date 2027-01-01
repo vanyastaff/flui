@@ -46,7 +46,8 @@ fn size_in(video: RenderVideo, room: BoxConstraints) -> Size {
 
 /// The box has the proportion of the picture wherever its room lets it, before the size of the
 /// picture is known that of most films, and a size in any room.
-pub(super) fn harness_video_has_the_proportion_of_its_picture() {
+#[test]
+fn harness_video_has_the_proportion_of_its_picture() {
     assert_eq!(size_in(plain(), loose(200.0)), Size::new(200.0, 100.0));
     let low = BoxConstraints::new(0.0, 200.0, 0.0, 40.0);
     assert_eq!(size_in(plain(), low), Size::new(80.0, 40.0));
@@ -82,7 +83,8 @@ fn drawn(run: &FrameRun) -> Vec<(bool, Rect)> {
 }
 
 /// In a box of another proportion the picture is whole or fills it, and lies where it is told to.
-pub(super) fn harness_video_puts_its_picture_where_the_fit_says() {
+#[test]
+fn harness_video_puts_its_picture_where_the_fit_says() {
     let square = || BoxConstraints::tight(Size::new(100.0, 100.0));
     let stand_in = (false, Rect::from_xywh(0.0, 0.0, 100.0, 100.0));
     assert_eq!(
@@ -135,7 +137,8 @@ pub(super) fn harness_video_puts_its_picture_where_the_fit_says() {
 
 /// The stand-in takes a press and speaks until the user sees the picture, and the box is hit as a
 /// whole all the time.
-pub(super) fn harness_video_hides_its_stand_in_as_it_is_seen() {
+#[test]
+fn harness_video_hides_its_stand_in_as_it_is_seen() {
     let mut run = mounted(plain(), loose(200.0));
     let (id, ink) = (run.id("video"), run.id("ink"));
     let speaks = |run: &FrameRun| {

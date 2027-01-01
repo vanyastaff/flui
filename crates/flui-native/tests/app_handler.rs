@@ -19,6 +19,7 @@ use crate::hold::hold_for;
 
 /// `ready` runs once, with the owner capability, before anything else; its
 /// failure is `run`'s.
+#[test]
 fn ready_bootstraps_once_and_its_failure_is_runs() {
     let log = AppLog::new();
     let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
@@ -36,6 +37,7 @@ fn ready_bootstraps_once_and_its_failure_is_runs() {
 }
 
 /// The quit is heard once, however many times the platform quits.
+#[test]
 fn the_quit_is_heard_once() {
     let log = AppLog::new();
     let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
@@ -56,6 +58,7 @@ fn the_quit_is_heard_once() {
 /// +let Asked { after, .. } = self.question(<dyn AppHandler>::quit_asked);
 /// +let answer = Called::Returned(QuitAnswer::Quit);
 /// ```
+#[test]
 fn a_quit_the_user_asks_for_is_the_handlers_to_decide() {
     use flui_native::QuitAnswer::{KeepRunning, Quit};
     for (case, answer, panics) in [
@@ -94,6 +97,7 @@ fn a_quit_the_user_asks_for_is_the_handlers_to_decide() {
 }
 
 /// A reopen reaches the handler once per report.
+#[test]
 fn a_reopen_is_heard_once() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -104,6 +108,7 @@ fn a_reopen_is_heard_once() {
 }
 
 /// A session end asks the handler once per phase and returns its answer.
+#[test]
 fn a_session_end_returns_the_handlers_answer() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -121,6 +126,7 @@ fn a_session_end_returns_the_handlers_answer() {
 }
 
 /// A host notice reaches the handler once.
+#[test]
 fn a_host_notice_is_heard_once() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -134,6 +140,7 @@ fn a_host_notice_is_heard_once() {
 }
 
 /// The last window closing asks the exit policy once; consent quits.
+#[test]
 fn the_exit_policy_is_asked_when_the_last_window_closes() {
     let log = AppLog::new();
     log.answer_exit(true);
@@ -153,6 +160,7 @@ fn the_exit_policy_is_asked_when_the_last_window_closes() {
 /// An exit policy that panics is terminal (ADR-0258 §2): the host's own
 /// default is carried out first (the headless platform keeps running), then
 /// the panic resumes into the caller, and the policy is not asked again.
+#[test]
 fn a_panicking_exit_policy_is_terminal_after_the_hosts_answer() {
     let log = AppLog::new();
     log.answer_exit_with(|| panic!("the exit policy"));
@@ -180,6 +188,7 @@ fn a_panicking_exit_policy_is_terminal_after_the_hosts_answer() {
 /// terminal failure: its panic reaches the caller, the headless platform's
 /// Rust frame, as the same report's does delivered alone, and the run goes
 /// on (its quit raises nothing).
+#[test]
 fn a_panicking_report_after_a_session_end_answer_is_no_terminal_failure() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -207,6 +216,7 @@ fn a_panicking_report_after_a_session_end_answer_is_no_terminal_failure() {
 
 /// An exit policy that panics, then a handler's panic in the same call: the
 /// exit policy's panic is the first failure and the one that comes out.
+#[test]
 fn a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one() {
     let platform = HeadlessPlatform::new();
     let inside = platform.host_events();
@@ -234,6 +244,7 @@ fn a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one() {
 
 /// What the platform reports before `run` binds the handler, and while its
 /// bootstrap runs, waits and is heard after `ready`, once, in order.
+#[test]
 fn a_report_before_the_handler_is_heard_after_ready() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -263,6 +274,7 @@ fn a_report_before_the_handler_is_heard_after_ready() {
 
 /// A notice that panics is contained: the report queued behind it, which
 /// panics too, is still heard, and the caller gets the first panic.
+#[test]
 fn a_panicking_method_keeps_the_first_panic() {
     let platform = HeadlessPlatform::new();
     let events = platform.host_events();
@@ -292,6 +304,7 @@ fn a_panicking_method_keeps_the_first_panic() {
 
 /// The Win32 loop asks the wake deadline once per idle iteration, and a
 /// deadline that comes due wakes the loop with nothing else to do.
+#[test]
 #[cfg(target_os = "windows")]
 fn the_wake_deadline_is_asked_and_kept() {
     let log = AppLog::new();
@@ -330,6 +343,7 @@ fn the_wake_deadline_is_asked_and_kept() {
 /// A turn deadline asked with no window open gives the owner one turn at
 /// its instant, not before, asks no window for a frame and is not polled for:
 /// the loop asks again only once per idle iteration it wakes for.
+#[test]
 #[cfg(target_os = "windows")]
 fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
     let log = AppLog::new();
@@ -392,6 +406,7 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
 
 /// A turn deadline with a window open gives the owner its turn and asks the
 /// window for no frame: a deadline that is no frame deadline requests none.
+#[test]
 #[cfg(target_os = "windows")]
 fn a_turn_deadline_asks_no_window_for_a_frame() {
     use flui_testing::window_handler::HandlerCall;
@@ -445,6 +460,7 @@ fn a_turn_deadline_asks_no_window_for_a_frame() {
 /// A handler that keeps answering one turn deadline already past gets one
 /// owner turn for it, however often the loop looks: that turn served every
 /// deadline not later than its own time.
+#[test]
 fn a_past_turn_deadline_gives_one_turn() {
     let log = AppLog::new();
     let past = web_time::Instant::now();
@@ -468,6 +484,7 @@ fn a_past_turn_deadline_gives_one_turn() {
 /// The same on Win32: a turn deadline answered as one past instant for
 /// half a second gives the owner a bounded number of turns, not a loop that
 /// turns as fast as it can.
+#[test]
 #[cfg(target_os = "windows")]
 fn a_past_turn_deadline_does_not_spin_the_win32_loop() {
     let log = AppLog::new();
@@ -491,77 +508,5 @@ fn a_past_turn_deadline_does_not_spin_the_win32_loop() {
         turns.get() <= 3,
         "a served past instant gives no more turns: {} turns",
         turns.get()
-    );
-}
-
-#[test]
-fn app_handler_obligation_table() {
-    crate::run_table(
-        "app_handler_obligation_table",
-        &[
-            (
-                "ready bootstraps once and its failure is run's",
-                ready_bootstraps_once_and_its_failure_is_runs,
-            ),
-            ("the quit is heard once", the_quit_is_heard_once),
-            (
-                "a quit the user asks for is the handler's to decide",
-                a_quit_the_user_asks_for_is_the_handlers_to_decide,
-            ),
-            ("a reopen is heard once", a_reopen_is_heard_once),
-            (
-                "a session end returns the handler's answer",
-                a_session_end_returns_the_handlers_answer,
-            ),
-            ("a host notice is heard once", a_host_notice_is_heard_once),
-            (
-                "the exit policy is asked when the last window closes",
-                the_exit_policy_is_asked_when_the_last_window_closes,
-            ),
-            (
-                "a panicking exit policy is terminal after the host's answer",
-                a_panicking_exit_policy_is_terminal_after_the_hosts_answer,
-            ),
-            (
-                "a panicking report after a session end answer is no terminal failure",
-                a_panicking_report_after_a_session_end_answer_is_no_terminal_failure,
-            ),
-            (
-                "a parked exit policy panic comes out ahead of a later one",
-                a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one,
-            ),
-            (
-                "a report before the handler is heard after ready",
-                a_report_before_the_handler_is_heard_after_ready,
-            ),
-            (
-                "a panicking method keeps the first panic",
-                a_panicking_method_keeps_the_first_panic,
-            ),
-            (
-                "a past turn deadline gives one turn",
-                a_past_turn_deadline_gives_one_turn,
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "a past turn deadline does not spin the Win32 loop",
-                a_past_turn_deadline_does_not_spin_the_win32_loop,
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "the wake deadline is asked and kept",
-                the_wake_deadline_is_asked_and_kept,
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "a turn deadline gives the owner a turn with no window",
-                a_turn_deadline_gives_the_owner_a_turn_with_no_window,
-            ),
-            #[cfg(target_os = "windows")]
-            (
-                "a turn deadline asks no window for a frame",
-                a_turn_deadline_asks_no_window_for_a_frame,
-            ),
-        ],
     );
 }

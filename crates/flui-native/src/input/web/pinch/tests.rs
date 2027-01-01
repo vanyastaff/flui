@@ -40,6 +40,7 @@ fn wheel(ctrl: bool, dy: f64, millis: u64) -> WheelStep {
 /// A Control-held mouse detent is a scroll whatever the page zoom and wheel
 /// acceleration make of its CSS pixels; a pinch step stays a pinch on any
 /// display.
+#[test]
 fn a_mouse_detent_at_a_page_zoom_stays_a_scroll() {
     // Chromium's detent of 100 device pixels at 110% page zoom, as the
     // single-precision CSS pixels the page reads.
@@ -87,6 +88,7 @@ fn scale(route: WheelRoute) -> (GesturePhase, f64) {
     }
 }
 
+#[test]
 fn a_fractional_ctrl_wheel_starts_a_pinch_whose_factor_inverts_chromium() {
     let mut decoder = CtrlWheel::default();
     // Chromium encodes a pinch to 1.25× as -100·ln(1.25) pixels.
@@ -98,6 +100,7 @@ fn a_fractional_ctrl_wheel_starts_a_pinch_whose_factor_inverts_chromium() {
     assert!((factor - 0.5).abs() < 1e-12, "{factor}");
 }
 
+#[test]
 fn the_first_event_classifies_the_whole_sequence() {
     let mut decoder = CtrlWheel::default();
     // A Control-held mouse detent: whole pixels, so a scroll ...
@@ -126,6 +129,7 @@ fn the_first_event_classifies_the_whole_sequence() {
     assert_eq!(decoder.route(sideways), WheelRoute::Scroll);
 }
 
+#[test]
 fn a_pinch_ends_at_its_deadline_on_the_event_timeline() {
     let mut decoder = CtrlWheel::default();
     scale(decoder.route(wheel(true, -1.5, 10)));
@@ -152,6 +156,7 @@ fn a_pinch_ends_at_its_deadline_on_the_event_timeline() {
     );
 }
 
+#[test]
 fn a_step_within_the_gap_extends_the_deadline() {
     let mut decoder = CtrlWheel::default();
     scale(decoder.route(wheel(true, -1.5, 10)));
@@ -167,6 +172,7 @@ fn a_step_within_the_gap_extends_the_deadline() {
     );
 }
 
+#[test]
 fn a_wheel_without_control_ends_the_pinch_at_its_own_time() {
     let mut decoder = CtrlWheel::default();
     scale(decoder.route(wheel(true, -1.5, 10)));
@@ -176,6 +182,7 @@ fn a_wheel_without_control_ends_the_pinch_at_its_own_time() {
     assert_eq!(decoder.finish(at(50)), None);
 }
 
+#[test]
 fn a_refused_pinch_is_cancelled_and_its_sequence_left_to_the_browser() {
     let mut decoder = CtrlWheel::default();
     scale(decoder.route(wheel(true, -1.5, 10)));
@@ -192,6 +199,7 @@ fn a_refused_pinch_is_cancelled_and_its_sequence_left_to_the_browser() {
     assert_eq!(CtrlWheel::default().refuse(), None, "nothing to refuse");
 }
 
+#[test]
 fn webkit_gesture_events_become_per_step_scale_and_rotation() {
     let mut tracker = GestureTracker::default();
     let readings =
@@ -245,6 +253,7 @@ fn webkit_gesture_events_become_per_step_scale_and_rotation() {
 
 /// The readings through the shared accumulator: the PanZoom grammar a
 /// pinch decoded from wheel events reaches the application in.
+#[test]
 fn a_ctrl_wheel_pinch_assembles_into_one_pan_zoom_sequence() {
     let mut registry = ContactRegistry::new(NativeClock::epoch_only());
     let contact = NativeContact(1 << 32);
@@ -294,50 +303,5 @@ fn a_ctrl_wheel_pinch_assembles_into_one_pan_zoom_sequence() {
     assert_eq!(
         phases.last().map(|(_, time)| *time),
         at(20).checked_add(PINCH_GAP)
-    );
-}
-
-#[test]
-fn web_pinch_table() {
-    crate::table_test::run_table(
-        "web_pinch_table",
-        &[
-            (
-                "a_fractional_ctrl_wheel_starts_a_pinch_whose_factor_inverts_chromium",
-                a_fractional_ctrl_wheel_starts_a_pinch_whose_factor_inverts_chromium,
-            ),
-            (
-                "the_first_event_classifies_the_whole_sequence",
-                the_first_event_classifies_the_whole_sequence,
-            ),
-            (
-                "a_mouse_detent_at_a_page_zoom_stays_a_scroll",
-                a_mouse_detent_at_a_page_zoom_stays_a_scroll,
-            ),
-            (
-                "a_pinch_ends_at_its_deadline_on_the_event_timeline",
-                a_pinch_ends_at_its_deadline_on_the_event_timeline,
-            ),
-            (
-                "a_step_within_the_gap_extends_the_deadline",
-                a_step_within_the_gap_extends_the_deadline,
-            ),
-            (
-                "a_wheel_without_control_ends_the_pinch_at_its_own_time",
-                a_wheel_without_control_ends_the_pinch_at_its_own_time,
-            ),
-            (
-                "a_refused_pinch_is_cancelled_and_its_sequence_left_to_the_browser",
-                a_refused_pinch_is_cancelled_and_its_sequence_left_to_the_browser,
-            ),
-            (
-                "webkit_gesture_events_become_per_step_scale_and_rotation",
-                webkit_gesture_events_become_per_step_scale_and_rotation,
-            ),
-            (
-                "a_ctrl_wheel_pinch_assembles_into_one_pan_zoom_sequence",
-                a_ctrl_wheel_pinch_assembles_into_one_pan_zoom_sequence,
-            ),
-        ],
     );
 }

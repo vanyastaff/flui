@@ -4,6 +4,7 @@
 use flui_native::testing::HeadlessPlatform;
 use flui_native::{Platform, WindowInstallation};
 
+#[test]
 fn acknowledgement_and_cancellation_are_committed_before_notification() {
     Box::new(HeadlessPlatform::new())
         .run(crate::app::on_ready(|owner| {
@@ -31,22 +32,6 @@ fn acknowledgement_and_cancellation_are_committed_before_notification() {
 }
 
 #[test]
-fn window_installation_contract() {
-    crate::run_table(
-        "window_installation_contract",
-        &[
-            (
-                "acknowledgement_and_cancellation_are_committed_before_notification",
-                acknowledgement_and_cancellation_are_committed_before_notification as fn(),
-            ),
-            (
-                "failed_wake_does_not_undo_installation_acknowledgement",
-                failed_wake_does_not_undo_installation_acknowledgement as fn(),
-            ),
-        ],
-    );
-}
-
 fn failed_wake_does_not_undo_installation_acknowledgement() {
     let platform = HeadlessPlatform::new();
     let turns = platform.owner_turns();

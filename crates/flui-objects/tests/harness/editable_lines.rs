@@ -98,7 +98,8 @@ fn put_caret(run: &mut FrameRun, offset: usize) {
 /// A field is as tall as its text between its least and its most lines, room
 /// for one line at least; one that fills takes the height it is offered, and
 /// is as tall as its text where the offer has no end.
-pub(super) fn harness_editable_lines_bound_its_height() {
+#[test]
+fn harness_editable_lines_bound_its_height() {
     let line = line_height();
     let unbounded = f64::INFINITY;
     let above_two = (Bound::Excluded(2), Bound::Unbounded);
@@ -130,7 +131,8 @@ pub(super) fn harness_editable_lines_bound_its_height() {
 
 /// The height its lines count in is the text's own: a field whose text takes
 /// another size or another scale is as tall as that many of the new lines.
-pub(super) fn harness_editable_lines_count_in_the_height_of_its_text() {
+#[test]
+fn harness_editable_lines_count_in_the_height_of_its_text() {
     let mut run = laid_out(field("x", FieldLines::many(3..=3)), loose(f64::INFINITY));
     let root = run.root();
     let large = TextStyle::new().with_font_size(40.0);
@@ -156,7 +158,8 @@ pub(super) fn harness_editable_lines_count_in_the_height_of_its_text() {
 
 /// The text wraps at the field's width, and a caret after the spaces a
 /// wrapped line ends in stays inside the field.
-pub(super) fn harness_editable_lines_wrap_at_its_width() {
+#[test]
+fn harness_editable_lines_wrap_at_its_width() {
     let text = "wrapped words      end";
     let run = laid_out(
         field(text, FieldLines::many(..)),
@@ -178,7 +181,8 @@ pub(super) fn harness_editable_lines_wrap_at_its_width() {
 /// A field of many lines places its carets where a field of one line does,
 /// from the left edge on. Only that one keeps a caret after the spaces its
 /// text ends in, since it scrolls sideways to it.
-pub(super) fn harness_editable_lines_place_a_caret_as_one_line_does() {
+#[test]
+fn harness_editable_lines_place_a_caret_as_one_line_does() {
     let left = |text: &str, lines: FieldLines, offset: usize| {
         let run = laid_out(field(text, lines), loose(f64::INFINITY));
         read(&run, |editable| {
@@ -198,7 +202,8 @@ pub(super) fn harness_editable_lines_place_a_caret_as_one_line_does() {
 
 /// The frame that moves the caret paints it in view, scrolled by the least
 /// that shows its line; a caret that moves inside the view scrolls nothing.
-pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
+#[test]
+fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
     let text = numbered(10);
     let line = line_height();
     let (position, _writer) = ScrollPosition::with_writer(0.0);
@@ -253,7 +258,8 @@ pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
 
 /// A field that does not take input stays where it is when its text and its
 /// caret change, and scrolls to the caret once it does take input.
-pub(super) fn harness_editable_lines_stay_put_until_they_take_input() {
+#[test]
+fn harness_editable_lines_stay_put_until_they_take_input() {
     let text = numbered(10);
     let mut run = laid_out(
         field(&text, FieldLines::many(3..=3)).with_caret_byte_offset(text.len()),
@@ -288,7 +294,8 @@ pub(super) fn harness_editable_lines_stay_put_until_they_take_input() {
 /// A position someone else writes moves the text and every query with it,
 /// without a layout; the caret left behind stays there through a layout that
 /// did not move it and comes back when it moves.
-pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
+#[test]
+fn harness_editable_lines_follow_a_position_written_elsewhere() {
     let text = numbered(10);
     let line = line_height();
     let (position, writer) = ScrollPosition::with_writer(0.0);
@@ -336,7 +343,8 @@ pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
 /// A caret whose line only rounding leaves in view was scrolled out of it: a layout that moves
 /// neither the caret nor the text keeps the place, above the view and below it.
 /// One cut in half is in view, and comes in whole.
-pub(super) fn harness_editable_lines_keep_a_place_a_line_past_the_caret() {
+#[test]
+fn harness_editable_lines_keep_a_place_a_line_past_the_caret() {
     let text = numbered(10);
     let line = line_height();
     let sliver = 1e-3;
@@ -370,7 +378,8 @@ pub(super) fn harness_editable_lines_keep_a_place_a_line_past_the_caret() {
 
 /// A field that turns from one line to many while it is mounted follows the
 /// position it is given then, and lets go of it when it turns back.
-pub(super) fn harness_editable_lines_change_while_mounted() {
+#[test]
+fn harness_editable_lines_change_while_mounted() {
     let text = numbered(6);
     let line = line_height();
     let mut run = laid_out(field(&text, FieldLines::ONE), loose(f64::INFINITY));
@@ -419,7 +428,8 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
 
 /// A field moved in the tree with its state listens to its position where it
 /// stands, and a field that left the tree leaves nothing on it.
-pub(super) fn harness_editable_lines_listen_while_attached() {
+#[test]
+fn harness_editable_lines_listen_while_attached() {
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(
@@ -459,7 +469,8 @@ pub(super) fn harness_editable_lines_listen_while_attached() {
 /// Steps by line keep the x they set out from through a shorter line, treat a
 /// soft wrap as a line, stop at the first and the last one, and a page moves
 /// by what the field shows less a line.
-pub(super) fn harness_editable_lines_step_keeps_its_x() {
+#[test]
+fn harness_editable_lines_step_keeps_its_x() {
     let text = "a long first line\nab\na long third line";
     let unlaid = field(text, FieldLines::many(..));
     let first = TextPosition::downstream(0);
@@ -535,7 +546,8 @@ pub(super) fn harness_editable_lines_step_keeps_its_x() {
 
 /// A selection of everything highlights only the lines in view, and marks an
 /// empty line whose break it holds.
-pub(super) fn harness_editable_lines_highlight_what_is_in_view() {
+#[test]
+fn harness_editable_lines_highlight_what_is_in_view() {
     let text = format!("first\n\n{}", numbered(50));
     let line = line_height();
     let highlights = |scrolled: f64, selection: std::ops::Range<usize>| -> Vec<Rect> {
@@ -576,7 +588,8 @@ pub(super) fn harness_editable_lines_highlight_what_is_in_view() {
 
 /// The mark of a selected break follows its line's text: right of it where
 /// the text reads left to right, left of it where it reads right to left.
-pub(super) fn harness_editable_lines_mark_a_break_past_the_end_of_its_line() {
+#[test]
+fn harness_editable_lines_mark_a_break_past_the_end_of_its_line() {
     for (direction, text) in [
         (TextDirection::Ltr, "ab\ncd"),
         (TextDirection::Rtl, "\u{5d0}\u{5d1}\n\u{5d2}\u{5d3}"),
@@ -609,7 +622,8 @@ pub(super) fn harness_editable_lines_mark_a_break_past_the_end_of_its_line() {
 }
 
 /// A field taller than its text has nowhere to scroll.
-pub(super) fn harness_editable_lines_scroll_no_text_that_fits() {
+#[test]
+fn harness_editable_lines_scroll_no_text_that_fits() {
     let (position, _writer) = ScrollPosition::with_writer(0.0);
     let run = laid_out(
         field("one", FieldLines::ONE).with_lines(FieldLines::many(3..=3), Some(position.clone())),
@@ -622,7 +636,8 @@ pub(super) fn harness_editable_lines_scroll_no_text_that_fits() {
 /// The text wraps at the width the field gives it, and a layout, a dry one
 /// (which `laid_out` compares) and an intrinsic height agree on it to a
 /// fraction of a pixel.
-pub(super) fn harness_editable_lines_wrap_at_the_same_width_in_every_measurement() {
+#[test]
+fn harness_editable_lines_wrap_at_the_same_width_in_every_measurement() {
     let text = "wrapped words";
     let natural = laid_out(
         field(text, FieldLines::many(..)).without_force_line(),
@@ -651,7 +666,8 @@ pub(super) fn harness_editable_lines_wrap_at_the_same_width_in_every_measurement
 /// An edit that leaves the caret's offset where it was, as a forward delete
 /// does, and a caret that changes sides of a soft wrap bring a caret someone
 /// scrolled away from back into view.
-pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
+#[test]
+fn harness_editable_lines_show_a_caret_whose_offset_stands() {
     let text = numbered(10);
     let line = line_height();
     let changes: [fn(&mut RenderEditable) -> RenderUpdateImpact; 2] = [
@@ -679,7 +695,8 @@ pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
 /// A screen reader is told each line where the scrolled field paints it: as
 /// wide as its characters, as tall as its line, one below the other, and an empty
 /// line too, however many blocks the text is laid out in.
-pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
+#[test]
+fn harness_editable_lines_publish_each_line_where_it_is_painted() {
     let text = format!("{0}\n\n{0}\n", numbered(20));
     let line = line_height();
     let scrolled = 1.5 * line;
@@ -734,7 +751,8 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
 
 /// A line of more characters than a run may hold is told in as many runs as it takes,
 /// each full but the last, which holds the line's break; in a field of one line too.
-pub(super) fn harness_editable_lines_cut_a_long_line_into_runs() {
+#[test]
+fn harness_editable_lines_cut_a_long_line_into_runs() {
     let long = "a".repeat(2 * MAX_RUN_CHARACTERS + 88);
     let cases = [
         (
@@ -785,7 +803,8 @@ fn published(run: &FrameRun) -> TextContent {
 /// The runs of a field that was changed are those of a field made as it is now, whichever of its
 /// blocks kept theirs: an edit keeps all but the blocks it lays out again, and a width that wraps
 /// their lines elsewhere, another caret, alignment or direction keeps none.
-pub(super) fn harness_editable_lines_publish_what_a_new_field_would() {
+#[test]
+fn harness_editable_lines_publish_what_a_new_field_would() {
     type Change = Box<dyn FnOnce(&mut RenderEditable) -> RenderUpdateImpact>;
     /// How many of the published blocks are not ones published before.
     #[derive(Clone, Copy, Debug)]
@@ -935,7 +954,8 @@ fn painted_lines(run: &FrameRun) -> Vec<(String, f64, Color)> {
 
 /// A scrolled field paints the lines in view, each in its place, whichever part
 /// of a long text that is, and records no line far from them.
-pub(super) fn harness_editable_lines_paint_what_is_in_view() {
+#[test]
+fn harness_editable_lines_paint_what_is_in_view() {
     let text = numbered(300);
     let line = line_height();
     for first in [0, 100, 297] {
@@ -971,7 +991,8 @@ pub(super) fn harness_editable_lines_paint_what_is_in_view() {
 
 /// The words a checker found have a wavy line each, those out of view cost nothing, and the one
 /// being composed has the line of the composition alone.
-pub(super) fn harness_editable_lines_underline_the_misspelled_words_in_view() {
+#[test]
+fn harness_editable_lines_underline_the_misspelled_words_in_view() {
     let text = numbered(300);
     // "line" of every line, the last word of each being its number.
     let words: Rc<[Range<usize>]> = text
@@ -1021,7 +1042,8 @@ pub(super) fn harness_editable_lines_underline_the_misspelled_words_in_view() {
 
 /// A shorter text takes the caret and the selection back inside it, in a field of one
 /// line and of many.
-pub(super) fn harness_editable_lines_keep_the_selection_inside_a_shorter_text() {
+#[test]
+fn harness_editable_lines_keep_the_selection_inside_a_shorter_text() {
     for lines in [FieldLines::ONE, FieldLines::many(..)] {
         let mut editable = field("one\u{a0}two three", lines)
             .with_caret_byte_offset(14)
@@ -1038,7 +1060,8 @@ pub(super) fn harness_editable_lines_keep_the_selection_inside_a_shorter_text() 
 
 /// A field of many lines takes each setting as a field of one does, and keeps
 /// them all, the alignment too, when it changes from one line to many and back.
-pub(super) fn harness_editable_lines_take_the_settings_of_one_line() {
+#[test]
+fn harness_editable_lines_take_the_settings_of_one_line() {
     type Change = fn(&mut RenderEditable) -> RenderUpdateImpact;
     let red = Color::rgb(200, 0, 0);
     let changes: [(&str, Change); 5] = [

@@ -1413,7 +1413,7 @@ queries. The file header lists a per-type coverage map, which
 [manifest of the exported render types](../crates/flui-objects/tests/render_object_harness.rs);
 `catalog_covers_every_render_object_name` fails CI if any type is not named, as a
 whole identifier in code (a comment does not count, a string does), in a row (a
-column-0 `fn harness_*` under any visibility, with no attribute over it and no
+column-0 `fn harness_*` under any visibility, with no attribute over it but `#[test]` and no
 block comment opened above it) of that file or of a family file under
 `tests/harness/` that its `FAMILY_FILES` lists and that it mounts. The guard reads
 text, and those files keep to its limits: a row or mount line written at column 0

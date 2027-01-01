@@ -19,8 +19,7 @@
 //! child that ran no test, or passed without reaching the body, is a failure.
 //!
 //! A test with several children names each with [`Child::case`], or runs a table of them with
-//! [`Child::rows`]. A child may have children, and [`part`] names a part of the test that runs in
-//! the test's own process but holds children.
+//! [`Child::rows`]. A child may have children.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -80,7 +79,7 @@ pub fn of_this_test() -> Child {
 
 /// Runs `body` here, as the part `name` of the test: the children inside it are told apart from
 /// those of other parts, and the child of another part skips it.
-pub fn part(name: &str, body: impl FnOnce()) {
+fn part(name: &str, body: impl FnOnce()) {
     let place = Place::of(name);
     if !matches!(place.role(), Role::Elsewhere) {
         place.enter(body);

@@ -531,6 +531,7 @@ mod tests {
         notice(runtime(1), queued).merge_pending_state(&notice(runtime(1), next))
     }
 
+    #[test]
     fn the_same_pressure_level_queued_twice_folds_into_one() {
         assert!(folds(
             HostNotice::MemoryPressure(Critical),
@@ -542,6 +543,7 @@ mod tests {
         ));
     }
 
+    #[test]
     fn different_levels_and_other_notices_each_stay() {
         assert!(!folds(
             HostNotice::MemoryPressure(Moderate),
@@ -554,6 +556,7 @@ mod tests {
         assert!(!folds(HostNotice::Wake, HostNotice::Wake));
     }
 
+    #[test]
     fn a_pressure_notice_for_another_runtime_stays() {
         let mut queued = notice(runtime(1), HostNotice::MemoryPressure(Critical));
         assert!(
@@ -564,6 +567,7 @@ mod tests {
     /// Each accepted preference revision is its own delivery: a queued one is
     /// never folded into the next, whatever the next carries, so no input
     /// queued between them can run under values that were not accepted before it.
+    #[test]
     fn two_preference_deliveries_for_one_runtime_never_merge() {
         let origin = Rc::new(());
         let delivery = |revision, scale: f64| {
@@ -594,30 +598,5 @@ mod tests {
                 "{label}: the second delivery was folded into the first"
             );
         }
-    }
-
-    #[test]
-    fn queued_work_merging() {
-        crate::table_test::run_table(
-            "queued_work_merging",
-            &[
-                (
-                    "two_preference_deliveries_for_one_runtime_never_merge",
-                    two_preference_deliveries_for_one_runtime_never_merge as fn(),
-                ),
-                (
-                    "the_same_pressure_level_queued_twice_folds_into_one",
-                    the_same_pressure_level_queued_twice_folds_into_one as fn(),
-                ),
-                (
-                    "different_levels_and_other_notices_each_stay",
-                    different_levels_and_other_notices_each_stay as fn(),
-                ),
-                (
-                    "a_pressure_notice_for_another_runtime_stays",
-                    a_pressure_notice_for_another_runtime_stays as fn(),
-                ),
-            ],
-        );
     }
 }

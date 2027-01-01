@@ -16,7 +16,7 @@
 - **Revised:** 2026-11-20 — §7 gains the recording rows and `replay_recording`: each kind the
   native journal records beside input is a row of the table, delivered through the journaled
   delivery code and replayed on the headless host
-  ([ADR-0390](ADR-0390-a-page-journals-its-native-layer-as-a-native-host-does.md)).
+  ([ADR-0390](ADR-0390-a-page-journals-its-native-layer-as-a-native-host-does.md)); 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -233,7 +233,7 @@ vocabulary evolves without a wire freeze, at the cost of a DTO layer kept in ste
   and the per-OS equivalents, run on Linux CI over pure decoders.
 - `assert_backend_conforms` runs in CI for the headless backend and for the shared decoders
   each of Win32, AppKit, UIKit, Android and the web feeds, with that backend's clock shape,
-  contact kinds and availability table (`every_backend_passes_the_conformance_table` in
+  contact kinds and availability table (`tests/backend_conformance.rs` in
   `flui-native`); each row also fails against a backend broken for it
   (`each_conformance_row_fails_against_a_broken_backend`). The IME rows drive each input method
   path's client through `flui_native::text::conformance`, and every backend either holds them or

@@ -58,7 +58,8 @@ impl StatelessView for PanickingKeyReader {
 /// actually exercises the addressed lookup: reverting the `Pointer`
 /// arm to `self.presentations.primary()` makes this fail (B's count
 /// stays `0`, A's becomes `1`).
-pub(crate) fn input_stamped_for_b_never_reaches_as_arena() {
+#[test]
+fn input_stamped_for_b_never_reaches_as_arena() {
     let mut ui_runtime = UiRuntime::for_test();
     let a_id = ui_runtime.presentation_id();
     let b_id = ui_runtime.install_second_presentation_for_test();
@@ -92,7 +93,8 @@ pub(crate) fn input_stamped_for_b_never_reaches_as_arena() {
     );
 }
 
-pub(crate) fn panicking_keyboard_dispatch_keeps_priority_over_a_panicking_wake() {
+#[test]
+fn panicking_keyboard_dispatch_keeps_priority_over_a_panicking_wake() {
     let panic_on_wake = Arc::new(AtomicBool::new(false));
     let wake_attempts = Arc::new(AtomicUsize::new(0));
     let wake_gate = Arc::clone(&panic_on_wake);
@@ -274,7 +276,8 @@ fn commit_and_count_open_routes(ui_runtime: &UiRuntime, id: PresentationId) -> u
 /// A Down held before the first commit, then a focus loss before its Up:
 /// the Up goes to whichever window took focus, so replaying the Down at
 /// commit would open a route nothing ever closes.
-pub(crate) fn focus_loss_drops_a_held_open_contact_before_it_replays() {
+#[test]
+fn focus_loss_drops_a_held_open_contact_before_it_replays() {
     let (ui_runtime, id, log) = listener_ui_runtime(true);
     press_held(&ui_runtime, id);
     ui_runtime.update_window_focus(id, false);
@@ -318,7 +321,8 @@ fn mouse_hover() -> (
 /// -            .borrow_mut()
 /// -            .drop_window_hovers();
 /// ```
-pub(crate) fn a_leave_of_the_window_drops_its_held_hover() {
+#[test]
+fn a_leave_of_the_window_drops_its_held_hover() {
     let (ui_runtime, id, _log) = listener_ui_runtime(true);
     let presentation = ui_runtime.presentations.get(id).expect("installed");
     let (hover, pointer) = mouse_hover();
@@ -339,7 +343,8 @@ pub(crate) fn a_leave_of_the_window_drops_its_held_hover() {
 
 /// A hover an embedded surface reported before the first commit is held,
 /// then replays to that surface: the window's own hover stays untouched.
-pub(crate) fn a_held_embedded_hover_replays_to_its_surface() {
+#[test]
+fn a_held_embedded_hover_replays_to_its_surface() {
     let (ui_runtime, id, _log) = listener_ui_runtime(true);
     let presentation = ui_runtime.presentations.get(id).expect("installed");
     let root = ui_runtime
@@ -372,7 +377,8 @@ pub(crate) fn a_held_embedded_hover_replays_to_its_surface() {
 
 /// A host pause (the app is backgrounded mid-touch) cancels the same way:
 /// the held Down is gone once the app resumes and commits.
-pub(crate) fn host_pause_drops_a_held_open_contact_before_it_replays() {
+#[test]
+fn host_pause_drops_a_held_open_contact_before_it_replays() {
     let (ui_runtime, id, log) = listener_ui_runtime(true);
     press_held(&ui_runtime, id);
     ui_runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Paused);
@@ -388,7 +394,8 @@ pub(crate) fn host_pause_drops_a_held_open_contact_before_it_replays() {
 
 /// A tap that completed before the window lost focus is the user's
 /// finished input: it still replays, Down and Up, at commit.
-pub(crate) fn focus_loss_keeps_a_held_complete_tap_for_replay() {
+#[test]
+fn focus_loss_keeps_a_held_complete_tap_for_replay() {
     let (ui_runtime, id, log) = listener_ui_runtime(true);
     press_held(&ui_runtime, id);
     release(&ui_runtime, id);
@@ -401,7 +408,8 @@ pub(crate) fn focus_loss_keeps_a_held_complete_tap_for_replay() {
 /// A touch already routed when the host pauses the app (backgrounded
 /// mid-touch) is cancelled through its route: the widget sees a Cancel, and
 /// no route survives to the resume.
-pub(crate) fn host_pause_cancels_a_routed_contact_with_a_delivered_cancel() {
+#[test]
+fn host_pause_cancels_a_routed_contact_with_a_delivered_cancel() {
     let (ui_runtime, id, log) = listener_ui_runtime(false);
     press(&ui_runtime, id);
     let gestures = || {
@@ -486,7 +494,8 @@ fn key(code: Code, key: Key, state: KeyState) -> PlatformInput {
 /// The mouse's back button (X1) reaches the focused node as a
 /// `BrowserBack` press and release, without a physical key code, and it is a
 /// pointer press: it does not make focus visible.
-pub(crate) fn the_back_button_is_a_back_key() {
+#[test]
+fn the_back_button_is_a_back_key() {
     let (ui_runtime, id, node, log) = keyboard_ui_runtime();
     mouse_button(
         &ui_runtime,
@@ -523,7 +532,8 @@ pub(crate) fn the_back_button_is_a_back_key() {
 /// The back button is its own held key: releasing it does not end a held
 /// keyboard `BrowserBack` key, whose repeats keep reaching the node — also
 /// when the platform could not place that key physically.
-pub(crate) fn the_back_button_is_held_apart_from_the_back_key() {
+#[test]
+fn the_back_button_is_held_apart_from_the_back_key() {
     for code in [Code::BrowserBack, Code::Unidentified] {
         let (ui_runtime, id, _node, log) = keyboard_ui_runtime();
         let back = Key::Named(NamedKey::BrowserBack);
@@ -554,7 +564,8 @@ pub(crate) fn the_back_button_is_held_apart_from_the_back_key() {
 }
 
 /// A pointer press hides the focus a key showed.
-pub(crate) fn a_pointer_press_hides_keyboard_focus() {
+#[test]
+fn a_pointer_press_hides_keyboard_focus() {
     let (ui_runtime, id, node, _log) = keyboard_ui_runtime();
     deliver(
         &ui_runtime,
@@ -577,7 +588,8 @@ pub(crate) fn a_pointer_press_hides_keyboard_focus() {
 
 /// A window that loses activation forgets its held keys: their repeats and
 /// release after it returns went to another window first, and reach nothing.
-pub(crate) fn deactivation_forgets_held_keys() {
+#[test]
+fn deactivation_forgets_held_keys() {
     held_enter_after(|ui_runtime, id| {
         ui_runtime.update_window_focus(id, false);
         ui_runtime.update_window_focus(id, true);
@@ -585,7 +597,8 @@ pub(crate) fn deactivation_forgets_held_keys() {
 }
 
 /// The same, when the host reports the loss as a whole-window snapshot.
-pub(crate) fn an_unfocused_snapshot_forgets_held_keys() {
+#[test]
+fn an_unfocused_snapshot_forgets_held_keys() {
     held_enter_after(|ui_runtime, id| {
         let running = flui_platform::WindowExecutionState::Running;
         ui_runtime.synchronize_window_snapshot(id, running, false, true);
@@ -594,7 +607,8 @@ pub(crate) fn an_unfocused_snapshot_forgets_held_keys() {
 }
 
 /// The same, when a sibling window gaining focus takes it (`update_window_focus`).
-pub(crate) fn a_sibling_gaining_focus_forgets_held_keys() {
+#[test]
+fn a_sibling_gaining_focus_forgets_held_keys() {
     held_enter_after(|ui_runtime, id| {
         let sibling = ui_runtime.install_second_presentation_for_test();
         ui_runtime.update_window_focus(sibling, true);
@@ -603,7 +617,8 @@ pub(crate) fn a_sibling_gaining_focus_forgets_held_keys() {
 }
 
 /// The same, when the sibling's gain arrives as a window snapshot.
-pub(crate) fn a_sibling_snapshot_forgets_held_keys() {
+#[test]
+fn a_sibling_snapshot_forgets_held_keys() {
     held_enter_after(|ui_runtime, id| {
         let sibling = ui_runtime.install_second_presentation_for_test();
         let running = flui_platform::WindowExecutionState::Running;
@@ -615,7 +630,8 @@ pub(crate) fn a_sibling_snapshot_forgets_held_keys() {
 /// A key-cancel handler that panics while a window loses activation, alone or
 /// to a sibling, still leaves every window's focus and lifecycle updated: the
 /// panic reaches the caller after the pass, not halfway through it.
-pub(crate) fn a_panicking_key_cancel_still_moves_window_focus() {
+#[test]
+fn a_panicking_key_cancel_still_moves_window_focus() {
     for to_sibling in [false, true] {
         let (mut ui_runtime, id, node, _log) = keyboard_ui_runtime();
         let _cancel = node.register_on_key_cancel(Rc::new(|_| panic!("key cancel handler")));
@@ -678,7 +694,8 @@ pub(crate) fn a_panicking_key_cancel_still_moves_window_focus() {
 /// observer fails at `Hidden`. The failure is A's change's, so hiding A
 /// resumes it; it is not reported against A as a sibling of B's pass
 /// (ADR-0345 §2).
-pub(crate) fn a_windows_failure_in_a_pass_nested_in_its_own_stays_its_own() {
+#[test]
+fn a_windows_failure_in_a_pass_nested_in_its_own_stays_its_own() {
     let (mut ui_runtime, id, node, _log) = keyboard_ui_runtime();
     let sibling = ui_runtime.install_second_presentation_for_test();
     deliver(
@@ -744,7 +761,8 @@ pub(crate) fn a_windows_failure_in_a_pass_nested_in_its_own_stays_its_own() {
 /// handler fails; the handler of that report focuses window C, which takes
 /// the focus from B, whose observer fails at `Inactive`. Both failures are
 /// reported against their own windows (ADR-0345 §2).
-pub(crate) fn a_report_handler_that_changes_a_window_starts_its_own_pass() {
+#[test]
+fn a_report_handler_that_changes_a_window_starts_its_own_pass() {
     let (mut ui_runtime, a, node, _log) = keyboard_ui_runtime();
     let b = ui_runtime.install_second_presentation_for_test();
     let c = ui_runtime.install_second_presentation_for_test();

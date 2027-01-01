@@ -167,6 +167,7 @@ impl Rig {
     }
 }
 
+#[test]
 fn a_change_on_the_thread_reaches_the_next_snapshot_and_wakes_the_owner() {
     let rig = rig(vec![view(1)]);
     let first = rig.displays.snapshot().expect("the first snapshot");
@@ -189,6 +190,7 @@ fn a_change_on_the_thread_reaches_the_next_snapshot_and_wakes_the_owner() {
     );
 }
 
+#[test]
 fn stopping_joins_the_thread_and_closes_the_connection_before_returning() {
     let mut rig = rig(vec![view(1)]);
     assert!(!rig.closed.load(Ordering::SeqCst));
@@ -199,6 +201,7 @@ fn stopping_joins_the_thread_and_closes_the_connection_before_returning() {
     );
 }
 
+#[test]
 fn a_failed_session_is_reported_by_the_snapshot_and_wakes_the_owner() {
     let mut rig = rig(vec![view(1)]);
     rig.displays.snapshot().expect("snapshot while healthy");
@@ -227,6 +230,7 @@ fn a_failed_session_is_reported_by_the_snapshot_and_wakes_the_owner() {
     drop(again);
 }
 
+#[test]
 fn a_panicking_session_is_contained_and_reported() {
     let mut rig = rig(vec![view(1)]);
     rig.run(Action::Panic);
@@ -240,6 +244,7 @@ fn a_panicking_session_is_contained_and_reported() {
     drop(rig.watcher.take());
 }
 
+#[test]
 fn a_change_after_the_owner_closed_wakes_nobody() {
     let rig = rig(vec![view(1)]);
     let before = rig.displays.snapshot().expect("snapshot");
@@ -260,6 +265,7 @@ fn a_change_after_the_owner_closed_wakes_nobody() {
     );
 }
 
+#[test]
 fn a_change_after_the_owner_signal_is_gone_is_harmless() {
     let Rig {
         displays,
@@ -283,6 +289,7 @@ fn a_change_after_the_owner_signal_is_gone_is_harmless() {
     drop(watcher);
 }
 
+#[test]
 fn a_window_finds_its_display_by_native_number_in_the_published_snapshot() {
     let rig = rig(vec![view(1), view(2)]);
     // Nothing is published before the first snapshot.
@@ -304,6 +311,7 @@ fn a_window_finds_its_display_by_native_number_in_the_published_snapshot() {
     assert_eq!(rig.displays.display_of_native(Protocol::Wayland, 101), None);
 }
 
+#[test]
 fn a_window_on_an_output_the_snapshot_lacks_asks_for_one_fresh_sample() {
     let rig = rig(vec![view(1)]);
     let first = rig.displays.snapshot().expect("snapshot");
@@ -355,6 +363,7 @@ impl Session for Flood {
 /// A peer that sends without end never holds the display thread: steps
 /// that come back without waiting on the stop still end at the stop, which
 /// the thread looks at between them.
+#[test]
 fn a_session_that_never_waits_still_stops() {
     let flood = Duration::from_secs(10);
     let signal = OwnerSignal::new(Arc::new(|| Ok(())));
@@ -378,6 +387,7 @@ fn a_session_that_never_waits_still_stops() {
     );
 }
 
+#[test]
 fn a_watcher_whose_thread_has_ended_reports_it_finished() {
     let rig = rig(vec![view(1)]);
     let watcher = rig.watcher.as_ref().expect("a watcher");
@@ -386,53 +396,4 @@ fn a_watcher_whose_thread_has_ended_reports_it_finished() {
     wait_for("the thread to end", || {
         rig.watcher.as_ref().is_some_and(DisplayWatcher::finished)
     });
-}
-
-#[test]
-fn display_thread_contract() {
-    crate::table_test::run_table(
-        "display_thread_contract",
-        &[
-            (
-                "a_change_on_the_thread_reaches_the_next_snapshot_and_wakes_the_owner",
-                a_change_on_the_thread_reaches_the_next_snapshot_and_wakes_the_owner as fn(),
-            ),
-            (
-                "stopping_joins_the_thread_and_closes_the_connection_before_returning",
-                stopping_joins_the_thread_and_closes_the_connection_before_returning,
-            ),
-            (
-                "a_failed_session_is_reported_by_the_snapshot_and_wakes_the_owner",
-                a_failed_session_is_reported_by_the_snapshot_and_wakes_the_owner,
-            ),
-            (
-                "a_panicking_session_is_contained_and_reported",
-                a_panicking_session_is_contained_and_reported,
-            ),
-            (
-                "a_change_after_the_owner_closed_wakes_nobody",
-                a_change_after_the_owner_closed_wakes_nobody,
-            ),
-            (
-                "a_change_after_the_owner_signal_is_gone_is_harmless",
-                a_change_after_the_owner_signal_is_gone_is_harmless,
-            ),
-            (
-                "a_window_finds_its_display_by_native_number_in_the_published_snapshot",
-                a_window_finds_its_display_by_native_number_in_the_published_snapshot,
-            ),
-            (
-                "a_watcher_whose_thread_has_ended_reports_it_finished",
-                a_watcher_whose_thread_has_ended_reports_it_finished,
-            ),
-            (
-                "a_session_that_never_waits_still_stops",
-                a_session_that_never_waits_still_stops,
-            ),
-            (
-                "a_window_on_an_output_the_snapshot_lacks_asks_for_one_fresh_sample",
-                a_window_on_an_output_the_snapshot_lacks_asks_for_one_fresh_sample,
-            ),
-        ],
-    );
 }

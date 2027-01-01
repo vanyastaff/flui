@@ -1730,15 +1730,21 @@ jobs:
       # through the real walk.
       - name: cargo miri test (layout lease)
         run: cargo +nightly miri test -p flui-rendering --lib --locked lease_
-      - name: cargo miri test (layout_failure_matrix)
-        run: cargo +nightly miri test -p flui-rendering --features testing --test rendering_it --locked layout_failure_matrix
+      - name: cargo miri test (layout failures)
+        run: >-
+          cargo +nightly miri test -p flui-rendering --features testing --test rendering_it --locked --
+          layout_poison:: layout_cycle_guard:: sliver_geometry_validation::
+          layout_dirty_root::descendant_err cross_protocol_layout::cross_protocol_layout_sliver_child
 
       # Public GlobalKey behavior (ADR-0050): state migration, duplicate-parent
       # grafting and frame-boundary diagnostics run a real `ElementTree` through
       # `BuildOwner::finalize_tree`. No `unsafe` of its own — the point is the
       # slab-backed element arena and the reborrow chains it drives underneath.
-      - name: cargo miri test (global_key_contract_matrix)
-        run: cargo +nightly miri test -p flui-view --features testing --test view_it --locked global_key_contract_matrix
+      - name: cargo miri test (GlobalKey)
+        run: >-
+          cargo +nightly miri test -p flui-view --features testing --test view_it --locked --
+          global_key::global_key_state_migrates global_key_duplication::a_second_parent_grafts
+          global_key_duplication::two_parents_declaring_one_key global_key_reparent::
 
       # The surface-ownership drop order (ADR-0063, issue #1043): a generic
       # `SurfaceLease` fixture observes the surface dropping before its target.

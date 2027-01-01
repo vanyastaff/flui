@@ -1549,7 +1549,8 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
 
 /// Child isolation makes accidental double-panic or reentry deadlock a bounded
 /// failure rather than terminating or hanging the full isolation matrix.
-pub(crate) fn presentation_close_retirement_failures_preserve_focus_ime_and_siblings() {
+#[test]
+fn presentation_close_retirement_failures_preserve_focus_ime_and_siblings() {
     child::of_this_test().each(
         &[
             "healthy",
@@ -1590,7 +1591,8 @@ pub(crate) fn presentation_close_retirement_failures_preserve_focus_ime_and_sibl
 /// produced `LayerTree`), never a rebuild/flush count — B's own
 /// render output, not merely whether B ran, must be byte-for-byte
 /// unaffected by A closing.
-pub(crate) fn closing_presentation_a_leaves_sibling_layer_tree_identical() {
+#[test]
+fn closing_presentation_a_leaves_sibling_layer_tree_identical() {
     let mut ui_runtime = UiRuntime::for_test();
     let a_id = ui_runtime.presentation_id();
     let b_id = ui_runtime.install_second_presentation_for_test();

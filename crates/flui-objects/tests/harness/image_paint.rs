@@ -22,7 +22,8 @@ use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
 /// finite size under unbounded constraints, whether it reserves no space (what the `Image`
 /// widget mounts while its provider loads), reserves its natural size, has one extent forced,
 /// or has a scale small enough that its natural size passes `f64::MAX`.
-pub(super) fn harness_image_intrinsics_are_finite_before_the_image_resolves() {
+#[test]
+fn harness_image_intrinsics_are_finite_before_the_image_resolves() {
     let placement = ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER);
     let unbounded = BoxConstraints::new(0.0, f64::INFINITY, 0.0, f64::INFINITY);
     let placeholder = || RenderImage::new(Size::ZERO, placement);
@@ -102,7 +103,8 @@ pub(super) fn harness_image_intrinsics_are_finite_before_the_image_resolves() {
 /// The colour, its blend mode, the inversion and the opacity each mark paint and nothing else when they
 /// change, and nothing when set to the value already held: the opacity compares after it is
 /// clamped, so an out-of-range or NaN opacity that clamps to the held one is no change.
-pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
+#[test]
+fn harness_image_paint_properties_mark_paint_only_on_a_change() {
     let mut image = RenderImage::new(
         Size::new(40.0, 20.0),
         ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
@@ -223,7 +225,8 @@ fn pixels(width: u32, height: u32) -> Image {
 /// at the source's size, as the full decode does, and draws the whole of its pixels over the
 /// rectangle the full source fills (ADR-0422 §6), for a fit that letterboxes, one that crops
 /// and one that stretches.
-pub(super) fn harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it() {
+#[test]
+fn harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it() {
     let source = Size::new(400.0, 300.0);
     for fit in [BoxFit::Contain, BoxFit::Cover, BoxFit::Fill] {
         let placement = ImagePlacement::fitted(fit, Alignment::CENTER);
@@ -315,7 +318,8 @@ fn image_regions(run: &flui_rendering::testing::FrameRun) -> Vec<(Rect, Rect)> {
 /// destinations, and each source rectangle the full one scaled by the pixels' share of the
 /// source on its axis, the far edges landing on the pixels' own extent (ADR-0422 §6).
 /// `paint_rect_in` answers the box for both.
-pub(super) fn harness_image_slices_a_reduced_decode_at_its_scaled_centre() {
+#[test]
+fn harness_image_slices_a_reduced_decode_at_its_scaled_centre() {
     let source = Size::new(400.0, 300.0);
     let placement = ImagePlacement::sliced(Rect::from_ltrb(40.0, 30.0, 360.0, 270.0));
     let full = RenderImage::from_image(pixels(400, 300), placement);
@@ -369,7 +373,8 @@ pub(super) fn harness_image_slices_a_reduced_decode_at_its_scaled_centre() {
 
 /// The box `RenderImage::box_size` answers for folded constraints is the box `compute_size`
 /// takes once the forced extents are folded in.
-pub(super) fn harness_image_box_size_is_the_box_its_layout_takes() {
+#[test]
+fn harness_image_box_size_is_the_box_its_layout_takes() {
     let mut image = RenderImage::new(
         Size::new(400.0, 300.0),
         ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
@@ -397,7 +402,8 @@ pub(super) fn harness_image_box_size_is_the_box_its_layout_takes() {
 /// differ from the last ones written; a layout under the same ones, a dry layout and an
 /// intrinsic query wake nothing. A change written while no wake is installed is delivered by
 /// the next layout once one is (ADR-0422 §1).
-pub(super) fn harness_image_writes_its_folded_constraints_to_its_display_demand() {
+#[test]
+fn harness_image_writes_its_folded_constraints_to_its_display_demand() {
     let demand = DisplayDemand::new();
     let mut image = RenderImage::new(
         Size::new(400.0, 300.0),
@@ -468,7 +474,8 @@ pub(super) fn harness_image_writes_its_folded_constraints_to_its_display_demand(
 /// A paint marks the image's `DisplayDemand` painted and wakes it at the first paint, with no
 /// pixels held yet; a layout alone leaves it unpainted, as a sliver leaves a child it lays out in
 /// its cache extent (ADR-0431).
-pub(super) fn harness_image_marks_its_display_demand_painted_at_its_first_paint() {
+#[test]
+fn harness_image_marks_its_display_demand_painted_at_its_first_paint() {
     let mount = |demand: &DisplayDemand| {
         let mut image = RenderImage::new(
             Size::new(400.0, 300.0),
@@ -506,7 +513,8 @@ pub(super) fn harness_image_marks_its_display_demand_painted_at_its_first_paint(
 /// The source size and the display demand each mark layout when they change, and nothing when
 /// set to what is held: a new image holds no demand, a clone of the record held is the same
 /// record, and another record is a change the next layout writes.
-pub(super) fn harness_image_source_size_and_display_demand_mark_layout_only_on_a_change() {
+#[test]
+fn harness_image_source_size_and_display_demand_mark_layout_only_on_a_change() {
     let mut image = RenderImage::new(
         Size::new(400.0, 300.0),
         ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
@@ -573,7 +581,8 @@ pub(super) fn harness_image_source_size_and_display_demand_mark_layout_only_on_a
 /// with finite, positive extents: a decode of the whole source draws its slices at the `center`
 /// given, to the last bit, and so does a source with an infinite extent, whose share of it is no
 /// scale. A source one pixel wide is a usable source, and its reduced height scales.
-pub(super) fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source() {
+#[test]
+fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source() {
     /// A case: its name, the source size, the pixels drawn, the `center` given and the source
     /// rectangle of the first slice drawn.
     type Sliced = (&'static str, Size, (u32, u32), Rect, Rect);
@@ -626,7 +635,8 @@ pub(super) fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_sour
 /// Changing `filter_quality` on a mounted `RenderImage` marks `needs_paint` without
 /// marking `needs_layout`, repaints on the next frame, and records `FilterQuality::Medium`
 /// and `FilterQuality::High` into the `DisplayList`.
-pub(super) fn harness_image_filter_quality_marks_needs_paint_and_reaches_display_list() {
+#[test]
+fn harness_image_filter_quality_marks_needs_paint_and_reaches_display_list() {
     use flui_rendering::testing::update_render_object;
 
     let mut image = RenderImage::from_image(
@@ -684,7 +694,8 @@ pub(super) fn harness_image_filter_quality_marks_needs_paint_and_reaches_display
 /// after the tint: a `Mode` for the tint alone, the inversion matrix alone, a
 /// `ModeThenMatrix` of the two, and no filter for neither. A nine-slice draws its nine
 /// regions with the same filter.
-pub(super) fn harness_image_draws_its_tint_then_its_inversion_as_one_filter() {
+#[test]
+fn harness_image_draws_its_tint_then_its_inversion_as_one_filter() {
     let invert = ColorMatrix::invert();
     let cases: [(&str, Option<Color>, bool, Option<ColorFilter>); 4] = [
         ("neither", None, false, None),

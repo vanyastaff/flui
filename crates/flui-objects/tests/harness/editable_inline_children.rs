@@ -121,7 +121,8 @@ fn pressed(run: &FrameRun, x: f64, y: f64) -> usize {
 
 /// A child is one stop: the caret stands on its two sides, a press on either half of it goes to
 /// the nearer one, and an offset inside its character is after it.
-pub(super) fn harness_editable_steps_the_caret_over_an_inline_child() {
+#[test]
+fn harness_editable_steps_the_caret_over_an_inline_child() {
     for lines in one_and_many() {
         let run = shown(field("ab*cd", lines), vec![Chip::new(40.0, 10.0)], 400.0);
         let chip = rect_of(&run, "c0");
@@ -146,7 +147,8 @@ pub(super) fn harness_editable_steps_the_caret_over_an_inline_child() {
 
 /// A child higher than the text makes its line as high, and the caret on either side of it, and
 /// elsewhere on that line, stands as high as the line.
-pub(super) fn harness_editable_caret_beside_an_inline_child_has_the_line_height() {
+#[test]
+fn harness_editable_caret_beside_an_inline_child_has_the_line_height() {
     for lines in one_and_many() {
         let run = shown(field("ab*cd", lines), vec![Chip::new(40.0, 60.0)], 400.0);
         let height = run.box_geometry(run.id("field")).height;
@@ -162,7 +164,8 @@ pub(super) fn harness_editable_caret_beside_an_inline_child_has_the_line_height(
 }
 
 /// The caret reaches the end of a text that ends with a child, in view, and stands after it.
-pub(super) fn harness_editable_caret_reaches_the_end_after_a_trailing_inline_child() {
+#[test]
+fn harness_editable_caret_reaches_the_end_after_a_trailing_inline_child() {
     for lines in one_and_many() {
         for width in [400.0, 45.0] {
             let end = 2 + MARK;
@@ -182,7 +185,8 @@ pub(super) fn harness_editable_caret_reaches_the_end_after_a_trailing_inline_chi
 
 /// Two children that begin a text are two stops and stand side by side; so do they in a field
 /// that holds nothing else.
-pub(super) fn harness_editable_steps_over_two_leading_inline_children() {
+#[test]
+fn harness_editable_steps_over_two_leading_inline_children() {
     for lines in one_and_many() {
         for parts in ["**x", "**"] {
             let chips = vec![Chip::new(20.0, 10.0), Chip::new(30.0, 12.0)];
@@ -218,7 +222,8 @@ fn drawn(run: &FrameRun) -> Vec<(Color, Rect)> {
 
 /// The highlight of a selected child is over what it paints and that of the text behind its
 /// glyphs, each once, and the caret is over both.
-pub(super) fn harness_editable_selection_shows_over_an_inline_child_with_a_background() {
+#[test]
+fn harness_editable_selection_shows_over_an_inline_child_with_a_background() {
     for lines in one_and_many() {
         let field = field("ab*cd", lines)
             .with_selection(Some(1..3 + MARK))
@@ -256,7 +261,8 @@ pub(super) fn harness_editable_selection_shows_over_an_inline_child_with_a_backg
 
 /// What a backspace takes before the caret is the child's whole character: without it the text
 /// closes up, and the next child stands where this one did.
-pub(super) fn harness_editable_backspace_removes_an_inline_child_whole() {
+#[test]
+fn harness_editable_backspace_removes_an_inline_child_whole() {
     for lines in one_and_many() {
         let chips = vec![Chip::new(40.0, 10.0), Chip::new(20.0, 10.0)];
         let mut run = shown(field("ab**", lines), chips, 400.0);
@@ -286,7 +292,8 @@ pub(super) fn harness_editable_backspace_removes_an_inline_child_whole() {
 
 /// Beside a character outside the basic plane the caret, the box of the character and the runs
 /// assistive technology reads count the same bytes.
-pub(super) fn harness_editable_offsets_agree_beside_a_multi_unit_character() {
+#[test]
+fn harness_editable_offsets_agree_beside_a_multi_unit_character() {
     const PLANE: &str = "\u{1F600}";
     let parts = format!("{PLANE}*{PLANE}");
     let at = PLANE.len();
@@ -350,7 +357,8 @@ const GONE: [bool; 3] = [false; 3];
 /// A child moves with the text it stands in when the field scrolls, and one scrolled out of the
 /// field is not painted, hit or read: along a line by the caret, and down the lines
 /// by whoever moves the position, where a scroll lays nothing out.
-pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
+#[test]
+fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
     let chips = || vec![Chip::new(30.0, 10.0), Chip::new(30.0, 10.0)];
     let words = "some words between the two";
     let text = format!("*{words}*");
@@ -396,7 +404,8 @@ pub(super) fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll()
 
 /// A child scrolled out of the field takes no press on what of it reaches outside its box, as it
 /// paints none of it, and takes one there while its box is in view.
-pub(super) fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for() {
+#[test]
+fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for() {
     let words = "some words that fill a field of this width";
     let moved = Chip::new(30.0, 10.0);
     let asked = moved.asked();
@@ -437,7 +446,8 @@ pub(super) fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for(
 /// text without a layout, a layout that changes neither the caret nor the text leaves a caret that
 /// was scrolled out of view where it is and keeps one in view there, and a caret that moves is
 /// shown again. A position of one axis is not taken for one of the other.
-pub(super) fn harness_editable_of_one_line_scrolls_through_a_position_it_shares() {
+#[test]
+fn harness_editable_of_one_line_scrolls_through_a_position_it_shares() {
     let words = "some words between the two";
     let text = format!("*{words}*");
     let end = 2 * MARK + words.len();
@@ -487,7 +497,8 @@ pub(super) fn harness_editable_of_one_line_scrolls_through_a_position_it_shares(
 /// In a field of many lines a child stands in its line, goes to the next one where its line has
 /// no room for it, and moves with a line put in before it; one that changes its size moves what
 /// is after it. The field that stops showing many lines shows the same children on one.
-pub(super) fn harness_editable_places_an_inline_child_in_a_field_of_many_lines() {
+#[test]
+fn harness_editable_places_an_inline_child_in_a_field_of_many_lines() {
     let chips = vec![Chip::new(40.0, 10.0), Chip::new(20.0, 10.0)];
     let mut run = shown(field("one\ntwo*\n*", FieldLines::many(..)), chips, 400.0);
     let line = |run: &FrameRun, at: usize| caret(run, at);
@@ -536,7 +547,8 @@ pub(super) fn harness_editable_places_an_inline_child_in_a_field_of_many_lines()
 
 /// A child that takes all it may is as wide as its lines may be: the field less the room for its
 /// caret where the lines break, and the field where they do not.
-pub(super) fn harness_editable_bounds_an_expanding_child_by_the_fields_width() {
+#[test]
+fn harness_editable_bounds_an_expanding_child_by_the_fields_width() {
     let caret_room = 1.0 + 1.0;
     for (lines, widest) in [
         (FieldLines::ONE, 100.0),
@@ -557,7 +569,8 @@ pub(super) fn harness_editable_bounds_an_expanding_child_by_the_fields_width() {
 
 /// A chip stands on the baseline of the words with its own; a field with one asks for its dry
 /// size, its intrinsic widths and heights with the children in it.
-pub(super) fn harness_editable_measures_itself_with_its_inline_children() {
+#[test]
+fn harness_editable_measures_itself_with_its_inline_children() {
     let bare = |run: &mut FrameRun| {
         let id = run.id("field");
         [
@@ -596,7 +609,8 @@ pub(super) fn harness_editable_measures_itself_with_its_inline_children() {
 
 /// Another number of children than placeholders fails the layout with both numbers, also where an
 /// offset names no placeholder's character, and after a failed layout no child is shown.
-pub(super) fn harness_editable_refuses_children_that_differ_from_its_placeholders() {
+#[test]
+fn harness_editable_refuses_children_that_differ_from_its_placeholders() {
     for lines in one_and_many() {
         let mut run = shown(field("a*", lines), vec![Chip::new(20.0, 10.0)], 400.0);
         assert_eq!(in_view(&run, "c0"), SEEN, "premise");
@@ -638,7 +652,8 @@ pub(super) fn harness_editable_refuses_children_that_differ_from_its_placeholder
 
 /// A child whose layout panicked gave the field no size: the text shows without it, and it is
 /// back in the frame it recovers in.
-pub(super) fn harness_editable_shows_no_child_whose_layout_failed() {
+#[test]
+fn harness_editable_shows_no_child_whose_layout_failed() {
     let chip = Chip::new(20.0, 10.0);
     let panics = Rc::clone(&chip.panics);
     let mut run = shown(field("a*", FieldLines::ONE), vec![chip], 400.0);

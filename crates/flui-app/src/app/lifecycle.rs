@@ -1836,6 +1836,7 @@ mod tests {
     /// A panicking task reports `Panicked` instead of unwinding into the
     /// executor: the deterministic drive survives, and the owner gets
     /// evidence rather than silence.
+    #[test]
     fn task_panic_is_contained_and_reported() {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
@@ -1855,6 +1856,7 @@ mod tests {
 
     /// A panicking worker job drops that submission but leaves the worker
     /// usable for the next one.
+    #[test]
     fn worker_survives_a_panicking_job() {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
@@ -1985,18 +1987,22 @@ mod tests {
         drop(owner.lock().take());
     }
 
+    #[test]
     fn worker_survives_result_retirement() {
         worker_retirement_keeps_accepted_tail(false, false);
     }
 
+    #[test]
     fn worker_retirement_reentry_delivers_accepted_tail() {
         worker_retirement_keeps_accepted_tail(true, false);
     }
 
+    #[test]
     fn worker_retirement_and_reporting_failure_keep_accepted_tail() {
         worker_retirement_keeps_accepted_tail(true, true);
     }
 
+    #[test]
     fn outgoing_worker_input_failure_preserves_accepted_replacement() {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
@@ -2065,6 +2071,7 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    #[test]
     fn failed_future_drops_opaque_payload() {
         let payload_retired = Arc::new(AtomicBool::new(false));
         let future_retired = Arc::new(AtomicBool::new(false));
@@ -2112,6 +2119,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn task_reports_opaque_panic_before_retirement() {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
@@ -2132,6 +2140,7 @@ mod tests {
         assert!(matches!(next.try_join(), Ok(TaskOutcome::Completed(7))));
     }
 
+    #[test]
     fn refused_worker_input_retires_and_next_submission_runs() {
         let (services, deterministic) = deterministic_services();
         for _ in 0..COMPUTE_ADMISSION {
@@ -2190,6 +2199,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn idle_worker_handoff_cannot_execute_refused_input() {
         let deterministic = DeterministicExecutors::new();
         let pool = Arc::new(RefusingPool {
@@ -2263,6 +2273,7 @@ mod tests {
 
     // ── Service events: bounded, pull-only, inert after owner death ─────────
 
+    #[test]
     fn service_events_ring_drops_oldest_and_never_blocks() {
         let (publisher, events) = service_events::<u32>("positions", 3);
         for value in 0..5 {
@@ -2278,6 +2289,7 @@ mod tests {
 
     /// R19: a worker outliving its execution services refuses a submission
     /// with `ShuttingDown`, and holds nothing that keeps them alive.
+    #[test]
     fn worker_handle_refuses_after_the_services_drop() {
         let (services, _deterministic) = deterministic_services();
         let gone = Arc::downgrade(&services);
@@ -2291,6 +2303,7 @@ mod tests {
     }
 
     /// R19: a publisher outliving its receiver refuses with `OwnerGone`.
+    #[test]
     fn service_publisher_refuses_after_the_receiver_drops() {
         let (publisher, events) = service_events::<u32>("positions", 3);
         drop(events);
@@ -2320,6 +2333,7 @@ mod tests {
     /// that waits for its signal gets its flush window and reports
     /// `Completed`. Fails if the cancel stage is skipped (the join would
     /// time out) or if the join is skipped (the flush would be unobserved).
+    #[test]
     fn shutdown_cancels_then_joins_and_the_flush_window_is_real() {
         // Real pools: the service future must run CONCURRENTLY with the
         // registry's blocking join.
@@ -2352,6 +2366,7 @@ mod tests {
     ///
     /// If reverted: call the factory outside containment and its panic
     /// unwinds through whoever started the service.
+    #[test]
     fn a_panicking_factory_is_a_typed_start_failure() {
         let services = Arc::new(ExecutionServices::with_defaults());
         let mut registry = ServiceRegistry::new();
@@ -2459,6 +2474,7 @@ mod tests {
     ///
     /// If reverted: drop the refusal and the start reports a service that
     /// will never run as started.
+    #[test]
     fn a_refused_service_spawn_is_the_starts_error() {
         let pool = Arc::new(Refusing);
         let services = Arc::new(ExecutionServices::with_limits(
@@ -2507,6 +2523,7 @@ mod tests {
     /// last of the worker's state, and drops it, the worker's closure and
     /// what it captured included, before it releases its hold, so the
     /// shutdown returns after they are gone.
+    #[test]
     fn a_dropped_workers_state_goes_before_its_hold() {
         let services = thread_per_job_services();
         let mut registry = ServiceRegistry::new();
@@ -2542,6 +2559,7 @@ mod tests {
     /// an IO task and a worker, each alone, are cancelled whoever holds
     /// their handles and have wound down when the shutdown returns; the
     /// spawner refuses from then on.
+    #[test]
     fn shutdown_ends_the_applications_tasks_and_workers() {
         fn until_cancelled(task: &TaskContext, ended: &AtomicBool) {
             eventually("the job is cancelled", Duration::from_secs(20), || {
@@ -2616,6 +2634,7 @@ mod tests {
 
     /// A job that does not check its cancellation is reported still running
     /// at the deadline, and the shutdown returns there.
+    #[test]
     fn a_job_that_ignores_cancellation_is_reported_at_the_deadline() {
         let services = thread_per_job_services();
         let mut registry = ServiceRegistry::new();
@@ -2642,6 +2661,7 @@ mod tests {
     /// A job the pool still holds queued when the application's work closes
     /// is not waited for and never starts: the owner thread that joins may
     /// be the one that drains the queue.
+    #[test]
     fn a_queued_job_is_not_waited_for_and_never_starts() {
         let (services, deterministic) = deterministic_services();
         let mut registry = ServiceRegistry::new();
@@ -2666,94 +2686,5 @@ mod tests {
             "the queued job never ran its body"
         );
         assert_eq!(task.try_join().ok(), Some(TaskOutcome::Cancelled));
-    }
-
-    #[test]
-    fn service_lifecycle_matrix() {
-        crate::table_test::run_table(
-            "service_lifecycle_matrix",
-            &[
-                (
-                    "task_panic_is_contained_and_reported",
-                    task_panic_is_contained_and_reported as fn(),
-                ),
-                (
-                    "worker_survives_a_panicking_job",
-                    worker_survives_a_panicking_job as fn(),
-                ),
-                (
-                    "worker_survives_result_retirement",
-                    worker_survives_result_retirement as fn(),
-                ),
-                (
-                    "worker_retirement_reentry_delivers_accepted_tail",
-                    worker_retirement_reentry_delivers_accepted_tail as fn(),
-                ),
-                (
-                    "worker_retirement_and_reporting_failure_keep_accepted_tail",
-                    worker_retirement_and_reporting_failure_keep_accepted_tail as fn(),
-                ),
-                (
-                    "outgoing_worker_input_failure_preserves_accepted_replacement",
-                    outgoing_worker_input_failure_preserves_accepted_replacement as fn(),
-                ),
-                (
-                    "failed_future_drops_opaque_payload",
-                    failed_future_drops_opaque_payload as fn(),
-                ),
-                (
-                    "task_reports_opaque_panic_before_retirement",
-                    task_reports_opaque_panic_before_retirement as fn(),
-                ),
-                (
-                    "refused_worker_input_retires_and_next_submission_runs",
-                    refused_worker_input_retires_and_next_submission_runs as fn(),
-                ),
-                (
-                    "idle_worker_handoff_cannot_execute_refused_input",
-                    idle_worker_handoff_cannot_execute_refused_input as fn(),
-                ),
-                (
-                    "service_events_ring_drops_oldest_and_never_blocks",
-                    service_events_ring_drops_oldest_and_never_blocks as fn(),
-                ),
-                (
-                    "stale_handles_refuse_after_the_runtime_drops::worker_handle",
-                    worker_handle_refuses_after_the_services_drop as fn(),
-                ),
-                (
-                    "stale_handles_refuse_after_the_runtime_drops::service_publisher",
-                    service_publisher_refuses_after_the_receiver_drops as fn(),
-                ),
-                (
-                    "shutdown_cancels_then_joins_and_the_flush_window_is_real",
-                    shutdown_cancels_then_joins_and_the_flush_window_is_real as fn(),
-                ),
-                (
-                    "a_panicking_factory_is_a_typed_start_failure",
-                    a_panicking_factory_is_a_typed_start_failure as fn(),
-                ),
-                (
-                    "a_refused_service_spawn_is_the_starts_error",
-                    a_refused_service_spawn_is_the_starts_error as fn(),
-                ),
-                (
-                    "shutdown_ends_the_applications_tasks_and_workers",
-                    shutdown_ends_the_applications_tasks_and_workers as fn(),
-                ),
-                (
-                    "a_queued_job_is_not_waited_for_and_never_starts",
-                    a_queued_job_is_not_waited_for_and_never_starts as fn(),
-                ),
-                (
-                    "a_job_that_ignores_cancellation_is_reported_at_the_deadline",
-                    a_job_that_ignores_cancellation_is_reported_at_the_deadline as fn(),
-                ),
-                (
-                    "a_dropped_workers_state_goes_before_its_hold",
-                    a_dropped_workers_state_goes_before_its_hold as fn(),
-                ),
-            ],
-        );
     }
 }

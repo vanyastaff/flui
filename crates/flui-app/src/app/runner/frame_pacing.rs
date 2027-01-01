@@ -694,6 +694,7 @@ mod desktop_pacing_tests {
 
     use super::{FallbackGate, FallbackWake, WakeAction, wake_action};
 
+    #[test]
     fn idle_wake_with_no_dirty_work_and_no_scheduled_frame_skips() {
         assert_eq!(
             wake_action(true, false, false, FallbackGate::default()),
@@ -708,6 +709,7 @@ mod desktop_pacing_tests {
     /// pump's own duration to every period — a slow, cumulative slide
     /// against the display that shows up as a periodic dropped frame while
     /// every median still reads healthy.
+    #[test]
     fn the_fallback_deadline_is_anchored_to_the_last_present() {
         let period = Duration::from_micros(6_065); // a 164.89 Hz panel
         let fallback = FallbackWake::new();
@@ -734,6 +736,7 @@ mod desktop_pacing_tests {
     /// so for a full period without the wake arriving, where the period is the
     /// one the presentation has when the loop asks: a display that got faster
     /// since the deadline was armed makes the same wait a lost wake.
+    #[test]
     fn an_unanswered_deadline_is_abandoned_by_the_period_in_force_when_asked() {
         let fallback = FallbackWake::new();
         let armed_at = Instant::now();
@@ -777,6 +780,7 @@ mod desktop_pacing_tests {
     /// -            "the deferred wake was never delivered; abandoning the deadline"
     /// -        );
     /// ```
+    #[test]
     fn a_subscriber_reading_the_deadline_inside_its_abandonment_event_finds_it_gone() {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
@@ -852,6 +856,7 @@ mod desktop_pacing_tests {
     /// reads the deadline more than a period after it fell due. The platform
     /// was never handed that wake, so the first report is still a wake to
     /// answer: abandoning it parks a window whose animation then freezes.
+    #[test]
     fn a_deadline_first_read_late_is_still_reported_due() {
         let fallback = FallbackWake::new();
         let period = Duration::from_millis(7);
@@ -877,6 +882,7 @@ mod desktop_pacing_tests {
 
     /// The gate's whole point: a wake with no dirty work that arrives before the
     /// deadline runs nothing, and what the dirty predicate counts is never held behind it.
+    #[test]
     fn a_pending_fallback_defers_a_wake_with_no_dirty_work_but_never_dirty_work() {
         assert_eq!(
             wake_action(
@@ -925,6 +931,7 @@ mod desktop_pacing_tests {
     /// -    } else if holding {
     /// +    } else if false && holding {
     /// ```
+    #[test]
     fn a_held_frame_arms_no_fallback() {
         use super::{AfterPump, after_pump};
         for (presented, holding, open, expected) in [
@@ -982,6 +989,7 @@ mod desktop_pacing_tests {
     /// src/app/runner/frame_pacing.rs
     /// -        || pending.owed_frame
     /// ```
+    #[test]
     fn leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback() {
         use super::{PendingWork, frame_is_dirty};
         let tree = PendingWork {
@@ -1064,50 +1072,6 @@ mod desktop_pacing_tests {
             "and so does input work"
         );
     }
-    #[test]
-    fn desktop_pacing_matrix() {
-        crate::table_test::run_table(
-            "desktop_pacing_matrix",
-            &[
-                (
-                    "idle_wake_with_no_dirty_work_and_no_scheduled_frame_skips",
-                    idle_wake_with_no_dirty_work_and_no_scheduled_frame_skips as fn(),
-                ),
-                (
-                    "the_fallback_deadline_is_anchored_to_the_last_present",
-                    the_fallback_deadline_is_anchored_to_the_last_present as fn(),
-                ),
-                (
-                    "an_unanswered_deadline_is_abandoned_by_the_period_in_force_when_asked",
-                    an_unanswered_deadline_is_abandoned_by_the_period_in_force_when_asked as fn(),
-                ),
-                (
-                    "a_deadline_first_read_late_is_still_reported_due",
-                    a_deadline_first_read_late_is_still_reported_due as fn(),
-                ),
-                (
-                    "a_subscriber_reading_the_deadline_inside_its_abandonment_event_finds_it_gone",
-                    a_subscriber_reading_the_deadline_inside_its_abandonment_event_finds_it_gone
-                        as fn(),
-                ),
-                (
-                    "a_pending_fallback_defers_a_wake_with_no_dirty_work_but_never_dirty_work",
-                    a_pending_fallback_defers_a_wake_with_no_dirty_work_but_never_dirty_work
-                        as fn(),
-                ),
-                (
-                    "a_held_frame_arms_no_fallback",
-                    a_held_frame_arms_no_fallback as fn(),
-                ),
-                (
-                    "leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback",
-                    leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback
-                        as fn(),
-                ),
-            ],
-        );
-    }
-
     #[test]
     fn fallback_wake_handles_duration_max_without_panicking() {
         let wake = FallbackWake::new();

@@ -100,6 +100,7 @@ mod tests {
         value.encode_utf16().collect()
     }
 
+    #[test]
     fn complete_ordered_languages_survive_decoding() {
         let values = decode(&wire("ca-ES-valencia\0en-US-u-hc-h12\0\0"), 2).expect("complete list");
         assert_eq!(
@@ -124,6 +125,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn changing_capacity_retries_without_accepting_failed_outputs() {
         let expected = wire("en-US\0ca-ES-valencia\0\0");
         let mut fills = 0;
@@ -159,22 +161,5 @@ mod tests {
             .is_err()
         );
         assert_eq!(attempts, 3, "one owner turn must not spin indefinitely");
-    }
-
-    #[test]
-    fn preferred_language_buffer_contract() {
-        crate::table_test::run_table(
-            "preferred_language_buffer_contract",
-            &[
-                (
-                    "complete_ordered_languages_survive_decoding",
-                    complete_ordered_languages_survive_decoding as fn(),
-                ),
-                (
-                    "changing_capacity_retries_without_accepting_failed_outputs",
-                    changing_capacity_retries_without_accepting_failed_outputs as fn(),
-                ),
-            ],
-        );
     }
 }

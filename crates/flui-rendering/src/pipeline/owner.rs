@@ -707,36 +707,12 @@ mod tests {
     // scenarios (multi-window) are now owned by flui-app side-by-side.
 
     // Semantics publish matrix: identical passes publish nothing, local changes
-    /// reassemble and republish only the affected subtree.
-    #[test]
-    fn semantics_publish_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "an_identical_second_semantics_pass_publishes_nothing",
-                an_identical_second_semantics_pass_publishes_nothing,
-            ),
-            (
-                "a_local_change_describes_only_the_changed_path",
-                a_local_change_describes_only_the_changed_path,
-            ),
-            (
-                "a_change_beside_a_nested_merger_keeps_the_merger",
-                a_change_beside_a_nested_merger_keeps_the_merger,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     /// The pipeline-level idle contract: a mark has the marked node described again, but a pass whose
     /// assembly reproduces the same tree must deliver NOTHING to the
     /// platform — the owner's flush diffs per-node payloads against the
     /// last delivered update. Before that diff, every marked-but-unchanged
     /// pass republished the entire tree.
+    #[test]
     fn an_identical_second_semantics_pass_publishes_nothing() {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&captured);
@@ -784,6 +760,7 @@ mod tests {
     /// A change under one boundary describes that path from the root again, counted in
     /// render nodes, and republishes only the node whose payload changed. The sibling
     /// branch is neither described nor republished.
+    #[test]
     fn a_local_change_describes_only_the_changed_path() {
         let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&captured);
@@ -868,6 +845,7 @@ mod tests {
 
     /// A nested merger forms its own node inside an outer merge, so a change of what the outer
     /// one absorbs keeps it, with all it absorbed itself.
+    #[test]
     fn a_change_beside_a_nested_merger_keeps_the_merger() {
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(|_: &flui_semantics::TreeUpdate| {}));
@@ -1076,49 +1054,6 @@ mod tests {
         }
     }
 
-    /// Panic containment matrix: a paint panic is contained in its frame and reported, and a
-    /// render-entry layout panic becomes a poisoned error; each leaves the owner usable.
-    #[test]
-    fn frame_panic_containment_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "test_run_frame_contains_a_paint_panic",
-                test_run_frame_contains_a_paint_panic,
-            ),
-            (
-                "test_render_entry_layout_catches_panic",
-                test_render_entry_layout_catches_panic,
-            ),
-            (
-                "render_entry_layout_catches_owned_string_panic",
-                render_entry_layout_catches_owned_string_panic,
-            ),
-            (
-                "recursive_box_layout_retires_static_string_and_recovers",
-                recursive_box_layout_retires_static_string_and_recovers,
-            ),
-            (
-                "recursive_box_layout_retires_owned_string_and_recovers",
-                recursive_box_layout_retires_owned_string_and_recovers,
-            ),
-            (
-                "recursive_sliver_layout_retires_static_string_and_recovers",
-                recursive_sliver_layout_retires_static_string_and_recovers,
-            ),
-            (
-                "recursive_sliver_layout_retires_owned_string_and_recovers",
-                recursive_sliver_layout_retires_owned_string_and_recovers,
-            ),
-        ];
-        let mut failures = Vec::new();
-        for &(name, case) in cases {
-            if flui_foundation::panic::catch(case).is_err() {
-                failures.push(name);
-            }
-        }
-        assert!(failures.is_empty(), "matrix cases failed: {failures:?}");
-    }
-
     #[derive(Debug, Clone, Copy)]
     enum RecursiveLayoutPayload {
         Healthy,
@@ -1228,18 +1163,22 @@ mod tests {
         }
     }
 
+    #[test]
     fn recursive_box_layout_retires_static_string_and_recovers() {
         recursive_layout_retires_text_and_recovers(false, RecursiveLayoutPayload::Static);
     }
 
+    #[test]
     fn recursive_box_layout_retires_owned_string_and_recovers() {
         recursive_layout_retires_text_and_recovers(false, RecursiveLayoutPayload::Owned);
     }
 
+    #[test]
     fn recursive_sliver_layout_retires_static_string_and_recovers() {
         recursive_layout_retires_text_and_recovers(true, RecursiveLayoutPayload::Static);
     }
 
+    #[test]
     fn recursive_sliver_layout_retires_owned_string_and_recovers() {
         recursive_layout_retires_text_and_recovers(true, RecursiveLayoutPayload::Owned);
     }
@@ -1316,6 +1255,7 @@ mod tests {
     /// and the owner hands over one report naming the node. The owner stays
     /// usable: a paint mark of the node paints it once more, and the panic of
     /// the same failure streak queues no second report.
+    #[test]
     fn test_run_frame_contains_a_paint_panic() {
         use crate::constraints::BoxConstraints;
         use crate::pipeline::PaintPanicSite;
@@ -1380,10 +1320,12 @@ mod tests {
     /// This row isolates direct leaf layout through `layout_leaf_only`.
     /// The recursive rows in the same matrix drive `layout_dirty_root`
     /// with registered children to cover non-leaf Box and Sliver layout.
+    #[test]
     fn test_render_entry_layout_catches_panic() {
         render_entry_layout_catches_text_panic(PanickingLayoutBox::new());
     }
 
+    #[test]
     fn render_entry_layout_catches_owned_string_panic() {
         render_entry_layout_catches_text_panic(PanickingLayoutBox {
             owned_payload: true,

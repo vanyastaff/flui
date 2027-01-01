@@ -7,6 +7,7 @@
   channels: they hold extended range (finite, within ±65504), alpha stays in `[0, 1]`.
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the image filter on each straight texel, before it is interpolated.
 - **Related:** [ADR-0149](ADR-0149-interpolation-contracts.md), [ADR-0190](ADR-0190-owner-local-render-invalidation.md).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -130,7 +131,7 @@ committed semantics tree through box and sliver consumers. The public GPU
 `composited_layer_update_readbacks` family covers fractional group and color
 alpha, image-filter modulation, sampling order and batch identity.
 
-Engine's `painter_images_and_offscreen_results_read_back_as_specified` includes
+Engine's `painter::tests` includes
 filter preparation refusal and recovery, independent antialiased coverage,
 finite matrix limits and reduced device limits. The engine architecture mapping
 decision documents their private resource seams and encoder recovery contract.

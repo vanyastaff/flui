@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
-- **Revised:** 2027-01-01: Verification names `tests/input_vocabulary.rs` and `tests/pointer_identity.rs` directly.
+- **Revised:** 2027-01-01: Verification names `tests/input_vocabulary.rs` and `tests/pointer_identity.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Amended by:** [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md) (`PanZoomTransform` loses its pan component; a two-finger pan is `Scroll` with phases)
 - **Superseded-by:** [ADR-0346](ADR-0346-a-key-down-says-its-kind-a-dead-key-its-accent-and-a-scroll-its-direction.md) for a key event's state and repeat (§1), `KeyRepeat` and the dead key as a named key (§2, §3); [ADR-0358](ADR-0358-a-touchpad-hold-stops-what-coasts-and-a-touchpad-swipe-is-a-gesture.md) for `ScrollInertiaCancel` (§1, §2), which a phased touchpad hold replaces
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §4 (this record is
@@ -170,7 +170,7 @@ tables number keys per system, and five of them kept side by side drifted apart 
 Linux was `Pause`). Android reads its `code` there from the kernel's scan code, which no
 layout moves, and from the adapter where an event has none; its logical key stays the
 adapter's. Web resolves DOM W3C spellings against the generated owned tables.
-`keyboard_adapter_contract` pins field preservation, canonical spellings and legacy Meta
+`keys::tests` pins field preservation, canonical spellings and legacy Meta
 aliases. The generator's direct dependency makes its gate independent of the runtime
 adapters; their removal or target-feature selection cannot change the authoritative tables.
 
@@ -231,7 +231,7 @@ Winit physical geometry dependency is not mistaken for a Stable signature leak.
 - `flui-platform`'s `tests/input_vocabulary.rs`: sanitization, "no sensor", clamping and
   wrapping, button sets, coalesced ordering, scroll units and phases, pan-zoom transform
   validity, key events, generated spellings.
-- `flui-native`'s `keyboard_adapter_contract`: every generated `NamedKey` and `Code`,
+- `flui-native`'s `keys::tests`: every generated `NamedKey` and `Code`,
   legacy Meta aliases and preservation of keyboard event fields. Its private placement is
   documented in the crate's mapping decision: Winit's complete native `KeyEvent` contains
   inaccessible platform state.
@@ -244,7 +244,7 @@ Winit physical geometry dependency is not mistaken for a Stable signature leak.
   `native_scroll_phases_preserve_momentum_and_unphased_wheels` and
   `native_pinch_and_rotation_share_one_cumulative_gesture`; UIKit's
   `native_touch_readings_keep_sensor_presence_and_pen_angles`; Android's
-  `android_motion_translation`. These pin the decoding seams used by real
+  `motion::tests`. These pin the decoding seams used by real
   producers; compiling a target does not establish native execution or hardware
   delivery.
 - Native window checks: Win32's

@@ -118,7 +118,11 @@ fn bounded_repeat_child(name: &str) {
     let recorded = ready.with_extension("recorded");
     let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
         .arg("--exact")
-        .arg("painter::tests::painter_images_and_offscreen_results_read_back_as_specified")
+        .arg(
+            std::thread::current()
+                .name()
+                .expect("the test's thread has its name"),
+        )
         .arg("--nocapture")
         .env("FLUI_REPEAT_CHILD", name)
         .env("FLUI_REPEAT_READY", &ready)
@@ -286,7 +290,8 @@ fn repeat_refusal(
     );
 }
 
-pub(super) fn repeat_x_ordinary_stall() {
+#[test]
+fn repeat_x_ordinary_stall() {
     repeat_refusal(
         "repeat x ordinary stall",
         flui_painting::paint::ImageRepeat::RepeatX,
@@ -294,13 +299,15 @@ pub(super) fn repeat_x_ordinary_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_x_ordinary_crop() {
+#[test]
+fn repeat_x_ordinary_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::RepeatX,
         BlendMode::SrcOver,
     );
 }
-pub(super) fn repeat_y_ordinary_stall() {
+#[test]
+fn repeat_y_ordinary_stall() {
     repeat_refusal(
         "repeat y ordinary stall",
         flui_painting::paint::ImageRepeat::RepeatY,
@@ -308,13 +315,15 @@ pub(super) fn repeat_y_ordinary_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_y_ordinary_crop() {
+#[test]
+fn repeat_y_ordinary_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::RepeatY,
         BlendMode::SrcOver,
     );
 }
-pub(super) fn repeat_both_ordinary_stall() {
+#[test]
+fn repeat_both_ordinary_stall() {
     repeat_refusal(
         "repeat both ordinary stall",
         flui_painting::paint::ImageRepeat::Repeat,
@@ -322,13 +331,15 @@ pub(super) fn repeat_both_ordinary_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_both_ordinary_crop() {
+#[test]
+fn repeat_both_ordinary_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::Repeat,
         BlendMode::SrcOver,
     );
 }
-pub(super) fn repeat_ordinary_quota() {
+#[test]
+fn repeat_ordinary_quota() {
     repeat_refusal(
         "repeat ordinary quota",
         flui_painting::paint::ImageRepeat::RepeatX,
@@ -336,7 +347,8 @@ pub(super) fn repeat_ordinary_quota() {
         RepeatInput::Quota,
     );
 }
-pub(super) fn repeat_ordinary_nonfinite() {
+#[test]
+fn repeat_ordinary_nonfinite() {
     repeat_refusal(
         "repeat ordinary nonfinite",
         flui_painting::paint::ImageRepeat::RepeatX,
@@ -344,7 +356,8 @@ pub(super) fn repeat_ordinary_nonfinite() {
         RepeatInput::Nonfinite,
     );
 }
-pub(super) fn repeat_x_advanced_stall() {
+#[test]
+fn repeat_x_advanced_stall() {
     repeat_refusal(
         "repeat x advanced stall",
         flui_painting::paint::ImageRepeat::RepeatX,
@@ -352,13 +365,15 @@ pub(super) fn repeat_x_advanced_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_x_advanced_crop() {
+#[test]
+fn repeat_x_advanced_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::RepeatX,
         BlendMode::Multiply,
     );
 }
-pub(super) fn repeat_y_advanced_stall() {
+#[test]
+fn repeat_y_advanced_stall() {
     repeat_refusal(
         "repeat y advanced stall",
         flui_painting::paint::ImageRepeat::RepeatY,
@@ -366,13 +381,15 @@ pub(super) fn repeat_y_advanced_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_y_advanced_crop() {
+#[test]
+fn repeat_y_advanced_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::RepeatY,
         BlendMode::Multiply,
     );
 }
-pub(super) fn repeat_both_advanced_stall() {
+#[test]
+fn repeat_both_advanced_stall() {
     repeat_refusal(
         "repeat both advanced stall",
         flui_painting::paint::ImageRepeat::Repeat,
@@ -380,13 +397,15 @@ pub(super) fn repeat_both_advanced_stall() {
         RepeatInput::Stall,
     );
 }
-pub(super) fn repeat_both_advanced_crop() {
+#[test]
+fn repeat_both_advanced_crop() {
     repeat_crop(
         flui_painting::paint::ImageRepeat::Repeat,
         BlendMode::Multiply,
     );
 }
-pub(super) fn repeat_advanced_quota() {
+#[test]
+fn repeat_advanced_quota() {
     repeat_refusal(
         "repeat advanced quota",
         flui_painting::paint::ImageRepeat::RepeatX,
@@ -394,7 +413,8 @@ pub(super) fn repeat_advanced_quota() {
         RepeatInput::Quota,
     );
 }
-pub(super) fn repeat_advanced_nonfinite() {
+#[test]
+fn repeat_advanced_nonfinite() {
     repeat_refusal(
         "repeat advanced nonfinite",
         flui_painting::paint::ImageRepeat::RepeatX,

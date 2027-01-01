@@ -9,6 +9,7 @@
   [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   for the kind of a frame only: a frame is a CPU image or a GPU surface a producer lends
 - **Related:** ADR-0078 (lifecycle capabilities), ADR-0115 (image source regions)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -56,7 +57,7 @@ surface format change), which drops imported allocations.
 wake run outside the registry's lock. `registry_frames_upload_replace_resize_and_retire` (flui-engine)
 reads back each upload path and the retired id's refusal.
 `a_frames_texture_updates_apply_before_it_whether_shown_or_superseded` (flui-engine) pins the
-raster executor's ordering. The `external_textures` rows of `frame_pacing_and_pump_matrix`
+raster executor's ordering. The `external_textures` tests of `ui_runtime::tests`
 (flui-runtime) pin a cross-thread frame reaching the raster side and unmount retiring
 the texture, and `harness_texture_fills_its_box_and_repaints_on_another_texture` pins the
 render object. The re-upload after a device rebuild is not exercised by a test.

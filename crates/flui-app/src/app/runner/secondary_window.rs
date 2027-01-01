@@ -577,26 +577,32 @@ mod tests {
 
     // Inject a renderer through the same completion transport without requiring
     // a GPU. Initial metrics exercise the installed native driver, not a mock queue.
+    #[test]
     fn rendered_secondary_retains_reservation_through_initialization() {
         installation_case(InstallCase::Ready);
     }
 
+    #[test]
     fn rendered_secondary_closed_before_publication_releases_reservation() {
         installation_case(InstallCase::Closed);
     }
 
+    #[test]
     fn rendered_secondary_closed_during_initialization_is_cancelled() {
         installation_case(InstallCase::ClosedDuringInitialization);
     }
 
+    #[test]
     fn initialization_panic_after_native_close_remains_a_failure() {
         installation_case(InstallCase::ClosedDuringInitializationThenPanic);
     }
 
+    #[test]
     fn rendered_secondary_initialization_failure_retires_membership() {
         installation_case(InstallCase::InitializationPanic);
     }
 
+    #[test]
     fn rendered_secondary_installs_after_its_owner_lets_it_go() {
         installation_case(InstallCase::OwnerDropped);
     }
@@ -803,50 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn secondary_installation_contract() {
-        crate::table_test::run_table(
-            "secondary_installation_contract",
-            &[
-                (
-                    "rendered_secondary_retains_reservation_through_initialization",
-                    rendered_secondary_retains_reservation_through_initialization as fn(),
-                ),
-                (
-                    "rendered_secondary_installs_after_its_owner_lets_it_go",
-                    rendered_secondary_installs_after_its_owner_lets_it_go as fn(),
-                ),
-                (
-                    "rendered_secondary_closed_before_publication_releases_reservation",
-                    rendered_secondary_closed_before_publication_releases_reservation as fn(),
-                ),
-                (
-                    "rendered_secondary_closed_during_initialization_is_cancelled",
-                    rendered_secondary_closed_during_initialization_is_cancelled as fn(),
-                ),
-                (
-                    "initialization_panic_after_native_close_remains_a_failure",
-                    initialization_panic_after_native_close_remains_a_failure as fn(),
-                ),
-                (
-                    "rendered_secondary_initialization_failure_retires_membership",
-                    rendered_secondary_initialization_failure_retires_membership as fn(),
-                ),
-                (
-                    "shutdown_settles_all_requests_when_a_receiver_waker_panics",
-                    shutdown_settles_all_requests_when_a_receiver_waker_panics as fn(),
-                ),
-                (
-                    "receipt_wake_failure_retries_the_accepted_installation_tail",
-                    receipt_wake_failure_retries_the_accepted_installation_tail as fn(),
-                ),
-                (
-                    "secondary_receipt_observes_late_installation_failures",
-                    secondary_receipt_observes_late_installation_failures as fn(),
-                ),
-            ],
-        );
-    }
-
     fn shutdown_settles_all_requests_when_a_receiver_waker_panics() {
         use flui_foundation::testing::panicking_waker;
         use std::{
@@ -919,6 +881,7 @@ mod tests {
             .expect("headless run");
     }
 
+    #[test]
     fn receipt_wake_failure_retries_the_accepted_installation_tail() {
         use flui_foundation::testing::panicking_waker;
         use std::{
@@ -1000,6 +963,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn secondary_receipt_observes_late_installation_failures() {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Failure {

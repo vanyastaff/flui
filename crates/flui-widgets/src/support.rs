@@ -5,8 +5,6 @@
 use flui_platform::input::keyboard::Modifiers;
 
 pub(crate) mod retirement;
-#[cfg(test)]
-pub(crate) mod test_cases;
 
 /// The ordinary command dimensions, independent of incidental source state.
 /// Explicit AltGraph owns Control/Alt aliases; Meta and Shift remain commands.

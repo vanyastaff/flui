@@ -101,6 +101,7 @@ fn dropping_a_watcher_joins_its_thread() {
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
 }
 
+#[test]
 fn scene_frame_without_a_loaded_plugin_draws_nothing() {
     let path = scratch_artifact("no-scene").with_file_name(ScenePluginHook::LIBRARY_NAME);
     let mut hook = ScenePluginHook::new(&path);
@@ -130,6 +131,7 @@ fn the_device_library_path_is_where_flui_run_scene_pushes_it() {
     );
 }
 
+#[test]
 fn first_render_and_replacement_reset_fonts() {
     let path = scratch_artifact("font-reset-generations");
     let mut hook = ScenePluginHook::new(&path);
@@ -171,6 +173,7 @@ fn first_render_and_replacement_reset_fonts() {
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch directory"));
 }
 
+#[test]
 fn failed_render_preserves_font_reset_for_retry() {
     let path = scratch_artifact("font-reset-refusal");
     let mut hook = ScenePluginHook::new(&path);
@@ -203,6 +206,7 @@ fn failed_render_preserves_font_reset_for_retry() {
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch directory"));
 }
 
+#[test]
 fn panicking_render_preserves_font_reset_for_retry() {
     let path = scratch_artifact("font-reset-panic");
     let mut hook = ScenePluginHook::new(&path);
@@ -239,35 +243,6 @@ fn panicking_render_preserves_font_reset_for_retry() {
         }
     ));
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch directory"));
-}
-
-#[test]
-fn scene_frame_reset_recovery_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "no_plugin",
-            scene_frame_without_a_loaded_plugin_draws_nothing,
-        ),
-        (
-            "first_and_replacement",
-            first_render_and_replacement_reset_fonts,
-        ),
-        (
-            "render_refused",
-            failed_render_preserves_font_reset_for_retry,
-        ),
-        (
-            "render_panicked",
-            panicking_render_preserves_font_reset_for_retry,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "failed cases: {failures:?}");
 }
 
 /// A watcher thread that died on a panic hands its payload to the join.

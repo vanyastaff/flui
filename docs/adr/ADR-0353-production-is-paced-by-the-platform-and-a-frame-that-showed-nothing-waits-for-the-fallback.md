@@ -30,6 +30,7 @@
   Flutter's engine-driven vsync callback is a different runtime model, not a contract FLUI
   transcribes), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (a wake becomes a
   frame at the runner's per-backend wake gate)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** the original frame-pacing context of retired
   [ADR-0029](https://github.com/vanyastaff/flui/blob/aaecd27847a6338538f70e230a1aa01a018b0fd6/docs/adr/ADR-0029-frame-pacing-swapchain-block-with-fallback-throttle.md),
   and the [live-smoke harness](https://github.com/vanyastaff/flui/tree/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/live-smoke)
@@ -228,7 +229,7 @@ frozen. That belongs to a wall-clock timer service, not to pacing.
 
 ## Confirmation
 
-Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix`:
+Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, tests of `frame_pacing::tests`:
 
 - `leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback` (decision 4: the arm
   records the tree work its frame left; the echo and that tree work wait, a held press waits even

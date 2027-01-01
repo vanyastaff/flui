@@ -1014,6 +1014,7 @@ mod tests {
         rc::Rc,
     };
 
+    #[test]
     fn lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle() {
         let retained = Rc::new(RefCell::new(None));
         let output = Rc::clone(&retained);
@@ -1047,6 +1048,7 @@ mod tests {
         (ui_runtime, a, b)
     }
 
+    #[test]
     fn window_execution_suspension_cancels_real_pointer_before_public_notification() {
         let (ui_runtime, _a, b) = two_presentations();
         ui_runtime
@@ -1128,6 +1130,7 @@ mod tests {
             .collect()
     }
 
+    #[test]
     fn host_notices_reach_every_presentation_in_arrival_order() {
         use flui_platform::{HostNotice, MemoryPressureLevel};
         let (ui_runtime, a, b) = two_presentations();
@@ -1167,6 +1170,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_notice_is_not_replayed_to_a_late_subscriber() {
         use flui_platform::HostNotice;
         let (ui_runtime, a, _b) = two_presentations();
@@ -1181,6 +1185,7 @@ mod tests {
         assert_eq!(count.get(), 1, "only what happens after registration");
     }
 
+    #[test]
     fn session_end_blocks_of_several_presentations_aggregate() {
         use flui_platform::{HostNotice, SessionEndBlock, SessionEndRequest};
         let (ui_runtime, a, b) = two_presentations();
@@ -1222,6 +1227,7 @@ mod tests {
         assert_eq!(released.get(), 1, "the last block released the session end");
     }
 
+    #[test]
     fn a_panicking_notice_subscriber_does_not_starve_the_others() {
         use flui_platform::HostNotice;
         let (ui_runtime, a, b) = two_presentations();
@@ -1245,31 +1251,6 @@ mod tests {
         assert!(reached.get(), "the other presentation still heard it");
     }
 
-    #[test]
-    fn host_notice_delivery() {
-        crate::table_test::run_table(
-            "host_notice_delivery",
-            &[
-                (
-                    "host_notices_reach_every_presentation_in_arrival_order",
-                    host_notices_reach_every_presentation_in_arrival_order as fn(),
-                ),
-                (
-                    "a_notice_is_not_replayed_to_a_late_subscriber",
-                    a_notice_is_not_replayed_to_a_late_subscriber as fn(),
-                ),
-                (
-                    "session_end_blocks_of_several_presentations_aggregate",
-                    session_end_blocks_of_several_presentations_aggregate as fn(),
-                ),
-                (
-                    "a_panicking_notice_subscriber_does_not_starve_the_others",
-                    a_panicking_notice_subscriber_does_not_starve_the_others as fn(),
-                ),
-            ],
-        );
-    }
-
     /// An accepted close commits the composition of the closing
     /// presentation's focused field, keeping its text, before the close guard
     /// and the save see the field (ADR-0142 item 4); asked again, or for a
@@ -1283,6 +1264,7 @@ mod tests {
     /// -            presentation.text_input().complete_composition();
     /// -        }
     /// ```
+    #[test]
     fn an_accepted_close_commits_the_preedit_before_the_guard() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{
@@ -1348,6 +1330,7 @@ mod tests {
     /// -            self.seed_terminal_lifecycle_recovery();
     /// -        }
     /// ```
+    #[test]
     fn a_failed_close_commit_withholds_the_detached_notice() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{
@@ -1400,33 +1383,6 @@ mod tests {
             !heard.borrow().contains(&AppLifecycleState::Detached),
             "no Detached after the failed commit: {:?}",
             heard.borrow()
-        );
-    }
-
-    #[test]
-    fn presentation_lifecycle_matrix() {
-        crate::table_test::run_table(
-            "presentation_lifecycle_matrix",
-            &[
-                (
-                    "lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle",
-                    lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle
-                        as fn(),
-                ),
-                (
-                    "window_execution_suspension_cancels_real_pointer_before_public_notification",
-                    window_execution_suspension_cancels_real_pointer_before_public_notification
-                        as fn(),
-                ),
-                (
-                    "an_accepted_close_commits_the_preedit_before_the_guard",
-                    an_accepted_close_commits_the_preedit_before_the_guard as fn(),
-                ),
-                (
-                    "a_failed_close_commit_withholds_the_detached_notice",
-                    a_failed_close_commit_withholds_the_detached_notice as fn(),
-                ),
-            ],
         );
     }
 }

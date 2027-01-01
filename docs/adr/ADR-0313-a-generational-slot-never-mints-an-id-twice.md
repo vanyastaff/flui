@@ -19,6 +19,7 @@
   turn may not re-mint a released identity); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
   (checked values, the rule the packed keys inherit); the **ID offset** rule of
   [rust.md](../agents/rust.md), which this record's first section states as a type
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** the workspace on main `1bac2457b` (2026-11-03), whose per-arena bookkeeping this
   record's table lists with its evidence
 
@@ -151,13 +152,13 @@ checks the ledger.
   `an_exhausted_slot_has_no_release_step_and_closes_forever`,
   `a_release_commit_applies_only_what_its_peek_minted`,
   `slots_the_bookkeeping_does_not_carry_yet_grow_in_as_fresh_firsts`); the signal graph's
-  `reactive_graph_contract_matrix` rows `a_signal_slot_at_its_last_generation_is_retired_not_reused`
+  `reactive::tests`: `a_signal_slot_at_its_last_generation_is_retired_not_reused`
   and `unmounting_an_element_releases_what_it_owned_and_its_reads`
   (`crates/flui-view/src/reactive/mod.rs`); the element tree's
   `exhaustion_refusal_matrix` (`crates/flui-view/src/tree/element_tree/tests/exhaustion_refusal_tests.rs`):
   an exhausted removal refuses twice with the occupant live, per removal mode and per subtree
   position, through the public tree, and the parent tree's
-  `element_tree_contract_matrix` row `stale_id_after_slot_reuse_resolves_none` still names the
+  `element_tree::tests`, `stale_id_after_slot_reuse_resolves_none` still names the
   release's compare.
 
 An accepted record whose every section is built becomes `Implemented` — the gaps entry below is

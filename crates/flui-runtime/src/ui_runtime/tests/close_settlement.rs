@@ -31,7 +31,8 @@ impl Wake for CountsWakes {
     }
 }
 
-pub(crate) fn a_recorded_close_is_due_once_after_its_signal() {
+#[test]
+fn a_recorded_close_is_due_once_after_its_signal() {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     assert!(!ui_runtime.owes_close_settle());
@@ -55,7 +56,8 @@ pub(crate) fn a_recorded_close_is_due_once_after_its_signal() {
     );
 }
 
-pub(crate) fn a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter() {
+#[test]
+fn a_panicking_close_waker_is_reported_and_loses_neither_close_nor_waiter() {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let reports = Rc::new(RefCell::new(Vec::new()));
@@ -107,7 +109,8 @@ pub(crate) fn a_panicking_close_waker_is_reported_and_loses_neither_close_nor_wa
     assert_eq!(reports[0].1.as_deref(), Some("close waker failed"));
 }
 
-pub(crate) fn a_declined_close_is_reported_with_its_presentation_and_reason() {
+#[test]
+fn a_declined_close_is_reported_with_its_presentation_and_reason() {
     let mut ui_runtime = UiRuntime::for_test();
     let first = ui_runtime.presentation_id();
     let second = ui_runtime.install_second_presentation_for_test();

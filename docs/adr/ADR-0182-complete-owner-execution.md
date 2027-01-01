@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-10)
 - **Date:** 2026-10-10
-- **Revised:** 2027-01-01: Verification names `tests/owner_callbacks.rs`, `tests/owner_background.rs` and `tests/owner_retirement_custody.rs` directly.
+- **Revised:** 2027-01-01: Verification names `tests/owner_callbacks.rs`, `tests/owner_background.rs` and `tests/owner_retirement_custody.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:** ADR-0136's scheduler frame-entry API and ADR-0083's raw background execution sequence; ADR-0175's statement that scheduler frame entry points accept an owner argument.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where cleanup retains the produced frame result, refused envelopes and wakers after a
@@ -111,6 +111,6 @@ a nested caught failure. `admitted_frame_preparation_contract` and
 callback and lifecycle-listener removal, hook replacement, eager completion,
 and nested frame/background refusal from transient callbacks, task polls and
 post-frame callbacks. The runtime
-`frame_pacing_and_pump_matrix` observes text-store deferred grants and animation
+`ui_runtime::tests` observes text-store deferred grants and animation
 time through rejected native-style reentry. These are behavioral contracts;
 passing compilation alone does not establish their implementation.

@@ -108,7 +108,8 @@
   (`libsdl-org/SDL@d0183f0ee3`), Flutter 3.50.0's embedder (`flutter/flutter@ab2912035e`),
   raw-window-handle 0.6.2 (`rust-windowing/raw-window-handle@1b859486d7`) and wgpu
   (`gfx-rs/wgpu@3050396df2`). Counts and lines of FLUI's own tree are at `main` `083b0f75d`.
-- **Revised:** 2026-12-24 (§4: a process a driver started runs beside the instance that holds the name)
+- **Revised:** 2026-12-24 (§4: a process a driver started runs beside the instance that holds the name).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 Crate names (ADR-0151). The contract crate is `flui-platform` and the host crate is
 `flui-native`. This record says
@@ -636,7 +637,7 @@ on that platform.
   window open, proceed closes it; `closed` runs once; `surface_changed` releases before the handle
   dies and rebuilds unconditionally. A panicking method is contained and the next obligation is
   still delivered.
-- `app_handler_obligation_table`: the same, one row per `AppHandler` method (ready, quit, reopen,
+- `tests/app_handler.rs`: the same, one test per `AppHandler` method (ready, quit, reopen,
   session end with its answer, host notice, exit policy, wake deadline); a panicking method is
   contained with the first payload kept.
 - `assert_not_impl_any!` in `crates/flui-platform/tests/surface_target.rs`: `dyn PlatformWindow`, an

@@ -31,7 +31,8 @@ fn painted(run: &FrameRun) -> (Arc<ShapedParagraph>, Color) {
 
 /// An icon takes another colour as a repaint of the glyph it has shaped, and what shapes the glyph
 /// another way as a layout.
-pub(super) fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
+#[test]
+fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
     let style = |color| TextStyle::new().with_color(color);
     let mut run = RenderTester::mount(box_node(RenderIcon::new(
         20.0,
@@ -94,7 +95,8 @@ pub(super) fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
 
 /// An icon that only a listed family has stands where it does as an icon of that family, though
 /// the line it is laid out on is the first family's.
-pub(super) fn harness_icon_of_a_listed_family_stands_as_one_of_its_own() {
+#[test]
+fn harness_icon_of_a_listed_family_stands_as_one_of_its_own() {
     let icon = |family: &'static str, listed: &[&'static str]| {
         let style = TextStyle::new()
             .with_color(Color::BLACK)

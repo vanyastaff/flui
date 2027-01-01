@@ -986,6 +986,7 @@ pub(crate) mod messages {
             text.encode_utf16().chain([0]).collect()
         }
 
+        #[test]
         fn a_query_is_critical_only_with_the_critical_flag() {
             // The flags are the low 32 bits of `lParam`; on a 32-bit target the top
             // bit makes it negative, which the rule must read the same.
@@ -1007,6 +1008,7 @@ pub(crate) mod messages {
             }
         }
 
+        #[test]
         fn an_end_session_message_ends_or_cancels_by_its_flag() {
             assert_eq!(
                 classify(WM_ENDSESSION, 1, 0x8000_0000_u32 as isize),
@@ -1019,6 +1021,7 @@ pub(crate) mod messages {
             );
         }
 
+        #[test]
         fn a_sleep_heard_twice_is_told_once() {
             let heard = PowerHeard::default();
             let tick = Duration::from_millis(16);
@@ -1038,6 +1041,7 @@ pub(crate) mod messages {
             }
         }
 
+        #[test]
         fn power_broadcasts_map_sleep_and_one_wake() {
             assert_eq!(
                 classify(WM_POWERBROADCAST, PBT_APMSUSPEND, 0),
@@ -1061,6 +1065,7 @@ pub(crate) mod messages {
             }
         }
 
+        #[test]
         fn only_lock_and_unlock_are_session_events() {
             assert_eq!(
                 classify(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, 1),
@@ -1090,6 +1095,7 @@ pub(crate) mod messages {
         /// -            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => Some(SessionChange::Disconnected),
         /// +            WTS_CONSOLE_DISCONNECT => Some(SessionChange::Disconnected),
         /// ```
+        #[test]
         fn a_disconnected_session_hides_its_windows_until_it_connects() {
             const LOGON: usize = 0x0005;
             const LOGOFF: usize = 0x0006;
@@ -1149,6 +1155,7 @@ pub(crate) mod messages {
             );
         }
 
+        #[test]
         fn other_messages_are_ignored() {
             for message in [0, 0x000F, 0x001A, 0x0112, 0x0219] {
                 assert_eq!(
@@ -1159,6 +1166,7 @@ pub(crate) mod messages {
             }
         }
 
+        #[test]
         fn an_ordinary_query_is_blocked_with_a_reason() {
             assert_eq!(
                 query_answer(false, Some("Saving the document")),
@@ -1169,6 +1177,7 @@ pub(crate) mod messages {
             assert_eq!(query_answer(false, None), QueryAnswer::Allow);
         }
 
+        #[test]
         fn a_critical_query_is_never_blocked() {
             assert_eq!(
                 query_answer(true, Some("Saving the document")),
@@ -1176,6 +1185,7 @@ pub(crate) mod messages {
             );
         }
 
+        #[test]
         fn a_reason_is_nul_terminated_and_never_empty() {
             assert_eq!(block_reason("Exporting"), utf16("Exporting"));
             for blank in ["", "   ", "\t\n"] {
@@ -1187,6 +1197,7 @@ pub(crate) mod messages {
             }
         }
 
+        #[test]
         fn a_long_reason_is_cut_below_the_limit() {
             let long = "x".repeat(1000);
             let units = block_reason(&long);
@@ -1203,6 +1214,7 @@ pub(crate) mod messages {
             );
         }
 
+        #[test]
         fn a_cut_never_splits_a_surrogate_pair() {
             // 254 units, then a character that needs two: 256 would not fit with the
             // terminator, so it is left out whole.
@@ -1220,63 +1232,6 @@ pub(crate) mod messages {
             assert_eq!(
                 String::from_utf16(&units[..255]).ok().as_deref(),
                 Some(reason.as_str())
-            );
-        }
-
-        #[test]
-        fn host_message_classification() {
-            crate::table_test::run_table(
-                "host_message_classification",
-                &[
-                    (
-                        "a_query_is_critical_only_with_the_critical_flag",
-                        a_query_is_critical_only_with_the_critical_flag as fn(),
-                    ),
-                    (
-                        "an_end_session_message_ends_or_cancels_by_its_flag",
-                        an_end_session_message_ends_or_cancels_by_its_flag as fn(),
-                    ),
-                    (
-                        "a_sleep_heard_twice_is_told_once",
-                        a_sleep_heard_twice_is_told_once as fn(),
-                    ),
-                    (
-                        "power_broadcasts_map_sleep_and_one_wake",
-                        power_broadcasts_map_sleep_and_one_wake as fn(),
-                    ),
-                    (
-                        "only_lock_and_unlock_are_session_events",
-                        only_lock_and_unlock_are_session_events as fn(),
-                    ),
-                    (
-                        "a_disconnected_session_hides_its_windows_until_it_connects",
-                        a_disconnected_session_hides_its_windows_until_it_connects as fn(),
-                    ),
-                    (
-                        "other_messages_are_ignored",
-                        other_messages_are_ignored as fn(),
-                    ),
-                    (
-                        "an_ordinary_query_is_blocked_with_a_reason",
-                        an_ordinary_query_is_blocked_with_a_reason as fn(),
-                    ),
-                    (
-                        "a_critical_query_is_never_blocked",
-                        a_critical_query_is_never_blocked as fn(),
-                    ),
-                    (
-                        "a_reason_is_nul_terminated_and_never_empty",
-                        a_reason_is_nul_terminated_and_never_empty as fn(),
-                    ),
-                    (
-                        "a_long_reason_is_cut_below_the_limit",
-                        a_long_reason_is_cut_below_the_limit as fn(),
-                    ),
-                    (
-                        "a_cut_never_splits_a_surrogate_pair",
-                        a_cut_never_splits_a_surrogate_pair as fn(),
-                    ),
-                ],
             );
         }
 
@@ -1418,6 +1373,7 @@ pub(crate) mod memory_watch {
 
         const START: Duration = Duration::from_secs(1000);
 
+        #[test]
         fn a_signal_owes_one_report_that_the_owner_takes() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal(), "the first signal wakes the owner");
@@ -1425,6 +1381,7 @@ pub(crate) mod memory_watch {
             assert!(!watch.take_report(START), "a report is delivered once");
         }
 
+        #[test]
         fn signals_while_a_report_is_owed_join_it() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal());
@@ -1435,6 +1392,7 @@ pub(crate) mod memory_watch {
             assert!(!watch.take_report(START), "five signals, one report");
         }
 
+        #[test]
         fn a_signal_during_the_hold_is_the_same_episode() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal());
@@ -1448,6 +1406,7 @@ pub(crate) mod memory_watch {
             );
         }
 
+        #[test]
         fn the_wait_is_registered_again_only_after_the_hold() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal());
@@ -1460,6 +1419,7 @@ pub(crate) mod memory_watch {
             assert!(watch.take_report(START + HOLD_INTERVAL * 2));
         }
 
+        #[test]
         fn the_owner_taking_nothing_changes_nothing() {
             let mut watch = MemoryWatch::armed();
             assert!(!watch.take_report(START));
@@ -1467,6 +1427,7 @@ pub(crate) mod memory_watch {
             assert!(watch.on_signal(), "an armed watch is still armed");
         }
 
+        #[test]
         fn a_wait_that_cannot_be_registered_is_tried_again_after_another_hold() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal());
@@ -1479,49 +1440,12 @@ pub(crate) mod memory_watch {
             assert!(watch.on_signal(), "armed again");
         }
 
+        #[test]
         fn a_clock_that_reads_earlier_counts_as_no_time_passed() {
             let mut watch = MemoryWatch::armed();
             assert!(watch.on_signal());
             assert!(watch.take_report(START));
             assert!(!watch.try_rearm(Duration::ZERO));
-        }
-
-        #[test]
-        fn low_memory_reports() {
-            crate::table_test::run_table(
-                "low_memory_reports",
-                &[
-                    (
-                        "a_signal_owes_one_report_that_the_owner_takes",
-                        a_signal_owes_one_report_that_the_owner_takes as fn(),
-                    ),
-                    (
-                        "signals_while_a_report_is_owed_join_it",
-                        signals_while_a_report_is_owed_join_it as fn(),
-                    ),
-                    (
-                        "a_signal_during_the_hold_is_the_same_episode",
-                        a_signal_during_the_hold_is_the_same_episode as fn(),
-                    ),
-                    (
-                        "the_wait_is_registered_again_only_after_the_hold",
-                        the_wait_is_registered_again_only_after_the_hold as fn(),
-                    ),
-                    (
-                        "the_owner_taking_nothing_changes_nothing",
-                        the_owner_taking_nothing_changes_nothing as fn(),
-                    ),
-                    (
-                        "a_wait_that_cannot_be_registered_is_tried_again_after_another_hold",
-                        a_wait_that_cannot_be_registered_is_tried_again_after_another_hold
-                            as fn(),
-                    ),
-                    (
-                        "a_clock_that_reads_earlier_counts_as_no_time_passed",
-                        a_clock_that_reads_earlier_counts_as_no_time_passed as fn(),
-                    ),
-                ],
-            );
         }
     }
 }

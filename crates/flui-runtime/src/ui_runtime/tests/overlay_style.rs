@@ -145,7 +145,8 @@ impl StatelessView for BothEdges {
 
 /// Each bar hears the style at its own edge, once, and a bar whose chrome
 /// panicked keeps nothing from the other: only its own style is sent again.
-pub(crate) fn each_bar_hears_its_own_edge() {
+#[test]
+fn each_bar_hears_its_own_edge() {
     let Fixture {
         ui_runtime,
         chrome,
@@ -174,7 +175,8 @@ pub(crate) fn each_bar_hears_its_own_edge() {
 }
 
 /// Each change is delivered once; repainting the same style is not.
-pub(crate) fn each_style_change_is_delivered_once() {
+#[test]
+fn each_style_change_is_delivered_once() {
     use SystemUiOverlayStyle::{Dark, Light};
     let Fixture {
         ui_runtime,
@@ -210,7 +212,8 @@ pub(crate) fn each_style_change_is_delivered_once() {
 
 /// A frame the screen never showed — refused, or accepted but withheld by the
 /// surface — announces nothing; the retry that is shown does.
-pub(crate) fn a_refused_frame_announces_nothing() {
+#[test]
+fn a_refused_frame_announces_nothing() {
     use crate::sink::SubmitVerdict::{NotShown, Retry};
     for verdict in [Retry, NotShown] {
         let Fixture {
@@ -237,7 +240,8 @@ pub(crate) fn a_refused_frame_announces_nothing() {
 
 /// Detaching the native presentation forgets the last delivery, so the next
 /// frame resends even an unchanged style.
-pub(crate) fn a_detached_presentation_resends_its_style() {
+#[test]
+fn a_detached_presentation_resends_its_style() {
     use flui_platform::WindowExecutionState::{Detached, Running};
     let Fixture {
         ui_runtime,
@@ -267,7 +271,8 @@ pub(crate) fn a_detached_presentation_resends_its_style() {
 
 /// A chrome callback that panics leaves the style undelivered: the panic
 /// propagates, and the next accepted frame with the same style retries it.
-pub(crate) fn a_panicking_chrome_is_retried_on_the_next_frame() {
+#[test]
+fn a_panicking_chrome_is_retried_on_the_next_frame() {
     let Fixture {
         ui_runtime,
         chrome,
@@ -294,7 +299,8 @@ pub(crate) fn a_panicking_chrome_is_retried_on_the_next_frame() {
 
 /// A queued frame announces the style it was painted with when it settles shown, never the
 /// style of a frame painted after it, and a later frame that is never shown announces nothing.
-pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
+#[test]
+fn a_queued_frame_announces_the_style_it_was_painted_with() {
     use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
     let Fixture {
         mut ui_runtime,
@@ -345,7 +351,8 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
 
 /// A hover refresh panic before `mark_rendered()` must wait to resume until staged
 /// system-bar overlay styles and the animation continuation wake have run.
-pub(crate) fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
+#[test]
+fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
     use std::cell::Cell;
 
     use flui_foundation::geometry::Offset;

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-28)
 - **Date:** 2026-10-28
-- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/runner_teardown.rs` directly.
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/runner_teardown.rs` directly; 2027-01-01: the tests are named by the module that holds them.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where §1 retains a payload whose destructor panics, §2 retains what a non-terminal close
   has not destroyed and a later or opaque terminal payload, and §5 retains a user `Drop` during an
@@ -232,7 +232,7 @@ Why the abort stays for a host defect, instead of a parked payload and 101 (4a):
   (the Rust Reference, *Panic*). An answer or an abort is all an entry can do without the park.
 
 The exit-code matrix therefore has no abort row reachable from application code. The total catch
-is what makes that hold, and `an_application_panic_never_leaves_a_handler` proves it: one row per
+is what makes that hold, and `runner::app_handler_tests` proves it: one test per
 method of `AppHandler` and `WindowHandler` that a route of the run answers, each with application
 code that panics inside it, each failing if the panic leaves the method. `session_end` and
 `host_notice` have none: they go to the UI runtimes, whose dispatch contains each step of its own.
@@ -420,7 +420,7 @@ was flushed before the panic resumed is what tells the fix from the old code, no
   `exit_code_after_a_dispose_panic_on_the_last_close`,
   `exit_code_after_a_destructor_panic_at_loop_exit`),
   one per path of PANIC-POLICY's table; none expects an abort.
-- §4: `an_application_panic_never_leaves_a_handler` (`flui-app`, headless): one row per method of
+- §4: `runner::app_handler_tests` (`flui-app`, headless): one test per method of
   `flui-app`'s `AppHandler` and `WindowHandler` that a route answers, each called as the platform
   calls it with an application operation that panics, and one more per method with the panic in
   `flui-app`'s own routing code before the operation is dispatched (the total catch); the row fails
@@ -516,7 +516,7 @@ entry is a host defect, or a missing boundary in `flui-app`, and ends the proces
 - Bad, because a panic in FLUI's own host code, at an entry with no answer, aborts without the exit
   flush.
 - Bad, because a boundary missing in `flui-app` shows up as an abort rather than as 101; a row per
-  handler method (`an_application_panic_never_leaves_a_handler`) catches it on the headless host,
+  handler method (`runner::app_handler_tests`) catches it on the headless host,
   where the same escape unwinds out of the platform's call.
 
 #### 4c. A terminal failure flushes and then ends the process where it is caught

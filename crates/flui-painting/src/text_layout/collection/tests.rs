@@ -72,6 +72,7 @@ mod unbound_generics {
             .width
     }
 
+    #[test]
     fn a_registered_text_family_serves_the_generics() {
         let fonts = unbundled();
         assert!(
@@ -90,6 +91,7 @@ mod unbound_generics {
         );
     }
 
+    #[test]
     fn an_icon_font_registered_first_leaves_the_generics_to_a_text_face() {
         let fonts = unbundled();
         fonts
@@ -102,29 +104,6 @@ mod unbound_generics {
         assert!(
             roboto > 1.0 && (got - roboto).abs() < 1e-3,
             "unstyled text measures in Roboto ({roboto}), not the icon font, got {got}"
-        );
-    }
-
-    #[test]
-    fn unbound_generics() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "a_registered_text_family_serves_the_generics",
-                a_registered_text_family_serves_the_generics,
-            ),
-            (
-                "an_icon_font_registered_first_leaves_the_generics_to_a_text_face",
-                an_icon_font_registered_first_leaves_the_generics_to_a_text_face,
-            ),
-        ];
-        let failed: Vec<&str> = cases
-            .iter()
-            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-            .map(|(name, _)| *name)
-            .collect();
-        assert!(
-            failed.is_empty(),
-            "unbound_generics: failing cases: {failed:?}"
         );
     }
 }
@@ -839,6 +818,7 @@ mod registration_contract {
     /// A face registered on a collection fed from a host scan reaches
     /// the collection, whose generation rises by one. Fails if
     /// registration skips the collection.
+    #[test]
     fn a_registration_reaches_the_collection() {
         let fonts = FontCollection::with_host_fonts(&host());
         let before = fonts.generation();
@@ -857,6 +837,7 @@ mod registration_contract {
     /// Bytes with no face are refused and move nothing. Fails if a
     /// refused registration bumps the generation, which would lay out
     /// every UI runtime's text again for nothing.
+    #[test]
     fn bytes_with_no_face_are_refused() {
         let fonts = FontCollection::with_host_fonts(&host());
         let before = fonts.generation();
@@ -887,6 +868,7 @@ mod registration_contract {
 
     /// Bytes that parse as a font but hold no family the collection can
     /// measure are refused, by `check_font` too, and move nothing.
+    #[test]
     fn bytes_with_no_family_are_refused() {
         let fonts = FontCollection::with_host_fonts(&host());
         let before = fonts.generation();
@@ -900,6 +882,7 @@ mod registration_contract {
     }
 
     /// A collection fed from no host scan registers too.
+    #[test]
     fn a_bundled_only_collection_registers() {
         let fonts = FontCollection::new();
 
@@ -911,37 +894,6 @@ mod registration_contract {
 
         assert!(fonts.holds(PROBE));
         assert_eq!(fonts.generation(), 1);
-    }
-
-    #[test]
-    fn registration_contract() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "a_registration_reaches_the_collection",
-                a_registration_reaches_the_collection,
-            ),
-            (
-                "bytes_with_no_face_are_refused",
-                bytes_with_no_face_are_refused,
-            ),
-            (
-                "bytes_with_no_family_are_refused",
-                bytes_with_no_family_are_refused,
-            ),
-            (
-                "a_bundled_only_collection_registers",
-                a_bundled_only_collection_registers,
-            ),
-        ];
-        let failed: Vec<&str> = cases
-            .iter()
-            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-            .map(|(name, _)| *name)
-            .collect();
-        assert!(
-            failed.is_empty(),
-            "registration_contract: failing cases: {failed:?}"
-        );
     }
 }
 
@@ -989,6 +941,7 @@ mod family_resolution {
     /// chain behind it, and so does a generic; absent names, and a held family spelled in
     /// another case, are left out. A style of which nothing is held has the sans-serif
     /// generic, and one that names no family has it ahead of its chain.
+    #[test]
     fn a_style_resolves_by_the_family_rule() {
         let mut collection = holding(&[ROBOTO, MATERIAL_ICONS]);
         let (roboto, icons) = (
@@ -1045,6 +998,7 @@ mod family_resolution {
     /// unresolved: Parley then walks the fallback order per cluster, and
     /// the space, which the decoy maps, lands in it at 1.3 em while the
     /// letters fall through to Roboto.
+    #[test]
     fn a_missing_family_never_takes_its_space_from_an_emoji_face() {
         const SIZE: f32 = 32.0;
         let host = HostFaces {
@@ -1113,29 +1067,6 @@ mod family_resolution {
         assert!(
             space_em < 0.5,
             "a space of {space_em} em is a foreign face's advance, not a text face's"
-        );
-    }
-
-    #[test]
-    fn family_resolution() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "a_style_resolves_by_the_family_rule",
-                a_style_resolves_by_the_family_rule,
-            ),
-            (
-                "a_missing_family_never_takes_its_space_from_an_emoji_face",
-                a_missing_family_never_takes_its_space_from_an_emoji_face,
-            ),
-        ];
-        let failed: Vec<&str> = cases
-            .iter()
-            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-            .map(|(name, _)| *name)
-            .collect();
-        assert!(
-            failed.is_empty(),
-            "family_resolution: failing cases: {failed:?}"
         );
     }
 }

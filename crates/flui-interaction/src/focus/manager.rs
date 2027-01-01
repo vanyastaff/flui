@@ -1844,37 +1844,6 @@ mod tests {
 
     // Focus traversal matrix: key dispatch order, traversal policy, scope memory.
     #[test]
-    fn focus_traversal_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "global_key_registration_exhaustion_keeps_existing_handlers",
-                global_key_registration_exhaustion_keeps_existing_handlers,
-            ),
-            (
-                "focus_node_identity_exhaustion_preserves_notifications",
-                crate::focus::focus_scope::focus_node_identity_exhaustion_preserves_notifications,
-            ),
-            (
-                "key_dispatch_walks_leaf_to_root_and_honors_skip",
-                key_dispatch_walks_leaf_to_root_and_honors_skip,
-            ),
-            (
-                "traversal_uses_policy_order_and_edge_behavior",
-                traversal_uses_policy_order_and_edge_behavior,
-            ),
-            (
-                "set_first_focus_restores_the_scopes_remembered_descendant",
-                set_first_focus_restores_the_scopes_remembered_descendant,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn global_key_registration_exhaustion_keeps_existing_handlers() {
         let manager = FocusManager::new();
         manager.next_global_key_handler.set(u64::MAX - 1);
@@ -1904,6 +1873,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn key_dispatch_walks_leaf_to_root_and_honors_skip() {
         let manager = FocusManager::new();
         let parent = FocusNode::new();
@@ -1945,6 +1915,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn traversal_uses_policy_order_and_edge_behavior() {
         let (manager, nodes) = manager_with_nodes(2);
         assert!(manager.focus_next());
@@ -1968,6 +1939,7 @@ mod tests {
         ));
     }
 
+    #[test]
     fn set_first_focus_restores_the_scopes_remembered_descendant() {
         let manager = FocusManager::new();
         let scope = FocusScopeNode::with_debug_label("route");
@@ -2020,56 +1992,6 @@ mod tests {
     // a dev-dependency for exactly this.
 
     // Focus failure and reentrancy matrix: listener panics, bounded ping-pong,
-    /// queued requests against detached targets or a closing manager, and reentrant
-    /// requests during notification.
-    #[test]
-    fn focus_failure_and_reentrancy_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "closed_rejections_preserve_outer_failure_and_healthy_retirement",
-                closed_rejections_preserve_outer_failure_and_healthy_retirement,
-            ),
-            (
-                "close_retires_each_capture_and_preserves_first_failure",
-                close_retires_each_capture_and_preserves_first_failure,
-            ),
-            (
-                "close_commits_terminal_state_before_reentrant_callbacks",
-                close_commits_terminal_state_before_reentrant_callbacks,
-            ),
-            (
-                "global_key_dispatch_skips_removed_live_handlers_and_continues",
-                global_key_dispatch_skips_removed_live_handlers_and_continues,
-            ),
-            (
-                "close_does_not_notify_a_root_parked_on_itself",
-                close_does_not_notify_a_root_parked_on_itself,
-            ),
-            (
-                "listener_panic_does_not_leave_notification_depth_stuck",
-                listener_panic_does_not_leave_notification_depth_stuck,
-            ),
-            (
-                "ping_pong_listeners_are_bounded_and_warned",
-                ping_pong_listeners_are_bounded_and_warned,
-            ),
-            (
-                "queued_focus_target_detached_before_its_turn_is_skipped_not_applied",
-                queued_focus_target_detached_before_its_turn_is_skipped_not_applied,
-            ),
-            (
-                "queued_requests_are_dropped_when_the_manager_closes_mid_drain",
-                queued_requests_are_dropped_when_the_manager_closes_mid_drain,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     struct CloseCapture {
         label: &'static str,
         panic: bool,
@@ -2109,6 +2031,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn close_retires_each_capture_and_preserves_first_failure() {
         use crate::focus::{FocusRequestOutcome, ReadingOrderPolicy};
 
@@ -2250,6 +2173,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn close_commits_terminal_state_before_reentrant_callbacks() {
         use crate::focus::FocusRequestOutcome;
 
@@ -2286,6 +2210,7 @@ mod tests {
         assert_eq!(manager.listener_count(), 0);
     }
 
+    #[test]
     fn close_does_not_notify_a_root_parked_on_itself() {
         let manager = FocusManager::new();
         let root = Rc::clone(manager.root_scope().as_focus_node());
@@ -2303,6 +2228,7 @@ mod tests {
         assert!(!notified.get(), "a parentless root is never notified");
     }
 
+    #[test]
     fn global_key_dispatch_skips_removed_live_handlers_and_continues() {
         let manager = FocusManager::new();
         let calls = Rc::new(RefCell::new(Vec::new()));
@@ -2420,6 +2346,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn closed_rejections_preserve_outer_failure_and_healthy_retirement() {
         for kind in 0..7 {
             let (manager, nodes) = manager_with_nodes(1);
@@ -2491,6 +2418,7 @@ mod tests {
     /// requests C, then detaches C before the outer notification finishes.
     /// The drain must skip the now-detached target rather than committing
     /// it as primary.
+    #[test]
     fn queued_focus_target_detached_before_its_turn_is_skipped_not_applied() {
         let manager = FocusManager::new();
         let a = FocusNode::with_debug_label("a");
@@ -2539,6 +2467,7 @@ mod tests {
     /// `request_focus` on this manager would otherwise queue silently and
     /// never apply, since nothing would ever bring the depth back to zero
     /// to drain it.
+    #[test]
     fn listener_panic_does_not_leave_notification_depth_stuck() {
         let (manager, nodes) = manager_with_nodes(2);
         let _ = nodes[0].request_focus();
@@ -2582,6 +2511,7 @@ mod tests {
     /// drain is bounded at
     /// `FocusManager::REENTRANT_FOCUS_DRAIN_BUDGET` applications and warns
     /// once when it drops the rest.
+    #[test]
     fn ping_pong_listeners_are_bounded_and_warned() {
         let (manager, nodes) = manager_with_nodes(2);
 
@@ -2682,6 +2612,7 @@ mod tests {
     /// notification already in flight — no further manager-level
     /// publication happens and any request still queued by a reentrant
     /// listener is dropped rather than applied.
+    #[test]
     fn queued_requests_are_dropped_when_the_manager_closes_mid_drain() {
         let (manager, nodes) = manager_with_nodes(3);
         let _ = nodes[0].request_focus();

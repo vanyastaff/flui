@@ -256,6 +256,7 @@ fn detaching_checks_the_actual_parent_and_preserves_reparenting() {
     assert_eq!(owner.tree().children(first), Some(&[child][..]));
 }
 
+#[test]
 fn failed_label_delivery_retries_unchanged_input() {
     assert_delivery_recovers(|owner, _, child| {
         owner
@@ -266,6 +267,7 @@ fn failed_label_delivery_retries_unchanged_input() {
     });
 }
 
+#[test]
 fn failed_focus_delivery_retries_unchanged_input() {
     assert_delivery_recovers(|owner, _, child| {
         owner
@@ -276,6 +278,7 @@ fn failed_focus_delivery_retries_unchanged_input() {
     });
 }
 
+#[test]
 fn failed_removal_delivery_retries_unchanged_input() {
     assert_delivery_recovers(|owner, _, child| {
         drop(owner.remove(child));
@@ -370,35 +373,6 @@ fn assert_delivery_recovers(
     );
 }
 
-#[test]
-fn failed_incremental_delivery_preserves_retry_and_progress() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "failed_label_delivery_retries_unchanged_input",
-            failed_label_delivery_retries_unchanged_input,
-        ),
-        (
-            "failed_focus_delivery_retries_unchanged_input",
-            failed_focus_delivery_retries_unchanged_input,
-        ),
-        (
-            "failed_removal_delivery_retries_unchanged_input",
-            failed_removal_delivery_retries_unchanged_input,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, run) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(run) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "delivery recovery rows failed: {failures:?}"
-    );
-}
-
 /// A public owner fixture exposing one native numeric control.
 struct NumericControl {
     owner: SemanticsOwner,
@@ -476,6 +450,7 @@ impl NumericControl {
     }
 }
 
+#[test]
 fn an_exact_value_inside_the_current_range_reaches_the_handler() {
     let mut control = NumericControl::new();
     control.narrow_and_publish();
@@ -487,6 +462,7 @@ fn an_exact_value_inside_the_current_range_reaches_the_handler() {
     assert_eq!(*control.received.borrow(), [4.375]);
 }
 
+#[test]
 fn a_value_outside_the_current_range_is_refused() {
     use flui_semantics::SemanticsActionError;
     let mut control = NumericControl::new();
@@ -505,6 +481,7 @@ fn a_value_outside_the_current_range_is_refused() {
     assert_eq!(*control.received.borrow(), [9.0]);
 }
 
+#[test]
 fn non_finite_or_out_of_range_values_are_refused() {
     use flui_semantics::{ActionCall, SemanticsActionError};
     let control = NumericControl::new();
@@ -525,37 +502,6 @@ fn non_finite_or_out_of_range_values_are_refused() {
         refused
     );
     assert!(control.received.borrow().is_empty());
-}
-
-/// A numeric setter is admitted only with a finite value inside the node's
-/// current range; a refused value never reaches the handler.
-#[test]
-fn numeric_setters_are_checked_against_the_current_range() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "exact_value_in_range",
-            an_exact_value_inside_the_current_range_reaches_the_handler,
-        ),
-        (
-            "value_outside_narrowed_range",
-            a_value_outside_the_current_range_is_refused,
-        ),
-        (
-            "non_finite_or_out_of_range",
-            non_finite_or_out_of_range_values_are_refused,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, run) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(run) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "numeric range admission rows failed: {failures:?}"
-    );
 }
 
 struct RevealFixture {
@@ -664,6 +610,7 @@ impl RevealFixture {
     }
 }
 
+#[test]
 fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
     // Every way the tree hands out a changed node ends the memberships a held
     // reveal captured: a replacement, a mutable borrow, a mutable walk and a
@@ -725,6 +672,7 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
     }
 }
 
+#[test]
 fn reveal_removed_and_reparented_paths_do_not_deliver_old_geometry() {
     for remove in [true, false] {
         let mut fixture = RevealFixture::new(false);
@@ -764,6 +712,7 @@ fn a_reveal_is_performed_where_every_scrollable_on_the_way_shows_the_element() {
     assert_eq!(held.run_alone(), Ok(NotPerformed), "it is gone");
 }
 
+#[test]
 fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
     for competing in [false, true] {
         let fixture = RevealFixture::new(false);
@@ -793,6 +742,7 @@ fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
     }
 }
 
+#[test]
 fn reveal_healthy_capture_retirement_and_failed_retirement_keep_authority() {
     let fixture = RevealFixture::new(false);
     let _ = fixture.resolve().run_alone();
@@ -909,6 +859,7 @@ fn unused_reveal_snapshot_retirement(competing: bool) {
     );
 }
 
+#[test]
 fn unused_reveal_snapshot_contains_single_and_competing_capture_retirement() {
     // A second failure while the first unwinds must not end the process.
     child::of_this_test().each(&["single", "competing"], |case| {
@@ -979,43 +930,6 @@ fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
             "reveal rects set: {revealed_as_set}"
         );
     }
-}
-
-#[test]
-fn descendant_reveal_snapshots_preserve_identity_failure_and_recovery() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "replaced membership and recovery",
-            reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers,
-        ),
-        (
-            "removed and reparented geometry",
-            reveal_removed_and_reparented_paths_do_not_deliver_old_geometry,
-        ),
-        (
-            "single and competing body failure",
-            reveal_first_body_failure_keeps_live_outer_progress_and_recovery,
-        ),
-        (
-            "healthy and failed capture retirement",
-            reveal_healthy_capture_retirement_and_failed_retirement_keep_authority,
-        ),
-        (
-            "unused snapshot single and competing retirement",
-            unused_reveal_snapshot_contains_single_and_competing_capture_retirement,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, run) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(|| child::part(name, run)) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "descendant reveal rows failed: {failures:?}"
-    );
 }
 
 /// A group is not named by what is in it, so one whose maker knows what its content is called has a
@@ -1863,6 +1777,7 @@ fn unsupported(
 /// A collapsed disclosure delivered, then expanded in an update the adapter
 /// rejected: neither transition is admitted until the expanded one is
 /// delivered.
+#[test]
 fn a_disclosure_admits_the_transition_both_states_allow() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsRole};
     let clicks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1911,6 +1826,7 @@ fn a_disclosure_admits_the_transition_both_states_allow() {
 /// An expandable button delivered, then replaced by a paragraph with a
 /// context menu in an update the adapter rejected: only the click both offer
 /// is admitted.
+#[test]
 fn a_role_change_admits_only_the_actions_both_nodes_offer() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsRole};
     let with_click = |role, label: &str| {
@@ -1961,6 +1877,7 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
 
 /// A range delivered as 0..=10, then moved to 5..=20 in an update the
 /// adapter rejected: a value is admitted only inside both.
+#[test]
 fn a_numeric_write_is_admitted_inside_both_ranges() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsActionError};
     let received = Rc::new(RefCell::new(Vec::new()));
@@ -2024,6 +1941,7 @@ fn a_numeric_write_is_admitted_inside_both_ranges() {
 /// A text field delivered, then turned into a numeric-only range in an update
 /// the adapter rejected: a text write meant for the field is not read as a
 /// number until the range is delivered.
+#[test]
 fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsRole};
     let received = Rc::new(RefCell::new(Vec::new()));
@@ -2073,6 +1991,7 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
 }
 
 /// A child added in an update the adapter rejected was offered nothing.
+#[test]
 fn a_node_the_adapter_was_not_given_is_not_found() {
     use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionError};
     let mut adapter = RejectingAdapter::new();
@@ -2104,6 +2023,7 @@ fn a_node_the_adapter_was_not_given_is_not_found() {
 /// A reveal target whose visibility changed in an update the adapter
 /// rejected is revealed only while both nodes are visible, whether its
 /// scrollable ancestors or its own handler would serve the reveal.
+#[test]
 fn a_reveal_is_admitted_only_while_both_nodes_are_visible() {
     use flui_foundation::geometry::Rect;
     use flui_semantics::{ActionCall, SemanticsAction};
@@ -2167,6 +2087,7 @@ fn a_reveal_is_admitted_only_while_both_nodes_are_visible() {
 
 /// A child removed in an update the adapter rejected is still held by it: a
 /// child restored before the retry stays actionable.
+#[test]
 fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
     use flui_semantics::{ActionCall, SemanticsAction};
     let button = || {
@@ -2209,6 +2130,7 @@ fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
 /// meant, so it reaches neither handler until the change is delivered, in
 /// either direction. The handler kind is not in the payload, so the update
 /// also renames the range for the adapter to have something to reject.
+#[test]
 fn a_text_write_follows_the_delivered_value_handler() {
     use flui_semantics::{ActionCall, NumericRange, SemanticsAction, SemanticsRole};
     for delivered_numeric in [false, true] {
@@ -2271,6 +2193,7 @@ fn a_text_write_follows_the_delivered_value_handler() {
 /// A replacement callback that rejects its first update installs nothing: the
 /// previous adapter still holds the last delivered tree, and requests are
 /// checked against it.
+#[test]
 fn a_rejected_callback_replacement_keeps_the_delivered_tree() {
     use flui_semantics::{ActionCall, SemanticsAction};
     let button = |menu: bool| {
@@ -2313,64 +2236,6 @@ fn a_rejected_callback_replacement_keeps_the_delivered_tree() {
         .expect("the installed adapter now offers a context menu")
         .run_alone()
         .expect("the call gives no arguments");
-}
-
-/// After an update the adapter rejected, a request is admitted only when the
-/// current node serves it and the node as last delivered offered it: an
-/// action only the delivered node offered and one only the rejected node
-/// offers are both refused, and the next accepted delivery admits what it
-/// carried.
-#[test]
-fn a_failed_publication_admits_only_what_both_nodes_offer() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "disclosure_transition",
-            a_disclosure_admits_the_transition_both_states_allow,
-        ),
-        (
-            "role_change",
-            a_role_change_admits_only_the_actions_both_nodes_offer,
-        ),
-        (
-            "numeric_range",
-            a_numeric_write_is_admitted_inside_both_ranges,
-        ),
-        (
-            "text_to_number",
-            a_text_write_is_read_as_a_number_only_where_a_range_was_delivered,
-        ),
-        (
-            "undelivered_node",
-            a_node_the_adapter_was_not_given_is_not_found,
-        ),
-        (
-            "reveal_visibility",
-            a_reveal_is_admitted_only_while_both_nodes_are_visible,
-        ),
-        (
-            "rejected_removal",
-            a_removal_the_adapter_rejected_leaves_the_child_it_holds,
-        ),
-        (
-            "delivered_value_handler",
-            a_text_write_follows_the_delivered_value_handler,
-        ),
-        (
-            "rejected_callback_replacement",
-            a_rejected_callback_replacement_keeps_the_delivered_tree,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, run) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(run) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "failed-publication admission rows failed: {failures:?}"
-    );
 }
 
 /// A disabled control refuses a platform request the way it refuses an agent

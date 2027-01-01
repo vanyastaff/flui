@@ -144,6 +144,7 @@ type RecallCase<'a> = (
     Recalled,
 );
 
+#[test]
 fn a_recall_reads_what_storage_answers_and_checks_it() {
     let now = Instant::now();
     let placement = WindowPlacement::new(
@@ -204,6 +205,7 @@ fn a_recall_reads_what_storage_answers_and_checks_it() {
     }
 }
 
+#[test]
 fn a_recall_waits_until_its_bound_and_then_never_takes_the_answer() {
     let storage = MemoryStorage::new();
     let placement = WindowPlacement::new(
@@ -238,6 +240,7 @@ fn a_recall_waits_until_its_bound_and_then_never_takes_the_answer() {
     );
 }
 
+#[test]
 fn a_recall_answered_inside_its_bound_settles_with_the_answer() {
     let storage = MemoryStorage::new();
     let held = storage.hold_reads();
@@ -251,6 +254,7 @@ fn a_recall_answered_inside_its_bound_settles_with_the_answer() {
     );
 }
 
+#[test]
 fn a_storage_that_panics_costs_the_window_its_placement_only() {
     let storage = StorageHandle::new(Arc::new(PanickingReads));
     let recall = PlacementRecall::start(&storage, NAME, Instant::now(), Waker::noop().clone());
@@ -266,6 +270,7 @@ fn a_storage_that_panics_costs_the_window_its_placement_only() {
     );
 }
 
+#[test]
 fn a_window_that_could_not_read_its_placement_overwrites_it_only_when_it_moves() {
     let storage = MemoryStorage::new();
     storage.put(&NAME, b"what an earlier run kept".to_vec());
@@ -291,6 +296,7 @@ fn a_window_that_could_not_read_its_placement_overwrites_it_only_when_it_moves()
     );
 }
 
+#[test]
 fn the_end_of_the_loop_reports_a_placement_storage_did_not_take() {
     let fixture = Fixture::new();
     let barrier = fixture.storage.hold_commits();
@@ -301,6 +307,7 @@ fn the_end_of_the_loop_reports_a_placement_storage_did_not_take() {
     assert_eq!(lost, [NAME]);
 }
 
+#[test]
 fn a_closed_window_finishes_its_last_write_at_owner_turns() {
     let fixture = Fixture::new();
     let barrier = fixture.storage.hold_commits();
@@ -312,6 +319,7 @@ fn a_closed_window_finishes_its_last_write_at_owner_turns() {
     assert_eq!(fixture.recorder.continue_flush(now), FlushState::Stored);
 }
 
+#[test]
 fn a_display_change_alone_measures_the_window_again() {
     let fixture = Fixture::new();
     fixture.observe(&at(100.0, 80.0), Duration::ZERO);
@@ -365,6 +373,7 @@ fn user_placing(state: WindowState) -> WindowState {
 /// manager's adjustment after the window opened, an application's command in
 /// two reports, and a change in the report after one by the user. A move, a
 /// resize or a mode change whose own report says the user's is written.
+#[test]
 fn an_unread_placement_is_overwritten_only_by_the_user() {
     let not_the_user: [ChangeSinceOpen; 6] = [
         ("a display change", |recorder, now| {
@@ -475,6 +484,7 @@ fn an_unread_placement_is_overwritten_only_by_the_user() {
 /// A storage that keeps refusing is tried [`WRITE_ATTEMPTS`] times, each
 /// after twice the wait of the one before, then not again until the window's
 /// placement changes: an idle application asks its owner for no more turns.
+#[test]
 fn a_refusing_storage_is_tried_a_bounded_number_of_times() {
     let fixture = Fixture::new();
     fixture.storage.fail_next(StorageError::Busy);
@@ -510,6 +520,7 @@ fn a_refusing_storage_is_tried_a_bounded_number_of_times() {
 /// A window reopened from a closed window's placement owes what that window
 /// owed: a refused last write leaves storage without the placement, and the
 /// new window writes it though it has not moved.
+#[test]
 fn a_handed_over_placement_carries_its_debt() {
     let storage = MemoryStorage::new();
     let closed = PlacementRecorder::new(
@@ -540,6 +551,7 @@ fn a_handed_over_placement_carries_its_debt() {
 /// moves to the reopened window's recorder, which takes its answer before it
 /// starts a write of its own, so storage ends with the reopened window's
 /// placement, whatever order storage would have answered two writers in.
+#[test]
 fn a_reopened_window_takes_over_the_write_in_flight() {
     let storage = MemoryStorage::new();
     let closed = PlacementRecorder::new(
@@ -678,6 +690,7 @@ impl Storage for ReenteringStore {
 /// future's `poll` and its future's drop finds the recorder working and
 /// starts no second write; one that panics in any of them costs that write,
 /// and the next write the window owes still goes through.
+#[test]
 fn storage_code_runs_with_nothing_borrowed() {
     for panic_at in [None, Some("publish"), Some("poll"), Some("drop")] {
         let inner = MemoryStorage::new();
@@ -732,6 +745,7 @@ fn storage_code_runs_with_nothing_borrowed() {
     }
 }
 
+#[test]
 fn restore_opens_the_window_where_it_was_and_back_onto_a_display() {
     let mut options = WindowOptions::default();
     let placement = WindowPlacement::new(
@@ -761,6 +775,7 @@ fn restore_opens_the_window_where_it_was_and_back_onto_a_display() {
     assert_eq!(options.mode, WindowMode::Normal);
 }
 
+#[test]
 fn restore_fits_the_outer_size_and_opens_a_maximized_window_over_its_normal_place() {
     let mut options = WindowOptions::default();
     let placement = WindowPlacement::new(
@@ -787,6 +802,7 @@ fn restore_fits_the_outer_size_and_opens_a_maximized_window_over_its_normal_plac
     );
 }
 
+#[test]
 fn restore_asks_the_platform_for_what_it_can_place() {
     let mut options = WindowOptions::default();
     let placement = WindowPlacement::new(
@@ -813,6 +829,7 @@ fn restore_asks_the_platform_for_what_it_can_place() {
 /// The fit takes the frame the window opens with: a title bar of the
 /// application's that the platform cannot take opens as the system's frame, and
 /// no frame takes no inset.
+#[test]
 fn restore_fits_the_frame_the_window_opens_with() {
     let placement = WindowPlacement::new(
         Some("key-main".into()),
@@ -849,6 +866,7 @@ fn restore_fits_the_frame_the_window_opens_with() {
     }
 }
 
+#[test]
 fn the_first_state_is_written_at_once() {
     let fixture = Fixture::new();
     fixture.observe(&at(100.0, 80.0), Duration::ZERO);
@@ -858,6 +876,7 @@ fn the_first_state_is_written_at_once() {
 /// A window whose window system reported no rectangle yet (its first reads
 /// were refused) and that reads maximized has no place to remember: nothing
 /// is written, never a 1x1 placement.
+#[test]
 fn a_window_with_no_rectangle_writes_no_placement() {
     let fixture = Fixture::new();
     let nowhere = WindowState::new(WindowGeometry::EMPTY, flui_platform::WindowExtent::ZERO)
@@ -867,6 +886,7 @@ fn a_window_with_no_rectangle_writes_no_placement() {
     assert_eq!(fixture.storage.contents(&NAME), None);
 }
 
+#[test]
 fn changes_inside_the_interval_are_held_and_written_when_it_is_over() {
     let fixture = Fixture::new();
     fixture.observe(&at(100.0, 80.0), Duration::ZERO);
@@ -905,6 +925,7 @@ fn changes_inside_the_interval_are_held_and_written_when_it_is_over() {
     );
 }
 
+#[test]
 fn a_refused_write_is_owed_again_and_not_counted_as_stored() {
     let fixture = Fixture::new();
     fixture.storage.fail_next(StorageError::Full);
@@ -921,6 +942,7 @@ fn a_refused_write_is_owed_again_and_not_counted_as_stored() {
     assert_eq!(fixture.stored_offset(), Some(Point::new(100.0, 80.0)));
 }
 
+#[test]
 fn a_write_in_flight_waits_for_storage_to_wake_the_owner() {
     let storage = MemoryStorage::new();
     let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -959,6 +981,7 @@ fn a_write_in_flight_waits_for_storage_to_wake_the_owner() {
     assert_eq!(recorder.next_due(), None, "nothing is owed once answered");
 }
 
+#[test]
 fn a_write_in_flight_is_not_doubled_and_counts_once_storage_answers() {
     let fixture = Fixture::new();
     let barrier = fixture.storage.hold_commits();
@@ -980,6 +1003,7 @@ fn a_write_in_flight_is_not_doubled_and_counts_once_storage_answers() {
     );
 }
 
+#[test]
 fn a_placement_already_stored_is_not_written_again() {
     let storage = MemoryStorage::new();
     let placement = WindowPlacement::new(
@@ -1009,6 +1033,7 @@ fn a_placement_already_stored_is_not_written_again() {
     );
 }
 
+#[test]
 fn a_minimized_window_that_was_maximized_comes_back_maximized() {
     let fixture = Fixture::new();
     let stored = |fixture: &Fixture| {
@@ -1041,6 +1066,7 @@ fn a_minimized_window_that_was_maximized_comes_back_maximized() {
     );
 }
 
+#[test]
 fn closing_writes_the_held_placement_without_waiting_for_the_interval() {
     let fixture = Fixture::new();
     fixture.observe(&at(100.0, 80.0), Duration::ZERO);
@@ -1058,6 +1084,7 @@ fn closing_writes_the_held_placement_without_waiting_for_the_interval() {
     );
 }
 
+#[test]
 fn a_flush_keeps_going_until_storage_holds_the_newest_placement() {
     let fixture = Fixture::new();
     let barrier = fixture.storage.hold_commits();
@@ -1083,6 +1110,7 @@ fn a_flush_keeps_going_until_storage_holds_the_newest_placement() {
     );
 }
 
+#[test]
 fn several_windows_share_one_budget_when_the_session_ends() {
     let budget = Duration::from_millis(150);
     let storage = MemoryStorage::new();
@@ -1120,6 +1148,7 @@ fn several_windows_share_one_budget_when_the_session_ends() {
     );
 }
 
+#[test]
 fn the_earliest_due_of_several_recorders_is_what_the_owner_wakes_for() {
     let storage = MemoryStorage::new();
     let first = Rc::new(PlacementRecorder::new(
@@ -1143,132 +1172,5 @@ fn the_earliest_due_of_several_recorders_is_what_the_owner_wakes_for() {
         earliest_due([&first, &second]),
         Some(now + WRITE_INTERVAL),
         "the first window's interval ends first"
-    );
-}
-
-#[test]
-fn placement_recorder() {
-    crate::table_test::run_table(
-        "placement_recorder",
-        &[
-            (
-                "a_recall_reads_what_storage_answers_and_checks_it",
-                a_recall_reads_what_storage_answers_and_checks_it as fn(),
-            ),
-            (
-                "a_recall_waits_until_its_bound_and_then_never_takes_the_answer",
-                a_recall_waits_until_its_bound_and_then_never_takes_the_answer as fn(),
-            ),
-            (
-                "a_recall_answered_inside_its_bound_settles_with_the_answer",
-                a_recall_answered_inside_its_bound_settles_with_the_answer as fn(),
-            ),
-            (
-                "a_storage_that_panics_costs_the_window_its_placement_only",
-                a_storage_that_panics_costs_the_window_its_placement_only as fn(),
-            ),
-            (
-                "a_window_that_could_not_read_its_placement_overwrites_it_only_when_it_moves",
-                a_window_that_could_not_read_its_placement_overwrites_it_only_when_it_moves
-                    as fn(),
-            ),
-            (
-                "the_end_of_the_loop_reports_a_placement_storage_did_not_take",
-                the_end_of_the_loop_reports_a_placement_storage_did_not_take as fn(),
-            ),
-            (
-                "a_closed_window_finishes_its_last_write_at_owner_turns",
-                a_closed_window_finishes_its_last_write_at_owner_turns as fn(),
-            ),
-            (
-                "a_display_change_alone_measures_the_window_again",
-                a_display_change_alone_measures_the_window_again as fn(),
-            ),
-            (
-                "an_unread_placement_is_overwritten_only_by_the_user",
-                an_unread_placement_is_overwritten_only_by_the_user as fn(),
-            ),
-            (
-                "a_refusing_storage_is_tried_a_bounded_number_of_times",
-                a_refusing_storage_is_tried_a_bounded_number_of_times as fn(),
-            ),
-            (
-                "a_handed_over_placement_carries_its_debt",
-                a_handed_over_placement_carries_its_debt as fn(),
-            ),
-            (
-                "a_reopened_window_takes_over_the_write_in_flight",
-                a_reopened_window_takes_over_the_write_in_flight as fn(),
-            ),
-            (
-                "storage_code_runs_with_nothing_borrowed",
-                storage_code_runs_with_nothing_borrowed as fn(),
-            ),
-            (
-                "restore_opens_the_window_where_it_was_and_back_onto_a_display",
-                restore_opens_the_window_where_it_was_and_back_onto_a_display as fn(),
-            ),
-            (
-                "restore_fits_the_outer_size_and_opens_a_maximized_window_over_its_normal_place",
-                restore_fits_the_outer_size_and_opens_a_maximized_window_over_its_normal_place
-                    as fn(),
-            ),
-            (
-                "restore_fits_the_frame_the_window_opens_with",
-                restore_fits_the_frame_the_window_opens_with as fn(),
-            ),
-            (
-                "restore_asks_the_platform_for_what_it_can_place",
-                restore_asks_the_platform_for_what_it_can_place as fn(),
-            ),
-            (
-                "the_first_state_is_written_at_once",
-                the_first_state_is_written_at_once as fn(),
-            ),
-            (
-                "a_window_with_no_rectangle_writes_no_placement",
-                a_window_with_no_rectangle_writes_no_placement as fn(),
-            ),
-            (
-                "changes_inside_the_interval_are_held_and_written_when_it_is_over",
-                changes_inside_the_interval_are_held_and_written_when_it_is_over as fn(),
-            ),
-            (
-                "a_refused_write_is_owed_again_and_not_counted_as_stored",
-                a_refused_write_is_owed_again_and_not_counted_as_stored as fn(),
-            ),
-            (
-                "a_write_in_flight_waits_for_storage_to_wake_the_owner",
-                a_write_in_flight_waits_for_storage_to_wake_the_owner as fn(),
-            ),
-            (
-                "a_write_in_flight_is_not_doubled_and_counts_once_storage_answers",
-                a_write_in_flight_is_not_doubled_and_counts_once_storage_answers as fn(),
-            ),
-            (
-                "a_placement_already_stored_is_not_written_again",
-                a_placement_already_stored_is_not_written_again as fn(),
-            ),
-            (
-                "a_minimized_window_that_was_maximized_comes_back_maximized",
-                a_minimized_window_that_was_maximized_comes_back_maximized as fn(),
-            ),
-            (
-                "closing_writes_the_held_placement_without_waiting_for_the_interval",
-                closing_writes_the_held_placement_without_waiting_for_the_interval as fn(),
-            ),
-            (
-                "a_flush_keeps_going_until_storage_holds_the_newest_placement",
-                a_flush_keeps_going_until_storage_holds_the_newest_placement as fn(),
-            ),
-            (
-                "several_windows_share_one_budget_when_the_session_ends",
-                several_windows_share_one_budget_when_the_session_ends as fn(),
-            ),
-            (
-                "the_earliest_due_of_several_recorders_is_what_the_owner_wakes_for",
-                the_earliest_due_of_several_recorders_is_what_the_owner_wakes_for as fn(),
-            ),
-        ],
     );
 }

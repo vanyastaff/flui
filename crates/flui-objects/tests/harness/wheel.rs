@@ -204,7 +204,8 @@ fn assert_stands(axis: AxisDirection, run: &FrameRun, index: usize, pose: &Wheel
 
 /// An item off the centre is hit where the cylinder has it, by a layout alone: a press before the
 /// first paint finds the place of the layout, which Flutter's wheel learns by painting (#126491).
-pub(super) fn harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint() {
+#[test]
+fn harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint() {
     let axis = AxisDirection::TopToBottom;
     let config = config(picker());
     let run = tester(axis, wheel(axis, config, 20, 10.0 * ITEM)).run_layout();
@@ -235,7 +236,8 @@ pub(super) fn harness_wheel_hits_an_item_through_its_cylinder_transform_before_t
 
 /// The item under the magnifier is hit over its enlarged rectangle, past the extent it was laid out
 /// at.
-pub(super) fn harness_wheel_hits_the_magnified_item_through_the_magnifier_transform() {
+#[test]
+fn harness_wheel_hits_the_magnified_item_through_the_magnifier_transform() {
     let run = shown(config(magnified(1.5)), 20, 10.0 * ITEM);
     let middle = VIEW / 2.0;
     for y in [middle - 23.5, middle, middle + 23.5] {
@@ -248,7 +250,8 @@ pub(super) fn harness_wheel_hits_the_magnified_item_through_the_magnifier_transf
 
 /// No item jumps as it crosses the edge of the magnified band (Flutter's #131544): over steps of a
 /// hundredth of an item every edge moves by little more than the scroll does.
-pub(super) fn harness_wheel_magnification_is_continuous_across_the_band_edge() {
+#[test]
+fn harness_wheel_magnification_is_continuous_across_the_band_edge() {
     let geometry = geometry(&config(magnified(1.5)));
     let step = ITEM / 100.0;
     let edges = |offset: f64| {
@@ -273,7 +276,8 @@ pub(super) fn harness_wheel_magnification_is_continuous_across_the_band_edge() {
 }
 
 /// An item turned past the edge of the cylinder is neither laid out, painted, hit nor published.
-pub(super) fn harness_wheel_skips_items_beyond_a_quarter_turn() {
+#[test]
+fn harness_wheel_skips_items_beyond_a_quarter_turn() {
     let mut shape = WheelShape::default();
     shape.diameter_ratio = WheelDiameterRatio::try_new(0.5).expect("in range");
     shape.perspective = WheelPerspective::try_new(0.0).expect("in range");
@@ -301,7 +305,8 @@ pub(super) fn harness_wheel_skips_items_beyond_a_quarter_turn() {
 
 /// The window is the items in sight and no other, so none comes or goes inside the viewport. A tall
 /// viewport under a perspective is one where the items past Flutter's window would still show.
-pub(super) fn harness_wheel_window_is_every_item_in_sight() {
+#[test]
+fn harness_wheel_window_is_every_item_in_sight() {
     let mut inward = magnified(0.5);
     inward.diameter_ratio = WheelDiameterRatio::try_new(2.0).expect("in range");
     let mut most = 0;
@@ -344,7 +349,8 @@ pub(super) fn harness_wheel_window_is_every_item_in_sight() {
 
 /// Paint, the semantics node, the input region and a hit agree on every item in sight, a magnifier
 /// and a cylinder off the axis included.
-pub(super) fn harness_wheel_semantics_rect_follows_its_transform() {
+#[test]
+fn harness_wheel_semantics_rect_follows_its_transform() {
     let mut leaning = magnified(1.2);
     leaning.off_axis_fraction = WheelOffAxisFraction::try_new(-0.4).expect("in range");
     for (case, shape) in [
@@ -363,7 +369,8 @@ pub(super) fn harness_wheel_semantics_rect_follows_its_transform() {
 }
 
 /// An item half in the magnified band is painted once, with one region and one semantics node.
-pub(super) fn harness_wheel_item_across_the_band_edge_reports_its_regions_once() {
+#[test]
+fn harness_wheel_item_across_the_band_edge_reports_its_regions_once() {
     let config = config(magnified(1.5));
     let offset = 10.5 * ITEM;
     let run = shown(config, 20, offset);
@@ -417,7 +424,8 @@ impl RenderBox for Host {
 
 /// An unbounded viewport or cross axis is a layout error and not a transform with no numbers in it
 /// (Flutter's #31650).
-pub(super) fn harness_wheel_under_unbounded_constraints_is_a_layout_error() {
+#[test]
+fn harness_wheel_under_unbounded_constraints_is_a_layout_error() {
     let laid_out = |main: f64, cross: f64| {
         let constraints = sliver::vertical()
             .viewport_main_axis_extent(main)
@@ -441,7 +449,8 @@ pub(super) fn harness_wheel_under_unbounded_constraints_is_a_layout_error() {
 }
 
 /// A change of the item count lays the wheel out again (Flutter's #58144).
-pub(super) fn harness_wheel_relays_out_when_its_item_count_changes() {
+#[test]
+fn harness_wheel_relays_out_when_its_item_count_changes() {
     let mut run = shown(config(picker()), 12, 10.0 * ITEM);
     let id = run.id("wheel");
     assert_eq!(run.sliver_geometry(id).scroll_extent, 11.0 * ITEM + VIEW);
@@ -464,7 +473,8 @@ pub(super) fn harness_wheel_relays_out_when_its_item_count_changes() {
 }
 
 /// A wheel along any axis stands as the vertical one does, turned.
-pub(super) fn harness_wheel_lays_out_along_the_horizontal_axis() {
+#[test]
+fn harness_wheel_lays_out_along_the_horizontal_axis() {
     let config = config(magnified(1.5));
     let offset = 330.0;
     for axis in AXES {
@@ -478,7 +488,8 @@ pub(super) fn harness_wheel_lays_out_along_the_horizontal_axis() {
 
 /// What a frame lays out follows from the viewport and not from the count, the run of a looping
 /// wheel included.
-pub(super) fn harness_wheel_lays_out_its_window_whatever_the_item_count() {
+#[test]
+fn harness_wheel_lays_out_its_window_whatever_the_item_count() {
     // `ceil(216 * 1.45 / 32) + 3`.
     const MOST: usize = 13;
     let asked = |count: usize, slot: usize, part: f64| {
@@ -504,7 +515,8 @@ pub(super) fn harness_wheel_lays_out_its_window_whatever_the_item_count() {
 
 /// The items past one from the centre share one group and at most two are on the way to it; an
 /// opaque wheel has no group.
-pub(super) fn harness_wheel_paints_at_most_three_opacity_groups() {
+#[test]
+fn harness_wheel_paints_at_most_three_opacity_groups() {
     let mut faded = config(picker());
     faded.off_center_opacity = WheelOpacity::try_new(0.5).expect("in range");
     let groups = |config, offset: f64| shown(config, 20, offset).paint().opacities();
@@ -551,7 +563,8 @@ fn pull(run: &mut FrameRun, offset: f64) {
 
 /// Pulled past its first item the wheel turns on: the first item stands as far past the centre as
 /// it was pulled, and the wheel still fills the viewport.
-pub(super) fn harness_wheel_pulled_past_its_first_item_keeps_its_window() {
+#[test]
+fn harness_wheel_pulled_past_its_first_item_keeps_its_window() {
     let config = config(picker());
     for axis in AXES {
         for (offset, items) in [(-40.0, 0..=2), (19.0 * ITEM + 40.0, 17..=19)] {
@@ -568,7 +581,8 @@ pub(super) fn harness_wheel_pulled_past_its_first_item_keeps_its_window() {
 }
 
 /// Under a box that takes a part of the window the wheel paints in the rest of it.
-pub(super) fn harness_wheel_under_a_box_paints_in_what_is_left_of_the_window() {
+#[test]
+fn harness_wheel_under_a_box_paints_in_what_is_left_of_the_window() {
     let axis = AxisDirection::TopToBottom;
     let header = Size::new(CROSS, 100.0);
     let items = [0, 1].map(|index| {
@@ -595,7 +609,8 @@ pub(super) fn harness_wheel_under_a_box_paints_in_what_is_left_of_the_window() {
 
 /// A wheel without items, or in a viewport of no extent, shows nothing, and items that come give it
 /// its range.
-pub(super) fn harness_wheel_without_items_has_no_extent_and_shows_nothing() {
+#[test]
+fn harness_wheel_without_items_has_no_extent_and_shows_nothing() {
     let mut run = shown(config(picker()), 0, 0.0);
     let id = run.id("wheel");
     assert_eq!(run.sliver_geometry(id).scroll_extent, 0.0);
@@ -609,7 +624,8 @@ pub(super) fn harness_wheel_without_items_has_no_extent_and_shows_nothing() {
 
 /// A viewport of no extent shows no item and keeps the range, so the wheel stands where it stood once
 /// the viewport has an extent again.
-pub(super) fn harness_wheel_in_a_viewport_of_no_extent_keeps_its_place() {
+#[test]
+fn harness_wheel_in_a_viewport_of_no_extent_keeps_its_place() {
     let mut run = shown(config(picker()), 20, 10.0 * ITEM);
     run.owner_mut()
         .set_root_constraints(Some(BoxConstraints::tight(Size::new(CROSS, 0.0))));
@@ -640,7 +656,8 @@ pub(super) fn harness_wheel_in_a_viewport_of_no_extent_keeps_its_place() {
 
 /// At rest the item at the centre stands under no scale, at an extent no device pixel ends on: the
 /// viewport rests a hair off it, and the wheel does not.
-pub(super) fn harness_wheel_at_rest_draws_its_centre_item_under_no_scale() {
+#[test]
+fn harness_wheel_at_rest_draws_its_centre_item_under_no_scale() {
     let mut config = config(picker());
     config.item_extent = extent(33.3);
     let axis = AxisDirection::TopToBottom;
@@ -671,7 +688,8 @@ pub(super) fn harness_wheel_at_rest_draws_its_centre_item_under_no_scale() {
 }
 
 /// The magnifier enlarges the item at the centre alike along the axis and across it.
-pub(super) fn harness_wheel_magnifies_its_centre_item_evenly_on_both_axes() {
+#[test]
+fn harness_wheel_magnifies_its_centre_item_evenly_on_both_axes() {
     let run = shown(config(magnified(1.5)), 20, 10.0 * ITEM);
     let expected = Rect::from_ltrb(
         CROSS / 2.0 * (1.0 - 1.5),
@@ -698,7 +716,8 @@ pub(super) fn harness_wheel_magnifies_its_centre_item_evenly_on_both_axes() {
 
 /// The edges of an item go where the matrix of Flutter's
 /// `MatrixUtils.createCylindricalProjectionTransform` sends them, in the middle of the item.
-pub(super) fn harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does() {
+#[test]
+fn harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does() {
     let geometry = geometry(&config(picker()));
     let radius = VIEW * 1.07 / 2.0;
     let mut perspective = Matrix4::IDENTITY;
@@ -728,7 +747,8 @@ pub(super) fn harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does
 /// Whatever the parameters admitted, a pose is finite and no edge of an item passes the other. The
 /// item that Flutter's projection sends through infinity (480 px on a small cylinder) is one of
 /// them.
-pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry() {
+#[test]
+fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry() {
     let mut seen = 0;
     for ratio in [0.01, 0.5, 1.0, 2.0, 100.0] {
         for perspective in [0.0, 0.003, 0.01] {
@@ -780,7 +800,8 @@ pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geom
 
 /// A pinned item the wheel turned out of sight or left behind is laid out at a finite place and
 /// published, and neither painted nor hit (ADR-0265).
-pub(super) fn harness_wheel_keeps_a_pinned_item_out_of_sight() {
+#[test]
+fn harness_wheel_keeps_a_pinned_item_out_of_sight() {
     let mut shape = WheelShape::default();
     shape.diameter_ratio = WheelDiameterRatio::try_new(0.5).expect("in range");
     let config = config(shape);

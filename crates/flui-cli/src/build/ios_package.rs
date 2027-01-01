@@ -665,6 +665,7 @@ fn macho_minimum(text: &str, expected: &str) -> BuildResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
     fn the_info_plist_registers_what_the_application_opens() {
         let bundle = crate::build::AppBundle::new("Notes", "com.example.notes".to_owned());
         let declarations = Declarations::of_table(
@@ -704,6 +705,7 @@ mod tests {
 
     /// The bundle states the declared build number as `CFBundleVersion` and
     /// the display name as `CFBundleDisplayName`, as the macOS bundle does.
+    #[test]
     fn info_plist_states_the_build_number_and_the_display_name() {
         let mut bundle = crate::build::AppBundle::new("notes", "com.example.notes".to_owned());
         bundle.display_name =
@@ -724,6 +726,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn info_plist_lifts_the_phone_frame_duration_cap_and_reads_the_pointer() {
         let bundle = crate::build::AppBundle::new("Demo", "dev.flui.demo".to_owned());
         let numbers = numbers_of(&bundle, "1.2.3");
@@ -778,6 +781,7 @@ mod tests {
         Declarations::collect(Build::at(&workspace), &["aarch64-apple-ios"])
             .expect("the facade's declarations")
     }
+    #[test]
     fn privacy_manifest_declares_what_flui_calls() {
         let manifest = privacy_manifest(None, &framework_declarations()).expect("manifest");
         assert_eq!(
@@ -803,6 +807,7 @@ mod tests {
             ]
         );
     }
+    #[test]
     fn privacy_manifest_joins_the_applications_own() {
         let app = serde_json::json!({
             "NSPrivacyTracking": true,
@@ -931,30 +936,5 @@ mod tests {
                 Some(4)
             );
         }
-    }
-    #[test]
-    fn publication_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "privacy manifest declares what flui calls",
-                privacy_manifest_declares_what_flui_calls,
-            ),
-            (
-                "privacy manifest joins the application's own",
-                privacy_manifest_joins_the_applications_own,
-            ),
-            (
-                "the info plist registers what the application opens",
-                the_info_plist_registers_what_the_application_opens,
-            ),
-            (
-                "info plist lifts the phone frame duration cap and reads the pointer",
-                info_plist_lifts_the_phone_frame_duration_cap_and_reads_the_pointer,
-            ),
-            (
-                "info plist states the build number and the display name",
-                info_plist_states_the_build_number_and_the_display_name,
-            ),
-        ]);
     }
 }

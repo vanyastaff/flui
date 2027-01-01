@@ -110,6 +110,7 @@ fn assert_near(actual: f64, expected: f64, what: &str) {
 /// paints it in the new face; the frame after that is idle. Fails if a
 /// pipeline never learns of the change (the width stays the fallback's), or
 /// if the registration reaches measurement but not paint.
+#[test]
 fn a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame() {
     use flui_painting::typography::FontWeight;
 
@@ -153,6 +154,7 @@ fn a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_nex
 /// A face registered before a UI runtime exists measures on that UI runtime's first
 /// frame. Fails if the registration does not reach the collection the text
 /// is laid out and painted with.
+#[test]
 fn a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame() {
     use flui_painting::typography::FontWeight;
 
@@ -174,6 +176,7 @@ fn a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame(
 /// first frame, and text in the bundled Roboto measures as on a bundled-only
 /// collection. Fails if the collection is fed from the host before it is
 /// handed out, which makes the first frame wait for the scan and the feed.
+#[test]
 fn the_first_frame_renders_bundled_text_before_the_host_feed_lands() {
     let (fonts, feed) = FontCollection::with_host_feed();
     let ui_runtime = ui_runtime_over(&fonts);
@@ -207,6 +210,7 @@ fn the_first_frame_renders_bundled_text_before_the_host_feed_lands() {
 /// app runs it. Fails if the feed's faces reach the collection without
 /// raising its generation (the text keeps its fallback width), or never
 /// reach it.
+#[test]
 fn text_in_a_host_only_family_re_lays_out_when_the_feed_lands() {
     use flui_painting::testing::{feed_with_host, host_fonts_from};
     use flui_painting::typography::FontWeight;
@@ -247,6 +251,7 @@ fn text_in_a_host_only_family_re_lays_out_when_the_feed_lands() {
 /// The UI runtime's notice wakes every presentation it hosts, not only the
 /// primary: each draws its next frame, where its pipeline applies the
 /// change. Fails if the notice addresses one presentation, or none.
+#[test]
 fn a_font_change_notice_requests_a_redraw_for_every_presentation() {
     let (wake, wakes) = counting_wake();
     let mut ui_runtime = new_runtime(wake).expect("ui_runtime constructs");
@@ -275,36 +280,5 @@ fn a_font_change_notice_requests_a_redraw_for_every_presentation() {
     assert!(
         wakes.load(Ordering::Relaxed) > wakes_before,
         "the notice wakes the owner"
-    );
-}
-
-#[test]
-fn font_registration_matrix() {
-    crate::table_test::run_table(
-        "font_registration_matrix",
-        &[
-            (
-                "a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame",
-                a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame
-                    as fn(),
-            ),
-            (
-                "a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame",
-                a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame
-                    as fn(),
-            ),
-            (
-                "the_first_frame_renders_bundled_text_before_the_host_feed_lands",
-                the_first_frame_renders_bundled_text_before_the_host_feed_lands as fn(),
-            ),
-            (
-                "text_in_a_host_only_family_re_lays_out_when_the_feed_lands",
-                text_in_a_host_only_family_re_lays_out_when_the_feed_lands as fn(),
-            ),
-            (
-                "a_font_change_notice_requests_a_redraw_for_every_presentation",
-                a_font_change_notice_requests_a_redraw_for_every_presentation as fn(),
-            ),
-        ],
     );
 }

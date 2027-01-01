@@ -252,7 +252,8 @@ fn requested(run: &mut FrameRun) -> Vec<usize> {
 /// answer read from the viewport's main-axis extent follows it: a quarter of a 400 high window
 /// is 100, and of a 600 high one 150; under a shrink-wrapping viewport with an unbounded main
 /// axis the extent it reads is infinite, and a delegate answers 50 there.
-pub(super) fn harness_varied_extent_list_places_items_at_the_sum_of_their_extents() {
+#[test]
+fn harness_varied_extent_list_places_items_at_the_sum_of_their_extents() {
     const WINDOW: Size = Size::new(300.0, 400.0);
     let seeded: Vec<(usize, f64)> = (0..6).map(|index| (index, 50.0)).collect();
     for axis in [
@@ -338,7 +339,8 @@ pub(super) fn harness_varied_extent_list_places_items_at_the_sum_of_their_extent
 
 /// A child that would be 30 high under an answer of 100 is laid out 100 high, and the next
 /// item starts 100 later: the child's own size is neither used nor stored.
-pub(super) fn harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants() {
+#[test]
+fn harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants() {
     let run = frame(scrolled(
         0.0,
         list(Extents::fixed(100.0), 3, &[(0, 30.0), (1, 30.0)]),
@@ -353,7 +355,8 @@ pub(super) fn harness_varied_extent_list_gives_a_child_its_extent_whatever_the_c
 /// delegate that replaces its predecessor's answers, one of another type) asks again, at most once
 /// more each; a new delegate that keeps its predecessor's answers asks nothing, and so does the
 /// delegate the list holds handed on again, though it says it replaces any other.
-pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations() {
+#[test]
+fn harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations() {
     const COUNT: usize = 100_000;
     let asked = Asked::default();
     let answer = |index: usize, _: &ItemExtentDimensions| [30.0, 50.0, 70.0][index % 3];
@@ -440,7 +443,8 @@ pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between
 /// first layout and again in the layout after a resize the delegate reads, and its scroll
 /// extent is exact; a count one above it asks only its window in each, and its scroll extent
 /// is an estimate.
-pub(super) fn harness_varied_extent_list_asks_at_most_its_budget_in_one_layout() {
+#[test]
+fn harness_varied_extent_list_asks_at_most_its_budget_in_one_layout() {
     let answer =
         |index: usize, _: &ItemExtentDimensions| if index.is_multiple_of(2) { 40.0 } else { 60.0 };
     let window = 40;
@@ -495,7 +499,8 @@ pub(super) fn harness_varied_extent_list_asks_at_most_its_budget_in_one_layout()
 /// A delegate that says its answers ignore the dimensions is asked nothing again when the
 /// window is resized, for a count below the eager limit and one above it; one that reads them
 /// is asked again.
-pub(super) fn harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize() {
+#[test]
+fn harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize() {
     for count in [50, EAGER_EXTENT_LIMIT + 1] {
         for depends in [false, true] {
             let asked = Asked::default();
@@ -520,7 +525,8 @@ pub(super) fn harness_varied_extent_list_with_fixed_answers_asks_nothing_again_o
 /// The delegate is never asked for an index at or past the count the list holds: not when the
 /// cache extent reaches past the last item of a short list, not at the end of a list above the
 /// eager limit, and not after the count shrinks; the count it holds already is no change.
-pub(super) fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count() {
+#[test]
+fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count() {
     let past = |log: &[usize], count: usize, case: &str| {
         let past: Vec<usize> = log
             .iter()
@@ -580,7 +586,8 @@ pub(super) fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_
 /// item outside the band is laid out at its answer too, in this list and in `RenderSliverList`
 /// ([`pinned_at_its_stored_extent`]), and so it is in a list above the eager limit after a
 /// replaced delegate forgets every answer the index held.
-pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent() {
+#[test]
+fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent() {
     const AT: usize = 282;
     let extents = Extents::by(|index, _| if index == AT { 100.0 } else { 0.1 });
     let run = frame(scrolled(
@@ -718,7 +725,8 @@ fn pinned_at_its_stored_extent<T: LazySliverObject>(case: &str, sliver: impl Fn(
 /// a list mounted with it has none and a list whose new delegate refuses keeps the geometry it
 /// last committed. A delegate that answers again lifts the refusal. Two finite answers whose
 /// sum overflows leave an infinite band mean, which re-hints nothing.
-pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
+#[test]
+fn harness_varied_extent_list_refuses_a_non_finite_extent() {
     let refusing = |refused: f64| {
         Extents::by(move |index, _| if index == 2 { refused } else { 50.0 }).replacing()
     };
@@ -801,7 +809,8 @@ pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
 /// last 100 px), in a list scrolled past such a run, and in a count above the eager limit,
 /// whose walk asks the run. A resident of a zero row is still laid out, at zero, and rows of
 /// 0.1 px build the thousand from the first visible row.
-pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window() {
+#[test]
+fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window() {
     const BOUND: usize = 1_000;
     for count in [5_000, 1_000_000] {
         let asked = Asked::default();
@@ -915,7 +924,8 @@ pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window
 /// million pixels down, where the window covers about twenty 50 px items, and keeps that
 /// band. Rows whose answers raise the estimate of the rows above the window reach back over
 /// them only as far as the band's limit.
-pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_window() {
+#[test]
+fn harness_varied_extent_list_with_an_endless_source_asks_only_its_window() {
     let asked = Asked::default();
     let mut run = frame(scrolled(
         0.0,
@@ -971,7 +981,8 @@ pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_wi
 /// A list mounted at a deep offset asks only the window there, not every item above it; after
 /// an eager layout a jump asks nothing and lands exactly on the item at the offset. A list mounted
 /// at an offset lands exactly there, its delegate replaced before its first layout or not.
-pub(super) fn harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero() {
+#[test]
+fn harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero() {
     let asked = Asked::default();
     let _run = frame(scrolled(
         2_000_000.0,
@@ -1022,8 +1033,8 @@ pub(super) fn harness_varied_extent_list_restores_a_deep_offset_without_walking_
 /// nothing on screen: answers of 80 for the three items above item 5000, whose estimates were
 /// 50, are returned as a scroll-offset correction, and item 5000 stays at the top. An eager
 /// list resized to answers of 20 for 30 keeps its first visible item at the top too.
-pub(super) fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked()
- {
+#[test]
+fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked() {
     const ANCHOR: usize = 5_000;
     let extents = Extents::by(|index, _| {
         if (ANCHOR - 3..ANCHOR).contains(&index) {
@@ -1085,7 +1096,8 @@ pub(super) fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_i
 /// extent the deep window's answers gave it. A list of 100 whose new delegate answers 40 while it
 /// is scrolled, grown to 20,000, estimates the items added at 40, and one whose new delegate
 /// answers 20 and 100 at offset 0, where no correction is owed, at the mean of all 100 answers.
-pub(super) fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers() {
+#[test]
+fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers() {
     let mut run = frame(scrolled(0.0, list(Extents::fixed(20.0), 100, &[])));
     let list_id = run.id("list");
     run.update::<RenderSliverVariedExtentList>(list_id, |list| {
@@ -1216,7 +1228,8 @@ pub(super) fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_
 /// slots, each is painted where its slot was and slides to where it is laid out. While the walk
 /// still requests a child the roster change is not applied, so a push the owner makes for the
 /// same generation afterwards still slides.
-pub(super) fn harness_varied_extent_list_placement_slides_moved_children_into_place() {
+#[test]
+fn harness_varied_extent_list_placement_slides_moved_children_into_place() {
     let (clock, driver, motion) = super::placement_clock();
     let slots: Rc<[Rc<PlacementSlot>]> = super::placement_slots(4).into();
     let mut sliver = RenderSliverVariedExtentList::new(Rc::new(Extents::fixed(48.0)), 3);
@@ -1290,7 +1303,8 @@ pub(super) fn harness_varied_extent_list_placement_slides_moved_children_into_pl
 /// scrolled to row 3000 jumps to the top in the frame a delegate replaces its answers, and a
 /// list of 20,000 scrolled deep jumps to the top in the frame it shrinks to 100 rows, whose
 /// rows above the old window are first asked then; each lands at 0.
-pub(super) fn harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation() {
+#[test]
+fn harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation() {
     let jump_to_top = |run: &mut FrameRun, change: &dyn Fn(&mut RenderSliverVariedExtentList)| {
         let viewport = run.id("viewport");
         run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
@@ -1340,7 +1354,8 @@ pub(super) fn harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_in
 /// A delegate that panics fails the layout it panics in, which the pipeline contains: the list
 /// is poisoned and publishes no geometry, the answers asked before the panic are kept and not
 /// asked again, and once the delegate answers the list lays out with an exact scroll extent.
-pub(super) fn harness_varied_extent_list_recovers_from_a_delegate_that_panics() {
+#[test]
+fn harness_varied_extent_list_recovers_from_a_delegate_that_panics() {
     let panics = Rc::new(Cell::new(true));
     let asked = Asked::default();
     let panicking = Rc::clone(&panics);
@@ -1377,7 +1392,8 @@ pub(super) fn harness_varied_extent_list_recovers_from_a_delegate_that_panics() 
 /// answered list of 20 grown to 30 asks rows 20 to 29, and a list of 20,000 above the eager
 /// limit shrunk to 100 asks only the rows of those 100 its first window did not reach; each
 /// ends with an exact scroll extent.
-pub(super) fn harness_varied_extent_list_asks_only_the_items_a_count_change_adds() {
+#[test]
+fn harness_varied_extent_list_asks_only_the_items_a_count_change_adds() {
     let answer =
         |index: usize, _: &ItemExtentDimensions| if index.is_multiple_of(2) { 40.0 } else { 60.0 };
     let set_count = |run: &mut FrameRun, count: usize| {
@@ -1461,7 +1477,8 @@ pub(super) fn harness_varied_extent_list_asks_only_the_items_a_count_change_adds
 /// `RenderSliverList` walks the band with the measured source: a child laid out with an
 /// unbounded main axis keeps its own height, 30, 70, 50 and 120, the next item starts where it
 /// ends, and the scroll extent of a fully measured list is their sum.
-pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
+#[test]
+fn harness_sliver_list_records_each_child_at_its_own_extent() {
     let heights = [30.0, 70.0, 50.0, 120.0];
     let node = heights.iter().zip(LABELS).enumerate().fold(
         sliver_node(RenderSliverList::new(heights.len(), 50.0)).label("list"),
@@ -1490,7 +1507,8 @@ pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
 /// it a size. Scrolled between rows of 20 and rows of 100 it knows, it keeps its extent: were each
 /// band to set its own mean, the extent would change with each scroll, and an offset taken from one
 /// estimate would bring the other band in sight.
-pub(super) fn harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured() {
+#[test]
+fn harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured() {
     const ROWS: usize = 1_000;
     let deep = 500;
     let seeded: Vec<(usize, f64)> = (0..3)
@@ -1525,7 +1543,8 @@ pub(super) fn harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured()
 
 /// A row first laid out after the estimate shrank, in the pass that widened the band, counts in the
 /// mean the next layout takes: the list learned its height though that pass had read the estimate.
-pub(super) fn harness_sliver_list_counts_a_row_the_widened_band_measured() {
+#[test]
+fn harness_sliver_list_counts_a_row_the_widened_band_measured() {
     const ROWS: usize = 1_000;
     let seeded: Vec<(usize, f64)> = (0..4)
         .map(|index| (index, 10.0))
@@ -1572,7 +1591,8 @@ pub(super) fn harness_sliver_list_counts_a_row_the_widened_band_measured() {
 /// that returns its correction in a pass over a failed sliver has it applied in that pass, a
 /// change that fails reports what its answers moved so far, and a correction its offset
 /// cannot hold is returned once.
-pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change() {
+#[test]
+fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change() {
     let replace = |run: &mut FrameRun, extents: Extents| {
         let list_id = run.id("list");
         run.update::<RenderSliverVariedExtentList>(list_id, |list| {

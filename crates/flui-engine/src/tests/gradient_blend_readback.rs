@@ -197,6 +197,7 @@ fn gradient_at_full_strength(
 /// through to the solid-fill path and paint [`UNSHADED_BASE`] instead —
 /// opaque yellow, which no prediction in this file resembles. If a kind's
 /// pipeline were never built, the pixel would be the bare destination.
+#[test]
 fn each_gradient_kind_paints_through_its_own_pipeline() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -272,6 +273,7 @@ fn every_mode_drawn_in_place_renders_as_itself(kind: GradientKind) {
 /// device weighs read the mode from the instance's flags, which each kind's
 /// batch writes on its own (ADR-0527 §2). Partial coverage under the
 /// modes is read in `coverage_blend_readback`.
+#[test]
 fn every_gradient_kind_renders_every_mode_drawn_in_place() {
     for kind in GRADIENT_KINDS {
         every_mode_drawn_in_place_renders_as_itself(kind);
@@ -289,6 +291,7 @@ fn every_gradient_kind_renders_every_mode_drawn_in_place() {
 /// distance inside the bottom-right corner lies outside the rounding and must
 /// show the bare destination. A uniform radius — either corner's value applied
 /// to both — fails one of the two.
+#[test]
 fn gradient_rrect_keeps_per_corner_radii() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -387,14 +390,17 @@ fn gradient_and_solid_follow_painter_order(gradient_first: bool) {
     }
 }
 
+#[test]
 fn gradient_before_solid() {
     gradient_and_solid_follow_painter_order(true);
 }
 
+#[test]
 fn solid_before_gradient() {
     gradient_and_solid_follow_painter_order(false);
 }
 
+#[test]
 fn distinct_gradient_tables_survive_opacity_boundary() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -440,6 +446,7 @@ fn distinct_gradient_tables_survive_opacity_boundary() {
     );
 }
 
+#[test]
 fn repeated_gradient_kinds_keep_distinct_tables_and_order() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -477,6 +484,7 @@ fn repeated_gradient_kinds_keep_distinct_tables_and_order() {
     }
 }
 
+#[test]
 fn ninth_gradient_stop_is_not_silently_clamped() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -519,6 +527,7 @@ fn ninth_gradient_stop_is_not_silently_clamped() {
 /// draws of 256 stops each fill the first row, so the third draw's stops start
 /// the second: a lookup that ignored the row would read the first draw's red
 /// there instead of blue.
+#[test]
 fn gradient_stops_past_the_first_texture_row_read_back() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -653,6 +662,7 @@ const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// A linear, radial and sweep ramp on a filled triangle and a stroked arc
 /// read the gradient at points where it differs from the paint's own colour
 /// and from its value elsewhere on the same path.
+#[test]
 fn path_fills_and_strokes_carry_their_shader() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -700,6 +710,7 @@ fn path_fills_and_strokes_carry_their_shader() {
 
 /// The gradient is in the path's local space: a mirrored transform mirrors the
 /// ramp with the geometry, and a rotation moves both together.
+#[test]
 fn path_shader_follows_the_transform() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -744,6 +755,7 @@ fn path_shader_follows_the_transform() {
 
 /// A rectangular scissor clip, a rounded-rectangle analytic clip and a path
 /// mask clip each bound a gradient path to their intersection.
+#[test]
 fn path_shader_respects_clips() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -810,6 +822,7 @@ fn path_shader_respects_clips() {
 /// Every way a blend mode is drawn carries the path's shader: mixed with a copy of what is
 /// under it, weighed by a second blend source, and with the coverage beside the colour. Over
 /// white, `Darken` and `Multiply` return the source; over black, `Plus` does.
+#[test]
 fn path_shader_reaches_every_blend_route() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -840,6 +853,7 @@ fn path_shader_reaches_every_blend_route() {
 /// Mesh and quad gradient draws alternate in one segment without either
 /// inheriting the other's geometry: a quad before and after the path keeps its
 /// own rectangle and colour, and the path keeps its ramp.
+#[test]
 fn path_and_rect_gradients_keep_their_own_geometry() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -927,6 +941,7 @@ fn stroked(shader: Shader) -> Paint {
 const SQUARE: Rect<f64> = Rect::from_ltrb(8.0, 8.0, 56.0, 56.0);
 const SQUARE_SIDES: [(u32, u32); 4] = [(8, 24), (40, 8), (56, 40), (24, 56)];
 
+#[test]
 fn shape_rect_stroke() {
     assert_shape_carries_its_shader(
         "stroked rect",
@@ -937,6 +952,7 @@ fn shape_rect_stroke() {
     );
 }
 
+#[test]
 fn shape_rrect_stroke() {
     assert_shape_carries_its_shader(
         "stroked rrect",
@@ -955,6 +971,7 @@ fn shape_rrect_stroke() {
     );
 }
 
+#[test]
 fn shape_circle_stroke() {
     assert_shape_carries_its_shader(
         "stroked circle",
@@ -975,6 +992,7 @@ fn shape_circle_stroke() {
 const OVAL: Rect<f64> = Rect::from_ltrb(4.0, 16.0, 60.0, 48.0);
 
 /// A `SrcOver` fill otherwise takes the instanced circle, which has no shader.
+#[test]
 fn shape_oval_fill() {
     assert_shape_carries_its_shader(
         "filled oval",
@@ -985,6 +1003,7 @@ fn shape_oval_fill() {
     );
 }
 
+#[test]
 fn shape_oval_stroke() {
     assert_shape_carries_its_shader(
         "stroked oval",
@@ -995,6 +1014,7 @@ fn shape_oval_stroke() {
     );
 }
 
+#[test]
 fn shape_drrect() {
     assert_shape_carries_its_shader(
         "drrect ring",
@@ -1014,6 +1034,7 @@ fn shape_drrect() {
 
 /// The lower half-disc of `upper_arc`'s circle: a `SrcOver` pie otherwise
 /// takes the instanced arc, which has no shader.
+#[test]
 fn shape_arc_fill() {
     assert_shape_carries_its_shader(
         "filled pie",
@@ -1032,6 +1053,7 @@ fn shape_arc_fill() {
     );
 }
 
+#[test]
 fn shape_arc_stroke() {
     assert_shape_carries_its_shader(
         "stroked arc",
@@ -1050,6 +1072,7 @@ fn shape_arc_stroke() {
     );
 }
 
+#[test]
 fn shape_line() {
     assert_shape_carries_its_shader(
         "line",
@@ -1063,84 +1086,7 @@ fn shape_line() {
     );
 }
 
-/// Runs every contract row even after an ordinary assertion panic.
-fn run_gradient_cases(cases: &[(&str, fn())]) {
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if flui_foundation::panic::catch(case).is_err() {
-            failed.push(name);
-        }
-    }
-    assert!(
-        failed.is_empty(),
-        "failed gradient contract rows: {failed:?}"
-    );
-}
-
-/// Gradient contract, read back from the GPU: every Porter-Duff mode, each
-/// gradient kind through its own pipeline, per-corner rrect radii, painter order,
-/// distinct stop-table ownership across composition boundaries, and the shader
-/// on paths and on every tessellated shape.
 #[test]
-fn gradients_read_back_as_specified() {
-    run_gradient_cases(&[
-        #[cfg(feature = "testing")]
-        (
-            "twenty_segments_stop_rows",
-            twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z,
-        ),
-        #[cfg(feature = "testing")]
-        (
-            "large_stop_refusal_recovery",
-            excessive_gradient_work_refuses_then_next_frame_renders,
-        ),
-        ("ninth_stop", ninth_gradient_stop_is_not_silently_clamped),
-        (
-            "stops_past_first_row",
-            gradient_stops_past_the_first_texture_row_read_back,
-        ),
-        (
-            "porter_duff_modes",
-            every_gradient_kind_renders_every_mode_drawn_in_place,
-        ),
-        (
-            "gradient_pipeline_kinds",
-            each_gradient_kind_paints_through_its_own_pipeline,
-        ),
-        ("per_corner_radii", gradient_rrect_keeps_per_corner_radii),
-        ("gradient_before_solid", gradient_before_solid),
-        ("solid_before_gradient", solid_before_gradient),
-        (
-            "distinct_tables_opacity",
-            distinct_gradient_tables_survive_opacity_boundary,
-        ),
-        (
-            "linear_radial_linear",
-            repeated_gradient_kinds_keep_distinct_tables_and_order,
-        ),
-        (
-            "path_fills_and_strokes",
-            path_fills_and_strokes_carry_their_shader,
-        ),
-        ("path_transform", path_shader_follows_the_transform),
-        ("path_clips", path_shader_respects_clips),
-        ("path_blend_routes", path_shader_reaches_every_blend_route),
-        (
-            "path_and_rect_geometry",
-            path_and_rect_gradients_keep_their_own_geometry,
-        ),
-        ("shape_rect_stroke", shape_rect_stroke),
-        ("shape_rrect_stroke", shape_rrect_stroke),
-        ("shape_circle_stroke", shape_circle_stroke),
-        ("shape_oval_fill", shape_oval_fill),
-        ("shape_oval_stroke", shape_oval_stroke),
-        ("shape_drrect", shape_drrect),
-        ("shape_arc_fill", shape_arc_fill),
-        ("shape_arc_stroke", shape_arc_stroke),
-        ("shape_line", shape_line),
-    ]);
-}
-
 #[cfg(feature = "testing")]
 fn excessive_gradient_work_refuses_then_next_frame_renders() {
     let (device, queue) = crate::tests::support::test_device_and_queue("gradient work limit");
@@ -1221,6 +1167,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
     );
 }
 
+#[test]
 #[cfg(feature = "testing")]
 fn twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z() {
     use flui_painting::paint::Clip;

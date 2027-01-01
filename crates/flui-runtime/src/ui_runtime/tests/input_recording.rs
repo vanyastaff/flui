@@ -89,7 +89,8 @@ fn press_key(ui_runtime: &UiRuntime, id: PresentationId, code: Code) -> bool {
 
 /// The verdict is the handler's whether or not a tap records the input, and a recorded key
 /// that no handler consumed is recorded as unhandled.
-pub(crate) fn a_key_returns_its_handled_verdict_and_records_it() {
+#[test]
+fn a_key_returns_its_handled_verdict_and_records_it() {
     // (recorded, key, returned, recorded outcome)
     let cases = [
         (false, Code::KeyA, true, None),
@@ -116,7 +117,8 @@ pub(crate) fn a_key_returns_its_handled_verdict_and_records_it() {
 
 /// A dispatch whose handler panics is recorded as handled, with no sequence, and the panic
 /// then reaches the caller.
-pub(crate) fn a_recorded_dispatch_that_panicked_is_recorded_then_raised() {
+#[test]
+fn a_recorded_dispatch_that_panicked_is_recorded_then_raised() {
     let (ui_runtime, id) = keyed_runtime();
     let (rows, _tap) = tapped(&ui_runtime);
 
@@ -142,7 +144,8 @@ pub(crate) fn a_recorded_dispatch_that_panicked_is_recorded_then_raised() {
 
 /// Pointer input the first commit has not happened for waits, with its row, and is recorded
 /// where the commit dispatches it.
-pub(crate) fn a_held_press_is_recorded_when_the_commit_replays_it() {
+#[test]
+fn a_held_press_is_recorded_when_the_commit_replays_it() {
     let mut ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     ui_runtime
@@ -182,7 +185,8 @@ pub(crate) fn a_held_press_is_recorded_when_the_commit_replays_it() {
 
 /// The assistive cursor's move is recorded for a presentation this runtime hosts and returns
 /// `true`; for one it no longer hosts it returns `false` and records nothing.
-pub(crate) fn an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only() {
+#[test]
+fn an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only() {
     let mut ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let gone = ui_runtime.install_second_presentation_for_test();
@@ -230,7 +234,8 @@ fn started_recording(
 
 /// A read parked on a recording gets the row the owner records next, promptly: the push wakes
 /// it, for a finite deadline and for one past the clock's range (the untimed wait).
-pub(crate) fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
+#[test]
+fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
     use std::time::Duration;
     for timeout in [Duration::from_secs(30), Duration::MAX] {
         let (row, elapsed) =
@@ -259,7 +264,8 @@ pub(crate) fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
 
 /// A read parked on a recording sees it end promptly when the runtime goes: the `end` row, then
 /// the end of the stream.
-pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
+#[test]
+fn a_parked_recording_read_sees_the_recording_end() {
     use std::time::Duration;
     for timeout in [Duration::from_secs(30), Duration::MAX] {
         let (last, end, elapsed) =
@@ -290,7 +296,8 @@ pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
 
 /// A read with a finite deadline and no row queued gives up at the deadline, not before and not
 /// never.
-pub(crate) fn a_recording_read_with_no_row_queued_returns_none_at_its_deadline() {
+#[test]
+fn a_recording_read_with_no_row_queued_returns_none_at_its_deadline() {
     use std::time::Duration;
     let (ui_runtime, id) = keyed_runtime();
     let recording = started_recording(&ui_runtime, id);

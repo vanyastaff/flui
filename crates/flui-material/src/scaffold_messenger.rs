@@ -1214,9 +1214,4 @@ mod tests {
     }
 
     mod failure_cases;
-
-    #[test]
-    fn a_panicking_completion_does_not_lock_future_queue_operations() {
-        failure_cases::run();
-    }
 }

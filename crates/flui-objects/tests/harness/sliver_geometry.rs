@@ -354,7 +354,8 @@ fn run_table(
 /// trailing)`, where `calcPaint(a, b) = max(0, min(b, s + 100) - max(a, s))`
 /// and `calcCache(a, b) = min(max(0, min(b, s + origin + rce) - max(a, s + origin)),
 /// rce)`. The scroll and max paint extents are the whole 320.
-pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: window [0, 350] holds items 0..=7; paint = min(320, 100) - 0
         // = 100; cache = min(320, 350) - 0 = 320; item k at 40k.
@@ -448,7 +449,8 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
 /// the geometry is Flutter's for a fully built list: `paint = calcPaint(0,
 /// 240) = max(0, min(240, s + 100) - max(0, s))` and `cache = calcCache(0,
 /// 240) = min(max(0, min(240, s + origin + rce) - max(0, s + origin)), rce)`.
-pub(super) fn harness_sliver_list_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_list_geometry_by_scroll_offset() {
     const HEIGHTS: [f64; 6] = [30.0, 50.0, 20.0, 60.0, 40.0, 40.0];
     const CASES: &[Case] = &[
         // s = 0: paint = min(240, 100) - 0 = 100; cache = min(240, 350) - 0 =
@@ -562,7 +564,8 @@ const fn tile(label: &'static str, main: f64, column: u8) -> Child {
 /// 1` of its cache window, and reports `paint = calcPaint(min(s, leading),
 /// trailing)` and `cache = calcCache(leading, trailing)` over those rows.
 /// A reversed cross axis mirrors the columns.
-pub(super) fn harness_sliver_grid_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_grid_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: window [0, 350] holds every row; paint = min(174, 100) - 0 =
         // 100; cache = min(174, 350) - 0 = 174; tile k in row k / 2 at 36 *
@@ -673,7 +676,8 @@ fn padding_for(
 /// 150 = 200`, and caches `min(c(0, 20) + c(170, 200) + child_cache, rce)`.
 /// The adapter inside sees `scroll_offset = max(0, s - 20)` and
 /// `remaining_paint_extent = 100 - p(0, 20)`.
-pub(super) fn harness_sliver_padding_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_padding_geometry_by_scroll_offset() {
     const fn content(main: f64) -> Child {
         Child {
             label: "c0",
@@ -777,7 +781,8 @@ fn run_fill_table(table: &str, groups: &[FillGroup], fill: impl Fn() -> TreeNode
 /// paints `calcPaint(0, extent)` and caches `calcCache(0, extent)`. Its max paint extent is its
 /// extent, which a clip and a decoration around it cover once it is scrolled. The child fills the
 /// extent, at the sliver's layout offset less its scroll offset.
-pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
     const SHORT_CHILD_AFTER_30: &[Case] = &[
         // extent = max(100 - 30, 10) = 70; remaining 70, scroll 0: paint =
         // min(70, 70) = 70; cache = min(70, 350 - 30) = 70; child at 30.
@@ -862,7 +867,8 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
 /// extent = `remaining_paint_extent`, `scroll = 100`, `paint = calcPaint(0,
 /// extent)`, `cache = calcCache(0, 100)`, and an extent of 0 with a nonzero
 /// cache extent gives the child that cache extent as its maximum.
-pub(super) fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset() {
     const AFTER_30: &[Case] = &[
         // remaining 70: paint = min(70, 70) = 70; cache = min(100, 350 - 30) =
         // 100; the child is 70 long, at 30.
@@ -946,7 +952,8 @@ pub(super) fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_o
 /// The same fill sliver that also takes the overscroll: its maximum extent
 /// is `remaining_paint_extent - min(overlap, 0)`, at least its
 /// extent, and it paints `min(max_extent, remaining_paint_extent)`.
-pub(super) fn harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset() {
     const SHORT_CHILD_AFTER_30: &[Case] = &[
         // extent = max(70, 10) = 70, max_extent = 70 + 0 = 70: paint = 70, max
         // paint 70, cache = min(70, 320) = 70; child at 30.
@@ -1066,7 +1073,8 @@ pub(super) fn harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_of
 ///
 /// Each child is `100 * fraction` long and the sliver scrolls `5 * extent`.
 /// It paints `calcPaint(0, scroll)` and caches `calcCache(0, scroll)`.
-pub(super) fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
     const HALF: &[Case] = &[
         // fraction 0.5, extent 50, scroll 250. s = 0: paint = min(250, 100) =
         // 100; cache = min(250, 350) = 250; child k at 50k.
@@ -1171,7 +1179,8 @@ pub(super) fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
 /// `remaining_paint_extent = 100 - calcPaint(0, scrolled)`), places each at
 /// the sum of the layout extents before it, scrolls their sum, 200, and paints
 /// the furthest paint end of a child, at most the remaining paint extent.
-pub(super) fn harness_sliver_main_axis_group_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_main_axis_group_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: the children paint min(60, 100) = 60, min(90, 40) = 40 and
         // min(50, 0) = 0, laid out at 0, 60 and 100; the group paints 100 and
@@ -1268,7 +1277,8 @@ const fn track(label: &'static str, main: f64, cross: f64, main_extent: f64) -> 
 /// Each track is 50 px wide and sees the group's scroll offset. The group
 /// takes the longest track's extents: it scrolls 150, paints `calcPaint(0,
 /// 150)`, caches `calcCache(0, 150)`, and every track's box sits at `-s`.
-pub(super) fn harness_sliver_cross_axis_group_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_cross_axis_group_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: the long track paints min(150, 100) = 100 (the short one 60);
         // cache = min(150, 350) = 150.
@@ -1355,7 +1365,8 @@ fn run_header_table(table: &str, cases: &[Case], header: impl Fn() -> TreeNode) 
 /// `paint = clamp(120 - s, 0, 200)`, `layout = paint`, `scroll = max paint =
 /// 120`, `cache = calcCache(0, 120)`, and the content after it starts at the
 /// header's layout extent less its own scroll offset `max(0, s - 120)`.
-pub(super) fn harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: paint 120, child 120 at 0; cache = min(120, 450) = 120;
         // content at 120.
@@ -1410,7 +1421,8 @@ pub(super) fn harness_sliver_persistent_header_scrolling_geometry_by_scroll_offs
 /// `layout = clamp(120 - s, 0, 200)`, `paint = child extent`, `scroll = max
 /// paint = 120` and, with a layout extent left, `cache = -cache_origin +
 /// layout`, otherwise the layout extent, 0.
-pub(super) fn harness_sliver_persistent_header_pinned_geometry_by_scroll_offset() {
+#[test]
+fn harness_sliver_persistent_header_pinned_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: layout 120, paint 120; cache = 0 + 120.
         Case {
@@ -1462,8 +1474,8 @@ pub(super) fn harness_sliver_persistent_header_pinned_geometry_by_scroll_offset(
 /// layout`, child at `min(0, paint - child_extent)`. Floating pinned: the
 /// paint is held to at least the 40 px minimum, the layout is `clamp(120 - s,
 /// 0, paint)` and the child stays at 0.
-pub(super) fn harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset()
- {
+#[test]
+fn harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset() {
     const FLOATING: &[Case] = &[
         // s = 0: paint 120, child 120 at 0.
         Case {
@@ -1554,7 +1566,8 @@ pub(super) fn harness_sliver_persistent_header_floating_and_floating_pinned_geom
 /// items at `scroll_offset + cache_origin + remaining_cache_extent` rather
 /// than overshooting by `|cache_origin|`, and `RenderSliverPadding` advances
 /// `cache_origin` by `before_pad_cache` when scrolled past `cache_extent`.
-pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
+#[test]
+fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
     // 1. At s = 150 in a 100 px viewport (cache_extent = 250):
     //    cache_origin = -150, remaining_cache_extent = 500 -> cache window [0, 500].
     //    Padding has before = 10 ([0..10]), pinned header child (min 40, max 120,
@@ -1639,8 +1652,8 @@ pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
 /// pinned children, walks `GrowthDirection::Reverse`, spills cleanly past eight
 /// children, and allocates zero heap blocks during `perform_layout` for up to
 /// eight children.
-pub(super) fn harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs()
- {
+#[test]
+fn harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs() {
     use flui_foundation::testing::heap::CountingAllocator;
     assert!(
         CountingAllocator::is_installed(),

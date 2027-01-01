@@ -21,6 +21,7 @@
 - **Revised:** 2026-11-04 — accepted as built: Confirmation names the tests that hold each
   section, the native run owed is a row of `docs/platform-parity.md`, and §1 says which crate of
   the facade's graph speaks JSON.
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `rust-lang/rust@41089d07a0a2afc16adfe28a760d94d73d7298a4`
   `library/std/src/sys/fs/windows.rs` (`rename`: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`,
   then `FileRenameInfoEx` with POSIX semantics);
@@ -309,14 +310,14 @@ suite, over `flui_platform::testing::MemoryStorage`:
 
 The rest is held where its code lives:
 
-- §1 and §2, `FileStore`: the `file_store_contract` table of `crates/flui-native/tests/file_store.rs`
+- §1 and §2, `FileStore`: the tests of `crates/flui-native/tests/file_store.rs`
   (`first_write_creates_the_directory`, `a_stale_base_is_refused_with_conflict`,
   `a_locked_directory_refuses_based_writes_as_busy`, `a_value_over_the_limit_is_too_large`,
   `the_two_scopes_keep_equal_names_apart`, `long_non_ascii_path_round_trips`,
   `copy_aside_keeps_the_value_under_the_first_free_name`,
   `the_memory_store_compares_and_copies_as_the_file_store_does`, and the read-only and sharing
   rows that run on Windows), and the module tests of `crates/flui-native/src/storage/`:
-  `file_store_interruption_matrix` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
+  `file_store::tests` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
   (the lock and `Conflict`), `os_error_classification_table`.
 - §6: `a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit` and
   `an_empty_restore_changes_nothing` in `crates/flui-widgets/tests/router.rs`.
