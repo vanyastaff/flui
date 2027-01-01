@@ -1,8 +1,8 @@
 //! Hit testing of the render tree: a pointer position walked down box and sliver nodes, with the
 //! expanded areas of hit slop.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_foundation::{RenderId, ensure_stack};
 use flui_interaction::pointer::HitRevision;
 use flui_layer::TrackTime;
 
@@ -16,7 +16,6 @@ use super::{
     HitQuery, PipelineOwner,
     follower_places::FollowerPlace,
     hit_slop::{HitWalk, expanded_probes},
-    subtree_arena::ensure_stack,
 };
 
 impl PipelineOwner {

@@ -15,15 +15,14 @@
 //! disagrees on what is drawn where. The hooks they call are the render objects' own, pure in
 //! `(self, size)`; one that panics unwinds out of the walk.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::{RenderId, ensure_stack};
 
 use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
 
 use super::PipelineOwner;
 use super::follower_places::FollowerPlace;
-use super::subtree_arena::ensure_stack;
 
 /// Where one render node's local space is drawn in the window after the last frame
 /// ([`PipelineOwner::presented_placement`]), in window-logical coordinates.
