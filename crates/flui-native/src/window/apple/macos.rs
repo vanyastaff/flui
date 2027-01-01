@@ -1610,6 +1610,13 @@ impl PlatformWindow for MacOSWindow {
         Ok(())
     }
 
+    /// The dot in the close button, and the dimmed icon beside the title.
+    fn mark_unsaved_work(&self, held: bool) {
+        if !self.closed.load(Ordering::SeqCst) {
+            self.ns_window.setDocumentEdited(held);
+        }
+    }
+
     fn reveal_after_first_frame(&self) {
         // The flag is settled before the message, so a second call finds no
         // reveal pending: the window takes the application's alpha exactly

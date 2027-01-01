@@ -131,7 +131,8 @@ impl PendingClose {
   only: a cancelled log-off withdraws `SessionEnd`, and the user's earlier `User` close stays
   pending.
 - **Where the platform cannot wait** (`can_veto(reason) == false`: a session that is already ending,
-  the web, Android, iOS), holds are not consulted; only the framework's flush writes what was
+  the web, Android, iOS), holds are not consulted (a browser asks its user while there is one,
+  ADR-0645); only the framework's flush writes what was
   published, and a document hidden or paused writes at once.
 
 ### §3. Transitions signal the owner and settle on its turn

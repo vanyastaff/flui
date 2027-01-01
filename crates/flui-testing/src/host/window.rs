@@ -184,6 +184,7 @@ pub(super) struct KitChrome {
     mode: flui_platform::WindowMode,
     pub(super) close_requests: usize,
     screen_kept_on: bool,
+    marks_unsaved_work: bool,
     /// The orientation the window asked for last.
     orientation: Option<flui_platform::ScreenOrientation>,
     /// Whether the state changed since the host last told the UI runtime.
@@ -326,6 +327,13 @@ impl HeadlessWindow {
     #[must_use]
     pub fn keeps_screen_on(&self) -> bool {
         self.chrome.borrow().screen_kept_on
+    }
+
+    /// Whether the window says that closing it would lose work, as macOS shows
+    /// with a dot in the close button and a browser with a question.
+    #[must_use]
+    pub fn marks_unsaved_work(&self) -> bool {
+        self.chrome.borrow().marks_unsaved_work
     }
 
     /// The orientation the window holds its screen in, as its widgets last
@@ -882,6 +890,10 @@ impl PlatformWindow for HeadlessWindow {
         Err(flui_platform::Unsupported::new(
             flui_platform::UnsupportedReason::NotOnThisPlatform,
         ))
+    }
+
+    fn mark_unsaved_work(&self, held: bool) {
+        self.chrome.borrow_mut().marks_unsaved_work = held;
     }
 
     /// A new export for each request when the window plays an exported

@@ -30,6 +30,8 @@ type GeometryAnswer = Result<Option<GestureGeometry>, PreferenceQueryError>;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum WindowCall<'a> {
+    /// [`PlatformWindow::mark_unsaved_work`].
+    MarkUnsavedWork(bool),
     /// [`PlatformWindow::id`], before it answers.
     Id,
     /// [`PlatformWindow::state`], before it answers.
@@ -115,6 +117,7 @@ mod base {
         fn reveal_after_first_frame(&self);
         fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError>;
         fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported>;
+        fn mark_unsaved_work(&self, held: bool);
         fn portal_parent(&self, answer: PortalParentAnswer);
     }
 }
@@ -250,6 +253,8 @@ impl Base for Standalone {
         }
     }
 
+    fn mark_unsaved_work(&self, _: bool) {}
+
     fn portal_parent(&self, answer: PortalParentAnswer) {
         answer.answer(PortalParent::none());
     }
@@ -336,6 +341,10 @@ impl Base for Over {
 
     fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported> {
         self.0.set_frame_rate_hint(hint)
+    }
+
+    fn mark_unsaved_work(&self, held: bool) {
+        self.0.mark_unsaved_work(held);
     }
 
     fn portal_parent(&self, answer: PortalParentAnswer) {
@@ -800,6 +809,11 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
 
     fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported> {
         self.base.set_frame_rate_hint(hint)
+    }
+
+    fn mark_unsaved_work(&self, held: bool) {
+        self.observe(WindowCall::MarkUnsavedWork(held));
+        self.base.mark_unsaved_work(held);
     }
 
     fn portal_parent(&self, answer: PortalParentAnswer) {

@@ -711,6 +711,16 @@ where
         })
     }
 
+    /// Whether the window says that closing it would lose work, as
+    /// [`HeadlessWindow::marks_unsaved_work`](crate::HeadlessWindow::marks_unsaved_work)
+    /// answers.
+    #[track_caller]
+    pub fn marks_unsaved_work(&mut self) -> bool {
+        self.query("platform.marks_unsaved_work", |host| {
+            host.window().marks_unsaved_work()
+        })
+    }
+
     /// The system puts the window in `mode`, as the user asks it to, as
     /// [`HeadlessHost::set_window_mode`] does.
     #[track_caller]
