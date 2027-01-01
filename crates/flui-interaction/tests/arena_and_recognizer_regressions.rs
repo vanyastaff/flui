@@ -743,6 +743,7 @@ fn focus_manager_global_handler_consuming_key_up_clears_key_ledger() {
 
 #[test]
 fn pan_zoom_hit_test_panic_on_start_does_not_cache_empty_path() {
+    use flui_interaction::pointer::EventPropagation;
     use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform};
 
     let lane = InteractionLane::try_new().expect("lane");
@@ -751,21 +752,18 @@ fn pan_zoom_hit_test_panic_on_start_does_not_cache_empty_path() {
     let seen_cb = Rc::clone(&seen_updates);
     let target = lane.enter(|| {
         lane.dispatch_handle()
-            .register_pointer(move |dispatch| {
-                if matches!(
-                    dispatch.local,
-                    PointerEvent::PanZoom(PanZoomEvent {
-                        phase: PanZoomPhase::Update(_),
-                        ..
-                    })
-                ) {
+            .register_pan_zoom(move |dispatch| {
+                if matches!(dispatch.local.phase, PanZoomPhase::Update(_)) {
                     seen_cb.set(seen_cb.get() + 1);
+                    EventPropagation::Stop
+                } else {
+                    EventPropagation::Continue
                 }
             })
-            .expect("register pointer")
+            .expect("register pan_zoom")
     });
     let mut path = HitTestResult::new();
-    path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+    path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(target));
 
     let source = PointerSource::new(pointer(7), PointerKind::Trackpad);
     let pos = PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite");
