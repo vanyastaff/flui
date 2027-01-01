@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use super::{TrackError, TrackSample, TrackTime};
 
-/// Two refreshes of a 60 Hz display.
-const TWO_FRAMES: Duration = Duration::from_millis(34);
+/// The refresh of a 60 Hz display, rounded up.
+const FRAME: Duration = Duration::from_millis(17);
 
 /// How far a value goes from where it stands, in samples at even steps of time (ADR-0639 §1).
 ///
@@ -39,8 +39,10 @@ pub struct PathTrack {
     samples: Arc<[TrackSample]>,
     /// What [`Self::extent`] answers: a frame asks it for each layer that follows the path.
     extent: (f64, f64),
-    /// How long after the start a frame that did not come is late.
-    patience: Duration,
+    /// How far apart the frames of the window are.
+    interval: Duration,
+    /// See [`Self::with_frames_on_demand`].
+    spare: Option<Duration>,
 }
 
 impl PathTrack {
@@ -77,7 +79,8 @@ impl PathTrack {
             step,
             samples: Arc::from(samples),
             extent,
-            patience: TWO_FRAMES,
+            interval: FRAME,
+            spare: None,
         };
         if path.settles_at() == TrackTime::REST {
             return Err(TrackError::NeverRests);
@@ -85,19 +88,30 @@ impl PathTrack {
         Ok(path)
     }
 
-    /// The path in a window that shows a frame every `interval`: the next one is late once two of them
-    /// went by, which is as long as a frame in time may take. Without it a display of 60 Hz is meant.
+    /// The path in a window that shows a frame every `interval`, rather than at 60 Hz.
     #[must_use]
     pub const fn with_frames_every(mut self, interval: Duration) -> Self {
-        self.patience = interval.saturating_mul(2);
+        self.interval = interval;
         self
     }
 
-    /// Whether the frame after the one that stated this path is late at `at`, so that what goes along
-    /// it is ahead of its tree.
+    /// The path of a run that the tree makes a frame of only when the window could not go on by itself
+    /// for `spare` more ([`ScrollTrack::next_frame_at`](super::ScrollTrack::next_frame_at)), rather
+    /// than at each interval.
     #[must_use]
-    pub fn is_late(&self, at: TrackTime) -> bool {
-        at != TrackTime::REST && at >= self.start.saturating_add(self.patience)
+    pub const fn with_frames_on_demand(mut self, spare: Duration) -> Self {
+        self.spare = Some(spare);
+        self
+    }
+
+    /// How far apart the frames of the window are.
+    pub(crate) const fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// See [`Self::with_frames_on_demand`].
+    pub(crate) const fn spare(&self) -> Option<Duration> {
+        self.spare
     }
 
     /// When the value begins to go.
@@ -160,12 +174,27 @@ impl PathTrack {
     /// The first time from which the value stays where it is.
     #[must_use]
     pub fn settles_at(&self) -> TrackTime {
-        let steps = u64::try_from(self.samples.len() - 1).unwrap_or(u64::MAX);
-        TrackTime(
-            self.start
-                .0
-                .saturating_add(steps.saturating_mul(self.step.get())),
-        )
+        self.time_of(self.samples.len() - 1)
+    }
+
+    /// The last time of the path up to which the value stays between `least` and `most`, as far as its
+    /// samples tell. `None` where it never leaves them.
+    pub(crate) fn stays_until(&self, least: f64, most: f64) -> Option<TrackTime> {
+        let left = (self.samples.iter())
+            .position(|sample| sample.value < least || sample.value > most)?
+            .saturating_sub(1);
+        Some(self.time_of(left))
+    }
+
+    /// Whether the value stands still once the path has ended, rather than goes on where the path does
+    /// not tell.
+    pub(crate) fn comes_to_rest(&self) -> bool {
+        (self.samples.last()).is_none_or(|last| last.velocity == 0.0)
+    }
+
+    fn time_of(&self, sample: usize) -> TrackTime {
+        let steps = u64::try_from(sample).unwrap_or(u64::MAX);
+        TrackTime((self.start.0).saturating_add(steps.saturating_mul(self.step.get())))
     }
 
     /// The least and the greatest the value is at, as far from where it stands now.

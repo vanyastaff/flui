@@ -1008,8 +1008,8 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
 /// Red-check: have a scroll go nowhere.
 /// ```diff
 /// /crates/flui-layer/src/track/transform.rs
-/// -                let mut there = base;
-/// +                let (by, mut there) = (by * 0.0, base);
+/// -                Matrix4::translation(by.dx, by.dy, 0.0)
+/// +                Matrix4::translation(by.dx * 0.0, by.dy * 0.0, 0.0)
 /// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

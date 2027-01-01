@@ -22,8 +22,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation};
+use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation, TickDemand};
 use flui_animation::{
     BoundedFrictionSimulation, SimulationBounds, SpringDescription, SpringSimulation,
 };
@@ -46,7 +47,7 @@ use super::nested::{
     ScrollDevice, ScrollEndReason, ScrollSequence, ScrollStep, SequenceSource, SnapPolicy,
     SnapTravel, WheelRest,
 };
-use super::run_path::{path_of, shown_late};
+use super::run_path::{next_frame_at, path_of, shown_late};
 use super::scroll_activity::ScrollActivity;
 use super::scroll_controller::PendingScrollCommand;
 use super::scroll_physics::rest_slop;
@@ -105,6 +106,18 @@ impl OwnerEnv {
         };
         let owner: Option<Rc<ScrollOwner>> = slot.borrow().clone();
         owner.is_some_and(|owner| owner.controller.position().ptr_eq(position) && owner.rests())
+    }
+}
+
+/// Asks the owner that serves a scrollable now when its run wants the next tick: the controller of the
+/// runs outlives an owner.
+pub(crate) struct RunDemand(pub(crate) Weak<RefCell<Option<Rc<ScrollOwner>>>>);
+
+impl TickDemand for RunDemand {
+    fn next_tick_at(&self) -> Option<Duration> {
+        let slot = self.0.upgrade()?;
+        let owner = slot.borrow().clone()?;
+        owner.next_tick_at()
     }
 }
 
@@ -1276,6 +1289,21 @@ impl ScrollOwner {
         failure.resume();
     }
 
+    /// Whether the application sleeps while the window shows the run (ADR-0641): not where somebody
+    /// hears each step of it, and not in the easing of a wheel, in which a click is for the row under
+    /// it, which the tree finds where it laid the row out.
+    fn sleeps_through(&self, run: &RunTag) -> bool {
+        let position = self.controller.position();
+        let is_heard = position.is_heard_at_each_step() || self.env.motion.borrow().is_some();
+        run.cause != ScrollCause::UserInput && !is_heard
+    }
+
+    /// When the run wants its next tick; `None` for the next frame.
+    fn next_tick_at(&self) -> Option<Duration> {
+        let sleeps = self.sleeps_through((self.driving.borrow().as_ref()?.run.as_ref())?);
+        (sleeps.then(|| next_frame_at(&self.controller.position()))).flatten()
+    }
+
     /// The path the run goes on along from `next`, a step that takes the leaf where the run's value
     /// `value` says: `None` where the leaf goes another way than the run from here on, so that only a
     /// tick tells where.
@@ -1300,7 +1328,7 @@ impl ScrollOwner {
             }
         }
         // A curve that panics ahead of this step does not cost the step.
-        failure.contain(|| path_of(&self.fling)).flatten()
+        (failure.contain(|| path_of(&self.fling, self.sleeps_through(run)))).flatten()
     }
 
     /// Takes the leaf to where the screen shows it, when its run is late for its frame: what reads the

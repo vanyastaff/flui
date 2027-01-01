@@ -743,7 +743,8 @@ impl UiRuntime {
     /// serves that has come (`visit_turn_deadlines`, part of the enumeration
     /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by such a
     /// deadline this answer leaves out), a haptic delivery, a dropped frame
-    /// whose backoff is over (a seen window's), or a frame-rate hold that ran
+    /// whose backoff is over (a seen window's), the tick of a motion that the window showed by itself
+    /// until now (ADR-0641), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
     /// pacing deferral (ADR-0353 decision 4). The frame a covered window owes
     /// its surface is none of it: only its own window's served request makes it
@@ -770,6 +771,9 @@ impl UiRuntime {
                     || presentation.haptics().has_pending_delivery()
                     || presentation
                         .frame_rate_hold()
+                        .is_some_and(|due| presentation.clock().now() >= due)
+                    || presentation
+                        .tick_served_at()
                         .is_some_and(|due| presentation.clock().now() >= due)
             })
     }
@@ -1047,6 +1051,7 @@ impl UiRuntime {
                 // presentation asks its own window for it (`owed_frame_requests`,
                 // ADR-0389).
                 presentation.retry_served_at(),
+                presentation.tick_served_at(),
                 presentation.in_flight_floor().filter(|_| {
                     self.owes_floor(PresentationAddress {
                         ui_runtime_id,

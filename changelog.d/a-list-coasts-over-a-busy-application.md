@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-widgets`**: a fling, a turn of the wheel and `animate_to` go on for up to 240 ms while the
+- **`flui-widgets`**: a fling, a turn of the wheel and `animate_to` go on for up to 300 ms while the
   application is busy, on Wayland, X11 and Windows: the raster thread moves the content, its pinned headers
   and the thumb of the scrollbar along the path of the run, with nothing to turn on. A scroll view under a
   `NestedScroll` of the application waits for it, as does a run with motion reduced

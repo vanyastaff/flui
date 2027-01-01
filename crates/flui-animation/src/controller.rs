@@ -5,6 +5,7 @@ mod ahead;
 mod commands;
 mod completion;
 mod delivery;
+mod demand;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod listeners;
@@ -14,6 +15,7 @@ mod run;
 mod sample;
 
 pub use ahead::MotionSample;
+pub use demand::TickDemand;
 pub(crate) use motion::{ValuePublication, ValueSeam};
 use policy::MotionRunState;
 pub(crate) use policy::SettleReason;
@@ -341,6 +343,9 @@ struct AnimationControllerInner {
     /// Invalidates outer samples when the same run is ticked reentrantly.
     sample_epoch: u64,
 
+    /// Who tells when a run wants its next tick, where that is not each frame.
+    demand: Option<Rc<dyn TickDemand>>,
+
     /// Is disposed?
     disposed: bool,
 
@@ -571,6 +576,7 @@ impl AnimationController {
             run_generation: 0,
             run_start: RunStart::Fresh,
             sample_epoch: 0,
+            demand: None,
             disposed: false,
             last_committed_status: AnimationStatus::ReverseSettled,
             run: None,

@@ -109,11 +109,49 @@ impl ScrollTrack {
         self.range.layout_pixels(self.offset_at(at), self.ratio) - self.laid_out
     }
 
-    /// Whether the content stands at `at` where nobody meant it to without a frame: elsewhere than it
-    /// was laid out, once the next one [is late](PathTrack::is_late).
+    /// Whether the window has gone ahead of the tree at `at`, so that what starts from where the
+    /// content is shown has to ask the path. Where the tree makes a frame at each interval, one may
+    /// take as long as two in time; where it makes none yet, the window is ahead from its next refresh
+    /// on.
+    #[must_use]
+    pub fn is_ahead_at(&self, at: TrackTime) -> bool {
+        let (start, interval) = (self.path.start(), self.path.interval());
+        let refresh = start.saturating_add(interval);
+        let sleeps = (self.next_frame_at()).is_some_and(|wanted| wanted > refresh);
+        let ahead_from = if sleeps {
+            refresh
+        } else {
+            refresh.saturating_add(interval)
+        };
+        at != TrackTime::REST && at >= ahead_from
+    }
+
+    /// Whether the content stands at `at` elsewhere than the tree laid it out, since the window
+    /// [is ahead](Self::is_ahead_at) of it.
     #[must_use]
     pub fn strays_at(&self, at: TrackTime) -> bool {
-        self.path.is_late(at) && self.moved_at(at) != 0.0
+        self.is_ahead_at(at) && self.moved_at(at) != 0.0
+    }
+
+    /// When the tree is to make the next frame of a run that has its frames
+    /// [on demand](PathTrack::with_frames_on_demand); `None` for one that has one at each interval.
+    ///
+    /// The window shows the content by itself until then, and a freeze of the UI thread for the spare
+    /// time of the path, begun at the last moment before the frame, would not stop it: the time is that
+    /// and an interval before the rows that are there end, or the path does. A path that comes to rest
+    /// over its rows serves until it does. Where there is less time than that, it is the
+    /// [start](PathTrack::start) of the path.
+    #[must_use]
+    pub fn next_frame_at(&self) -> Option<TrackTime> {
+        let ahead = self.path.spare()?.saturating_add(self.path.interval());
+        let (least, most) = self.rows;
+        let ends = match (self.path).stays_until(least - self.offset, most - self.offset) {
+            Some(held) => held,
+            None if self.path.comes_to_rest() => return Some(self.path.settles_at()),
+            None => self.path.settles_at(),
+        };
+        let ahead = u64::try_from(ahead.as_nanos()).unwrap_or(u64::MAX);
+        Some(TrackTime(ends.0.saturating_sub(ahead)).max(self.path.start()))
     }
 
     /// The least and the greatest [`moved_at`](Self::moved_at) answers, and no less than they are.
@@ -260,11 +298,51 @@ mod tests {
         assert_eq!(past.moved_at(past.path().settles_at()), 0.0);
     }
 
+    /// Red-check: take a path that goes on for one that has come to rest.
+    /// ```diff
+    /// src/track/scroll.rs
+    /// -            None if self.path.comes_to_rest() => return Some(self.path.settles_at()),
+    /// +            None => return Some(self.path.settles_at()),
+    /// ```
+    #[test]
+    fn wants_a_frame_before_its_rows_or_its_path_leave_no_time_to_spare() {
+        let at = |millis: u64| TrackTime::from_nanos(millis * 1_000_000);
+        let (interval, spare) = (Duration::from_millis(4), Duration::from_millis(16));
+        // 100 px a step.
+        let goes = |velocity: f64, rows: (f64, f64)| {
+            let gone =
+                [0.0, 100.0, 200.0, 300.0, 400.0].map(|value| TrackSample { value, velocity });
+            let path = (PathTrack::try_new(TrackTime::ZERO, STEP, gone).expect("a path"))
+                .with_frames_every(interval)
+                .with_frames_on_demand(spare);
+            ScrollTrack::new(
+                path,
+                50.0,
+                ScrollRange::UNKNOWN,
+                DevicePixelRatio::ONE,
+                rows,
+            )
+            .next_frame_at()
+        };
+        assert_eq!(
+            goes(6250.0, (0.0, 450.0)),
+            Some(at(64 - 20)),
+            "the path ends"
+        );
+        assert_eq!(
+            goes(0.0, (0.0, 450.0)),
+            Some(at(64)),
+            "the run ends with it"
+        );
+        assert_eq!(goes(0.0, (0.0, 449.0)), Some(at(48 - 20)), "the rows end");
+        assert_eq!(goes(0.0, (0.0, 100.0)), Some(at(0)), "they end at once");
+    }
+
     /// Red-check: count the place from the offset, and content that only snapped strays.
     /// ```diff
     /// src/track/scroll.rs
-    /// -        self.path.is_late(at) && self.moved_at(at) != 0.0
-    /// +        self.path.is_late(at) && self.path.gone_at(at) != 0.0
+    /// -        self.is_ahead_at(at) && self.moved_at(at) != 0.0
+    /// +        self.is_ahead_at(at) && self.path.gone_at(at) != 0.0
     /// ```
     #[test]
     fn strays_once_it_is_elsewhere_two_frames_later() {
@@ -277,6 +355,26 @@ mod tests {
         assert!(!stands.strays_at(at(100)), "the same pixel");
         let held = track(100.0, 200.0, ScrollRange::UNKNOWN, (0.0, 100.0));
         assert!(!held.strays_at(at(100)), "no row past the edge");
+    }
+
+    /// Red-check: have a tree that sleeps two intervals of time too.
+    /// ```diff
+    /// src/track/scroll.rs
+    /// -        let sleeps = (self.next_frame_at()).is_some_and(|wanted| wanted > refresh);
+    /// +        let sleeps = false;
+    /// ```
+    #[test]
+    fn strays_from_the_first_refresh_in_which_the_tree_sleeps() {
+        let at = |millis: u64| TrackTime::from_nanos(millis * 1_000_000);
+        let on_demand = |rows| {
+            let goes = track(100.0, 200.0, ScrollRange::UNKNOWN, rows);
+            let path = (goes.path().clone()).with_frames_on_demand(Duration::ZERO);
+            ScrollTrack::new(path, 100.0, goes.range, goes.ratio, rows)
+        };
+        let sleeps = on_demand((0.0, 1000.0));
+        assert!(!sleeps.strays_at(at(16)) && sleeps.strays_at(at(17)));
+        let wakes = on_demand((0.0, 101.0));
+        assert!(!wakes.strays_at(at(33)) && wakes.strays_at(at(34)));
     }
 
     #[test]

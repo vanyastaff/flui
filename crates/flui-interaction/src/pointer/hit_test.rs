@@ -482,6 +482,9 @@ pub struct HitTestResult {
     /// Local transform parts (optimization - not globalized yet).
     local_transforms: Vec<TransformPart>,
 
+    /// See [`Self::await_frame`].
+    awaits_frame: bool,
+
     /// Where the storage goes when this result is dropped; `None` frees it.
     home: Option<HitPaths>,
 }
@@ -528,6 +531,7 @@ impl HitPaths {
             path,
             transforms,
             local_transforms,
+            awaits_frame: false,
             home: Some(self.clone()),
         }
     }
@@ -635,6 +639,7 @@ impl HitTestResult {
             path: Vec::new(),
             transforms: Vec::new(),
             local_transforms: Vec::new(),
+            awaits_frame: false,
             home: None,
         }
     }
@@ -861,6 +866,18 @@ impl HitTestResult {
         self.path.iter().filter(|e| e.pan_zoom_target.is_some())
     }
 
+    /// Says that what is under the position is told only by the next frame: a node kept the hit, since
+    /// the window shows its content elsewhere than it is laid out. Hover stays as it is until then.
+    pub const fn await_frame(&mut self) {
+        self.awaits_frame = true;
+    }
+
+    /// Whether the walk met a node that [awaits the next frame](Self::await_frame).
+    #[must_use]
+    pub const fn awaits_frame(&self) -> bool {
+        self.awaits_frame
+    }
+
     /// Clears all entries and transforms.
     pub fn clear(&mut self) {
         self.transforms.clear();
@@ -868,6 +885,7 @@ impl HitTestResult {
         let mut first = FirstPanic::new();
         self.retire_entries(&mut first);
         self.path.clear();
+        self.awaits_frame = false;
         first.resume();
     }
 

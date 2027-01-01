@@ -269,8 +269,11 @@ impl PresentationState {
         );
         let request_animation_frame = Arc::clone(&request_frame);
         let animation_owner = Rc::downgrade(&alive);
+        let sleeps_until = Rc::new(Cell::new(None));
+        let awoken = Rc::clone(&sleeps_until);
         vsync_driver.set_frame_requester(Some(Rc::new(move || {
             if animation_owner.upgrade().is_some() {
+                awoken.set(None);
                 request_animation_frame();
             }
         })));
@@ -438,6 +441,7 @@ impl PresentationState {
             vsync_driver,
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
+            sleeps_until,
             clock: frame_clock,
             redraw_poked,
             request_frame: presentation_request_frame,
@@ -638,6 +642,7 @@ impl PresentationState {
             vsync_driver: VsyncDriver::new(),
             animation_retirement: RefCell::new(None),
             motion_clock: RefCell::new(MotionClock::new()),
+            sleeps_until: Rc::default(),
             clock: FrameClock::new(),
             redraw_poked: Arc::new(AtomicBool::new(false)),
             request_frame: Rc::clone(&test_request_frame),

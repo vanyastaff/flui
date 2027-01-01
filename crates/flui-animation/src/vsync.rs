@@ -37,9 +37,11 @@ use crate::{AnimationTime, FrameTick};
 use std::time::Duration;
 
 mod driver;
+mod next_tick;
 mod retirement;
 mod screen_time;
 pub use driver::VsyncDriver;
+pub use next_tick::NextTick;
 pub use retirement::VsyncRetirement;
 pub use screen_time::ScreenTime;
 

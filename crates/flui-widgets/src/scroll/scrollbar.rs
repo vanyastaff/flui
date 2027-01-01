@@ -628,7 +628,7 @@ impl Bar {
             Some(scroll) => {
                 let position = scroll.controller.position();
                 let weak = Rc::downgrade(self);
-                let moved = position.listenable().listen(Rc::new(move || {
+                let moved = position.listen_at_frames(Rc::new(move || {
                     if let Some(bar) = weak.upgrade() {
                         bar.moved();
                     }

@@ -832,6 +832,9 @@ impl ScrollController {
     /// Used by `Scrollable` when implementing `AnimatedView::listenable()` —
     /// the `Rc` upcast avoids an extra allocation and keeps all clones
     /// sharing a single notifier.
+    ///
+    /// While somebody listens, a list that coasts makes a frame at each refresh, so that each step is
+    /// heard; while nobody does, the window draws it between frames that are further apart.
     #[must_use]
     pub fn listenable(&self) -> std::rc::Rc<dyn Listenable> {
         self.position.listenable()

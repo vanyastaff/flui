@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{
-    Animation, AnimationController, Curve, FrictionSimulation, PlaybackRate, ScreenTime, Tolerance,
-    Vsync, curves,
+    Animation, AnimationController, Curve, FrictionSimulation, PlaybackRate, ScreenTime,
+    Simulation, Tolerance, Vsync, curves,
 };
 
 const STEP: Duration = Duration::from_millis(16);
@@ -32,6 +32,32 @@ fn coasting() -> AnimationController {
     run
 }
 
+/// Goes on at 100 a second, also past the time it says it is over at, within the samples.
+#[derive(Debug)]
+struct OverAt150Millis;
+
+impl Simulation for OverAt150Millis {
+    fn x(&self, time: f64) -> f64 {
+        time * 100.0
+    }
+
+    fn dx(&self, _time: f64) -> f64 {
+        100.0
+    }
+
+    fn is_done(&self, time: f64) -> bool {
+        time >= 0.15
+    }
+}
+
+fn ending() -> AnimationController {
+    let run = AnimationController::builder(Duration::from_millis(250))
+        .unbounded()
+        .build();
+    run.animate_with(Box::new(OverAt150Millis)).expect("a run");
+    run
+}
+
 /// Red-check: sample from the start of the run instead of its last position, or answer no end.
 /// ```diff
 /// src/controller/ahead.rs
@@ -49,9 +75,10 @@ fn samples_ahead_are_what_ticks_at_their_times_sample() {
         run.set_playback_rate(PlaybackRate::try_new(2.0).expect("a rate"));
         run
     };
-    let runs: [(&str, &dyn Fn() -> AnimationController); 3] = [
+    let runs: [(&str, &dyn Fn() -> AnimationController); 4] = [
         ("eased", &eased),
         ("coasting", &coasting),
+        ("ending", &ending),
         ("eased at double rate", &|| doubled(eased())),
     ];
     for (name, start) in runs {
