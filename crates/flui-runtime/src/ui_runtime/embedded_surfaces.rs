@@ -141,10 +141,10 @@ impl UiRuntime {
     /// End what `surface` had open, inside this runtime's owner scope, then
     /// ask for a frame, also when a handler the end ran panicked.
     fn end_surface_input(&self, presentation: &PresentationState, surface: EmbeddedSurfaceId) {
-        let mut ended = FirstPanic::new();
-        let _: Option<()> =
-            ended.contain(|| self.enter(|_| presentation.end_surface_input(surface)));
-        self.request_redraw_for(presentation);
-        ended.resume();
+        FirstPanic::scope(|ended| {
+            let _: Option<()> =
+                ended.contain(|| self.enter(|_| presentation.end_surface_input(surface)));
+            self.request_redraw_in(presentation, ended);
+        });
     }
 }

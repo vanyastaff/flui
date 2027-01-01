@@ -565,6 +565,7 @@ pub(super) fn pointer_reading(
             _ => PointerKind::Unknown,
         },
     };
+    let sensors = sensors.normalize_driver_readings();
     let mut buttons = PointerButtons::NONE;
     for (flag, button) in [
         (POINTER_FLAG_FIRSTBUTTON, PointerButton::PRIMARY),

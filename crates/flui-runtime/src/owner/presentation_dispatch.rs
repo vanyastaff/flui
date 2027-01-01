@@ -781,6 +781,48 @@ impl OwnerHost {
             address,
         })
     }
+
+    /// Deliver platform input for `address` on `surface`.
+    ///
+    /// Unlike `presentation_dispatcher(address)?.dispatch_on(...)`, an ended OS
+    /// drag (`DragDropEvent::Dropped | Exited`) still reaches a closing or
+    /// closed presentation while its runtime lives so the drag source receives
+    /// a refusal instead of hanging (matching `RuntimeWork::validate_admission`).
+    ///
+    /// # Errors
+    /// Refuses an expired target, a closed host, or an active publication.
+    pub fn dispatch_input_on(
+        &self,
+        address: PresentationAddress,
+        surface: InputSurface,
+        input: PlatformInput,
+        effects: &dyn OwnerEffects,
+    ) -> Result<InputOutcome, DispatchError> {
+        let ended_os_drag = matches!(
+            input,
+            PlatformInput::DragDrop(
+                flui_platform::DragDropEvent::Dropped { .. }
+                    | flui_platform::DragDropEvent::Exited { .. }
+            )
+        );
+        {
+            let state = self
+                .core
+                .state
+                .try_borrow()
+                .map_err(|_| DispatchError::Busy)?;
+            if ended_os_drag {
+                let _ = state.runtime_index(address.ui_runtime_id)?;
+            } else {
+                let _ = state.authorizer(address)?;
+            }
+        }
+        let target = PresentationDispatcher {
+            owner: Rc::downgrade(&self.core),
+            address,
+        };
+        target.dispatch_on(surface, input, effects)
+    }
 }
 
 #[cfg(test)]
@@ -814,6 +856,114 @@ mod tests {
 
         assert_eq!(runtime.take_redraw_pending_for_test(secondary), Some(true));
         assert_eq!(runtime.take_redraw_pending_for_test(primary), Some(false));
+    }
+
+    #[test]
+    fn dispatch_input_on_admits_ended_os_drag_for_closing_presentation() {
+        use flui_foundation::generation::Generation;
+        use flui_foundation::geometry::{Point, WindowMetrics};
+        use flui_foundation::{DataTransferId, UiRuntimeId};
+        use flui_platform::transfer::data::TransferActions;
+        use flui_platform::{DragDropEvent, ImeEvent, PlatformInput};
+
+        use super::super::{
+            DispatchError, InitializationOutcome, InstallInitialization, InstallToken,
+            OwnerEffects, OwnerHost, RecoveryState,
+        };
+        use super::InputSurface;
+
+        struct Effects;
+        impl OwnerEffects for Effects {
+            fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
+            fn runtimes_stopped(&self, _: RecoveryState) {}
+            fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
+            fn commit_install(
+                &self,
+                _: InstallToken,
+                _: RecoveryState,
+            ) -> Option<InstallInitialization> {
+                unreachable!("no install is pending")
+            }
+            fn finish_install(
+                &self,
+                _: PresentationAddress,
+                _: InitializationOutcome,
+                _: RecoveryState,
+            ) {
+            }
+            fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
+                unreachable!("no install is pending")
+            }
+            fn resize_surface(&self, _: PresentationAddress, _: WindowMetrics) {}
+            fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
+            fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
+            fn after_turn(&self, _: RecoveryState) {}
+            fn request_continuation(&self) -> bool {
+                true
+            }
+        }
+
+        let owner = OwnerHost::new();
+        let mut runtime = UiRuntime::for_test();
+        let secondary = runtime.install_second_presentation_for_test();
+        let secondary_addr = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: secondary,
+        };
+        let _ = owner
+            .publication(owner.prepare_runtime(runtime))
+            .expect("publish runtime")
+            .commit();
+
+        let effects = Effects;
+        // Close secondary while inside a callback so its Close work is queued
+        // (presentation is in Closing state while the runtime remains live).
+        let _callback = owner.begin_callback(&effects).expect("callback begins");
+        let dispatcher = owner
+            .presentation_dispatcher(secondary_addr)
+            .expect("secondary dispatcher");
+        dispatcher.close(&effects).expect("close queued");
+
+        assert!(
+            matches!(
+                owner.dispatch_input_on(
+                    secondary_addr,
+                    InputSurface::Window,
+                    PlatformInput::Ime(ImeEvent::Enabled),
+                    &effects,
+                ),
+                Err(DispatchError::PresentationClosing | DispatchError::UnknownPresentation)
+            ),
+            "non-drag-end input must still be refused on a closing or closed presentation"
+        );
+
+        let transfer_id = DataTransferId::new_gen(0, Generation::FIRST);
+        assert!(
+            owner
+                .dispatch_input_on(
+                    secondary_addr,
+                    InputSurface::Window,
+                    PlatformInput::DragDrop(DragDropEvent::Exited { id: transfer_id }),
+                    &effects,
+                )
+                .is_ok(),
+            "DragDropEvent::Exited must still reach a closing presentation's runtime"
+        );
+        assert!(
+            owner
+                .dispatch_input_on(
+                    secondary_addr,
+                    InputSurface::Window,
+                    PlatformInput::DragDrop(DragDropEvent::Dropped {
+                        id: transfer_id,
+                        action: TransferActions::COPY,
+                        position: Some(Point::new(0.0, 0.0)),
+                    }),
+                    &effects,
+                )
+                .is_ok(),
+            "DragDropEvent::Dropped must still reach a closing presentation's runtime"
+        );
     }
 
     #[test]

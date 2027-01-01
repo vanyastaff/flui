@@ -652,8 +652,7 @@ fn dispatch_platform_input(
             .map_err(DispatchError::from)?;
         let result = host
             .logical()
-            .presentation_dispatcher(dispatcher.address)
-            .and_then(|target| target.dispatch_on(surface, input, host.effects()))
+            .dispatch_input_on(dispatcher.address, surface, input, host.effects())
             .map_err(DispatchError::from);
         super::fonts::announce_font_change();
         result

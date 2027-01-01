@@ -53,6 +53,25 @@ impl<Op> HostQueue<Op> {
         Entered(&self.depth)
     }
 
+    /// Run `body` while queueing reentrant ops, then drain all queued ops via
+    /// `drain` once the outermost entry exits (even if `body` unwinds).
+    #[cfg_attr(
+        not(any(target_os = "android", test)),
+        expect(dead_code, reason = "used by Android IME host and queue tests")
+    )]
+    pub(crate) fn enter_and_drain<R>(&self, body: impl FnOnce() -> R, drain: impl FnOnce()) -> R {
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let out = {
+            let _entered = self.enter();
+            failure.contain(body)
+        };
+        if !self.is_entered() {
+            failure.contain(drain);
+        }
+        failure.resume();
+        out.expect("BUG: body returned None without recording a panic")
+    }
+
     /// Whether the host is inside a call into a store.
     pub(crate) fn is_entered(&self) -> bool {
         self.depth.get() > 0

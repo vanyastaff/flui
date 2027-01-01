@@ -430,8 +430,8 @@ impl UiRuntime {
             presentation.end_failure_wait();
         }
         if (was_frozen && recovery.is_none()) || (was_abandoned && !abandons) || dies {
-            self.mark_needs_full_repaint_for(presentation);
-            self.wake_frame();
+            told.contain(|| self.mark_needs_full_repaint_for(presentation));
+            self.wake_frame_in(&mut told);
         }
         told.resume();
     }
@@ -494,6 +494,21 @@ impl UiRuntime {
     /// widget, renderer or interaction state and keeps no native window alive.
     pub fn wake_frame(&self) {
         (self.wake)();
+    }
+
+    /// Wake the platform event loop under `panic` containment so a wake panic
+    /// never replaces an earlier captured failure (ADR-0281).
+    pub(super) fn wake_frame_in(&self, panic: &mut flui_foundation::panic::FirstPanic) {
+        panic.contain(|| self.wake_frame());
+    }
+
+    /// Request a redraw for `presentation` under `panic` containment.
+    pub(super) fn request_redraw_in(
+        &self,
+        presentation: &PresentationState,
+        panic: &mut flui_foundation::panic::FirstPanic,
+    ) {
+        panic.contain(|| self.request_redraw_for(presentation));
     }
 
     /// A cloned, `'static` handle to this UI runtime's wake capability — for a
@@ -714,6 +729,7 @@ impl UiRuntime {
             .filter(|presentation| !presentation.closing_requested.get())
             .any(|presentation| {
                 presentation.gestures().has_pending_motion()
+                    || (presentation.held_input_is_due() && self.holds_input(presentation))
                     || (presentation.frame_commit_state()
                         == crate::epoch::FrameCommitState::Committed
                         && presentation.gestures().has_pending_hover_refresh())

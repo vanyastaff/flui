@@ -1423,24 +1423,28 @@ mod input {
                 return;
             };
             let publisher = self.publisher.clone();
-            let status = self.status(&*store);
-            let _entered = self.queue.enter();
-            let sync = {
-                let publisher = publisher.clone();
-                let publish = move |session: &dyn TextStoreRead| {
-                    publisher.publish(session, change, status);
-                };
-                store.request_lock(LockGrant::read(publish), LockTiming::Sync)
-            };
-            if sync.is_err() {
-                let field = ServedField::new(&self.this, &store);
-                let publish = move |session: &dyn TextStoreRead| {
-                    if field.host().is_some() {
-                        publisher.publish(session, change, status);
+            self.queue.enter_and_drain(
+                || {
+                    let status = self.status(&*store);
+                    let sync = {
+                        let publisher = publisher.clone();
+                        let publish = move |session: &dyn TextStoreRead| {
+                            publisher.publish(session, change, status);
+                        };
+                        store.request_lock(LockGrant::read(publish), LockTiming::Sync)
+                    };
+                    if sync.is_err() {
+                        let field = ServedField::new(&self.this, &store);
+                        let publish = move |session: &dyn TextStoreRead| {
+                            if field.host().is_some() {
+                                publisher.publish(session, change, status);
+                            }
+                        };
+                        let _ = store.request_lock(LockGrant::read(publish), LockTiming::Async);
                     }
-                };
-                let _ = store.request_lock(LockGrant::read(publish), LockTiming::Async);
-            }
+                },
+                || self.drain(),
+            );
         }
     }
 
@@ -1585,15 +1589,17 @@ mod input {
                 return;
             };
             let scale = self.view.scale().get();
-            let found = {
-                let _entered = self.queue.enter();
-                store.read_now(move |session| {
-                    let caret = session.rect_for_range(session.selection().range()).ok()?;
-                    let anchor =
-                        cursor_anchor(caret.bounds, session.document_bounds().ok(), scale)?;
-                    Some((anchor, character_bounds(session, scale)))
-                })
-            };
+            let found = self.queue.enter_and_drain(
+                || {
+                    store.read_now(move |session| {
+                        let caret = session.rect_for_range(session.selection().range()).ok()?;
+                        let anchor =
+                            cursor_anchor(caret.bounds, session.document_bounds().ok(), scale)?;
+                        Some((anchor, character_bounds(session, scale)))
+                    })
+                },
+                || self.drain(),
+            );
             let Ok(Some((anchor, characters))) = found else {
                 return;
             };
@@ -1640,9 +1646,11 @@ mod input {
         /// handwriting; `None` when no field is focused or laid out.
         fn field_bounds(&self) -> Option<Bounds<f64>> {
             let store = self.focused()?;
-            let _entered = self.queue.enter();
-            store
-                .read_now(|session| session.document_bounds().ok())
+            self.queue
+                .enter_and_drain(
+                    || store.read_now(|session| session.document_bounds().ok()),
+                    || self.drain(),
+                )
                 .ok()?
         }
 

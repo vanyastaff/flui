@@ -277,8 +277,9 @@ impl WindowCommandQueues {
         self.queues.borrow().iter().find_map(|(queue, handle)| {
             let window = queue.upgrade()?.window.upgrade()?;
             // A closed window keeps its queue until it is dropped; it is not
-            // handed out.
-            (window.id() == id && handle.state().is_ok()).then_some(window)
+            // handed out. Asked without reading the window: the queues are
+            // borrowed here.
+            (window.id() == id && handle.is_open()).then_some(window)
         })
     }
 

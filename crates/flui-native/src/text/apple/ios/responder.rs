@@ -882,6 +882,7 @@ impl TextInputView {
     /// without one.
     fn serve(&self, status: Option<TextStoreStatus>) {
         let Some(status) = status else {
+            self.ivars().reload_owed.set(false);
             // The window's view hears the keys from now on.
             let page = self.superview();
             if self.isFirstResponder() && !page.is_some_and(|page| page.becomeFirstResponder()) {
@@ -897,8 +898,9 @@ impl TextInputView {
         // responder then sets to the keyboard's.
         self.install_interaction();
         if !self.isFirstResponder() {
+            self.ivars().reload_owed.set(false);
             self.becomeFirstResponder();
-        } else if changed {
+        } else if changed || self.ivars().reload_owed.get() {
             // A reload under marked text would end the composition: it waits
             // for the composition to end ([`Self::reload_if_owed`]).
             if self.client().composes() {
@@ -1064,10 +1066,14 @@ struct ResponderContext {
 
 impl InputContext for ResponderContext {
     /// UIKit has no call that drops the keyboard's marked text alone: told
-    /// the text changed under it, it drops it.
+    /// the text changed under it, it drops it. Pair `textWillChange:` with
+    /// `textDidChange:` per `UITextInputDelegate`'s contract, then flush any
+    /// deferred trait reload now that marked text has ended.
     fn discard_marked_text(&self) {
         if let Some(view) = self.view.load() {
+            view.document_will_change(DocumentChange::Composition);
             view.text_changed_under_keyboard();
+            view.reload_if_owed();
         }
     }
 
@@ -1100,13 +1106,16 @@ impl InputContext for ResponderContext {
         }
     }
 
-    fn document_changed(&self, change: DocumentChange, _marked_text: MarkedText) {
+    fn document_changed(&self, change: DocumentChange, marked_text: MarkedText) {
         if let Some(view) = self.view.load() {
             match change {
                 DocumentChange::Text | DocumentChange::Composition => {
                     view.text_changed_under_keyboard();
                 }
                 DocumentChange::Selection => view.selection_changed_under_keyboard(),
+            }
+            if marked_text == MarkedText::Discard {
+                view.reload_if_owed();
             }
         }
     }
