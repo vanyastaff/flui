@@ -478,7 +478,7 @@ mod keyboard {
         xkb_state_component,
     };
 
-    use super::{EVDEV_OFFSET, XkbModifier, dead_key, key_of, modifiers_of};
+    use super::{EVDEV_OFFSET, XkbModifier, dead_key, key_of, keysym_key};
     #[cfg(wayland_host)]
     use super::{group_names, keymap_text};
     use crate::input::keys::{PressedAs, location_for_code};
