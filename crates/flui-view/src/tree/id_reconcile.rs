@@ -171,13 +171,18 @@ pub(crate) fn reconcile_children_by_id(
          a phase dropped or duplicated a slot"
     );
 
-    // ── Step 3: re-borrow the parent only when the child id list changed.
-    // In-place updates (the common case) leave `old_ids == pass.placed`, so
-    // neither the slab write nor the render reorder mark is needed.
-    if old_ids != pass.placed {
+    // ── Step 3: re-borrow the parent only when the child id list or slot
+    // count changed. In-place dense updates (the common case) leave both
+    // unchanged, so neither the slab write nor the render reorder mark is
+    // needed; closing a trailing gap after a GlobalKey retake still calls
+    // `set_child_ids` to compact `child_slots` without marking a reorder.
+    let ids_changed = old_ids != pass.placed;
+    if ids_changed || pass.unclaimed.len() != pass.placed.len() {
         if let Some(parent_node) = tree.get_mut(parent_id) {
             parent_node.set_child_ids(&pass.placed);
         }
+    }
+    if ids_changed {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
         // suffix, so the order is settled once the build is over.

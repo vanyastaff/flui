@@ -531,10 +531,12 @@ impl BuildOwner {
             // It drops copies of the application's keys, and a span is the
             // subscriber's code. The element is off the queue and has not
             // built, so a panic of either puts it back. When no reservations,
-            // reactive trail, or trace subscriber are active, skip the guard.
+            // reactive trail, or trace-level subscribers are active, skip the
+            // guard. `level_enabled!` only reads the static max-level atomic
+            // (zero subscriber code, cannot panic, and respects span filters).
             let needs_pre_build_guard = !self.global_key_reservations.is_empty()
                 || (has_a_cause_of_its_own(reasons_at_start) && self.reactive.is_followed())
-                || tracing::enabled!(target: "flui.tree", tracing::Level::TRACE);
+                || tracing::level_enabled!(tracing::Level::TRACE);
             let _rebuild_entered = if needs_pre_build_guard {
                 let mut caught = FirstPanic::new();
                 let entered = caught.contain(|| {
