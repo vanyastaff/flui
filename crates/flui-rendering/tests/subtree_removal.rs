@@ -570,14 +570,21 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     cell.with(|owner| assert!(owner.render_tree().contains(leaf), "nothing removed"));
     assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 1);
     let [other, other_inner, _] = row_of_three(&cell, top, &log);
-    cell.with_teardown(&[other_inner], || {});
+    cell.with_teardown(&[other_inner], || {
+        assert_eq!(
+            cell.with_mut(|owner| owner.remove_render_object(inner)),
+            1,
+            "a member of the first is none of the second, and nor is its parent"
+        );
+    });
     cell.with(|owner| {
         let tree = owner.render_tree();
         assert_eq!(tree.children(top), [row, other]);
-        assert_eq!(tree.children(row), [inner], "a member of the first");
+        assert_eq!(tree.children(row), [], "a member of the first");
         assert_eq!(tree.children(other), [], "the member of the second");
     });
 
+    let [row, inner, _] = row_of_three(&cell, top, &log);
     cell.with_teardown(&[row, inner], || {
         cell.with_teardown(&[inner], || {
             assert_eq!(
@@ -792,4 +799,59 @@ fn a_render_object_whose_release_panics_stays_in_the_tree() {
         2
     );
     assert_eq!(lent, 1);
+}
+
+/// Panics when it is asked whether it bounds repaints, and logs its attach and its detach.
+#[derive(Debug)]
+struct NoBoundaryAnswer(DropLog);
+
+impl flui_foundation::inspect::Inspect for NoBoundaryAnswer {
+    fn kind(&self) -> &'static str {
+        "NoBoundaryAnswer"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for NoBoundaryAnswer {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn is_repaint_boundary(&self) -> bool {
+        panic!("the boundary answer panics")
+    }
+
+    fn attach(&mut self, _: flui_rendering::pipeline::LocalRenderInvalidationHandle) {
+        self.0.borrow_mut().push("attach");
+    }
+
+    fn detach(&mut self) {
+        self.0.borrow_mut().push("detach");
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// A node whose boundary answer panics while it is inserted leaves the tree without having been
+/// attached, so it is not detached either.
+#[test]
+fn a_node_whose_boundary_answer_panics_is_never_attached() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(0, &log);
+    let inserted = flui_foundation::panic::catch(|| {
+        cell.with_mut(|owner| {
+            owner.insert_child_render_object::<flui_rendering::protocol::BoxProtocol>(
+                top,
+                Box::new(NoBoundaryAnswer(Rc::clone(&log))),
+            )
+        })
+    });
+    assert!(inserted.is_err());
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    cell.with(|owner| assert!(owner.render_tree().children(top).is_empty()));
 }

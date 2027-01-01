@@ -423,7 +423,7 @@ impl PipelineCell {
     /// Lends the render object at `id` to `release`, as
     /// [`update_render_object_any`](Self::update_render_object_any) lends it, and then removes it, as
     /// [`remove_render_object`](Self::remove_render_object) does: the two steps of an unmount, with
-    /// one borrow of this owner between them in place of four. `release` does not run when `id`
+    /// one borrow of this owner after `release` in place of two. `release` does not run when `id`
     /// holds no object of the type `type_id` names; the removal runs all the same.
     ///
     /// # Panics

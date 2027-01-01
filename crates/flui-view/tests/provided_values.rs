@@ -847,7 +847,7 @@ fn chain_steps(nearer: &[(usize, Step)]) -> Vec<Step> {
     steps
 }
 
-/// A scope folds its own table once enough readers asked it (`SCANS_BEFORE_FOLD`): the readers
+/// A scope folds its own table once a crowd of elements holds it (`CROWD`): the readers
 /// after that resolve as the ones before, through nearer, farther and silenced providers.
 ///
 /// Red-check: fold the nearer layer before the farther, and a farther provider shadows it.

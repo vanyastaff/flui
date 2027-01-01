@@ -1,7 +1,7 @@
 //! The inherited scope of a node: which element publishes each type to it.
 
 use std::any::TypeId;
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use flui_foundation::ElementId;
@@ -20,10 +20,11 @@ type Table = FxHashMap<TypeId, ElementId>;
 /// `2 * STRIDE` layers and then asks one table.
 const STRIDE: usize = 4;
 
-/// How many lookups a layer answers by a scan before it folds its own chain: the rows of a list
-/// ask the layer they share thousands of times, a control of a few texts asks its own fewer than
-/// this. Folding copies one table, which the next few dozen lookups give back.
-const SCANS_BEFORE_FOLD: u8 = 64;
+/// How many elements and layers must hold a layer before it folds its own chain: a page of rows
+/// shares one among thousands, a control of a few texts holds its own among fewer than this. It
+/// counts holders and not lookups, which a small control that rebuilds on every frame adds up
+/// too: so there is at most one such table for this many live elements when it is made.
+const CROWD: usize = 64;
 
 /// The providers in scope at a node: published type → providing element.
 ///
@@ -38,8 +39,8 @@ const SCANS_BEFORE_FOLD: u8 = 64;
 /// every layer `STRIDE` to `2 * STRIDE - 1` below it reads that one table. A
 /// control whose own providers nest fewer than `STRIDE` deep therefore reads
 /// a table its ancestors already hold and copies none, however many providers
-/// sit above it. The one exception is a layer that answered
-/// [`SCANS_BEFORE_FOLD`] lookups: it folds its own chain and scans no more.
+/// sit above it. The one exception is a layer that a [`CROWD`] holds: the next
+/// lookup folds its chain, and no later one scans.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InheritedScope(Option<Rc<Layer>>);
 
@@ -55,11 +56,9 @@ struct Layer {
     depth: usize,
     /// Everything this layer and those above it publish, folded once. A layer
     /// at a multiple of [`STRIDE`] is folded when the first layer whose
-    /// [`base_depth`] is its own mounts, which then reads it; any other after
-    /// [`SCANS_BEFORE_FOLD`] lookups, for its own.
+    /// [`base_depth`] is its own mounts, which then reads it; any other at a
+    /// lookup once a [`CROWD`] holds it.
     folded: OnceCell<Box<Table>>,
-    /// The lookups this layer answered by a scan.
-    scans: Cell<u8>,
 }
 
 /// The depth of the layer whose table a layer at `depth` reads: the largest
@@ -77,17 +76,15 @@ impl InheritedScope {
     /// nearest layer is folded, else fewer than `2 * STRIDE` layers scanned
     /// and then one table asked.
     pub(super) fn get(&self, type_id: TypeId) -> Option<ElementId> {
-        let nearest = self.0.as_deref()?;
+        let nearest = self.0.as_ref()?;
         if let Some(table) = nearest.folded.get() {
             return table.get(&type_id).copied();
         }
-        let scans = nearest.scans.get();
-        if scans == SCANS_BEFORE_FOLD {
+        if Rc::strong_count(nearest) >= CROWD {
             return nearest.folded().get(&type_id).copied();
         }
-        nearest.scans.set(scans + 1);
         let base = base_depth(nearest.depth);
-        let mut layer = nearest;
+        let mut layer = &**nearest;
         loop {
             if layer.depth == base {
                 return layer.folded().get(&type_id).copied();
@@ -181,7 +178,6 @@ pub(super) fn compute_inherited_scope(
         above,
         depth,
         folded: OnceCell::new(),
-        scans: Cell::new(0),
     })))
 }
 
@@ -237,5 +233,48 @@ impl ElementTree {
             self.stack_owned_children(descendant, registry, &mut stack);
         }
         descendants
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A layer folds for the elements that hold it, never for how often a few of them ask: a
+    /// control that rebuilds on every frame would otherwise come to hold a table of its own.
+    #[test]
+    fn a_layer_folds_for_a_crowd_and_not_for_many_lookups() {
+        let id = ElementId::new;
+        let top = Rc::new(Layer {
+            own: SmallVec::from_slice(&[(TypeId::of::<u8>(), id(1)), (TypeId::of::<u16>(), id(1))]),
+            above: None,
+            depth: 1,
+            folded: OnceCell::new(),
+        });
+        let scope = InheritedScope(Some(Rc::new(Layer {
+            own: SmallVec::from_slice(&[(TypeId::of::<u8>(), id(2))]),
+            above: Some(top),
+            depth: 2,
+            folded: OnceCell::new(),
+        })));
+        let asks = || {
+            assert_eq!(scope.get(TypeId::of::<u8>()), Some(id(2)));
+            assert_eq!(scope.get(TypeId::of::<u16>()), Some(id(1)));
+            assert_eq!(scope.get(TypeId::of::<u32>()), None);
+        };
+        let holds_a_table = || {
+            scope
+                .0
+                .as_ref()
+                .is_some_and(|layer| layer.folded.get().is_some())
+        };
+        for _ in 0..10 * CROWD {
+            asks();
+        }
+        assert!(!holds_a_table(), "two holders, however often they ask");
+        let _crowd = vec![scope.clone(); CROWD];
+        asks();
+        assert!(holds_a_table(), "a crowd shares one table");
+        asks();
     }
 }

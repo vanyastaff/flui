@@ -4,7 +4,7 @@
   keeps its folded tables now depends only on provider depth. The provider at each multiple of
   four builds one table, and every provider four to seven levels below it shares that table. A
   control whose own providers nest fewer than four deep copies none, however many providers sit
-  above it. A lookup scans at most seven layers and then one table. Chips, buttons, tab bars and
+  above it, unless 64 elements share its innermost one. A lookup scans at most seven layers and then one table. Chips, buttons, tab bars and
   navigation bars mount with fewer bytes and allocations; the counts are in the Material and
   Cupertino `perf/baseline/` files, such as
   [`chip_over_text.toml`](/crates/flui-material/perf/baseline/chip_over_text.toml). The

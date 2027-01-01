@@ -480,11 +480,10 @@ fn stage_hook_panic(
 /// Runs `release` on the render object, then removes it and its subtree from
 /// the render tree and clears `slot`.
 ///
-/// `release` is user code and runs contained: the catch sits inside the
-/// `with_mut` closure, because the render object it lends exists only behind
-/// that borrow, and the panic is recorded after the borrow is released
-/// (`PipelineCell::with_mut` is not re-entrant). The removal runs whether or
-/// not `release` panicked.
+/// `release` is user code: it runs contained and with no borrow of the
+/// pipeline held, since the object is lent out of its slot for it. Its panic is
+/// recorded once the object is removed, which happens whether or not it
+/// panicked.
 pub(crate) fn unmount<V, A, R>(
     slot: &mut Option<RenderId>,
     core: &ElementCore<V, A>,

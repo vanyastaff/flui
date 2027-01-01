@@ -681,8 +681,8 @@ depth. Where the tables sit depends on provider depth alone: the layer at each m
 folds its chain into one table, once, the first time a provider four layers below it mounts, and
 every provider four to seven layers below it shares that table. A control whose own providers
 nest fewer than four deep copies no table, however many providers sit above it. A layer that
-answered 64 lookups, as the one a page of rows shares, folds its own chain too and is asked alone
-from then on.
+64 elements or more hold, as the one a page of rows shares, folds its own chain too and is asked
+alone from then on.
 `#[derive(Observable)]` generates one `FIELD_<NAME>: &'static FieldOf<Self, T>` constant per field
 and `Observable::changed_fields`, which diffs old and new data per field;
 `InheritedView::changed_fields` returns it. `depend_on_field(field, f)` records the field's bit and
