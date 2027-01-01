@@ -65,7 +65,9 @@ fast coast begins with a frame at each refresh, sleeps as soon as it has more th
 fewer frames, each of 200 px of them at most.
 
 §5 **In a sleep the window is ahead of the tree from its first refresh on,** not from the second as where each frame may be
-late (ADR-0639 §6): a press stops the list, and a mouse finds its row, where that refresh shows them.
+late (ADR-0639 §6). A press stops the list where that refresh shows it. A mouse that moves then is over what the viewport
+keeps (ADR-0639 §7), which tells of no row (`HitTestResult::await_frame`), so hover stays as it is until the
+refresh of the frame that the move asks for.
 
 §6 **Who hears each step has each step.** A listener of `ScrollPosition::listenable`, and the anchors of an `AnchoredDrag`,
 keep a frame at each refresh. What the framework hangs on a position for itself, the requests of a controller and the

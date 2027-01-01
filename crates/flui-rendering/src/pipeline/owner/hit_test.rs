@@ -442,6 +442,7 @@ impl PipelineOwner {
             };
 
             let hit = if keeps_hit {
+                result.await_frame();
                 crate::traits::HitTestOutcome::new(true, true)
             } else {
                 render_object.hit_test_raw_with_child_rects(

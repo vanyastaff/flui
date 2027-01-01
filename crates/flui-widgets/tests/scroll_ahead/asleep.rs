@@ -168,20 +168,27 @@ pub(crate) fn a_run_begun_in_a_sleep_has_the_next_frame() {
     assert_eq!(app.controller.pixels(), 300.0);
 }
 
-/// A mouse that moves over a list that coasts is over one of its rows at each refresh, as it is where
-/// the application makes each frame.
+/// A mouse that moves over a list that coasts is over a row at each frame, and goes from one row to the
+/// next once: what a move meets in a sleep, before the frame it asks for, is neither left nor entered.
+///
+/// Red-check: take what the list keeps for what lies under the mouse.
+/// ```diff
+/// /crates/flui-interaction/src/pointer/mouse_tracker.rs
+/// -            awaits_frame: hit_test_result.awaits_frame(),
+/// +            awaits_frame: false,
+/// ```
 #[test]
-pub(crate) fn a_mouse_over_a_coast_is_over_a_row_at_each_refresh() {
-    let inside = Rc::new(Cell::new(0_i32));
+pub(crate) fn a_mouse_over_a_coast_leaves_no_row_it_is_still_over() {
+    let crossed = Rc::new(RefCell::new(Vec::new()));
     let list = {
-        let inside = Rc::clone(&inside);
+        let crossed = Rc::clone(&crossed);
         move |controller: &ScrollController, _: &Rc<Cell<u32>>| {
-            let inside = Rc::clone(&inside);
-            let hovered = move |index| {
-                let (enters, leaves) = (Rc::clone(&inside), Rc::clone(&inside));
+            let crossed = Rc::clone(&crossed);
+            let hovered = move |index: usize| {
+                let (enters, leaves) = (Rc::clone(&crossed), Rc::clone(&crossed));
                 MouseRegion::new()
-                    .on_enter(move |_, _, _| enters.set(enters.get() + 1))
-                    .on_exit(move |_, _, _| leaves.set(leaves.get() - 1))
+                    .on_enter(move |_, _, _| enters.borrow_mut().push((index, true)))
+                    .on_exit(move |_, _, _| leaves.borrow_mut().push((index, false)))
                     .child(row(index))
                     .boxed()
             };
@@ -192,17 +199,35 @@ pub(crate) fn a_mouse_over_a_coast_is_over_a_row_at_each_refresh() {
         }
     };
     let mut app = App::showing(&list, &App::fling, 20);
-    let mut missed = Vec::new();
-    for refresh in 0..60 {
-        let _ = app.refresh();
+    let mut over: Option<usize> = None;
+    let (mut rows, mut in_a_sleep) = (0, 0);
+    for refresh in 0..180 {
+        let asleep = !app.refresh();
+        if refresh % 4 != 0 {
+            continue;
+        }
+        in_a_sleep += usize::from(asleep);
         app.send(PointerEvent::Move(PointerMove::new(
             App::pointer(PointerKind::Mouse),
             PointerButtons::NONE,
-            app.sample(200.0 + f64::from(refresh) * 0.5),
+            app.sample(200.0 + f64::from(refresh) * 0.1),
         )));
-        if refresh > 2 && inside.get() != 1 {
-            missed.push((refresh, inside.get()));
+        let _ = app.host.pump(Duration::ZERO);
+        let mut left = None;
+        for (index, enters) in crossed.borrow_mut().drain(..) {
+            if enters {
+                assert_ne!(left, Some(index), "refresh {refresh}: entered again");
+                rows += 1;
+                over = Some(index);
+            } else {
+                left = Some(index);
+                over = over.filter(|over| *over != index);
+            }
         }
+        assert!(
+            over.is_some(),
+            "refresh {refresh}: a row is under the mouse"
+        );
     }
-    assert_eq!(missed, [], "a row is under the mouse at each refresh");
+    assert!(in_a_sleep > 20 && rows > 10, "{in_a_sleep}, {rows}");
 }

@@ -929,7 +929,7 @@ impl MouseTracker {
         self.update_with_motion_on(InputSurface::Window, event, kind, hit_test_result);
     }
 
-    /// Record where a move took its source while hover is frozen, without
+    /// Record where a move took its source while hover is frozen, or waits for the next frame, without
     /// entering, exiting or changing the cursor: the first refresh after the
     /// freeze ([`refresh_devices`](Self::refresh_devices) on the next
     /// frame, or the next move) hit-tests the position the source reached.
@@ -991,6 +991,7 @@ impl MouseTracker {
         HoverResolution {
             annotations: resolve_hit_test_annotations(hit_test_result),
             cursor: hit_test_result.resolve_cursor(),
+            awaits_frame: hit_test_result.awaits_frame(),
         }
     }
 
@@ -1031,6 +1032,15 @@ impl MouseTracker {
             failure.finish();
             return;
         }
+        if resolution.awaits_frame {
+            self.follow_frozen_on(surface, event);
+            let mut failure = crate::close::ClosePanic::new();
+            for (_, annotation) in resolution.annotations {
+                annotation.retire_for_close(&mut failure);
+            }
+            failure.finish();
+            return;
+        }
         let device_id = (surface, SourceKey::from_pointer(&pointer));
         let point = update.current().position.get();
         let position = Offset::new(point.x, point.y);
@@ -1042,6 +1052,7 @@ impl MouseTracker {
         let HoverResolution {
             annotations,
             cursor: new_cursor,
+            ..
         } = resolution;
 
         let work = {
@@ -1241,6 +1252,15 @@ impl MouseTracker {
                 continue;
             }
 
+            if resolution.awaits_frame {
+                // Entered and exited by the refresh of that frame.
+                self.inner.borrow_mut().refreshed_at = None;
+                for (_, annotation) in resolution.annotations {
+                    annotation.retire_for_close(&mut failure);
+                }
+                continue;
+            }
+
             let work = {
                 let mut inner = self.inner.borrow_mut();
                 let observation = inner.observations.next();
@@ -1423,6 +1443,8 @@ type ResolvedHitAnnotations = SmallVec<[(RegionId, ResolvedMouseTrackerAnnotatio
 pub(crate) struct HoverResolution {
     annotations: ResolvedHitAnnotations,
     cursor: Cursor,
+    /// Whether the next frame alone tells what is under the source ([`HitTestResult::await_frame`]).
+    awaits_frame: bool,
 }
 
 fn resolve_hit_test_annotations(result: &HitTestResult) -> ResolvedHitAnnotations {
