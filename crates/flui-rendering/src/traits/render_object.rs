@@ -623,6 +623,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         true
     }
 
+    /// Whether the node's whole picture is that of its children in order, each where the layout put it: it
+    /// draws nothing, and names no effect, cut or move. The pipeline then takes its children without a
+    /// call of [`paint_raw`](Self::paint_raw), where they show and where they are hidden. Default: `false`.
+    fn only_holds_children(&self) -> bool {
+        false
+    }
+
     /// How far this node's whole drawing, its children included, is shown from where the node
     /// lies, when it is shown there by a plain move: a translation at rest, which is worth no
     /// layer.

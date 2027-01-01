@@ -238,7 +238,9 @@ only by walking the children again.
 
 A measure (`PipelineOwner::look` and `measure_subtree`, `paint/measure.rs`) enters every node and
 records its fragment through the functions the paint walk uses (`enter_node`, `record_node` in
-`paint/node.rs`), so the same `paint` runs with the same gates, panic containment and flags. Three things
+`paint/node.rs`), so the same `paint` runs with the same gates, panic containment and flags. A node whose
+picture is that of its children (`RenderObject::only_holds_children`) has its `paint` called by neither:
+its fragment is known. Three things
 differ:
 
 - **The canvas measures.** The recorder lends the painter the canvas of a `MeasuringCanvas`

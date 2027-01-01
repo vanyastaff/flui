@@ -757,6 +757,11 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().own_move(size)).filter(|by| by.is_finite())
     }
 
+    /// Whether the picture of the node is that of its children ([`RenderObject::only_holds_children`]).
+    pub(crate) fn only_holds_children(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().only_holds_children())
+    }
+
     fn draws_itself(&self) -> bool {
         with_entry!(self, entry => entry.render_object().draws_itself())
     }
