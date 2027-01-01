@@ -190,6 +190,8 @@ pub(in crate::pipeline::owner) struct StagedScene {
     /// Records whose reach a boundary served alone below them made stale.
     pub(super) reach_stale: Vec<RenderId>,
     pub(super) frame: Option<FrameRecord>,
+    /// What the committed frame holds from here on, where the pass replaced a few chunks of it.
+    pub(super) frame_content: Option<Arc<BoundaryContent>>,
     /// Removed boundaries whose node is still named by a parent the pass did not
     /// republish.
     pub(super) orphans: Vec<Orphan>,
@@ -245,6 +247,7 @@ impl PipelineOwner {
             mut stale,
             reach_stale,
             frame,
+            frame_content,
             mut orphans,
             orphans_read,
             retires_abandoned,
@@ -318,6 +321,9 @@ impl PipelineOwner {
         if frame.is_some() || retires_abandoned {
             self.abandoned_nodes.clear();
         }
+        if let (Some(content), Some(frame)) = (frame_content, &mut self.scene_frame) {
+            frame.content = content;
+        }
         if let Some(frame) = frame
             && let Some(replaced) = self.scene_frame.replace(frame)
         {
@@ -375,8 +381,12 @@ impl PipelineOwner {
             placed,
             stale,
             orphans,
+            frame_content,
             ..
         } = staged;
+        if let Some(content) = frame_content {
+            writer.discard(content);
+        }
         for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
             if let RefreshOutcome::Repainted(ref mut record) = refreshed
                 && let Some(scratch) = self.paint_scratch.as_mut()

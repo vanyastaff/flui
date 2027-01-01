@@ -3,7 +3,7 @@
 
 [cupertino_button_over_text]
 allocations = 62
-bytes = 9142
+bytes = 9086
 elements = 8
 reallocations = 1
 render_nodes = 6

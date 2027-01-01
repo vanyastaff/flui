@@ -349,6 +349,7 @@ impl DrawnReach {
         shown: None,
     };
 
+    #[inline]
     fn add(&mut self, part: Self) {
         self.all.add(part.all);
         if let Some(shown) = part.shown {

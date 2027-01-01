@@ -217,6 +217,7 @@ pub(crate) struct Strip {
     pub(crate) by_ratio: bool,
     /// The rise it states the bound of its drawing by, right or wrong.
     pub(crate) stated: Option<f64>,
+    pub(crate) color: Color,
 }
 
 impl flui_foundation::inspect::Inspect for Strip {
@@ -244,7 +245,7 @@ impl RenderBox for Strip {
         if self.anchored {
             let _ = ctx.paint_anchor();
         }
-        let paint = Paint::fill(Color::rgb(255, 0, 0));
+        let paint = Paint::fill(self.color);
         if self.unplaced {
             ctx.canvas().set_transform(Matrix4::identity());
         }
@@ -309,6 +310,7 @@ impl Strips {
             fails: false,
             by_ratio: false,
             stated: None,
+            color: Color::rgb(255, 0, 0),
         })
         .label(label)
     }
@@ -1143,6 +1145,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         fails: false,
         by_ratio: false,
         stated: None,
+        color: Color::rgb(255, 0, 0),
     }));
     Stage::of(root, strips)
 }
@@ -2032,6 +2035,7 @@ fn loose_strip() -> TreeNode {
         fails: false,
         by_ratio: false,
         stated: None,
+        color: Color::rgb(255, 0, 0),
     })
 }
 

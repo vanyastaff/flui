@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
 use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
-use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
+use super::content::{BoundaryContent, ContentEntries, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
 use super::holders::Feature;
 use super::id::{NodeKey, SceneVersionId};
@@ -823,6 +823,7 @@ fn content_damage(
 ) {
     if before.shares_stream(after) {
         effects_damage(key, (before, after), [old, new], footprints, scratch, facts);
+        chunks_damage(key, (before, after), [old, new], footprints, scratch, facts);
         return;
     }
     let ContentScratch {
@@ -891,7 +892,7 @@ fn content_damage(
         stable[index] = false;
         kept[old_index] = false;
     }
-    let top = |entries: &[Entry], flags: &[bool], index: usize| {
+    let top = |entries: ContentEntries<'_>, flags: &[bool], index: usize| {
         !flags[index]
             && entries[index]
                 .parent()
@@ -997,6 +998,37 @@ fn effects_damage(
     }
 }
 
+/// Damages the chunks a repaint drew again in place: `after` shares `before`'s stream, so each
+/// stands where it stood, and damages where it reaches under both versions. One under an effect
+/// that changed is in that one's damage, which [`effects_damage`] left in `scratch`. It costs the
+/// chunks that changed.
+fn chunks_damage(
+    key: NodeKey,
+    (before, after): (&BoundaryContent, &BoundaryContent),
+    [old, new]: [Geometry<'_>; 2],
+    footprints: &mut Footprints<'_>,
+    scratch: &ContentScratch,
+    facts: &PatchFacts<'_>,
+) {
+    let changed = || {
+        before.changed_chunks(after).filter(|at| {
+            let above = scratch.tops.partition_point(|(top, _)| top.entry < *at);
+            (above.checked_sub(1)).is_none_or(|above| at.get() >= scratch.tops[above].0.end())
+        })
+    };
+    if changed().next().is_none() {
+        return;
+    }
+    let mut landing = new.landing(key, facts.share);
+    for at in changed() {
+        footprints.add(landing.entry_reach(at));
+    }
+    landing.turn_to(old, facts.share && same_chain(key, new, facts));
+    for at in changed() {
+        footprints.add(landing.entry_reach(at));
+    }
+}
+
 /// Whether both versions read one chain from the surface into `key`'s
 /// content: the patch placed neither `key` nor any node above it,
 /// republished none above it, and no follower is on the way (a follower's
@@ -1023,8 +1055,8 @@ fn same_chain(key: NodeKey, new: Geometry<'_>, facts: &PatchFacts<'_>) -> bool {
 /// pairing key; a key that repeats pairs its first occurrences only. `keys`
 /// holds the two streams' keys while they pair.
 fn pair_by_key(
-    old_entries: &[Entry],
-    new_entries: &[Entry],
+    old_entries: ContentEntries<'_>,
+    new_entries: ContentEntries<'_>,
     keys: [&mut Vec<(PairingKey, usize)>; 2],
     pair: &mut Vec<Option<usize>>,
 ) {

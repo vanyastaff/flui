@@ -881,7 +881,8 @@ mod flatten {
                 // An effect over one child at its origin holds that child's
                 // content directly: the root boundary under a frame's
                 // device-pixel-ratio layer.
-                if let [_, Entry::Slot { node: child, .. }] = entries
+                if entries.len() == 2
+                    && let Some(Entry::Slot { node: child, .. }) = entries.get(1)
                     && self.node(*child).is_some_and(|child| {
                         child.placement().offset() == flui_foundation::geometry::Offset::ZERO
                     })

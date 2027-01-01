@@ -40,6 +40,7 @@ mod region;
 mod scene;
 #[path = "scene_bounds.rs"]
 mod scene_bounds;
+mod scene_chunk_update;
 #[path = "scene_cull.rs"]
 mod scene_cull;
 #[path = "scene_damage.rs"]

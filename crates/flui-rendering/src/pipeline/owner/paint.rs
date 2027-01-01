@@ -22,6 +22,7 @@ mod child_blocks;
 mod child_order;
 mod composer;
 mod effect_layers;
+mod in_place;
 mod kept_chunks;
 mod layer_updates;
 mod measure;
@@ -42,7 +43,7 @@ use composer::{FragmentComposer, PaintOutcome, PaintVisit, SlotOutcome};
 pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
-use layer_updates::LayerPatch;
+use layer_updates::ContentPatch;
 use measure::Look;
 use node::{NodeStep, RecordedFor, RecordedFragment};
 use reach::{Cull, FragmentReach, Reach, WalkReport};
@@ -273,11 +274,26 @@ impl PipelineOwner {
             );
             let mut composer = FragmentComposer::new(writer, work, keep_chunks);
             self.settle_layer_updates(composer.work, patches);
+            let mut in_place = Vec::new();
             let inputs = PaintInputs {
                 dirty_set: dirty_ids,
                 patches,
                 frame_dirty,
             };
+            self.paint_in_place(&mut composer, &inputs, &mut in_place);
+            patches.extend(in_place);
+            let redrawn_frame = match patches.get(&root_id) {
+                Some(ContentPatch::Chunks(redrawn)) if !root_is_boundary => Some(redrawn.clone()),
+                _ => None,
+            };
+            let inputs = PaintInputs {
+                dirty_set: dirty_ids,
+                patches,
+                frame_dirty: frame_dirty && redrawn_frame.is_none(),
+            };
+            if let Some(redrawn) = redrawn_frame {
+                self.publish_redrawn_frame(&mut composer, root_id, redrawn);
+            }
             self.paint_owed(&mut composer, root_id, root_is_boundary, &inputs);
             let PaintOutcome { staged, counts } = composer.finish(self, lineage);
             self.counters.nodes_painted += counts.nodes_painted;
@@ -624,12 +640,8 @@ impl PipelineOwner {
                 inputs,
             );
         } else {
-            // Past the layer of the frame's own. A root in place of another was laid out, as were its
-            // children.
-            let at = Place {
-                entries: 1,
-                ..Place::default()
-            };
+            // A root in place of another was laid out, as were its children.
+            let at = Place::IN_FRAME;
             let lineage = composer.writer.current().id().lineage();
             let published = (self.scene_frame.as_ref())
                 .filter(|frame| frame.root == root_id && frame.node.lineage() == lineage)
@@ -1196,7 +1208,13 @@ impl PipelineOwner {
     ) -> WalkReport {
         let PaintSite { origin, cull, .. } = site;
         let mark = composer.mark();
-        match self.look(composer, child_id, child_node, site, inputs) {
+        let look = if composer.work.drawn_parts.contains_key(&child_id) {
+            // Painted already: what that learned says it.
+            Look::MayShow
+        } else {
+            self.look(composer, child_id, child_node, site, inputs)
+        };
+        match look {
             Look::Hidden(walked) => {
                 composer.work.reach.stretches.forget(child_id);
                 return walked;
@@ -1232,6 +1250,9 @@ impl PipelineOwner {
         site: PaintSite,
         inputs: &PaintInputs<'_>,
     ) -> WalkReport {
+        if let Some(walked) = self.adopt_part(composer, child_id, site) {
+            return walked;
+        }
         let PaintSite { around, .. } = site;
         let spot = Spot::from(site);
         let left = composer.work.reach.stretches.left_in(around, child_id);
@@ -1516,33 +1537,41 @@ impl PipelineOwner {
             !(repaint || record.stale || patch.is_none() && inputs.dirty_set.contains(&id))
         });
         if let Some(record) = kept {
-            let patch = patch?;
-            let work = &mut *composer.work;
-            work.consumed_updates
-                .extend_from_slice(&work.patched[patch.consumed.clone()]);
-            if patch.layers.is_empty() {
-                return None;
-            }
-            tracing::trace!(
-                boundary = %id,
-                layers = patch.layers.len(),
-                "paint: composited-layer update, content republished"
-            );
-            let rebuilt = patch.layers.len() as u64;
-            let layers = &mut work.layer_patches[patch.layers.clone()];
-            let content = composer
-                .writer
-                .with_effects(&record.content, layers.iter_mut().filter_map(Option::take))
-                .expect("BUG: a layer patch names effects of the content it patches");
-            composer.counts.layers_produced += rebuilt;
-            composer.counts.layers_reused +=
-                (content.entries().len() as u64).saturating_sub(rebuilt);
-            // The patched content keeps every slot of the one it replaces.
-            composer
-                .work
-                .slotted
-                .extend(record.children.iter().map(|&(_, node)| node));
-            composer.publish(record.node, Arc::clone(&content));
+            let (content, rebuilt) = match patch? {
+                ContentPatch::Layers(patch) => {
+                    let work = &mut *composer.work;
+                    work.consumed_updates
+                        .extend_from_slice(&work.patched[patch.consumed.clone()]);
+                    if patch.layers.is_empty() {
+                        return None;
+                    }
+                    tracing::trace!(
+                        boundary = %id,
+                        layers = patch.layers.len(),
+                        "paint: composited-layer update, content republished"
+                    );
+                    let layers = &mut work.layer_patches[patch.layers.clone()];
+                    let replaced = layers.iter_mut().filter_map(Option::take);
+                    let content = (composer.writer.with_effects(&record.content, replaced))
+                        .expect("BUG: a patch names entries of the content it patches");
+                    composer.counts.layers_produced += patch.layers.len() as u64;
+                    (content, patch.layers.len())
+                }
+                ContentPatch::Chunks(chunks) => {
+                    // What changed drew as before.
+                    if chunks.is_empty() {
+                        return None;
+                    }
+                    tracing::trace!(
+                        boundary = %id,
+                        chunks = chunks.len(),
+                        "paint: painted in place, content republished"
+                    );
+                    let content = composer.with_redrawn(&record.content, chunks.clone());
+                    (content, chunks.len())
+                }
+            };
+            composer.republish(record.node, &content, &record.children, rebuilt);
             return Some(RefreshOutcome::Patched {
                 content,
                 placed: record.placed,
@@ -1553,8 +1582,10 @@ impl PipelineOwner {
         // from clean ones and none is kept. Nor are those of one a take-back
         // unserved earlier in the pass: that serve cleared the flags of the
         // nodes it painted and its content was dropped (ADR-0490 §7).
+        // A patch of its chunks spent them too.
+        let spent = composer.retaken(id) || matches!(patch, Some(ContentPatch::Chunks(_)));
         let previous = committed
-            .filter(|record| !record.stale && !composer.retaken(id))
+            .filter(|record| !record.stale && !spent)
             .filter(|_| composer.after_commit());
         let content = previous.map(|record| &record.content);
         composer.begin_boundary(Some(id), content, self.paint_serials.next());
@@ -1843,8 +1874,8 @@ enum Way {
 struct PaintInputs<'a> {
     /// Every queued node: a boundary absent from it is clean.
     dirty_set: &'a FxHashSet<RenderId>,
-    /// The queued boundaries that a patch of their effect layers serves; any other is painted.
-    patches: &'a FxHashMap<RenderId, LayerPatch>,
+    /// The queued boundaries that a patch of their content serves; any other is painted.
+    patches: &'a FxHashMap<RenderId, ContentPatch>,
     /// Whether the frame node is repainted this pass.
     frame_dirty: bool,
 }

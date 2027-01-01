@@ -456,7 +456,11 @@ impl DirtyTracker {
     /// the paint walk that its own paint changed (ADR-0304 §2).
     pub(super) fn commit_needs_paint(&mut self, tree: &RenderTree, id: RenderId) -> bool {
         if let Some(node) = tree.get(id) {
-            node.mark_paint_changed();
+            // A node the last pass did not reach keeps the mark, and is listed again where its walk
+            // goes on below.
+            if !node.mark_paint_changed() || !node.needs_paint() {
+                self.list_paint_mark(id);
+            }
         }
         let mut current = id;
         loop {
@@ -522,6 +526,7 @@ impl DirtyTracker {
 
     /// Commits initial paint for `node_id` without firing `notify_visual_update`.
     pub(super) fn commit_initial_paint(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.list_paint_mark(node_id);
         self.enqueue_paint(node_id, depth, PaintKind::Repaint)
     }
 
@@ -537,9 +542,20 @@ impl DirtyTracker {
     /// retained layer, and by scheduler-level tests. Runtime invalidation goes
     /// through [`Self::mark_needs_paint`].
     pub(super) fn schedule_paint_boundary(&mut self, node_id: RenderId, depth: usize) {
+        self.list_paint_mark(node_id);
         if self.enqueue_paint(node_id, depth, PaintKind::Repaint) {
             self.notify_visual_update();
         }
+    }
+
+    /// Lists `id` as one whose mark queues paint, in the queue [`Self::enqueue_paint`] writes to.
+    fn list_paint_mark(&mut self, id: RenderId) {
+        let marks = if self.is_painting {
+            &mut self.mid_layout_marks
+        } else {
+            &mut self.dirty
+        };
+        marks.needs_paint.list_mark(id);
     }
 
     /// The ONE place a paint-queue entry is written.
@@ -605,7 +621,7 @@ impl DirtyTracker {
     /// Two cases refuse the shortcut:
     ///
     /// - **Paint wins.** A node already needing paint, or already carrying this
-    ///   flag, returns immediately. A repaint
+    ///   flag, gets no entry; one that needs paint is noted as changed itself. A repaint
     ///   rebuilds the layer from current properties anyway, so an update on top
     ///   of it would be redundant work; and letting the update mark run would
     ///   enqueue a second, weaker entry for a node the walk is going to repaint.
@@ -633,10 +649,18 @@ impl DirtyTracker {
         let Some(node) = tree.get(id) else {
             return false;
         };
-        if node.needs_paint() || node.needs_composited_layer_update() {
+        if node.needs_composited_layer_update() {
+            return false;
+        }
+        if node.needs_paint() {
+            // Perhaps for a change below it alone, which is painted without it (ADR-0642).
+            if !node.mark_paint_changed() {
+                self.list_paint_mark(id);
+            }
             return false;
         }
         node.mark_composited_layer_update_flag();
+        self.list_paint_mark(id);
 
         // Find the boundary whose retained output contains this node. Same
         // `owns_retained_layer` predicate `mark_needs_paint` stops at, for the
@@ -979,6 +1003,28 @@ impl DirtyTracker {
             .sort_deep_first(|id| tree.get(id).map(|node| usize::from(node.depth())));
     }
 
+    /// Whether the repaint boundary `id` is queued, and not for composited-layer updates alone.
+    pub(super) fn is_queued_for_repaint(&self, id: RenderId) -> bool {
+        self.dirty.needs_paint.kind(id) == Some(&PaintKind::Repaint)
+    }
+
+    /// The queued repaint boundaries.
+    pub(super) fn queued_for_paint(&self) -> impl Iterator<Item = RenderId> {
+        self.dirty
+            .needs_paint
+            .as_slice()
+            .iter()
+            .map(|entry| entry.id)
+    }
+
+    /// The render objects whose marks queued the paint ([`PaintQueue::marked`]).
+    ///
+    /// [`PaintQueue::marked`]: super::dirty::PaintQueue::marked
+    #[inline]
+    pub(super) fn marked_for_paint(&self) -> Option<&[RenderId]> {
+        self.dirty.needs_paint.marked()
+    }
+
     /// Clears the paint queue without processing it.
     ///
     /// Retains the Vec's backing capacity for the next frame.
@@ -1204,8 +1250,8 @@ mod tests {
         assert_eq!(drained, 1, "the side queue's one entry must drain");
 
         assert_eq!(
-            tracker.dirty.needs_paint.kind_for_test(boundary),
-            Some(PaintKind::Repaint),
+            tracker.dirty.needs_paint.kind(boundary),
+            Some(&PaintKind::Repaint),
             "the repaint must reach the next frame's queue; upgrading the main \
              entry instead loses it to `clear_paint_queue`",
         );
@@ -1274,10 +1320,7 @@ mod tests {
             .collect();
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));
         for &id in &kept {
-            assert!(
-                tracker.dirty.needs_paint.kind_for_test(id).is_some(),
-                "{id:?}"
-            );
+            assert!(tracker.dirty.needs_paint.kind(id).is_some(), "{id:?}");
         }
 
         // A stale count of a queued slot names another node.

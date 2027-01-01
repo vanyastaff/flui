@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{RenderId, SlotSet};
-use flui_layer::{BoundaryContent, EffectLayer, EntryIndex, SceneNodeId, TransformTrack};
+use flui_layer::{BoundaryContent, Chunk, EffectLayer, EntryIndex, SceneNodeId, TransformTrack};
 use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -17,8 +17,9 @@ use super::{
     child_order::PaintedChild,
     composer::BoundaryBuild,
     effect_layers::EffectSlots,
+    in_place::{ChangedPart, DrawnPart},
     kept_chunks::ChunkIndex,
-    layer_updates::LayerPatch,
+    layer_updates::ContentPatch,
     reach::ReachCache,
     records::{BoundaryRecord, Orphan, RefreshOutcome, SlotPlacement},
     retire::Retiring,
@@ -38,8 +39,8 @@ use super::{
 pub(in crate::pipeline::owner) struct PaintScratch {
     /// The queued nodes, as a set.
     pub(super) dirty_ids: FxHashSet<RenderId>,
-    /// The patches of the boundaries queued only for composited-layer updates.
-    pub(super) patches: FxHashMap<RenderId, LayerPatch>,
+    /// What is replaced in the contents of the queued boundaries that are not painted whole.
+    pub(super) patches: FxHashMap<RenderId, ContentPatch>,
     pub(super) composer: ComposerScratch,
 }
 
@@ -64,6 +65,10 @@ impl PaintScratch {
         recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
         recycle_vec(&mut composer.patched);
+        recycle_vec(&mut composer.chunk_patches);
+        recycle_vec(&mut composer.changed_parts);
+        recycle_map(&mut composer.drawn_parts);
+        recycle_set(&mut composer.painted_whole);
         recycle_set(&mut composer.unpatched);
         recycle_set(&mut composer.republished);
         recycle_vec(&mut composer.retiring.nodes);
@@ -264,10 +269,18 @@ pub(super) struct ComposerScratch {
     /// after its outer one's: what a subtree left out gives back of a render
     /// object painted before it. Empty between passes.
     pub(super) regrown: Vec<usize>,
-    /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
+    /// The layers of the pass's [`ContentPatch::Layers`], each taken when its boundary is served.
     pub(super) layer_patches: Vec<Option<(EntryIndex, EffectLayer)>>,
-    /// The render objects the pass's [`LayerPatch`]es serve.
+    /// The render objects the pass's [`ContentPatch::Layers`] serve.
     pub(super) patched: Vec<RenderId>,
+    /// The chunks of the pass's [`ContentPatch::Chunks`], each boundary's side by side.
+    pub(super) chunk_patches: Vec<(EntryIndex, Arc<Chunk>)>,
+    /// The parts of the queued boundaries that changed. Empty between passes.
+    pub(super) changed_parts: Vec<ChangedPart>,
+    /// The parts painted for a patch and in no content yet, by child. Empty between passes.
+    pub(super) drawn_parts: FxHashMap<RenderId, DrawnPart>,
+    /// The queued boundaries of which something changed that no part holds. Empty between passes.
+    pub(super) painted_whole: FxHashSet<RenderId>,
     /// The nodes that asked for the layer update being settled and that no effect of its content
     /// is of, as far as that is known.
     pub(super) unpatched: FxHashSet<RenderId>,
@@ -395,6 +408,10 @@ impl ComposerScratch {
         self.regrown.clear();
         self.layer_patches.clear();
         self.patched.clear();
+        self.chunk_patches.clear();
+        self.changed_parts.clear();
+        self.drawn_parts.clear();
+        self.painted_whole.clear();
         self.unpatched.clear();
         self.republished.clear();
         self.retiring.clear();

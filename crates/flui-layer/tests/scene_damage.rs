@@ -12,11 +12,12 @@ use flui_layer::EffectLayer;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer,
     ClipRectLayer, ClipSuperellipseLayer, Closures, ColorFilterLayer, ContentToken, ContentVersion,
-    DamageBaseline, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, FollowerLayer,
-    FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer,
-    Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
-    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    DamageBaseline, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, EntryIndex,
+    FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink,
+    LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer,
+    PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
+    ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over,
+    resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -2108,6 +2109,9 @@ pub(crate) struct Model {
     /// Whether a patch may move a boundary to another parent, leave it
     /// unattached, add one and retire one, and slots share an effect.
     reshapes: bool,
+    /// How many contents [`mutate`] published with a few chunks replaced, each where the one before
+    /// it lay, and how many with one that lies elsewhere.
+    replaced: [u64; 2],
 }
 
 impl Model {
@@ -2136,6 +2140,7 @@ impl Model {
             filter: None,
             nested_slots: true,
             reshapes: false,
+            replaced: [0, 0],
         }
     }
 
@@ -2161,6 +2166,7 @@ impl Model {
             nested_slots: self.nested_slots,
             gone: self.gone.clone(),
             reshapes: self.reshapes,
+            replaced: self.replaced,
         }
     }
 
@@ -2527,6 +2533,23 @@ fn reshape(
     }
 }
 
+/// The chunks of `after` that are newer than the ones `before`, of the same entries, holds.
+fn redrawn(before: &BoundaryContent, after: &BoundaryContent) -> Vec<(EntryIndex, Arc<Chunk>)> {
+    assert_eq!(before.entries().len(), after.entries().len());
+    (before.entries().iter().zip(after.entries()))
+        .enumerate()
+        .filter_map(|(at, entries)| match entries {
+            (Entry::Chunk { chunk: old, .. }, Entry::Chunk { chunk, .. })
+                if old.version() != chunk.version() =>
+            {
+                let at = EntryIndex::try_from(at).expect("a small content");
+                Some((at, Arc::clone(chunk)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// One random patch of one to three marks, moves, effect changes, added or
 /// dropped chunks, swaps and leader moves, and of a model that reshapes its
 /// tree, moved, added and retired boundaries; returns its operation count.
@@ -2539,13 +2562,17 @@ pub(crate) fn mutate(
     let mut writer = owner.writer();
     let mut ops = Vec::new();
     let mut republish = Vec::new();
+    // Whether the chunks of a boundary are all that changed in it.
+    let mut only_chunks: FxHashMap<usize, bool> = FxHashMap::default();
     let count = model.ids.len();
     for _ in 0..=rng.below(3) {
         let node = rng.below(count);
         if model.gone[node] {
             continue;
         }
-        match rng.below(if model.reshapes { 10 } else { 6 }) {
+        let asked = republish.len();
+        let kind = rng.below(if model.reshapes { 10 } else { 6 });
+        match kind {
             0 => {
                 let paths = chunk_paths(&model.items[node]);
                 if paths.is_empty() {
@@ -2651,12 +2678,34 @@ pub(crate) fn mutate(
                 republish.push(leader);
             }
         }
+        for &changed in &republish[asked..] {
+            *only_chunks.entry(changed).or_insert(true) &= kind == 0;
+        }
     }
     republish.retain(|&node| !model.gone[node]);
     republish.sort_unstable();
     republish.dedup();
     for node in republish {
-        ops.push(publish(model.ids[node], model.content(node)));
+        let content = Arc::new(model.content(node));
+        // A repaint of a few render objects publishes their chunks in the content before.
+        let before = writer.current().node(model.ids[node]);
+        let content = match before {
+            Some(before) if only_chunks[&node] && rng.chance(70) => {
+                let before = Arc::clone(before.content());
+                let drawn = redrawn(&before, &content);
+                let moved = drawn.iter().any(|(at, chunk)| {
+                    !matches!(&before.entries()[at.get()], Entry::Chunk { chunk: held, .. }
+                        if held.bounds() == chunk.bounds())
+                });
+                model.replaced[usize::from(moved)] += 1;
+                writer.with_chunks(&before, drawn).expect("its own chunks")
+            }
+            _ => content,
+        };
+        ops.push(SceneOp::Publish {
+            node: model.ids[node],
+            content,
+        });
     }
     let total = ops.len();
     for op in ops {
@@ -2880,6 +2929,8 @@ pub(crate) fn patch_damage_covers_diff_damage() {
 pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     let goals = Goals::new();
     let damaged = goals.must("a patch damaged a region, so a chunk was landed");
+    let in_place = goals.must_times(100, "chunks were replaced where they lay");
+    let elsewhere = goals.must_times(100, "a chunk was replaced by one elsewhere");
     for case in 0..2_000_u64 {
         let seed = 0x6A09_E667_F3BC_C909 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let run = |unshared: bool| {
@@ -2895,6 +2946,8 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
                 mutate(&mut rng, &mut owner, &mut model, false);
                 seen.push(owner.patch_damage());
             }
+            in_place.reach_if(model.replaced[0] > 0);
+            elsewhere.reach_if(model.replaced[1] > 0);
             seen
         };
         let (shared, alone) = (run(false), run(true));

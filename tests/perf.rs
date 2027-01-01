@@ -32,7 +32,7 @@
 
 // A binary has one allocator, and with the feature it is the facade's, which counts nothing for a scenario.
 #![cfg(not(feature = "heap-count"))]
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
@@ -190,7 +190,7 @@ fn measured(
     t: &mut UnobservedTester,
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
-) -> Measured {
+) -> WindowMeasure {
     let profiler = SiteProfiler::start(format!(
         "{}/target/dhat/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")
