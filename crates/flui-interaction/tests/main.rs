@@ -79,4 +79,5 @@ mod surface_withdrawal;
 mod tap_regions;
 mod text_input_haptics_invariants;
 mod touchpad_swipes;
+mod w3c_stateful_proptest;
 mod written_text;
