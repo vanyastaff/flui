@@ -455,7 +455,7 @@ impl Loader {
                 Err(failure) => {
                     let why = failure.why();
                     tracing::debug!(%failure, ?tile, "a tile did not come");
-                    (own.tiles.borrow_mut()).lacks(tile, why, now);
+                    (own.tiles.borrow_mut()).record_missing(tile, why, now);
                     false
                 }
             };

@@ -376,7 +376,8 @@ pub(crate) fn a_label_is_shaped_again_once() {
 /// and shapes nothing more: here the context has dropped its texts, and kept that one again since.
 #[test]
 pub(crate) fn a_painter_keeps_the_lines_only_it_has() {
-    const TEXT: &str = "Margaret Hamilton";
+    // A no-break space has no script whose letters a known style sets alone: its label is Parley's.
+    const TEXT: &str = "Margaret H.\u{a0}Hamilton";
     let shaped_after = |lay_out: fn(&mut TextContext, &mut TextPainter)| {
         let mut ctx = TextContext::new(&fonts());
         let mut text = painter(TextSpan::new(TEXT));

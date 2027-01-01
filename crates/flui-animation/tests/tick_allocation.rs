@@ -429,3 +429,58 @@ fn a_steady_state_frame_allocates_nothing() {
         "advancing and querying a live nested registry allocated {calls} times ({bytes} bytes)"
     );
 }
+
+#[test]
+fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
+    let driver = VsyncDriver::new();
+    let vsync = driver.vsync().clone();
+
+    // 200 idle controllers sharing the same registry as two running curved
+    // `AnimatedValue`s (`EASE_IN_OUT` and `ThreePointCubic`).
+    let _idle: Vec<_> = (0..200)
+        .map(|_| AnimationController::builder(NEVER_ENDING).build_on(Some(&vsync)))
+        .collect();
+
+    let mut cubic_val = AnimatedValue::builder(
+        0.0_f64,
+        MotionSpec::default()
+            .duration(NEVER_ENDING)
+            .curve(curves::EASE_IN_OUT),
+    )
+    .build_on(Some(&vsync))
+    .unwrap();
+    let mut three_pt_val = AnimatedValue::builder(
+        0.0_f64,
+        MotionSpec::default()
+            .duration(NEVER_ENDING)
+            .curve(curves::EASE_IN_OUT_CUBIC_EMPHASIZED),
+    )
+    .build_on(Some(&vsync))
+    .unwrap();
+
+    let _r1 = cubic_val.animate_to(100.0).unwrap();
+    let _r2 = three_pt_val.animate_to(100.0).unwrap();
+
+    let mut clock = MotionClock::new();
+    let mut now = 0.0;
+    for _ in 0..8 {
+        driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        now += FRAME;
+    }
+
+    let before = HeapCounts::now();
+    for _ in 0..120 {
+        driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        black_box((cubic_val.value(), three_pt_val.value()));
+        now += FRAME;
+    }
+    // Muting/unmuting with no pace listeners must also allocate nothing.
+    vsync.set_muted(true);
+    vsync.set_muted(false);
+    let spent = HeapCounts::now().since(before);
+    assert_eq!(
+        spent.allocations, 0,
+        "120 frames with 200 idle controllers + Cubic/ThreePointCubic AnimatedValues allocated {} times ({} bytes)",
+        spent.allocations, spent.allocated_bytes
+    );
+}

@@ -44,6 +44,7 @@ mod capture_files;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "capture_writer.rs"]
 mod capture_writer;
+#[cfg(feature = "conformance")]
 #[path = "close_guard.rs"]
 mod close_guard;
 #[path = "controller_restart.rs"]
@@ -62,11 +63,6 @@ mod headless_host;
 mod input_latency;
 #[path = "inspect.rs"]
 mod inspect;
-mod lazy_children;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lifecycle_panic_containment.rs"]
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]
@@ -88,6 +84,7 @@ mod recompute;
 
 #[path = "destructor_panic.rs"]
 mod destructor_panic;
+#[cfg(feature = "conformance")]
 mod ownership_table;
 #[path = "paint_panic.rs"]
 mod paint_panic;
@@ -103,12 +100,6 @@ mod recording;
 mod recording_vocabulary;
 #[path = "recording_vocabulary_table.rs"]
 mod recording_vocabulary_table;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
-#[path = "runtime_driver.rs"]
-mod runtime_driver;
 #[path = "runtime_input_lifecycle.rs"]
 mod runtime_input_lifecycle;
 #[path = "scenario.rs"]
@@ -133,16 +124,21 @@ mod screen_audit;
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
 mod self_rescheduling_local_post_frame;
+#[path = "semantics_errors.rs"]
+mod semantics_errors;
 #[path = "settled_ticking.rs"]
 mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
+#[path = "signal_probe.rs"]
+mod signal_probe;
 #[path = "tester_scenario.rs"]
 mod tester_scenario;
 #[path = "tester_verbs.rs"]
 mod tester_verbs;
 #[path = "text_scale_audit.rs"]
 mod text_scale_audit;
+#[cfg(feature = "conformance")]
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
 #[path = "ticking.rs"]
@@ -152,12 +148,15 @@ mod timer;
 mod trail;
 #[path = "window_commands.rs"]
 mod window_commands;
+#[cfg(feature = "conformance")]
 #[path = "window_conformance.rs"]
 mod window_conformance;
 #[path = "window_insets.rs"]
 mod window_insets;
 #[path = "window_scale_factor.rs"]
 mod window_scale_factor;
+#[path = "window_services.rs"]
+mod window_services;
 
 /// A capture of a panicking `on_complete` closure is kept through the
 /// unwind; dropped there, its own panicking `Drop` would abort the process,

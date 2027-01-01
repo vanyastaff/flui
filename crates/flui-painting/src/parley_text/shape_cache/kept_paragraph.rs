@@ -112,9 +112,14 @@ impl KeptParagraph {
         self.shared.paragraph.lines_stand_at(max_width)
     }
 
-    /// Whether it is held as a label, which no box breaks without a shaping.
+    /// Whether it is held as a label.
     pub(super) fn is_label(&self) -> bool {
         self.shared.paragraph.is_label()
+    }
+
+    /// Whether a box that ends its lines elsewhere has it shaped anew.
+    pub(super) fn breaks_by_a_shaping(&self) -> bool {
+        self.is_label() && !self.shared.paragraph.breaks_itself()
     }
 
     /// The paragraph for the painter that laid it out.

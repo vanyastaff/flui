@@ -233,7 +233,7 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
             target.pre_present_notify(Some(frame(1)), SwapChainStatistics::None);
             hold_for(PROMPT / 4);
             assert_eq!(sent.count(), 2, "the present is in the chain");
-            chain.shows_one();
+            chain.on_present_left();
             sent.wait_for(3);
             // As the renderer ends a frame it does not present, and as its
             // settlement wakes the window.
@@ -254,8 +254,8 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 /// the one before it in the chain.
 /// ```diff windows
 /// src/window/windows/frames.rs
-/// -                    room.starts(now, period.map(|period| FramePace::of(period, saves)));
-/// +                    room.starts(now, None);
+/// -                    room.on_frame_started(now, period.map(|period| FramePace::of(period, saves)));
+/// +                    room.on_frame_started(now, None);
 /// ```
 #[test]
 fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
@@ -293,7 +293,7 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
                 if in_a_row == 10 {
                     break;
                 }
-                chain.shows_one();
+                chain.on_present_left();
                 presented.wait_for(made + 1);
             }
             assert_eq!(in_a_row == 10, period, "{in_a_row} frames in a row");
@@ -397,7 +397,7 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                     hold_for(refresh.saturating_duration_since(Instant::now()));
                     refresh = (refresh + every).max(Instant::now());
                     let (before, let_go) = (presented.count(), Instant::now());
-                    chain.shows_one();
+                    chain.on_present_left();
                     presented.wait_for(before + 1);
                     begun.lock().saturating_duration_since(let_go)
                 })
@@ -515,7 +515,7 @@ fn the_loop_holds_a_paint_back_for_its_swap_chain() {
                 assert!(others.wait_for(before + 1) < PROMPT, "the other window");
                 hold_for(Duration::from_millis(50));
                 assert_eq!(drawn.count(), frame, "the chain is full");
-                chain.shows_one();
+                chain.on_present_left();
                 assert!(drawn.wait_for(frame + 1) < PROMPT, "the present left");
             }
             let waited = drawn.wait_for(first + 4);
@@ -626,7 +626,7 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
                 hold_for(Duration::from_millis(50));
                 assert_eq!(drawn.count(), before, "{name}: the chain is full");
                 assert!(answers_a_sent_message(animated), "{name}: it waits deaf");
-                chain.shows_one();
+                chain.on_present_left();
                 assert!(drawn.wait_for(before + 1) < PROMPT, "{name}");
                 assert!(
                     nested.wait_for(place * 2 + 2) < PROMPT,
@@ -897,7 +897,7 @@ fn a_deadline_is_met_after_the_present_before_it_left() {
             // The present of the frame before leaves while the loop sleeps.
             for _deadline in 0..3 {
                 let before = drawn.count();
-                chain.shows_one();
+                chain.on_present_left();
                 let waited = drawn.wait_for(before + 1);
                 assert!(waited < PROMPT, "the deadline came after {waited:?}");
                 hold_for(LATER / 5);
@@ -941,7 +941,7 @@ fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
             assert_eq!(drawn.count(), first, "the chain is full");
             let asked = asked.load(Ordering::SeqCst) - before;
             assert!(asked <= 5, "the loop woke {asked} times");
-            chain.shows_one();
+            chain.on_present_left();
             assert!(drawn.wait_for(first + 1) < PROMPT);
         },
     );
@@ -992,7 +992,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             hold_for(Duration::from_millis(15));
-            chain.shows_one();
+            chain.on_present_left();
         });
         let step = resize(410);
         assert!(step < PROMPT, "the step took {step:?}");
@@ -1002,7 +1002,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     let step = resize(420);
     assert!(step < PROMPT, "a step without room took {step:?}");
     assert_eq!(drawn.count(), 2, "the chain is full");
-    chain.shows_one();
+    chain.on_present_left();
     let started = Instant::now();
     while drawn.count() == 2 {
         assert!(started.elapsed() < PROMPT, "the last size is never drawn");
@@ -1045,7 +1045,7 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
                 window.drawn.wait_for(frame);
                 hold_for(PROMPT / 25);
                 shown.store(true, Ordering::SeqCst);
-                window.chain.shows_one();
+                window.chain.on_present_left();
             });
             drag();
             shown.load(Ordering::SeqCst)
@@ -1071,7 +1071,7 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
     };
     let quickest = (0..3).map(|_| {
         let took = paint();
-        window.chain.shows_one();
+        window.chain.on_present_left();
         window.sizing(window.width());
         took
     });
@@ -1172,7 +1172,7 @@ fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
 /// chain before, and a frame on a new chain is shown a refresh apart from its size.
 /// ```diff windows
 /// src/window/windows/proc.rs
-/// -                                ctx.draws_ahead(hwnd, edges(*proposed));
+/// -                                ctx.draw_ahead(hwnd, edges(*proposed));
 /// ```
 /// ```diff windows
 /// src/window/windows/proc.rs
@@ -1246,7 +1246,7 @@ fn a_size_is_drawn_before_the_window_takes_it() {
 /// ```
 /// ```diff windows
 /// src/window/windows/live_resize.rs
-/// -            self.keeps_its_size(hwnd, client);
+/// -            self.on_size_kept(hwnd, client);
 /// ```
 /// ```diff windows
 /// src/window/windows/live_resize.rs
@@ -1268,7 +1268,7 @@ fn a_size_the_window_does_not_take_is_drawn_ahead_once() {
     }
     window.step(430);
     assert_eq!(window.drawn.count(), 2, "the size it took is drawn");
-    window.chain.shows_one();
+    window.chain.on_present_left();
     window.drags_again();
     let own = client_width(hwnd_of(window.shown.as_ref()));
     window.sizing(440);
@@ -1414,7 +1414,7 @@ fn a_proportion_at_the_least_size_is_drawn_ahead_too() {
         window.step(width);
         assert_eq!(window.drawn.count(), before + 1, "one frame a step");
         assert_eq!(window.next_size(None), NextSize::Unknown, "{width}, taken");
-        window.chain.shows_one();
+        window.chain.on_present_left();
         window.width()
     };
     let least = draws_a_step(10);

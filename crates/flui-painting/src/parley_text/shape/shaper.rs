@@ -17,7 +17,7 @@ use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
 use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
-use super::label::Label;
+use super::label::{Label, MOST_TEXT};
 use super::line_boxes::LineBoxes;
 use super::shifted::Shifted;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
@@ -116,7 +116,8 @@ impl TextContext {
     ///
     /// A box changes only where the lines break and what an ellipsis stands
     /// for, so a [`Dropped::Shaping`] is broken into lines at the new width instead of
-    /// the spans being shaped again (but those of a label, which has no lines to break), as Skia's paragraph breaks its shaped runs
+    /// the spans being shaped again (but those of a label
+    /// that does not know where its lines end), as Skia's paragraph breaks its shaped runs
     /// again at a new width, and keeps its lines where that width is one of
     /// their [`StableWidths`]; a shaping the shape cache still holds is copied
     /// first, which costs far less than shaping it. A layout of other spans gives its
@@ -158,8 +159,7 @@ impl TextContext {
             before => before,
         };
         let (start, made) = match (Start::of(paragraph, before), held) {
-            // Its own lines answer every box; the label alone would be shaped again for the next
-            // one that breaks it.
+            // Its own lines answer every box, and the label alone may be shaped again for the next.
             (start @ Start::Lines(_), Held::Paragraph(kept))
                 if kept.is_label() && !self.shape_cache.has_lines_of(slots, paragraph) =>
             {
@@ -180,6 +180,10 @@ impl TextContext {
                     Moved::Unknown => (Start::Lines(kept), Made::Moved),
                 }
             }
+            // Its letters are shaped alone.
+            (Start::Spans { .. }, Held::ByOtherRules(kept)) if kept.breaks_itself() => {
+                (Start::spans(None), Made::ShapedAgain)
+            }
             (Start::Spans { .. }, Held::ByOtherRules(kept)) if kept.is_label() => {
                 (Start::AGAIN, Made::ShapedAgain)
             }
@@ -194,7 +198,7 @@ impl TextContext {
         Ok(layout)
     }
 
-    /// `paragraph` as a label in a style that another label was set in, where it is to be shaped and the
+    /// `paragraph` as a label in a style that another text was set in, where it is to be shaped and a
     /// label is all it needs ([`PreparedStyles`](super::PreparedStyles)).
     fn in_a_known_style(
         &mut self,
@@ -453,7 +457,11 @@ impl TextContext {
         }
         let shaped = Arc::make_mut(&mut layout.shaping);
         shaped.has_broken |= was_counted;
-        let stands = is_own && purpose == Purpose::Commit && shaped.room == 0 && !shaped.has_broken;
+        let stands = is_own
+            && purpose == Purpose::Commit
+            && shaped.room == 0
+            && !shaped.has_broken
+            && shaped.text.len() <= MOST_TEXT;
         let label = stands
             .then(|| Label::of(paragraph, shaped.laid_out(), &shaped.text))
             .flatten();
@@ -469,7 +477,7 @@ impl TextContext {
         if shaped_anew && spare.is_some() && shaped.text.len() <= SPARE_SPAN_TEXT {
             self.working_layout = spare;
         }
-        if shaped_anew && layout.is_label() {
+        if shaped_anew {
             let host_han = self.fonts.host_han();
             self.prepared
                 .learn(&mut self.font_ctx, host_han, paragraph, &layout);

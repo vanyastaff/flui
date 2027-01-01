@@ -166,7 +166,7 @@ impl<S: Stack> Service<S> {
     /// Answers with what is kept, or has the server asked, or both.
     fn look(self: &Arc<Self>, serving: Serving, place: &Place<'_>) -> Option<Moved> {
         // A disk serves more at once than one connection does.
-        place.multiplexes(true);
+        place.set_multiplexed(true);
         // Nobody waits for a request that is gone since it was queued.
         let request = serving.0.take_request()?;
         let name = Name::of(&request.url);
@@ -369,7 +369,7 @@ impl<S: Stack> Service<S> {
         let head = head?;
         let arrived = seconds_since_epoch(SystemTime::now());
         if connection.multiplexes() {
-            place.multiplexes(true);
+            place.set_multiplexed(true);
         }
         if let Some(kept) = &self.kept
             && request.outdates_the_kept(head.status)

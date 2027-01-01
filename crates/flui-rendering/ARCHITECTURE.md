@@ -1445,7 +1445,7 @@ adds its own entry.
   documented it in passing ("dead in production") and that stopped nobody.
 
 **Replacement coverage:** `register_self_hit_entry` is exercised end-to-end by
-`mouse_region_cursor_reaches_the_window_through_the_ui_runtime` (`crates/flui-testing/tests/runtime_driver.rs`):
+`the_window_shows_the_cursor_of_the_region_under_the_mouse` (`crates/flui-testing/tests/window_services.rs`):
 `RenderMouseRegion` enters the hit path only through it, and the test asserts the hovered region's
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.

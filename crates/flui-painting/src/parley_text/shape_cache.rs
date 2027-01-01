@@ -19,9 +19,10 @@
 //! on, for as many boxes as one text is kept in ([`KeptText`]). The text is found, and
 //! not shaped, while any of its layouts is kept.
 //!
-//! A text on one line that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
-//! it answers every box it fits, and the first box that breaks it shapes its lines once, which are
-//! kept from then on beside it.
+//! A text that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
+//! it answers every box it fits. One in a known style has its lines counted in the others too
+//! (ADR-0638); any other is shaped once more by the first box that breaks it, into lines that are kept
+//! from then on beside it.
 //!
 //! A colour is in no key: the shaping has none (`glyph_fills`), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.
@@ -439,9 +440,7 @@ impl Shaping {
     /// Its lines, each from the left.
     pub(super) fn lines(&self) -> impl Iterator<Item = KeptLine<'_>> {
         let set = self.layout().into_iter().flat_map(Layout::lines);
-        let label = self
-            .label()
-            .map(|label| KeptLine::Label { label, start: 0.0 });
+        let label = self.label().map(|label| KeptLine::Label(label.unbroken()));
         set.map(KeptLine::Set).chain(label)
     }
 
@@ -911,11 +910,20 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         bytes,
     } = match (shaping.layout(), shaping.label()) {
         (Some(layout), _) => SetLines::of(layout, paragraph, spec),
-        (None, label) => SetLines {
-            glyphs: label.map_or(0, Label::count),
-            line_runs: 1,
-            bytes: label.map_or(0, Label::heap_bytes),
-        },
+        (None, label) => {
+            // Its lines are counted from a table too, once a box ends some.
+            let may_break = |label: &Label| label.breaks_itself() && spec.wrap.wraps();
+            let ends = if label.is_some_and(may_break) {
+                LineEnds::bytes_for(shaping.hyphenated(), false)
+            } else {
+                0
+            };
+            SetLines {
+                glyphs: label.map_or(0, Label::glyph_count),
+                line_runs: paragraph.kept(),
+                bytes: label.map_or(0, Label::heap_bytes) + ends,
+            }
+        }
     };
     let of_shaping = size_of::<KeptText>()
         + key_bytes(spec)
@@ -935,6 +943,7 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         |shaping| shaping.painted_gradient_bytes(),
     );
     let own = KeptParagraph::BYTES
+        + paragraph.counted_bytes()
         + paragraph
             .cutting
             .as_ref()

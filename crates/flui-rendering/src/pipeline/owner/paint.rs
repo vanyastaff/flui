@@ -1171,7 +1171,7 @@ impl PipelineOwner {
             if !parent.children().get(block)?.iter().all(holds) {
                 return None;
             }
-            blocks.stands(start);
+            blocks.mark_block_current(start);
         }
         // Seals the parent's open run.
         composer.mark();

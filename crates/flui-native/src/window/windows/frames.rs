@@ -139,10 +139,10 @@ impl FrameRoom {
 
     /// A frame starts at `now` in a window of that `pace`: with room in the chain, or without
     /// once its grace is over.
-    fn starts(&self, now: Instant, pace: Option<FramePace>) {
-        let begun = self.wait.borrow_mut().starts(pace, now);
+    fn on_frame_started(&self, now: Instant, pace: Option<FramePace>) {
+        let begun = self.wait.borrow_mut().start_frame(pace, now);
         self.started.set(Some(begun));
-        self.chain.frame_starts(begun, now);
+        self.chain.on_frame_started(begun, now);
     }
 }
 
@@ -258,7 +258,7 @@ impl WindowContext {
                     let period = self.snapshot.refresh_period(&self.displays.published());
                     let saves = self.preferences.saves_energy();
                     self.frame_post.asked.take();
-                    room.starts(now, period.map(|period| FramePace::of(period, saves)));
+                    room.on_frame_started(now, period.map(|period| FramePace::of(period, saves)));
                     return true;
                 }
             };

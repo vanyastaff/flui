@@ -217,7 +217,7 @@ fn a_page_is_shown_and_its_facts_build_what_reads_them() {
 
     let built = scene.told.titles.get();
     let page = scene.engine.page();
-    let _ = page.begins(GUIDE, GoingBy::Other);
+    let _ = page.begin_navigation(GUIDE, GoingBy::Other);
     scene.settle();
     assert_eq!(scene.loading(), Loading::Started);
     assert_eq!(scene.told.titles.get(), built, "its title is as it was");
@@ -362,20 +362,20 @@ fn in_a_window_without_native_views_a_page_says_why() {
 fn each_message_reaches_the_application_once_and_in_order() {
     let mut scene = Scene::open(ScriptedEngine::new(), first);
     let engine = scene.engine.page();
-    engine.says(HELP, "one");
-    engine.says(OTHER, "not heard");
+    engine.post_message(HELP, "one");
+    engine.post_message(OTHER, "not heard");
     scene.settle();
     let said = Rc::new(RefCell::new(Vec::new()));
     let (hears, answers) = (Rc::clone(&said), engine.clone());
     let page = scene.page.clone().on_message(move |_ctx, message| {
         // A page that is asked and answers at once.
         if &*message.text == "one" {
-            answers.says(HELP, "two");
+            answers.post_message(HELP, "two");
         }
         hears.borrow_mut().push(message);
     });
     scene.settle();
-    engine.says(HELP, "three");
+    engine.post_message(HELP, "three");
     scene.settle();
     let texts: Vec<_> = (said.take().into_iter())
         .map(|message| (message.origin, message.text))
@@ -387,7 +387,7 @@ fn each_message_reaches_the_application_once_and_in_order() {
     let last = Rc::new(Cell::new(0));
     let hears = Rc::clone(&last);
     let _page = page.on_message(move |_ctx, _| hears.set(hears.get() + 1));
-    engine.says(HELP, "four");
+    engine.post_message(HELP, "four");
     scene.settle();
     assert_eq!((said.borrow().len(), last.get()), (0, 1));
 }
@@ -402,8 +402,8 @@ fn each_message_reaches_the_application_once_and_in_order() {
 fn a_callback_that_another_one_replaced_hears_nothing_more() {
     let mut scene = Scene::open(ScriptedEngine::new(), first);
     let engine = scene.engine.page();
-    engine.says(HELP, "one");
-    engine.says(HELP, "two");
+    engine.post_message(HELP, "one");
+    engine.post_message(HELP, "two");
     scene.settle();
     let said = Rc::new(RefCell::new(Vec::new()));
     let (page, hears) = (scene.page.clone(), Rc::clone(&said));
@@ -545,7 +545,9 @@ fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     let first = host.primary_window();
     assert!(host.request_close(first, flui_view::CloseReason::User));
     frames(&mut host);
-    engine.page().goes(GUIDE, GoingBy::Link { pressed: true });
+    engine
+        .page()
+        .navigate(GUIDE, GoingBy::Link { pressed: true });
     frames(&mut host);
     assert_eq!(titles.borrow().last(), Some(&Told::Is("/guide".into())));
 }

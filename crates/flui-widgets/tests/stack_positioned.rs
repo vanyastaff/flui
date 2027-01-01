@@ -3,7 +3,7 @@
 //! place and stretch the child. Proves the ParentDataView seam for the Stack
 //! family end-to-end (offsets and resolved sizes).
 
-use crate::common::{boxes_under_fixture, offset, size};
+use crate::common::boxes_under_fixture;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_objects::RenderStack;
@@ -93,23 +93,23 @@ fn stack_options_reach_the_render_stack() {
         (
             "stack alignment",
             square(Stack::new((leaf(),)).alignment(Alignment::BOTTOM_RIGHT)),
-            (Some(size(40.0, 20.0)), offset(160.0, 180.0)),
+            (Some(Size::new(40.0, 20.0)), Offset::new(160.0, 180.0)),
         ),
         // the child is held to the minimum 50×40
         (
             "stack fit passthrough",
             between(Stack::new((leaf(),)).fit(StackFit::Passthrough)),
-            (Some(size(50.0, 40.0)), offset(0.0, 0.0)),
+            (Some(Size::new(50.0, 40.0)), Offset::new(0.0, 0.0)),
         ),
         (
             "stack fit expand",
             between(Stack::new((leaf(),)).fit(StackFit::Expand)),
-            (Some(size(200.0, 150.0)), offset(0.0, 0.0)),
+            (Some(Size::new(200.0, 150.0)), Offset::new(0.0, 0.0)),
         ),
         (
             "stack fit loose",
             between(Stack::new((leaf(),)).fit(StackFit::Loose)),
-            (Some(size(40.0, 20.0)), offset(0.0, 0.0)),
+            (Some(Size::new(40.0, 20.0)), Offset::new(0.0, 0.0)),
         ),
         (
             "indexed stack alignment",
@@ -118,7 +118,7 @@ fn stack_options_reach_the_render_stack() {
                     .index(Some(0))
                     .alignment(Alignment::BOTTOM_RIGHT),
             ),
-            (Some(size(40.0, 20.0)), offset(160.0, 180.0)),
+            (Some(Size::new(40.0, 20.0)), Offset::new(160.0, 180.0)),
         ),
         (
             "indexed stack fit expand",
@@ -127,7 +127,7 @@ fn stack_options_reach_the_render_stack() {
                     .index(Some(0))
                     .fit(StackFit::Expand),
             ),
-            (Some(size(200.0, 150.0)), offset(0.0, 0.0)),
+            (Some(Size::new(200.0, 150.0)), Offset::new(0.0, 0.0)),
         ),
         // 200 − 10 − 40, 200 − 30 − 20
         (
@@ -135,7 +135,7 @@ fn stack_options_reach_the_render_stack() {
             square(Stack::new((Positioned::new(leaf())
                 .right(10.0)
                 .bottom(30.0),))),
-            (Some(size(40.0, 20.0)), offset(150.0, 150.0)),
+            (Some(Size::new(40.0, 20.0)), Offset::new(150.0, 150.0)),
         ),
         (
             "positioned width and height",
@@ -144,7 +144,7 @@ fn stack_options_reach_the_render_stack() {
                 .top(20.0)
                 .width(70.0)
                 .height(60.0),))),
-            (Some(size(70.0, 60.0)), offset(10.0, 20.0)),
+            (Some(Size::new(70.0, 60.0)), Offset::new(10.0, 20.0)),
         ),
         // 200 − 10 − 30 wide
         (
@@ -152,7 +152,7 @@ fn stack_options_reach_the_render_stack() {
             square(Stack::new(
                 (Positioned::new(leaf()).left(10.0).right(30.0),),
             )),
-            (Some(size(160.0, 20.0)), offset(10.0, 0.0)),
+            (Some(Size::new(160.0, 20.0)), Offset::new(10.0, 0.0)),
         ),
     ];
     let mut failures = Vec::new();
@@ -266,7 +266,7 @@ fn a_rebuild_changes_how_a_stack_clips_and_not_where_its_child_is() {
                 .into_iter()
                 .collect();
             assert_eq!(t.frame().clip_rects(), expected, "{clip:?} at {at:?}");
-            assert_eq!(only_child(&mut t).1, offset(at.0, at.1), "{clip:?}");
+            assert_eq!(only_child(&mut t).1, Offset::new(at.0, at.1), "{clip:?}");
         }
         t.finish();
     }

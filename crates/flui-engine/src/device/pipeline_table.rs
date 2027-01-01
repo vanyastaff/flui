@@ -396,7 +396,7 @@ pub(crate) mod watch {
             self.0.lock().without_hlsl.clone()
         }
 
-        pub(in crate::device) fn has_no_hlsl(&self, label: &str) {
+        pub(in crate::device) fn record_missing_hlsl(&self, label: &str) {
             self.0.lock().without_hlsl.push(label.to_owned());
         }
 
@@ -404,7 +404,7 @@ pub(crate) mod watch {
             self.0.lock().compiled.push(wgsl.to_owned());
         }
 
-        pub(in crate::device) fn begins(&self, device: &wgpu::Device, label: &str) {
+        pub(in crate::device) fn on_build_started(&self, device: &wgpu::Device, label: &str) {
             let (hold, refused) = {
                 let mut watched = self.0.lock();
                 watched.begun.push(label.to_owned());

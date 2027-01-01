@@ -65,7 +65,7 @@ impl<S: PartialEq> Lifts<S> {
 
     /// UIKit carries the item of `session` away: who hears of it.
     #[must_use]
-    pub(super) fn begins(&mut self, session: &S) -> Option<OsDragBeginHook> {
+    pub(super) fn on_session_started(&mut self, session: &S) -> Option<OsDragBeginHook> {
         let lift = self.0.iter_mut().find(|lift| lift.session == *session)?;
         lift.begun = true;
         lift.on_begin.take()

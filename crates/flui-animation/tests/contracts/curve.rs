@@ -1617,3 +1617,22 @@ fn steps_reject_invalid_counts() {
     assert_panics("Steps zero count", || Steps::new(0, JumpAt::End));
     assert_panics("Steps no jump", || Steps::new(1, JumpAt::None));
 }
+
+#[test]
+fn three_point_cubic_slope_stays_finite_for_subnormal_midpoint() {
+    let curve = ThreePointCubic::try_new(
+        (1e-320, 0.0),
+        (1e-320, 0.0),
+        (1e-320, 0.5),
+        (0.5, 0.5),
+        (0.5, 1.0),
+    )
+    .expect("valid subnormal midpoint three-point cubic");
+    for t in [0.0, 1e-321, 1e-320, 0.5, 1.0] {
+        let slope = curve.slope(t);
+        assert!(
+            slope.is_finite(),
+            "ThreePointCubic::slope({t}) must be finite, got {slope}"
+        );
+    }
+}

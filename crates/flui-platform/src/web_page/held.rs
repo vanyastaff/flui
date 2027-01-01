@@ -151,7 +151,7 @@ impl HeldPage {
         {
             let mut state = self.0.state.borrow_mut();
             state.passage.aim(target);
-            state.asks_for_its_target();
+            state.navigate_to_target();
         }
         self.0.owe_a_turn();
         Ok(())
@@ -167,11 +167,11 @@ impl HeldPage {
             match step {
                 PageStep::Reload if state.reloads_by_its_target() => {
                     state.passage.aim_again();
-                    state.asks_for_its_target();
+                    state.navigate_to_target();
                     None
                 }
                 PageStep::Stop => {
-                    state.gives_up();
+                    state.give_up();
                     state.live_engine()
                 }
                 PageStep::Back | PageStep::Forward | PageStep::Reload => state.live_engine(),
@@ -220,7 +220,7 @@ impl HeldPage {
                 label: "".into(),
                 refused: None,
             });
-            state.goes_to_another();
+            state.move_to_another_view();
             id
         };
         self.0.changed();
@@ -311,7 +311,7 @@ impl PageShowing {
         if let Some(own) = showings.find(|showing| showing.id == self.id) {
             own.refused = Some(why);
         }
-        state.goes_to_another();
+        state.move_to_another_view();
         drop(state);
         self.core.changed();
     }
@@ -325,7 +325,7 @@ impl Drop for PageShowing {
             let had = state.has(id);
             state.showings.retain(|showing| showing.id != id);
             if had {
-                state.goes_to_another();
+                state.move_to_another_view();
             }
         }
         self.core.changed();
@@ -460,7 +460,7 @@ impl State {
     }
 
     /// Another one shows the page from now on, or the same one anew.
-    fn goes_to_another(&mut self) {
+    fn move_to_another_view(&mut self) {
         self.view += 1;
         self.places += 1;
     }
@@ -477,14 +477,14 @@ impl State {
     }
 
     /// The target is to be shown, by another engine where the last was lost.
-    fn asks_for_its_target(&mut self) {
+    fn navigate_to_target(&mut self) {
         self.is_go_owed = true;
-        self.follows_nothing();
+        self.clear_pending();
         self.loading = Loading::Idle;
         if self.was_lost_in_sight {
             self.was_lost_in_sight = false;
             self.engine = PageEngine::None;
-            self.goes_to_another();
+            self.move_to_another_view();
         }
         self.has_changed = true;
     }
@@ -504,13 +504,13 @@ impl State {
     }
 
     /// What is on its way is of no interest, nor what the engine asked for and did not begin.
-    fn follows_nothing(&mut self) {
+    fn clear_pending(&mut self) {
         self.followed = None;
         self.passed = self.passage.last();
     }
 
     /// Nothing more is told of `navigation`. A later one, which may have been let go already, is.
-    fn is_over(&mut self, navigation: NavigationId, loading: Loading) {
+    fn finish_navigation(&mut self, navigation: NavigationId, loading: Loading) {
         self.passed = self.passed.max(navigation);
         if self.followed.is_none_or(|followed| followed <= navigation) {
             self.followed = None;
@@ -519,11 +519,11 @@ impl State {
         }
     }
 
-    fn gives_up(&mut self) {
+    fn give_up(&mut self) {
         self.is_go_owed = false;
         self.passage.give_up();
         if matches!(self.loading, Loading::Started) {
-            self.follows_nothing();
+            self.clear_pending();
             self.loading = Loading::Idle;
             self.has_changed = true;
         }
@@ -538,9 +538,9 @@ impl State {
         self.engine = now;
         self.places += 1;
         self.facts = PageFacts::new();
-        self.follows_nothing();
+        self.clear_pending();
         self.loading = Loading::Idle;
-        self.passage.starts_over();
+        self.passage.restart_for_new_engine();
         self.has_changed = true;
         placing.map(|placing| placing.events)
     }
@@ -572,13 +572,13 @@ impl Core {
     }
 
     fn turn(self: &Rc<Self>) {
-        self.owed_turn.begins();
+        self.owed_turn.begin_turn();
         let owed = {
             let mut state = self.state.borrow_mut();
             let page = state.live_engine().filter(|_| state.is_go_owed);
             let target = page.map(|page| {
                 state.is_go_owed = false;
-                state.follows_nothing();
+                state.clear_pending();
                 state.loading = Loading::Started;
                 state.has_changed = true;
                 (page, state.passage.hand_over().clone())
@@ -827,7 +827,7 @@ impl Core {
             if let GoingBy::Redirect(of) = by
                 && (state.followed == Some(of) || loading != Loading::Idle)
             {
-                state.is_over(of, loading);
+                state.finish_navigation(of, loading);
             }
             state.has_changed = true;
         }
@@ -876,7 +876,7 @@ impl Core {
                 NavigationEnd::Failed(why) => Loading::Failed(why.into()),
                 NavigationEnd::GivenUp => Loading::Idle,
             };
-            state.is_over(navigation, loading);
+            state.finish_navigation(navigation, loading);
         }
         self.changed();
     }

@@ -163,7 +163,7 @@ impl Film {
         }
         if self.is_at_its_end() {
             // A start there is one from the beginning, which the contract asks for as a seek.
-            self.stands_at_its_end();
+            self.report_end();
             return;
         }
         let Ok(begun) = element.play() else { return };
@@ -173,7 +173,7 @@ impl Film {
             if let Err(error) = JsFuture::from(begun).await
                 && let Some(film) = film.upgrade()
             {
-                film.was_refused(&error);
+                film.on_play_refused(&error);
             }
         });
     }
@@ -186,14 +186,14 @@ impl Film {
     }
 
     /// Tells that the film is at its end, where the element is there.
-    fn stands_at_its_end(&self) {
+    fn report_end(&self) {
         if self.is_at_its_end() && !self.element.seeking() {
             let order = self.order.get().id;
             self.end.stopped(order, Stop::Ended, self.clock());
         }
     }
 
-    fn was_refused(&self, error: &JsValue) {
+    fn on_play_refused(&self, error: &JsValue) {
         let name = Reflect::get(error, &JsValue::from_str("name"));
         let name = name.ok().and_then(|name| name.as_string());
         // A pause that came before the start is told by the name of an abort, and a film that cannot
@@ -230,7 +230,7 @@ impl Film {
             "waiting" if !element.paused() => {
                 self.end.stopped(order.id, Stop::Waiting, self.clock());
             }
-            "ended" => self.stands_at_its_end(),
+            "ended" => self.report_end(),
             // One that comes to its end pauses first.
             "pause" if element.paused() && !self.is_at_its_end() => {
                 self.end.stopped(order.id, self.why_paused(), self.clock());
@@ -241,7 +241,7 @@ impl Film {
                     // It went round.
                     None => self.end.course(self.clock()),
                 }
-                self.stands_at_its_end();
+                self.report_end();
             }
             "ratechange" => self.end.course(self.clock()),
             "error" => self.end.failed(failure(element.error().as_ref())),

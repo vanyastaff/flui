@@ -224,8 +224,8 @@ fn a_hyphen_is_as_bold_as_the_text_it_ends() {
 /// Red-check: take the ink of the text for the ink of the line.
 /// ```diff
 /// src/parley_text/shape/display.rs
-/// -        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
-/// +        self.counted.is_none() && self.cutting.is_none()
+/// -        holds_lines && self.cutting.is_none() && !self.ends_with_a_hyphen()
+/// +        holds_lines && self.cutting.is_none()
 /// ```
 #[test]
 fn a_hyphen_is_measured_with_its_line() {

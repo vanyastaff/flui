@@ -1593,7 +1593,7 @@ impl PlatformWindow for WaylandWindow {
                     drop(roles);
                     // What the compositor said before this request
                     // answers the one before it.
-                    self.record.protocol.lock().asks_frame();
+                    self.record.protocol.lock().request_frame_mode();
                     self.applied.borrow_mut().decoration_answered = false;
                 } else if self.offers_decorations {
                     // Hidden: the compositor is asked as the window is
@@ -1845,7 +1845,7 @@ impl LoopWindow for WaylandWindow {
             // A callback past its grace is given up: the present that
             // armed it committed nothing, or the compositor does not draw
             // the window, and the next callback waits longer.
-            let begun = self.record.frame_starts(self.portal.saves_energy(), now);
+            let begun = self.record.start_frame(self.portal.saves_energy(), now);
             let request = frame_request_of(begun, frame_request_now);
             self.acknowledge_for_frame();
             if self.delivery.dispatch_frame(request) {

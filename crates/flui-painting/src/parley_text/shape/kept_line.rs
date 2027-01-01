@@ -1,5 +1,5 @@
 //! A line of a paragraph, whichever way its shaping holds it: set by Parley among others, or alone
-//! as a [`Label`] (ADR-0533 §2). What paints a line, puts a caret on it or measures it reads it here.
+//! as a [`Label`](super::label::Label) (ADR-0533 §2). What paints a line, puts a caret on it or measures it reads it here.
 
 use std::ops::Range;
 
@@ -8,17 +8,14 @@ use parley::layout::{BreakReason, PositionedLayoutItem};
 use parley::{Cluster, FontData, FontMetrics, Glyph, GlyphRun, Line};
 
 use super::Unpainted;
-use super::label::{Label, PlacedLetter};
+use super::label::{LabelRow, PlacedLetter};
 
 /// One of the kept lines.
 #[derive(Clone)]
 pub(in crate::parley_text) enum KeptLine<'l> {
     Set(Line<'l, Unpainted>),
-    /// The one line of a label, whose first letter stands `start` from the left of the paragraph.
-    Label {
-        label: &'l Label,
-        start: f32,
-    },
+    /// One of a label.
+    Label(LabelRow<'l>),
 }
 
 /// A cluster of a kept line.
@@ -30,7 +27,7 @@ pub(in crate::parley_text) enum KeptCluster<'l> {
 /// Glyphs of a kept line that stand beside each other, of one face and one style.
 pub(super) enum KeptRun<'l> {
     Set(GlyphRun<'l, Unpainted>),
-    Label { label: &'l Label, start: f32 },
+    Label(LabelRow<'l>),
 }
 
 /// One of two iterators over the same things.
@@ -63,15 +60,16 @@ impl<'l> KeptLine<'l> {
     pub(in crate::parley_text) fn text_range(&self) -> Range<usize> {
         match self {
             Self::Set(line) => line.text_range(),
-            Self::Label { label, .. } => 0..label.len as usize,
+            Self::Label(row) => row.text_range(),
         }
     }
 
     pub(in crate::parley_text) fn break_reason(&self) -> BreakReason {
         match self {
             Self::Set(line) => line.break_reason(),
+            Self::Label(row) if row.is_wrapped() => BreakReason::Regular,
             // It ends the text.
-            Self::Label { .. } => BreakReason::None,
+            Self::Label(_) => BreakReason::None,
         }
     }
 
@@ -82,7 +80,7 @@ impl<'l> KeptLine<'l> {
                 let metrics = line.metrics();
                 (metrics.offset + metrics.inline_min_coord, metrics.baseline)
             }
-            Self::Label { label, start } => (*start, label.line.baseline),
+            Self::Label(row) => (row.start(), row.baseline()),
         }
     }
 
@@ -93,7 +91,7 @@ impl<'l> KeptLine<'l> {
                 let clusters = line.runs().flat_map(|run| run.visual_clusters());
                 Either::Set(clusters.map(KeptCluster::Set))
             }
-            Self::Label { label, .. } => Either::Label(label.letters().map(KeptCluster::Letter)),
+            Self::Label(row) => Either::Label(row.letters().map(KeptCluster::Letter)),
         }
     }
 
@@ -104,9 +102,7 @@ impl<'l> KeptLine<'l> {
                 PositionedLayoutItem::GlyphRun(run) => Some(KeptRun::Set(run)),
                 PositionedLayoutItem::InlineBox(_) => None,
             })),
-            &Self::Label { label, start } => {
-                Either::Label(std::iter::once(KeptRun::Label { label, start }))
-            }
+            Self::Label(row) => Either::Label(std::iter::once(KeptRun::Label(*row))),
         }
     }
 }
@@ -143,7 +139,7 @@ impl KeptCluster<'_> {
     pub(super) fn glyph_count(&self) -> usize {
         match self {
             Self::Set(cluster) => cluster.glyphs().count(),
-            Self::Letter(_) => 1,
+            Self::Letter(letter) => usize::from(letter.has_glyph()),
         }
     }
 
@@ -184,14 +180,14 @@ impl<'l> KeptRun<'l> {
     pub(super) fn font(&self) -> &'l FontData {
         match self {
             Self::Set(run) => run.run().font(),
-            Self::Label { label, .. } => &label.font,
+            Self::Label(row) => &row.label.font,
         }
     }
 
     pub(super) fn synthesis(&self) -> Synthesis {
         match self {
             Self::Set(run) => run.run().synthesis(),
-            Self::Label { label, .. } => label.synthesis,
+            Self::Label(row) => row.label.synthesis,
         }
     }
 
@@ -199,21 +195,21 @@ impl<'l> KeptRun<'l> {
     pub(super) fn weight(&self) -> f32 {
         match self {
             Self::Set(run) => run.run().font_attrs().weight.value(),
-            Self::Label { label, .. } => label.weight,
+            Self::Label(row) => row.label.weight,
         }
     }
 
     pub(super) fn font_size(&self) -> f32 {
         match self {
             Self::Set(run) => run.run().font_size(),
-            Self::Label { label, .. } => label.size,
+            Self::Label(row) => row.label.size,
         }
     }
 
     pub(super) fn font_metrics(&self) -> FontMetrics {
         match self {
             Self::Set(run) => *run.run().font_metrics(),
-            Self::Label { label, .. } => label.metrics,
+            Self::Label(row) => row.label.metrics,
         }
     }
 
@@ -224,21 +220,21 @@ impl<'l> KeptRun<'l> {
                 let coords = run.run().normalized_coords().iter();
                 Either::Set(coords.map(|coord| coord.to_bits()))
             }
-            Self::Label { label, .. } => Either::Label(label.coords.iter().copied()),
+            Self::Label(row) => Either::Label(row.label.coords().iter().copied()),
         }
     }
 
     pub(super) fn baseline(&self) -> f32 {
         match self {
             Self::Set(run) => run.baseline(),
-            Self::Label { label, .. } => label.line.run_baseline,
+            Self::Label(row) => row.run_baseline(),
         }
     }
 
     pub(super) fn glyph_count(&self) -> usize {
         match self {
             Self::Set(run) => run.glyphs().count(),
-            Self::Label { label, .. } => label.count(),
+            Self::Label(row) => row.glyph_count(),
         }
     }
 
@@ -246,7 +242,7 @@ impl<'l> KeptRun<'l> {
     pub(super) fn positioned_glyphs(&self) -> impl Iterator<Item = Glyph> + Clone + use<'l> {
         match self {
             Self::Set(run) => Either::Set(run.positioned_glyphs()),
-            &Self::Label { label, start } => Either::Label(label.glyphs(start)),
+            Self::Label(row) => Either::Label(row.glyphs()),
         }
     }
 
@@ -254,7 +250,7 @@ impl<'l> KeptRun<'l> {
     pub(super) fn glyphs_at_their_pens(&self) -> impl Iterator<Item = Glyph> + use<'l> {
         match self {
             Self::Set(run) => Either::Set(run.glyphs()),
-            Self::Label { label, .. } => Either::Label(label.glyphs(0.0).map(|glyph| Glyph {
+            Self::Label(row) => Either::Label(row.glyphs().map(|glyph| Glyph {
                 x: 0.0,
                 y: 0.0,
                 ..glyph

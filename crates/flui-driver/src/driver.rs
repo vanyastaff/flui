@@ -771,7 +771,7 @@ impl Driver {
 
     /// Withdraw every call from here on once `interrupt` is raised, as [`Self::interruptible`] does for a
     /// piece of work.
-    pub(crate) fn withdraws_at(&mut self, interrupt: Interrupt) {
+    pub(crate) fn cancel_on(&mut self, interrupt: Interrupt) {
         self.interrupts.push(interrupt);
     }
 

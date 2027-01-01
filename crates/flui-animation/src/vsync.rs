@@ -719,11 +719,25 @@ impl Vsync {
     /// Tells those that listen to the pace here and below, with no registry borrowed; one that
     /// fails keeps none of the others from it.
     fn tell_pace(&self, retirement: &mut RecoveryScope<'_>) {
+        if !self.has_pace_listeners() {
+            return;
+        }
         let mut told = Vec::new();
         self.collect_pace(&mut told);
         for pace in told {
             retirement.run(|| pace.notify_listeners());
         }
+    }
+
+    fn has_pace_listeners(&self) -> bool {
+        let inner = self.inner.borrow();
+        if inner.pace.as_ref().is_some_and(|pace| pace.has_listeners()) {
+            return true;
+        }
+        inner
+            .children
+            .iter()
+            .any(|registered| registered.child.has_pace_listeners())
     }
 
     fn collect_pace(&self, into: &mut Vec<Rc<ChangeNotifier>>) {
@@ -1191,13 +1205,17 @@ impl Vsync {
                 // rest of this frame's entries from ticking.
                 if inner.muted {
                     RegistryWalkStep::Finished
-                } else if let Some((&id, registered)) =
-                    inner.controllers.range_mut(cursor..fence).next()
-                {
-                    cursor = id + 1;
-                    registered.step(tick, frame)
                 } else {
-                    RegistryWalkStep::Finished
+                    let mut next_step = RegistryWalkStep::Finished;
+                    for (&id, registered) in inner.controllers.range_mut(cursor..fence) {
+                        cursor = id + 1;
+                        let candidate = registered.step(tick, frame);
+                        if !matches!(candidate, RegistryWalkStep::NotRunning) {
+                            next_step = candidate;
+                            break;
+                        }
+                    }
+                    next_step
                 }
             };
 

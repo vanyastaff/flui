@@ -129,7 +129,7 @@ impl ChildBlocks {
     }
 
     /// Notes that each child of the block that starts at `slot` was asked, and holds its reach.
-    pub(super) fn stands(&mut self, slot: usize) {
+    pub(super) fn mark_block_current(&mut self, slot: usize) {
         if let Some(Some(block)) = self.blocks.get_mut(slot / BLOCK) {
             block.epoch = self.epoch;
         }
@@ -376,7 +376,7 @@ mod tests {
         let mut blocks = cache.take(parent(), 56, EDITS, 1).expect("blocks");
         let asked = [(16, true), (32, true), (48, true)];
         assert_eq!(hidden(&blocks, Offset::ZERO), asked);
-        blocks.stands(16);
+        blocks.mark_block_current(16);
         for slot in 32..48 {
             blocks.come_to(slot, Offset::ZERO);
             blocks.learn(slot, row(top(slot)));

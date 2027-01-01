@@ -183,7 +183,7 @@ impl Tiles {
     }
 
     /// `tile` did not come.
-    pub(crate) fn lacks(&mut self, tile: Tile, why: Lack, now: Instant) {
+    pub(crate) fn record_missing(&mut self, tile: Tile, why: Lack, now: Instant) {
         self.changes += 1;
         if self.lacking.len() >= BLANKS {
             self.lacking.clear();
@@ -336,10 +336,10 @@ mod tests {
         let now = Instant::now();
         assert_eq!(tiles.asks_at(tile(0), now), Some(now));
         for wait in [5, 10, 20, 40, 80, 160, 300, 300] {
-            tiles.lacks(tile(0), Lack::Failed, now);
+            tiles.record_missing(tile(0), Lack::Failed, now);
             assert_eq!(tiles.asks_at(tile(0), now), Some(now + SECOND * wait));
         }
-        tiles.lacks(tile(1), Lack::None, now);
+        tiles.record_missing(tile(1), Lack::None, now);
         assert_eq!(tiles.asks_at(tile(1), now), None);
         assert_eq!(
             tiles.asks_at(tile(2), now),
@@ -354,7 +354,7 @@ mod tests {
         let now = Instant::now();
         // Six were under way.
         for x in 0..6 {
-            tiles.lacks(tile(x), Lack::TooMuch, now);
+            tiles.record_missing(tile(x), Lack::TooMuch, now);
         }
         let quiet = now + AFTER_TOO_MUCH;
         assert_eq!(tiles.asks_at(tile(9), now), Some(quiet));
@@ -364,11 +364,11 @@ mod tests {
             Some(quiet),
             "it was on its way"
         );
-        tiles.lacks(tile(0), Lack::TooMuch, quiet);
+        tiles.record_missing(tile(0), Lack::TooMuch, quiet);
         let longer = quiet + AFTER_TOO_MUCH * 2;
         assert_eq!(tiles.asks_at(tile(9), quiet), Some(longer));
         tiles.keep(tile(0), image(), longer, longer);
-        tiles.lacks(tile(1), Lack::TooMuch, longer);
+        tiles.record_missing(tile(1), Lack::TooMuch, longer);
         assert_eq!(
             tiles.asks_at(tile(9), longer),
             Some(longer + AFTER_TOO_MUCH)

@@ -38,6 +38,17 @@ pub(super) struct LineBox {
 }
 
 impl LineBox {
+    /// That of every line of `layout`, the layout of `paragraph`, which has one span; `None` where there is
+    /// no text.
+    pub(super) fn of_one_span(
+        paragraph: &ParagraphSpec<'_>,
+        layout: &Layout<Unpainted>,
+    ) -> Option<Self> {
+        let (_, style) = paragraph.spans.first()?;
+        let height = line_height(paragraph, style.as_ref());
+        Some(Self::of(layout.root_span_metrics()?.into(), height))
+    }
+
     /// The box of a span whose text reaches so far, in lines `height` tall, as Parley makes it.
     fn of(TextReach { ascent, descent }: TextReach, height: f32) -> Self {
         let leading = height - (ascent + descent);

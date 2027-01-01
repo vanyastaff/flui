@@ -263,12 +263,12 @@ fn each_stop_has_one_meaning() {
         let (video, _showing, film) = scene.shown(VideoRules::new());
         film.end().ready();
         video.play();
-        film.starts();
+        film.start();
         scene.after(secs(2));
         assert_eq!(video.state().playing, Playing::Running, "{why:?}");
         let _ = film.take_calls();
 
-        film.stops(why);
+        film.stop(why);
         scene.after(secs(1));
         assert_eq!(video.state().playing, playing, "{why:?}");
         assert_eq!(scene.place(&video), secs(2), "{why:?}: it stands");
@@ -299,14 +299,14 @@ fn what_holds_a_video_lets_it_go() {
     let (video, showing, film) = scene.shown(VideoRules::new());
     film.end().ready();
     video.play();
-    film.stops(Stop::Waiting);
+    film.stop(Stop::Waiting);
     scene.turns();
     assert_eq!(video.state().playing, Playing::Held(Hold::Buffering));
-    film.starts();
+    film.start();
     scene.turns();
     assert_eq!(video.state().playing, Playing::Running);
 
-    film.stops(Stop::NotAllowed);
+    film.stop(Stop::NotAllowed);
     scene.turns();
     let _ = film.take_calls();
     video.set_volume(Volume::try_new(0.5).expect("a number"));
@@ -319,7 +319,7 @@ fn what_holds_a_video_lets_it_go() {
     assert_eq!(video.state().playing, Playing::Running);
 
     for (goes_on, after) in [(true, Playing::Running), (false, Playing::Paused)] {
-        film.stops(Stop::Interrupted);
+        film.stop(Stop::Interrupted);
         scene.turns();
         assert_eq!(video.state().playing, Playing::Held(Hold::Interrupted));
         film.end().interruption_over(goes_on);
@@ -334,7 +334,7 @@ fn what_holds_a_video_lets_it_go() {
 
     // The system may never say that it is over.
     video.play();
-    film.stops(Stop::Interrupted);
+    film.stop(Stop::Interrupted);
     showing.sight(Sight::Away);
     showing.sight(Sight::Seen);
     scene.turns();
@@ -357,8 +357,8 @@ fn a_video_the_system_hid_plays_at_a_press_though_nobody_sees_it() {
     video.play();
     let film = scene.player.video();
     film.end().ready();
-    film.starts();
-    film.stops(Stop::Hidden);
+    film.start();
+    film.stop(Stop::Hidden);
     scene.turns();
     assert_eq!(video.state().playing, Playing::Held(Hold::Interrupted));
     assert!(!film.order().plays);
@@ -379,7 +379,7 @@ fn a_video_the_system_hid_plays_at_a_press_though_nobody_sees_it() {
 fn another_window_does_not_end_an_interruption() {
     let scene = Scene::new();
     let (video, showing, film) = scene.shown(VideoRules::new().plays_at_once());
-    film.stops(Stop::Interrupted);
+    film.stop(Stop::Interrupted);
     scene.turns();
     let other = scene.seen(&video);
     drop(other);
@@ -412,8 +412,8 @@ fn several_holds_are_kept_at_once() {
     let film = scene.player.video();
     assert_eq!(video.state().playing, Playing::Held(Hold::Opening));
     film.end().ready();
-    film.stops(Stop::Waiting);
-    film.stops(Stop::Interrupted);
+    film.stop(Stop::Waiting);
+    film.stop(Stop::Interrupted);
     showing.sight(Sight::WindowHidden);
     scene.turns();
     assert_eq!(video.state().playing, Playing::Held(Hold::Unseen));
@@ -432,18 +432,18 @@ fn several_holds_are_kept_at_once() {
 fn the_system_starts_and_stops_a_video() {
     let scene = Scene::new();
     let (video, showing, film) = scene.shown(VideoRules::new());
-    film.starts();
+    film.start();
     scene.turns();
     assert_eq!(video.state().playing, Playing::Running);
     assert!(film.order().plays);
-    film.stops(Stop::BySystem);
+    film.stop(Stop::BySystem);
     scene.turns();
     assert_eq!(video.state().playing, Playing::Paused);
 
     // One that nobody sees is stopped again, and plays as it is seen.
     showing.sight(Sight::WindowHidden);
     scene.turns();
-    film.starts();
+    film.start();
     scene.turns();
     assert_eq!(video.state().playing, Playing::Held(Hold::Unseen));
     assert!(!film.order().plays);
@@ -459,7 +459,7 @@ fn a_start_at_the_end_is_one_from_the_beginning() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     scene.after(secs(11));
-    film.runs();
+    film.reach_clock();
     scene.turns();
     assert_eq!(video.state().playing, Playing::Ended);
     assert_eq!(scene.place(&video), ScriptedPlayer::LENGTH);
@@ -482,7 +482,7 @@ fn a_seek_from_the_end_does_not_start_a_video() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     scene.after(secs(11));
-    film.runs();
+    film.reach_clock();
     scene.turns();
     video.seek(secs(5), SeekTo::Exact);
     scene.turns();
@@ -497,12 +497,12 @@ fn a_video_goes_round() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(rules);
     scene.after(secs(12));
-    film.runs();
+    film.reach_clock();
     scene.turns();
     assert_eq!(video.state().playing, Playing::Running);
     assert_eq!(scene.place(&video), secs(2));
 
-    film.stops(Stop::Ended);
+    film.stop(Stop::Ended);
     scene.turns();
     scene.after(secs(1));
     assert_eq!(video.state().playing, Playing::Running);
@@ -522,7 +522,7 @@ fn a_paused_video_that_goes_round_stands_at_its_end() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(VideoRules::new().goes_round());
     video.seek(ScriptedPlayer::LENGTH, SeekTo::Exact);
-    film.stops(Stop::Ended);
+    film.stop(Stop::Ended);
     scene.turns();
     assert_eq!(scene.place(&video), ScriptedPlayer::LENGTH);
     assert_eq!(video.state().playing, Playing::Ended);
@@ -534,7 +534,7 @@ fn one_seek_is_on_its_way_and_the_newest_waits() {
     let scene = Scene::over(ScriptedPlayer::by_hand);
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     film.end().ready();
-    film.starts();
+    film.start();
     scene.after(secs(1));
     let _ = film.take_calls();
     for second in 2..=5 {
@@ -573,7 +573,7 @@ fn one_seek_is_on_its_way_and_the_newest_waits() {
 /// Red-check: take the end for nothing.
 /// ```diff
 /// src/video/course.rs
-/// -                self.gives_an_order(true);
+/// -                self.update_order(true);
 /// -                return;
 ///              }
 ///              Stop::Ended if self.rules.does_go_round() && self.wish.plays => {
@@ -583,7 +583,7 @@ fn a_finger_that_comes_back_from_the_end_does_not_stop_the_film() {
     let scene = Scene::over(ScriptedPlayer::by_hand);
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     film.end().ready();
-    film.starts();
+    film.start();
     let mut facts = VideoFacts::new();
     facts.length = Told::Is(Length::Whole(ScriptedPlayer::LENGTH));
     film.end().facts(facts);
@@ -619,7 +619,7 @@ fn a_live_video_joins_its_edge_again() {
     let mut facts = VideoFacts::new();
     facts.length = Told::Is(Length::Live);
     film.end().facts(facts);
-    film.starts();
+    film.start();
     scene.after(secs(40));
     assert_eq!(scene.place(&video), secs(40));
     film.end().lost("the device went");
@@ -649,13 +649,13 @@ fn a_clock_that_runs_says_that_nothing_is_missing() {
     let scene = Scene::over(ScriptedPlayer::by_hand);
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     film.end().ready();
-    film.starts();
+    film.start();
     video.seek(secs(5), SeekTo::Exact);
     let calls = film.take_calls();
     let Some(VideoCall::Seek(seek, ..)) = calls.last() else {
         panic!("{calls:?}");
     };
-    film.stops(Stop::Waiting);
+    film.stop(Stop::Waiting);
     scene.turns();
     assert_eq!(video.state().playing, Playing::Held(Hold::Buffering));
     film.end().sought(*seek, EngineClock::runs(secs(5), 1.0));
@@ -689,12 +689,12 @@ fn the_position_is_told_when_the_course_changes() {
     let first = video.state().position;
     for second in 1..=4 {
         scene.after(secs(1));
-        film.drifts_to(secs(second) + millis(30));
+        film.drift_to(secs(second) + millis(30));
         video.look();
         scene.turns();
         assert_eq!(video.state().position, first, "{second}");
     }
-    film.drifts_to(millis(4050));
+    film.drift_to(millis(4050));
     video.look();
     scene.turns();
     assert_ne!(video.state().position, first);
@@ -896,7 +896,7 @@ impl Drop for Asks {
 /// Red-check: let it go where the video is borrowed.
 /// ```diff
 /// src/video/held.rs
-///              state.course.starts_over(now);
+///              state.course.replace_film(now);
 /// -            events
 /// +            drop(events);
 /// ```
@@ -948,7 +948,7 @@ fn what_a_window_gave_goes_with_nothing_borrowed() {
 fn a_view_whose_player_panics_has_no_picture() {
     let scene = Scene::new();
     let (_video, showing, _) = scene.shown(VideoRules::new());
-    scene.player.panics_next();
+    scene.player.panic_next();
     let view = View::of(&showing);
     assert!(matches!(view.told()[..], [NativeViewReport::Failed(_)]));
 }
@@ -1040,7 +1040,7 @@ fn a_player_lost_with_a_seek_on_its_way_begins_at_its_place() {
 fn a_player_that_panics_is_lost() {
     let scene = Scene::new();
     let (video, _showing, film) = scene.shown(VideoRules::new());
-    scene.player.panics_next();
+    scene.player.panic_next();
     video.play();
     assert_eq!(video.state().engine, VideoEngineState::None);
     scene.turns();
@@ -1048,7 +1048,7 @@ fn a_player_that_panics_is_lost() {
     assert_eq!(video.state().playing, Playing::Running);
 
     let video = scene.open(VideoRules::new().plays_at_once());
-    scene.player.panics_next();
+    scene.player.panic_next();
     let _showing = scene.seen(&video);
     assert_eq!(
         video.state().playing,

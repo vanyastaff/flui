@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::common::{loose, tight};
 use crate::motion_tracks::Untold;
 use flui_animation::{Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
@@ -47,6 +46,16 @@ use flui_widgets::{
 /// A 100 ms run pumped in 20 ms frames spans the run in five steps.
 const FRAME: Duration = Duration::from_millis(20);
 const RUN: Duration = Duration::from_millis(100);
+
+/// Any size up to a square of `side`.
+fn loose(side: f64) -> BoxConstraints {
+    BoxConstraints::loose(Size::new(side, side))
+}
+
+/// Exactly `width` by `height`.
+fn tight(width: f64, height: f64) -> BoxConstraints {
+    BoxConstraints::tight(Size::new(width, height))
+}
 
 fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N: usize>(
     tree: impl Fn(f64, SharedCurve) -> V,

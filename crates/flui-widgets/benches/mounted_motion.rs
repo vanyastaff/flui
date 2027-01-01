@@ -17,22 +17,19 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 #[path = "support/mounted_motion.rs"]
 mod mounted;
 use mounted::{
-    BATCH, FRAME, FrameWork, MountedMotion, MountedScroll, RUN, Workload, assert_population,
+    BATCH, FRAME, FrameWork, MountedMotion, MountedScroll, Workload, assert_population,
     assert_progress, verify_scroll,
 };
 
 fn verify(count: usize, workload: Workload) {
     let mut motion = MountedMotion::new(count, workload);
-    motion.observe_builds();
     let mut active = FrameWork::default();
     for _ in 0..3 {
         motion.prepare_active();
         let mut previous = motion.scene();
         assert_population(&previous, count);
         for _ in 0..BATCH {
-            let before = motion.work_before();
-            motion.laid.pump_for(FRAME);
-            let work = motion.work_since(before);
+            let work = FrameWork::of_next_frame(&mut motion.host);
             assert_eq!(work.submitted, 1, "every active frame submits a scene");
             active.add(work);
             let current = motion.scene();
@@ -42,25 +39,24 @@ fn verify(count: usize, workload: Workload) {
         }
     }
     motion.prepare_active();
-    let before = motion.work_before();
-    motion.retarget();
-    let admission = motion.work_since(before);
+    motion.flip_target();
+    let admission = FrameWork::of_next_frame(&mut motion.host);
     assert!(
         admission.builds > 0,
         "retarget includes author rebuild work"
     );
-    motion.laid.pump_for(RUN + Duration::from_secs(1));
+    motion.finish_run();
     let mut idle = FrameWork::default();
     for _ in 0..8 {
-        let before = motion.work_before();
-        motion.laid.pump_for(FRAME);
-        idle.add(motion.work_since(before));
+        idle.add(FrameWork::of_next_frame(&mut motion.host));
     }
     assert_eq!(idle.submitted, 0, "idle frames must not force repaint");
     assert_eq!(idle.builds, 0, "idle frames must not force rebuilding");
     assert_eq!(idle.layout_roots, 0, "idle frames must not force layout");
     assert_population(&motion.scene(), count);
-    let a11y = motion.laid.a11y_tree().expect("semantics enabled");
+    let window = motion.host.primary_window();
+    let a11y = motion.host.published_a11y_tree(window);
+    let a11y = a11y.expect("semantics enabled");
     assert!(
         a11y.raw().nodes.len() >= count,
         "every labelled cell participates"
@@ -92,7 +88,7 @@ fn mounted_frames(criterion: &mut Criterion) {
                             let frames = remaining.min(BATCH);
                             let start = Instant::now();
                             for _ in 0..frames {
-                                motion.laid.pump_for(FRAME);
+                                let _outcome = motion.host.pump(FRAME);
                             }
                             elapsed += start.elapsed();
                             remaining -= frames;
@@ -104,8 +100,8 @@ fn mounted_frames(criterion: &mut Criterion) {
             group.bench_with_input(BenchmarkId::new("idle", count), &count, |b, &count| {
                 let mut motion = MountedMotion::new(count, workload);
                 motion.prepare_active();
-                motion.laid.pump_for(RUN + Duration::from_secs(1));
-                b.iter(|| motion.laid.pump_for(FRAME));
+                motion.finish_run();
+                b.iter(|| motion.host.pump(FRAME));
             });
             group.bench_with_input(
                 BenchmarkId::new("retarget_admission", count),
@@ -144,7 +140,7 @@ fn fractional_precision(criterion: &mut Criterion) {
                 let frames = remaining.min(BATCH);
                 let start = Instant::now();
                 for _ in 0..frames {
-                    motion.laid.pump_for(FRAME);
+                    let _outcome = motion.host.pump(FRAME);
                 }
                 elapsed += start.elapsed();
                 remaining -= frames;
@@ -166,7 +162,7 @@ fn mounted_scroll(criterion: &mut Criterion) {
                 let frames = remaining.min(BATCH);
                 let start = Instant::now();
                 for _ in 0..frames {
-                    scroll.laid.pump_for(FRAME);
+                    let _outcome = scroll.host.pump(FRAME);
                 }
                 elapsed += start.elapsed();
                 remaining -= frames;
@@ -178,7 +174,7 @@ fn mounted_scroll(criterion: &mut Criterion) {
         let mut scroll = MountedScroll::new();
         scroll.prepare_active();
         scroll.interrupt();
-        b.iter(|| scroll.laid.pump_for(FRAME));
+        b.iter(|| scroll.host.pump(FRAME));
     });
     criterion.bench_function("mounted/Scroll/cancel_admission", |b| {
         let mut scroll = MountedScroll::new();

@@ -10,10 +10,9 @@
 //!         .on_tap(move |ctx| count.update(ctx, |n| *n += 1))
 //!         .child(ColoredBox::new(Color::WHITE))
 //! });
-//! let mut app = lay_out(probe.view(), tight(100.0, 100.0));
-//! app.dispatch_pointer_down(50.0, 50.0);
-//! app.dispatch_pointer_up(50.0, 50.0);
-//! app.pump();
+//! let mut t = Tester::mount(probe.view());
+//! t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
+//! t.pump();
 //! assert_eq!(probe.value(), Ok(1));
 //! assert_eq!(probe.reads(), [0, 1]);
 //! ```

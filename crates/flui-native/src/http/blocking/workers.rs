@@ -52,7 +52,7 @@ pub(super) struct Place<'a> {
 impl Place<'_> {
     /// Says whether one connection to the origin carries many requests: it
     /// has more places then.
-    pub(super) fn multiplexes(&self, multiplexes: bool) {
+    pub(super) fn set_multiplexed(&self, multiplexes: bool) {
         let mut state = self.workers.state.lock();
         let Some(origin) = state.origins.get_mut(self.origin) else {
             return;

@@ -317,19 +317,24 @@ The text is not changed. Parley is told by `set_line_break_override`, whose func
 place, so `Told` counts the pairs it is called for; `LineEnds` and `ClusterEnds` read the same list. The hyphen of a
 parted word has no glyph of the text to stand for, so it is drawn past the last one.
 
-A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
+A text in one style, left to right, a glyph a cluster or for a ligature's letters, is kept as a `Label`
 (`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
-painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
-painting and the queries read of either. It answers for each box the line fits; the first narrower one has
-the text shaped again into a layout, which it keeps from then on. "Delivered" takes 432 bytes beside its
-painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
+painter's layout makes it of the layout Parley built for a text on one line, a measurement never does, and
+`KeptLine` is what painting and the queries read of either. It answers for each box the line fits. "Delivered" takes
+432 bytes beside its painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
 
-The third label in a style on a context, and each after it, is not Parley's (`parley_text/shape/prepared.rs`,
-[ADR-0637](../../docs/adr/ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md)). `PreparedStyles`
+The third text in a style on a context, and each after it, is not Parley's (`parley_text/shape/prepared.rs`,
+[ADR-0637](../../docs/adr/ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md),
+[ADR-0638](../../docs/adr/ADR-0638-a-paragraph-in-a-style-set-before-ends-its-own-lines.md)). `PreparedStyles`
 keeps the face, the line's box and what Parley gives `harfrust` for the style, and the text goes to `harfrust`
-whole, in place of a builder, an analysis and a breaking: a quarter of the cost. What the style does not tell
-(a character another face may draw, two scripts, a line that leaves its box) goes to Parley as before, and a
-style whose second label does not come out the same to the bit is left to Parley whole. A font registered or a
+whole, in place of a builder, an analysis and a breaking: a fifth of the time of a label and under half of that of
+a paragraph. `harfrust` marks the places where a line edge would change a letter, so its lines are
+counted from sums at once (`LineEnds::of_steps`), at every width the text is moved to, and `LabelRow` is one of them.
+What the style does not tell (a character another face may draw, two scripts, a line that ends inside a word or
+where that changes a letter) goes to Parley, whose label has its text shaped again by the first box that ends its
+line. A space a line edge sets another width, as before a `T`, is shaped with its neighbours as at that edge, and the label
+keeps the width (`EdgeSpace`).
+A style whose second text does not come out the same to the bit is left to Parley whole. A font registered or a
 `reclaim` lets go of the styles.
 
 Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
@@ -346,7 +351,7 @@ paragraph the cache comes to share gives all such room up.
 `tests/text_memory.rs` holds what a text keeps, what a new and a changed one ask of the heap, and
 that the cache counts what it holds.
 
-A paragraph laid out at another width keeps its shaping, unless that was a label. Its lines are added up (ADR-0491): Parley breaks them
+A paragraph laid out at another width keeps its shaping, unless that was a label Parley set. Its lines are added up (ADR-0491): Parley breaks them
 at the first width that moves them, the
 second reads from the shaping where a line may end and by how much each cluster moves the pen
 (`parley_text/line_ends.rs`), and each width after that is an addition a cluster and a comparison a word,
@@ -1062,8 +1067,8 @@ UI runtime level by `a_ui_runtime_measures_text_with_the_faces_of_its_own_collec
 from one Parley layout on the UI runtime's context, and size, baselines and intrinsic widths from the
 shaping in it: from its lines, or at a width that moved them from the sums Parley's breaker
 makes of its clusters (ADR-0491), which are equal to the bit. A text on one line has its glyphs and
-clusters copied out of that layout and drops it (ADR-0533), or shaped alone with what an earlier label in its
-style told (ADR-0637). `TextPainter`'s cache keeps
+clusters copied out of that layout and drops it (ADR-0533), or has them shaped alone with what an earlier text in its
+style told (ADR-0637, ADR-0638). `TextPainter`'s cache keeps
 the `ParagraphLayout` beside the paragraph it paints, and the queries
 (`parley_text/caret.rs`) answer in the painted box's coordinates: each
 cluster edge uses the native aligned line offset and cluster advance, just

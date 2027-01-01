@@ -182,7 +182,7 @@ impl X11Window {
         if was_mapped || placed {
             self.write_the_state_to_map();
         }
-        self.it_is_on_its_way();
+        self.mark_map_requested();
         if !placed {
             return;
         }
@@ -212,13 +212,13 @@ impl X11Window {
 
     /// The server is asked to map the window: until it says that it did, the
     /// window is in what it is mapped with, which a command changes too.
-    pub(super) fn it_is_on_its_way(&self) {
+    pub(super) fn mark_map_requested(&self) {
         self.record.borrow_mut().to_map.on_its_way = true;
     }
 
     /// The window was asked for `mode` after the server was asked to map it
     /// and before it was: what it is mapped with follows.
-    pub(super) fn is_mapped_in_mode_instead(&self, mode: WindowMode) {
+    pub(super) fn set_pending_mode(&self, mode: WindowMode) {
         let mut record = self.record.borrow_mut();
         if record.to_map.on_its_way && mode != WindowMode::Minimized {
             let state = with_mode(&record.to_map.state, mode, &self.atoms.states);
@@ -229,7 +229,7 @@ impl X11Window {
     }
 
     /// The window was asked for `level` in the same time.
-    pub(super) fn is_mapped_at_level_instead(&self, level: WindowLevel) {
+    pub(super) fn set_pending_level(&self, level: WindowLevel) {
         let mut record = self.record.borrow_mut();
         record.level_asked = Some(level);
         if record.to_map.on_its_way
@@ -240,7 +240,7 @@ impl X11Window {
     }
 
     /// The window asks for attention, or no more, in the same time.
-    pub(super) fn is_mapped_with_attention_instead(&self, asks: bool) {
+    pub(super) fn set_pending_attention(&self, asks: bool) {
         let mark = self.atoms.demands_attention;
         let to_map = &mut self.record.borrow_mut().to_map;
         if to_map.on_its_way {

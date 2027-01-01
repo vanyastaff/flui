@@ -202,7 +202,7 @@ impl PresentationState {
     /// `UiRuntime::drain_commands` only runs at a frame
     /// boundary, so nothing should still hold the pipeline checked out by
     /// the time a semantics-action handler runs. The `flui-testing` test
-    /// `an_action_sent_off_thread_is_applied_by_the_next_harness_pump` runs
+    /// `an_action_asked_for_on_another_thread_runs_with_the_next_frame` runs
     /// through this assert.
     pub(crate) fn dispatch_semantics_action(
         &self,

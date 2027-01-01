@@ -292,7 +292,7 @@ impl<R: SceneRules> SceneRun<R> {
         let outgoing = self.run.replace(Some(Rc::clone(&run)));
         drop(outgoing);
         let running: Weak<LiveRun<R>> = Rc::downgrade(&run);
-        run.scene.runs(running);
+        run.scene.set_active_run(running);
         Rc::clone(&run).schedule();
         if run.live.get() {
             let _ = self.controller.animate_with(simulation);
@@ -593,7 +593,7 @@ impl<R: SceneRules> LiveRun<R> {
                 trip.fit(view);
                 if self.live.get() {
                     let end = trip.end.get();
-                    (self.scene).hand_over(|| self.scene.leads_to(Some(end)));
+                    (self.scene).hand_over(|| self.scene.set_run_target(Some(end)));
                 }
             });
             if failure.is_held() {

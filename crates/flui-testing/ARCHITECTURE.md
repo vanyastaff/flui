@@ -8,29 +8,22 @@ Its frame driver is `HeadlessHost`, which pumps a
 
 ## Invariants
 
-- **Adopted widget clocks have one runtime parent.** Re-adopting the same registry
-  is a no-op. A foreign, closed or otherwise refused replacement returns its typed
-  admission error and keeps the current driver; outgoing registry custody drops
-  after releasing the adoption borrow. The public
-  `widget_registry_adoption_preserves_its_driver_on_refusal` observes old and new
-  run completion across refusal and corrected adoption (ADR-0191).
-
 - **Application motion preference uses the runtime's publication path.**
-  `HeadlessHost::set_motion_override`, the widget harness's matching method and
+  `HeadlessHost::set_motion_override` and
   the scenario tester's `TestPlatform::set_motion`
   call `UiRuntime::set_motion_override` inside the owner entry. The runtime
-  updates presentation clocks and inherited data; the harness owns no second
+  updates presentation clocks and inherited data; this crate owns no second
   policy resolver. Material's `press_highlight_lasts_its_delay_under_reduced_motion`
   and `snack_bar_keeps_its_display_duration_under_reduced_motion` drive real
   mounted timers through this entry and observe both retained duration and expiry.
 
-- **A harness frame is `UiRuntime::pump`.** `host::HeadlessHost::pump` is the
-  only way the widget harness (`widgets::lay_out`, `widgets::harness::mount`)
+- **A test's frame is `UiRuntime::pump`.** `host::HeadlessHost::pump` is the
+  only way a test over this crate, `scenario::Tester` included,
   draws a frame, the mount included: apply commands, begin frame, the
   pipeline, end frame and the text-store commit anchor all run inside the
   UI runtime's transaction. Nothing here re-implements a phase; the tests in
-  `tests/runtime_driver.rs` fail against a harness that drives the pipeline
-  itself (the root `MediaQuery`, the commit gate, the owner inbox, the
+  `tests/window_services.rs` fail against a host that drives the pipeline
+  itself (the commit gate, the owner inbox, the
   window's cursor).
 - **A headless close is a runner's close.** `HeadlessHost` keeps no window
   apart: a window another one outlives closes through
@@ -42,7 +35,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   retired host moves time, the scenario, the writes and the background lanes
   only. `closing_the_focused_window_moves_the_focus_to_a_survivor` and the
   last-window row of `a_read_pending_when_its_runtime_drops_ends_as_owner_retired`
-  pin both. The widget harness closes through the same path.
+  pin both.
 - **A window opened through `Windows` is a window of the host.** The host
   installs one `WindowTable` (ADR-0446) and hands its capability to every
   window it installs, the primary included; `src/host/windows.rs` maps the
@@ -179,17 +172,17 @@ Its frame driver is `HeadlessHost`, which pumps a
   After any raise, including a pump that unwound past its commit anchor, the
   next pump frames and runs the grants the unwound one queued. Pinned by
   `tests/headless_host.rs`, `host::tests` and the failure tests in
-  `tests/runtime_driver.rs`.
+  `tests/window_services.rs`.
 - **Presentation completion requires coherent geometry.** A scoped callback
   accepted through `HeadlessHost::post_frame_handle` waits across a failed frame,
   runs after repair and remains consumed if that callback itself unwinds.
   `an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_unwind`
   pins all three boundaries. The scheduler's unscoped host-frame lane remains
   deliverable during a presentation failure; the invocation count in
-  `a_contained_frame_failure_stays_authoritative_over_a_later_post_frame_panic`
+  `host::tests::a_contained_failure_is_raised_over_a_later_unscoped_callbacks`
   proves its unwind competes with the contained failure in the same pump.
-- **The UI runtime root is attached once.** The widget harness attaches one
-  harness root that builds whatever tree its slot holds; a root swap
+- **The UI runtime root is attached once.** The scenario tester attaches one
+  root that builds whatever tree its slot holds; a root swap
   replaces the slot and rebuilds that root, so the UI runtime's root scopes stay
   mounted and a root of the same type updates in place.
 - **Input travels the UI runtime's input path.** Pointer events go through
@@ -208,13 +201,13 @@ Its frame driver is `HeadlessHost`, which pumps a
   their unit-test builds compile a second copy of themselves. Their unit
   tests use only `log_capture`, which names no type of either crate. The
   compiler does not refuse more: a `flui-widgets` unit test could hand
-  `widgets::lay_out` a view (the `View` trait lives in `flui-view`, of which
+  `Tester::mount` a view (the `View` trait lives in `flui-view`, of which
   there is one copy), and its lookups of the catalog's own inherited views
   (the focus parents `Focus` and `app_root` publish) would then silently miss
-  the ones the host installed from the other copy. Review keeps harness tests
+  the ones the host installed from the other copy. Review keeps such tests
   in `tests/`.
 - **The UI runtime stays behind its host.** `HeadlessHost::UI runtime` and
-  `HeadlessHost::enter` are crate-private, and `LaidOut` and `Harness` hand
+  `HeadlessHost::enter` are crate-private, and `TestPlatform` hands
   out narrow accessors (the window's cursor, the accessibility action
   listener, the post-frame handle, the scheduler) rather than the UI runtime:
   `flui-runtime` is not an embedder API, and a public path to `UiRuntime` here
@@ -364,7 +357,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   With `FLUI_TEST_RECOMPUTE` set to anything but an empty value the end of every headless tester, one with
   no agent too, makes the same comparison after its other reads of the tree and before the unmount, as the
   check `recompute` (`Headless::stale_at_the_end`, `a_stale_result_fails_the_end_of_its_test`).
-- **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
+- **A scenario's window is its `WindowSpec`, and the tester wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
   a host window is built from a `TestWindow`, for both testers: it opens at the spec's scale
@@ -403,11 +396,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   passes, and a device scenario audits with `Tester::audit`
   (`an_end_is_judged_by_the_checks_its_connection_can_make`).
 - **One count of a frame's work.** `HeadlessHost::pump_reported_into`
-  (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
-  `pump_report` (through `pump_reported`, into a fresh report) and the
-  scenario tester's `pump` both run, so a scenario that moves from `lay_out`
-  to `Tester::measure` keeps its baseline's frame counters
-  (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
+  (`src/host/frame_report.rs`) is the frame `HeadlessHost::pump_reported` (into a fresh report)
+  and the scenario tester's `pump` both run, so a host and a tester count a frame alike
+  (`a_tester_counts_a_frame_as_the_host_under_it_does`); `Frame::report` reads the
   frames of the tester's last move of its clock (`pump`, `pump_for`,
   `freeze_at`) or the frame of its last `replace_root`. A frame and a
   measured window are reported the same way: `WorkTotals`
@@ -458,7 +449,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   place, both made with room for every `RebuildReason`
   (`measure_counts_no_allocation_of_the_testers_own_steps`,
   `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host`; the
-  target installs the counting allocator). `pump_report` returns a new
+  target installs the counting allocator). `HeadlessHost::pump_reported` returns a new
   report, whose per-reason list it allocates inside the scenario's window
   when the frame built: a scenario held on it counts that list for each
   such frame, and the same steps under `measure` do not.
@@ -554,7 +545,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   Tests: `tab_moves_focus_in_a_headless_host_attached_app`.
 - **The motion gate samples what paint would show, one sample per pump.**
   `motion::MotionRun` records `PipelineOwner::presented_nodes` after each
-  `LaidOut` pump, with the time from the harness's `ManualClock`, so a
+  pump of its `Tester`, with the time from the host's `ManualClock`, so a
   recording holds no wall time and every frame is a `UiRuntime::pump`. A
   finding is charged to the outermost node that shows it
   (`charge_to_outermost`), and an allowlist row that matches nothing fails the
@@ -623,20 +614,6 @@ Its frame driver is `HeadlessHost`, which pumps a
 
 ## Mapping decisions
 
-### Registry drivers revoke their frame authority on replacement
-
-A registry `LaidOut::adopt_vsync` adopts is attached as a child of the UI
-runtime's own registry, which ticks it each frame and takes its frame requests.
-Replacement attaches the new registry before it detaches and drops the old one,
-so a refused attachment keeps the current registry and its pending runs. A
-standalone old registry remains manually drivable; its observer clones cannot
-wake the runtime that replaced it.
-
-`starting_an_idle_bound_controller_requests_its_first_frame`,
-`adopting_a_registry_revokes_the_previous_driver_binding` and
-`widget_registry_adoption_preserves_its_driver_on_refusal` exercise public
-handles in `tests/controller_restart.rs`.
-
 ### Unique accessibility queries materialize only failure diagnostics
 
 `A11yTree::find` and `find_by_label` inspect their matching iterator directly.
@@ -654,20 +631,21 @@ development agent's wire projection performs the shared consumer filtering
 under ADR-0095. Keeping the distinction explicit avoids treating a raw payload
 query as proof that a screen reader can reach the subject.
 
-### The harness pumps the UI runtime
+### The tester pumps the UI runtime
 
-The harness calls `HeadlessHost::pump(dt)`, which
+The tester calls `HeadlessHost::pump(dt)`, which
 advances the manual clock and runs `UiRuntime::pump`, the one frame
-transaction every runner drives. `lay_out`'s mount is a frame:
+transaction every runner drives. `Tester::mount` is a frame:
 post-frame callbacks registered in `init_state` run at its
 end.
 
-Two behaviors follow from the UI runtime, not from the harness. The UI runtime's
+Two behaviors follow from the UI runtime, not from the tester. The UI runtime's
 `Vsync` registry ticks with the pipeline, after the frame's tasks
 (recorded in `flui-runtime`'s `ARCHITECTURE.md`,
-"`Vsync` ticks with the pipeline, after the frame's tasks"); a caller's own registry passed to `lay_out_animated` is ticked
+"`Vsync` ticks with the pipeline, after the frame's tasks"); a registry the test attaches to it
+(`TestPlatform::vsync`) is ticked
 in the same phase at the same time. And the UI runtime coalesces pointer moves
-until the next frame; the harness flushes the queue after each event, through
+until the next frame; the host flushes the queue after each event, through
 the same dispatch code the frame would run, so a test observes a move
 immediately.
 
@@ -677,16 +655,6 @@ cadence at the clock's reading reaches the frame's `tracks_settle_at`, the host 
 to `UiRuntime::settle_tracks` for every open window, once per scene version, as a raster host
 hands on its executor's report. `Frame::shown_at` is that tick, and `Frame::transforms` reads
 each tracked layer at it.
-
-### Logical render roots follow reconciliation
-
-`LaidOut::root`, `current_root` and render-type traversal resolve the caller's
-live render subtree after every frame. A composition root remains mounted while
-its child changes render type or a contained build failure installs an error
-view; a cached render ID would then point at the detached child. The
-`logical_render_root_tracks_replacement_and_build_recovery` in
-`tests/runtime_driver.rs` checks healthy replacement, the rendered error
-slot and recovery through the root's own rebuild handle.
 
 ### The conformance kit drops caught opaque panic payloads
 
@@ -711,8 +679,8 @@ Each build refreshes the probe's observed signal and reactive graph together.
 A sequential remount creates a new signal, so retaining the first pair would
 read a released slot while the new mount remained live. Old graph retirement
 occurs outside the observation cell's borrow.
-`a_signal_probe_reads_and_writes_its_current_mount_after_remount` in
-`tests/runtime_driver.rs` writes through actual pointer callbacks before
+`a_probe_mounted_again_follows_its_new_window` in
+`tests/signal_probe.rs` writes through actual pointer callbacks before
 and after remount, and reads the new initial value between them.
 
 ### The gesture-alternatives check mounts afresh for every path

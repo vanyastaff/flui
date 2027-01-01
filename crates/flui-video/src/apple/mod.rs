@@ -220,7 +220,7 @@ impl Film {
 
     /// A film that goes round has itself lined up behind it, which the player goes on to without a
     /// gap. One without an end never gets there.
-    fn goes_round(&self) {
+    fn queue_repeat(&self) {
         let Some(item) = self.item() else { return };
         let is_last = (self.next.borrow().as_ref()).is_some_and(|next| *next == item);
         let is_whole = self.length().is_some_and(|length| length > 0.0);
@@ -261,7 +261,7 @@ impl Film {
     }
 
     /// Tells that the film is at its end, where the player is there.
-    fn stands_at_its_end(&self) {
+    fn report_end(&self) {
         if self.is_at_its_end() {
             let order = self.order.get().id;
             self.end.stopped(order, Stop::Ended, self.clock());
@@ -295,11 +295,11 @@ impl Film {
 
     fn did(&self, event: Event) {
         match event {
-            Event::Player => self.tells_a_loss(),
-            Event::Ready => self.is_ready_or_failed(),
+            Event::Player => self.report_loss(),
+            Event::Ready => self.on_item_status(),
             Event::Facts => {
                 self.tell_facts();
-                self.goes_round();
+                self.queue_repeat();
             }
             // It went round.
             Event::Item => {
@@ -308,24 +308,24 @@ impl Film {
                 if let Some(went) = went.filter(|went| Some(went) != item.as_ref()) {
                     self.hearing.forget_item(&went);
                 }
-                self.goes_round();
-                self.tells_its_clock();
+                self.queue_repeat();
+                self.report_clock();
             }
-            Event::Jumped => self.tells_its_clock(),
-            Event::Picture => self.has_a_picture(),
-            Event::Control => self.goes_or_stands(),
+            Event::Jumped => self.report_clock(),
+            Event::Picture => self.report_first_picture(),
+            Event::Control => self.report_play_state(),
             // One that was sent elsewhere since is not there any more.
             Event::End if self.is_near_its_end(NEAR) => {
                 self.has_ended.set(true);
-                self.stands_at_its_end();
+                self.report_end();
             }
 
             Event::Broke(kind, words) => self.end.failed(VideoFailure::new(kind, words)),
-            Event::Sought(None) => self.begins(),
+            Event::Sought(None) => self.seek_to_start(),
             Event::Sought(Some(seek)) if self.seek.get() == Some(seek) => {
                 self.seek.set(None);
                 self.end.sought(seek, self.clock());
-                self.stands_at_its_end();
+                self.report_end();
             }
             // An end that is a round, and a seek another one took the place of.
             Event::End | Event::Sought(Some(_)) => {}
@@ -340,13 +340,13 @@ impl Film {
     }
 
     /// Until the film is where it is to begin, its clock says nothing.
-    fn tells_its_clock(&self) {
+    fn report_clock(&self) {
         if self.has_begun.get() {
             self.end.course(self.clock());
         }
     }
 
-    fn tells_a_loss(&self) {
+    fn report_loss(&self) {
         // SAFETY: getters of an object of the main thread.
         let (status, error) = unsafe { (self.player.status(), self.player.error()) };
         if status == AVPlayerStatus::Failed {
@@ -354,15 +354,15 @@ impl Film {
         }
     }
 
-    fn is_ready_or_failed(&self) {
+    fn on_item_status(&self) {
         let Some(item) = self.item() else { return };
         // SAFETY: getters of an object of the main thread.
         match unsafe { item.status() } {
             AVPlayerItemStatus::ReadyToPlay => {
                 self.tell_facts();
-                self.goes_round();
+                self.queue_repeat();
                 if !self.has_begun.get() {
-                    self.begins();
+                    self.seek_to_start();
                 }
             }
             AVPlayerItemStatus::Failed => {
@@ -375,20 +375,20 @@ impl Film {
 
     /// Sends the film where it begins, and once it is there has it do as it is ordered. No picture
     /// from before that place is shown for the first one.
-    fn begins(&self) {
+    fn seek_to_start(&self) {
         if let Some(place) = self.begins_at.take() {
             self.go(None, place, SeekTo::Exact);
             return;
         }
         self.has_begun.set(true);
-        self.obeys();
-        self.has_a_picture();
-        self.stands_at_its_end();
+        self.apply_order();
+        self.report_first_picture();
+        self.report_end();
     }
 
     /// Tells the first picture. A sound alone has none, and the layer of a film that nobody shows
     /// makes none: such a one is there as it plays.
-    fn has_a_picture(&self) {
+    fn report_first_picture(&self) {
         // SAFETY: a getter of an object of the main thread.
         let has_one = unsafe { self.layer.isReadyForDisplay() };
         let plays_unseen =
@@ -417,12 +417,12 @@ impl Film {
     }
 
     /// The player went on, waits or stopped.
-    fn goes_or_stands(&self) {
+    fn report_play_state(&self) {
         let order = self.order.get();
         match self.control() {
             AVPlayerTimeControlStatus::Playing => {
                 self.end.running(order.id, self.clock());
-                self.has_a_picture();
+                self.report_first_picture();
             }
             AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate => {
                 self.end.stopped(order.id, Stop::Waiting, self.clock());
@@ -447,7 +447,7 @@ impl Film {
             self.has_ended.set(true);
         }
         if self.is_at_its_end() {
-            self.stands_at_its_end();
+            self.report_end();
         } else {
             let is_ours = !order.plays && why == Stop::BySystem;
             let why = if is_ours { Stop::Asked } else { why };
@@ -497,7 +497,7 @@ impl Film {
     }
 
     /// Has the player do as the order says.
-    fn obeys(&self) {
+    fn apply_order(&self) {
         if !self.has_begun.get() {
             return;
         }
@@ -509,7 +509,7 @@ impl Film {
         let (volume, speed) = (order.volume.get() as f32, order.speed.get() as f32);
         #[cfg(target_os = "ios")]
         if order.plays {
-            self.sound.is(Some(order.heard));
+            self.sound.set_heard(Some(order.heard));
         }
         // SAFETY: calls on an object of the main thread, with plain values.
         unsafe {
@@ -518,10 +518,10 @@ impl Film {
             if !order.plays {
                 self.player.pause();
                 #[cfg(target_os = "ios")]
-                self.sound.is(None);
+                self.sound.set_heard(None);
             } else if self.is_at_its_end() {
                 // A start there is one from the beginning, which the contract asks for as a seek.
-                self.stands_at_its_end();
+                self.report_end();
             } else if self.player.rate().to_bits() != speed.to_bits() {
                 self.player.setRate(speed);
             }
@@ -557,7 +557,7 @@ impl Film {
     }
 
     /// Fills `size` logical pixels of the view the layer is in, at once.
-    fn fills(&self, size: Size<f64>) {
+    fn resize_layer(&self, size: Size<f64>) {
         // Core Animation ends the application for a size that is no number.
         if !(size.width.is_finite() && size.height.is_finite()) {
             return;
@@ -594,7 +594,7 @@ impl EngineVideo for Player {
         let Some(film) = &self.0 else { return };
         film.order.set(*order);
         let before = film.control();
-        film.obeys();
+        film.apply_order();
         let now = film.control();
         // Where the player does already what is asked, nothing changes and nobody says so.
         if before != now || film.is_at_its_end() {
@@ -622,13 +622,13 @@ impl EngineVideo for Player {
         let had_ended = film.is_near_its_end(NEAR);
         film.go(Some(seek), to, how);
         if had_ended && film.order.get().plays {
-            film.obeys();
+            film.apply_order();
         }
     }
 
     fn look(&self) {
         if let Some(film) = &self.0 {
-            film.tells_its_clock();
+            film.report_clock();
         }
     }
 
@@ -649,14 +649,14 @@ impl EngineVideo for Player {
             film.end.lost("the window has no place for the picture");
             return;
         };
-        film.fills(place.size);
+        film.resize_layer(place.size);
         into.addSublayer(&film.layer);
         film.is_placed.set(true);
     }
 
     fn resized(&self, size: Size<f64>, _scale: f64) {
         if let Some(film) = &self.0 {
-            film.fills(size);
+            film.resize_layer(size);
         }
     }
 }

@@ -895,7 +895,7 @@ impl DragOwner {
             } => {
                 let id = offer.id();
                 self.admit_offer(presentation, offer, allowed);
-                self.moves_over(presentation, id);
+                self.on_move_over(presentation, id);
                 if let Some(position) = position {
                     self.update_incoming(
                         presentation,
@@ -919,7 +919,7 @@ impl DragOwner {
                         incoming.os_allowed = allowed;
                     }
                 }
-                self.moves_over(presentation, id);
+                self.on_move_over(presentation, id);
                 self.update_incoming(presentation, id, Offset::new(position.x, position.y), hit);
             }
             DragDropEvent::Dropped {
@@ -952,7 +952,7 @@ impl DragOwner {
                                 })
                     };
                     if !skip_update {
-                        self.moves_over(presentation, id);
+                        self.on_move_over(presentation, id);
                         failure.invoke(|| {
                             self.update_incoming(presentation, id, drop_pos, hit);
                         });
@@ -1005,7 +1005,7 @@ impl DragOwner {
             } => {
                 let id = offer.id();
                 self.admit_offer(presentation, offer, allowed);
-                self.moves_over(presentation, id);
+                self.on_move_over(presentation, id);
                 (id, None, position)
             }
             DragDropEvent::Moved {
@@ -1013,7 +1013,7 @@ impl DragOwner {
                 allowed,
                 position,
             } => {
-                self.moves_over(presentation, id);
+                self.on_move_over(presentation, id);
                 (id, Some(allowed), Some(position))
             }
             DragDropEvent::Dropped { id, action, .. } => {
@@ -1241,7 +1241,7 @@ impl DragOwner {
     }
 
     /// The OS says that the drag of offer `id` is over `presentation`'s window.
-    fn moves_over(&self, presentation: PresentationId, id: DataTransferId) {
+    fn on_move_over(&self, presentation: PresentationId, id: DataTransferId) {
         let mut state = self.shared.borrow_mut();
         if let Some(offer) = state.offer_mut(id)
             && !offer.record.requests.has_dropped()

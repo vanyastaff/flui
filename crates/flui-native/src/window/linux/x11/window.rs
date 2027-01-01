@@ -1291,7 +1291,7 @@ impl X11Window {
         let current = self.mode_now();
         self.expect_mode(mode);
         self.hold_the_size_of_the_mode();
-        self.is_mapped_in_mode_instead(mode);
+        self.set_pending_mode(mode);
         let minimized = current == WindowMode::Minimized;
         match mode {
             WindowMode::Minimized => self.send_to_root(ClientMessageEvent::new(
@@ -1480,7 +1480,7 @@ impl X11Window {
             || modes.contains(&Some(WindowMode::Fullscreen));
         if !self.unmapped() && covers {
             self.expect_mode(WindowMode::Normal);
-            self.is_mapped_in_mode_instead(WindowMode::Normal);
+            self.set_pending_mode(WindowMode::Normal);
             let states = self.atoms.states;
             self.send_state(StateAction::Remove, states.fullscreen, 0);
             self.send_state(

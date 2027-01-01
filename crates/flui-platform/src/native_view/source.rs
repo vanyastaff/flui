@@ -157,7 +157,7 @@ pub trait MountedNativeView: 'static {
 /// |---|---|
 /// | the Web | `web_sys::HtmlElement`, which holds the view's element |
 /// | macOS | `objc2::rc::Retained<objc2_app_kit::NSView>`, whose `subviews` the view is one of; it counts from its top left. Tab leaves it past the first and the last of what accepts the keyboard in it, unless the source gives those neighbours of its own |
-/// | iOS | `objc2::rc::Retained<objc2_ui_kit::UIView>`, whose `subviews` the view is one of. The source tells that Tab leaves it ([`NativeViewEvents::leaves`]) |
+/// | iOS | `objc2::rc::Retained<objc2_ui_kit::UIView>`, whose `subviews` the view is one of. The source tells that Tab leaves it ([`NativeViewEvents::left`]) |
 /// | Windows | `(HWND, IDCompositionDevice, IDCompositionVisual)` of the `windows` crate: the view goes on the visual, which counts in logical pixels, so one that draws device pixels scales it by `1.0 / scale`. The host commits the device after each call of the source; what changes between is the source's to commit, and so is a device of its own whose visual it adds, once that is added. FLUI's window is the parent of whatever window the view has for the keyboard, and the source tells when that gets it ([`NativeViewEvents::focused`]) |
 /// | headless | nothing |
 #[derive(Clone)]
@@ -238,7 +238,7 @@ impl NativeViewEvents {
 
     /// The user leaves the view by the keyboard past `side`, and the page's traversal goes on from
     /// there.
-    pub fn leaves(&self, side: FocusSide) {
+    pub fn left(&self, side: FocusSide) {
         (self.0)(NativeViewReport::Leaves(side));
     }
 }

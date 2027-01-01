@@ -1,7 +1,7 @@
 # flui-testing
 
 **Test support for FLUI**: a headless host that pumps the product frame
-transaction, the widget test harness built on it, virtual-clock gesture
+transaction, the scenario tester of applications and widgets built on it, virtual-clock gesture
 replay, and accessibility queries.
 
 `HeadlessHost` hosts a `UiRuntime` the way a runner does, over a headless
@@ -9,9 +9,9 @@ window and frame sink, and drives every frame through `UiRuntime::pump` on a
 virtual `ManualClock`: the UI runtime's frame time, its gesture-arena deadlines
 (long-press, double-tap windows) and its produce gate all read that one
 clock, so time-based behavior is tested deterministically — no real timers,
-no flaky sleeps. `flui_testing::widgets` (`lay_out`, `harness::mount`) mounts
-a widget tree in one and exposes geometry, layer and element probes plus
-synthetic pointer input.
+no flaky sleeps. `flui_testing::scenario::Tester` mounts a widget tree in one,
+finds, acts and expects by what the window announces, and reads what a frame
+laid out and painted.
 
 Part of the [FLUI](https://github.com/vanyastaff/flui) workspace — pre-release,
 consumed by path (not published to crates.io). It sits above the frame runtime
@@ -19,10 +19,10 @@ consumed by path (not published to crates.io). It sits above the frame runtime
 use `flui-app`'s real event loop; tests pump the same UI runtime here.
 
 ```rust,ignore
-let mut laid = lay_out(GestureDetector::new().on_long_press(..).child(..), tight(100.0, 100.0));
-laid.dispatch_pointer_down(50.0, 50.0);
-laid.pump_for(Duration::from_millis(600)); // advance exactly 600ms of virtual time
-assert!(long_press_fired.load(Ordering::SeqCst));
+let mut t = Tester::mount(Semantics::new().label("Hold").child(GestureDetector::new().on_long_press(..)));
+t.long_press(&find::text("Hold")); // held past the deadline, on the window's virtual clock
+t.expect(&find::text("Held"), matcher::exists());
+t.finish(); // audits the last frame
 ```
 
 ## Scope
@@ -41,10 +41,8 @@ Implemented:
   rules of `audit.screen` (`expect_finding` names one the last frame breaks on purpose).
   `explain` and `explain_against` say how far a content is off a centre, how large the gaps
   beside an element are, and which padding, alignment or spacing did it (ADR-0582).
-- **The widget harness** (`widgets`) — `lay_out`/`LaidOut` for geometry,
-  layers and semantics, `harness::mount`/`Harness` for element-tree probes
-  and the IME session (`mount_with_ime`), `SignalProbe` for event-callback
-  writes. Every frame is the UI runtime's.
+- **Fixtures** (`fixture`): `Constrain` lays a child out under constraints the window does not
+  give, `SharedSignal` is a value the test writes, `SignalProbe` the signals an event callback writes.
 - **Independent cadences** — two presentations that need their own clocks
   are two hosts, each pumped on its own `ManualClock` (ADR-0083 §4).
 - **Deterministic input replay** (`replay`) — gestures scripted as data with
@@ -58,8 +56,7 @@ Implemented:
   counters, the test-only probes (render objects created, nodes hit-tested,
   paragraphs shaped) and the scene patch's cost, differenced across the frame;
   `Tester::measure` returns what a step asks of the heap and the same report
-  over its whole window. The counted perf scenarios, still on the
-  deprecated `LaidOut::pump_report`, live in `flui-widgets`' `perf` test target
+  over its whole window. The counted perf scenarios live in `flui-widgets`' `perf` test target
   (held to their baseline by `FLUI_PERF_BASELINE`; see docs/testing.md).
 
 This crate is the workspace's **test-support** package, not just one driver.
@@ -87,7 +84,7 @@ gesture deadlines; a zero-duration pump does not advance the virtual clock,
 and one pump is not a general guarantee that work has settled. Keep finite
 frame/time bounds when waiting for an observable condition.
 
-The harness checks product build, layout, paint recording, semantics assembly
+The host checks product build, layout, paint recording, semantics assembly
 and synthetic input on bundled fonts. Its sink records scenes without a GPU
 or native compositor, so recorded paint does not prove visible pixels or
 presentation. GPU readbacks need the engine tests; system-font fallback,

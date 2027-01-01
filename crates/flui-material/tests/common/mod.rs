@@ -1,7 +1,7 @@
 //! What the suites of this crate share beside the scenario tester: the German localizations and
 //! the end of a test whose control cannot be named yet.
 
-pub use flui_testing::widgets::{ProbeSignals, SignalProbe};
+pub use flui_testing::fixture::{ProbeSignals, SignalProbe};
 
 use flui_sdk::platform::Locale;
 use flui_sdk::view::{BoxedView, IntoView, ViewExt};

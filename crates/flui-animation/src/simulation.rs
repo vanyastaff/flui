@@ -808,9 +808,10 @@ impl SpringSimulation {
     /// The analytic trajectory used by interruptible motion, without the
     /// standalone simulation's final correction at its rest boundary.
     pub(crate) fn analytic_sample(&self, time: f64) -> (f64, f64) {
+        let (c, s) = self.propagator(time);
         (
-            saturate(self.end + self.displacement(time)),
-            saturate(self.velocity(time)),
+            saturate(self.end + (c * self.x0 + s * self.position_s)),
+            saturate(c * self.v0 - s * self.velocity_s),
         )
     }
 

@@ -411,9 +411,8 @@ of a dropped frame's retry take other drivers:
   `a_contained_frame_failure_is_raised_after_the_pump`,
   `a_repeating_frame_failure_backs_off_but_keeps_retrying`,
   `a_single_frame_failure_redraws_without_input`, `a_pointer_move_does_not_bypass_the_backoff`
-  and `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`, and `armed_tripwire` in
-  `crates/flui-testing/tests/runtime_driver.rs`, panic in the Scene segment through
-  `HeadlessHost::fail_frames_while` and `LaidOut::fail_frames_while`. The runtime marks a
+  and `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`, panics in the Scene segment
+  through `HeadlessHost::fail_frames_while`. The runtime marks a
   repaint before a dropped frame's retry, so each property of ADR-0258 §6 keeps a frame that
   drops on every attempt without a new mark. `the_runner_sleeps_until_the_failure_retry_deadline`
   (`crates/flui-app/tests/runner_close.rs`) drops its frame through `panics_once_under`, a

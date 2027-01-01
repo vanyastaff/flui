@@ -89,9 +89,13 @@ impl ParagraphLayout {
     /// Where a line that stands `indent` in and shows `width` starts in the paragraph's box: where
     /// Parley's alignment puts a line as wide that ends hard, which no justified text stretches.
     pub(super) fn line_start(&self, indent: f32, width: f32) -> f32 {
-        let rtl = self.shaping.is_rtl();
         // Subtracted in the order Parley does, which rounds alike.
-        let free = self.alignment_width - indent - width;
+        self.start_of_free(self.alignment_width - indent - width)
+    }
+
+    /// Where a line that leaves `free` of the box starts in it.
+    pub(super) fn start_of_free(&self, free: f32) -> f32 {
+        let rtl = self.shaping.is_rtl();
         match self.alignment {
             _ if free <= 0.0 => {
                 if rtl {
