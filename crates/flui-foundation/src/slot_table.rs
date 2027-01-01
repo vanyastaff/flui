@@ -16,7 +16,7 @@
 
 use std::marker::PhantomData;
 
-use crate::id::{ElementId, GenDomain, GenId};
+use crate::id::{GenDomain, GenId};
 
 /// A generational key whose slot index can address a dense side table.
 ///
@@ -28,13 +28,6 @@ pub trait SlotKey: Copy + Eq {
 }
 
 impl<T: GenDomain> SlotKey for GenId<T> {
-    #[inline]
-    fn slot(self) -> usize {
-        self.index() as usize
-    }
-}
-
-impl SlotKey for ElementId {
     #[inline]
     fn slot(self) -> usize {
         self.index() as usize
@@ -356,6 +349,19 @@ impl<K: SlotKey> SlotSet<K> {
             self.index.remove_all(self.keys.iter().copied());
         }
         self.keys.clear();
+    }
+
+    /// Gives back the room past the members still in the set, and any spare
+    /// capacity (memory pressure). When the remaining members fit within the
+    /// linear scan limit, drops the dense slot index altogether and returns to
+    /// linear mode until the set crosses that limit again.
+    pub fn shrink(&mut self) {
+        self.keys.shrink_to_fit();
+        if self.keys.len() <= SLOT_SET_LINEAR_LIMIT {
+            self.index = SlotIndex::default();
+        } else {
+            self.index.shrink();
+        }
     }
 }
 
