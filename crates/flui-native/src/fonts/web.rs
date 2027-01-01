@@ -101,7 +101,7 @@ fn may_be_in_colour(glyph: &HostGlyph<'_>) -> bool {
 
 /// The blocks that hold the characters with an emoji form, but digits and letters.
 fn is_a_symbol(character: char) -> bool {
-    matches!(u32::from(character), 0x203c | 0x2049 | 0x2100..=0x2bff | 0x3030 | 0x303d | 0x3297 | 0x3299 | 0x1f000..)
+    matches!(u32::from(character), 0x203c | 0x2049 | 0x2100..=0x2bff | 0x3030 | 0x303d | 0x3297 | 0x3299 | 0x1f000..=0x1faff)
 }
 
 impl GlyphCanvas {
@@ -219,9 +219,7 @@ impl GlyphCanvas {
     /// Whether the browser draws `glyph` in colours of its own.
     fn is_in_colour(&mut self, glyph: &HostGlyph<'_>) -> Option<bool> {
         const ASKED_AT: f32 = 32.0;
-        self.context.set_fill_style_str("#f0f");
-        let drawn = self.pixels_of(glyph, ASKED_AT, 0.0, 0);
-        self.context.set_fill_style_str("#000");
+        let drawn = self.pixels_of(glyph, "#f0f", ASKED_AT, 0.0, 0);
         let drawn = drawn?;
         let (texels, _) = drawn.pixels.as_chunks::<4>();
         let is_another = |[red, green, blue, alpha]: &[u8; 4]| {
@@ -243,7 +241,7 @@ impl GlyphCanvas {
             width,
             height,
             pixels,
-        } = self.pixels_of(glyph, size, offset, skew_degrees)?;
+        } = self.pixels_of(glyph, "#000", size, offset, skew_degrees)?;
         let (content, texels) = if glyph.in_colour {
             (GlyphContent::Color, pixels)
         } else {
@@ -257,6 +255,7 @@ impl GlyphCanvas {
     fn pixels_of(
         &mut self,
         glyph: &HostGlyph<'_>,
+        colour: &str,
         size: f32,
         offset: f64,
         skew_degrees: i8,
@@ -288,7 +287,8 @@ impl GlyphCanvas {
         let (width, height) = (whole(right - left)?, whole(above + below)?);
         let (bearing, top) = (signed(left)?, signed(above)?);
         self.grow_to(width, height);
-        // Grown, the canvas has forgotten the font.
+        // Grown, the canvas has forgotten its font and its colour.
+        self.context.set_fill_style_str(colour);
         self.choose(glyph.style, size);
         let context = &self.context;
         context.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));

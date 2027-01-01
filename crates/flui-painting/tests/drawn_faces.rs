@@ -2,6 +2,7 @@
 //! glyphs the host is asked for.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::TextDirection;
 #[expect(
@@ -23,6 +24,8 @@ use flui_painting::{FontCollection, TextContext, TextPainter};
 struct Host {
     measured: CrossThreadMutex<Vec<String>>,
     drawn: CrossThreadMutex<Vec<String>>,
+    /// Whether it panics, as it is asked next.
+    fails: AtomicBool,
 }
 
 fn told(glyph: &HostGlyph<'_>) -> String {
@@ -44,6 +47,10 @@ fn is_coloured(glyph: &HostGlyph<'_>) -> bool {
 impl HostGlyphs for Host {
     fn measure(&self, glyph: &HostGlyph<'_>) -> Option<HostGlyphMetrics> {
         self.measured.lock().push(told(glyph));
+        assert!(!self.fails.swap(false, Ordering::Relaxed), "the host fails");
+        if glyph.cluster == "\u{10a00}" {
+            return None;
+        }
         let advance = glyph.cluster.len() as f32 / 10.0;
         Some(HostGlyphMetrics::new(advance, is_coloured(glyph)))
     }
@@ -65,6 +72,8 @@ struct Page {
     host: Arc<Host>,
 
     context: TextContext,
+    /// A second context of the same collection.
+    other: TextContext,
 }
 
 impl Page {
@@ -73,7 +82,12 @@ impl Page {
         let host = Arc::new(Host::default());
         fonts.set_host_glyphs(host.clone());
         let context = TextContext::new(&fonts);
-        Self { host, context }
+        let other = TextContext::new(&fonts);
+        Self {
+            host,
+            context,
+            other,
+        }
     }
 
     /// `text` at 10 px, laid out on one line, and what the host draws for its glyphs.
@@ -227,6 +241,12 @@ fn a_cluster_is_one_glyph_whatever_was_met_before() {
         (vec!["की न"], "नी", vec!["नी"]),
         (vec!["ಕ್ಕ", "ಷ"], "ಕ್ಷ", vec!["ಕ್ಷ"]),
         (vec!["ل", "اب"], "لا", vec!["لا"]),
+        // What the shaper puts a cluster together to changes as its face takes in the vowel.
+        (
+            vec!["ক\u{9c7}\u{9be}", "ো"],
+            "ক\u{9c7}\u{9be}",
+            vec!["ক\u{9c7}\u{9be}"],
+        ),
     ] {
         let mut page = Page::new();
         for one in before {
@@ -307,4 +327,52 @@ fn an_emoji_is_in_colour_where_the_host_draws_it_so() {
         let image = rasterizer.rasterize(key).expect("an image");
         assert_eq!(image.content() == GlyphContent::Color, in_colour, "{text}");
     }
+}
+
+/// A sign that is only seen to take a vowel away joins no letters: where a line ends after it, its letter is
+/// drawn with it.
+#[test]
+fn a_line_ends_between_the_syllables_of_a_word() {
+    let mut page = Page::new();
+    let (_, drawn) = page.glyphs("မြန်မာ", TextStyle::new());
+    assert_eq!(drawn, ["မြ", "န်", "မ", "ာ"]);
+    // One that joins has its parts too.
+    let (_, drawn) = page.glyphs("က္", TextStyle::new());
+    assert_eq!(drawn, ["က္"]);
+    let (_, drawn) = page.glyphs("က္က", TextStyle::new());
+    assert_eq!(drawn, ["က္က"]);
+    let (_, drawn) = page.glyphs("ක්ක ක්\u{200d}ක", TextStyle::new());
+    assert_eq!(drawn, ["ක්", "ක", "ක්\u{200d}ක"]);
+}
+
+/// Two contexts of one collection write one face: each has what the other met.
+#[test]
+fn contexts_of_one_collection_share_a_face() {
+    let mut page = Page::new();
+    for text in ["水か", "水あ", "あか水", "かあ"] {
+        let (_, drawn) = page.glyphs(text, TextStyle::new());
+        let each: Vec<String> = text.chars().map(String::from).collect();
+        assert_eq!(drawn, each);
+        std::mem::swap(&mut page.context, &mut page.other);
+    }
+}
+
+/// A host that fails is asked again by the next text, and one that has no answer is not.
+#[test]
+fn a_host_that_fails_is_asked_again() {
+    let mut page = Page::new();
+    page.host.fails.store(true, Ordering::Relaxed);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        page.laid_out("か", TextStyle::new(), f64::INFINITY)
+    }));
+    assert!(failed.is_err());
+    let (_, drawn) = page.glyphs("か", TextStyle::new());
+    assert_eq!(drawn, ["か"]);
+
+    page.host.measured.lock().clear();
+    for _ in 0..2 {
+        page.laid_out("\u{10a00}", TextStyle::new(), f64::INFINITY);
+    }
+    page.laid_out("\u{10a00} ", TextStyle::new(), f64::INFINITY);
+    assert_eq!(page.host.measured.lock().len(), 1);
 }

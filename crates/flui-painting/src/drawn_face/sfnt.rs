@@ -165,12 +165,17 @@ impl DrawnFace {
         self.substitute(met);
     }
 
-    /// Puts the glyphs of the clusters from `met` on in place of what the shaper makes of them without.
+    /// Puts the glyphs of the clusters from `met` on, or of all where a character came, in place of what the shaper makes of them without.
     ///
     /// A shaper takes some characters apart, puts others together and sorts marks before it looks for a
     /// ligature. So what a cluster is a ligature of is what the shaper itself makes of it in this face
-    /// without any.
+    /// without any. A character that came may be what it puts two others together to.
     fn substitute(&mut self, met: usize) {
+        let has_a_character = (self.clusters[met..].iter()).any(|(one, _)| !has_several(&one.text));
+        let met = if has_a_character { 0 } else { met };
+        if met == 0 {
+            self.substitutions = Substitutions::default();
+        }
         let plain = (self.clusters[met..]
             .iter()
             .any(|(cluster, _)| has_several(&cluster.text)))

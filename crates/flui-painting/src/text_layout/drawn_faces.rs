@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use icu_properties::props::{
-    CanonicalCombiningClass, DefaultIgnorableCodePoint, EmojiPresentation, GeneralCategory,
-    JoiningType, Script,
+    DefaultIgnorableCodePoint, EmojiPresentation, GeneralCategory, JoiningType, Script,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 use parley::fontique::{
@@ -83,8 +82,6 @@ struct Written {
     families: Vec<WrittenFamily>,
     /// How many clusters they hold.
     clusters: usize,
-    /// How many families were registered.
-    serial: u64,
 }
 
 /// What the faces of one family have in common.
@@ -100,6 +97,8 @@ struct WrittenFamily {
     weights: Vec<(DrawnFace, HostGlyphStyle, Blob<u8>)>,
     /// What the collection has it as.
     family: Option<FamilyId>,
+    /// Which of its two names that has.
+    is_second: bool,
 }
 
 /// What a context remembers of the clusters it met, so that a text it has seen the like of asks nobody.
@@ -164,7 +163,9 @@ impl DrawnFaces {
         } else {
             HostGlyphStyle::Text
         };
-        // The host is asked before the lock is taken: it is not FLUI's code.
+        // The host is asked before the lock is taken: it is not FLUI's code. Where it panics these are not seen,
+        // and the next text asks for them again.
+        let looked_at = std::mem::take(&mut seen.clusters[usize::from(is_bold)]);
         let mut by_group: Vec<(Group, Vec<DrawnCluster>)> = Vec::new();
         for one in with_their_characters(missing) {
             let at = by_group.iter().position(|(held, _)| *held == one.group);
@@ -197,6 +198,7 @@ impl DrawnFaces {
                 self.whole[at][usize::from(is_bold)].store(true, Ordering::Release);
             }
         }
+        seen.clusters[usize::from(is_bold)] = looked_at;
     }
 
     /// What of `text` has to be drawn by the host and was not seen before.
@@ -309,6 +311,7 @@ impl Written {
                 group,
                 weights: Vec::new(),
                 family: None,
+                is_second: false,
             });
             self.families.len() - 1
         });
@@ -336,10 +339,12 @@ impl Written {
         self.clusters += fresh.len();
         face.add(fresh);
         *file = Blob::new(Arc::new(face.file()));
-        self.serial += 1;
-        // No style names it: a font's own name holds no such character.
-        let name = format!("\u{0}drawn by the host {}", self.serial);
-        // A family of a new name, so that the earlier one answers until this one is in the lists.
+        // No style names it: a font's own name holds no such character. fontique forgets no name it was told, so
+        // a family has two, and takes them in turn.
+        family.is_second = !family.is_second;
+        let turn = u8::from(family.is_second);
+        let name = format!("\u{0}drawn by the host {at} {turn}");
+        // A family of another name, so that the earlier one answers until this one is in the lists.
         let mut registered_as = None;
         for (_, _, file) in &family.weights {
             let named = FontInfoOverride {
@@ -350,14 +355,10 @@ impl Written {
             registered_as = families.first().map(|(id, _)| *id);
         }
         let earlier = std::mem::replace(&mut family.family, registered_as);
-        let weights = family.weights.len();
         self.put_in_order(collection, registered);
         if let Some(earlier) = earlier {
-            for weight in [FontWeight::NORMAL, FontWeight::BOLD]
-                .iter()
-                .take(weights.max(2))
-            {
-                collection.unregister_font(earlier, FontWidth::NORMAL, FontStyle::Normal, *weight);
+            for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
+                collection.unregister_font(earlier, FontWidth::NORMAL, FontStyle::Normal, weight);
             }
         }
     }
@@ -394,17 +395,61 @@ fn drawn_as_one(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The signs that take the vowel of a letter away and join it to the next one. Those that are only seen, as the
+/// asat of Burmese, join nothing.
+const JOINING_VIRAMAS: &[char] = &[
+    '\u{94d}',
+    '\u{9cd}',
+    '\u{a4d}',
+    '\u{acd}',
+    '\u{b4d}',
+    TAMIL_VIRAMA,
+    '\u{c4d}',
+    '\u{ccd}',
+    '\u{d4d}',
+    SINHALA_VIRAMA,
+    '\u{1039}',
+    '\u{17d2}',
+    '\u{1a60}',
+    '\u{1b44}',
+    '\u{1bab}',
+    '\u{a806}',
+    '\u{a8c4}',
+    '\u{a9c0}',
+    '\u{aaf6}',
+    '\u{11046}',
+    '\u{110b9}',
+    '\u{11133}',
+    '\u{111c0}',
+    '\u{11235}',
+    '\u{1134d}',
+    '\u{11442}',
+    '\u{114c2}',
+    '\u{115bf}',
+    '\u{1163f}',
+    '\u{11839}',
+    '\u{1193e}',
+    '\u{119e0}',
+    '\u{11a47}',
+    '\u{11a99}',
+    '\u{11c3f}',
+    '\u{11d45}',
+    '\u{11d97}',
+];
+const TAMIL_VIRAMA: char = '\u{bcd}';
+const SINHALA_VIRAMA: char = '\u{dca}';
+
 /// Whether the letter `last` ends with and the one `next` starts with make a conjunct.
 fn joins_the_next(last: &str, next: &str) -> bool {
-    const TAMIL_VIRAMA: char = '\u{bcd}';
     let mut from_the_end = last.chars().rev().filter(|c| *c != '\u{200d}');
     let (Some(virama), Some(next_letter)) = (from_the_end.next(), next.chars().next()) else {
         return false;
     };
     if last.len() + next.len() > MAX_CLUSTER
         || last.ends_with('\u{200c}')
-        || CodePointMapData::<CanonicalCombiningClass>::new().get(virama)
-            != CanonicalCombiningClass::Virama
+        || !JOINING_VIRAMAS.contains(&virama)
+        // Sinhala joins two letters where the writer asks for it.
+        || virama == SINHALA_VIRAMA && !last.ends_with('\u{200d}')
     {
         return false;
     }
@@ -430,7 +475,8 @@ fn script_of(cluster: &str) -> Script {
         .unwrap_or(Script::Common)
 }
 
-/// `missing`, and before each cluster of several characters each of them, which the face needs on its own
+/// `missing`, and before each cluster of several characters what it falls apart into where a line ends in it:
+/// the clusters of Unicode and each character, which the face needs on its own
 /// too. Of one longer than a face holds there are only these.
 fn with_their_characters(missing: Vec<Missing>) -> Vec<Missing> {
     let mut all: Vec<Missing> = Vec::new();
@@ -440,6 +486,16 @@ fn with_their_characters(missing: Vec<Missing>) -> Vec<Missing> {
             for part in one.text.chars().flat_map(parts_of) {
                 all.push(Missing {
                     text: String::from(part).into(),
+                    group: one.group,
+                    alef: None,
+                });
+            }
+            let parts = graphemes(&one.text).map(|part| &one.text[part]);
+            for part in
+                parts.filter(|part| part.len() < one.text.len() && part.len() <= MAX_CLUSTER)
+            {
+                all.push(Missing {
+                    text: part.into(),
                     group: one.group,
                     alef: None,
                 });
@@ -589,4 +645,53 @@ fn a_face_draws(collection: &mut Collection, cluster: &str, is_emoji: bool) -> b
         (cluster.chars().filter(|c| !is_ignorable(*c))).all(has)
             && (!is_emoji || super::fallback_chain::has_colour_tables(face))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use parley::fontique::CollectionOptions;
+
+    use super::*;
+
+    struct AllAsWide;
+
+    impl HostGlyphs for AllAsWide {
+        fn measure(&self, _: &HostGlyph<'_>) -> Option<HostGlyphMetrics> {
+            Some(HostGlyphMetrics::new(1.0, false))
+        }
+
+        fn draw(
+            &self,
+            _: &HostGlyph<'_>,
+            _: f32,
+            _: f32,
+            _: i8,
+        ) -> Option<crate::glyphs::GlyphImage> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_face_that_grows_leaves_no_families_behind() {
+        let faces = DrawnFaces::default();
+        faces.set_host(Arc::new(AllAsWide));
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        let registered = RegisteredFaces::default();
+        let mut seen = SeenClusters::default();
+        for letter in 'あ'..='ん' {
+            let text = letter.to_string();
+            faces.cover(&text, false, &mut seen, 0, &mut collection, &registered);
+        }
+        let families: Vec<FamilyId> = collection.family_ids().collect();
+        assert_eq!(families.len(), 2);
+        let mut of_each = |id| {
+            collection
+                .family(id)
+                .map_or(0, |family| family.fonts().len())
+        };
+        assert_eq!(families.into_iter().map(&mut of_each).sum::<usize>(), 1);
+    }
 }

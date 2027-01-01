@@ -291,7 +291,7 @@ impl FontCollection {
         let font_bytes: Cow<'static, [u8]> = font_bytes.into();
         let blob = parley::fontique::Blob::new(Arc::new(font_bytes));
         let font_bytes = blob.data();
-        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err() || !measures_a_family(&blob) {
+        if !is_registrable(&blob) {
             return Err(RegisterFontError);
         }
         let mut collection = self.0.collection.clone();
@@ -326,9 +326,8 @@ impl FontCollection {
     ///
     /// [`RegisterFontError`] if the collection finds no face in the bytes.
     pub fn check_font(font_bytes: &[u8]) -> Result<(), RegisterFontError> {
-        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err()
-            || !measures_a_family(&parley::fontique::Blob::new(Arc::new(font_bytes.to_vec())))
-        {
+        let blob = parley::fontique::Blob::new(Arc::new(font_bytes.to_vec()));
+        if !is_registrable(&blob) {
             return Err(RegisterFontError);
         }
         Ok(())
@@ -351,6 +350,21 @@ fn sets_latin_text(font_bytes: &[u8], index: u32) -> bool {
         };
         maps(' ') && ('A'..='Z').chain('a'..='z').any(maps)
     })
+}
+
+/// Whether `blob` is a font file an application may register: one with a family, and none that says it is a face
+/// FLUI wrote, which would be drawn by the host in place of that face (ADR-0644 §1).
+fn is_registrable(blob: &parley::fontique::Blob<u8>) -> bool {
+    let of_flui = ::skrifa::Tag::new(&crate::drawn_face::table::TAG);
+    let Ok(file) = ::skrifa::raw::FileRef::new(blob.data()) else {
+        return false;
+    };
+    let is_of_flui = |font: ::skrifa::FontRef<'_>| {
+        use ::skrifa::raw::TableProvider;
+
+        font.data_for_tag(of_flui).is_some()
+    };
+    !file.fonts().flatten().any(is_of_flui) && measures_a_family(blob)
 }
 
 /// Whether fontique finds a family in `blob`, asked of a scratch collection
@@ -441,5 +455,20 @@ impl fmt::Debug for FontCollection {
         f.debug_struct("FontCollection")
             .field("id", &Arc::as_ptr(&self.0))
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod drawn_face_tests {
+    use super::*;
+    use crate::drawn_face::DrawnFace;
+    use crate::glyphs::HostGlyphStyle;
+
+    #[test]
+    fn an_application_registers_no_face_of_the_host() {
+        let bytes = DrawnFace::new(HostGlyphStyle::Text, &[]).file();
+        let fonts = FontCollection::new();
+        assert!(FontCollection::check_font(&bytes).is_err());
+        assert!(fonts.register_font(bytes).is_err());
     }
 }

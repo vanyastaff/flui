@@ -172,8 +172,9 @@ fn of_a_page_from_right_to_left() -> BrowserGlyphs {
         .expect("a page");
     root.set_attribute("dir", "rtl").expect("it is set");
     let browser = BrowserGlyphs::new();
-    let measured = browser.measure(&HostGlyph::new("か", HostGlyphStyle::Text));
+    // Wider than a canvas is at first, in the one colour it is asked for though an emoji is looked for.
+    let measured = browser.measure(&HostGlyph::new("かかか", HostGlyphStyle::Emoji));
     root.remove_attribute("dir").expect("it is taken away");
-    assert!(measured.is_some());
+    assert!(!measured.expect("it is measured").in_colour);
     browser
 }

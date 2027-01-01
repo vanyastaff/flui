@@ -13,7 +13,8 @@
 
 ## Context and problem statement
 
-A page has no list of the fonts of its host, and no bytes of them. FLUI on the web shapes with the bundled Roboto
+Without asking its user, a page has no list of the fonts of its host and no bytes of them. FLUI on the web shapes with
+the bundled Roboto
 and with what the application registers, so a chat, a name or a search result in Chinese, Japanese, Korean, Arabic,
 Hindi or Thai is a row of boxes, and so is every emoji. The application cannot ship its way out of it: the text is
 the user's, and faces for all of it weigh tens of megabytes. The browser beside the canvas has every one of these
@@ -50,6 +51,8 @@ A **drawn face** is a font file with the tables the shaper reads (`cmap`, `hmtx`
 `name`, `OS/2`) and a table `FLdr` in place of outlines: for each glyph, the characters it stands for. It is built
 by `flui-painting` from the clusters of a text and the widths the host measured. Nothing else says that a glyph is
 the browser's: a rasterizer that holds the bytes knows what to draw, and one that has nobody to ask draws nothing.
+A file of an application that has this table is refused, as its number could be that of a face FLUI wrote. The numbers
+are those of one process.
 
 The glyph of a cluster of several characters (an emoji with a skin tone, a syllable of Devanagari) is a ligature of
 them in `GSUB`, so the caret and the selection treat it as they do a ligature of any face.
@@ -68,7 +71,8 @@ pub trait HostGlyphs: Send + Sync {
 
 A `HostGlyph` is a cluster, a style (text, bold text, emoji), whether the letters beside it join it, and, once it was
 measured, whether it has colours. The composition root of the web gives the same host to the font collection
-(`FontCollection::set_host_glyphs`) and to the engine (`GpuContext::set_host_glyphs`), which keeps it over the loss of its device. A host that answers
+(`FontCollection::set_host_glyphs`) and to the engine (`GpuContext::set_host_glyphs`), which keeps it over the loss of
+its device. A host that answers
 ADR-0271's question has none. Where a browser blurs what a canvas gives back, against tracking, or gives no canvas,
 it answers nothing, and the characters are boxes as they were.
 
@@ -95,32 +99,44 @@ file carries the number of its face (its lineage), and `FontRegistry` takes ever
 draws nothing again, and a text laid out before is still right. ADR-0416 §2 offers no removal, so that a glyph key
 never outlives its face; this keeps its reason, and the collection still offers none to its callers.
 
-Letters about a sign that takes a vowel away (a virama) are one cluster here where the script joins them, since a face
-of the browser may draw them as one; Unicode's clusters say so of some scripts alone.
+Letters about a sign that takes a vowel away (a virama) are one cluster here where the sign joins them, since a face
+of the browser may draw them as one; Unicode's clusters say so of some scripts alone. A sign that is only seen, as the
+asat of Burmese, joins nothing. What a cluster falls apart into where a line ends in it is written beside it.
 
-Drawn faces end the fallback order, after the host's, FLUI's tables' and the application's own.
+**What it costs.** A browser takes about 133 µs to measure a cluster it has not met and 41 µs to draw one. The file of
+a script is written anew for each text that brings something new to it: 84 µs at a hundred clusters of Devanagari,
+0.2 ms on the way to a thousand and 0.7 ms on the way to five thousand, in a development build on a desktop; a text
+with nothing new writes none. A text made to hold 20 000 clusters holds the first frame for some three seconds, once, and
+leaves later ones of the collection to boxes.
 
-A collection holds at most 20 000 such clusters, Han and Hangul apart; a text past that is drawn in boxes. Latin,
-Greek and Cyrillic letters are never asked for. The text comes without its language (ADR-0574), so the browser picks
+Drawn faces end the fallback order of a text, after the host's, FLUI's tables' and the application's own.
+An emoji comes to
+them after the faces that have it in colour, and before those that have it in one.
+
+A collection holds at most 20 000 such clusters, Han and Hangul apart; a text past that is drawn in boxes. Characters
+below U+0530, the letters of Latin, Greek and Cyrillic, are never asked for. The text comes without its language
+(ADR-0574), so the browser picks
 the forms of Han as it does for the page.
 
 ### §4 Arabic letters join
 
 A letter of Arabic has up to four glyphs, for its place in a word, and `GSUB` of the drawn face picks one (`fina`,
 `init`, `medi`, and `rlig` for lam with alef) as it does in any face. The host is told the sides on which the letter
-joins and draws it beside a stroke that joins (U+0640), cut off at the pen. A letter so measured adds up to the
+joins and draws it beside a stroke that joins (U+0640), cut off a pixel past the pen, so that no gap shows between
+letters; in a text that is half seen through, the two pixels they share are darker. A letter so measured adds up to the
 width of the word.
 
 ### §5 Pixels
 
-A glyph of a text is a coverage mask at its device size, and a distance field made from a larger mask where the
+A glyph of a text is a coverage mask at its device size, and a distance field made from a larger mask where the text
 is turned or scaled. A picture is a colour image at its device size, as one of an embedded strike is. Which of the two a
 glyph is, the browser says as it is measured: it is drawn in a colour no picture has and read back. An arrow or a
 heart is asked for in its form for text, and comes in colours where the browser has no other.
 
 ### Consequences
 
-- Good, because a page shows every script and emoji its browser shows, and the package grows by the code alone.
+- Good, because a page shows the characters and emoji of every script its browser has,
+  and the package grows by the code alone.
 - Good, because a test on any host lays out the same text by giving the trait fixed widths.
 - Bad, because what one cluster does to the next, kerning and the joining of scripts other than Arabic, is lost; a
   text in a serif or a monospaced family has the characters its face lacks from the one sans-serif of the browser.
