@@ -267,7 +267,16 @@ impl ContentView<'_> {
             tracing::trace!("Input event received after window delivery were dropped");
             return;
         };
-        match (input, self.context().keys.press()) {
+        let press = self.context().keys.press();
+        let composing = self.context().text.marked_range().is_some()
+            || press.as_ref().is_some_and(|p| p.composing);
+        let input = match input {
+            PlatformInput::Keyboard(key) if composing => PlatformInput::Keyboard(
+                key.with_composition(flui_platform::input::keyboard::ImeComposition::Active),
+            ),
+            other => other,
+        };
+        match (input, press) {
             (PlatformInput::Keyboard(key), Some(press)) if press.given(&key) => {
                 let view = self.view.retain();
                 let left = move || {

@@ -58,6 +58,23 @@ pub(crate) fn extract_key(
     }
     let text = typed_text(characters, ignoring_modifiers, control);
     if text.is_empty() {
+        // UIKit reports a hardware dead key with empty `characters` and its
+        // un-modified key character in `charactersIgnoringModifiers`. Exclude
+        // Control chords (e.g. Control+1), and treat alphanumeric base keys
+        // (e.g. Option+E on US layout) as `Key::Dead(None)` rather than
+        // reporting the base letter as a spacing accent.
+        if !control {
+            let mut chars = ignoring_modifiers.chars();
+            if let (Some(accent), None) = (chars.next(), chars.next())
+                && !accent.is_control()
+            {
+                return if accent.is_alphanumeric() {
+                    Key::Dead(None)
+                } else {
+                    Key::Dead(Some(accent))
+                };
+            }
+        }
         Key::Named(NamedKey::Unidentified)
     } else {
         Key::character(text)
@@ -189,7 +206,7 @@ fn goes_to_keyboard(event: &KeyEvent, modifier: bool, field: KeyboardField) -> b
         _ if event.modifiers.contains(Modifiers::META) => false,
         KeyboardField::Composing => true,
         KeyboardField::Served => match &event.key {
-            Key::Character(_) | Key::Named(NamedKey::Unidentified) => {
+            Key::Character(_) | Key::Dead(_) | Key::Named(NamedKey::Unidentified) => {
                 !event.modifiers.contains(Modifiers::CONTROL)
             }
             // A plain Enter comes back as `insertText:"\n"`, behind the letters
@@ -551,6 +568,7 @@ mod tests {
             (Key::character("´"), option, Keyboard, Keyboard),
             (Key::character(" "), plain, Keyboard, Keyboard),
             (named(NamedKey::Unidentified), option, Keyboard, Keyboard),
+            (Key::Dead(Some('`')), plain, Keyboard, Keyboard),
             (Key::character("a"), control, Window, Keyboard),
             (Key::character("c"), command, Window, Window),
             (named(NamedKey::Backspace), plain, Keyboard, Keyboard),
@@ -791,5 +809,31 @@ mod tests {
             let [press, _] = typing.typed(NamedKey::Enter, Code::Enter, EventTime::from_nanos(5));
             assert_eq!((press.state, press.code), (DOWN, Code::Enter));
         }
+    }
+
+    #[test]
+    fn dead_key_extracts_accent_when_characters_is_empty() {
+        assert_eq!(
+            extract_key(Code::Backquote, "", "`", false),
+            Key::Dead(Some('`'))
+        );
+        assert_eq!(
+            extract_key(Code::Quote, "", "\u{00b4}", false),
+            Key::Dead(Some('\u{00b4}'))
+        );
+        assert_eq!(
+            extract_key(Code::KeyE, "", "e", false),
+            Key::Dead(None),
+            "Option+letter dead key must not report base letter as spacing accent"
+        );
+        assert_eq!(
+            extract_key(Code::Digit1, "", "1", true),
+            Key::Named(NamedKey::Unidentified),
+            "Control chord with empty characters is not a dead key"
+        );
+        assert_eq!(
+            extract_key(Code::Unidentified, "", "", false),
+            Key::Named(NamedKey::Unidentified)
+        );
     }
 }
