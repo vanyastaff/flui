@@ -1453,6 +1453,12 @@ impl Default for BoundaryContent {
     }
 }
 
+/// An entry payload dropped by [`ContentBuilder::truncate_handing`].
+pub(crate) enum Truncated {
+    Chunk(Arc<Chunk>),
+    Effect(Effect),
+}
+
 /// A place in a content being built, taken by [`ContentBuilder::mark`] and spent by
 /// [`ContentBuilder::truncate`]: it is not `Copy`, so a content is not returned twice to one
 /// place.
@@ -1743,11 +1749,11 @@ impl ContentBuilder {
         self.truncate_handing(mark, drop);
     }
 
-    /// [`Self::truncate`], handing `dropped` each chunk it drops.
+    /// [`Self::truncate`], handing `dropped` each chunk and effect it drops.
     pub(crate) fn truncate_handing(
         &mut self,
         mark: ContentMark,
-        mut dropped: impl FnMut(Arc<Chunk>),
+        mut dropped: impl FnMut(Truncated),
     ) {
         assert!(
             self.open.len() == mark.open
@@ -1771,10 +1777,12 @@ impl ContentBuilder {
         );
         for entry in self.entries.drain(mark.entries..) {
             if let Entry::Chunk { chunk, .. } = entry {
-                dropped(chunk);
+                dropped(Truncated::Chunk(chunk));
             }
         }
-        self.layers.truncate(mark.layers);
+        self.layers.truncate_handing(mark.layers, |effect| {
+            dropped(Truncated::Effect(effect));
+        });
     }
 
     /// The content, with every open effect closed.

@@ -1280,14 +1280,19 @@ impl<S: BuildHasher> PathCache<S> {
         held.saturating_sub(self.held())
     }
 
+    /// Releases transient CPU tiling and meshing scratch while keeping live cached paths.
+    pub(crate) fn release_scratch(&mut self) {
+        self.tiler = PathTiler::default();
+        self.mesh_pages.release_scratch();
+    }
+
     /// Lets the room of an empty cache go.
     fn release(&mut self) {
         self.entries = HashTable::new();
         self.recency.release();
         self.pending_resident = Vec::new();
         self.ptr_index = rustc_hash::FxHashMap::default();
-        self.tiler = PathTiler::default();
-        self.mesh_pages.release_scratch();
+        self.release_scratch();
     }
 }
 
