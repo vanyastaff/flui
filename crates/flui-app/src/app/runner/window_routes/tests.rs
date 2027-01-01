@@ -759,6 +759,97 @@ fn window_routes_contract() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
+#[test]
+fn reentrant_input_state_surface_and_frame_drain_before_returning() {
+    let routes = WindowRoutes::new();
+
+    // Reentrant input during fast-path input dispatch drains before returning.
+    let inputs = Rc::new(RefCell::new(Vec::new()));
+    let inputs_log = Rc::clone(&inputs);
+    let routes_for_input = Rc::clone(&routes);
+    routes.route_input(move |_popup, input| {
+        let is_first = inputs_log.borrow().is_empty();
+        inputs_log.borrow_mut().push(input);
+        if is_first {
+            assert_eq!(
+                routes_for_input.input(PlatformInput::Ime(ImeEvent::Disabled)),
+                DispatchEventResult::DEFERRED
+            );
+        }
+        DispatchEventResult::resolved(false, true)
+    });
+    assert_eq!(
+        routes.input(PlatformInput::Ime(ImeEvent::Enabled)),
+        DispatchEventResult::resolved(false, true)
+    );
+    assert_eq!(
+        inputs.borrow().len(),
+        2,
+        "reentrant input must drain before outer input() returns"
+    );
+
+    // Reentrant state_changed drains before returning.
+    let states = Rc::new(Cell::new(0usize));
+    let states_count = Rc::clone(&states);
+    let routes_for_state = Rc::clone(&routes);
+    routes.route_state_changed(move || {
+        let n = states_count.get();
+        states_count.set(n + 1);
+        if n == 0 {
+            routes_for_state.state_changed();
+        }
+    });
+    routes.state_changed();
+    assert_eq!(
+        states.get(),
+        2,
+        "reentrant state_changed must drain before outer call returns"
+    );
+
+    // Reentrant surface_changed drains before returning.
+    let surfaces = Rc::new(RefCell::new(Vec::new()));
+    let surfaces_log = Rc::clone(&surfaces);
+    let routes_for_surface = Rc::clone(&routes);
+    routes.route_surface_changed(move |change| {
+        let is_first = surfaces_log.borrow().is_empty();
+        surfaces_log.borrow_mut().push(change);
+        if is_first {
+            routes_for_surface.surface_changed(SurfaceChange::Rebuild);
+        }
+    });
+    routes.surface_changed(SurfaceChange::Release);
+    assert_eq!(
+        *surfaces.borrow(),
+        vec![SurfaceChange::Release, SurfaceChange::Rebuild],
+        "reentrant surface_changed must drain before outer call returns"
+    );
+
+    // Reentrant frame_requested drains before returning.
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let frames_log = Rc::clone(&frames);
+    let routes_for_frame = Rc::clone(&routes);
+    routes.route_frame_requested(move |req| {
+        let is_first = frames_log.borrow().is_empty();
+        frames_log.borrow_mut().push(req.vsync);
+        if is_first {
+            assert_eq!(
+                routes_for_frame.frame_requested(FrameRequest::new(EventTime::from_nanos(20))),
+                FrameOutcome::Declined
+            );
+        }
+        FrameOutcome::Produced
+    });
+    assert_eq!(
+        routes.frame_requested(FrameRequest::new(EventTime::from_nanos(10))),
+        FrameOutcome::Produced
+    );
+    assert_eq!(
+        *frames.borrow(),
+        vec![EventTime::from_nanos(10), EventTime::from_nanos(20)],
+        "reentrant frame_requested must drain before outer call returns"
+    );
+}
+
 /// The runner paths that open a window, each in an application run on the
 /// headless platform. Input waits for its route only between a window's open
 /// and the end of the owner turn that installs it: once that turn is over

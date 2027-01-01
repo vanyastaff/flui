@@ -249,12 +249,15 @@ impl WindowRoutes {
         let handled = DispatchEventResult::resolved(false, true);
         contained(handled, "window input", || {
             // A set route that is not out for a call (the replay of what was
-            // held takes it out) hears the input now.
+            // held takes it out) hears the input now; any input that reentered
+            // while it ran is drained before returning.
             if self.held.borrow().inputs.is_empty() && self.input.is_set() {
-                return self
+                let result = self
                     .input
                     .call((popup, event))
                     .expect("BUG: a set input route is there for its call");
+                self.deliver_held_inputs();
+                return result;
             }
             // No route yet, or input still waiting for it: kept behind that,
             // and handed over now when the route is there to take it.
@@ -276,11 +279,21 @@ impl WindowRoutes {
         }
     }
 
-    /// Route the window's state changes; one owed from before is delivered.
+    /// Route the window's state changes; any owed from before or queued
+    /// reentrantly while draining are delivered.
     pub(crate) fn route_state_changed(&self, mut route: impl FnMut() + 'static) {
         self.state_changed.set(Box::new(move |()| route()));
-        if std::mem::take(&mut self.held.borrow_mut().state_changed) {
-            let _ = self.state_changed.call(());
+        self.deliver_held_state_changed();
+    }
+
+    fn deliver_held_state_changed(&self) {
+        while self.state_changed.is_set()
+            && std::mem::take(&mut self.held.borrow_mut().state_changed)
+        {
+            if self.state_changed.call(()).is_none() {
+                self.held.borrow_mut().state_changed = true;
+                break;
+            }
         }
     }
 
@@ -295,9 +308,18 @@ impl WindowRoutes {
         route: impl FnMut(FrameRequest) -> FrameOutcome + 'static,
     ) {
         self.frame_requested.set(Box::new(route));
-        let held = self.held.borrow_mut().frame.take();
-        if let Some(request) = held {
-            let _ = self.frame_requested.call(request);
+        self.deliver_held_frame_requested();
+    }
+
+    fn deliver_held_frame_requested(&self) {
+        while self.frame_requested.is_set() {
+            let Some(request) = self.held.borrow_mut().frame.take() else {
+                break;
+            };
+            if self.frame_requested.call(request).is_none() {
+                self.held.borrow_mut().frame = Some(request);
+                break;
+            }
         }
     }
 
@@ -345,9 +367,18 @@ impl WindowRoutes {
     /// Route the window's surface changes.
     pub(crate) fn route_surface_changed(&self, route: impl FnMut(SurfaceChange) + 'static) {
         self.surface_changed.set(Box::new(route));
-        let held = self.held.borrow_mut().surface.take();
-        if let Some(change) = held {
-            let _ = self.surface_changed.call(change);
+        self.deliver_held_surface_changed();
+    }
+
+    fn deliver_held_surface_changed(&self) {
+        while self.surface_changed.is_set() {
+            let Some(change) = self.held.borrow_mut().surface.take() else {
+                break;
+            };
+            if self.surface_changed.call(change).is_none() {
+                self.held.borrow_mut().surface = Some(change);
+                break;
+            }
         }
     }
 
@@ -512,7 +543,9 @@ impl WindowHandler for WindowRoutes {
         contained((), "window state", || {
             if self.state_changed.call(()).is_none() {
                 self.held.borrow_mut().state_changed = true;
+                return;
             }
+            self.deliver_held_state_changed();
         });
     }
 
@@ -522,6 +555,7 @@ impl WindowHandler for WindowRoutes {
         // for as any frame is (ADR-0258 §4).
         let ran = catch(|| {
             if let Some(outcome) = self.frame_requested.call(request) {
+                self.deliver_held_frame_requested();
                 return outcome;
             }
             // Answered with one frame once the route is set; nothing ran now.
@@ -566,7 +600,9 @@ impl WindowHandler for WindowRoutes {
         contained((), "window surface", || {
             if self.surface_changed.call(change).is_none() {
                 self.held.borrow_mut().surface = Some(change);
+                return;
             }
+            self.deliver_held_surface_changed();
         });
     }
 

@@ -539,7 +539,8 @@ fn withdraw_targets_since_retires_pointers_and_isolates_lanes_and_owners() {
                 .token();
             pres.withdraw_targets_since(mark);
             pres.invoke_pointer_route(route, &moved(1, Offset::new(12.0, 14.0)))
-                .expect("invoke route");
+                .expect("invoke route")
+                .resume();
         });
         assert_eq!(
             moves.get(),
