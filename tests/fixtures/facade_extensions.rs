@@ -8,8 +8,8 @@ use flui::rendering::{
     BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
     PaintContext, RenderBox, RenderUpdateImpact, Single,
 };
-use flui::testing::scenario::gesture::{Gesture, Pointer};
-use flui::testing::scenario::{Tester, find};
+use flui::testing::gesture::{Gesture, Pointer};
+use flui::testing::{Tester, find};
 use flui::view::{RenderObjectContext, RenderView};
 use flui::widgets::AnimatedBuilder;
 use std::cell::Cell;
@@ -1019,7 +1019,7 @@ impl ViewState<LifecycleProbe> for LifecycleProbeState {
 
 #[test]
 fn presentation_lifecycle_subscription_runs_through_the_facade() {
-    use flui::testing::scenario::Tester;
+    use flui::testing::Tester;
     use flui::view::{AppLifecycleState, CloseReason, LifecycleClosed};
     let view = LifecycleProbe {
         captured: Rc::default(),

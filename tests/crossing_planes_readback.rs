@@ -9,7 +9,7 @@ use flui::geometry::Matrix4;
 use flui::prelude::*;
 use flui::testing::frame::Seam;
 use flui::testing::golden::{self, Screenshot};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui::testing::{TestWindow, Tester, WindowSpec};
 
 const SIDE: u32 = 240;
 const GROUND: Color = Color::rgb(236, 239, 244);

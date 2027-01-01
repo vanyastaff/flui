@@ -7,8 +7,8 @@ uses the screen: find what they see, act on it, expect what they should see next
 
 ```rust
 use flui::prelude::*;
-use flui::testing::scenario::matcher::exists;
-use flui::testing::scenario::{Tester, find};
+use flui::testing::matcher::exists;
+use flui::testing::{Tester, find};
 
 # #[derive(Clone, StatefulView)]
 # struct CounterView;
@@ -67,7 +67,7 @@ differ from one graphics driver to another, so the pictures belong to the adapte
 `flui test --goldens` in CI, where that is a failure.
 
 The same scenario runs against the built application. Write it as a function over
-`scenario::Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
+`Connection`, list it once with `flui::testing::scenarios!`, which makes the headless test,
 and hand each to `Tester::attach(driver, spec)` over a `flui_driver::Driver` that launched the
 application: the steps go through its real window, and a window that is not the size the scenario
 was written for is refused before the first one.

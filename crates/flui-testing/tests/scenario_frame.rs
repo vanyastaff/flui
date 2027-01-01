@@ -2029,3 +2029,127 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
     );
     t.finish();
 }
+
+/// `draw_commands` lists the commands in paint order and places each in the window, across repaint
+/// boundaries: a row of a boundary, a plain painter and a boundary reads left to right, each
+/// swatch at its slot in the row.
+///
+/// Fails if the read walks the scene's layers in insertion order, where a boundary's content comes
+/// after its parent's and sibling boundaries come reversed.
+#[test]
+fn draw_commands_follow_paint_order_across_repaint_boundaries() {
+    use flui_widgets::RepaintBoundary;
+
+    let swatch = |shade: u8| {
+        CustomPaint::new()
+            .size(Size::new(10.0, 10.0))
+            .painter(Swatch(Color::rgb(shade, 0, 0)))
+    };
+    let mut t = Tester::mount(Center::new().child(group(
+        "row",
+        Row::new((
+            RepaintBoundary::new().child(swatch(1)),
+            swatch(2),
+            RepaintBoundary::new().child(swatch(3)),
+        )),
+    )));
+    let drawn = t
+        .frame()
+        .draw_commands(&find::id("row"))
+        .expect("the group is a render object's");
+    let painted: Vec<(Color, Matrix4)> = drawn
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some((paint.color, command.transform)),
+            _ => None,
+        })
+        .collect();
+    // The row fills the window's width and centres its 10 px height.
+    let top = (600.0 - 10.0) / 2.0;
+    assert_eq!(
+        painted,
+        [(1, 0.0), (2, 10.0), (3, 20.0)].map(|(shade, left)| (
+            Color::rgb(shade, 0, 0),
+            Matrix4::translation(left, top, 0.0)
+        ))
+    );
+    t.finish();
+}
+
+/// `draw_commands` reads a subtree larger than one inspection of the agent lists whole: six columns
+/// of a thousand render objects, each ending in a swatch, give all six swatches in paint order.
+#[test]
+fn draw_commands_read_a_large_subtree_whole() {
+    let column = |shade: u8| {
+        let mut children: Vec<_> = (0..1000)
+            .map(|_| SizedBox::new(1.0, 0.0).into_view().boxed())
+            .collect();
+        children.push(
+            CustomPaint::new()
+                .size(Size::new(1.0, 1.0))
+                .painter(Swatch(Color::rgb(shade, 0, 0)))
+                .into_view()
+                .boxed(),
+        );
+        Column::new(children).into_view().boxed()
+    };
+    let columns: Vec<_> = (1..=6).map(column).collect();
+    let mut t = Tester::mount(Center::new().child(group("many", Row::new(columns))));
+    let drawn = t
+        .frame()
+        .draw_commands(&find::id("many"))
+        .expect("the group is a render object's");
+    let expected: Vec<Color> = (1..=6).map(|shade| Color::rgb(shade, 0, 0)).collect();
+    assert_eq!(colors(&drawn), expected);
+    t.finish();
+}
+
+/// A painter's region of its own semantics, with a stable identifier.
+#[derive(Debug)]
+struct RegionPainter;
+
+impl CustomPainter for RegionPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        let canvas = ctx.canvas();
+        canvas.draw_rect(
+            Rect::from_origin_size(Point::ZERO, size),
+            &Paint::fill(Color::rgb(1, 0, 0)),
+        );
+    }
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+    fn semantics_regions(&self, size: Size) -> Vec<flui_semantics::SemanticsRegion> {
+        let mut config = flui_semantics::SemanticsConfiguration::new();
+        config.set_label("dot");
+        config.set_identifier("dot");
+        vec![flui_semantics::SemanticsRegion::new(
+            flui_semantics::SemanticsRegionKey(1),
+            Rect::from_origin_size(Point::ZERO, size),
+            config,
+        )]
+    }
+}
+
+/// `draw_commands` refuses a painter's authored region, which no render object forms: its drawing
+/// is the painter's, located by the painter.
+///
+/// Fails if the read decodes the region's identity as a render object's.
+#[test]
+fn draw_commands_refuse_an_authored_region() {
+    let mut t = Tester::mount(
+        Center::new().child(
+            CustomPaint::new()
+                .size(Size::new(10.0, 10.0))
+                .painter(RegionPainter),
+        ),
+    );
+    let refused = t.frame().draw_commands(&find::id("dot"));
+    assert!(
+        matches!(refused, Err(TestError::NoRenderObject { .. })),
+        "{refused:?}"
+    );
+    drop(refused);
+    t.finish();
+}

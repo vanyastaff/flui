@@ -4,8 +4,8 @@
 use flui::geometry::Rect;
 use flui::testing::LogicalPoint;
 use flui::painting::DrawOp;
-use flui::testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui::testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui::testing::gesture::{Gesture, Pointer, tap_at};
+use flui::testing::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 
 use crate::gui_bench::{self, BenchApp, CliError, Scenario, WINDOW};
 

@@ -43,7 +43,7 @@ fn app() -> MaterialApp {
     ))))
     .theme(brand_theme())
 }
-# use flui::testing::scenario::{Tester, find, matcher::exists};
+# use flui::testing::{Tester, find, matcher::exists};
 # let mut t = Tester::mount(app());
 # t.expect(&find::text(format!("Brand: {}", Color::rgb(0x00, 0x6A, 0x6A).to_hex())), exists());
 # t.expect(&find::text(format!("Danger: {}", ColorScheme::light().error.to_hex())), exists());

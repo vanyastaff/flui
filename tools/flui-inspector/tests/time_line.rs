@@ -7,9 +7,9 @@ use flui::geometry::Rect;
 use flui::services::system::dialog::{PickedFile, SaveLocation};
 use flui::services::system::testing::{ScriptedFileDialogs, ScriptedLauncher, ScriptedSystem};
 use flui::testing::LogicalPoint;
-use flui::testing::scenario::gesture::tap_at;
-use flui::testing::scenario::matcher::{checked, disabled, enabled, exists, focused, gone};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui::testing::gesture::tap_at;
+use flui::testing::matcher::{checked, disabled, enabled, exists, focused, gone};
+use flui::testing::{TestWindow, Tester, WindowSpec, find};
 use flui_inspector::SavedTimeLine;
 use tempfile::TempDir;
 

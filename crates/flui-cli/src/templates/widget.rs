@@ -70,7 +70,7 @@ impl StatelessView for Greeting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{Tester, find, matcher::exists};
+    use flui::testing::{Tester, find, matcher::exists};
 
     #[test]
     fn greeting_renders_its_name() {

@@ -7,7 +7,7 @@
 use flui::prelude::*;
 use flui::testing::frame::{CapturedRenderer, Seam};
 use flui::testing::golden::{self, Held};
-use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
+use flui::testing::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
 mod crossing_planes_readback;

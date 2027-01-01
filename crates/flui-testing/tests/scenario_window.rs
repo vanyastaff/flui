@@ -1296,3 +1296,144 @@ fn background_subscriber_panic_completes_transition_and_commits_state() {
     assert_eq!(events.borrow().as_slice(), [Hidden, Inactive, Resumed]);
     // Do not call `finish()`: the caught panic poisoned the tester's report.
 }
+
+/// A composition is marked in the field, its caret stands where the input method put it, and one
+/// with no caret hides the field's.
+#[test]
+fn a_composition_is_marked_and_its_caret_follows_the_input_method() {
+    use flui_testing::scenario::{InspectLevel, InspectValue};
+    use flui_widgets::{RawTextField, TextEditingController};
+
+    fn editable(t: &mut Tester, name: &str) -> Option<InspectValue> {
+        let reading = t.inspect_render_tree(InspectLevel::Debug);
+        let node = reading
+            .nodes
+            .iter()
+            .find(|node| node.kind == "RenderEditable")
+            .expect("the field has an editable render object");
+        node.fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| field.value.clone())
+    }
+
+    let controller = TextEditingController::with_text("Trip ");
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Input")
+            .identifier("ime-input")
+            .child(RawTextField::new(controller.clone())),
+    );
+    t.tap(&find::id("ime-input"));
+    t.press_keys(&["End"]);
+    t.compose("とう", Some(1));
+    assert_eq!(controller.composing_range(), Some(5..11));
+    assert_eq!(
+        editable(&mut t, "caret_byte_offset"),
+        Some(InspectValue::Uint(8)),
+        "the caret is one character into the composition"
+    );
+    assert_eq!(
+        editable(&mut t, "show_caret"),
+        Some(InspectValue::Bool(true))
+    );
+
+    t.compose("東京", None);
+    assert_eq!(
+        editable(&mut t, "show_caret"),
+        Some(InspectValue::Bool(false)),
+        "a composition without a caret hides it"
+    );
+
+    t.commit_composition("東京");
+    assert_eq!(controller.text(), "Trip 東京");
+    assert_eq!(controller.composing_range(), None);
+    t.finish();
+}
+
+/// A control inside a disabled group is not enabled, though its own node says nothing of it.
+#[test]
+fn a_control_disabled_through_an_ancestor_is_not_enabled() {
+    use flui_testing::scenario::matcher;
+    use flui_widgets::{RawButton, Text};
+
+    let mut t = Tester::mount(
+        Semantics::new()
+            .container(true)
+            .enabled(false)
+            .label("Group")
+            .child(RawButton::new(Text::new("Inside")).on_pressed(|_| {})),
+    );
+    t.expect(&find::button("Inside"), matcher::disabled());
+    drop(
+        t.try_expect(&find::button("Inside"), matcher::enabled())
+            .expect_err("the group disables it"),
+    );
+    t.finish();
+}
+
+/// An identifier that a published node carries too is explained only where the published node is
+/// not the one asked for.
+#[test]
+fn an_identifier_on_a_lifted_and_a_published_node_blames_the_lifted_one_alone() {
+    use flui_testing::scenario::matcher;
+    use flui_widgets::{Column, RawButton};
+
+    let lifted = |identifier: &str| Semantics::new().container(true).identifier(identifier);
+    let mut t = Tester::mount(Column::new((
+        RawButton::new(
+            lifted("save").child(
+                Semantics::new()
+                    .container(true)
+                    .label("Save")
+                    .child(SizedBox::new(40.0, 20.0)),
+            ),
+        )
+        .on_pressed(|_| {}),
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Group)
+            .identifier("legend")
+            .child(SizedBox::new(24.0, 16.0)),
+        lifted("legend").child(SizedBox::new(24.0, 16.0)),
+        // "save" outside the button too, which the read meets first.
+        lifted("save").child(SizedBox::new(24.0, 16.0)),
+    )));
+
+    let save = t.try_read(&find::id("save")).expect_err("a lifted node");
+    assert!(
+        save.to_string()
+            .contains("Give the identifier to the control"),
+        "the fix names the button the identifier is in: {save}"
+    );
+    drop(save);
+
+    // The target's own identifier is the likely reason even where a published node carries it.
+    let own = t
+        .try_read(&find::id("legend").within(find::button("Save")))
+        .expect_err("no legend in the button");
+    assert!(
+        matches!(&own, TestError::UnpublishedIdentifier { identifier, .. } if identifier == "legend"),
+        "{own:?}"
+    );
+    drop(own);
+
+    // The published node answers a read, and a failed expectation of it is its own.
+    let _ = t.read(&find::id("legend"));
+    let present = t
+        .try_expect(&find::id("legend"), matcher::gone())
+        .expect_err("it is shown");
+    assert!(
+        !matches!(present, TestError::UnpublishedIdentifier { .. }),
+        "{present:?}"
+    );
+    drop(present);
+
+    // A scope that a published node satisfies is not the reason a lookup misses.
+    let missed = t
+        .try_read(&find::button("Nope").within(find::id("legend")))
+        .expect_err("no such button");
+    assert!(matches!(missed, TestError::NotFound { .. }), "{missed:?}");
+    drop(missed);
+    t.finish();
+}

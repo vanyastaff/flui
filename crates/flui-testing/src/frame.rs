@@ -46,7 +46,6 @@ use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
-pub(crate) use flui_rendering::testing::frame::scene_commands;
 pub use flui_rendering::testing::frame::{DrawList, RenderGeometry, ShownCommand};
 
 pub(crate) use self::capture::CapturedImage;

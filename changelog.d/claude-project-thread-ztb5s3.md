@@ -10,20 +10,8 @@
   ones that do not open a window run. `cargo run --example notes --features material,images` puts the
   tutorial's list, pages and theme together in one window.
 - `flui::testing::Tester`, the application test API: `Tester::mount` mounts a view as `run_app`
-  does, `flui::testing::find` builds the driver's `Locator`s over the semantics tree, `tap`,
-  `long_press`, `drag` and `enter_text` act through the window's input path after the
-  actionability checks, and `Tester::expect(locator).to_exist()` (`to_be_gone`, `to_have_count`,
-  `to_have_name`, `to_have_value`, `to_be_checked`, `to_be_enabled`, `to_be_focused`) waits while
-  the application has a frame or work due and fails at once, with the window's outline, when it is
-  idle. Each action has a `try_` twin returning `TestError`.
-- `Tester::draw_commands(&locator)` reads the draw commands the located element painted in the
-  window's last submitted scene: its render object and every one below it, after the frames due
-  now, in paint order and each placed in the window, so a test checks what one `CustomPainter` or
-  render object drew beside others. A subtree larger than one inspection is read in several, and
-  a frame between those reads starts the read again unless two in a row find the same render
-  objects, as under a running animation. `try_draw_commands` refuses an authored
-  region (`TestError::NoRenderObject`) and a render object with more children than one inspection
-  lists (`TestError::TooManyChildren`) rather than return part of a drawing.
+  does, `flui::testing::find` names elements of the semantics tree, and `tap`, `long_press`, `drag`
+  and `type_text` act through the window's input path after the actionability checks.
 
 ### Changed
 
@@ -41,7 +29,7 @@
 - `flui::testing`'s old harnesses: `HeadlessBinding`, `BuildCapabilities`, `MountOptions`,
   `MountOwners`, `Mounted`, `GestureBinding`, `widgets`, `storage`, `replay`, `a11y` and
   `render_snapshot` are no longer reachable through the facade. Use `Tester`,
-  `flui::testing::find`, `Tester::inspect_render` and `Tester::draw_commands`; render objects keep
+  `flui::testing::find`, `Tester::inspect_render_tree` and `Tester::draw_commands`; render objects keep
   `flui::testing::rendering`.
 - `flui_testing::BuildCapabilities` and `MountOptions::with_capabilities`: a headless bootstrap always
   installs every build capability.
@@ -57,7 +45,7 @@
 
 - A text field that holds the focus no longer makes its window draw a frame on every vsync:
   its IME cursor-area loop rides the frames that run for other reasons, so an idle focused
-  field costs nothing and `Tester::pump_and_settle` settles after typing.
+  field costs nothing and `Tester::settle` settles after typing.
 - `HeadlessHost::pump` fails a frame whose semantics publication found an author error in any open
   window, as the widget harness's frames already did, so `Tester` and a bare host report it too.
 - A window hidden from `Resumed` passes through `Inactive` before `Hidden`, for its lifecycle

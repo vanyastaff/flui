@@ -15,7 +15,7 @@
   one turn: its input, the clock rate it set, the build status it drew, its perf span, its
   recordings and its subscriptions. A window's close ends its leases after each recording's
   `end` row and the `window.closed` event are in their streams.
-- **`flui-testing`**: `tester::Tester` and `scenario::Headless` hold the window's driver lease;
+- **`flui-testing`**: `scenario::Headless` holds the window's driver lease;
   `HeadlessHost::lease(&AgentWindow, ClientRole)` opens a lease for a test that asks a window
   directly.
 - **`flui-driver`**: a trace's recording names the window it was started on, and its stop names

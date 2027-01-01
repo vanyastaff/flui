@@ -71,6 +71,15 @@ impl CodegenOptions {
         self
     }
 
+    /// Where the names a scenario uses are: the root of the facade's `testing`, the module `scenario` of
+    /// `flui-testing` itself.
+    fn names_path(&self) -> String {
+        match self.kit.as_str() {
+            "flui_testing" => "flui_testing::scenario".to_owned(),
+            kit => kit.to_owned(),
+        }
+    }
+
     /// The packages the test is built with.
     fn needs(&self, uses: &Uses) -> String {
         let mut needs = match self.kit.split("::").next() {
@@ -377,7 +386,7 @@ fn write_scenario(
         of_the_driver.insert("call_by_name");
     }
     import(out, "flui_driver", &of_the_driver);
-    import(out, &format!("{kit}::scenario"), &of_the_kit);
+    import(out, &options.names_path(), &of_the_kit);
 
     let t = if body.iter().all(|line| line.starts_with("//")) {
         "_t"

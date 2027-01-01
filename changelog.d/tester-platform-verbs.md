@@ -1,6 +1,6 @@
 ### Added
 
-- `flui::testing::scenario`: a test tells the window what the system does with
+- `flui::testing`: a test tells the window what the system does with
   `TestPlatform::system_back`, `navigate`, `deliver` (one raw input event),
   `accessibility_listener` and `set_pointer_resampling`, and reads what the window asked of the
   system with `handles_back`, `keeps_screen_on` and `takes_text`. `TestWindow::keyboard` opens a

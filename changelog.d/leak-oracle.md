@@ -1,6 +1,6 @@
 ### Added
 
-- The end of a `flui::testing::scenario::Tester` test fails `left_behind` when the window's
+- The end of a `flui::testing::Tester` test fails `left_behind` when the window's
   element, render or semantics tree still holds a node once the root is unmounted, and names the
   tree and the count. A window hidden at the end runs no frame, so its semantics tree is not
   counted.

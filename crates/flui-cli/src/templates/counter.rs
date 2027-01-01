@@ -116,7 +116,7 @@ impl ViewState<CounterView> for CounterState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{Connection, Tester, WindowSpec, find, matcher::exists};
+    use flui::testing::{Connection, Tester, WindowSpec, find, matcher::exists};
 
     /// The root every scenario mounts.
     fn counter() -> CounterView {

@@ -6,7 +6,7 @@
 use flui::geometry::DevicePixelRatio;
 use flui::prelude::*;
 use flui::testing::golden;
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui::testing::{TestWindow, Tester, WindowSpec};
 use flui_showcase::{ScreenSize, hero, home, pulse, trips};
 
 /// Settles `view` in a window of `size` at `scale` device pixels per logical pixel, writes it to

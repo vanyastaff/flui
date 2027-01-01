@@ -13,12 +13,10 @@ use flui::platform::{Unsupported, UnsupportedReason};
 use flui::prelude::*;
 
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
-use flui::testing::scenario::AuditRule;
-use flui::testing::scenario::find::{Find, One};
-use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{
-    InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find,
-};
+use flui::testing::AuditRule;
+use flui::testing::find::{Find, One};
+use flui::testing::matcher::{exists, gone};
+use flui::testing::{InspectLevel, InspectValue, TestError, TestWindow, Tester, WindowSpec, find};
 use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};

@@ -30,10 +30,6 @@
     `Matches::truncated` is `Matches::omitted`; `MethodRow::verb` is `MethodRow::member` and
     `Event::kind` is `Event::name`.
   - The tier `session` is `control`.
-- **`flui-testing`**: the verbs of `flui_testing::tester::Tester` follow their methods:
-  `enter_text` and `try_enter_text` are `type_text` and `try_type_text`, `semantics` is
-  `snapshot`, `inspect_widgets` and `inspect_render` are `inspect_widget_tree` and
-  `inspect_render_tree`.
 - **`flui-cli`**: `flui mcp` calls the methods under their new names. Its seven tools keep their
   `flui_*` names until the tool list is generated from the method table
   ([ADR-0403](/docs/adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)

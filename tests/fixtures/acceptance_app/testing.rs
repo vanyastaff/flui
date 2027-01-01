@@ -19,8 +19,8 @@ use flui::interaction::FocusManager;
 use flui::interaction::{Modifiers, NamedKey};
 use flui::platform::ImeEvent;
 use flui::prelude::*;
-use flui::testing::scenario::gesture::Keys;
-use flui::testing::scenario::{
+use flui::testing::gesture::Keys;
+use flui::testing::{
     Find, Gesture, InspectLevel, InspectNode, InspectValue, Locator, MemoryStorage, Role,
     TestWindow, Tester, TextMatch, WindowSpec, find,
 };

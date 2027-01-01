@@ -28,6 +28,8 @@ mod a11y_query;
 mod activity_results;
 #[path = "agent_service.rs"]
 mod agent_service;
+#[path = "application_run.rs"]
+mod application_run;
 #[path = "async_driver.rs"]
 mod async_driver;
 #[path = "background_work.rs"]
@@ -135,12 +137,6 @@ mod self_rescheduling_local_post_frame;
 mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
-#[path = "tester.rs"]
-#[expect(
-    deprecated,
-    reason = "the deprecated tester's own suite, until ADR-0400 moves its cases to `scenario::Tester`"
-)]
-mod tester;
 #[path = "tester_scenario.rs"]
 mod tester_scenario;
 #[path = "tester_verbs.rs"]

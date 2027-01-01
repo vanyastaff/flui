@@ -3,22 +3,22 @@
 //! Enable `flui/testing` in a consumer's development dependency. The optional
 //! test driver is absent from ordinary application dependency graphs.
 //!
-//! [`scenario::Tester`] mounts an application as `run_app` does, on a manual
+//! [`Tester`] mounts an application as `run_app` does, on a manual
 //! clock, and drives it the way the driver and an agent do (ADR-0400):
-//! [`scenario::find`] builds the `Find`s it looks with, over the window's
+//! [`find`] builds the `Find`s it looks with, over the window's
 //! semantics tree, an action goes through the window's own input path, a
-//! read runs no frame, and [`scenario::Tester::expect`] waits while the
-//! application works for a [`scenario::matcher`] to hold. [`scenario::gesture`]
+//! read runs no frame, and [`Tester::expect`] waits while the
+//! application works for a [`matcher`] to hold. [`gesture`]
 //! builds multi-pointer, keyed and timed input that `Tester::perform` sends, and [`frame`]
 //! reads the presented frame in process, through types: a render object's
 //! geometry or field, the draw commands under an element, the layer outline.
-//! A `scenario::WindowSpec` fixes the window a test mounts in, and a
+//! A `WindowSpec` fixes the window a test mounts in, and a
 //! [`fixture::Constrain`] written around a view lays it out under constraints
 //! other than the window's.
 //!
 //! ```
 //! use flui::prelude::*;
-//! use flui::testing::scenario::{Tester, find, matcher::exists};
+//! use flui::testing::{Tester, find, matcher::exists};
 //!
 //! let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
 //! t.expect(&find::text("Hello"), exists());
@@ -26,28 +26,15 @@
 //!
 //! A test of the application itself, with its plugins, its windows and its end, attaches the same
 //! tester to an `app::AppRun`.
-//!
-//! The [`Tester`] and [`find`] at this module's root are the tester ADR-0400
-//! replaces, deprecated until their users move.
 
 pub use flui_platform::testing::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, WriteHold};
 pub use flui_testing::drop_ledger::{DropLedger, DropSentinel};
-pub use flui_testing::find;
 pub use flui_testing::fixture;
 pub use flui_testing::frame;
 pub use flui_testing::host::{DestructorPanicSeen, HostClock, PaintPanicSeen};
 pub use flui_testing::perf::Cost;
-pub use flui_testing::scenario;
+pub use flui_testing::scenario::*;
 pub use flui_testing::scenarios;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the old tester stays until its users move"
-)]
-pub use flui_testing::tester::{
-    Expectation, InspectField, InspectHandle, InspectNode, InspectReading, InspectValue, Locator,
-    LogicalPoint, LogicalRect, Match, Node, Pick, Place, Preorder, Role, StateFilter, TestError,
-    TestWindow, Tester, TextMatch, Tree,
-};
 
 /// A whole [`Application`](crate::Application) under test (ADR-0400 §1): run as
 /// `Application::run` runs it, on a platform with no display and a clock the test moves.
@@ -58,7 +45,7 @@ pub use flui_testing::tester::{
 /// use flui::Application;
 /// use flui::prelude::*;
 /// use flui::testing::app::AppRun;
-/// use flui::testing::scenario::{Tester, find, matcher::exists};
+/// use flui::testing::{Tester, find, matcher::exists};
 ///
 /// let run = AppRun::start(Application::new(), Center::new().child(Text::new("Hello")));
 /// let mut t = Tester::attach_any(run);
@@ -94,7 +81,7 @@ pub mod rendering {
 ///
 /// ```no_run
 /// use flui::prelude::*;
-/// use flui::testing::scenario::Tester;
+/// use flui::testing::Tester;
 ///
 /// let goldens = flui::testing::golden::goldens!();
 /// let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
@@ -106,7 +93,7 @@ pub mod rendering {
 /// frames are drawn on the adapter the file names where the machine has it, else on the one that
 /// draws in software (Mesa's lavapipe, Direct3D's WARP), or the only one there is.
 ///
-/// [`Settled::screenshot`](scenario::Settled::screenshot) draws the same frame for a page or
+/// [`Settled::screenshot`](Settled::screenshot) draws the same frame for a page or
 /// a document with [`Goldens::renderer`](golden::Goldens::renderer), and
 /// [`window_renderer`](golden::window_renderer) draws every frame of a test's window. Not on
 /// wasm32, where the browser's one thread cannot wait for the adapter.
@@ -161,19 +148,19 @@ pub mod golden {
     /// A renderer of a window, opened or refused.
     type Opened = Result<Box<dyn Present>, RasterizeError>;
 
-    /// What [`TestWindow::drawn_by`](super::scenario::TestWindow::drawn_by) takes to draw a
+    /// What [`TestWindow::drawn_by`](super::TestWindow::drawn_by) takes to draw a
     /// test's window by the engine: each call opens a renderer that has kept nothing, on one
     /// device, the machine's software adapter where it has one (ADR-0406 §5), and builds the
     /// pipelines its frames draw with.
     ///
     /// The window then keeps an image between its frames, and
-    /// [`Tester::recompute`](super::scenario::Tester::recompute) holds it to the scene drawn
+    /// [`Tester::recompute`](super::Tester::recompute) holds it to the scene drawn
     /// whole:
     ///
     /// ```no_run
     /// use flui::prelude::*;
     /// use flui::testing::golden;
-    /// use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+    /// use flui::testing::{TestWindow, Tester, WindowSpec};
     ///
     /// let renderer = golden::window_renderer().expect("this machine draws");
     /// let window = TestWindow::new(WindowSpec::new(160, 100)).drawn_by(renderer);
