@@ -6,7 +6,7 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::paint::{FilterQuality, TextureId};
 use flui_rendering::RenderResult;
 use flui_rendering::context::PaintContext;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Hooks, LayoutContext, Render, RenderConfig, Room};
 
 /// Draws an external texture's current frame over its whole box.
 ///
@@ -77,7 +77,7 @@ impl Render for RenderTexture {
 }
 
 impl BoxLayout for RenderTexture {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         Ok(room.fill(Size::ZERO))
     }
 }
