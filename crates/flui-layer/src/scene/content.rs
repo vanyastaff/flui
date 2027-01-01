@@ -1456,7 +1456,7 @@ impl Default for BoundaryContent {
 /// An entry payload dropped by [`ContentBuilder::truncate_handing`].
 pub(crate) enum Truncated {
     Chunk(Arc<Chunk>),
-    Effect(Effect),
+    Effect(EffectLayer),
 }
 
 /// A place in a content being built, taken by [`ContentBuilder::mark`] and spent by

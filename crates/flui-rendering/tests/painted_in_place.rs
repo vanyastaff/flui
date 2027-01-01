@@ -166,6 +166,47 @@ fn a_strip_that_reaches_farther_leaves_the_change_of_another_to_be_shown() {
     }
 }
 
+/// A strip that grew in a row whose own ink reaches as far has the row painted in place, and the
+/// window above it is not painted; the strip is painted once for it.
+#[test]
+fn a_strip_that_grows_within_the_ink_of_its_row_has_the_row_painted() {
+    let mut strips = Strips::default();
+    let row = drawn(|ctx| {
+        let back = Rect::from_ltrb(0.0, -40.0, 100.0, 60.0);
+        ctx.canvas().draw_rect(back, &Paint::fill(GREEN));
+        ctx.paint_child(0);
+        ctx.paint_child(1);
+    })
+    .child(strips.next())
+    .child(strips.next());
+    let root = box_node(open())
+        .label("window")
+        .child(row)
+        .child(strips.next());
+    let mut stage = Stage::of(root, strips);
+    let _ = stage.tree();
+    for (rise, color) in [(10.0, BLUE), (0.0, RED)] {
+        stage.set_rise(1, rise);
+        recolor(&mut stage, 1, color);
+        let before = stage.owner.probes();
+        assert_eq!(painted(&mut stage), 2, "the strip and its row");
+        let done = stage.owner.probes().since(before);
+        assert_eq!(done.parts_painted_in_place, 1);
+        assert_eq!(colors(&stage), [GREEN, RED, color, RED]);
+        assert!(!stage.owner.has_dirty_nodes());
+    }
+
+    // The row lies around both, so neither is widened to it alone.
+    stage.set_rise(1, 10.0);
+    recolor(&mut stage, 0, BLUE);
+    let before = stage.owner.probes();
+    let _ = painted(&mut stage);
+    let done = stage.owner.probes().since(before);
+    assert_eq!(done.parts_painted_in_place, 0);
+    assert_eq!(colors(&stage), [GREEN, BLUE, RED, RED]);
+    assert!(!stage.owner.has_dirty_nodes());
+}
+
 /// A strip that no longer shows through the clip, or comes to, is left out and brought in though it
 /// alone changed.
 #[test]

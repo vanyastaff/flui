@@ -187,7 +187,7 @@ impl PipelineOwner {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
         let lease = render_tree.lease();
-        let walk = QueryWalk::over(&lease);
+        let walk = QueryWalk::over(&lease, memo);
         let mut ctx = QueryPoisonContext::new(
             layout_poison,
             TextLender::new(

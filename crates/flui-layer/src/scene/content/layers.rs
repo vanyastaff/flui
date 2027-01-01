@@ -131,7 +131,7 @@ impl Layers {
 
     /// Drops every layer from `len` on, handing `dropped` each effect that
     /// would otherwise be dropped here (not shared with another content).
-    pub(super) fn truncate_handing(&mut self, len: usize, mut dropped: impl FnMut(Effect)) {
+    pub(super) fn truncate_handing(&mut self, len: usize, mut dropped: impl FnMut(EffectLayer)) {
         if self.blocks.is_empty() {
             for drawn in self.few.drain(len..) {
                 dropped(drawn.effect);

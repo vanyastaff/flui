@@ -40,6 +40,7 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod layout_from_origins;
 mod moved_space;
 mod own_moves;
 mod painted_in_place;

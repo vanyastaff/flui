@@ -62,7 +62,11 @@ bitflags! {
     /// Bit 18: LAYOUT_UNCOMMITTED
     /// Bit 19: PLACED_UNDER_TRANSFORM
     /// Bit 20: LAYOUT_PROVISIONAL
-    /// Bits 21-31: Reserved for future use
+    /// Bit 21: HOLDS_UNBUILT
+    /// Bit 22: LINE_READ
+    /// Bit 23: SIZED_AGAIN
+    /// Bit 24: ANSWER_TAKEN
+    /// Bits 25-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -224,6 +228,25 @@ bitflags! {
         /// it takes part in the provisional pass, and is laid out again once the box is
         /// (`ReadLine::Unbuilt`). The first layout with the child built clears it.
         const HOLDS_UNBUILT = 1 << 21;
+
+        /// A layout above this node took a line from it or through it, so the layout
+        /// rests on more than the size of the node. Stays for the life of the node: a reader that
+        /// ceased to read costs one layout of it for each change below.
+        const LINE_READ = 1 << 22;
+
+        /// An intrinsic or a dry question came to this node, by a layout above it or from outside. A kept
+        /// answer says so too, but one over a child that refused a dry layout is used and not kept, and a
+        /// layout that is given a kept one does not come to the nodes below.
+        /// Stays for the life of the node, as [`Self::LINE_READ`].
+        const ANSWER_TAKEN = 1 << 24;
+
+        /// The last layout of the parent laid this node out more than once. The node holds the last
+        /// answer alone, so the parent may rest on a size nobody can compare with.
+        /// A box below it that changed may keep its size in the room of the last layout and have another
+        /// in that of the first, so no layout ends below this node either.
+        ///
+        /// Written by the parent when its layout commits.
+        const SIZED_AGAIN = 1 << 23;
     }
 }
 

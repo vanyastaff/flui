@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_key_search_300]
-allocated_bytes = 5493646
-allocations = 34252
+allocated_bytes = 5504774
+allocations = 34275
 builds_run = 7020
 damage_full = 0
 damage_rects = 1
@@ -18,11 +18,11 @@ layers_produced = 84
 layers_reused = 314
 layout_passes = 2
 layout_roots = 2
-nodes_laid_out = 5783
+nodes_laid_out = 5761
 nodes_measured = 5605
 nodes_painted = 515
 paragraphs_shaped = 804
-reallocations = 1910
+reallocations = 1924
 render_objects_created = 5703
 scene_depth_updates = 0
 scene_nodes_visited = 3

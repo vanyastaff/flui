@@ -897,13 +897,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `hover_nav` is held: a viewport is a repaint boundary ([ADR-0441](adr/ADR-0441-a-viewport-is-a-repaint-boundary.md)), so the hover no longer walks the table's column, and `perf_scaling_hovering_a_navigation_item_costs_the_same_over_any_table` (`tests/perf/dashboard_flat.rs`) holds it at 300 and 3 000 rows with `Baselines::hold_scaling`.
 - Seven of the eight flat interactions ask the heap for the same at 300 and 3 000 rows (`hover_nav`, `hover_row`, `scroll_wheel`, `scroll_screen`, `key_type`, `click_compare` and `click_menu`), and `live_tick` for 51 bytes more at 3 000 rows than at 300. The instructions of all but `hover_nav` grow with the rows while every work counter stays equal, `key_type`'s the most and `click_menu`'s the least (the `instructions` lines of the same files), so they carry work no counter names; where those instructions go is not traced yet.
-- One box of a `Column` of N rows that changes its colour costs the same at 200 and at 3 000 rows, some 18 µs, since it is painted alone ([ADR-0642](adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)). One whose text changes marks its relayout boundary, so the column that holds the rows is laid out and walked again: 134 µs at 200 rows, 1.5 ms at 3 000. A layout that ends at the first render object whose size stays is not tried yet.
+- One box of a `Column` of N rows that changes its colour costs the same at 200 and at 3 000 rows, some 18 µs, since it is painted alone ([ADR-0642](adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)). One whose text changes and keeps its size costs 33 µs at 200 rows and 32 at 3 000: its layout ends at it ([ADR-0643](adr/ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md)). One whose size changes is laid out with the column that holds it.
 - Closed heap-growth sources (traced with `flui-testing/dhat`):
   - The frame arena's next chunk (3 670 016 bytes of each click's growth) is gone: `FrameArena::reset` sizes `next_chunk` from the second-largest recent peak instead of a single startup spike ([ADR-0328](adr/ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md)), and `ElementTree::synchronize_render_children` allocates `parent_slices` before `flat_children` so `flat_children` grows in place.
   - Sparse `SlotSet` side-table growth to a new highest slot (875 kB of `click_menu`'s growth and 302 kB of `click_compare`'s) is gone: `SlotSet` scans linearly up to 32 keys before allocating a dense `SlotIndex`.
   - A copy of a clean node's child list, 24 000 bytes of `key_type`'s growth, is gone: the layout walk copied the list of the 3 000-card feed column before it served the column's cached size, each keystroke, and now copies it only for a node it lays out.
   - A table as long as the render tree that each batch of child-list edits allocated and zeroed to record the parents it changed, about 229 kB a batch at 3 000 rows, is gone: the batch records them in a short list it reuses.
 - The entry closes when `click_compare`, `click_menu` and `key_type` hold `Baselines::hold_scaling` (equal heap, instructions within 5%) in a `perf_scaling_` scenario.
+
+### A box that changes below one sized twice may end its mark too low
+
+> **Environments:** all · **Who it hurts:** an application whose render object lays a child out in an open room and then in a fixed one, and takes its own size from the first: it keeps the old size when something two or more levels down changes · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A box is a relayout boundary by the last room it had. Where an ancestor sized the boxes between in an open room first, the box had another size there, which a mark that ends at it does not ask for again. The child sized twice itself is a boundary no more ([ADR-0643](adr/ADR-0643-a-layout-begins-at-the-changed-node-and-ends-where-a-size-stays.md) §2); one further down is.
+- The entry closes when a box laid out in the second of two rooms starts no boundary, held by a fixed tree in `crates/flui-rendering/tests/layout_from_origins.rs`.
 
 ### Accepted ADR sections not built yet
 
