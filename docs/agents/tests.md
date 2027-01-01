@@ -43,6 +43,11 @@ a defect rather than hold one, start from [instruments](instruments.md).
   expensive display server) are rows of a table test.** A crate's integration tests are
   modules of one `tests/main.rs`, one module per topic; the targets that stay apart are listed in
   [testing](../testing.md#test-conventions).
+- **Unit tests under `src/` belong in their own file (`mod tests;`) for new and touched modules,
+  and cover private internals alone.** Public-API tests live under `tests/`. A crate with no
+  private unit tests sets `[lib] test = false` so Cargo does not build its library a second time
+  for tests; `crates/flui-cli/tests/lib_test_guard.rs` rejects `#[cfg(test)]` or `#[test]` under
+  `src/` for any `[lib] test = false` crate.
 - **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,
   `Fake*`, `Scripted*`, `Recording*` or `Probe*` type live in a kit (ADR-0243).
 - **A `Red-check:` is a diff of one file** under its sentence, which
