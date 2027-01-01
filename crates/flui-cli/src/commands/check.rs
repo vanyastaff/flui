@@ -631,7 +631,6 @@ mod tests {
         open: std::collections::BTreeSet<WindowId>,
         /// The windows whose trees were read.
         trees: Vec<WindowId>,
-        reading_takes: Duration,
     }
 
     impl Asked for Scripted {
@@ -642,7 +641,6 @@ mod tests {
 
         fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
             self.trees.push(window);
-            std::thread::sleep(self.reading_takes);
             None
         }
 
@@ -658,10 +656,10 @@ mod tests {
     fn the_trees_of_the_screens_are_read_in_a_small_part_of_the_time() {
         let window = WindowId::nth(1).expect("a window");
         let mut app = Scripted::default();
-        app.reading_takes = Duration::from_millis(5);
         let mut seen = Seen::default();
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window]);
+        seen.reading = Duration::from_secs(1);
         seen.look(window, Some(after(1, "tap a", true)), &mut app);
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window], "too soon");
