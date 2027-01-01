@@ -23,7 +23,7 @@ use flui_foundation::panic::{FirstPanic, catch, discard_payload};
 use flui_foundation::read_scope::{
     FieldSet, ReadScope, ReadSignal, ReaderSink, ScopeRef, Signal, SignalError, SignalSlot,
 };
-use flui_foundation::{BuildPhaseGuard, ElementId};
+use flui_foundation::{BuildPhaseGuard, ElementId, ensure_stack};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -556,6 +556,11 @@ impl Reactive {
     ///
     /// [`SignalError::Reentrant`] when its own closure is what asks.
     pub(super) fn bring_up_to_date(&self, index: u32) -> Result<(), SignalError> {
+        // One level for each link of a chain of computed values, whose length is the application's.
+        ensure_stack(|| self.verify_or_run(index))
+    }
+
+    fn verify_or_run(&self, index: u32) -> Result<(), SignalError> {
         let mut from = Progress::default();
         loop {
             let step = self.inner.borrow_mut().computed.next_step(index, &mut from);

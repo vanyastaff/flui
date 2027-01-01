@@ -105,8 +105,9 @@ in 32 is rebuilt, and no table of keys exists.
 - Bad, because a computed value reads all its sources again at each change: 110 µs for 3000.
 - Bad, because a result that changed is one allocation.
 - Bad, because a run that fails in the drain runs once more in the build of its reader.
-- Bad, because reads nest on the stack: a chain of values, each first read through the next, uses
-  stack for each link. 1000 links are tested.
+- Bad, because reads nest on the stack: a chain of values, each first read through the next, takes
+  stack for each link. It grows from the heap (`flui_foundation::ensure_stack`; 10 000 links are
+  tested), except on wasm32, where the depth stays bounded by the stack there is.
 - Neutral, because a closure that reads something other than a source (a cell, the clock) is not
   told when that changes.
 

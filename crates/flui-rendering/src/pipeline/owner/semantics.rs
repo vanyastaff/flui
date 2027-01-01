@@ -23,7 +23,7 @@
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::work_track::WorkKind;
-use flui_foundation::{RenderId, TextDirection};
+use flui_foundation::{RenderId, TextDirection, ensure_stack};
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
@@ -36,10 +36,7 @@ use crate::{
     traits::SemanticsClip,
 };
 
-use super::{
-    PipelineOwner, paint_poison::PaintPoison, placement::popup_placement,
-    subtree_arena::ensure_stack,
-};
+use super::{PipelineOwner, paint_poison::PaintPoison, placement::popup_placement};
 
 #[cfg(any(test, feature = "testing"))]
 mod assembly_record;

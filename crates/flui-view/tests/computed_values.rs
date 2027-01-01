@@ -290,18 +290,19 @@ fn a_released_value_leaves_its_sources_and_drops_its_closure() {
 }
 
 #[test]
-fn a_long_chain_is_marked_and_worked_out() {
+fn a_long_chain_is_worked_out_past_the_stack_of_the_thread() {
+    const LINKS: u32 = 10_000;
     let graph = Graph::new();
     let first = graph.signals.signal(0_u32);
     let mut last: ReadSignal<u32> = first.into();
-    for _ in 0..1000 {
+    for _ in 0..LINKS {
         let before = last;
         last = graph.signals.computed(move |s| before.get(s) + 1);
     }
-    assert_eq!(graph.read(last), 1000);
+    assert_eq!(graph.read(last), LINKS);
 
     graph.set(first, 5);
-    assert_eq!(graph.read(last), 1005);
+    assert_eq!(graph.read(last), LINKS + 5);
 }
 
 /// Random graphs under random writes: each read gives what working everything out anew gives,

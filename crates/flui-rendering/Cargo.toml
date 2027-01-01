@@ -102,14 +102,6 @@ smallvec = { workspace = true }
 crossbeam-channel = { workspace = true } # Private bounded render-invalidation channel
 rustc-hash = { workspace = true }        # FxHashSet for layout cycle guard
 
-# Segmented-stack growth for the recursive pipeline walks (layout /
-# paint / hit-test / intrinsics). A ~1000-level chain overflows the
-# 1 MiB Windows main-thread stack without it; same discipline as
-# rustc's ensure_sufficient_stack. Not needed on wasm32 (no stack
-# switching there; the code falls back to plain recursion).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-stacker = "0.1"
-
 [[bench]]
 name = "layout"
 harness = false

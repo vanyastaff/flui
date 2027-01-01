@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::work_track::WorkKind;
+use flui_foundation::{RenderId, ensure_stack};
 use flui_layer::{EffectLayer, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -14,7 +14,7 @@ use crate::{
     pipeline::scheduler::PhaseKind,
 };
 
-use super::{PipelineOwner, subtree_arena::ensure_stack};
+use super::PipelineOwner;
 
 mod caught;
 mod child_blocks;
