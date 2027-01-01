@@ -322,8 +322,8 @@ impl MoveCoalescer {
     /// Yield every slot in key order; the map is empty before the caller
     /// retires any payload.
     pub(super) fn drain(&self) -> Vec<(MoveKey, PendingMoveState)> {
-        self.queued_count.set(0);
         let mut moves: Vec<_> = self.pending.take().into_iter().collect();
+        self.queued_count.set(0);
         moves.sort_short_by_key(|(key, _)| *key);
         moves
     }

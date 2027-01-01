@@ -488,12 +488,13 @@ impl MouseTrackerInner {
 
     /// Release every annotation no tracked source hovers.
     fn take_unheld(&mut self) -> Retired {
-        let unheld: SmallVec<[SurfaceRegion; 4]> = self
+        let mut unheld: SmallVec<[SurfaceRegion; 4]> = self
             .annotations
             .keys()
             .copied()
             .filter(|key| !self.is_held(*key))
             .collect();
+        unheld.sort_short();
         unheld
             .into_iter()
             .filter_map(|key| self.annotations.remove(&key))
@@ -756,12 +757,13 @@ impl MouseTracker {
             for state in inner.devices.values_mut() {
                 state.active_order.retain(|id| *id != region_id);
             }
-            let keys: SmallVec<[SurfaceRegion; 2]> = inner
+            let mut keys: SmallVec<[SurfaceRegion; 2]> = inner
                 .annotations
                 .keys()
                 .copied()
                 .filter(|(_, region)| *region == region_id)
                 .collect();
+            keys.sort_short();
             keys.into_iter()
                 .filter_map(|key| inner.annotations.remove(&key))
                 .collect()
@@ -1399,7 +1401,9 @@ impl MouseTracker {
         };
         let mut failure = crate::close::ClosePanic::for_close(mode, terminal);
         failure.retire(callback);
-        for annotation in annotations.into_values() {
+        let mut annotations: Vec<_> = annotations.into_iter().collect();
+        annotations.sort_short_by_key(|(key, _)| *key);
+        for (_, annotation) in annotations {
             failure.retire(annotation);
         }
         failure.finish();
