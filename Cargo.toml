@@ -615,6 +615,9 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 # Parley shaping and measurement (ADR-0416 §1).
 # No `system`: fontique's host scan reaches `windows`, which tier S forbids.
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
+# The shaper Parley shapes with, which letters of a style already set are given to (ADR-0637): the version
+# Parley builds, whose features it turns on.
+harfrust = { version = "0.16.1", default-features = false }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
 # the Parley layout (ADR-0416 §6): the copy Parley already builds and
 # marks its clusters with, so no second one. Its dictionaries are flui-painting's to turn on (ADR-0627).

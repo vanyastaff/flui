@@ -29,10 +29,7 @@ pub(super) fn trim_hard_breaks(text: &str, end: usize) -> usize {
 
 /// The alignment that places `spec`'s lines by the width of its box, or `None`
 /// when that width places none of them, whatever it is.
-pub(super) fn placing_alignment(
-    layout: &Layout<Unpainted>,
-    spec: &ParagraphSpec<'_>,
-) -> Option<Alignment> {
+pub(super) fn placing_alignment(is_rtl: bool, spec: &ParagraphSpec<'_>) -> Option<Alignment> {
     let alignment = match spec.text_align.resolve(spec.direction) {
         TextAlign::Left | TextAlign::Start => Alignment::Left,
         TextAlign::Right | TextAlign::End => Alignment::Right,
@@ -43,7 +40,7 @@ pub(super) fn placing_alignment(
     // aligned in (Parley's `alignment::align`), and the breaking that shaped it aligned it
     // to `Start`, which is `Left` there: breaking again would move nothing. The base
     // direction is the spec's, which `shape_spans` sets.
-    (alignment != Alignment::Left || layout.is_rtl()).then_some(alignment)
+    (alignment != Alignment::Left || is_rtl).then_some(alignment)
 }
 
 /// How long Parley may take a line of a layout broken at `width` but for those after the first

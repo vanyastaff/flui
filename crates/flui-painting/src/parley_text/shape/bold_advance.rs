@@ -4,9 +4,16 @@ use parley::Layout;
 use parley::layout::PositionedLayoutItem;
 use parley::setting::{FontFeature, Tag};
 
+use super::Unpainted;
+use super::display::{self, FaceTraits};
 use super::style_properties::{adjusted_weight, font_features};
-use super::{Unpainted, display};
 use crate::typography::{SharedText, TextStyle};
+
+/// What gives a run its common ligatures back that letter spacing has switched off.
+const LIGATURES_ON: [FontFeature; 2] = [
+    FontFeature::new(Tag::new(b"liga"), 1),
+    FontFeature::new(Tag::new(b"clig"), 1),
+];
 
 /// The advance a run painted with synthetic bold adds to each of its
 /// clusters over one span's share of it, set as that span's letter spacing.
@@ -41,10 +48,6 @@ pub(super) fn bold_advances(
     default: Option<&TextStyle>,
     adjustment: i32,
 ) -> Vec<BoldAdvance> {
-    const LIGATURES_ON: [FontFeature; 2] = [
-        FontFeature::new(Tag::new(b"liga"), 1),
-        FontFeature::new(Tag::new(b"clig"), 1),
-    ];
     let mut advances = Vec::new();
     for line in layout.lines() {
         for item in line.items() {
@@ -67,12 +70,11 @@ pub(super) fn bold_advances(
                 if requested.is_nan() || requested < crate::glyphs::Synthesis::BOLD_THRESHOLD {
                     continue;
                 }
-                let traits = *traits.get_or_insert_with(|| display::FaceTraits::of(run.font()));
-                let synthesis = display::synthesis_of(&run.synthesis(), requested, &traits);
-                let grown = synthesis.embolden_width(run.font_size());
-                if grown.is_nan() || grown <= 0.0 {
+                let traits = *traits.get_or_insert_with(|| FaceTraits::of(run.font()));
+                let size = run.font_size();
+                let Some(grown) = grown_by(&run.synthesis(), requested, &traits, size) else {
                     continue;
-                }
+                };
                 let authored = style
                     .and_then(TextStyle::letter_spacing)
                     .or_else(|| default.and_then(TextStyle::letter_spacing));
@@ -81,13 +83,11 @@ pub(super) fn bold_advances(
                     reason = "Parley's letter spacing is f32, as the span's own is pushed"
                 )]
                 let own = authored.unwrap_or(0.0) as f32;
-                // Parley's own test for spacing that switches the ligatures off.
-                let features = (own.abs() < f32::EPSILON).then(|| {
-                    let own_features = style
-                        .filter(|style| !style.font_features().is_empty())
-                        .or(default)
-                        .map_or_default(font_features);
-                    LIGATURES_ON.into_iter().chain(own_features).collect()
+                let features = is_no_spacing(own).then(|| {
+                    LIGATURES_ON
+                        .into_iter()
+                        .chain(named_features(style, default))
+                        .collect()
                 });
                 advances.push(BoldAdvance {
                     range,
@@ -114,4 +114,55 @@ pub(super) fn span_weight(
             .or_else(|| default.and_then(TextStyle::font_weight))
             .map_or(400.0, |weight| f32::from(weight.value()))
     })
+}
+
+/// How far synthetic bold of `requested` weight widens each letter set `size` large in the face of
+/// `traits`; `None` where it widens none.
+pub(super) fn grown_by(
+    synthesis: &parley::fontique::Synthesis,
+    requested: f32,
+    traits: &FaceTraits,
+    size: f32,
+) -> Option<f32> {
+    let is_bold = requested >= crate::glyphs::Synthesis::BOLD_THRESHOLD;
+    is_bold
+        .then(|| display::synthesis_of(synthesis, requested, traits).embolden_width(size))
+        .filter(|grown| *grown > 0.0)
+}
+
+/// Whether `spacing` is none to Parley, which switches the optional ligatures off under any other.
+fn is_no_spacing(spacing: f32) -> bool {
+    spacing.abs() < f32::EPSILON
+}
+
+/// The features a span styled `style` in a paragraph styled `default` names.
+fn named_features(style: Option<&TextStyle>, default: Option<&TextStyle>) -> Vec<FontFeature> {
+    style
+        .filter(|style| !style.font_features().is_empty())
+        .or(default)
+        .map_or_default(font_features)
+}
+
+/// The features Parley shapes that span with where its letters are set `authored` apart and
+/// synthetic bold has `grown` them: its own for the spacing, those of [`BoldAdvance::features`], and the
+/// span's.
+pub(super) fn features_under_spacing(
+    style: Option<&TextStyle>,
+    default: Option<&TextStyle>,
+    authored: f32,
+    grown: Option<f32>,
+) -> Vec<FontFeature> {
+    const LIGATURES_OFF: [FontFeature; 4] = [
+        FontFeature::new(Tag::new(b"liga"), 0),
+        FontFeature::new(Tag::new(b"clig"), 0),
+        FontFeature::new(Tag::new(b"dlig"), 0),
+        FontFeature::new(Tag::new(b"hlig"), 0),
+    ];
+    let is_spaced = !is_no_spacing(authored + grown.unwrap_or(0.0));
+    let off = LIGATURES_OFF.into_iter().filter(|_| is_spaced);
+    let of_bold = grown.is_some() && is_no_spacing(authored);
+    let on = LIGATURES_ON.into_iter().filter(|_| of_bold);
+    off.chain(on)
+        .chain(named_features(style, default))
+        .collect()
 }

@@ -58,6 +58,9 @@ pub struct TextContext {
     /// Paragraphs laid out before, by everything they were laid out from, at
     /// the collection's current generation (`parley_text::shape_cache`).
     pub(crate) shape_cache: crate::parley_text::ShapeCache,
+    /// The styles labels were set in, so that the next label in one has its letters shaped alone
+    /// (`parley_text::shape::prepared`).
+    pub(crate) prepared: crate::parley_text::PreparedStyles,
     /// How many times this context has shaped spans, a paragraph its cache
     /// held not counted; read by tests through `testing::text_context_shapings`.
     #[cfg(any(test, feature = "testing"))]
@@ -85,6 +88,7 @@ impl TextContext {
             spare_spans: AuthoredSpans::new(),
             text_scratch: String::new(),
             shape_cache: crate::parley_text::ShapeCache::default(),
+            prepared: crate::parley_text::PreparedStyles::new(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
             #[cfg(any(test, feature = "testing"))]
@@ -149,6 +153,7 @@ impl TextContext {
         self.spare_spans = AuthoredSpans::new();
         self.text_scratch = String::new();
         self.shape_cache.clear();
+        self.prepared = crate::parley_text::PreparedStyles::new();
         match level {
             MemoryPressureLevel::Moderate => self.font_ctx.source_cache.prune(TRIM_MAX_AGE, false),
             _ => self.font_ctx.source_cache.prune(0, true),

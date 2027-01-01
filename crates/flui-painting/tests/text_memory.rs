@@ -48,14 +48,18 @@ fn warm() -> TextContext {
     assert!(CountingAllocator::is_installed());
     let mut context = TextContext::new(&FontCollection::new());
     bound_shape_cache(&mut context, 0, 0, 0);
-    for text in ["a first text", &"many words of a long text ".repeat(20)] {
+    for text in [
+        "an earlier text",
+        "a label longer than every one that comes after it here",
+        &"many words of a long text ".repeat(20),
+    ] {
         laid_out(&mut context, text);
     }
     context
 }
 
 /// A text on one line keeps its letters, a glyph and an advance each, beside what a paragraph of
-/// any length does: a few blocks, and eight bytes a letter. The text is the one its span holds; up to
+/// any length does: two blocks, and eight bytes a letter. The text is the one its span holds; up to
 /// `SharedText::IN_PLACE` bytes it lies in the paragraph, eight bytes more than a pointer to it and no
 /// block of its own beside. One word of it is for the places a language or a script moves the breaks to
 /// (ADR-0631).
@@ -64,7 +68,7 @@ pub(crate) fn a_label_holds_what_its_line_shows() {
     let mut context = warm();
     let [short, long] = ["Delivered", "Delivered, and signed for at the door"].map(|text| {
         let heap = laid_out(&mut context, text);
-        assert_eq!((heap.allocations, heap.reallocations), (4, 0), "{text:?}");
+        assert_eq!((heap.allocations, heap.reallocations), (2, 0), "{text:?}");
         heap.live_bytes
     });
     assert!(short <= 432, "{short}");
@@ -79,7 +83,12 @@ pub(crate) fn a_text_keeps_the_heap_it_fills() {
     let mut context = warm();
     let mut cold = TextContext::new(&FontCollection::new());
     bound_shape_cache(&mut cold, 0, 0, 0);
-    laid_out(&mut cold, "a first text");
+    for text in [
+        "an earlier text",
+        "a label longer than every one that comes after it here",
+    ] {
+        laid_out(&mut cold, text);
+    }
     for (text, most) in [
         ("ORD-10293", 1_700),
         ("Margaret Hamilton", 2_000),
@@ -108,6 +117,35 @@ pub(crate) fn a_new_text_asks_for_what_it_keeps() {
             heap.allocated_bytes <= heap.live_bytes + 128,
             "{text:?}: {heap:?}"
         );
+    }
+}
+
+/// What a context keeps of a style, to shape the letters of its next label alone, is small: the styles of
+/// one face share what the shaper reads of it.
+#[test]
+pub(crate) fn a_further_style_of_a_face_is_kept_in_little() {
+    let mut context = warm();
+    let mut learnt = |size| {
+        let style = TextStyle::new().with_font_size(size);
+        let lay_out = |context: &mut TextContext| {
+            let mut painter = TextPainter::new()
+                .with_text(TextSpan::styled("Delivered", style.clone()))
+                .with_text_direction(TextDirection::Ltr);
+            let (heap, ()) = HeapCounts::during(|| {
+                painter
+                    .layout(context, 0.0, 2000.0)
+                    .expect("the fixture lays out");
+            });
+            heap.live_bytes
+        };
+        lay_out(&mut context);
+        let second = lay_out(&mut context);
+        second - lay_out(&mut context)
+    };
+    for size in [21.0, 22.0, 23.0] {
+        let bytes = learnt(size);
+        assert!(bytes > 0, "premise: the style is learnt");
+        assert!(bytes <= 4_096, "{size}: {bytes}");
     }
 }
 

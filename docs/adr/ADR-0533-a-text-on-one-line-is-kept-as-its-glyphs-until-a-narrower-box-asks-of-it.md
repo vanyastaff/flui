@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
   for a text held as a label: the first width that ends its line, or a paragraph of the same text under
   other line rules, shapes it once more (§3)
+- **Superseded-by:** [ADR-0637](ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md) for §1 only
+  (that a `Label` is always copied from a layout Parley has built)
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (Parley shapes, and crosses no public path),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
