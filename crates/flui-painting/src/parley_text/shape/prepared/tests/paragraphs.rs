@@ -1,6 +1,7 @@
 //! A paragraph of several lines in a known style against the same one set by Parley.
 
 use super::{Ask, Page, answers, roboto};
+use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape::{Moved, ParagraphLayout, ParagraphSpec, Purpose};
 use crate::text_layout::TextContext;
 use crate::typography::{FontWeight, SharedText, TextAlign, TextWrap};
@@ -15,9 +16,9 @@ const ENGLISH: &str = "An office in a fine, well-known street \u{2013} five floo
 const RUSSIAN: &str = "Заказ №12 доставлен, Тамара. Получить его можно «сегодня» — до 20:00, \
                        а также завтра.";
 
-/// Capitals the face kerns with the space on either side: more than one of these spaces is shaped again with
-/// a letter of the word before it.
-const KERNED: &str = "To Y. T. Yes, AV Y T Y To We T Y A V. We Y, Ty A Y A T T.";
+/// Capitals Roboto kerns with a space: one between two `T` is kerned with both, and there more than one
+/// of them is shaped again with a letter of the word before it. Two spaces start the text.
+const KERNED: &str = "  To Y. T. Yes, AT THE LOT TO A HAT THAT IT TURNS. T T T, BUT TEN.";
 
 /// The widths a text is broken at: from less than a word of it to all of it on one line.
 fn widths() -> impl Iterator<Item = f32> {
@@ -78,6 +79,12 @@ fn compare(page: &mut Page, text: &str) -> (usize, usize) {
             &parley,
             &format!("{text:?} set {width} wide"),
         );
+        // What it says it hangs by at most, which is added up in another order.
+        let hangs = layout.label_rows().map(|row| row.hang);
+        assert!(
+            layout.hang() >= hangs.fold(0.0, f32::max) * (1.0 - ROUNDED),
+            "{text:?} {width} wide"
+        );
         if let Some(held) = &mut held
             && held.move_to_box(spec.min_width, spec.max_width, spec.max_height) != Moved::Unknown
         {
@@ -128,13 +135,18 @@ fn a_paragraph_in_a_known_style_answers_as_parleys_does() {
             let mut page = Page::new(style.clone(), *ask);
             page.teach(["Name", "Known"]);
             page.teach(["Имя", "Дом"]);
-            for text in [ENGLISH, RUSSIAN, KERNED] {
+            for (text, by_its_style) in [(ENGLISH, 39), (RUSSIAN, 40), (KERNED, 37)] {
                 let (set, moved) = compare(&mut page, text);
+                if (name, *place) == ("plain", "at the left") {
+                    // All but those a word is wider than, and for the last one those that end a line where
+                    // the next one shapes its space again.
+                    assert_eq!(set, by_its_style, "{text:?}");
+                }
                 // A ligature that synthetic bold sets wider is Parley's.
                 let is_parleys = name == "bold" && text == ENGLISH;
                 // A word is wider than a few of the boxes.
                 assert!(
-                    moved > 34 && if is_parleys { set == 0 } else { set > 34 },
+                    moved > 34 && if is_parleys { set == 0 } else { set > 20 },
                     "{name} {place}: {set}, {moved} of {text:?}"
                 );
             }

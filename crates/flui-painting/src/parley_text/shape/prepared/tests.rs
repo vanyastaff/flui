@@ -274,6 +274,35 @@ fn a_style_no_text_tells_of_is_given_up() {
     );
 }
 
+/// Letters set closer than `i` is wide move the pen back after it and not after `W`: a text of the one tells
+/// nothing of the style, and one of the other does, as long as it is among the first four.
+#[test]
+fn a_style_is_learnt_from_the_first_text_that_tells_of_it() {
+    for (untold, is_learnt) in [(1, true), (3, true), (4, false)] {
+        let mut page = Page::new(roboto().with_letter_spacing(-6.0), |spec| spec);
+        for text in &["iii", "iiii", "iiiii", "iiiiii"][..untold] {
+            assert!(!page.check(text), "{text}");
+        }
+        assert!(!page.check("WWW"), "the one that tells");
+        if untold == 1 {
+            page.check("WW");
+        }
+        assert_eq!(page.check("WMW"), is_learnt, "after {untold}");
+    }
+}
+
+/// A character the face of the style lacks is drawn from the next one, which the letters alone do not tell.
+#[test]
+fn a_character_the_face_lacks_is_parleys() {
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Edge")
+        .with_font_family_fallback(vec!["Roboto".into()]);
+    let mut page = Page::new(style, |spec| spec);
+    page.teach(["Bo", "Ao"]);
+    assert!(page.check("Bo Ao"), "premise");
+    assert!(!page.check("Bo x"));
+}
+
 /// Styles that tell nothing of their next label: each is Parley's.
 #[test]
 fn some_styles_stay_parleys() {

@@ -167,7 +167,8 @@ pub(super) fn narrowest(letters: &[Letter], text: &str, breaks: &Breaks) -> f32 
             white_space = 0.0;
         }
     }
-    widest.max(stretch - white_space)
+    // No label ends with white space.
+    widest.max(stretch)
 }
 
 /// Where the lines of `text`, set as `letters` with `spaces` at its edges, may end.

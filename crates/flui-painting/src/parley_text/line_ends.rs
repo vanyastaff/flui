@@ -483,8 +483,8 @@ impl LineEnds {
 
     /// The places the lines of `text`, a text of one style of which `steps` are the clusters, each a
     /// character, may end. Its shaper tells what a line edge changes, so nothing is broken to find out:
-    /// white space at the end of a line hangs further than its step by `hangs_further` at most. `None` where a line may end inside a
-    /// ligature.
+    /// white space at the end of a line hangs further than its step by `hangs_further` at most. `None`
+    /// where a line may end inside a ligature.
     pub(super) fn of_steps(
         steps: impl Iterator<Item = Step>,
         text: &str,

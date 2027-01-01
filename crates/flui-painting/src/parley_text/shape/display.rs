@@ -80,7 +80,7 @@ impl ParagraphLayout {
     }
 
     /// How far past an end of what is seen of a kept line its white space hangs at most.
-    fn hang(&self) -> f32 {
+    pub(super) fn hang(&self) -> f32 {
         if let Some(counted) = &self.counted {
             return counted.hang;
         }
