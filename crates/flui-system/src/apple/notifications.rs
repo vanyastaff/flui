@@ -826,7 +826,7 @@ mod foundation {
         };
         let listening = match listening {
             Ok(listening) => Rc::new(listening),
-            Err(reason) => return Provision::Refused(reason),
+            Err(reason) => return Provision::unavailable(reason),
         };
         Provision::provided(move |ctx: &ProviderContext<'_>| {
             main_thread::<NotificationCapability>()?;

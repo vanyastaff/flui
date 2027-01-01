@@ -22,7 +22,6 @@ use super::super::host::{
 };
 use super::*;
 use crate::app::runtime::ExitPolicy;
-use crate::hold::hold_for;
 
 static_assertions::assert_impl_all!(RuntimeEvent: Send);
 
@@ -3537,7 +3536,7 @@ fn watchdog_write(
     let (released, kept) = match release {
         Some(after) => {
             let released = std::thread::spawn(move || {
-                hold_for(after);
+                crate::hold::hold_for(after);
                 drop(hold);
             });
             (Some(released), None)

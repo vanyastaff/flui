@@ -699,7 +699,7 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             )
         }),
-        status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
+        status_icons: Provision::refused(),
         secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<SecretCapability>(ctx, Reach::FrameworkOnly)?;
             let folder = keystore::folder(&activity);
@@ -720,9 +720,9 @@ pub(crate) fn providers() -> Providers {
         }),
         spelling: Provision::provided(spelling::provide),
         sounds: Provision::provided(sounds::provide),
-        autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        taskbar: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        autostart: Provision::refused(),
+        global_shortcuts: Provision::refused(),
+        taskbar: Provision::refused(),
         quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<QuickActionCapability>(ctx, Reach::FrameworkOnly)?;
             let refusal = Unsupported::of::<QuickActionCapability>;
