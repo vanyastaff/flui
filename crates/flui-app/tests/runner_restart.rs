@@ -20,7 +20,7 @@ use flui_app::{
     ServiceDefinition, ServiceLifetime,
 };
 use flui_view::NewWindow;
-use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, Unapplied};
+use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, UnappliedConfiguration};
 use flui_widgets::SizedBox;
 
 fn version(layout: u64, revision: u64) -> CodeVersion {
@@ -33,7 +33,7 @@ fn version(layout: u64, revision: u64) -> CodeVersion {
 /// A restart to `version` that applied everything the application
 /// configured.
 fn restarted(version: CodeVersion) -> ScriptedOutcome {
-    ScriptedOutcome::Restarted(version, Unapplied::default())
+    ScriptedOutcome::Restarted(version, UnappliedConfiguration::default())
 }
 
 /// How many states of one [`Note`] were created and disposed.
@@ -1027,7 +1027,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     }
     fn open(run: &HeadlessRunHandle) {
         run.open(
-            flui_platform::Opened::bounded(
+            flui_platform::OpenedItems::bounded(
                 [],
                 [flui_platform::OpenedFile::new("/a.note")],
                 flui_platform::OpenTarget::Application,
@@ -1089,7 +1089,7 @@ fn a_restart_reports_the_executors_it_did_not_apply() {
         hook.take_outcomes(),
         [ScriptedOutcome::Restarted(
             version(2, 2),
-            Unapplied::default().executors(true)
+            UnappliedConfiguration::default().executors(true)
         )]
     );
     assert_eq!(later.created(), 1, "composed on the loop's pools");

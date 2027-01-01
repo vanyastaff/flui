@@ -9,23 +9,23 @@ fn scales(x: f64, y: f64, expected_y: f64) {
     assert_eq!(sy, expected_y, "second scale");
 }
 #[test]
-fn ordinary() {
+fn three_four_five_columns() {
     scales(3.0, 4.0, 4.0);
 }
 #[test]
-fn reflection() {
+fn mirrored_columns() {
     scales(3.0, -4.0, -4.0);
 }
 #[test]
-fn large() {
+fn columns_near_1e200() {
     scales(1e200, 2e200, 2e200);
 }
 #[test]
-fn large_reflection() {
+fn mirrored_columns_near_1e200() {
     scales(1e200, -2e200, -2e200);
 }
 #[test]
-fn tiny_columns() {
+fn columns_near_1e_minus_200() {
     scales(1e-200, 2e-200, 2e-200);
 }
 #[test]
@@ -60,7 +60,7 @@ fn determinant_underflow_preserves_reflection() {
     assert_eq!(sy, -1e-320);
 }
 #[test]
-fn ordinary_rotation() {
+fn rotation_by_45_degrees() {
     let (_, _, rotation, sx, sy) = Transform::rotate(std::f64::consts::FRAC_PI_4).decompose();
     assert!((rotation - std::f64::consts::FRAC_PI_4).abs() < 1e-15);
     assert!((sx - 1.0).abs() < 1e-15);

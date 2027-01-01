@@ -12,7 +12,7 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, TextDirection};
 use flui_layer::EffectLayer;
 use flui_layer::{
-    AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Chunk, ContentBuilder,
+    AnnotatedRegionLayer, AnnotationScratch, AppliedPatch, BoundaryContent, Chunk, ContentBuilder,
     ContentExtent, ContentVersion, EntryIndex, LayerLink, LeaderLayer, Placement, ReleasedContents,
     ResyncReason, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey,
     TransformLayer,
@@ -101,7 +101,7 @@ impl Scene {
     }
 
     /// Moves boundary `at` by `dx` with a composited-layer update.
-    fn slide(&mut self, at: usize, dx: f64) -> Applied {
+    fn slide(&mut self, at: usize, dx: f64) -> AppliedPatch {
         let node = self.nodes[at];
         let content = Arc::clone(
             self.owner

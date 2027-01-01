@@ -18,7 +18,7 @@ use crate::build::apple_opening::ApplePlatform;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
 use crate::build::staging::{RunTool, ToolRunner};
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::declarations::{Build, Declarations};
 
 /// The most bytes a provisioning profile file is read with. A profile is

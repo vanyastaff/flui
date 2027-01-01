@@ -97,14 +97,14 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use flui_platform::capability::{Abandoned, Completion};
+    use flui_platform::capability::{AbandonedReason, Completion};
 
     use super::Pending;
     use crate::testing::owner::TestOwner;
 
     /// Where `completion`'s outcome lands.
-    fn land(completion: Completion<u8>) -> Rc<RefCell<Option<Result<u8, Abandoned>>>> {
-        let landed: Rc<RefCell<Option<Result<u8, Abandoned>>>> = Rc::default();
+    fn land(completion: Completion<u8>) -> Rc<RefCell<Option<Result<u8, AbandonedReason>>>> {
+        let landed: Rc<RefCell<Option<Result<u8, AbandonedReason>>>> = Rc::default();
         let into = Rc::clone(&landed);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         landed
@@ -130,7 +130,7 @@ mod tests {
         owner.turn();
         assert_eq!(
             *dismissed.borrow(),
-            Some(Err(Abandoned::ProviderDropped)),
+            Some(Err(AbandonedReason::ProviderDropped)),
             "the dismissal answers nothing; the handle has ended the dialog"
         );
     }
@@ -171,7 +171,7 @@ mod tests {
         owner.turn();
         assert_eq!(
             *gone.borrow(),
-            Some(Err(Abandoned::ProviderDropped)),
+            Some(Err(AbandonedReason::ProviderDropped)),
             "the caller hears that the dialog is gone"
         );
         assert!(!hold.dismiss(), "nothing is left to dismiss");
@@ -184,6 +184,6 @@ mod tests {
         assert!(!hold.dismiss());
         handler.answer(|| panic!("a dismissed controller's answer is never made"));
         owner.turn();
-        assert_eq!(*held.borrow(), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(*held.borrow(), Some(Err(AbandonedReason::ProviderDropped)));
     }
 }

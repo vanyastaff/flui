@@ -31,7 +31,7 @@ use std::sync::{Arc, Weak};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::storage::DataStore;
 use flui_platform::{
-    CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
+    CopiedAside, Storage, StorageError, StorageFuture, StorageName, StoredValue, StoredVersion,
     Unsupported, UnsupportedReason, WriteMode,
 };
 use flui_runtime::execution::{ExecutionServices, IoFuture, SpawnError};
@@ -147,7 +147,7 @@ impl HostStorage {
 }
 
 impl Storage for HostStorage {
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         let (reply, answer) = oneshot::channel();
         let store = Arc::clone(&self.store);
         let io = Weak::clone(&self.io);
@@ -334,7 +334,9 @@ mod tests {
     use std::sync::Arc;
 
     use flui_native::storage::{DataDirs, DataStore};
-    use flui_platform::{Storage, StorageError, StorageName, Stored, StoredVersion, WriteMode};
+    use flui_platform::{
+        Storage, StorageError, StorageName, StoredValue, StoredVersion, WriteMode,
+    };
     use flui_runtime::execution::{DeterministicExecutors, ExecutionServices};
 
     const NOTES: StorageName = StorageName::from_static("notes");
@@ -390,7 +392,7 @@ mod tests {
         let read = fixture.storage.read(&NOTES, 1024);
         assert_eq!(
             fixture.settle(read).expect("read"),
-            Stored {
+            StoredValue {
                 bytes: Some(b"first".to_vec()),
                 version,
             }

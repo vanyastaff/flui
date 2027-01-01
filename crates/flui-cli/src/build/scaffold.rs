@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn test_scaffold_platform_plan_matches_scaffold_platform() {
+    fn plan_lists_the_files_the_scaffold_writes() {
         let params = test_params();
 
         let planned = scaffold_platform_plan("android", &params).expect("plan android");

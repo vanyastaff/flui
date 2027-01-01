@@ -1224,7 +1224,7 @@ fn step_is_exact_at_any_rate() {
 }
 
 #[test]
-fn step_saturates() {
+fn clock_saturates_at_the_longest_duration() {
     let mut clock = MotionClock::new();
     clock.step(Duration::MAX);
     assert_eq!(clock.step(ms(1)).as_duration(), Duration::MAX);

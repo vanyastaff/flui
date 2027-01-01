@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use cargo_platform::{Cfg, Platform};
 
 use crate::build::error::BuildResult;
-use crate::build::util::cargo_config;
-use crate::build::util::environment::target_cfg;
+use crate::build::toolchain::cargo_config;
+use crate::build::toolchain::environment::target_cfg;
 
 /// The variable that names the runner of `triple`'s programs, before every file.
 pub(super) fn variable(triple: &str) -> String {

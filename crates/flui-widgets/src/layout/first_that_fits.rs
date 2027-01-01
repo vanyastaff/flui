@@ -8,7 +8,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
 use flui_view::ViewSeq;
 
-use crate::support::generic_render_view_element;
+use crate::generic_render_view::generic_render_view_element;
 
 /// Shows the first of its children that fits the space it is given, the children being
 /// alternatives in order of preference: a navigation bar, else a rail; a toolbar of labelled

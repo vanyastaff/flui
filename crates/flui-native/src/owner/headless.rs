@@ -18,12 +18,12 @@ use crate::host::MemoryClipboard;
 use flui_foundation::geometry::Point;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ClaimSlot, DataTransferId, claim_slot};
-use flui_platform::transfer::data::{
-    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
-    TransferPayload,
-};
 use flui_platform::transfer::drag::{
     OsDragEndHook, OsDragProvider, OsDragStart, PlatformDragSource,
+};
+use flui_platform::transfer::{
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferCompleter, TransferError,
+    TransferPayload,
 };
 
 use crate::host;

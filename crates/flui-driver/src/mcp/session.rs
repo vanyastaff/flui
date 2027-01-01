@@ -17,7 +17,8 @@ use flui_protocol::method::{
 use flui_protocol::process::ProcessState;
 use flui_protocol::report::Report;
 use flui_protocol::session::{
-    ClientRole, Closed, Empty, Epoch, Holds, LaunchParams, Qualified, RunMark, WindowHolds,
+    ClientRole, CloseReply, Empty, Epoch, Holds, LaunchParams, QualifiedHandle, RunMark,
+    WindowHolds,
 };
 use serde_json::{Value, json};
 
@@ -577,7 +578,7 @@ impl<H: Host> Session<H> {
         }
         self.news.lost.take_if(|lost| *lost == Lost::Connection);
         self.host.end_launched();
-        let answer = serde_json::to_value(Closed::default())
+        let answer = serde_json::to_value(CloseReply::default())
             .map(|value| Answer {
                 value,
                 image: None,
@@ -913,9 +914,11 @@ fn which_window(windows: &[flui_protocol::tree::WindowId], run: RunMark) -> Erro
             retry: Retry::Soon,
         };
     }
-    let named = windows.iter().map(|window| Qualified::new(window, run));
+    let named = windows
+        .iter()
+        .map(|window| QualifiedHandle::new(window, run));
     let named: Vec<String> = named.map(|window| window.to_string()).collect();
-    let element = Qualified::new(format!("{}/e12", windows[0]), run);
+    let element = QualifiedHandle::new(format!("{}/e12", windows[0]), run);
     Error::invalid_argument(format!(
         "the app has {} windows ({}): name one in `window`, or in the element (`{element}`)",
         named.len(),

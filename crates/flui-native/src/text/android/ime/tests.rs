@@ -8,10 +8,10 @@
 use std::rc::Rc;
 
 use super::{
-    Change, CharacterBounds, EditorInfo, EditorReport, FLAG_HAS_VISIBLE_REGION, IME_ACTION_DONE,
-    IME_ACTION_GO, IME_ACTION_NEXT, IME_ACTION_PREVIOUS, IME_ACTION_SEARCH, IME_ACTION_SEND,
-    IME_FLAG_NO_ENTER_ACTION, IME_FLAG_NO_PERSONALIZED_LEARNING, ImeEdit, Install, Ledger,
-    MAX_CHARACTER_BOUNDS, Mirror, Replayed, Snapshot, TYPE_CLASS_NUMBER, TYPE_CLASS_PHONE,
+    Change, CharacterBounds, EditReplay, EditorInfo, EditorReport, FLAG_HAS_VISIBLE_REGION,
+    IME_ACTION_DONE, IME_ACTION_GO, IME_ACTION_NEXT, IME_ACTION_PREVIOUS, IME_ACTION_SEARCH,
+    IME_ACTION_SEND, IME_FLAG_NO_ENTER_ACTION, IME_FLAG_NO_PERSONALIZED_LEARNING, ImeEdit, Install,
+    Ledger, MAX_CHARACTER_BOUNDS, Mirror, Snapshot, TYPE_CLASS_NUMBER, TYPE_CLASS_PHONE,
     TYPE_CLASS_TEXT, TYPE_NUMBER_FLAG_DECIMAL, TYPE_NUMBER_FLAG_SIGNED,
     TYPE_NUMBER_VARIATION_PASSWORD, TYPE_TEXT_FLAG_AUTO_CORRECT, TYPE_TEXT_FLAG_CAP_CHARACTERS,
     TYPE_TEXT_FLAG_CAP_SENTENCES, TYPE_TEXT_FLAG_CAP_WORDS, TYPE_TEXT_FLAG_MULTI_LINE,
@@ -79,7 +79,7 @@ fn replay(
     store: &InMemoryTextStore,
     ledger: &Rc<Ledger>,
     edit: ImeEdit,
-) -> Rc<std::cell::Cell<Option<Replayed>>> {
+) -> Rc<std::cell::Cell<Option<EditReplay>>> {
     let outcome = Rc::new(std::cell::Cell::new(None));
     let (out, ledger) = (Rc::clone(&outcome), Rc::clone(ledger));
     let _queued = store
@@ -155,7 +155,7 @@ fn a_composition_typed_on_the_keyboard_reaches_the_store_in_order() {
     assert!(
         outcomes
             .iter()
-            .all(|outcome| outcome.get() == Some(Replayed::Applied))
+            .all(|outcome| outcome.get() == Some(EditReplay::Applied))
     );
     assert_eq!(store.text(), "say hope ");
     assert_eq!(store.selection(), Selection::collapsed(offset(9)));
@@ -174,7 +174,7 @@ fn the_store_composes_what_the_view_composes() {
     assert_eq!(edit.replaced, Some((range(0, 0), "東京".to_owned())));
     assert!(edit.composes());
     let outcome = replay(&store, &ledger, edit);
-    assert_eq!(outcome.get(), Some(Replayed::Applied));
+    assert_eq!(outcome.get(), Some(EditReplay::Applied));
     assert_eq!(
         store.composition().map(|composition| composition.range),
         Some(range(0, 2))
@@ -200,7 +200,7 @@ fn a_selection_snapshot_that_raced_an_edit_keeps_it() {
     assert_eq!(mirror.install(&moved), Install::Keep);
     assert_eq!(
         replay(&store, &ledger, typed).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     assert_eq!(store.text(), "abcd");
     assert_eq!(store.selection(), Selection::collapsed(offset(4)));
@@ -210,7 +210,10 @@ fn a_selection_snapshot_that_raced_an_edit_keeps_it() {
         .expect("current");
     assert_eq!(next.base, moved.publication);
     assert_eq!(next.replaced, Some((range(4, 4), "e".to_owned())));
-    assert_eq!(replay(&store, &ledger, next).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, next).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(store.text(), "abcde");
 }
 
@@ -226,7 +229,7 @@ fn a_selection_snapshot_that_saw_every_edit_is_taken() {
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, typed).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     store.app_select(Selection::collapsed(offset(0)));
     let moved = publish(&ledger, &store, Change::Selection);
@@ -256,7 +259,7 @@ fn a_status_change_restarts_only_for_what_android_reads_and_never_mid_compositio
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, composing).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     store.set_text_input(TextInputOptions::TEXT.enter_action(EnterAction::SendMessage));
     let send = publish(&ledger, &store, Change::Status);
@@ -276,7 +279,7 @@ fn a_status_change_restarts_only_for_what_android_reads_and_never_mid_compositio
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, committed).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     assert!(
         mirror.status_owed(),
@@ -313,16 +316,22 @@ fn a_text_snapshot_that_raced_an_edit_wins_and_restarts() {
         mirror.install(&rewritten),
         Install::Replace { restart: true }
     );
-    assert_eq!(replay(&store, &ledger, typed).get(), Some(Replayed::Stale));
+    assert_eq!(
+        replay(&store, &ledger, typed).get(),
+        Some(EditReplay::Stale)
+    );
     assert!(
-        !Replayed::Stale.restarts_the_view(),
+        !EditReplay::Stale.restarts_the_view(),
         "the view restarted when it took the snapshot"
     );
     assert_eq!(store.text(), "xyz");
     let edit = mirror
         .report(&state("xyz!", (4, 4), None))
         .expect("current");
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(store.text(), "xyz!");
 }
 
@@ -353,7 +362,10 @@ fn a_report_on_replaced_text_races_no_later_snapshot() {
         Install::Replace { restart: false },
         "the view holds the application's text, so the caret it moved applies"
     );
-    assert_eq!(replay(&store, &ledger, typed).get(), Some(Replayed::Stale));
+    assert_eq!(
+        replay(&store, &ledger, typed).get(),
+        Some(EditReplay::Stale)
+    );
     let next = mirror.report(&state("xyz", (1, 1), None)).expect("current");
     assert_eq!(next.replaced, None, "the view and the store hold one text");
 }
@@ -373,7 +385,7 @@ fn an_application_composition_end_wins_a_race() {
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, composing).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     let field: &dyn TextStore = &*store;
     field
@@ -390,7 +402,10 @@ fn an_application_composition_end_wins_a_race() {
         .report(&state("かな", (2, 2), Some((0, 2))))
         .expect("the view reports before it takes the snapshot");
     assert_eq!(mirror.install(&ended), Install::Replace { restart: true });
-    assert_eq!(replay(&store, &ledger, typed).get(), Some(Replayed::Stale));
+    assert_eq!(
+        replay(&store, &ledger, typed).get(),
+        Some(EditReplay::Stale)
+    );
     assert_eq!(store.composition(), None);
     // A plain caret move with the composition as the owner last saw it
     // stays a selection change.
@@ -446,7 +461,7 @@ fn the_input_method_restarts_only_when_its_composition_is_touched() {
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, composing).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     store.app_replace(range(0, 1), "Z");
     let outside = publish(&ledger, &store, Change::Text);
@@ -483,7 +498,7 @@ fn a_composition_the_owner_ends_restarts_the_input_method() {
         .expect("current");
     assert_eq!(
         replay(&store, &ledger, composing).get(),
-        Some(Replayed::Applied)
+        Some(EditReplay::Applied)
     );
     let editor = EditorInfo::of(store.status());
     let field: &dyn TextStore = &*store;
@@ -510,7 +525,10 @@ fn an_edit_for_the_field_focus_left_is_dropped() {
     let taken = InMemoryTextStore::new("taken");
     let focused = publish(&ledger, &taken, Change::Focus);
     assert_eq!(mirror.install(&focused), Install::Replace { restart: true });
-    assert_eq!(replay(&taken, &ledger, typed).get(), Some(Replayed::Stale));
+    assert_eq!(
+        replay(&taken, &ledger, typed).get(),
+        Some(EditReplay::Stale)
+    );
     assert_eq!(taken.text(), "taken");
 }
 
@@ -522,9 +540,12 @@ fn a_refused_step_asks_for_a_new_snapshot() {
     let (ledger, mut mirror) = focus(&store);
     let mut edit = mirror.report(&state("ab", (1, 1), None)).expect("current");
     edit.replaced = Some((range(5, 6), "x".to_owned()));
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Refused));
-    assert!(Replayed::Refused.restarts_the_view());
-    assert!(!Replayed::Applied.restarts_the_view());
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Refused)
+    );
+    assert!(EditReplay::Refused.restarts_the_view());
+    assert!(!EditReplay::Applied.restarts_the_view());
     // The owner publishes the store again, which the view takes over its own
     // text, restarting the input method, even though it saw every report.
     let resync = publish(&ledger, &store, Change::Resync);
@@ -556,11 +577,17 @@ fn offsets_never_split_a_surrogate_pair() {
         }
     );
     assert_eq!(edit.composition, Some(range(1, 3)));
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     // A delete of the emoji is one replacement of both units.
     let edit = mirror.report(&state("ab", (1, 1), None)).expect("current");
     assert_eq!(edit.replaced, Some((range(1, 3), String::new())));
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(store.text(), "ab");
 }
 
@@ -578,7 +605,10 @@ fn a_protected_deletion_takes_the_unit_before_the_caret() {
         .report(&state(&bullets.repeat(2), (1, 1), None))
         .expect("current");
     assert_eq!(edit.replaced, Some((range(1, 2), String::new())));
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(store.text(), "ac");
 }
 
@@ -613,7 +643,10 @@ fn a_protected_field_is_mirrored_as_bullets() {
         .report(&state(&typed, (3, 3), None))
         .expect("current");
     assert_eq!(edit.replaced, Some((range(2, 2), "!".to_owned())));
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(store.text(), "pw!");
 }
 
@@ -629,7 +662,10 @@ fn a_snapshot_hands_the_view_its_offsets() {
     let edit = mirror
         .report(&state("abcd", (3, 1), Some((1, 3))))
         .expect("current");
-    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(
+        replay(&store, &ledger, edit).get(),
+        Some(EditReplay::Applied)
+    );
     assert_eq!(
         publish(&ledger, &store, Change::Selection).java_offsets(),
         [3, 1, 1, 3]

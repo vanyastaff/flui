@@ -1,7 +1,7 @@
-//! Utility traits for geometry operations.
+//! Coordinates: the scalars and spaces geometry is measured in, and what is asked of them.
 //!
-//! This module provides helper traits that enable ergonomic operations on
-//! geometry types. Inspired by GPUI's design patterns.
+//! Small traits over a scalar or a shape (an axis, a half, a zero, a float) that the
+//! geometry types share.
 
 use crate::geometry::axis::Axis;
 use std::{

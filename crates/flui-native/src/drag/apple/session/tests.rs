@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use flui_foundation::generation::Generation;
 use flui_foundation::{DragSessionId, UiRuntimeId};
-use flui_platform::transfer::data::{Mime, RepresentationDescriptor};
 use flui_platform::transfer::drag::{DragSessionKey, ProcessNonce};
+use flui_platform::transfer::{Mime, RepresentationDescriptor};
 
 use super::*;
 

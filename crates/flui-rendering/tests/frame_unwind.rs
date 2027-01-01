@@ -255,7 +255,7 @@ fn paint_span_opens() {
 /// The layer count report comes after the paint walk, with the paint phase open. A layout mark
 /// after the unwind is an ordinary one, not a mark made while painting.
 #[test]
-fn paint_report() {
+fn panic_while_paint_is_reported() {
     let f = fixture();
     unwinds_under(
         Trigger::Event {
@@ -274,7 +274,7 @@ fn paint_report() {
 
 /// The batch order report comes with the layout batch taken out of the scheduler.
 #[test]
-fn layout_report() {
+fn panic_while_layout_is_reported() {
     let f = fixture();
     unwinds_under(
         Trigger::Event {

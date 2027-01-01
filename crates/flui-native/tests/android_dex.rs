@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-#[path = "support/declared_dex.rs"]
+#[path = "common/declared_dex.rs"]
 mod declared_dex;
 
 use declared_dex::{DeclaredDex, Record, declared_dex, sources_digest};

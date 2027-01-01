@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_platform::capability::scripted::{Answer, Expect, Scenario, ScenarioFailure};
-use flui_platform::capability::{Abandoned, AppLinks};
+use flui_platform::capability::{AbandonedReason, AppLinks};
 use flui_platform::launch::{
     ExternalUri, InvalidUri, LaunchError, LaunchResult, LauncherCapability, MAX_EXTERNAL_URI_LEN,
     REFUSED_SCHEMES, Scheme,
@@ -302,7 +302,7 @@ fn opening_a_program_a_script_or_a_shortcut_is_refused_without_asking_the_system
         "setup.exe:stream",
     ];
     let answers = runnable.map(|name| {
-        let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+        let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
         let into = Rc::clone(&slot);
         handle
             .open_path(&folder.join(name))
@@ -331,7 +331,7 @@ fn opening_a_program_a_script_or_a_shortcut_is_refused_without_asking_the_system
         handle.open_path(&document),
     ]
     .map(|completion| {
-        let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+        let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
         let into = Rc::clone(&slot);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         slot
@@ -409,7 +409,7 @@ fn only_a_drive_letter_is_a_local_path() {
             handle.trash_path(Path::new(path)),
         ]
         .map(|completion| {
-            let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+            let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
             let into = Rc::clone(&slot);
             completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
             slot
@@ -442,7 +442,7 @@ fn a_widget_opens_a_uri_and_the_answer_settles_at_the_next_turn() {
     let uri = ExternalUri::try_new("https://example.com", &web_and_mail()).expect("a web URI");
     launcher.answer_next(Ok(()));
 
-    let answered = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let answered = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let slot = Rc::clone(&answered);
     handle
         .open_uri(&uri)
@@ -478,7 +478,7 @@ fn each_path_request_reaches_the_system_and_carries_its_answer() {
     ]
     .into_iter()
     .map(|completion| {
-        let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+        let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
         let into = Rc::clone(&slot);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         slot
@@ -524,7 +524,7 @@ fn a_relative_path_is_refused_without_asking_the_system() {
         handle.trash_path(relative),
     ]
     .map(|completion| {
-        let slot = outcome_slot::<Result<LaunchResult, Abandoned>>();
+        let slot = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
         let into = Rc::clone(&slot);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         slot
@@ -548,7 +548,7 @@ fn a_held_request_answers_when_released() {
     let handle = handle.expect("the scripted plugin provides a launcher");
     let _held = launcher.hold();
 
-    let answered = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let answered = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let slot = Rc::clone(&answered);
     handle
         .open_path(&std::env::temp_dir().join("flui-system-report.pdf"))
@@ -681,12 +681,12 @@ fn the_system_doubles_answer_on_the_hosts_scenario_and_report_what_was_not_scrip
         Answer::value(Err(LaunchError::Denied)).after(Duration::from_secs(2)),
     );
 
-    let opened = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let opened = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let slot = Rc::clone(&opened);
     launcher
         .open_uri(&uri)
         .on_complete(move |outcome| *slot.borrow_mut() = Some(outcome));
-    let revealed = outcome_slot::<Result<LaunchResult, Abandoned>>();
+    let revealed = outcome_slot::<Result<LaunchResult, AbandonedReason>>();
     let slot = Rc::clone(&revealed);
     launcher
         .reveal_path(&std::env::temp_dir().join("flui-system-report.pdf"))
@@ -696,7 +696,7 @@ fn the_system_doubles_answer_on_the_hosts_scenario_and_report_what_was_not_scrip
     assert_eq!(*opened.borrow(), None, "the answer is due at 2 s");
     assert_eq!(
         *revealed.borrow(),
-        Some(Err(Abandoned::ProviderDropped)),
+        Some(Err(AbandonedReason::ProviderDropped)),
         "nothing answers a reveal: no success is made up"
     );
     let _ = host.pump(Duration::from_secs(1));

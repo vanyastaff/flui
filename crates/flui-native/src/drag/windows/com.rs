@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
-use flui_platform::transfer::data::{RepresentationIndex, TransferActions};
 use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
+use flui_platform::transfer::{RepresentationIndex, TransferActions};
 use flui_platform::{DragDropEvent, PlatformInput};
 use windows::Win32::{
     Foundation::{
@@ -189,7 +189,7 @@ impl SourceData {
             let identity = match (&native, &descriptor.format) {
                 (
                     NativeFormat::Named(name),
-                    flui_platform::transfer::data::TransferFormat::Custom { mime },
+                    flui_platform::transfer::TransferFormat::Custom { mime },
                 ) if name == flui_platform::transfer::drag::IDENTITY_ESSENCE => {
                     Some(mime.as_str().as_bytes().to_vec())
                 }

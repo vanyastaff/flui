@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use flui_protocol::method;
 
-use super::format::{CommandRow, ResultRow, Shown, TraceError};
+use super::format::{CommandRow, ResultRow, TraceError, WindowEvidence};
 use crate::rows;
 
 /// A command and what it came to.
@@ -19,7 +19,7 @@ pub struct Step<'a> {
     /// acts it is the window it names or, where it names none, the trace's own, though the element it
     /// then finds may be in another. Before any other it is what the last look at the window it names
     /// found, or the last look at any where it names none.
-    pub before: Option<&'a Shown>,
+    pub before: Option<&'a WindowEvidence>,
 }
 
 impl<'a> Step<'a> {
@@ -27,7 +27,7 @@ impl<'a> Step<'a> {
     /// that read the app alone. After one that the app left unanswered it is the window with neither
     /// elements nor a picture: nobody knows.
     #[must_use]
-    pub fn after(&self) -> Option<&'a Shown> {
+    pub fn after(&self) -> Option<&'a WindowEvidence> {
         self.result?.shown.as_ref()
     }
 

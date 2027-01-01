@@ -17,7 +17,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
-use flui_testing::scenario::{Emulated, Tester};
+use flui_testing::scenario::{EmulatedSettings, Tester};
 
 /// A light theme with a sentinel primary color no preset uses, so an
 /// assertion can tell "my theme arrived" from "some default arrived".
@@ -87,7 +87,7 @@ fn two_presentations_resolve_different_themes_simultaneously() {
             .dark_theme(dark_sentinel())
             .theme_mode(ThemeMode::System);
         let mut t = Tester::mount(app);
-        t.emulate(Emulated::new().brightness(ambient));
+        t.emulate(EmulatedSettings::new().brightness(ambient));
         t.settle();
         (t, captured)
     };
@@ -215,7 +215,7 @@ fn contrast_selects_authored_themes_in_a_retained_app() {
                     app = app.high_contrast_dark_theme(high_dark.clone());
                 }
                 let mut t = Tester::mount(app);
-                let user = Emulated::new().brightness(brightness);
+                let user = EmulatedSettings::new().brightness(brightness);
                 t.emulate(user);
                 t.settle();
                 let dark = mode == ThemeMode::Dark

@@ -515,14 +515,14 @@ pub struct SeatWire {
     clippy::exhaustive_enums,
     reason = "an input goes to one window or to every window"
 )]
-pub enum Routed {
+pub enum InputRoute {
     /// To the window of a surface.
     To(NativeSurface, PlatformInput),
     /// To every window: a device came or went.
     Everywhere(PlatformInput),
 }
 
-impl Routed {
+impl InputRoute {
     /// Where `input`, from a reading of `surface`, goes: a device the reading
     /// brought (a touchpad's, at its first pinch) is every window's to hear
     /// of.
@@ -708,7 +708,7 @@ pub struct SeatAssembly {
 }
 
 /// The output of one wire event.
-type Out = SmallVec<[Routed; 2]>;
+type Out = SmallVec<[InputRoute; 2]>;
 
 impl SeatAssembly {
     /// An assembly stamping readings on `clock`, whose pointers' cursors take
@@ -761,7 +761,7 @@ impl SeatAssembly {
 
     /// The input `wire` assembles into, each for its window or for every
     /// window.
-    pub fn assemble(&mut self, wire: SeatWire) -> Vec<Routed> {
+    pub fn assemble(&mut self, wire: SeatWire) -> Vec<InputRoute> {
         let time = wire.time;
         let out = match wire.event {
             SeatEvent::DeviceAdded { device, kind, seat } => {
@@ -869,7 +869,7 @@ impl SeatAssembly {
         out.extend(
             inputs
                 .into_iter()
-                .map(|input| Routed::from_surface(surface, input)),
+                .map(|input| InputRoute::from_surface(surface, input)),
         );
     }
 
@@ -897,7 +897,7 @@ impl SeatAssembly {
         self.contacts
             .add_device(device, kind, time)
             .map(|added| {
-                Routed::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceAdded(added)))
+                InputRoute::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceAdded(added)))
             })
             .into_iter()
             .collect()
@@ -916,10 +916,10 @@ impl SeatAssembly {
         let (ended, removed) = self.contacts.remove_device(device, time);
         let mut out: Out = ended
             .into_iter()
-            .map(|(surface, input)| Routed::To(surface, input))
+            .map(|(surface, input)| InputRoute::To(surface, input))
             .collect();
         out.extend(removed.map(|removed| {
-            Routed::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)))
+            InputRoute::Everywhere(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)))
         }));
         out
     }
@@ -1103,7 +1103,7 @@ impl SeatAssembly {
                             delta,
                             MotionAcceleration::None,
                         )
-                        .map(|input| Routed::from_surface(surface, input)),
+                        .map(|input| InputRoute::from_surface(surface, input)),
                 );
             }
         }
@@ -1209,7 +1209,7 @@ impl SeatAssembly {
             modifiers: self.modifiers_of(device),
         };
         if let Some(input) = self.contacts.scroll(&reading) {
-            out.push(Routed::To(surface, input));
+            out.push(InputRoute::To(surface, input));
         }
     }
 
@@ -1343,7 +1343,7 @@ impl SeatAssembly {
             out.extend(
                 framed(frame)
                     .into_iter()
-                    .map(|input| Routed::from_surface(surface, input)),
+                    .map(|input| InputRoute::from_surface(surface, input)),
             );
         }
     }

@@ -3,7 +3,7 @@
 - `RenderBox::inspect_layout` and `RenderSliver::inspect_layout`: a render object writes what
   its layout computed beyond its geometry there, and the render tree reports it as a fact of
   the node beside its constraints and size. `Inspect::inspect` holds the configuration alone.
-- `flui_foundation::inspect::Shared::minted`: an object nodes share by an identity the process
+- `flui_foundation::inspect::SharedObject::minted`: an object nodes share by an identity the process
   minted. `LayerLink` and `TextureId` describe themselves so (`TextureId::shared`).
 - `flui_rendering::testing::RenderTester::run_mount`: the tree mounted and not laid out.
 

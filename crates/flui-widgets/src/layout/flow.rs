@@ -12,7 +12,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
 use flui_view::ViewSeq;
 
-use crate::support::generic_render_view_element;
+use crate::generic_render_view::generic_render_view_element;
 
 /// Positions its children using transformation matrices chosen by a
 /// [`FlowDelegate`], instead of the layout-time offsets every other

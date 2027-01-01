@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use super::Error;
 use super::identity::{Identity, PackagePublisher};
 use super::logo::Logo;
-use crate::build::util::xml::xml_escape;
+use crate::build::xml::xml_escape;
 use crate::declarations::Declarations;
 use crate::languages::{Language, Languages};
 

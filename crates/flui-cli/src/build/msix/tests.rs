@@ -18,7 +18,7 @@ use crate::build::error::BuildError;
 #[cfg(unix)]
 use crate::build::error::BuildResult;
 use crate::build::platform::Profile;
-use crate::build::util::png::SIGNATURE;
+use crate::build::png::SIGNATURE;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;
 

@@ -661,7 +661,7 @@ mod appkit {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use flui_platform::capability::Abandoned;
+        use flui_platform::capability::AbandonedReason;
         use flui_platform::{Unsupported, UnsupportedReason};
         use objc2::MainThreadMarker;
         use objc2::rc::Retained;
@@ -694,7 +694,7 @@ mod appkit {
         /// Turn `owner` until the completion `into` waits for lands.
         fn landed<T: 'static>(
             owner: &TestOwner,
-            into: &Rc<RefCell<Option<Result<T, Abandoned>>>>,
+            into: &Rc<RefCell<Option<Result<T, AbandonedReason>>>>,
         ) -> T {
             owner.turn_until(|| into.borrow().is_some());
             into.borrow_mut()
@@ -722,7 +722,7 @@ mod appkit {
                 UnsupportedReason::Unavailable
             )));
 
-            let opened: Rc<RefCell<Option<Result<OpenResult, Abandoned>>>> = Rc::default();
+            let opened: Rc<RefCell<Option<Result<OpenResult, AbandonedReason>>>> = Rc::default();
             let into = Rc::clone(&opened);
             dialogs
                 .open(OpenRequest::files())
@@ -734,7 +734,7 @@ mod appkit {
             );
 
             // The window is free for the next dialog.
-            let saved: Rc<RefCell<Option<Result<SaveResult, Abandoned>>>> = Rc::default();
+            let saved: Rc<RefCell<Option<Result<SaveResult, AbandonedReason>>>> = Rc::default();
             let into = Rc::clone(&saved);
             dialogs
                 .save(SaveRequest::new())

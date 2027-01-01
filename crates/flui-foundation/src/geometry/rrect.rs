@@ -4,7 +4,7 @@
 
 use super::{
     Point, Rect, Size,
-    traits::{CoordinateSpace, NumericUnit},
+    coordinate::{CoordinateSpace, NumericUnit},
 };
 
 /// A radius value with separate horizontal and vertical components.

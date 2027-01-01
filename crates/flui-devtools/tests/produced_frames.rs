@@ -221,7 +221,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
         styling::Color,
     };
     use flui_runtime::{
-        sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict},
+        sink::{FrameSettlement, FrameSink, SettleOutcome, SubmitVerdict},
         ui_runtime::UiRuntime,
     };
     use flui_sdk::{
@@ -381,7 +381,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
             FrameSettlement::new(outcome.address, outcome.epoch, SubmitVerdict::Presented)
                 .counters(outcome.counters),
         );
-        assert_eq!(applied, Settled::Applied);
+        assert_eq!(applied, SettleOutcome::Applied);
     });
 
     let expected = executor_outcomes[0]

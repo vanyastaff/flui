@@ -254,8 +254,7 @@ pub(crate) fn lazy_list_view_builder_pathological_extents_defer_instead_of_panic
 /// the band share the frame's fixpoint, and neither the nine builder passes
 /// nor the band's passes count against its bound (ADR-0308).
 #[test]
-pub(crate) fn lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking()
- {
+pub(crate) fn extreme_extents_under_nested_layout_builders_do_not_panic() {
     if crate::common::is_not_for_recomputation("the list makes its scroll position at each build") {
         return;
     }

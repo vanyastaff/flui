@@ -20,12 +20,12 @@ mod words;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_platform::Told;
+use flui_platform::EngineFact;
 use flui_platform::http::HttpUrl;
 use flui_platform::native_view::{FocusSide, NativeViewEvents, NativeViewMounting};
 use flui_platform::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
-    PageFacts, PageStep, PageTarget, Shown, WebPageEngine,
+    PageFacts, PageStep, PageTarget, WebContent, WebPageEngine,
 };
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol as _;
@@ -381,15 +381,15 @@ impl Page {
         let mut facts = PageFacts::new();
         if let Some(shown) = &*self.shown.borrow() {
             let address = HttpUrl::try_new(shown);
-            facts.shown = Told::Is(address.map_or(Shown::Text, Shown::Address));
-            facts.title = Told::Is(self.web.name().into());
+            facts.shown = EngineFact::Is(address.map_or(WebContent::Text, WebContent::Address));
+            facts.title = EngineFact::Is(self.web.name().into());
         }
-        facts.can_go_back = Told::Is(if self.shows_a_text() {
+        facts.can_go_back = EngineFact::Is(if self.shows_a_text() {
             self.web.behind_a_text().is_some()
         } else {
             self.web.canGoBack()
         });
-        facts.can_go_forward = Told::Is(self.web.canGoForward());
+        facts.can_go_forward = EngineFact::Is(self.web.canGoForward());
         self.end.facts(facts);
     }
 

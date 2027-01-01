@@ -15,9 +15,9 @@ use flui_view::BuildContext;
 use crate::localization::WidgetsMessages;
 
 use super::config::{Config, Layout};
+use super::reorder::{ReorderCause, ReorderIntent};
 use super::session::Shared;
 use super::steps::{GridShape, move_target};
-use super::types::{ReorderCause, ReorderIntent};
 
 /// The glyph a visible control for `intent` shows.
 pub(super) fn arrow(intent: ReorderIntent) -> &'static str {

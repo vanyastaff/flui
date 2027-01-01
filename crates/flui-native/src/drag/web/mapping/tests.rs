@@ -14,11 +14,11 @@ use super::{
 };
 use crate::drag::offers::{format_of, payload_of_bytes};
 use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{DragSessionKey, OsDragProvider, OsDragTerms, ProcessNonce};
+use flui_platform::transfer::{
     DataTransferOffer, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferPayload,
 };
-use flui_platform::transfer::drag::{DragSessionKey, OsDragProvider, OsDragTerms, ProcessNonce};
 
 #[test]
 fn effect_names_round_trip_the_actions() {

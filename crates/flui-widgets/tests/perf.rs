@@ -42,7 +42,7 @@
 //! crate that dev-depends on `flui-testing` a dependent of the widget catalog,
 //! widening every change's CI scope.
 
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's budget assertions run.
 #![deny(let_underscore_drop)]
 
@@ -62,9 +62,9 @@ use flui_testing::control_cost::control_over_text;
 use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::perf::{Cost, Held, Measured, measure};
+use flui_testing::perf::{BaselineHold, Cost, WindowMeasure, measure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnchoredText, ColoredBox, Column, DragSlot, Expanded, GeometryObserver, MotionBuilder,
@@ -178,10 +178,10 @@ impl StatelessView for PerfApp {
 }
 
 /// A tester over a window no agent reads: what a scenario counts is the application's.
-type Bench = Tester<Headless<Unobserved>>;
+type Bench = Tester<Headless<UnobservedWindow>>;
 
 /// What the steps of a window did, and what they cost.
-fn work(measured: &Measured) -> (FrameReport, Cost) {
+fn work(measured: &WindowMeasure) -> (FrameReport, Cost) {
     let report = measured.report();
     let report = report.expect("the tester's window has a host at both ends");
     (report.clone(), measured.cost())
@@ -216,7 +216,7 @@ fn mount() -> Mounted {
 /// scenario asserts, so a failing budget still reports its numbers; the
 /// scenario keeps the returned hold to its end, so a bless waits for its
 /// assertions.
-fn hold_report(scenario: &str, report: &FrameReport, cost: &Cost) -> Held {
+fn hold_report(scenario: &str, report: &FrameReport, cost: &Cost) -> BaselineHold {
     baseline::baselines().hold_measured(scenario, &report.counters(), cost)
 }
 
@@ -835,7 +835,7 @@ const LABEL_CHANGE_ALLOCATIONS_PER_FRAME: u64 = 40;
 
 /// A label toggling between two strings the text context has kept: each
 /// change shares a kept layout instead of shaping (flui-painting's shape
-/// cache). Held to its own file, so a change that stops the label's layouts
+/// cache). BaselineHold to its own file, so a change that stops the label's layouts
 /// from being shared raises its counts even where the first window above,
 /// which pays for keeping them, stays put.
 #[test]
@@ -2559,7 +2559,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
     let one_line = Gesture::new()
         .wheel(Wheel::at(LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0)).lines(0.0, 1.0))
         .build();
-    let notch = |t: &mut Tester<Headless<Unobserved>>| {
+    let notch = |t: &mut Tester<Headless<UnobservedWindow>>| {
         t.perform(&one_line);
         t.pump_for(Duration::from_millis(300));
     };

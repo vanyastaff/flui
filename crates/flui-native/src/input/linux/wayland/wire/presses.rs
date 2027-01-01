@@ -2,7 +2,7 @@
 
 use flui_platform::PlatformInput;
 
-use super::{Routed, SeatKey};
+use super::{InputRoute, SeatKey};
 
 /// A press as the compositor knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,8 +14,8 @@ pub struct NamedPress {
 }
 
 /// The inputs of `routed`, wherever they go.
-pub(super) fn inputs(routed: &[Routed]) -> impl Iterator<Item = &PlatformInput> {
+pub(super) fn inputs(routed: &[InputRoute]) -> impl Iterator<Item = &PlatformInput> {
     routed.iter().map(|routed| match routed {
-        Routed::To(_, input) | Routed::Everywhere(input) => input,
+        InputRoute::To(_, input) | InputRoute::Everywhere(input) => input,
     })
 }

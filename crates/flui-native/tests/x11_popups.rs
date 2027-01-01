@@ -17,11 +17,11 @@ use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
-use flui_platform::transfer::data::{
-    DropFeedback, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
-};
 use flui_platform::transfer::drag::{
     DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+};
+use flui_platform::transfer::{
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
 use flui_platform::{
     AppTitleBar, CursorGrab, DragDropEvent, PlatformInput, WindowCommand, WindowExtent,

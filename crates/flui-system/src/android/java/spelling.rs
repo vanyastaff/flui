@@ -9,7 +9,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::Unsupported;
 use flui_platform::capability::{Activity, CompletionSource, ProviderContext};
 use flui_platform::text::spelling::{
-    Misspelled, SpellChecker, Spelling, SpellingCapability, Suggested,
+    MisspelledReply, SpellChecker, Spelling, SpellingCapability, SuggestedReply,
 };
 use jni::objects::{Global, JObject, JObjectArray};
 use jni::{Env, jni_str};
@@ -73,17 +73,17 @@ struct Question {
 
 /// Who hears what a session found.
 enum Answer {
-    Checked(Misspelled),
-    Suggested(Suggested),
+    Checked(MisspelledReply),
+    Suggested(SuggestedReply),
 }
 
 impl SpellChecker for AndroidSpelling {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         // One, since what a checker does when asked for none is its own.
         self.ask(Question { text, most: 1 }, Answer::Checked(answer));
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
+    fn suggest(&self, word: String, answer: SuggestedReply) {
         let question = Question {
             text: word,
             most: MOST_SPELLINGS,

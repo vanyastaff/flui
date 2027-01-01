@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::{Bell, WayBack};
-use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
 };

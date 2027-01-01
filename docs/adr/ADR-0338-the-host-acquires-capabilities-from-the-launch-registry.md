@@ -63,7 +63,7 @@ window opens without a second contract for providers.
    `runner::placement::install`), runs what providers posted with `run_posted` after every owner
    turn and while it waits for the last writes at the end of the loop, and retires it with
    `retire` when the loop ends, before the execution services close. A post after retirement is
-   refused with `OwnerRetired`; a completion pending then ends with `Abandoned::OwnerRetired`.
+   refused with `OwnerRetired`; a completion pending then ends with `AbandonedReason::OwnerRetired`.
 3. **No cache.** The host acquires once per window that opens, as a widget's acquisition asks the
    provider each time (ADR-0152 §2, item 3).
 4. **Failure costs the host's use, not the launch.** A refusal or a panic of the provider leaves

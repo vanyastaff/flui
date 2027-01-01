@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::transfer::data::DropConclusion;
+use flui_platform::transfer::DropConclusion;
 use slab::Slab;
 
 use crate::pointer::LocalPayloadId;

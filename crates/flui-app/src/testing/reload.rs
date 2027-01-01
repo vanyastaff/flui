@@ -5,7 +5,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use flui_view::dev_reload::{
-    CodeVersion, DevReloadHook, ReloadEvent, ReloadOutcome, ReloadWake, RestartFailure, Unapplied,
+    CodeVersion, DevReloadHook, ReloadEvent, ReloadOutcome, ReloadWake, RestartFailure,
+    UnappliedConfiguration,
 };
 
 /// A [`DevReloadHook`] a test drives: installed with
@@ -170,7 +171,7 @@ pub enum ScriptedOutcome {
     Reassembled(CodeVersion),
     /// The application was composed again from the version, leaving what
     /// the restart did not apply.
-    Restarted(CodeVersion, Unapplied),
+    Restarted(CodeVersion, UnappliedConfiguration),
     /// The restart to the version composed no application.
     RestartFailed(CodeVersion, RestartReason),
     /// An outcome this kit does not name yet.

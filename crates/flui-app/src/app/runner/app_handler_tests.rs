@@ -154,7 +154,7 @@ fn launch_refused_by(
     Result<(), flui_native::PlatformError>,
     flui_testing::log_capture::CapturedLog,
 ) {
-    use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+    use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
     flui_testing::log_capture::disarm_interest_cache();
     let heard = Rc::new(Cell::new(0_usize));
@@ -168,7 +168,7 @@ fn launch_refused_by(
     };
     let platform = HeadlessPlatform::new();
     platform.host_events().open(
-        Opened::bounded(
+        OpenedItems::bounded(
             ["myapp:///note/3".to_owned()],
             ["/a.note", "/b.note"].map(OpenedFile::new),
             OpenTarget::Application,
@@ -305,7 +305,7 @@ mod handler_containment {
     }
 
     #[test]
-    fn window_input() {
+    fn panic_in_window_input() {
         let routed = Routed::open();
         // The capability snapshot held since the window opened is handed over
         // when the route is set, outside any platform call.
@@ -379,7 +379,7 @@ mod handler_containment {
     }
 
     #[test]
-    fn window_closed() {
+    fn panic_as_a_window_closes() {
         let routed = Routed::open();
         routed
             .routes
@@ -461,7 +461,7 @@ mod handler_containment {
     }
 
     #[test]
-    fn app_reopen() {
+    fn panic_in_the_reopen_callback() {
         app_method(
             || super::super::route_reopen(|| panic!("{APPLICATION_PANIC}")),
             AppHandler::reopen,
@@ -515,7 +515,7 @@ mod handler_containment {
     }
 
     #[test]
-    fn app_opened() {
+    fn panic_in_the_open_files_callback() {
         let kept: Rc<RefCell<Option<OwnerPlatform>>> = Rc::default();
         let settings = crate::app::runner::OpenSettings {
             on_open_files: Some(Rc::new(|_, _| panic!("{APPLICATION_PANIC}"))),
@@ -533,9 +533,9 @@ mod handler_containment {
     }
 
     fn open_a_file(handler: &dyn AppHandler, owner: &OwnerPlatform) {
-        use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+        use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
-        let (opened, _) = Opened::bounded(
+        let (opened, _) = OpenedItems::bounded(
             std::iter::empty::<String>(),
             [OpenedFile::new("/a.note")],
             OpenTarget::Application,
@@ -545,7 +545,7 @@ mod handler_containment {
     }
 
     #[test]
-    fn app_ready() {
+    fn panic_in_the_bootstrap() {
         let handler = app_handler(|_| panic!("{APPLICATION_PANIC}"));
         run(handler).expect("a bootstrap that panicked returns from the run");
         assert_held();
@@ -756,9 +756,9 @@ mod handler_containment {
     #[test]
     fn routing_app_refused_links() {
         jammed_app_method(|handler, owner| {
-            use flui_platform::{Launch, OpenTarget, Opened};
+            use flui_platform::{Launch, OpenTarget, OpenedItems};
 
-            let (opened, _) = Opened::bounded(
+            let (opened, _) = OpenedItems::bounded(
                 ["notes:///note/3".to_owned()],
                 [],
                 OpenTarget::Application,

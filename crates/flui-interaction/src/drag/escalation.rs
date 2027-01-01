@@ -8,12 +8,12 @@ use std::sync::Arc;
 use flui_foundation::DragSessionId;
 use flui_foundation::geometry::Rect;
 use flui_platform::input::pointer::PressId;
-use flui_platform::transfer::data::{
-    Mime, RepresentationDescriptor, RepresentationIndex, TransferError, TransferPayload,
-};
 use flui_platform::transfer::drag::{
     DragError, DragMoment, DragSessionKey, OsDragRequest, OsDragTerms, OsOffer, OsSessionPlan,
     plan_os_session,
+};
+use flui_platform::transfer::{
+    Mime, RepresentationDescriptor, RepresentationIndex, TransferError, TransferPayload,
 };
 
 use super::cursor::DragCursor;

@@ -38,7 +38,7 @@ use std::rc::{Rc, Weak as RcWeak};
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::{
-    Launch, MAX_OPENED_ITEMS, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice,
+    Launch, MAX_OPENED_ITEMS, OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice,
 };
 use static_assertions::assert_not_impl_any;
 
@@ -49,8 +49,8 @@ use crate::error::BootstrapError;
 use crate::platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
 
 /// The most [`Report::Opened`] that wait for the handler at once. Each is
-/// bounded where the host makes it ([`Opened::bounded`]); this bounds how many a host that keeps opening
-/// (a second instance forwarding in a loop, a flood of links before `ready`)
+/// bounded where the host makes it ([`OpenedItems::bounded`]); this bounds how many a host that
+/// keeps opening (a second instance forwarding in a loop, a flood of links before `ready`)
 /// can hold in the queue, and a later one is dropped with a warning.
 const MAX_PENDING_OPENED: usize = 16;
 
@@ -127,7 +127,7 @@ enum Next {
 enum Report {
     Quit,
     Reopen,
-    Opened(Opened),
+    Opened(OpenedItems),
     Notice(SystemNotice),
 }
 
@@ -404,13 +404,13 @@ impl AppDelivery {
     pub(crate) fn reopen(&self) -> Called<()> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
-            .record(crate::journal::capture::Captured::Reopen);
+            .record(crate::journal::capture::CapturedCall::Reopen);
         self.report(Report::Reopen)
     }
 
     /// The operating system opened URLs or files ([`AppHandler::opened`]).
     /// An empty one reports nothing.
-    pub(crate) fn opened(&self, opened: Opened) -> Called<()> {
+    pub(crate) fn opened(&self, opened: OpenedItems) -> Called<()> {
         if opened.is_empty() {
             return Called::Vacant;
         }
@@ -422,7 +422,7 @@ impl AppDelivery {
     pub(crate) fn host_notice(&self, notice: SystemNotice) -> Called<()> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
-            .record(crate::journal::capture::Captured::Notice(notice));
+            .record(crate::journal::capture::CapturedCall::Notice(notice));
         self.report(Report::Notice(notice))
     }
 
@@ -431,7 +431,7 @@ impl AppDelivery {
     pub(crate) fn session_end(&self, phase: SessionEndPhase) -> Asked<SessionEndAnswer> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
-            .record(crate::journal::capture::Captured::SessionEnd(phase));
+            .record(crate::journal::capture::CapturedCall::SessionEnd(phase));
         self.question(|handler, owner| handler.session_end(owner, phase))
     }
 
@@ -602,9 +602,9 @@ impl AppDelivery {
     )]
     pub(crate) fn try_opened(
         &self,
-        opened: Opened,
+        opened: OpenedItems,
         admitted: impl FnOnce(),
-    ) -> Result<Called<()>, Opened> {
+    ) -> Result<Called<()>, OpenedItems> {
         if opened.is_empty() {
             admitted();
             return Ok(Called::Vacant);
@@ -631,7 +631,7 @@ impl AppDelivery {
             reason = "only the hosts that keep one instance answer a launch"
         )
     )]
-    pub(crate) fn refused_links(&self, opened: &Opened) -> Option<RefusedLinks> {
+    pub(crate) fn refused_links(&self, opened: &OpenedItems) -> Option<RefusedLinks> {
         if opened.urls.is_empty() {
             return Some(RefusedLinks::default());
         }
@@ -807,7 +807,7 @@ impl AppDelivery {
 /// [`MAX_OPENED_ITEMS`] items. The first that would not fit, the ones after it
 /// and the reports for another target stay queued, so the join drops nothing
 /// the host accepted.
-fn take_launch(pending: &mut VecDeque<Report>) -> Option<Opened> {
+fn take_launch(pending: &mut VecDeque<Report>) -> Option<OpenedItems> {
     let target = pending.iter().find_map(|report| match report {
         Report::Opened(opened) if opened.launch == Launch::Cold => Some(opened.target),
         _ => None,
@@ -834,7 +834,7 @@ fn take_launch(pending: &mut VecDeque<Report>) -> Option<Opened> {
     });
     // Each joined report was bounded where the host made it, and the join
     // stops at the bound, so bounding drops nothing here.
-    let (launch, overflow) = Opened::bounded(urls, files, target, Launch::Cold);
+    let (launch, overflow) = OpenedItems::bounded(urls, files, target, Launch::Cold);
     debug_assert!(overflow.is_empty(), "BUG: the join stops at the bound");
     Some(launch)
 }

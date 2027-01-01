@@ -1,6 +1,6 @@
 //! What a drag's pasteboard types offer, and the order of AppKit's calls, with no AppKit.
 
-use flui_platform::transfer::data::Mime;
+use flui_platform::transfer::Mime;
 
 use super::*;
 

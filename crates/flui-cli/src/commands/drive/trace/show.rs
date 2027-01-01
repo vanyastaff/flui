@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flui_driver::trace::{Difference, GapRow, Row, Shown, Step, Trace};
+use flui_driver::trace::{Difference, GapRow, Row, Step, Trace, WindowEvidence};
 
 use flui_protocol::tree::{Tree, outline};
 use serde_json::{Value, json};
@@ -135,7 +135,7 @@ fn line(text: &str) -> String {
 
 /// What a window held at one moment, as far as the trace reads.
 struct Moment<'a> {
-    shown: &'a Shown,
+    shown: &'a WindowEvidence,
     tree: Option<Tree>,
     picture: Option<PathBuf>,
     /// Why a part of it does not read: a trace is a directory, which a copy may lack files of.
@@ -143,7 +143,7 @@ struct Moment<'a> {
 }
 
 impl<'a> Moment<'a> {
-    fn read(trace: &Trace, shown: &'a Shown) -> Self {
+    fn read(trace: &Trace, shown: &'a WindowEvidence) -> Self {
         let tree = trace.tree(shown);
         let picture = shown.picture.as_deref();
         let picture = picture.map(|name| trace.evidence(name)).transpose();

@@ -726,7 +726,7 @@ impl ViewState<HoverRow> for HoverRowState {
 
 /// Moves the mouse to the middle of hover row `row`, below the [`Shown`] number at the top.
 fn hover_row(
-    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::Unobserved>>,
+    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::UnobservedWindow>>,
     row: usize,
 ) {
     let at = LogicalPoint::new(10.0, 100.0 + (row as f64 + 0.5) * HOVER_ROW_HEIGHT);

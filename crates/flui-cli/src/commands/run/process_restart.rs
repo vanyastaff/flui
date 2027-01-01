@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use flui_protocol::overlay::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReply, ReloadTier};
 
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
@@ -86,9 +86,11 @@ impl ReloadStrategy for ProcessRestart {
         match self.build() {
             Ok(built) => {
                 self.spawn(&built, child)?;
-                Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
+                Ok(Reload::from(ReloadReply::applied(
+                    ReloadTier::ProcessRestart,
+                )))
             }
-            Err(errors) => Ok(Reload::from(Reloaded::Failed(errors))),
+            Err(errors) => Ok(Reload::from(ReloadReply::Failed(errors))),
         }
     }
 
@@ -132,11 +134,13 @@ impl ProcessRestart {
             Ok(built) => {
                 if !always && self.runs(&built, child.as_ref()) {
                     ui::info("The application already runs this build")?;
-                    return Ok(Reload::from(Reloaded::Unchanged));
+                    return Ok(Reload::from(ReloadReply::Unchanged));
                 }
                 stop_and_report(child);
                 self.spawn(&built, child)?;
-                return Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)));
+                return Ok(Reload::from(ReloadReply::applied(
+                    ReloadTier::ProcessRestart,
+                )));
             }
             Err(errors) => errors,
         };
@@ -148,7 +152,7 @@ impl ProcessRestart {
         } else {
             ui::warning("Build failed. Watching for changes... (fix errors and save to retry)")?;
         }
-        Ok(Reload::from(Reloaded::Failed(errors)))
+        Ok(Reload::from(ReloadReply::Failed(errors)))
     }
 
     /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.

@@ -14,8 +14,8 @@ use std::process::Command;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::build::util::cargo::argument_file;
-use crate::build::util::cargo_config;
+use crate::build::toolchain::cargo::argument_file;
+use crate::build::toolchain::cargo_config;
 use crate::proc::run_in_place;
 use crate::runner::CargoCommand;
 

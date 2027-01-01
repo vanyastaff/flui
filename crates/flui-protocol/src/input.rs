@@ -1359,7 +1359,7 @@ impl Journal {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct Released {
+pub struct ReleasedInput {
     /// Pointer contacts cancelled.
     pub pointers: u32,
     /// Scroll or trackpad gestures taken back: one at most, since the agent's device carries one

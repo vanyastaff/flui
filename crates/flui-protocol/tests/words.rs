@@ -6,7 +6,7 @@ use flui_protocol::input::{InputCount, InputKind};
 use flui_protocol::locator::{Locator, Pick, StateFilter, Target, TextMatch};
 use flui_protocol::tree::{ElementId, ElementRef, WindowId};
 use flui_protocol::wait::{Condition, Expectation};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 
 /// The `nth` window's handle.
 fn window(nth: u32) -> WindowId {
@@ -44,7 +44,7 @@ fn a_locator_reads_as_the_element_it_asks_for() {
         ),
         (
             button().state(state(|state| {
-                state.checked = Some(Checked::Mixed);
+                state.checked = Some(CheckedState::Mixed);
                 state.disabled = Some(false);
                 state.focused = Some(true);
                 state.expanded = Some(false);
@@ -119,7 +119,7 @@ fn a_condition_reads_as_what_is_waited_for() {
         ),
         (
             expects(Expectation::State(state(|state| {
-                state.checked = Some(Checked::False);
+                state.checked = Some(CheckedState::False);
                 state.disabled = Some(true);
             }))),
             r#"element "Saved" is unchecked, disabled"#,

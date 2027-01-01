@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_driver::lane::android::adb::{self, Adb, AdbCommand, Framing, HostAdb, RunFailure};
-use flui_driver::{Awaited, Error};
+use flui_driver::{AwaitedCondition, Error};
 
 use crate::launch::{assert_ends, is_alive};
 
@@ -99,7 +99,7 @@ fn output_past_its_bound_and_a_command_past_its_deadline_are_ended() {
     assert!(matches!(
         timed_out,
         Error::Timeout {
-            awaited: Awaited::Host,
+            awaited: AwaitedCondition::Host,
             ..
         }
     ));

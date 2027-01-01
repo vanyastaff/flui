@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::not_started;
+use crate::build::toolchain::not_started;
 
 /// A [`CancelToken`]'s state: still running.
 const RUNNING: u8 = 0;

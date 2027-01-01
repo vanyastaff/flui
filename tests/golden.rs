@@ -6,7 +6,7 @@
 
 use flui::prelude::*;
 use flui::testing::frame::{CapturedRenderer, Seam};
-use flui::testing::golden::{self, Held};
+use flui::testing::golden::{self, GoldenMatch};
 use flui::testing::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
@@ -95,7 +95,11 @@ fn a_held_frame_holds_its_golden() {
     let mut t = Tester::mount_in(card(), window());
     let held = t.settle().golden(&goldens, "facade_card");
     if required() && std::env::var_os("FLUI_BLESS").is_none() {
-        assert_eq!(held, Held::Matches, "the run requires a verified golden");
+        assert_eq!(
+            held,
+            GoldenMatch::Matches,
+            "the run requires a verified golden"
+        );
     }
 }
 

@@ -5,7 +5,7 @@ use super::{BuildOwner, BuildScopeTarget, raise};
 use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
 use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::trail::Ran;
+use flui_foundation::trail::TrailStep;
 use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotSet};
 use std::sync::Arc;
 use web_time::Duration;
@@ -541,7 +541,7 @@ impl BuildOwner {
                 {
                     let element = node.element();
                     let (site, view) = (element.creation_site(), element.view_type_name());
-                    self.reactive.ran(site, Ran::Build { view });
+                    self.reactive.ran(site, TrailStep::Build { view });
                 }
 
                 // A per-node span: TRACE, primitives only (the element's packed id, the reasons as

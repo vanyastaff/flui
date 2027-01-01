@@ -73,7 +73,7 @@ impl<T: MarkedKind> Recorded<T> {
 }
 ```
 
-Every variant of a list's payload entry holds a `Recorded`, so a payload is read through `read`
+Every variant of a list's payload entry holds a `RecordedPayload`, so a payload is read through `read`
 alone: a list's reader through `DrawCommand::payload`, and the fingerprint, the finite check, the
 comparison with the last entry and the depth of live surfaces in their matches over the kinds. A
 clone, a drop and a print of an entry do not ask, so their code stays. A
@@ -86,7 +86,7 @@ or draws one, and before it joins scenes encoded on a worker. A mark of the engi
 where the operation is made, is not enough: the optimiser would have to fold the first mark, drop
 the maker behind it and only then fold the second, and in the counter it did not.
 
-An entry comes to exist in `Recorded::new` or as the clone of one that did: a list appended to
+An entry comes to exist in `RecordedPayload::new` or as the clone of one that did: a list appended to
 another, a retained or a cached list and an owned command copy entries, and no list is decoded
 from bytes. One case is left. A scene plugin (ADR-0311) is an image with its own copy of the
 framework and its own marks, so the host's are not set by what the plugin records.
@@ -140,7 +140,7 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 
 ### Confirmation
 
-- A payload is behind `Recorded::read`, so the compiler refuses a reader that does not ask, and a
+- A payload is behind `RecordedPayload::read`, so the compiler refuses a reader that does not ask, and a
   kind that `payload_kinds!` does not declare has no entry to be kept in.
 - `the_host_reads_a_payload_the_plugin_recorded` holds the scene plugin.
 - `a_value_read_before_its_making_is_marked_is_refused_aloud` holds the panic. The hand-over of §3 is

@@ -44,11 +44,11 @@
 
 use std::time::Duration;
 
-use flui_platform::transfer::data::{RepresentationIndex, TransferActions};
 use flui_platform::transfer::drag::{
     DragError, OsDragEnd, OsDragEndHook, OsDragParts, OsDragProvider, OsDragRequest, OsDragStart,
     PlatformDragSource,
 };
+use flui_platform::transfer::{RepresentationIndex, TransferActions};
 use flui_platform::{Unsupported, UnsupportedReason};
 use web_time::Instant;
 use x11rb::connection::{Connection as _, RequestConnection as _};

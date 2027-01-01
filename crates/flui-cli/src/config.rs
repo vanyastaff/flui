@@ -82,7 +82,7 @@ use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::languages::Languages;
 use crate::orientation::AppOrientation;
-use crate::types::{DisplayName, ProjectName};
+use crate::project_names::{DisplayName, ProjectName};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

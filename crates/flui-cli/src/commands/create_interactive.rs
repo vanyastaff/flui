@@ -4,7 +4,7 @@
 //! over the prompts in `ui::prompt`.
 
 use crate::error::{CliError, CliResult};
-use crate::types::{OrganizationId, ProjectName};
+use crate::project_names::{OrganizationId, ProjectName};
 use crate::ui;
 use crate::{Platform, Template};
 use console::style;

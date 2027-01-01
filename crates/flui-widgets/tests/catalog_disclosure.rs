@@ -387,7 +387,7 @@ mod disclosure_indicator_obeys_constraints_and_explicit_reading_direction {
     }
 
     #[test]
-    fn tiny() {
+    fn tight_to_eight_by_seven() {
         geometry(
             BoxConstraints::tight(Size::new(8.5, 7.25)),
             TextDirection::Ltr,
@@ -396,7 +396,7 @@ mod disclosure_indicator_obeys_constraints_and_explicit_reading_direction {
     }
 
     #[test]
-    fn zero() {
+    fn tight_to_nothing() {
         geometry(
             BoxConstraints::tight(Size::new(0.0, 0.0)),
             TextDirection::Rtl,
@@ -629,7 +629,7 @@ mod disclosure_owns_constructor_clone_and_retirement_failure_tails {
     }
 
     #[test]
-    fn healthy() {
+    fn nothing_panics_on_drop() {
         drop_case(false, false, false);
     }
 

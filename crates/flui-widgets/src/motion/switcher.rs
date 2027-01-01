@@ -37,8 +37,8 @@ use flui_view::{BoxedView, IntoView, RebuildHandle, ValueKey, View, ViewExt, Vie
 
 use super::animate::{Animate, Trigger};
 use super::transition::Transition;
+use crate::retirement::Terminal;
 use crate::stack::Stack;
-use crate::support::retirement::Terminal;
 use crate::transitions::FadeTransition;
 use flui_view::environment::VsyncScope;
 

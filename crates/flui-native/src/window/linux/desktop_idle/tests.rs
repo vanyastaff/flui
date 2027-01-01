@@ -19,7 +19,7 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, interface};
 use self::private_bus::PrivateBus;
 use super::{CALL_TIMEOUT, keep};
 
-#[path = "../../../../tests/support/private_bus.rs"]
+#[path = "../../../../tests/common/private_bus.rs"]
 mod private_bus;
 
 const PORTAL: &str = "/org/freedesktop/portal/desktop";

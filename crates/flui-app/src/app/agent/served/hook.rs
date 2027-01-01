@@ -209,7 +209,7 @@ mod tests {
         ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
     };
     use flui_view::dev_reload::{
-        CodeVersion, LayoutEpoch, ReloadOutcome, RestartFailure, Revision, Unapplied,
+        CodeVersion, LayoutEpoch, ReloadOutcome, RestartFailure, Revision, UnappliedConfiguration,
     };
 
     use super::{ERROR_TEXT_BYTES, reload_event};
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),
-                Unapplied::default().executors(true),
+                UnappliedConfiguration::default().executors(true),
                 None,
             )),
             ProcessOutcome::Restarted {
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),
-                Unapplied::default(),
+                UnappliedConfiguration::default(),
                 None
             )),
             ProcessOutcome::Restarted {

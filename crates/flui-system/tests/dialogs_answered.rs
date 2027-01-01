@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use flui_foundation::panic::catch;
 use flui_platform::capability::questions::{
-    Asked, Asks, Client, FileGiven, MessageButton, Question, QuestionChange, QuestionNumber,
-    Questions, Reply, ReplyRefused, Taken,
+    Asks, Client, FileGiven, MessageButton, PendingQuestion, Question, QuestionChange,
+    QuestionNumber, Questions, Reply, ReplyOutcome, ReplyRefused,
 };
 use flui_platform::capability::{
-    Abandoned, CapabilityRegistrar, CompletionSource, Plugin, ProviderContext, Resolver, WindowRef,
+    AbandonedReason, CapabilityRegistrar, CompletionSource, Plugin, ProviderContext, Resolver,
+    WindowRef,
 };
 use flui_platform::{PlatformWindow, WindowId};
 use flui_sdk::view::CloseReason;
@@ -29,7 +30,7 @@ use crate::{acquire, acquire_in, outcome_slot, turn};
 
 type Slot<T> = Rc<RefCell<Option<T>>>;
 
-fn land<T: 'static>(dialog: Dialog<T>) -> Slot<Result<T, Abandoned>> {
+fn land<T: 'static>(dialog: Dialog<T>) -> Slot<Result<T, AbandonedReason>> {
     let slot = outcome_slot();
     let into = Rc::clone(&slot);
     dialog.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
@@ -127,7 +128,7 @@ impl Desk {
             .expect("the dialogs keep their questions")
     }
 
-    fn asked(&self) -> Option<Asked> {
+    fn asked(&self) -> Option<PendingQuestion> {
         self.asks().open_in(self.window)
     }
 
@@ -136,7 +137,11 @@ impl Desk {
     }
 
     /// Sends `reply` without giving the owner a turn.
-    fn send(&self, number: QuestionNumber, reply: Reply) -> Slot<Result<Taken, ReplyRefused>> {
+    fn send(
+        &self,
+        number: QuestionNumber,
+        reply: Reply,
+    ) -> Slot<Result<ReplyOutcome, ReplyRefused>> {
         let completions = {
             let reached = self.reached.0.borrow();
             reached.as_ref().expect("a handle was acquired").1.clone()
@@ -150,7 +155,7 @@ impl Desk {
     }
 
     /// Sends `reply` to the open question, and what the client hears of it.
-    fn reply(&mut self, reply: Reply) -> Result<Taken, ReplyRefused> {
+    fn reply(&mut self, reply: Reply) -> Result<ReplyOutcome, ReplyRefused> {
         let heard = self.send(self.number(), reply);
         // A named path is looked at on another thread.
         let answer = self.turn_until("the reply is heard", || heard.borrow_mut().take());
@@ -181,7 +186,7 @@ fn png() -> OpenRequest {
         .filter(FileFilter::new("Pictures").extension("png"))
 }
 
-fn picked(outcome: &Slot<Result<OpenResult, Abandoned>>) -> Picks {
+fn picked(outcome: &Slot<Result<OpenResult, AbandonedReason>>) -> Picks {
     match outcome.borrow().clone() {
         Some(Ok(Ok(Some(picks)))) => picks,
         other => panic!("files were picked: {other:?}"),
@@ -203,7 +208,7 @@ fn a_client_answers_a_question_the_system_is_not_asked() {
     assert_eq!(question.filters[0].extensions, ["png"]);
 
     let heard = desk.reply(Reply::Files(vec![given("a.png", b"bytes")]));
-    assert_eq!(heard, Ok(Taken::default()));
+    assert_eq!(heard, Ok(ReplyOutcome::default()));
     assert_eq!(picked(&outcome).first().contents(), Some(&b"bytes"[..]));
     assert_eq!(system.requests(), [], "the system was not asked");
     let window = desk.host.window().id();
@@ -232,7 +237,7 @@ fn a_reply_the_question_cannot_have_leaves_it_open() {
         );
         assert_eq!(desk.number(), number, "the question stays");
         assert!(outcome.borrow().is_none(), "the caller hears nothing");
-        assert_eq!(desk.reply(Reply::Cancelled), Ok(Taken::default()));
+        assert_eq!(desk.reply(Reply::Cancelled), Ok(ReplyOutcome::default()));
         assert_eq!(*outcome.borrow(), Some(Ok(Ok(None))));
     };
     open(png(), Reply::Files(vec![given("a.txt", b"")]));
@@ -258,7 +263,7 @@ fn a_reply_the_question_cannot_have_leaves_it_open() {
 #[test]
 fn a_reply_the_question_cannot_have_is_refused_without_a_look() {
     let gone = |name: &str| std::env::temp_dir().join("flui-not-there").join(name);
-    let refused = |heard: Result<Taken, ReplyRefused>, why: &str| {
+    let refused = |heard: Result<ReplyOutcome, ReplyRefused>, why: &str| {
         let Err(ReplyRefused::CannotHave(said)) = &heard else {
             panic!("{heard:?}");
         };
@@ -290,7 +295,7 @@ fn a_folder_is_handed_over_with_its_files() {
         name: "pictures".to_owned(),
         files: vec![given("holiday/a.png", b"a")],
     });
-    assert_eq!(heard, Ok(Taken::default()));
+    assert_eq!(heard, Ok(ReplyOutcome::default()));
     let picks = picked(&outcome);
     assert!(
         matches!(picks.first().form(), PickedForm::Folder { name: "pictures", files } if files.len() == 1)
@@ -312,7 +317,7 @@ fn a_path_answers_with_a_file_that_is_there() {
     );
     assert_eq!(
         desk.reply(Reply::Paths(vec![there.clone()])),
-        Ok(Taken::default())
+        Ok(ReplyOutcome::default())
     );
     assert_eq!(picked(&outcome).first().path(), Some(there.as_path()));
 }
@@ -348,7 +353,7 @@ fn a_save_is_taken_under_a_name_or_written_to_a_path() {
         path: to.clone(),
         filter: None,
     };
-    assert_eq!(desk.reply(to_path), Ok(Taken::default()));
+    assert_eq!(desk.reply(to_path), Ok(ReplyOutcome::default()));
     desk.turn_until("the save answers", || {
         outcome.borrow().is_some().then_some(())
     });
@@ -382,12 +387,12 @@ fn a_message_is_answered_by_one_of_its_buttons() {
     }
     assert_eq!(
         desk.reply(Reply::Button(MessageButton::No)),
-        Ok(Taken::default())
+        Ok(ReplyOutcome::default())
     );
     assert_eq!(*outcome.borrow(), Some(Ok(Ok(MessageAnswer::No))));
 
     let outcome = ask(MessageButtons::YesNoCancel);
-    assert_eq!(desk.reply(Reply::Cancelled), Ok(Taken::default()));
+    assert_eq!(desk.reply(Reply::Cancelled), Ok(ReplyOutcome::default()));
     assert_eq!(*outcome.borrow(), Some(Ok(Ok(MessageAnswer::Cancel))));
 }
 
@@ -406,7 +411,7 @@ fn a_question_the_system_shows_is_answered_and_taken_down() {
     assert_eq!(system.requests().len(), 1);
     assert_eq!(
         desk.reply(Reply::Files(vec![given("a.png", b"")])),
-        Ok(Taken::default())
+        Ok(ReplyOutcome::default())
     );
     assert_eq!(picked(&outcome).len(), 1);
     assert_eq!(system.dismissed(), 1);
@@ -440,7 +445,7 @@ fn the_first_answer_of_two_is_the_callers() {
         let expected = if person_first {
             ("persons.png", Some(Err(ReplyRefused::Ended)))
         } else {
-            ("clients.png", Some(Ok(Taken::default())))
+            ("clients.png", Some(Ok(ReplyOutcome::default())))
         };
         assert_eq!(
             picked(&outcome).first().file_name(),
@@ -588,7 +593,10 @@ fn a_backend_that_panics_as_a_question_is_handed_over_ends_it() {
     assert!(catch(|| asks.show(window)).is_err());
     assert_eq!(desk.asked(), None);
     turn(&mut desk.host);
-    assert_eq!(*outcome.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(
+        *outcome.borrow(),
+        Some(Err(AbandonedReason::ProviderDropped))
+    );
 }
 
 /// What a dialog's answer opens is the window's next question.
@@ -600,7 +608,7 @@ fn a_dialog_opened_as_another_is_answered_is_the_next_question() {
     let into = Rc::clone(&next);
     first.on_complete(move |_| *into.borrow_mut() = Some(files.save(SaveRequest::new())));
     let number = desk.number();
-    assert_eq!(desk.reply(Reply::Cancelled), Ok(Taken::default()));
+    assert_eq!(desk.reply(Reply::Cancelled), Ok(ReplyOutcome::default()));
     let asked = desk.asked().expect("the window asks again");
     assert!(matches!(asked.question, Question::Save(_)));
     assert_ne!(asked.number, number);
@@ -623,7 +631,7 @@ fn a_reply_on_its_way_outlives_its_client() {
         for _ in 0..3 {
             turn(&mut desk.host);
         }
-        assert_eq!(*heard.borrow(), Some(Ok(Taken::default())));
+        assert_eq!(*heard.borrow(), Some(Ok(ReplyOutcome::default())));
         assert_eq!(picked(&outcome).len(), 1);
         assert!(backend.kept.borrow().is_empty(), "the system was not asked");
     }
@@ -680,7 +688,7 @@ fn a_question_does_not_wait_for_a_look_whose_client_went() {
     desk.turn_until("the reply is heard", || {
         heard.borrow().is_some().then_some(())
     });
-    assert_eq!(*heard.borrow(), Some(Ok(Taken::default())));
+    assert_eq!(*heard.borrow(), Some(Ok(ReplyOutcome::default())));
     assert_eq!(picked(&outcome).len(), 1);
 }
 

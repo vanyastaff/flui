@@ -19,4 +19,4 @@ pub use held::{HeldPage, PageShowing, TextTooLong, WebPageCapability, WebPages};
 pub use rules::{
     GoingBy, GoingTo, NavigationDecision, NavigationId, PageChannel, PageTarget, WebPageRules,
 };
-pub use state::{Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown};
+pub use state::{Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, WebContent};

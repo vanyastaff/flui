@@ -9,4 +9,4 @@
 
 - `Tester::take_destructor_panics` and `HeadlessHost::take_destructor_panics`: a late destructor that panicked fails a test at the next pump of its host, and at the next verb or the end of a `Tester`, unless the test takes the report.
 - `PluginPipeline::take_destructor_panic`, the same report for a scene plugin, whose frame destroys what it removed before it returns.
-- `flui_foundation::Retired`, a queue of values that wait to be destroyed, with `WidgetsBinding::free_retired` and `PipelineCell::free_retired`, which destroy what left each tree.
+- `flui_foundation::RetiredStack`, a queue of values that wait to be destroyed, with `WidgetsBinding::free_retired` and `PipelineCell::free_retired`, which destroy what left each tree.

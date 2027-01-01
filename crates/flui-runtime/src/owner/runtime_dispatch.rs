@@ -475,7 +475,7 @@ impl RuntimeWork {
                 effects.background(id, runtime);
             }
             Self::Runtime(_, RuntimeOperation::FreeRetired) => {
-                let _: crate::ui_runtime::Freed = runtime.free_retired();
+                let _: crate::ui_runtime::FreeingProgress = runtime.free_retired();
             }
             Self::Runtime(id, RuntimeOperation::Lifecycle(state)) => {
                 effects.runtime_lifecycle(id, state);

@@ -105,7 +105,7 @@ pub mod golden {
     use flui_engine::testing::WindowRenderers;
     use flui_testing::frame::Present;
     pub use flui_testing::golden::{
-        GoldenError, GoldenStore, Goldens, Held, HoldFailure, RasterAdapter, Rasterize,
+        GoldenError, GoldenMatch, GoldenStore, Goldens, HoldFailure, RasterAdapter, Rasterize,
         RasterizeError, Screenshot,
     };
 

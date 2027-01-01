@@ -119,7 +119,7 @@ impl View for LifecycleTrackingView {
 // ============================================================================
 
 #[test]
-fn test_stateful_element_multiple_deactivate_activate_cycles() {
+fn each_deactivation_and_activation_calls_its_hook_once() {
     let activated = Arc::new(AtomicUsize::new(0));
     let deactivated = Arc::new(AtomicUsize::new(0));
     let view = LifecycleTrackingView {

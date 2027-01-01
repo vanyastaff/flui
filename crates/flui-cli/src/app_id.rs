@@ -15,7 +15,7 @@ use std::fmt::{self, Display, Formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CliError, CliResult};
-use crate::types::{OrganizationId, ProjectName};
+use crate::project_names::{OrganizationId, ProjectName};
 
 /// The longest identifier, in bytes: the tightest name it is part of, the
 /// Windows single-instance pipe `\\.\pipe\flui-<id>-<session>` (256

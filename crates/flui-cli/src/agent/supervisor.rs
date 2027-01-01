@@ -328,7 +328,7 @@ mod tests {
     use flui_protocol::error::ErrorCode;
     use flui_protocol::explore::{ExploreParams, ExploreReport, FoundFailure};
     use flui_protocol::overlay::Diagnostics;
-    use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
+    use flui_protocol::reload::{ReloadReply, ReloadReport, ReloadTier};
     use flui_protocol::session::ClientRole;
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::Stream as _;
@@ -415,7 +415,7 @@ mod tests {
         });
         let request = taken(&endpoint);
         assert_eq!(request.at_least(), Some(ReloadTier::Restart));
-        let report = ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 12);
+        let report = ReloadReport::new(ReloadReply::applied(ReloadTier::ProcessRestart), 12);
         request.answer(&report);
         let answered = client.join().expect("the client").expect("answered");
         assert_eq!(answered, serde_json::to_value(&report).unwrap());
@@ -808,7 +808,10 @@ mod tests {
             "the second never reached the loop"
         );
 
-        first.answer(&ReloadReport::new(Reloaded::Failed(Diagnostics::new()), 3));
+        first.answer(&ReloadReport::new(
+            ReloadReply::Failed(Diagnostics::new()),
+            3,
+        ));
         let answered: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(answered["id"], 1);
         assert!(

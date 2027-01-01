@@ -6,14 +6,14 @@
 //! where the inspect model has one, and otherwise (a filter, shader, annotation, or a clip shape
 //! that is not a rectangle) its `Debug` text. A clip layer also reports how it rasterises its
 //! edge, and a picture a fingerprint of its commands next to their count, so a changed drawing
-//! reads apart. A backdrop filter names its group as a [`Shared`] object, `BackdropGroup#1`,
+//! reads apart. A backdrop filter names its group as a [`SharedObject`] object, `BackdropGroup#1`,
 //! numbered in the order the snapshot meets the groups, and an annotated region its payload the
 //! same way next to the payload's `Debug` text.
 //!
 //! [`InspectTree`]: flui_foundation::inspect::InspectTree
 
 use flui_foundation::geometry::Offset;
-use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Level, SharedObject, Unit, Value};
 
 use crate::track::TrackTime;
 use crate::{Layer, LeaderPart, MovingPicture};
@@ -46,20 +46,23 @@ impl Inspect for Layer {
                 #[expect(deprecated, reason = "a rounded rectangle has no typed value")]
                 out.value(
                     "clip_rrect",
-                    Value::Debug(Untyped::new(&layer.clip_rrect())),
+                    Value::Debug(DebugField::new(&layer.clip_rrect())),
                 );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
             Layer::ClipPath(layer) => {
                 #[expect(deprecated, reason = "a path has no typed value")]
-                out.value("clip_path", Value::Debug(Untyped::new(layer.clip_path())));
+                out.value(
+                    "clip_path",
+                    Value::Debug(DebugField::new(layer.clip_path())),
+                );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
             Layer::ClipSuperellipse(layer) => {
                 #[expect(deprecated, reason = "a superellipse has no typed value")]
                 out.value(
                     "clip_superellipse",
-                    Value::Debug(Untyped::new(&layer.clip_superellipse())),
+                    Value::Debug(DebugField::new(&layer.clip_superellipse())),
                 );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
@@ -72,27 +75,27 @@ impl Inspect for Layer {
                 #[expect(deprecated, reason = "ColorFilter is a composite with no typed value")]
                 out.value(
                     "color_filter",
-                    Value::Debug(Untyped::new(&layer.color_filter())),
+                    Value::Debug(DebugField::new(&layer.color_filter())),
                 );
             }
             Layer::ImageFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
                 out.value(
                     "filter",
-                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                    Value::Debug(DebugField::new(&layer.filter_at(TrackTime::REST))),
                 );
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::ShaderMask(layer) => {
                 #[expect(deprecated, reason = "a shader is a composite with no typed value")]
-                out.value("shader", Value::Debug(Untyped::new(layer.shader())));
+                out.value("shader", Value::Debug(DebugField::new(layer.shader())));
                 out.field("blend_mode", &layer.blend_mode());
             }
             Layer::BackdropFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
                 out.value(
                     "filter",
-                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                    Value::Debug(DebugField::new(&layer.filter_at(TrackTime::REST))),
                 );
                 out.field("blend_mode", &layer.blend_mode());
                 out.value(
@@ -103,7 +106,7 @@ impl Inspect for Layer {
                 );
                 if let Some(lens) = layer.lens_at(TrackTime::REST) {
                     #[expect(deprecated, reason = "a lens is a composite with no typed value")]
-                    out.value("lens", Value::Debug(Untyped::new(&lens)));
+                    out.value("lens", Value::Debug(DebugField::new(&lens)));
                 }
             }
             Layer::Leader(layer) => {
@@ -142,10 +145,10 @@ impl Inspect for Layer {
                     deprecated,
                     reason = "the region payload is type-erased: only its `Debug` text is known"
                 )]
-                out.value("value", Value::Debug(Untyped::new(value)));
+                out.value("value", Value::Debug(DebugField::new(value)));
                 out.value(
                     "instance",
-                    Value::Shared(Shared::arc(value.type_name(), value.erased())),
+                    Value::Shared(SharedObject::arc(value.type_name(), value.erased())),
                 );
                 out.field("sized_by_parent", &layer.is_sized_by_parent());
             }

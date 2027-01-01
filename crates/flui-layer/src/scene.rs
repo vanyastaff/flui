@@ -37,8 +37,8 @@ pub use geometry::{ClipEdges, GridStep};
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use native_views::{DrawnView, ShownViews};
 pub use owner::{
-    Applied, MovedFollowers, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp,
-    SceneOwner, ScenePublication, SceneWriter, SurfaceKey,
+    AppliedPatch, MovedFollowers, Placement, ReleasedContents, SceneError, SceneOp, SceneOwner,
+    ScenePublication, SceneWriter, SpareStorage, SurfaceKey,
 };
 #[cfg(feature = "testing")]
 pub use version::SubtreeBounds;

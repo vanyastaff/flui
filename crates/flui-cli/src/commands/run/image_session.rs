@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::overlay::{BuildState, Diagnostics};
-use flui_protocol::reload::{KeptBody, ProcessFallback, ReloadReason, ReloadTier, Reloaded};
+use flui_protocol::reload::{KeptBody, ProcessFallback, ReloadReason, ReloadReply, ReloadTier};
 
 use super::dev_dylib::image_compile::{Recorded, Replayed};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
@@ -554,7 +554,7 @@ impl ImageSession {
         self.publish(placed, staged)?;
         self.spawn(staged, child)?;
         Ok(Reload::placed(
-            Reloaded::applied(ReloadTier::ProcessRestart),
+            ReloadReply::applied(ReloadTier::ProcessRestart),
             reason,
         ))
     }
@@ -596,7 +596,7 @@ impl ImageSession {
         let replaced = matches!(
             &reload,
             Ok(Reload {
-                outcome: Reloaded::Applied { .. },
+                outcome: ReloadReply::Applied { .. },
                 ..
             })
         );
@@ -678,7 +678,7 @@ impl ImageSession {
                         "Build failed. Watching for changes... (fix errors and save to retry)",
                     )?;
                 }
-                return Ok(Reload::placed(Reloaded::Failed(errors), reason));
+                return Ok(Reload::placed(ReloadReply::Failed(errors), reason));
             }
         };
         self.warn_statics(&sources)?;
@@ -715,7 +715,10 @@ impl ImageSession {
         };
         let Some(settled) = settled else {
             ui::success("Image rebuilt — the running application is loading it")?;
-            return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
+            return Ok(Reload::placed(
+                ReloadReply::applied(tier).kept(kept),
+                reason,
+            ));
         };
         settled_reload(settled, kept, reason, |why| {
             ui::warning(format!(
@@ -744,7 +747,7 @@ fn settled_reload(
         }
         Settled::RestartProcess(why) => {
             restart(&why)?;
-            let reloaded = Reloaded::applied(ReloadTier::ProcessRestart).kept(kept);
+            let reloaded = ReloadReply::applied(ReloadTier::ProcessRestart).kept(kept);
             Ok(Reload::placed(reloaded, reason).fell_back(why))
         }
     }
@@ -892,7 +895,7 @@ pub(super) fn builds_images(value: Option<&std::ffi::OsStr>) -> bool {
 /// `host`: `None` when its package has no library another crate can link, or when the
 /// development dylib cannot hold its dependencies, each said with why.
 pub(super) fn image_project(
-    selected: &crate::build::util::cargo::CargoTarget,
+    selected: &crate::build::toolchain::cargo::CargoTarget,
     host: &str,
 ) -> CliResult<Option<(Project, Plan)>> {
     let metadata = cargo_metadata::MetadataCommand::new()

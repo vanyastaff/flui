@@ -199,7 +199,7 @@ pub enum ReloadOutcome<'a> {
     /// application configured that the restart left as the process started it (§4), and
     /// `raised` why a reassemble raised to it (ADR-0394 §2).
     #[non_exhaustive]
-    Restarted { version: CodeVersion, unapplied: Unapplied, raised: Option<RaiseReason> },
+    Restarted { version: CodeVersion, unapplied: UnappliedConfiguration, raised: Option<RaiseReason> },
     /// The restart did not compose an application; the loop has none until the next one does.
     #[non_exhaustive]
     RestartFailed { version: CodeVersion, reason: RestartFailure<'a> },

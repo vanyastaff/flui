@@ -11,7 +11,7 @@ use super::{
 };
 use crate::host::{MAX_CHUNK, NativeClipboard, TRANSFER_TIMEOUT};
 use flui_platform::capability::{Completion, OwnerScope};
-use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardWrite,
 };

@@ -417,7 +417,7 @@ of a dropped frame's retry take other drivers:
   drops on every attempt without a new mark. `the_runner_sleeps_until_the_failure_retry_deadline`
   (`crates/flui-app/tests/runner_close.rs`) drops its frame through `panics_once_under`, a
   subscriber that panics as the paint pass opens, which the runtime contains.
-- **To the contained outcome:** `test_run_frame_contains_a_paint_panic`
+- **To the contained outcome:** `frame_contains_a_paint_panic`
   (`crates/flui-rendering/src/pipeline/owner.rs`),
   `a_panicking_descriptor_under_a_repaint_fills_its_box_once`
   (`crates/flui-rendering/tests/effect_descriptor_poison.rs`),

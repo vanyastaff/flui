@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_platform::capability::{
-    Abandoned, CapabilityRegistrar, ProviderContext, ResultCode, ResultRefused, WindowRef,
+    AbandonedReason, CapabilityRegistrar, ProviderContext, ResultCode, ResultRefused, WindowRef,
 };
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
@@ -440,7 +440,10 @@ impl Bench {
     }
 
     /// `dialog`'s outcome, running the owner's turns until it settles.
-    fn settle<T: 'static>(&self, mut dialog: crate::dialog::Dialog<T>) -> Result<T, Abandoned> {
+    fn settle<T: 'static>(
+        &self,
+        mut dialog: crate::dialog::Dialog<T>,
+    ) -> Result<T, AbandonedReason> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             if let Some(outcome) = dialog.poll() {

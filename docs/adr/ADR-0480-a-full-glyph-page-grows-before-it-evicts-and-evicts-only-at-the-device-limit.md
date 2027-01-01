@@ -144,7 +144,7 @@ the next submit, after every submission that read them.
 ### Confirmation
 
 - `gpu_context::shared_glyph_atlas_tests` on wgpu's no-op backend, through the window frames of `RasterBackend::render`:
-  - `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`:
+  - `two_windows_grow_a_full_glyph_page_once`:
     the first frame that needs room grows the page and evicts nothing; with option 2 it evicts.
   - `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`:
     after 200 frames of the other window, a window replays its kept recording across the other's

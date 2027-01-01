@@ -155,7 +155,7 @@ Dirty frames reset the same report through `BuildOwner::build_scope`; lazy child
 adds its builds to that frame's report. A realm pump producing no draw frame retains the
 most recent actual frame report. Clearing telemetry does not route build work or change
 the scheduler's drain budget. Pinned by
-`tests/build_owner_tests.rs::clean_binding_frames_report_no_builds`.
+`tests/build_owner.rs::clean_binding_frames_report_no_builds`.
 
 ### A child the parent hands back unchanged is not built again
 
@@ -221,8 +221,8 @@ destruction until its pins retire; logical authority is already gone by then.
 contained, and local registry callbacks and other raw build-owner fields are
 outside this boundary.
 
-**Pinned by:** `tests/support/owner_key_retirement.rs` and
-`tests/support/owner_key_lookup_reentry.rs`, `rollback_invokes_no_key_callbacks`,
+**Pinned by:** `tests/recovery/owner_key_retirement.rs` and
+`tests/recovery/owner_key_lookup_reentry.rs`, `rollback_invokes_no_key_callbacks`,
 `scope_clone_read_reentry`, `scope_clone_competing_owner_reentry`,
 `local_clone_competing_owner_reentry` and
 `key_collision_same_owner_and_stale_release`.
@@ -698,7 +698,7 @@ records none.
 
 A `Model<M>` of an `Observable` type is one source whose fields are its bits (ADR-0549 §2): a
 `Field` read records its bit and `Model::read` the bits its closure asked for, a field write
-marks that bit, and `ModelWriteExt::update` marks the fields its `Tracked` lent mutably, so no
+marks that bit, and `ModelWriteExt::update` marks the fields its `ModelWrite` lent mutably, so no
 field changes unmarked. `ReadSignal<T>` reads a signal or a field through a `'static` projection
 and has no write. The three handles compare by slot and fields, never by the address of a
 `FieldOf`.
@@ -721,7 +721,7 @@ ledger up to the reads it holds.
 
 **Rule.** An `InheritedView` is an element whose only job is to publish itself. A view or a state
 that already has an element publishes from it: `StatelessView::provide` and `ViewState::provide`
-run right before each build and write `ProvidedValue`s into a `Provided` sink
+run right before each build and write `ProvidedValue`s into a `ProvidedSlot` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
@@ -1348,7 +1348,7 @@ panicking capture destructors inside one aggregate. It neither changes the
 observer's non-reentrancy rule nor covers `replay_mounts`, whose install
 failure policy remains ADR-0040's.
 
-`tests/support/observer_recovery.rs` includes isolated observer
+`tests/recovery/observer_recovery.rs` includes isolated observer
 children for payloads, final capture envelopes, a competing payload and a
 hostile scoped tracing subscriber. Each child verifies that the real tree
 mount completes, the failed observer is disarmed and destroyed, and a healthy
@@ -1373,7 +1373,7 @@ or simultaneous panicking destructors inside one user-owned aggregate
 recoverable.
 
 Six isolated tests in
-`tests/support/build_payload_recovery.rs` exercise original payloads,
+`tests/recovery/build_payload_recovery.rs` exercise original payloads,
 subscriber failure alone and in competition, recovery-view capture ownership,
 factory failure priority and staged init-state attribution. Each child checks
 actual ErrorView or configured-view substitution where recovery commits, the
@@ -1417,7 +1417,7 @@ Rust destruction semantics. A destructor that panics while the thread is
 already unwinding aborts, as in std. Live callbacks that panic without
 cancelling remain registered, as before.
 
-`tests/support/lifecycle_recovery.rs` exercises self-cancellation,
+`tests/recovery/lifecycle_recovery.rs` exercises self-cancellation,
 competing payloads, terminal cleanup, first retirement failure, and
 subscription/source Drop during independent unwind in bounded children.
 Healthy FIFO delivery, exact destruction counts and the next source operation
@@ -1443,7 +1443,7 @@ subscription can publish again. This does not promise continued polling of the
 failed producer, arbitrary user-builder containment, or recovery from two
 panicking fields within the first ordinary retired aggregate.
 
-`tests/support/async_snapshot_recovery.rs` includes FutureBuilder and
+`tests/recovery/async_snapshot_recovery.rs` includes FutureBuilder and
 StreamBuilder children for old retirement alone, competing old/new values, and
 old retirement plus a failed rebuild wake. Each observes the committed incoming
 value on a real build without test-induced dirtiness, then changes the key and
@@ -1508,9 +1508,9 @@ operation proceed.
 **Limits:** a destructor that panics while the thread is already unwinding
 aborts, as in std (ADR-0281).
 
-**Pinned by:** `tests/support/static_children_retirement.rs`,
-`tests/support/child_payload_recovery.rs` and
-`tests/support/lifecycle_hook_payload_retirement.rs`.
+**Pinned by:** `tests/recovery/static_children_retirement.rs`,
+`tests/recovery/child_payload_recovery.rs` and
+`tests/recovery/lifecycle_hook_payload_retirement.rs`.
 
 ### Close guard and flush registry settle on the owner's turn
 
@@ -1540,11 +1540,11 @@ claimed again. `BuildOwner::drop` ends an installed tree observer's stream with
 `detached()` once, outside any borrow of the owner, and skips it while the
 thread unwinds.
 
-**Pinned by:** `tests/lifecycle_tests.rs` (`releasing_the_last_hold_queues_one_close`
+**Pinned by:** `tests/element_lifecycle.rs` (`releasing_the_last_hold_queues_one_close`
 and its close-guard siblings), `flush_registry::tests` (in-crate),
 `lifecycle::tests` (in-crate) and
 `dropping_an_owner_with_an_observer_detaches_it_once` in
-`tests/build_owner_tests.rs`.
+`tests/build_owner.rs`.
 
 ### A window opened through `Windows` is owned by its `OpenWindow`
 

@@ -18,7 +18,7 @@ use super::owner::{OwnerJob, OwnerPoster, OwnerRetired, PendingCompletions, Pend
 /// Why a [`Completion`] ended without a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
-pub enum Abandoned {
+pub enum AbandonedReason {
     /// The provider dropped its [`Resolver`] without resolving it.
     #[error("the provider dropped the completion without answering")]
     ProviderDropped,
@@ -27,7 +27,7 @@ pub enum Abandoned {
     OwnerRetired,
 }
 
-type Outcome<T> = Result<T, Abandoned>;
+type Outcome<T> = Result<T, AbandonedReason>;
 // `FnMut`, called at most once: its captures outlive the call, so they are
 // dropped after it under containment, a panic included (ADR-0281).
 type Waiting<T> = Box<dyn FnMut(Outcome<T>)>;
@@ -190,7 +190,7 @@ impl CompletionSource {
     /// completion settles at the owner's next turn after
     /// [`Resolver::resolve`], never inline. Once the owner has retired, the
     /// completion is born
-    /// [`OwnerRetired`](Abandoned::OwnerRetired).
+    /// [`OwnerRetired`](AbandonedReason::OwnerRetired).
     pub fn pending<T: 'static>(&self) -> (Completion<T>, Resolver<T>) {
         let (answer, arrived) = sync_channel(1);
         let local = Rc::new(Local {
@@ -242,7 +242,7 @@ impl<T: 'static> Inner<T> {
         let outcome = state
             .settled
             .take()
-            .or_else(|| self.retired().then_some(Err(Abandoned::OwnerRetired)));
+            .or_else(|| self.retired().then_some(Err(AbandonedReason::OwnerRetired)));
         state.taken = outcome.is_some();
         outcome
     }
@@ -258,8 +258,8 @@ impl<T: 'static> Inner<T> {
 /// code outside the frame path.
 ///
 /// It always ends: with the value, with
-/// [`ProviderDropped`](Abandoned::ProviderDropped) when the provider drops its
-/// resolver unanswered, or with [`OwnerRetired`](Abandoned::OwnerRetired)
+/// [`ProviderDropped`](AbandonedReason::ProviderDropped) when the provider drops its
+/// resolver unanswered, or with [`OwnerRetired`](AbandonedReason::OwnerRetired)
 /// when the owner retires first. At retirement a closure still waiting is
 /// dropped unrun, since there is no owner left to run it; `poll` and the
 /// future answer `OwnerRetired`.
@@ -276,7 +276,7 @@ impl<T: 'static> Completion<T> {
     ///
     /// When the outcome has already settled, `f` runs at the owner's next
     /// turn, not inside this call.
-    pub fn on_complete(mut self, f: impl FnMut(Result<T, Abandoned>) + 'static) {
+    pub fn on_complete(mut self, f: impl FnMut(Result<T, AbandonedReason>) + 'static) {
         let Some(inner) = self.inner.take() else {
             return;
         };
@@ -314,13 +314,13 @@ impl<T: 'static> Completion<T> {
 
     /// Takes the outcome if it has settled: `None` while it is pending, and
     /// after it was taken.
-    pub fn poll(&mut self) -> Option<Result<T, Abandoned>> {
+    pub fn poll(&mut self) -> Option<Result<T, AbandonedReason>> {
         self.inner.as_ref().and_then(Inner::take)
     }
 
     /// The outcome as a future, for code outside the frame path. Polled on
     /// the owner thread; it is woken when the outcome settles.
-    pub fn into_future(mut self) -> impl Future<Output = Result<T, Abandoned>> {
+    pub fn into_future(mut self) -> impl Future<Output = Result<T, AbandonedReason>> {
         CompletionFuture {
             inner: self.inner.take(),
         }
@@ -363,7 +363,7 @@ struct CompletionFuture<T: 'static> {
 }
 
 impl<T: 'static> Future for CompletionFuture<T> {
-    type Output = Result<T, Abandoned>;
+    type Output = Result<T, AbandonedReason>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(inner) = self.inner.as_ref() else {
@@ -419,7 +419,7 @@ fn settle_job(id: SlotId) -> OwnerJob {
 /// thread when `T: Send`.
 ///
 /// Dropping it unanswered ends the completion as
-/// [`ProviderDropped`](Abandoned::ProviderDropped), so a completion never
+/// [`ProviderDropped`](AbandonedReason::ProviderDropped), so a completion never
 /// waits on a provider that has gone.
 #[must_use = "a dropped resolver ends its completion as ProviderDropped"]
 pub struct Resolver<T> {
@@ -457,13 +457,13 @@ impl<T: 'static> Resolver<T> {
     }
 
     /// Sends `value` to the completion while it is still held, and leaves
-    /// settling it to the returned [`Resolved`].
+    /// settling it to the returned [`ResolvedValue`].
     ///
     /// Sending runs no code the provider does not own, so a provider that
     /// picks the completion under its own lock sends under it too and drops
-    /// the [`Resolved`] after the lock: each value reaches the completion it
+    /// the [`ResolvedValue`] after the lock: each value reaches the completion it
     /// was picked for, in the order the lock gave. Settling, and so the
-    /// completions' callbacks, follows the order the [`Resolved`] values drop.
+    /// completions' callbacks, follows the order the [`ResolvedValue`] values drop.
     ///
     /// # Errors
     ///
@@ -473,10 +473,10 @@ impl<T: 'static> Resolver<T> {
     /// never settles, as with `resolve`; unlike `resolve`, the provider is
     /// not told, so `try_resolve` serves a provider whose subscription ends
     /// on its own, such as one the retired owner's handle unbinds.
-    pub fn try_resolve(mut self, value: T) -> Result<Resolved, T> {
+    pub fn try_resolve(mut self, value: T) -> Result<ResolvedValue, T> {
         self.done = true;
         match self.answer.try_send(Ok(value)) {
-            Ok(()) => Ok(Resolved {
+            Ok(()) => Ok(ResolvedValue {
                 settle: self.id.map(|id| (self.poster.clone(), id)),
             }),
             // `done` makes this the one send, so the slot has room: the only
@@ -493,11 +493,11 @@ impl<T: 'static> Resolver<T> {
 /// A value [`Resolver::try_resolve`] sent: dropping it posts the job that
 /// settles the completion at its owner's next turn.
 #[must_use = "dropping it settles the completion; drop it after the provider's lock"]
-pub struct Resolved {
+pub struct ResolvedValue {
     settle: Option<(OwnerPoster, SlotId)>,
 }
 
-impl Drop for Resolved {
+impl Drop for ResolvedValue {
     fn drop(&mut self) {
         if let Some((poster, id)) = self.settle.take() {
             // A retired owner leaves nothing to settle.
@@ -506,9 +506,9 @@ impl Drop for Resolved {
     }
 }
 
-impl fmt::Debug for Resolved {
+impl fmt::Debug for ResolvedValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Resolved")
+        f.debug_struct("ResolvedValue")
             .field("settles", &self.settle.is_some())
             .finish_non_exhaustive()
     }
@@ -518,7 +518,7 @@ impl<T> Drop for Resolver<T> {
     fn drop(&mut self) {
         if !self.done {
             // The owner may have retired too; then nothing is waiting.
-            let _ = self.deliver(Err(Abandoned::ProviderDropped));
+            let _ = self.deliver(Err(AbandonedReason::ProviderDropped));
         }
     }
 }
@@ -583,7 +583,10 @@ mod tests {
 
         let (held, heard) = source.pending::<u32>();
         let resolved = heard.try_resolve(8).expect("the completion is held");
-        assert_eq!(format!("{resolved:?}"), "Resolved { settles: true, .. }");
+        assert_eq!(
+            format!("{resolved:?}"),
+            "ResolvedValue { settles: true, .. }"
+        );
         assert_eq!(jobs(), 0, "settling waits for the drop");
         drop(resolved);
         assert_eq!(jobs(), 1, "the drop posts one settle job");

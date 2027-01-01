@@ -22,7 +22,7 @@ fn main() {
 
 // The session bus the host's services are asked over.
 #[cfg(target_os = "linux")]
-#[path = "support/desktop_session.rs"]
+#[path = "common/desktop_session.rs"]
 mod desktop_session;
 #[cfg(target_os = "linux")]
 #[path = "../src/hold.rs"]
@@ -31,7 +31,7 @@ mod hold;
 #[path = "wayland_scripted/popups.rs"]
 mod popups;
 #[cfg(target_os = "linux")]
-#[path = "support/private_bus.rs"]
+#[path = "common/private_bus.rs"]
 mod private_bus;
 
 #[cfg(target_os = "linux")]

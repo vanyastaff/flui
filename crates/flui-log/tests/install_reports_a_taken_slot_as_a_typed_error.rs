@@ -1,7 +1,7 @@
 //! `Install` demands the slot. When it is taken the caller gets a typed error,
 //! not a panic.
 
-mod support;
+mod common;
 
 use flui_log::config::LogConfig;
 use flui_log::ownership::{SetupError, SubscriberOwnership, SubscriberPolicy};

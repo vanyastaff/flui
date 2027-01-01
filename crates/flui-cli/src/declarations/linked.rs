@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{Metadata, Node, Package, PackageId};
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::cargo_config;
+use crate::build::toolchain::cargo_config;
 
 /// The dependency edges the built artifact links its crates by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

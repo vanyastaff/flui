@@ -12,7 +12,7 @@ use std::time::Duration;
 use flui_foundation::panic::{FirstPanic, commit, payload_text};
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
 use flui_platform::{
-    CopiedAside, StorageError, StorageFuture, Stored, StoredVersion, Unsupported,
+    CopiedAside, StorageError, StorageFuture, StoredValue, StoredVersion, Unsupported,
     UnsupportedReason, WriteMode,
 };
 use flui_scheduler::Instant;
@@ -613,7 +613,7 @@ struct LoadStart {
     /// one means the bytes read may no longer be stored.
     baseline: Option<(Revision, StoredVersion)>,
     /// The storage read.
-    read: StorageFuture<Stored>,
+    read: StorageFuture<StoredValue>,
 }
 
 impl<D: Document> OpenDocument<D> {
@@ -1341,7 +1341,7 @@ fn contained_initial<D: Document>() -> Result<D, PersistError> {
 /// The document a storage read holds: [`Document::initial`] when nothing is
 /// stored, otherwise the body under a header naming this document in a
 /// format this build reads, decoded with any codec panic contained.
-fn decode_stored<D: Document>(stored: Stored) -> Result<Loaded<D>, PersistError> {
+fn decode_stored<D: Document>(stored: StoredValue) -> Result<Loaded<D>, PersistError> {
     let Some(bytes) = stored.bytes else {
         return Ok(Loaded {
             value: Rc::new(contained_initial::<D>()?),

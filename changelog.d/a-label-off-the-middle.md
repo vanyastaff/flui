@@ -7,7 +7,7 @@
 - **`flui-testing`**: `Tester::expect_centred` and `Tester::expect_even_gaps`: they fail with the distance,
   the render object that made it and its line.
 - **`flui-protocol`**: `LayoutReading::lines`, a reading of `layout.explain` as text, with
-  `Placed::is_centred` and `Spacing::is_even`.
+  `RelativePlacement::is_centred` and `Spacing::is_even`.
 - **`flui-rendering`**: `PipelineOwner::labels_off_centre`, the rule over the last frame.
 - **`flui-semantics`**: `SemanticsOwner::pressed_controls`, the controls a press operates.
 

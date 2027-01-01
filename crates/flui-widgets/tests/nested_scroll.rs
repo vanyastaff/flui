@@ -4348,7 +4348,7 @@ struct HoveringDrag {
 impl HoveringDrag {
     /// The drag enters at height `y`.
     fn enter(t: &mut Tester, y: f64) -> Self {
-        use flui_platform::transfer::data::{
+        use flui_platform::transfer::{
             DataTransferOffer, RepresentationDescriptor, TransferActions, TransferFormat,
         };
 
@@ -4376,7 +4376,7 @@ impl HoveringDrag {
         t.platform()
             .dispatch_drag_drop(flui_platform::DragDropEvent::Moved {
                 id: self.id,
-                allowed: flui_platform::transfer::data::TransferActions::COPY,
+                allowed: flui_platform::transfer::TransferActions::COPY,
                 position: Point::new(150.0, y),
             });
     }

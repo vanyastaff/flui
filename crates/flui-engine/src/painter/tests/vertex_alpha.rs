@@ -255,35 +255,35 @@ fn explicit(mode: BlendMode, expected: [u8; 4], canvas: bool) {
     );
 }
 #[test]
-pub(super) fn src() {
+pub(super) fn src_replaces_the_background() {
     explicit(BlendMode::Src, [128, 0, 0, 128], false);
 }
 #[test]
-fn canvas_src() {
+fn src_replaces_the_background_through_a_canvas() {
     explicit(BlendMode::Src, [128, 0, 0, 128], true);
 }
 #[test]
-pub(super) fn clear() {
+pub(super) fn clear_empties_the_background() {
     explicit(BlendMode::Clear, [0, 0, 0, 0], false);
 }
 #[test]
-fn canvas_clear() {
+fn clear_empties_the_background_through_a_canvas() {
     explicit(BlendMode::Clear, [0, 0, 0, 0], true);
 }
 #[test]
-pub(super) fn plus() {
+pub(super) fn plus_adds_to_the_background() {
     explicit(BlendMode::Plus, [128, 0, 255, 255], false);
 }
 #[test]
-fn canvas_plus() {
+fn plus_adds_to_the_background_through_a_canvas() {
     explicit(BlendMode::Plus, [128, 0, 255, 255], true);
 }
 #[test]
-pub(super) fn multiply() {
+pub(super) fn multiply_darkens_the_background() {
     explicit(BlendMode::Multiply, [0, 0, 127, 255], false);
 }
 #[test]
-fn canvas_multiply() {
+fn multiply_darkens_the_background_through_a_canvas() {
     explicit(BlendMode::Multiply, [0, 0, 127, 255], true);
 }
 

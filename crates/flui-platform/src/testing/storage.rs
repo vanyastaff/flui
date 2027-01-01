@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use crate::{
-    CopiedAside, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
+    CopiedAside, Storage, StorageError, StorageFuture, StorageName, StoredValue, StoredVersion,
     WriteMode,
 };
 use flui_foundation::IdMint;
@@ -433,7 +433,7 @@ impl fmt::Debug for MemoryStorage {
 }
 
 impl Storage for MemoryStorage {
-    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+    fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
         let mut state = self.state.lock();
         state.live += 1;
         state.reads += 1;
@@ -652,10 +652,10 @@ impl Drop for WriteRequest {
 
 impl State {
     /// What a read of `name` refusing more than `limit` bytes answers now.
-    fn read_answer(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
+    fn read_answer(&self, name: &StorageName, limit: u64) -> Result<StoredValue, StorageError> {
         match (&self.fail_reads, self.values.get(name)) {
             (Some(error), _) => Err(error.clone()),
-            (None, None) => Ok(Stored {
+            (None, None) => Ok(StoredValue {
                 bytes: None,
                 version: StoredVersion::ABSENT,
             }),
@@ -664,7 +664,7 @@ impl State {
                 if len > limit {
                     Err(StorageError::TooLarge { len, limit })
                 } else {
-                    Ok(Stored {
+                    Ok(StoredValue {
                         bytes: Some(bytes.clone()),
                         version: StoredVersion::of_bytes(bytes),
                     })
@@ -742,7 +742,7 @@ struct HeldRead {
 }
 
 impl Future for HeldRead {
-    type Output = Result<Stored, StorageError>;
+    type Output = Result<StoredValue, StorageError>;
 
     fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         if self.answered {

@@ -179,8 +179,8 @@ impl<T, G> LayoutContext<'_, T>
 where
     T: Render + RenderConfig<Left = Option<G>>,
 {
-    /// Leaves `left` for the hooks of the node, which read it by [`Shown::kept`](super::Shown::kept),
-    /// in place of what the run left before.
+    /// Leaves `left` for the hooks of the node, which read it by
+    /// [`LaidOutNode::kept`](super::LaidOutNode::kept), in place of what the run left before.
     ///
     /// It is shown with the size and the places of the same layout. One that fails leaves what is
     /// shown, and what a question leaves is dropped. After a layout that leaves nothing the hooks read

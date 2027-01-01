@@ -11,7 +11,7 @@ use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
 use crate::AnimatedBuilder;
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
-use crate::support::retirement::Terminal;
+use crate::retirement::Terminal;
 
 type ValueBuilder<T> = Rc<dyn Fn(&T) -> BoxedView>;
 

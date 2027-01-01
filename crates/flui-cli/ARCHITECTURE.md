@@ -526,7 +526,7 @@ to the author's in the one source cargo reads them from
 (`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then the target's tables in the cargo
 configuration, `cfg(…)` keys matched against `rustc --print cfg`, then `build.rustflags`), so a
 project's linker and CPU flags stay. The configuration is read as cargo layers it, each file's
-`include`s too (`build/util/cargo_config.rs`, which the registry lookup of linked declarations
+`include`s too (`build/toolchain/cargo_config.rs`, which the registry lookup of linked declarations
 reads as well); a value given as a string, which cargo will not merge with a `--config` array, is
 read and passed whole in `CARGO_ENCODED_RUSTFLAGS` (`the_rustflags_source_is_the_one_cargo_reads`,
 `added_flags_join_the_authors`).
@@ -1128,7 +1128,7 @@ browser versions are now read from `Info.plist` and every probe is killed at
 its deadline and reported as a timeout. A `Problem` row, not an error, is the
 result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
-`rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
+`rustc --print target-libdir` and `rustc -vV` in `build/toolchain/environment.rs`,
 `cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
 `output_with_timeout` too, under ten and five minutes (`build/msix/tools.rs`).
 

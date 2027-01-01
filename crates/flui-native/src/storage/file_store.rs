@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use flui_foundation::durable::{sync_file, sync_folder};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, StoredVersionBuilder,
+    CopiedAside, StorageError, StorageName, StoredValue, StoredVersion, StoredVersionBuilder,
     Unsupported, UnsupportedReason, WriteMode,
 };
 
@@ -126,10 +126,10 @@ impl FileStore {
     /// length. [`StorageError::Busy`] while another
     /// process holds the file; [`StorageError::Inaccessible`] when it cannot
     /// be read (no permission, a directory in its place).
-    pub fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
+    pub fn read(&self, name: &StorageName, limit: u64) -> Result<StoredValue, StorageError> {
         let target = self.root_of(name).dir.join(name.as_str());
         let Some((value, len)) = open_value(&target)? else {
-            return Ok(Stored {
+            return Ok(StoredValue {
                 bytes: None,
                 version: StoredVersion::ABSENT,
             });
@@ -148,7 +148,7 @@ impl FileStore {
         if len > limit {
             return Err(StorageError::TooLarge { len, limit });
         }
-        Ok(Stored {
+        Ok(StoredValue {
             version: StoredVersion::of_bytes(&bytes),
             bytes: Some(bytes),
         })

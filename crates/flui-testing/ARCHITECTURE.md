@@ -344,7 +344,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   hot reload sends (`UiCommandSender::request_reassemble`), settles, captures again and
   compares the two: a seam they part at is `TestError::Stale`, and the window then holds the
   frame computed whole (`a_planted_stale_result_is_named_at_its_seam`). It ends any
-  `Settled` the test held. At a window mounted with a renderer the second capture's image is the
+  `StillFrame` the test held. At a window mounted with a renderer the second capture's image is the
   scene drawn whole by a renderer opened for it, so an image kept past its scene parts at `Pixels`
   (`src/host/window_renderer.rs`, `an_image_kept_past_its_scene_is_named_at_the_pixels`), and a
   renderer that gives no image is `TestError::NotDrawn`. A window that would present no frame (hidden) is refused before
@@ -405,7 +405,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`src/host/work_totals.rs`) reads every running total of the window (build,
   pipeline, probes, shaping, scene) and a report is the difference of two
   readings. `Tester::measure` reads them as its window opens and closes,
-  outside the counted window, so `Measured::report` holds every frame its
+  outside the counted window, so `WindowMeasure::report` holds every frame its
   steps ran and the hit test of input delivered outside a frame
   (`a_measured_window_reports_the_frames_and_hit_tests_of_its_steps`).
 - **A root replacement is a rebuild of a root no read sees.** `Headless`
@@ -458,9 +458,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui_protocol::input::plan`, the check every player makes; it refuses a
   pointer press it does not release and a release it did not press, and lets
   keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
-  `Observed`, `Tester::perform` sends it through the window's driver lease as
+  `ObservedWindow`, `Tester::perform` sends it through the window's driver lease as
   one `input.inject`, and the lease keeps what it leaves held, a key, a
-  pointer's position or a gesture under way, for the next step. On `Unobserved` the host plays it as
+  pointer's position or a gesture under way, for the next step. On `UnobservedWindow` the host plays it as
   host input (below), and a sequence that ends holding input is refused. On
   both a `hold` is a pause on the test's clock
   (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
@@ -478,7 +478,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   gesture under way (ADR-0410): a wheel phase a sequence opens and does not
   close stays under way until a later step closes it or the end of the test
   takes it back (once the root is unmounted, so no widget of the test hears
-  that cancel), an `Unobserved` tester refuses the sequence, and the device
+  that cancel), an `UnobservedWindow` tester refuses the sequence, and the device
   carries one such gesture at a time
   (`the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` in
   `flui-runtime`).
@@ -486,7 +486,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `scenario::HeldPointer` (`src/scenario/held_pointer.rs`) is a pointer's name
   and device and nothing else: each verb is one `Tester::perform` of a
   one-source sequence under that name, and the window's driver lease keeps the
-  press, the position and the buttons between them, so only `Observed` has
+  press, the position and the buttons between them, so only `ObservedWindow` has
   one. The window reports a pointer once a frame and a step lasts a frame or
   two, so a stroke whose release speed a test reads is one step (`sweep`,
   `flick`), its points a frame apart
@@ -496,21 +496,21 @@ Its frame driver is `HeadlessHost`, which pumps a
   window answers from the actions the element's semantics published
   (`a_semantics_action_reaches_the_handler_an_element_published`) and which fails as
   `TestError::Declined` where the element did not do it, and
-  `Tester::audit` and `Settled::audit` are `audit.screen` with the rules the
+  `Tester::audit` and `StillFrame::audit` are `audit.screen` with the rules the
   test names: the kit judges nothing itself, and a verdict other than a pass
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with
   the report
   (`an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`).
   An empty list asks every rule the protocol names, so it fails on a window
   that does not run them all. `Tester::audit` judges the frame last
-  presented and `Settled::audit` the frame its settle holds still.
+  presented and `StillFrame::audit` the frame its settle holds still.
 - **Larger text is audited by the protocol's own loop.** `Tester::audit_text_scale` runs
   `flui_protocol::client::audit_text_scale` over the test's connection, and `Tester::emulate` is
   `emulation.set_preferences` (ADR-0605), so both mean the same on a device. A scale the window
   did not settle at, or drew no frame at, fails the audit with its reason
   (`a_scale_the_window_was_not_judged_at_is_no_pass`). `TestPlatform::set_system_preferences` is
   the host's own report and stands under what is emulated.
-- **A tester with no agent is not a connection.** `Headless<Unobserved>`
+- **A tester with no agent is not a connection.** `Headless<UnobservedWindow>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and
   diagnosis need, and not `Connection`: a verb aimed through the agent does

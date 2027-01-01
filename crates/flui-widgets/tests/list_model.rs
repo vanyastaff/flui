@@ -20,7 +20,7 @@ use flui_painting::styling::Color;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::{Constrain, SharedSignal};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
@@ -399,7 +399,7 @@ impl Scroll {
 }
 
 struct Run<'a> {
-    tester: Tester<Headless<Unobserved>>,
+    tester: Tester<Headless<UnobservedWindow>>,
     given: SharedSignal<Given>,
     model: Given,
     controller: ScrollController,

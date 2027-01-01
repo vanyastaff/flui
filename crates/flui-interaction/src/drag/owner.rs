@@ -12,12 +12,12 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{DataTransferId, DragSessionId, PresentationId, UiRuntimeId};
 use flui_platform::input::pointer::{PointerSource, PressId};
-use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, TransferActions,
-};
 use flui_platform::transfer::drag::{
     AllowedActions, DragError, DragMoment, DragReach, DragSessionKey, OsDragEnd, OsDragStart,
     PlatformDragSource, ProcessNonce, validate_session,
+};
+use flui_platform::transfer::{
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, TransferActions,
 };
 use flui_platform::{
     DragDropEvent, EventTime, PlatformWindow, Unsupported, UnsupportedReason, WindowAt, WindowId,
@@ -2277,7 +2277,7 @@ fn locate(shared: &Shared, running: &Running, global: Offset<f64>) -> Over {
 
 /// A no-op view source: a window-scope view never asks the platform.
 pub(super) fn no_source() -> Rc<dyn DragTransport> {
-    Rc::new(flui_platform::transfer::data::NullDragTransport)
+    Rc::new(flui_platform::transfer::NullDragTransport)
 }
 
 fn move_session(

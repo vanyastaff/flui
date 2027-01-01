@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::Duration;
 
 use flui_embed::{
-    DeviceWatch, Drawn, EmbeddedFrame, EmbeddedPainter, EngineError, HostDevice, NextTurn,
+    DeviceWatch, DrawOutcome, EmbeddedFrame, EmbeddedPainter, EngineError, HostDevice, NextTurn,
     PaintError, testing, wgpu,
 };
 use flui_foundation::geometry::Size;
@@ -157,7 +157,7 @@ impl Drawing {
     }
 
     /// Draws every frame until nothing is due, with no time passed, and gives what each did.
-    fn settle(&mut self) -> Vec<Drawn> {
+    fn settle(&mut self) -> Vec<DrawOutcome> {
         let mut drawn = Vec::new();
         for _ in 0..10 {
             let turn = self.app.turn();
@@ -212,7 +212,7 @@ impl Drawing {
 fn a_change_draws_its_damage_alone() {
     let mut it = Drawing::on(Gpu::checked());
     assert!(it.texture().is_none(), "nothing is drawn yet");
-    assert_eq!(it.settle(), [Drawn::New]);
+    assert_eq!(it.settle(), [DrawOutcome::New]);
     assert!(it.was_whole());
     let first = it.texture().expect("a texture");
     assert_eq!(
@@ -234,7 +234,7 @@ fn a_change_draws_its_damage_alone() {
     }
     assert_eq!(
         drawn,
-        [(Drawn::New, false); 4],
+        [(DrawOutcome::New, false); 4],
         "the panel alone is drawn again"
     );
     assert_eq!(it.texture(), Some(first));
@@ -258,7 +258,10 @@ fn a_fault_is_drawn_over_whole_and_the_texture_stays_lent() {
     assert_eq!(it.texture(), first);
 
     let frame = it.app.turn().frame.expect("the picture is offered again");
-    assert_eq!(it.painter.draw(frame).expect("it is drawn"), Drawn::New);
+    assert_eq!(
+        it.painter.draw(frame).expect("it is drawn"),
+        DrawOutcome::New
+    );
     assert!(it.was_whole());
     assert_eq!(it.texture(), first);
 }
@@ -354,7 +357,7 @@ fn a_size_the_device_refuses_waits_for_another() {
         .ui
         .resize(Size::new(200, 100), SCALE)
         .expect("the size has an area");
-    assert_eq!(it.settle(), [Drawn::New]);
+    assert_eq!(it.settle(), [DrawOutcome::New]);
     assert_eq!(it.texture().expect("a texture").texture().width(), 200);
 }
 
@@ -384,7 +387,7 @@ fn a_texture_is_drawn_alone_and_again_by_the_next_painter() {
     let draws = |app: &mut Application, painter: &mut EmbeddedPainter| {
         let mut passes = Vec::new();
         while let Some(frame) = app.turn().frame {
-            if painter.draw(frame).expect("the frame is drawn") == Drawn::New {
+            if painter.draw(frame).expect("the frame is drawn") == DrawOutcome::New {
                 passes.push(testing::counters(painter).expect("counted").region_passes);
             }
         }
@@ -465,7 +468,7 @@ fn a_painter_made_again_draws_the_whole_interface() {
     assert_eq!(it.app.take_wakes(), 1);
     it.painter = EmbeddedPainter::try_new(link, it.device.lent(), FORMAT).expect("the same device");
     assert!(it.texture().is_none());
-    assert_eq!(it.settle(), [Drawn::New]);
+    assert_eq!(it.settle(), [DrawOutcome::New]);
     assert!(it.was_whole());
     assert!(it.texture().is_some());
 }
@@ -494,7 +497,7 @@ fn a_painter_with_an_older_link_draws_nothing() {
     assert!(matches!(painter.draw(foreign), Err(PaintError::Unlinked)));
 
     it.painter = painter;
-    assert_eq!(it.settle(), [Drawn::New]);
+    assert_eq!(it.settle(), [DrawOutcome::New]);
 }
 
 /// Of two frames alive the older, drawn last, does not take the picture back.
@@ -504,8 +507,11 @@ fn a_frame_older_than_the_picture_is_let_go() {
     it.settle();
     let older = it.widens();
     let newer = it.next_frame();
-    assert_eq!(it.painter.draw(newer).expect("the newer"), Drawn::New);
-    assert_eq!(it.painter.draw(older).expect("the older"), Drawn::Same);
+    assert_eq!(it.painter.draw(newer).expect("the newer"), DrawOutcome::New);
+    assert_eq!(
+        it.painter.draw(older).expect("the older"),
+        DrawOutcome::Same
+    );
     // The panel comes to rest all the same.
     it.comes_to_rest();
 }
@@ -537,7 +543,10 @@ fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
             .expect("a device the engine draws on");
         assert!(it.texture().is_none(), "nothing is drawn on it yet");
         let frame = it.app.turn().frame.expect("the picture is owed whole");
-        assert_eq!(it.painter.draw(frame).expect("it is drawn"), Drawn::New);
+        assert_eq!(
+            it.painter.draw(frame).expect("it is drawn"),
+            DrawOutcome::New
+        );
         assert!(it.was_whole());
         assert!(it.texture().is_some());
         it.comes_to_rest();

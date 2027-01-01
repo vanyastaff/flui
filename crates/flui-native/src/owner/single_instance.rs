@@ -46,7 +46,7 @@ mod inbox {
     use flui_foundation::sync::CrossThreadMutex;
     use tokio::sync::oneshot;
 
-    use flui_platform::Opened;
+    use flui_platform::OpenedItems;
 
     use crate::RefusedLinks;
     use crate::owner::app_delivery::AppDelivery;
@@ -121,7 +121,7 @@ mod inbox {
     /// handler in a modal loop while launches come): the launch is refused to
     /// its caller, which runs as an instance of its own, so it is neither lost
     /// nor opened twice. So is one the application cannot answer for.
-    fn hand_on(app: &AppDelivery, opened: Opened, delivery: Delivery) -> bool {
+    fn hand_on(app: &AppDelivery, opened: OpenedItems, delivery: Delivery) -> bool {
         let Some(refused) = app.refused_links(&opened) else {
             tracing::warn!(
                 "the application could not say which links of a forwarded launch it opens; the \
@@ -155,7 +155,7 @@ mod inbox {
     /// URL it admits (ADR-0339), as it does for every host.
     pub(crate) fn hand_on_forwarded(
         app: &AppDelivery,
-        opened: Opened,
+        opened: OpenedItems,
         delivery: Delivery,
         shows_any: impl FnOnce() -> bool,
     ) -> bool {
@@ -621,12 +621,12 @@ mod inbox {
         /// it refuses.
         #[test]
         fn only_a_launch_that_opens_nothing_asks_for_a_reopen() {
-            use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+            use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 
             use crate::owner::app_delivery::testing::{AppCall, AppLog, bound};
 
             let link = {
-                Opened::bounded(
+                OpenedItems::bounded(
                     ["notes:///note/3".to_owned()],
                     [],
                     OpenTarget::Application,
@@ -635,7 +635,7 @@ mod inbox {
                 .0
             };
             let file = {
-                Opened::bounded(
+                OpenedItems::bounded(
                     [],
                     [OpenedFile::new("/a.note")],
                     OpenTarget::Application,
@@ -643,7 +643,7 @@ mod inbox {
                 )
                 .0
             };
-            let bare = Opened::bounded([], [], OpenTarget::Application, Launch::Running).0;
+            let bare = OpenedItems::bounded([], [], OpenTarget::Application, Launch::Running).0;
             let cases = [
                 ("a bare launch, no window shown", bare.clone(), false, 1),
                 ("a bare launch, a window shown", bare, true, 0),
@@ -689,12 +689,12 @@ mod inbox {
         fn a_launch_is_answered_with_the_links_the_application_refuses() {
             use std::cell::{Cell, RefCell};
 
-            use flui_platform::{Launch, OpenTarget, Opened, SystemNotice};
+            use flui_platform::{Launch, OpenTarget, OpenedItems, SystemNotice};
 
             use crate::owner::app_delivery::testing::{AppCall, AppLog, bound};
 
             let opened = || {
-                Opened::bounded(
+                OpenedItems::bounded(
                     ["other:x".to_owned(), "notes:///note/3".to_owned()],
                     [],
                     OpenTarget::Application,

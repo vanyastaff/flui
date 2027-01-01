@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::explore::{Audits, Defect, Exploration, Growth, Repeated};
+use flui_driver::explore::{Audits, Defect, Exploration, Growth, RepeatedLoop};
 use flui_protocol::audit::{AuditRule, without_measures};
 use flui_protocol::check::SinceCheck;
 use serde::{Deserialize, Serialize};
@@ -406,7 +406,8 @@ impl Against {
             // from several screens, it is told only what holds from each of them.
             let alike = then.exploration.repeated.iter();
             let had: Vec<_> = alike.filter(|had| had.round == way.round).collect();
-            let all = |is: fn(&Repeated) -> bool| !had.is_empty() && had.iter().all(|had| is(had));
+            let all =
+                |is: fn(&RepeatedLoop) -> bool| !had.is_empty() && had.iter().all(|had| is(had));
             if all(|had| had.growth == Growth::Settled) {
                 new_leaks.push(way.to_string());
             } else if !all(|had| had.keeps().is_some()) {

@@ -125,7 +125,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         quote_spanned! {ty.span()=>
             fn branch(&self) -> ::core::option::Option<usize> {
                 <Self as #widgets::__derive::Nest<#marker>>::child(self)
-                    .map(<#ty as #widgets::__derive::Branched>::branch)
+                    .map(<#ty as #widgets::__derive::BranchedRoute>::branch)
             }
         }
     });
@@ -258,7 +258,7 @@ fn branched_impl(name: &Ident, nests: &[&Route<'_>], widgets: &Path) -> TokenStr
     });
     quote! {
         #[automatically_derived]
-        impl #widgets::__derive::Branched for #name {
+        impl #widgets::__derive::BranchedRoute for #name {
             fn branch(&self) -> usize {
                 match self {
                     #(#arms)*

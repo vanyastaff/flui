@@ -17,10 +17,10 @@ use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::inspect::InspectHandle;
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::references::ChangeId;
-use flui_protocol::session::{Qualified, ReadQualifiedError};
+use flui_protocol::session::{QualifiedHandle, ReadQualifiedError};
 use flui_protocol::trail::TrailEntryId;
 use flui_protocol::tree::{ElementId, ElementRef, WindowId};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Read as _;
@@ -140,8 +140,8 @@ pub(super) fn inspect_node(text: &str) -> Result<Value, String> {
 /// `text` when it is the handle of an `H`, whatever run of the app it says it is of: the call reads
 /// that, and refuses a handle that does not say, or says it of each part.
 fn handle<H: FromStr>(text: &str) -> Option<Value> {
-    let is_handle = Qualified::unmarked(text).parse::<H>().is_ok()
-        || Qualified::read(text) == Err(ReadQualifiedError::MarkedTwice);
+    let is_handle = QualifiedHandle::unmarked(text).parse::<H>().is_ok()
+        || QualifiedHandle::read(text) == Err(ReadQualifiedError::MarkedTwice);
     is_handle.then(|| Value::from(text))
 }
 
@@ -301,11 +301,11 @@ fn holds(key: &str, text: Option<&str>) -> Result<bool, String> {
     }
 }
 
-fn checked(text: Option<&str>) -> Result<Checked, String> {
+fn checked(text: Option<&str>) -> Result<CheckedState, String> {
     match text {
-        None | Some("true") => Ok(Checked::True),
-        Some("false") => Ok(Checked::False),
-        Some("mixed") => Ok(Checked::Mixed),
+        None | Some("true") => Ok(CheckedState::True),
+        Some("false") => Ok(CheckedState::False),
+        Some("mixed") => Ok(CheckedState::Mixed),
         Some(other) => Err(format!(
             "`checked={other}`: write `checked`, `checked=false` or `checked=mixed`"
         )),
@@ -439,14 +439,14 @@ mod tests {
             ("root", Locator::root()),
             ("checked=mixed,disabled=false,focused,nth=2", {
                 let mut state = StateFilter::default();
-                state.checked = Some(Checked::Mixed);
+                state.checked = Some(CheckedState::Mixed);
                 state.disabled = Some(false);
                 state.focused = Some(true);
                 Locator::default().state(state).pick(Pick::Nth(2))
             }),
             ("checked,disabled,expanded=false,selected=true,last", {
                 let mut state = StateFilter::default();
-                state.checked = Some(Checked::True);
+                state.checked = Some(CheckedState::True);
                 state.disabled = Some(true);
                 state.expanded = Some(false);
                 state.selected = Some(true);
@@ -454,7 +454,7 @@ mod tests {
             }),
             ("checked=false,first", {
                 let mut state = StateFilter::default();
-                state.checked = Some(Checked::False);
+                state.checked = Some(CheckedState::False);
                 Locator::default().state(state).pick(Pick::First)
             }),
             (

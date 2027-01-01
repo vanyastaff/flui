@@ -19,7 +19,7 @@ use flui_foundation::generation::Generation;
 use flui_foundation::geometry::Rect;
 use flui_foundation::{DragSessionId, IdExhausted, PressId, UiRuntimeId};
 
-use crate::transfer::data::{
+use crate::transfer::{
     DataTransferOffer, Mime, RepresentationDescriptor, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferPayload,
 };
@@ -269,7 +269,7 @@ pub enum OsDragEnd {
     /// A target took the drop with this action.
     Dropped(TransferActions),
     /// No target took it, the user cancelled, or the target that took it did not get the data
-    /// ([`DropConclusion::Failed`](super::data::DropConclusion::Failed)): the source keeps what it
+    /// ([`DropConclusion::Failed`](super::DropConclusion::Failed)): the source keeps what it
     /// offered.
     Cancelled,
 }
@@ -859,7 +859,7 @@ pub enum DragMoment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transfer::data::{RepresentationDescriptor, TransferActions, TransferFormat};
+    use crate::transfer::{RepresentationDescriptor, TransferActions, TransferFormat};
 
     #[test]
     fn drag_image_validates_dimensions_bytes_and_hotspot() {
@@ -906,7 +906,7 @@ mod tests {
         let req = OsDragRequest::new(
             terms,
             None,
-            Box::new(|_| Ok(crate::transfer::data::TransferPayload::Text("x".into()))),
+            Box::new(|_| Ok(crate::transfer::TransferPayload::Text("x".into()))),
             Box::new(|_| {}),
         )
         .with_image(img.clone());

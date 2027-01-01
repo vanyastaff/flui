@@ -13,7 +13,7 @@ use flui_foundation::geometry::{Point, Size};
 use flui_foundation::panic::catch;
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::Told;
+use crate::EngineFact;
 use crate::capability::{
     CompletionSource, HostBridge, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, ProviderContext, RuntimeLocals,
@@ -25,7 +25,7 @@ use crate::native_view::{
 };
 use crate::testing::{LaunchRequest, ScriptedLauncher};
 use crate::web_page::{
-    HeldPage, Loading, PageEngine, PageFacts, PageShowing, PageStep, PageTarget, Shown,
+    HeldPage, Loading, PageEngine, PageFacts, PageShowing, PageStep, PageTarget, WebContent,
     WebPageEngine, WebPageRules, WebPages,
 };
 
@@ -230,7 +230,7 @@ impl<'a, H: EngineHost> Scene<'a, H> {
     #[track_caller]
     fn is_titled(&self, page: &HeldPage, title: &str) {
         self.until(page, title, || {
-            page.state().facts.title == Told::Is(title.into())
+            page.state().facts.title == EngineFact::Is(title.into())
         });
     }
 
@@ -271,7 +271,7 @@ fn a_page_without_a_title(scene: &Scene<'_, impl EngineHost>) {
     let (page, _view) = scene.at("/untitled", WebPageRules::new());
     scene.quiet();
     assert_eq!(page.state().facts.shown, scene.own.shows("/untitled"));
-    assert_eq!(page.state().facts.title, Told::Is("".into()));
+    assert_eq!(page.state().facts.title, EngineFact::Is("".into()));
 }
 
 fn an_address_is_shown(scene: &Scene<'_, impl EngineHost>) {
@@ -280,7 +280,7 @@ fn an_address_is_shown(scene: &Scene<'_, impl EngineHost>) {
     let state = page.state();
     assert_eq!(state.engine, PageEngine::Live);
     assert_eq!(state.facts.shown, scene.own.shows("/page"));
-    assert_eq!(state.facts.can_go_back, Told::Is(false));
+    assert_eq!(state.facts.can_go_back, EngineFact::Is(false));
     assert!(view.is_ready());
 }
 
@@ -291,10 +291,10 @@ fn a_text_is_shown(scene: &Scene<'_, impl EngineHost>) {
     let view = scene.show(&page);
     scene.finished(&page);
     scene.until(&page, "the text", || {
-        page.state().facts.shown == Told::Is(Shown::Text)
+        page.state().facts.shown == EngineFact::Is(WebContent::Text)
     });
     scene.quiet();
-    assert_eq!(page.state().facts.title, Told::Is("".into()));
+    assert_eq!(page.state().facts.title, EngineFact::Is("".into()));
     assert_eq!(page.state().waiting, 0);
     assert!(view.is_ready());
 }
@@ -315,7 +315,7 @@ fn a_script_goes_nowhere_else(scene: &Scene<'_, impl EngineHost>) {
     scene.quiet();
     let state = page.state();
     assert_eq!(state.refusals.last.as_deref(), Some(there.as_str()));
-    assert_eq!(state.facts.title, Told::Is("Goes".into()));
+    assert_eq!(state.facts.title, EngineFact::Is("Goes".into()));
     assert_eq!(state.engine, PageEngine::Live);
     assert_eq!(scene.opened(), before);
 }
@@ -330,7 +330,7 @@ fn a_pressed_link(scene: &Scene<'_, impl EngineHost>) {
         panic!("the browser was asked for no page");
     };
     assert_eq!(asked.as_str(), there.as_str());
-    assert_eq!(page.state().facts.title, Told::Is("Link".into()));
+    assert_eq!(page.state().facts.title, EngineFact::Is("Link".into()));
     assert_eq!(scene.other.asked("/link"), 0, "nothing was asked of it");
 }
 
@@ -342,7 +342,7 @@ fn a_form(scene: &Scene<'_, impl EngineHost>) {
         page.state().refusals.count > 0
     });
     assert_eq!(scene.opened(), before);
-    assert_eq!(page.state().facts.title, Told::Is("Form".into()));
+    assert_eq!(page.state().facts.title, EngineFact::Is("Form".into()));
 }
 
 fn a_window(scene: &Scene<'_, impl EngineHost>) {
@@ -385,14 +385,16 @@ fn a_window_beside_the_target(scene: &Scene<'_, impl EngineHost>) {
 
 fn history<H: EngineHost>(scene: &Scene<'_, H>) {
     let (page, _view) = scene.at("/page", WebPageRules::new());
-    let is_at = |title: &str, shown: Told<Shown>| {
+    let is_at = |title: &str, shown: EngineFact<WebContent>| {
         scene.is_titled(&page, title);
         let what = format!("{shown:?}");
         scene.until(&page, &what, || page.state().facts.shown == shown);
     };
-    let is_text = || is_at("A text", Told::Is(Shown::Text));
-    let is_way = |what: &str, way: fn(&PageFacts) -> &Told<bool>| {
-        scene.until(&page, what, || *way(&page.state().facts) == Told::Is(true));
+    let is_text = || is_at("A text", EngineFact::Is(WebContent::Text));
+    let is_way = |what: &str, way: fn(&PageFacts) -> &EngineFact<bool>| {
+        scene.until(&page, what, || {
+            *way(&page.state().facts) == EngineFact::Is(true)
+        });
     };
     let text = "<title>A text</title>words";
     page.show(PageTarget::Text(text.into())).expect("a text");
@@ -446,7 +448,7 @@ fn a_place_in_the_page(scene: &Scene<'_, impl EngineHost>) {
         let page = scene.open(target, WebPageRules::new());
         let view = scene.show(&page);
         scene.is_titled(&page, "Place");
-        let there = Told::Is("#two".into());
+        let there = EngineFact::Is("#two".into());
         scene.press_until(&page, &view, "the place", || {
             page.state().facts.title == there
         });
@@ -484,7 +486,7 @@ fn a_server_that_is_not_there(scene: &Scene<'_, impl EngineHost>) {
     scene.quiet();
     let shown = page.state().facts.shown;
     assert!(
-        shown == Told::NotYet || shown == scene.own.shows("/page"),
+        shown == EngineFact::NotYet || shown == scene.own.shows("/page"),
         "{shown:?}"
     );
 }
@@ -566,7 +568,7 @@ fn a_page_that_would_stay(scene: &Scene<'_, impl EngineHost>) {
     let (page, view) = scene.at("/stays", WebPageRules::new());
     // Engines heed the page only once the user has touched it.
     scene.press_until(&page, &view, "a touch", || {
-        page.state().facts.title == Told::Is("Touched".into())
+        page.state().facts.title == EngineFact::Is("Touched".into())
     });
     page.show(scene.own.at("/page")).expect("an address");
     scene.is_titled(&page, "A page");
@@ -651,8 +653,8 @@ impl Server {
         PageTarget::Address(self.address(path))
     }
 
-    fn shows(&self, path: &str) -> Told<Shown> {
-        Told::Is(Shown::Address(self.address(path)))
+    fn shows(&self, path: &str) -> EngineFact<WebContent> {
+        EngineFact::Is(WebContent::Address(self.address(path)))
     }
 
     /// How often `path` was asked for.

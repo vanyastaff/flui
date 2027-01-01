@@ -2,7 +2,7 @@
 
 use crate::styling::BorderSide;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
+use flui_foundation::geometry::coordinate::{CoordinateSpace, NumericUnit};
 
 /// A border for a box, with a separate side for each edge.
 ///

@@ -9,16 +9,16 @@
 //! node writes its configuration, and the tree gives its rect, the rect a reveal scrolls to and
 //! whether it clips its children, as facts, and its links.
 //!
-//! What a process mints is written by who shares it ([`Shared`]) and never by its value: an anchor,
-//! the focus node, the host of a lazy collection and a native view. So a relation reads as the
-//! number of the anchor its target declares. Left out are the ids a presentation gives the nodes
-//! and their text runs, and a node's dirty flag.
+//! What a process mints is written by who shares it ([`SharedObject`]) and never by its value: an
+//! anchor, the focus node, the host of a lazy collection and a native view. So a relation reads as
+//! the number of the anchor its target declares. Left out are the ids a presentation gives the
+//! nodes and their text runs, and a node's dirty flag.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use flui_foundation::geometry::{Axis, AxisDirection};
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, Shared, ToValue, Value,
+    Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, SharedObject, ToValue, Value,
 };
 use flui_foundation::{RenderId, SemanticsId, TextDirection};
 
@@ -52,15 +52,16 @@ impl Inspect for SemanticsConfiguration {
                 ty: "SemanticsIndexOrigin",
                 name: "Authored",
             },
-            SemanticsIndexOrigin::Collection(host) => {
-                Value::Shared(Shared::minted("SemanticsCollection", host.name().as_u64()))
-            }
+            SemanticsIndexOrigin::Collection(host) => Value::Shared(SharedObject::minted(
+                "SemanticsCollection",
+                host.name().as_u64(),
+            )),
         });
         out.field("index_origin", &index_origin)
             .default(&None::<Value<'static>>);
         let focus_node = self
             .focus_node()
-            .map(|node| Value::Shared(Shared::minted("FocusNode", node.get())));
+            .map(|node| Value::Shared(SharedObject::minted("FocusNode", node.get())));
         out.field("focus_node", &focus_node)
             .default(&None::<Value<'static>>);
         out.field("blocks_previous_siblings", &self.blocks_previous_siblings())
@@ -167,7 +168,7 @@ impl RareAttributes {
             out.field(name, &text.as_deref()).default(&None::<&str>);
         }
         let native_view =
-            native_view.map(|view| Value::Shared(Shared::minted("NativeView", view.get())));
+            native_view.map(|view| Value::Shared(SharedObject::minted("NativeView", view.get())));
         out.field("native_view", &native_view)
             .default(&None::<Value<'static>>);
         out.field("scroll_position", scroll_position)

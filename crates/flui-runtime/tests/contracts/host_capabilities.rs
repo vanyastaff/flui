@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_platform::capability::{
-    Abandoned, Capability, CapabilityRegistrar, OwnerPoster, OwnerRetired, ProviderContext,
+    AbandonedReason, Capability, CapabilityRegistrar, OwnerPoster, OwnerRetired, ProviderContext,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_runtime::capability::{CapabilityRegistry, HostCapabilities};
@@ -140,7 +140,7 @@ fn a_host_scope_refuses_posts_after_retirement() {
         (pending, completion, resolver)
     };
     let (_pending, mut completion, _resolver) = completions;
-    assert_eq!(completion.poll(), Some(Err(Abandoned::OwnerRetired)));
+    assert_eq!(completion.poll(), Some(Err(AbandonedReason::OwnerRetired)));
 
     assert!(scope.retire().held().is_none());
     assert_eq!(poster.post(|| {}), Err(OwnerRetired));

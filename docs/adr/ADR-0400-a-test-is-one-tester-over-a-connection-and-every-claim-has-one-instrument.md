@@ -127,7 +127,7 @@ pub trait Connection {
     /// Hold out until the application answers `condition` (§3), at most `limit` of the
     /// connection's clock.
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError>;
     fn now(&self) -> ClockReading; // frame number, time, and whether the clock is virtual
     /// The checks a test's end asks of this connection: every one, unless it cannot make some.
     fn end_checks(&self) -> EndChecks { EndChecks::default() }
@@ -137,7 +137,7 @@ pub trait Connection {
 
 /// A target whose clock the test moves; not a `Connection` bound.
 pub trait VirtualClock {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError>;
 }
 
 // flui_testing
@@ -145,13 +145,13 @@ pub struct Tester<C = Headless> { /* connection, window, report */ }
 impl<C> Tester<C> { pub fn connection_mut(&mut self) -> &mut C; }
 pub struct Headless<S = Observed> { /* the headless host, private */ }
 pub struct Observed { /* the window's agent */ }
-pub struct Unobserved; // no agent was handed the window: the state a cost baseline holds
+pub struct UnobservedWindow; // no agent was handed the window: the state a cost baseline holds
 ```
 
 | Connection | Depth | `VirtualClock` | Flutter counterpart |
 |------------|-------|----------------|---------------------|
-| `Headless<Observed>` | a view mounted as `run_app` mounts it | yes | `AutomatedTestWidgetsFlutterBinding` |
-| `Headless<Unobserved>` | the same host with no agent attached, for cost scenarios (§4) | yes | none: Flutter's benchmarks are a separate harness |
+| `Headless<ObservedWindow>` | a view mounted as `run_app` mounts it | yes | `AutomatedTestWidgetsFlutterBinding` |
+| `Headless<UnobservedWindow>` | the same host with no agent attached, for cost scenarios (§4) | yes | none: Flutter's benchmarks are a separate harness |
 | `flui_app::testing::AppRun` | a whole `Application` on the headless platform | yes | none |
 | `flui_driver::Driver` | a running application on a real target | no | `IntegrationTestWidgetsFlutterBinding` |
 
@@ -168,8 +168,8 @@ holds, and `released` says whether the agent answered that it did, never assumes
 a connection to one of its windows; `AppRun::next_window` is one more, to the window the
 application opens next, and the application ends with the last of them.
 
-`Headless<Unobserved>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
-a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Driver` is not.
+`Headless<UnobservedWindow>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
+a `VirtualClock`, as are `Headless<ObservedWindow>` and `AppRun`; `Driver` is not.
 `LaidOut`, `Harness`, the driver's `ElementLocator`, `Element`, `Expect` and `SoftExpect`, and
 `flui-cli`'s own agent client are deleted. `Driver` is one launched target, its lanes and its
 connection; `flui drive`, `flui mcp` and `flui-cli`'s other clients use it. Its in-process lane
@@ -420,8 +420,8 @@ touches it does not compile:
 impl<C: VirtualClock> Tester<C> {
     pub fn pump(&mut self);
     pub fn pump_for(&mut self, by: Duration);
-    pub fn settle(&mut self) -> Settled<'_, C>;                       // §6
-    pub fn freeze_at(&mut self, after: Duration) -> Settled<'_, C>;   // §6
+    pub fn settle(&mut self) -> StillFrame<'_, C>;                       // §6
+    pub fn freeze_at(&mut self, after: Duration) -> StillFrame<'_, C>;   // §6
 }
 impl<S> Tester<Headless<S>> {
     pub fn frame(&mut self) -> Frame<'_, S>;   // exclusive: nothing acts or pumps while it lives
@@ -442,7 +442,7 @@ impl<S> Frame<'_, S> {
     pub fn draw_list(&self) -> DrawList;
     pub fn report(&self) -> &FrameReport;
 }
-impl Frame<'_, Observed> {
+impl Frame<'_, ObservedWindow> {
     pub fn geometry<R: Any>(&mut self, at: &Find) -> Result<RenderGeometry, TestError>;
     pub fn read<R: Any, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError>;
     pub fn draw_commands(&mut self, at: &Find) -> Result<DrawList, TestError>;
@@ -502,7 +502,7 @@ window's close retires the runtime the tester runs, which the end of the test do
 input path, lowered by the one function the agent's injection uses
 connection, and the window's driver lease (ADR-0421) keeps what it leaves held (a key, a contact, a pointer's
 position) for the next step, as the agent's device in the window keeps a scroll or trackpad
-gesture under way (ADR-0410). On `Unobserved` nothing resolves a locator, so a sequence there aims
+gesture under way (ADR-0410). On `UnobservedWindow` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
 a value read off each, as a label picks one paragraph of many), and the host delivers the
 `HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds
@@ -717,7 +717,7 @@ link-time test registry; a testing crate beside `flui-testing`.
   tolerance, and a frame-exact check is written for a virtual clock.
 - Bad, because a device's runner owes its half of §3 before its waits can answer `Idle`; until
   then they hold out to their limit, which is slower but never a false failure.
-- Neutral, because cost scenarios run `Unobserved`, where input aims at points from typed reads:
+- Neutral, because cost scenarios run `UnobservedWindow`, where input aims at points from typed reads:
   with no agent attached, neither the semantics collection an agent turns on nor its input path is
   in the measured state, and a perf file whose scenario moves from the agent-backed `Tester` loses
   that work from its counts. The tester's own bookkeeping is outside `measure`'s window on both
@@ -792,7 +792,7 @@ link-time test registry; a testing crate beside `flui-testing`.
 - Bad, because of the migration and the two frames of a mount (Consequences).
 - Bad, because every locate goes through the agent, which costs wall time a direct pipeline read
   did not; the pilot measures it before the migration fans out.
-- Bad, because the cost depth needs a second state of the headless connection (`Unobserved`) so
+- Bad, because the cost depth needs a second state of the headless connection (`UnobservedWindow`) so
   that no agent, and with it no semantics collection, sits in the measured frames; a cost
   scenario that needs semantics without an agent has no form yet.
 
@@ -816,12 +816,12 @@ link-time test registry; a testing crate beside `flui-testing`.
 - An idle signal that a device cannot see: Espresso's idling resources and Detox's
   synchronization, which is why a host whose half is `Absent` holds out to the limit (§3).
 - A measurement that decides a point of this record is written into this record when it is taken:
-  the golden bound of §6 is still to be taken. `Unobserved` stays: an idle frame costs the same
+  the golden bound of §6 is still to be taken. `UnobservedWindow` stays: an idle frame costs the same
   with an agent attached, but a frame that builds costs more allocations, nearly all from the
   semantics collection an agent turns on, and a performed gesture costs the agent's input path
   (measured on the headless host). The cost is the semantics collection, not the agent's own
   frame work, so revisit if the host gains a semantics switch of its own: a cost scenario then
-  states whether semantics is on, and `Unobserved` is kept only if an agent over a host with
+  states whether semantics is on, and `UnobservedWindow` is kept only if an agent over a host with
   semantics on still adds to a frame's counters or allocations.
 - Revisit the absence of a key locator (§2) if a device scenario needs to anchor a node that
   publishes no semantics and carries no identifier: the census behind it read in-process render

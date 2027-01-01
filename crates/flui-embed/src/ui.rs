@@ -15,8 +15,8 @@ use flui_platform::{Cursor, EventTime, FrameRequest, PlatformInput, PlatformWind
 use flui_runtime::owner::WindowObservation;
 use flui_runtime::platform_input_time;
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::settledness::Unsettled;
-use flui_runtime::sink::{FrameSink, Settled, SubmitVerdict};
+use flui_runtime::settledness::UnsettledCauses;
+use flui_runtime::sink::{FrameSink, SettleOutcome, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime, UiRuntimeError};
 use flui_scheduler::ClockSource;
 use flui_view::IntoView;
@@ -79,7 +79,7 @@ pub struct EmbeddedUi {
     /// The generation of `fonts` the interface was last told of.
     fonts_seen: u64,
     /// Kept from turn to turn, so an interface at rest asks nothing of the heap.
-    unsettled: Unsettled,
+    unsettled: UnsettledCauses,
     /// Whose each contact is that has not ended.
     landings: Landings,
 }
@@ -177,7 +177,7 @@ impl EmbeddedUi {
             wake,
             fonts_seen: fonts.generation(),
             fonts,
-            unsettled: Unsettled::new(now),
+            unsettled: UnsettledCauses::new(now),
             landings: Landings::default(),
         })
     }
@@ -205,7 +205,7 @@ impl EmbeddedUi {
         // One at a time: a panic out of one leaves the rest for the next turn.
         while let Some(settlement) = self.link.take_ended() {
             // A frame that ends after a newer one was drawn has no record any more: `Stale`.
-            let _: Settled = self.runtime.settle_frame(settlement);
+            let _: SettleOutcome = self.runtime.settle_frame(settlement);
         }
         #[cfg(feature = "wgpu-31")]
         self.hear_painter(words);

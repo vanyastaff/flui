@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_interaction::drag::{DragItem, DragOutcome};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
 use flui_testing::fixture::SharedSignal;

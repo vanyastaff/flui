@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-#[path = "../../flui-native/tests/support/declared_dex.rs"]
+#[path = "../../flui-native/tests/common/declared_dex.rs"]
 mod declared_dex;
 
 #[test]

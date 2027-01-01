@@ -61,10 +61,8 @@ const VIEW_CLASS: &str = "dev.flui.platform.FluiView";
 /// answered at once, from what the owner published earlier (ADR-0211,
 /// ADR-0348). The transport is the host's one [`DragTransport`].
 ///
-/// [`DragTransport`]: flui_platform::transfer::data::DragTransport
-pub(crate) trait ViewTransfer:
-    flui_platform::transfer::data::DragTransport + Send + Sync
-{
+/// [`DragTransport`]: flui_platform::transfer::DragTransport
+pub(crate) trait ViewTransfer: flui_platform::transfer::DragTransport + Send + Sync {
     /// The media types `nativeDrag` received, another application's, read
     /// within the bounds every host's drag holds a source to; a `null` array
     /// is empty.
@@ -103,15 +101,15 @@ pub(crate) trait ViewTransfer:
 
     /// FLUI's own drag, which the view runs, advertises `allowed` to a target
     /// of this activity, or has ended (`None`).
-    fn set_own(&self, allowed: Option<flui_platform::transfer::data::TransferActions>);
+    fn set_own(&self, allowed: Option<flui_platform::transfer::TransferActions>);
 
     /// The action FLUI's target took when FLUI's own drag dropped on it and what
     /// became of the drop, once.
     fn take_own_drop(
         &self,
     ) -> Option<(
-        flui_platform::transfer::data::TransferActions,
-        flui_platform::transfer::data::DropConclusion,
+        flui_platform::transfer::TransferActions,
+        flui_platform::transfer::DropConclusion,
     )>;
 
     /// The system drag source of a window over `view`, at `api`: the drags

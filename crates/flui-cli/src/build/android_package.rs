@@ -35,8 +35,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::build::android_signing::{self, SigningKey};
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::environment::newest_version_dir_where;
-use crate::build::util::process;
+use crate::build::toolchain::environment::newest_version_dir_where;
+use crate::build::toolchain::process;
 
 /// What a package states and carries, an APK and an app bundle alike.
 pub(crate) struct PackageSpec<'a> {
@@ -452,7 +452,7 @@ fn manifest_for_aapt2(manifest: &str, package: &str) -> BuildResult<String> {
     Ok(format!(
         "{} package=\"{}\"{}\n        android:extractNativeLibs=\"false\"{}",
         &manifest[..manifest_at],
-        crate::build::util::xml::xml_escape(package),
+        crate::build::xml::xml_escape(package),
         &manifest[manifest_at..application_at],
         &manifest[application_at..]
     ))

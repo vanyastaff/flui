@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flui_platform::{
-    ClipboardAsk, ClipboardFormat, ClipboardPayloadRead, transfer::data::TransferPayload,
+    ClipboardAsk, ClipboardFormat, ClipboardPayloadRead, transfer::TransferPayload,
 };
 
 use crate::clipboard::text::decode_html;
@@ -75,7 +75,7 @@ pub(crate) fn read_owned_payload(
 
 #[cfg(test)]
 mod tests {
-    use flui_platform::{ClipboardError, transfer::data::TransferLimits};
+    use flui_platform::{ClipboardError, transfer::TransferLimits};
 
     use super::*;
 

@@ -27,7 +27,7 @@ use flui_painting::typography::TextStyle;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_semantics::SemanticsAction;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Provided, ProvidedValue};
+use flui_view::{BoxedView, ProvidedSlot, ProvidedValue};
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{GestureRecognizerFactory, RecognizerContext};
@@ -214,7 +214,7 @@ impl ViewState<RawTooltip> for RawTooltipState {
     }
 
     /// The tip of the tooltip around, which keeps back while this one has the user.
-    fn provide(&self, _view: &RawTooltip, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &RawTooltip, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(AroundTip(Rc::downgrade(&self.tip)));
     }
 

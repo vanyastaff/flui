@@ -26,7 +26,7 @@ use crate::video::{
     EngineVideo, HeldVideo, Length, Playing, SeekTo, Sight, Speed, VideoEnd, VideoEngine,
     VideoEngineState, VideoFailureKind, VideoOrder, VideoRules, VideoShowing, VideoSource, Videos,
 };
-use crate::{Told, Unsupported};
+use crate::{EngineFact, Unsupported};
 
 /// How long a row waits for what is to come. Windows asks a server that is not there for many
 /// seconds.
@@ -325,15 +325,15 @@ fn plays(scene: &Scene<'_, impl VideoHost>) {
     scene.becomes(&video, Playing::Running);
     let state = video.state();
     assert_eq!(state.engine, VideoEngineState::Live);
-    assert_eq!(state.facts.size, Told::Is(Size::new(64.0, 36.0)));
-    let Told::Is(Length::Whole(length)) = state.facts.length else {
+    assert_eq!(state.facts.size, EngineFact::Is(Size::new(64.0, 36.0)));
+    let EngineFact::Is(Length::Whole(length)) = state.facts.length else {
         panic!("{:?}", state.facts.length);
     };
     assert!(
         length.abs_diff(LONG) < Duration::from_millis(100),
         "{length:?}"
     );
-    assert_eq!(state.facts.has_volume, Told::Is(true));
+    assert_eq!(state.facts.has_volume, EngineFact::Is(true));
     let began = place(&video);
     scene.runs(Duration::from_millis(500));
     scene.agrees(&video);

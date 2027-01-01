@@ -8,7 +8,7 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::locator::{Locator, Pick, StateFilter, Target, TextMatch};
 use crate::wait::{Condition, Expectation};
-use crate::wire::Checked;
+use crate::wire::CheckedState;
 
 impl Display for TextMatch {
     /// `"Buy"`, `containing "Buy"`, `starting with "Buy"`, each with `in any case` where it is
@@ -29,7 +29,7 @@ impl StateFilter {
     fn words(&self) -> impl Iterator<Item = &'static str> {
         let either = |is: Option<bool>, so, not| is.map(|is| if is { so } else { not });
         [
-            self.checked.map(Checked::word),
+            self.checked.map(CheckedState::word),
             either(self.disabled, "disabled", "enabled"),
             either(self.focused, "focused", "not focused"),
             either(self.expanded, "expanded", "collapsed"),

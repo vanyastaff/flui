@@ -33,7 +33,7 @@ fn each_submitted_frame_takes_the_next_epoch_of_its_runtime() {
 #[test]
 fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
     use flui_foundation::PresentationAddress;
-    use flui_runtime::sink::{FrameSettlement, Settled};
+    use flui_runtime::sink::{FrameSettlement, SettleOutcome};
 
     let mut runtime = crate::owner_publication::runtime_with_wake(Arc::new(|| {}));
     runtime
@@ -67,19 +67,19 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
             epoch.next(),
             SubmitVerdict::Retry
         )),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "no frame was submitted with that epoch"
     );
     assert!(!runtime.needs_redraw(), "a stale settlement arms nothing");
     assert_eq!(
         runtime.settle_frame(FrameSettlement::new(address, epoch, SubmitVerdict::Queued)),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "a settlement never carries Queued"
     );
 
     assert_eq!(
         runtime.settle_frame(FrameSettlement::new(address, epoch, SubmitVerdict::Retry)),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(
         runtime.needs_redraw(),
@@ -91,7 +91,7 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
             epoch,
             SubmitVerdict::Presented
         )),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "a frame settles once"
     );
 
@@ -112,7 +112,7 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
             retried,
             SubmitVerdict::Presented,
         )),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "another runtime's settlement names none of this runtime's frames"
     );
     assert_eq!(
@@ -121,7 +121,7 @@ fn a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored() {
             retried,
             SubmitVerdict::Presented
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(!runtime.needs_redraw(), "a presented frame owes no retry");
 }
@@ -131,7 +131,7 @@ fn a_sink_holding_its_depth_gets_no_frame_until_one_settles() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flui_foundation::PresentationAddress;
-    use flui_runtime::sink::{FrameSettlement, Settled};
+    use flui_runtime::sink::{FrameSettlement, SettleOutcome};
 
     let wakes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wakes);
@@ -184,7 +184,7 @@ fn a_sink_holding_its_depth_gets_no_frame_until_one_settles() {
             first,
             SubmitVerdict::Presented
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(
         wakes.load(Ordering::SeqCst) > before,
@@ -201,7 +201,7 @@ fn a_sink_holding_its_depth_gets_no_frame_until_one_settles() {
 #[test]
 fn a_frame_queued_before_its_presentation_closed_settles_stale() {
     use flui_foundation::PresentationAddress;
-    use flui_runtime::sink::{FrameSettlement, Settled};
+    use flui_runtime::sink::{FrameSettlement, SettleOutcome};
 
     // No agent window is vended: the close owes the runtime's own bookkeeping alone.
     let mut runtime = crate::owner_publication::runtime_with_wake(Arc::new(|| {}));
@@ -228,7 +228,7 @@ fn a_frame_queued_before_its_presentation_closed_settles_stale() {
             epoch,
             SubmitVerdict::Presented
         )),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "a closed presentation settles no frame it queued before the close"
     );
 }

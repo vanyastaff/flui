@@ -83,7 +83,7 @@ pub trait StatelessView: Clone + 'static {
     /// A view whose job is to hand a value down is an [`InheritedView`](crate::InheritedView),
     /// as in Flutter; this hook is for a view that already mounts an element
     /// for another reason (Flutter's `Element.updateInheritance`).
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut crate::Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut crate::ProvidedSlot<'_>) {
         let _ = (ctx, values);
     }
 }

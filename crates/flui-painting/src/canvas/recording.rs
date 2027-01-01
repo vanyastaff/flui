@@ -18,7 +18,7 @@ pub struct RecordingCanvas(Canvas);
 #[derive(Debug)]
 #[must_use = "dropping `list` discards what was drawn"]
 #[non_exhaustive]
-pub struct Recorded {
+pub struct CanvasRecording {
     /// What the painter drew.
     pub list: DisplayList,
     /// Whether a recording started at another origin would be this one, moved: since the start
@@ -62,10 +62,10 @@ impl RecordingCanvas {
     }
 
     /// Ends the recording, as [`Canvas::take_recording`] does.
-    pub fn take(&mut self) -> Recorded {
+    pub fn take(&mut self) -> CanvasRecording {
         let moves_with_start = self.0.moves_with_start.get();
         let drawn_blind = self.0.drawn_blind.get();
-        Recorded {
+        CanvasRecording {
             list: self.0.take_recording(),
             moves_with_start,
             drawn_blind,

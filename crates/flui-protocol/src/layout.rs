@@ -71,7 +71,7 @@ pub struct LayoutReading {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub placed: Option<Placed>,
+    pub placed: Option<RelativePlacement>,
     /// The gaps between it and its neighbours from left to right. None where it has none.
     #[cfg_attr(
         feature = "serde",
@@ -149,7 +149,7 @@ impl LayoutPart {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct Placed {
+pub struct RelativePlacement {
     /// What stands there: the object that draws it, or the lowest one over all of it.
     pub content: LayoutPart,
     /// Its box in the window.
@@ -180,7 +180,7 @@ pub struct Placed {
     pub letters_below: Option<f64>,
 }
 
-impl Placed {
+impl RelativePlacement {
     /// `content` in `rect`, against `against` in `around`, with no word of who put it there.
     #[must_use]
     pub fn new(

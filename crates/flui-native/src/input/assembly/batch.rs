@@ -61,7 +61,7 @@ impl MoveBatch {
     ) -> Result<Assembled, DecodeError> {
         journal!(
             contacts.journal,
-            super::capture::Captured::Batch {
+            super::capture::CapturedCall::Batch {
                 coalesced: &self.coalesced,
                 predicted: &self.predicted,
                 current,

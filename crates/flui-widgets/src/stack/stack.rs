@@ -12,9 +12,9 @@ use flui_view::BoxedView;
 use flui_view::ViewExt;
 use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
+use crate::generic_render_view::generic_render_view_element;
 use crate::interaction::hidden_scope::HiddenScope;
 use crate::localization::{Directionality, resolve_alignment};
-use crate::support::generic_render_view_element;
 
 /// The stack of these values where `ctx` stands. The reading direction is read also where the
 /// alignment does not need it: it says which edge the `start` of a positioned child is.

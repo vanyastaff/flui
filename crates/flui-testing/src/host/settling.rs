@@ -12,7 +12,7 @@ use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_runtime::pump::PumpOutcome;
-use flui_runtime::settledness::{HostHalf, Unsettled};
+use flui_runtime::settledness::{HostHalf, UnsettledCauses};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 
@@ -24,7 +24,7 @@ impl HeadlessHost {
     /// What keeps the application from being idle now: the UI runtime's half
     /// ([`UiRuntime::unsettled`]) and the host's own, gathered into one list
     /// (ADR-0400 §3). [`time_to_next_frame`](Self::time_to_next_frame) is its
-    /// [wake](Unsettled::wake), [`pump_until_settled`](Self::pump_until_settled)
+    /// [wake](UnsettledCauses::wake), [`pump_until_settled`](Self::pump_until_settled)
     /// settles when it is empty, and a [`pump`](Self::pump) that ends while an
     /// agent's wait is parked ([`UiRuntime::awaits_settled_answer`]) gathers it
     /// once the pump's own steps are done and hands it to the runtime, which
@@ -36,7 +36,7 @@ impl HeadlessHost {
     /// request ([`HeadlessWindow::timed_frame_requests`]). Asking again with
     /// nothing changed asks nothing.
     #[must_use]
-    pub fn unsettled(&self) -> Unsettled {
+    pub fn unsettled(&self) -> UnsettledCauses {
         // What changed since the last turn (a signal written between pumps)
         // may leave a covered window owing a frame: its window is asked first,
         // as a runner's owner delivery asks at the end of the work item that
@@ -64,23 +64,24 @@ impl HeadlessHost {
     /// observation waits for its own presentation's retry, listed at it, and
     /// the application's (background work, a turn owed) for none; the due frame
     /// request and the scenario's step are served at their own instants.
-    fn gather_unsettled(&self) -> Unsettled {
+    fn gather_unsettled(&self) -> UnsettledCauses {
         use flui_protocol::wait::UnsettledReason;
 
         let now = flui_foundation::MonotonicClock::now(&self.clock);
-        let mut unsettled = Unsettled::new(now);
+        let mut unsettled = UnsettledCauses::new(now);
         let runtime = self.ui_runtime.as_ref();
         if let Some(runtime) = runtime {
             runtime.unsettled(&mut unsettled);
         }
         // The runtime's rule for what a dropped frame's retry holds, for a cause of a window's
         // presentation or of the whole application: the one rule both halves follow.
-        let next_turn =
-            |unsettled: &mut Unsettled, reason, presentation: Option<PresentationId>| match runtime
-            {
-                Some(runtime) => runtime.list_for_next_turn(unsettled, reason, presentation),
-                None => unsettled.next_frame(reason, presentation.map(wire_window)),
-            };
+        let next_turn = |unsettled: &mut UnsettledCauses,
+                         reason,
+                         presentation: Option<PresentationId>| match runtime
+        {
+            Some(runtime) => runtime.list_for_next_turn(unsettled, reason, presentation),
+            None => unsettled.next_frame(reason, presentation.map(wire_window)),
+        };
 
         let background = &self.scripted.background;
         let pending = background.pending();
@@ -150,7 +151,7 @@ impl HeadlessHost {
     }
 
     /// How long a host's loop waits before its next frame: the list's
-    /// [wake](Unsettled::wake), from now ([`unsettled`](Self::unsettled), which
+    /// [wake](UnsettledCauses::wake), from now ([`unsettled`](Self::unsettled), which
     /// asks each covered window for the frame it owes first). `None` when the
     /// loop would wait for input alone.
     #[must_use]

@@ -24,8 +24,8 @@ use flui_interaction::events::{
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderPopup, StackFit};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::transfer::data::{TransferActions, TransferFormat};
 use flui_platform::transfer::drag::OsDragEnd;
+use flui_platform::transfer::{TransferActions, TransferFormat};
 use flui_platform::{Cursor, CursorIcon, EventTime, HapticFeedback, TargetPlatform};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;

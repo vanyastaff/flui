@@ -19,7 +19,7 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "support/sway_x11.rs"]
+#[path = "common/sway_x11.rs"]
 #[expect(
     dead_code,
     reason = "the session's screen is the readback harnesses', which this one does not read"
@@ -27,7 +27,7 @@ fn main() {
 mod sway_x11;
 
 #[cfg(target_os = "linux")]
-#[path = "support/wayland_clients.rs"]
+#[path = "common/wayland_clients.rs"]
 #[expect(
     dead_code,
     reason = "a clipboard read is the selection harnesses', which this one does not make"

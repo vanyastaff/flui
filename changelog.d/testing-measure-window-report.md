@@ -1,6 +1,6 @@
 ### Added
 
-- `flui_testing::perf::Measured`, what `Tester::measure` returns: `cost()` and `report()`, a
+- `flui_testing::perf::WindowMeasure`, what `Tester::measure` returns: `cost()` and `report()`, a
   `FrameReport` of the whole window, so the frames an action, an `expect` or a settle runs and the
   hit test of a delivered input count there.
 - `FrameReport` counts `elements_mounted` and `elements_unmounted` in its build section and a
@@ -14,7 +14,7 @@
 
 ### Changed
 
-- `Tester::measure` returns `Measured` instead of `Cost`; a hold takes `measured.cost()`.
+- `Tester::measure` returns `WindowMeasure` instead of `Cost`; a hold takes `measured.cost()`.
 - `Frame::report` is the difference of the window's running totals across the frames it reports,
   so a frame that builds twice counts both build passes.
 

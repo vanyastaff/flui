@@ -7,7 +7,7 @@ use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::text::spelling::{Misspelled, SpellChecker, Suggested};
+use crate::text::spelling::{MisspelledReply, SpellChecker, SuggestedReply};
 
 /// A spell checker that knows the words it was given and takes every other for a
 /// mistake; the default one was given none and finds no mistake.
@@ -33,8 +33,8 @@ struct List {
 }
 
 enum Held {
-    Check(String, Misspelled),
-    Suggest(String, Suggested),
+    Check(String, MisspelledReply),
+    Suggest(String, SuggestedReply),
 }
 
 impl WordListChecker {
@@ -105,14 +105,14 @@ impl WordListChecker {
         known.is_none_or(|known| known.contains(&word.to_lowercase()))
     }
 
-    fn answer_check(&self, text: &str, answer: Misspelled) {
+    fn answer_check(&self, text: &str, answer: MisspelledReply) {
         let wrong: Vec<Range<usize>> = words(text)
             .filter(|word| !self.knows(&text[word.clone()]))
             .collect();
         answer.found(wrong);
     }
 
-    fn answer_suggest(&self, word: &str, answer: Suggested) {
+    fn answer_suggest(&self, word: &str, answer: SuggestedReply) {
         let found = self.list.borrow().suggestions.get(word).cloned();
         answer.found(found.unwrap_or_default());
     }
@@ -130,7 +130,7 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
 }
 
 impl SpellChecker for WordListChecker {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         let mut list = self.list.borrow_mut();
         list.checked.push(text.clone());
         if let Some(held) = &mut list.held {
@@ -141,7 +141,7 @@ impl SpellChecker for WordListChecker {
         self.answer_check(&text, answer);
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
+    fn suggest(&self, word: String, answer: SuggestedReply) {
         if let Some(held) = &mut self.list.borrow_mut().held {
             held.push_back(Held::Suggest(word, answer));
             return;

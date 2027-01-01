@@ -21,7 +21,7 @@ use flui_driver::{Driver, Error};
 use flui_protocol::events::{Event, EventFilter, EventName, ReloadEvent, SubscribeParams};
 use flui_protocol::method::EventsSubscribe;
 use flui_protocol::reload::{
-    ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+    ProcessFallback, ProcessOutcome, ReloadReply, ReloadTier, RestartFailureKind,
 };
 
 use super::Credentials;
@@ -222,7 +222,7 @@ fn outcome_of(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settled {
     /// The app applied the build in its process: what the reload came to, at its tier.
-    Applied(Reloaded),
+    Applied(ReloadReply),
     /// The app did not apply the build in its process; the run restarts the process, and the
     /// report names why.
     RestartProcess(ProcessFallback),
@@ -239,11 +239,11 @@ impl Settled {
         };
         match &event.outcome {
             ProcessOutcome::Reassembled { behind, .. } => {
-                Self::Applied(Reloaded::reassembled(behind.clone()))
+                Self::Applied(ReloadReply::reassembled(behind.clone()))
             }
             // A restart that left nothing unapplied runs the build as a new process would.
             ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
-                Self::Applied(Reloaded::applied(ReloadTier::Restart))
+                Self::Applied(ReloadReply::applied(ReloadTier::Restart))
             }
             ProcessOutcome::Restarted { unapplied } => {
                 Self::RestartProcess(ProcessFallback::Unapplied {
@@ -307,7 +307,7 @@ mod tests {
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+        CodeVersion, ProcessFallback, ProcessOutcome, ReloadReply, ReloadTier, RestartFailureKind,
         UnappliedSetting, ViewsBehind,
     };
 
@@ -340,7 +340,7 @@ mod tests {
                 1,
                 ProcessOutcome::reassembled(behind.clone())
             ))),
-            Settled::Applied(Reloaded::reassembled(behind))
+            Settled::Applied(ReloadReply::reassembled(behind))
         );
     }
 
@@ -361,7 +361,7 @@ mod tests {
         );
         assert_eq!(
             Settled::of(answer.as_ref()),
-            Settled::Applied(Reloaded::reassembled(ViewsBehind::new()))
+            Settled::Applied(ReloadReply::reassembled(ViewsBehind::new()))
         );
         assert_eq!(
             waited(
@@ -447,7 +447,7 @@ mod tests {
             settled(ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }),
-            Settled::Applied(Reloaded::applied(ReloadTier::Restart))
+            Settled::Applied(ReloadReply::applied(ReloadTier::Restart))
         );
         assert_eq!(
             describe_fallback(&ProcessFallback::AgentGone {

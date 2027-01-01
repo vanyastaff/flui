@@ -113,7 +113,7 @@
   `crates/flui-semantics/tests/incremental_flush.rs`, `crates/flui-semantics/ARCHITECTURE.md`;
   удалены `crates/flui-widgets/tests/common/child_process.rs`,
   `crates/flui-widgets/src/support/child_process.rs` и
-  `crates/flui-animation/tests/support/child_process.rs`, их пользователи переведены.
+  `crates/flui-animation/tests/common/child_process.rs`, их пользователи переведены.
 - **Что чинит:** `incremental_flush.rs:914` ищет имя без модуля и запускает ноль тестов. С верным
   именем падает `:884`: ожидается один возврат владения, выходит два. Прав код: по ADR-0281 значения
   разрушаются и после сбоя, соседние проверки ждут двух. Правятся ожидание и `ARCHITECTURE.md` около

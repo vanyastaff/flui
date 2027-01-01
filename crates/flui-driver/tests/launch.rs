@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use flui_driver::protocol::error::HandleKind;
-use flui_driver::{Awaited, Driver, Error, Launch};
+use flui_driver::{AwaitedCondition, Driver, Error, Launch};
 
 /// An example's build that outlives its wait is ended, and the launch fails at once as a timeout
 /// of a host tool. The build here is asked for no time at all, so it is still running when its
@@ -24,7 +24,7 @@ fn an_example_build_past_its_wait_ends_the_launch_as_a_host_timeout() {
     );
     match launched {
         Err(Error::Timeout {
-            awaited: Awaited::Host,
+            awaited: AwaitedCondition::Host,
             effect: None,
             message,
             ..

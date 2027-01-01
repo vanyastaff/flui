@@ -41,7 +41,7 @@ use flui_painting::styling::BorderRadius;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::{AxisDirection, SliverConstraints, SliverGeometry},
-    layout::{Hooks, Kept, Render, RenderConfig, Shown, Through},
+    layout::{Hooks, Kept, LaidOutNode, Render, RenderConfig, Through},
     traits::PaintClip,
 };
 
@@ -323,7 +323,7 @@ impl RenderSliverClip<RRect> {
 
 /// The shape over the last layout, moved by its overlap; `None` before a layout and where the
 /// shape is not finite.
-fn shape<S: SliverClipGeometry>(shown: &Shown<'_, RenderSliverClip<S>>) -> Option<S> {
+fn shape<S: SliverClipGeometry>(shown: &LaidOutNode<'_, RenderSliverClip<S>>) -> Option<S> {
     let node = shown.node;
     let laid = shown.laid()?;
     let whole = S::over(

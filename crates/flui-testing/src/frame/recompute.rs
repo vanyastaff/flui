@@ -36,8 +36,8 @@ where
     /// again, and panics where the two captures part: a retained result that outlived its
     /// input, or a mark the incremental path did not make.
     ///
-    /// It ends any [`Settled`](crate::scenario::Settled) the test held, and the window holds a
-    /// frame computed whole after it, whether the comparison held or parted.
+    /// It ends any [`StillFrame`](crate::scenario::StillFrame) the test held, and the window holds
+    /// a frame computed whole after it, whether the comparison held or parted.
     ///
     /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
     /// frame's as the step's, named in the diagnosis, the recomputed one's beside it at

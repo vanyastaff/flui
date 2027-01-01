@@ -18,7 +18,7 @@ use std::{
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use flui_foundation::{RenderId, Retired};
+use flui_foundation::{RenderId, RetiredStack};
 
 use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
@@ -72,7 +72,7 @@ struct PipelineSlot {
     /// The render objects that left the tree and wait to be freed (ADR-0541). Outside `owner`, so
     /// that a destructor finds neither borrowed, and before it, so that a dropped slot destroys
     /// them while the text context they measured through is still held.
-    retired: RefCell<Retired<RemovedNode>>,
+    retired: RefCell<RetiredStack<RemovedNode>>,
     owner: RefCell<PipelineOwner>,
     layout_available: Cell<bool>,
     /// The owner's live leader watches, registered here without a checkout.
@@ -130,7 +130,7 @@ impl PipelineCell {
         let leader_watches = Rc::clone(&owner.leader_watches);
         let device_pixel_ratio = Rc::clone(&owner.device_pixel_ratio);
         Self(Rc::new(PipelineSlot {
-            retired: RefCell::new(Retired::new()),
+            retired: RefCell::new(RetiredStack::new()),
             owner: RefCell::new(owner),
             leader_watches,
             layout_available: Cell::new(true),

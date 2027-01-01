@@ -13,7 +13,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ObjectKey};
 
-use super::__derive::Branched;
+use super::__derive::BranchedRoute;
 use super::registration::Registration;
 use super::routable::Routable;
 use super::run::{ChildPageBuilder, EntryKey, OutletParts, PageContent, RecordId, RunLevel, Slot};
@@ -23,7 +23,7 @@ use crate::interaction::slot_focus::{SlotFocus, SlotFocusHost, SlotsShown};
 use crate::layout::SizedBox;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::pop_scope::{PartScopes, PopEntryRegistry, PopEntryScope};
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// Shows the branches of a `#[nest("/prefix", branches)]` run in place of an
 /// [`Outlet`](super::Outlet), and keeps those it does not show mounted
@@ -103,7 +103,7 @@ pub struct Branches<C: Routable> {
     site: CreationSite,
 }
 
-impl<C: Branched> Branches<C> {
+impl<C: BranchedRoute> Branches<C> {
     /// The branches of a run, the shell of each built by `page` from the
     /// branch's value.
     #[must_use]

@@ -10,7 +10,7 @@ use flui_protocol::record::RecordLayer;
 use flui_protocol::tree::{Tree, WindowId};
 
 use super::aimed;
-use super::format::{CommandRow, FORMAT_VERSION, Header, ResultRow, Row, Shown};
+use super::format::{CommandRow, FORMAT_VERSION, Header, ResultRow, Row, WindowEvidence};
 use super::handles::WireSchema;
 use super::lines::{BoundedLines, LineRead};
 use super::look::acts;
@@ -93,19 +93,19 @@ pub struct Trace {
 /// What the rows read so far say of the windows.
 #[derive(Default)]
 struct LastShown<'a> {
-    last: Option<&'a Shown>,
-    by_window: BTreeMap<WindowId, &'a Shown>,
+    last: Option<&'a WindowEvidence>,
+    by_window: BTreeMap<WindowId, &'a WindowEvidence>,
 }
 
 impl<'a> LastShown<'a> {
-    fn note(&mut self, shown: Option<&'a Shown>) {
+    fn note(&mut self, shown: Option<&'a WindowEvidence>) {
         if let Some(shown) = shown {
             self.last = Some(shown);
             self.by_window.insert(shown.window, shown);
         }
     }
 
-    fn of(&self, window: WindowId) -> Option<&'a Shown> {
+    fn of(&self, window: WindowId) -> Option<&'a WindowEvidence> {
         self.by_window.get(&window).copied()
     }
 }
@@ -338,7 +338,7 @@ impl Trace {
     ///
     /// As [`Self::evidence`]; [`Error::Unreadable`] for a file past [`MAX_TRACE_LINE`] or that holds
     /// no tree.
-    pub fn tree(&self, shown: &Shown) -> Result<Option<Tree>> {
+    pub fn tree(&self, shown: &WindowEvidence) -> Result<Option<Tree>> {
         let Some(name) = &shown.tree else {
             return Ok(None);
         };
@@ -363,7 +363,7 @@ impl Trace {
     /// # Errors
     ///
     /// As [`Self::evidence`] and [`codec::read`].
-    pub fn picture(&self, shown: &Shown) -> Result<Option<Image>> {
+    pub fn picture(&self, shown: &WindowEvidence) -> Result<Option<Image>> {
         let Some(name) = &shown.picture else {
             return Ok(None);
         };

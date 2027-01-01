@@ -50,7 +50,7 @@ pub use activity_result::{
 };
 pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, RunAppLinks, WaitingLinks};
 pub use bell::Bell;
-pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
+pub use completion::{AbandonedReason, Completion, CompletionSource, ResolvedValue, Resolver};
 pub use dock_menu::{DockEntry, DockMenu};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does

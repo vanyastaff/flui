@@ -179,7 +179,7 @@ impl FrameSettlement {
     reason = "a settlement either names a pending frame or does not; there is no third answer"
 )]
 #[must_use = "a stale settlement is a host that drained another frame's answer"]
-pub enum Settled {
+pub enum SettleOutcome {
     /// The settlement named a pending frame, which committed what its verdict owes.
     Applied,
     /// No pending frame has the settlement's address and epoch (another runtime's, an earlier

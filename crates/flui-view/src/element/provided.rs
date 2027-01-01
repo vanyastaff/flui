@@ -2,7 +2,7 @@
 //!
 //! An [`InheritedView`](crate::InheritedView) is an element whose only job is
 //! to publish itself. A view or a state that already has an element publishes
-//! from it instead: its `provide` hook writes each value into a [`Provided`]
+//! from it instead: its `provide` hook writes each value into a [`ProvidedSlot`]
 //! sink, the element registers the values' types in its node's inherited
 //! scope, and a descendant's `ctx.depend_on::<T, _>(..)` resolves the nearest
 //! provider of `T` whichever kind of element it is.
@@ -104,22 +104,22 @@ type Spares = [Option<Slot>; 2];
 /// Where a `provide` hook writes the values its element publishes.
 ///
 /// Publishing two values of one type keeps the last.
-pub struct Provided<'a> {
+pub struct ProvidedSlot<'a> {
     staged: &'a mut SmallVec<[Slot; 2]>,
     /// The emptied slots of the values the element's last commit replaced: a
     /// value of a type found here takes its allocation.
     spares: &'a mut Spares,
 }
 
-impl std::fmt::Debug for Provided<'_> {
+impl std::fmt::Debug for ProvidedSlot<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Provided")
+        f.debug_struct("ProvidedSlot")
             .field("values", &self.staged.len())
             .finish_non_exhaustive()
     }
 }
 
-impl Provided<'_> {
+impl ProvidedSlot<'_> {
     /// Publish `value` to the subtree under this element.
     pub fn value<T: ProvidedValue>(&mut self, value: T) {
         let type_id = TypeId::of::<T>();
@@ -167,7 +167,7 @@ pub(crate) struct ProvidedValues {
     /// went and came back still names it.
     bits: SmallVec<[TypeId; 2]>,
     /// The emptied slots of the values the last commit replaced, which the
-    /// next `provide` fills before it allocates (see [`Provided`]).
+    /// next `provide` fills before it allocates (see [`ProvidedSlot`]).
     spares: Spares,
     /// The element's source in the reactive graph, minted by the first
     /// `provide` that staged a value and released with the element.
@@ -305,14 +305,14 @@ impl Publication {
         &mut self,
         provider: Option<ElementId>,
         owner: &mut crate::ElementOwner<'_>,
-        provide: impl FnOnce(&mut Provided<'_>),
+        provide: impl FnOnce(&mut ProvidedSlot<'_>),
     ) {
         let mut staged: SmallVec<[Slot; 2]> = SmallVec::new();
         let mut spares = self
             .values
             .as_mut()
             .map_or_else(Spares::default, |values| std::mem::take(&mut values.spares));
-        provide(&mut Provided {
+        provide(&mut ProvidedSlot {
             staged: &mut staged,
             spares: &mut spares,
         });

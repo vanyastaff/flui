@@ -1922,7 +1922,7 @@ mod tests {
             RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
             prepare_ui_runtime_alongside,
         };
-        use flui_platform::{Launch, OpenTarget, Opened};
+        use flui_platform::{Launch, OpenTarget, OpenedItems};
         use flui_runtime::ui_runtime::UiRuntime;
 
         flui_testing::log_capture::disarm_interest_cache();
@@ -1932,7 +1932,7 @@ mod tests {
         let _cleanup = LoopTeardown::default();
         let platform = HeadlessPlatform::new();
         platform.host_events().open(
-            Opened::bounded(
+            OpenedItems::bounded(
                 ["myapp:///note/3".to_owned()],
                 [],
                 OpenTarget::Application,

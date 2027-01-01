@@ -20,7 +20,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{CustomPaint, Localized, WidgetsMessages};
+use flui_sdk::widgets::{CustomPaint, LocalizedLabel, WidgetsMessages};
 
 use super::{Fraction, moves, progress_semantics};
 use crate::ColorScheme;
@@ -131,7 +131,7 @@ fn morph_spring() -> Result<SpringSimulation, SimulationError> {
 #[derive(Debug, Clone, StatefulView)]
 pub struct LoadingIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -143,7 +143,7 @@ pub struct LoadingIndicator {
 #[derive(Debug, Clone, StatefulView)]
 pub struct ContainedLoadingIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -180,7 +180,7 @@ macro_rules! loading_builders {
 
             /// What assistive technology announces for the indicator.
             #[must_use]
-            pub fn label(mut self, label: impl Into<Localized>) -> Self {
+            pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
                 self.label = label.into();
                 self
             }

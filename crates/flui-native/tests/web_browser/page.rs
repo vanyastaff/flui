@@ -12,7 +12,7 @@ use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
 use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerMove};
 use flui_platform::{
-    Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, Opened, PlatformInput,
+    Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, OpenedItems, PlatformInput,
     SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
     WindowOptions,
 };
@@ -284,7 +284,7 @@ fn the_page_s_address_is_the_link_the_application_opens() {
     let page = RunningPage::start();
     assert_eq!(
         page.log.opens(),
-        [Opened::bounded([page_address()], [], OpenTarget::Application, Launch::Cold).0]
+        [OpenedItems::bounded([page_address()], [], OpenTarget::Application, Launch::Cold).0]
     );
 }
 

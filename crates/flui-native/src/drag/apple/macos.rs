@@ -9,11 +9,11 @@ use std::time::Instant;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{DataTransferId, PopupId};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::transfer::{
     DragTransport, DropConclusion, DropFeedback, Mime, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{ClipboardError, ClipboardFormat, DragDropEvent, PlatformInput};
 use objc2::rc::Weak as ViewWeak;
 use objc2::runtime::ProtocolObject;

@@ -152,7 +152,7 @@ impl PendingCompletions {
     }
 
     /// The owner retires: every pending completion ends as
-    /// [`Abandoned::OwnerRetired`](super::Abandoned::OwnerRetired), and the
+    /// [`AbandonedReason::OwnerRetired`](super::AbandonedReason::OwnerRetired), and the
     /// closures waiting on them are dropped unrun. A completion that settled
     /// before keeps its value.
     ///

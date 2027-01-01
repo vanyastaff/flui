@@ -6,7 +6,7 @@ use std::time::Duration;
 use flui_foundation::geometry::Size;
 
 use super::held::Core;
-use super::rules::{Heard, SeekTo, Speed, VideoSource, Volume};
+use super::rules::{AudioMixing, SeekTo, Speed, VideoSource, Volume};
 use super::state::{VideoFacts, VideoFailure};
 use crate::Unsupported;
 use crate::native_view::NativeContainer;
@@ -114,7 +114,7 @@ pub struct VideoOrder {
     /// It begins again at its end by itself, and tells its clock then ([`VideoEnd::course`]).
     pub goes_round: bool,
     /// What its sound does to that of other applications.
-    pub heard: Heard,
+    pub heard: AudioMixing,
 }
 
 /// What the clock of an engine says, read together with how long ago that was.

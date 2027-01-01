@@ -40,7 +40,7 @@ use flui_interaction::{
 use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::{PointerSource, PressId};
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::{CursorIcon, HapticFeedback};
 use flui_view::element::ElementKind;
 use flui_view::environment::GesturePolicy;

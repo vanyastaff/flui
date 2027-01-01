@@ -11,7 +11,7 @@
   `IndexedSlot`, `ProvidedRef`, `NotifiableElement`, `StatefulBehavior`, `StatelessBehavior`
   and the element aliases (`StatelessElement`, `StatefulElement`, `InheritedElement`,
   `ProxyElement`, `RenderElement`, `AnimatedElement`, `ParentDataElement`) left the root. The
-  notifications, `Provided` and `ProvidedValue` are at the root only. The reconciler's
+  notifications, `ProvidedSlot` and `ProvidedValue` are at the root only. The reconciler's
   `ReconcileEvent`, `ReconcileEventKind` and `RECONCILE_TARGET` are at the root, and its test
   collector (`ReconcileEventCollector`, `CollectedEvent`, `reconcile_children`) is in
   `flui_view::testing`.

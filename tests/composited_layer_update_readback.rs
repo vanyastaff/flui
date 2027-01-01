@@ -481,7 +481,7 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
     use flui_animation::{Animatable, Animation, AnimationController, Tween};
     use flui_objects::TranslationFraction;
     use flui_painting::{Alignment, styling::Color};
-    use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+    use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
     use flui_widgets::{Align, ColoredBox, SizedBox, SlideTransition};
 
     let mut t = Tester::mount_unobserved(
@@ -507,7 +507,7 @@ fn a_slide_tick_moves_pixels_without_rebuilding() {
     t.pump_for(Duration::ZERO);
     let renderer =
         pollster::block_on(HeadlessRenderer::try_new()).expect("GPU adapter for readback");
-    let rasterize = |t: &mut Tester<Headless<Unobserved>>| {
+    let rasterize = |t: &mut Tester<Headless<UnobservedWindow>>| {
         renderer
             .render_layer_tree(
                 t.frame().layer_tree().expect("mounted slide scene"),

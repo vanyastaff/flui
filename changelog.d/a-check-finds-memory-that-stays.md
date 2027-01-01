@@ -7,4 +7,4 @@
   and `Driver::app_memory` reads what an application holds on its heap.
 - **`flui-protocol`**: `app.memory`, in version 0.95.
 - **`flui`**: the feature `heap-count` counts what the application holds on its heap, by a global
-  allocator, `flui_foundation::heap::Counted`. An application with its own does not build with it.
+  allocator, `flui_foundation::heap::CountingSystemAllocator`. An application with its own does not build with it.

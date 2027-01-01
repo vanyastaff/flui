@@ -110,7 +110,7 @@ pub mod testing;
 
 pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
-pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
+pub use canvas::{Canvas, CanvasRecording, MeasuringCanvas, RecordingCanvas, RecordingMeasure};
 pub use display_list::{
     AreaMesh, AreaMeshBuilder, AreaMeshError, BlurSigma, BorderBand, BoxShadowSide, CommandValues,
     DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp, DrawnLines,

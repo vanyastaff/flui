@@ -16,13 +16,13 @@ mod context_menu_area;
 mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
-mod gesture_input_regressions;
 mod gesture_settings;
 mod inline_content;
 mod interactive_viewer;
 mod keep_screen_on;
 mod keyboard_focus;
 mod keyboard_modifiers;
+mod mid_gesture_changes;
 mod motion_tracks;
 mod nested_scroll;
 mod no_alternative;
@@ -235,6 +235,8 @@ mod motion;
 #[path = "moving_decoration.rs"]
 mod moving_decoration;
 mod native_view;
+#[path = "navigation_blocker.rs"]
+mod navigation_blocker;
 #[path = "navigator.rs"]
 mod navigator;
 #[path = "navigator_public.rs"]
@@ -282,14 +284,20 @@ mod popup_surfaces;
 mod raw_button;
 #[path = "routable_derive.rs"]
 mod routable_derive;
+#[path = "route_link.rs"]
+mod route_link;
+#[path = "route_patterns.rs"]
+mod route_patterns;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
 #[path = "router_model.rs"]
 mod router_model;
-#[path = "router_nextgen.rs"]
-mod router_nextgen;
+#[path = "router_popups.rs"]
+mod router_popups;
 mod router_refusals;
+#[path = "router_scene.rs"]
+mod router_scene;
 mod run_back;
 mod run_depth;
 mod run_popups;

@@ -218,15 +218,15 @@ fn exercise(completion_fails: bool, forward_fails: bool, fanout_failures: usize)
     t.finish();
 }
 #[test]
-fn completion_alone() {
+fn only_the_completion_fails() {
     exercise(true, false, 0);
 }
 #[test]
-fn forward_alone() {
+fn only_the_forward_run_fails() {
     exercise(false, true, 0);
 }
 #[test]
-fn fanout_alone() {
+fn only_one_listener_fails() {
     exercise(false, false, 1);
 }
 #[test]

@@ -111,7 +111,7 @@ fn a_picture_may_come_from_what_the_host_keeps_unless_it_says_no() {
 ///      let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
 /// ```
 #[test]
-fn no_lanes() {
+fn load_without_lanes() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
     let registry = ImageCache::default();
@@ -125,7 +125,7 @@ fn no_lanes() {
 }
 
 #[test]
-fn error_status() {
+fn load_answered_with_404() {
     let http = ScriptedHttp::new();
     http.respond(
         URL,
@@ -150,7 +150,7 @@ fn error_status() {
 }
 
 #[test]
-fn failed_request() {
+fn load_that_times_out() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::Fail(HttpError::Timeout));
     let registry = ImageCache::default();
@@ -233,7 +233,7 @@ fn a_client_that_panics() {
 /// The lead's lanes shut down under its held request; the request that
 /// subscribed to that load on other lanes takes it over and fetches again.
 #[test]
-fn handed_over() {
+fn load_whose_lanes_retire() {
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
 

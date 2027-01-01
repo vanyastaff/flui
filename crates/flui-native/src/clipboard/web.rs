@@ -23,7 +23,7 @@ use std::sync::Arc;
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
     ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver,
-    transfer::data::TransferPayload,
+    transfer::TransferPayload,
 };
 use wasm_bindgen_futures::JsFuture;
 

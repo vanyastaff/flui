@@ -94,9 +94,10 @@ pub trait InSliver: Children<Arity = Single> {
 /// extent as a sliver. A type of this kind writes no layout and serves both trees.
 ///
 /// With [`Kept`] it serves a sliver tree alone, and the node keeps the constraints and the
-/// geometry of its last layout, which its hooks read ([`Shown::laid`](super::Shown::laid)): for a
-/// sliver that is cut to, or draws, a shape that follows from them. While no layout has ended
-/// since one began, such a node is neither painted, hit nor presented with its child.
+/// geometry of its last layout, which its hooks read
+/// ([`LaidOutNode::laid`](super::LaidOutNode::laid)): for a sliver that is cut to, or draws, a
+/// shape that follows from them. While no layout has ended since one began, such a node is neither
+/// painted, hit nor presented with its child.
 ///
 /// ```
 /// use flui_foundation::geometry::{Point, Rect, Size};
@@ -162,8 +163,8 @@ const _: () = assert!(size_of::<<Through as Children>::Record>() == 0);
 /// At most one child of the protocol `P`, which the node's layout lays out and places.
 ///
 /// With [`Kept`] the node keeps where it placed the child, and its hooks read it
-/// ([`Shown::child_rect`](super::Shown::child_rect)): for a box that cuts a child that leaves it, or
-/// shows it through a matrix that depends on its size. Every other box keeps nothing.
+/// ([`LaidOutNode::child_rect`](super::LaidOutNode::child_rect)): for a box that cuts a child that
+/// leaves it, or shows it through a matrix that depends on its size. Every other box keeps nothing.
 #[derive(Debug)]
 pub struct One<P, K = Forgotten>(PhantomData<(P, K)>);
 
@@ -266,7 +267,7 @@ impl InBox for () {
 /// [`Kid::data`] lends a copy of it, and `D::default()` for a child nothing is said of.
 ///
 /// With [`Kept`] the node remembers whether a child it shows leaves it, which its hooks read
-/// ([`Shown::overflows`](super::Shown::overflows)).
+/// ([`LaidOutNode::overflows`](super::LaidOutNode::overflows)).
 ///
 /// ```
 /// use flui_foundation::geometry::{Offset, Size};

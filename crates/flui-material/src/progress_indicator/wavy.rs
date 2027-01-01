@@ -24,7 +24,9 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ActivityArc, CustomPaint, Directionality, Localized, WidgetsMessages};
+use flui_sdk::widgets::{
+    ActivityArc, CustomPaint, Directionality, LocalizedLabel, WidgetsMessages,
+};
 
 use super::circular::determinate_arcs;
 use super::linear::{self, Bars, STILL_SPAN};
@@ -90,7 +92,7 @@ fn amplitude_target(fraction: Option<f64>) -> f64 {
 #[derive(Debug, Clone, StatefulView)]
 pub struct LinearWavyProgressIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -107,7 +109,7 @@ pub struct LinearWavyProgressIndicator {
 #[derive(Debug, Clone, StatefulView)]
 pub struct CircularWavyProgressIndicator {
     value: Option<f64>,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -144,7 +146,7 @@ macro_rules! wavy_builders {
 
             /// What assistive technology announces for the indicator.
             #[must_use]
-            pub fn label(mut self, label: impl Into<Localized>) -> Self {
+            pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
                 self.label = label.into();
                 self
             }

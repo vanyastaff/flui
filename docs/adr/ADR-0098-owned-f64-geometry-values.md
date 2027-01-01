@@ -73,7 +73,7 @@ The following are deleted, together with their operator impls and compile-fail s
 - `px()` and `device_px()`.
 
 The `CoordinateSpace`, `NumericUnit` and `FloatUnit` traits stay: they are the bound on a
-geometry type's scalar (`crates/flui-foundation/src/geometry/traits.rs:137`, `:156`, `:168`), and
+geometry type's scalar (`crates/flui-foundation/src/geometry/coordinate.rs:137`, `:156`, `:168`), and
 §5 makes `CoordinateSpace` the sealed set of spaces.
 
 A logical length is a plain number: `10.0` is ten logical pixels, as in Flutter, SwiftUI, egui

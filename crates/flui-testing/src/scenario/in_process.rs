@@ -17,16 +17,16 @@ use flui_view::{IntoView, ViewExt as _};
 
 use super::capture::OpenWindow;
 use super::error::TestError;
-use super::headless::{Headless, Unobserved};
+use super::headless::{Headless, UnobservedWindow};
 use super::target::Target;
 use super::target::sealed::Ends;
 use super::tester::Tester;
 use super::window::TestWindow;
 use crate::FrameReport;
 use crate::host::WorkTotals;
-use crate::perf::{Measured, measure};
+use crate::perf::{WindowMeasure, measure};
 
-impl Tester<Headless<Unobserved>> {
+impl Tester<Headless<UnobservedWindow>> {
     /// Mount `view` in `window` with no agent attached (ADR-0400 §1): the state a cost scenario
     /// measures, where the agent's journal and its work after each frame are not part of the
     /// counts. Its first frame is presented.
@@ -89,14 +89,14 @@ where
         drop(self);
         storage
     }
-    /// Run `steps` in a perf window and return what they cost and did ([`Measured`]). The
-    /// [cost](Measured::cost) is [`crate::perf::measure`]'s (ADR-0396 §1): what the steps asked
-    /// of the heap on this thread, and the window a hold that counts instructions runs again
-    /// under callgrind. The [report](Measured::report) is the difference of the window's running
-    /// totals read when it opens and when it closes, outside the counted window: every frame the
-    /// steps ran (a pump's, an action's, an `expect`'s, a settle's) and the work of input outside
-    /// any frame, its hit test among it. The [frame's report](crate::frame::Frame::report) stays
-    /// the work of the last move of the clock.
+    /// Run `steps` in a perf window and return what they cost and did ([`WindowMeasure`]). The
+    /// [cost](WindowMeasure::cost) is [`crate::perf::measure`]'s (ADR-0396 §1): what the steps
+    /// asked of the heap on this thread, and the window a hold that counts instructions runs again
+    /// under callgrind. The [report](WindowMeasure::report) is the difference of the window's
+    /// running totals read when it opens and when it closes, outside the counted window: every
+    /// frame the steps ran (a pump's, an action's, an `expect`'s, a settle's) and the work of input
+    /// outside any frame, its hit test among it. The [frame's report](crate::frame::Frame::report)
+    /// stays the work of the last move of the clock.
     ///
     /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
     /// of their frames are kept in storage made with the tester, so they ask nothing inside the
@@ -107,7 +107,7 @@ where
     ///
     /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
     /// time; FLUI counts, so a baseline is held exactly.
-    pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Measured {
+    pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> WindowMeasure {
         // With every step's capture on, the steps write none inside the window, and its last
         // step, when it returned and no step began after it, writes its capture once the window
         // closes (ADR-0406 §2): after the steps return, and before their panic resumes, since a
@@ -130,7 +130,7 @@ where
             self.write_returned(step);
         }
         steps_panic.resume();
-        Measured::new(
+        WindowMeasure::new(
             cost.expect("BUG: steps that return leave the window's cost"),
             report,
         )
@@ -220,12 +220,12 @@ where
     /// own input path. Nothing is aimed or checked: the points are the gesture's.
     ///
     /// Both depths play the plan of [`flui_protocol::input::plan`], lowered by one function
-    /// ([`flui_runtime::input_lowering`]). On [`Observed`](super::Observed) the window's agent
-    /// plays it at its frame boundaries through the window's driver lease, as `input.inject` does,
-    /// and the lease keeps what it leaves held for the next step. On [`Unobserved`] the host
-    /// delivers it as host input on its virtual clock, a frame at the end of each tick, and then
-    /// drains what those frames queued. Nothing keeps held input there between steps: each
-    /// sequence starts with nothing held and must let go of what it presses.
+    /// ([`flui_runtime::input_lowering`]). On [`ObservedWindow`](super::ObservedWindow) the
+    /// window's agent plays it at its frame boundaries through the window's driver lease, as
+    /// `input.inject` does, and the lease keeps what it leaves held for the next step. On
+    /// [`UnobservedWindow`] the host delivers it as host input on its virtual clock, a frame at the
+    /// end of each tick, and then drains what those frames queued. Nothing keeps held input there
+    /// between steps: each sequence starts with nothing held and must let go of what it presses.
     ///
     /// # Panics
     ///
@@ -241,8 +241,8 @@ where
     /// # Errors
     ///
     /// [`TestError::Agent`] when the window refuses the sequence: a plan it cannot play, input
-    /// held by another lease, and on [`Unobserved`], which keeps nothing between sequences, one
-    /// that ends holding a key, a pointer or a scroll or trackpad gesture under way, or whose
+    /// held by another lease, and on [`UnobservedWindow`], which keeps nothing between sequences,
+    /// one that ends holding a key, a pointer or a scroll or trackpad gesture under way, or whose
     /// pointer goes down before a move of its own.
     /// [`TestError::Unanswered`] when the agent never answered.
     #[track_caller]

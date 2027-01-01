@@ -199,7 +199,7 @@ fn registry_migration_preserves_the_painted_phase() {
 }
 
 #[test]
-fn zero_dt() {
+fn frame_without_elapsed_time_keeps_the_arc() {
     let mut t = spinning();
     t.pump_for(ms(700));
     let before = the_arc(&mut t);
@@ -862,17 +862,17 @@ mod refresh_style_builds_the_indicator_from_the_phase {
     const STYLED: Color = Color::rgb(1, 2, 3);
 
     #[test]
-    fn threshold_80() {
+    fn pull_past_80_refreshes() {
         style_case(80.0, |pull| pull / 80.0, true);
     }
 
     #[test]
-    fn threshold_zero() {
+    fn zero_threshold_falls_back_to_80() {
         style_case(0.0, |pull| pull / 80.0, true);
     }
 
     #[test]
-    fn threshold_nan() {
+    fn non_number_threshold_falls_back_to_80() {
         style_case(f64::NAN, |pull| pull / 80.0, true);
     }
 

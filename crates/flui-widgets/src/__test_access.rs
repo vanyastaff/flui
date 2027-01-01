@@ -843,7 +843,7 @@ mod tests {
     /// The test-access pin: the temporary entries are listed exactly, and the pin
     /// refuses the shapes it cannot name.
     #[test]
-    fn test_access_surface_is_pinned() {
+    fn surface_of_test_access_is_pinned() {
         lists_exactly_the_temporary_entries();
         surface_refuses_what_the_pin_cannot_name();
     }

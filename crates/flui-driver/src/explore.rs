@@ -25,11 +25,12 @@
 //! - **What it does next** is led by what each act has brought so far. Every step answers with the
 //!   application's code that ran for it (`app.trail`), so the search knows which acts reach something
 //!   new, which screens have acts left to try and the way back to them (`map`).
-//! - **What it answers** is steps on locators, never points or handles: [`Found::steps`] is a list seen
-//!   to fail, of which no step can be left out alone, and [`Found::again`] says how often it fails.
-//! - **A seed** decides every choice that is a choice: an app that does the same for the same input is
-//!   explored the same way. What reproduces a failure is its steps, not the seed, so a later version of
-//!   the app or of FLUI does not lose it.
+//! - **What it answers** is steps on locators, never points or handles: [`FoundDefect::steps`] is a
+//!   list seen to fail, of which no step can be left out alone, and [`FoundDefect::again`] says how
+//!   often it fails.
+//! - **A seed** decides every choice that is a choice: an app that does the same for the same input
+//!   is explored the same way. What reproduces a failure is its steps, not the seed, so a later
+//!   version of the app or of FLUI does not lose it.
 //! - **What it cannot see:** a headless app runs in this process and on its own clock, so a handler that
 //!   never returns holds up the exploration too, where one in an app of its own is found
 //!   ([`Violation::Unresponsive`]).
@@ -59,8 +60,8 @@ use flui_protocol::tree::{ElementId, ElementRef, Node, Tree, WindowId};
 use flui_protocol::window::Environment;
 use flui_protocol::wire::ActionName;
 
-pub use defects::{Audits, Defect, Unchecked};
-pub use rounds::{Growth, Repeated};
+pub use defects::{Audits, Defect, UncheckedRule};
+pub use rounds::{Growth, RepeatedLoop};
 pub use sample::{Sample, Samples};
 pub use screen::Mix;
 pub use step::{Act, Gesture, Step};
@@ -117,13 +118,13 @@ pub struct Sight<'s> {
     pub window: WindowId,
     /// What the search tried before this; `None` as a run of the app opens, and again once the search
     /// [audited](Explore::audits) the screen: what the app did meanwhile was no step's.
-    pub after: Option<Tried<'s>>,
+    pub after: Option<SearchStep<'s>>,
 }
 
 /// A step of the search, as [`Sight::after`] names it.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Tried<'s> {
+pub struct SearchStep<'s> {
     /// Its number among the steps of the search, from 1: [`Exploration::steps`] counts the same.
     pub number: u32,
     /// The step; `None` where the search only waited for the app.
@@ -599,7 +600,7 @@ impl<'a> Explore<'a> {
             );
             if let (Some(see), true) = (&mut self.seen, goes_on) {
                 let window = run.window();
-                let after = Some(Tried {
+                let after = Some(SearchStep {
                     number: search.taken,
                     step: step.as_ref(),
                     // One that missed or was refused was waited for whatever its haste.
@@ -1011,7 +1012,7 @@ impl<'a> Explore<'a> {
                 Went::Round(heap) => {
                     here = Some(round.state);
                     if heap.len() > 1 {
-                        search.repeated.push(Repeated {
+                        search.repeated.push(RepeatedLoop {
                             growth: rounds::growth_of(&heap),
                             way: round.way,
                             round: round.steps,
@@ -1153,7 +1154,7 @@ impl<'a> Explore<'a> {
     /// # Errors
     ///
     /// As [`Self::run`].
-    pub fn replay(&mut self, steps: &[Step]) -> Result<Replayed> {
+    pub fn replay(&mut self, steps: &[Step]) -> Result<ReplayOutcome> {
         let Taken {
             steps: Failing { length, idle },
             violation,
@@ -1162,7 +1163,7 @@ impl<'a> Explore<'a> {
             .take_steps(steps, None, &mut |_| Ok(()))?
             .unwrap_or_default();
         let ran = steps[..length].iter().enumerate();
-        Ok(Replayed {
+        Ok(ReplayOutcome {
             taken: ran
                 .filter(|(at, _)| !idle.contains(at))
                 .map(|(_, step)| step.clone())
@@ -1294,13 +1295,13 @@ struct Search {
     launches: u32,
     /// How often a way that leads back was gone.
     rounds: u32,
-    repeated: Vec<Repeated>,
+    repeated: Vec<RepeatedLoop>,
     unread_heap: Option<String>,
     /// How many ways back were known as the repeating began.
     ways_back: usize,
     /// The failures come upon and not shortened yet, each once.
     met: VecDeque<Failed>,
-    found: Vec<Found>,
+    found: Vec<FoundDefect>,
     /// What of the clock was spent on shortening failures.
     shortened: Duration,
     /// What is wrong with the screens it came by.
@@ -1385,8 +1386,8 @@ impl Failed {
     }
 
     /// It as something found, with all the steps that had led to it.
-    fn as_it_was(&self, patience: Duration) -> Found {
-        Found {
+    fn as_it_was(&self, patience: Duration) -> FoundDefect {
+        FoundDefect {
             violation: self.violation.clone(),
             steps: self.path.clone(),
             idle: self.idle.clone(),
@@ -1534,7 +1535,7 @@ fn in_any_window(mut locator: Locator) -> Locator {
 /// What a list of steps came to in a fresh run of the app.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
-pub struct Replayed {
+pub struct ReplayOutcome {
     /// The steps that were taken: those whose element was there, up to the failure.
     pub taken: Vec<Step>,
     /// What went wrong, when something did.
@@ -1569,7 +1570,7 @@ pub struct Exploration {
     /// The ways that led back to where they began, each as it was [repeated](Explore::repeating_for), and
     /// what the app's heap did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repeated: Vec<Repeated>,
+    pub repeated: Vec<RepeatedLoop>,
     /// Why none was: the app's host does not say what its heap holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_heap: Option<String>,
@@ -1578,7 +1579,7 @@ pub struct Exploration {
     #[serde(default)]
     pub ways_back: usize,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
-    pub found: Vec<Found>,
+    pub found: Vec<FoundDefect>,
     /// The [audits](Explore::audits) of the screens as the app shows them.
     #[serde(default)]
     pub audits: Audits,
@@ -1654,7 +1655,7 @@ impl fmt::Display for Exploration {
                     audits.unanswered
                 )?;
             }
-            for Unchecked { rule, reason, .. } in &audits.not_checked {
+            for UncheckedRule { rule, reason, .. } in &audits.not_checked {
                 write!(f, "\nnot checked everywhere{at}: {}, {reason}", rule.name())?;
             }
             if audits.truncated > 0 {
@@ -1690,7 +1691,7 @@ pub struct Again {
 /// Something that went wrong, and the shortest way there that was found.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
-pub struct Found {
+pub struct FoundDefect {
     /// What.
     pub violation: Violation,
     /// The steps, from a fresh start of the app: the shortest list that was run and failed, or all those that
@@ -1720,7 +1721,7 @@ pub struct Found {
     patience: Duration,
 }
 
-impl Found {
+impl FoundDefect {
     /// The Rust test that takes the steps in a fresh run of the app and fails as long as they go wrong:
     /// named and launched as `options` say, against the driver's own API.
     ///
@@ -1805,7 +1806,7 @@ impl Found {
     }
 }
 
-impl fmt::Display for Found {
+impl fmt::Display for FoundDefect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Again { failed, runs } = self.again;
         write!(
@@ -1843,7 +1844,7 @@ mod tests {
     use flui_protocol::arguments::{ArgumentForm, ArgumentKind};
     use flui_protocol::locator::Locator;
 
-    use super::{Again, Found, Gesture, Given, Rng, Sample, Step, Violation, draw};
+    use super::{Again, FoundDefect, Gesture, Given, Rng, Sample, Step, Violation, draw};
     use crate::trace::CodegenOptions;
 
     fn tap(name: &str) -> Step {
@@ -1886,7 +1887,7 @@ mod tests {
 
     /// The body of the test written of an app that ended after `steps`.
     fn written(steps: Vec<Step>, idle: Vec<usize>) -> Vec<String> {
-        let found = Found {
+        let found = FoundDefect {
             violation: Violation::Ended {
                 exit: None,
                 message: "gone".to_owned(),

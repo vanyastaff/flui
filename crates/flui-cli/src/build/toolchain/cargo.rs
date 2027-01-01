@@ -10,7 +10,7 @@ use tokio::process::{Child, Command};
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::framework::FrameworkDependency;
 use crate::build::platform::{BuildUnit, BuiltPackage};
-use crate::build::util::not_started;
+use crate::build::toolchain::not_started;
 
 /// The arguments of the file `argument` names (`@file`), one per line, for a compiler cargo starts
 /// in `directory`; `None` where it names none. Cargo hands a compiler its arguments so where the

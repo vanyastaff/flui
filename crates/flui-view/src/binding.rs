@@ -1336,7 +1336,7 @@ mod tests {
     /// when a `PipelineOwner` is wired — `RootRenderElement` inserts the
     /// `RenderRoot` and sets it as the pipeline owner's root node.
     #[test]
-    fn test_attach_root_widget_bootstraps_render_tree() {
+    fn attaching_the_root_widget_creates_the_render_root() {
         let binding = WidgetsBinding::new();
         let pipeline_owner = PipelineCell::new(PipelineOwner::new(
             flui_rendering::TextContextHandle::standalone(),

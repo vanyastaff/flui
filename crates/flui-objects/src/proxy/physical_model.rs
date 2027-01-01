@@ -21,7 +21,7 @@ use flui_painting::styling::{
 };
 use flui_painting::{Canvas, PaintValue};
 use flui_rendering::context::PaintContext;
-use flui_rendering::layout::{Hooks, Render, RenderConfig, Shown, Through, Watched};
+use flui_rendering::layout::{Hooks, LaidOutNode, Render, RenderConfig, Through, Watched};
 use flui_rendering::traits::{PaintClip, read_path_clip, resolve_path_clip};
 
 use super::clip::PathClip;
@@ -434,7 +434,7 @@ impl<C: PhysicalClipSource> Render for RenderPhysicalClip<C> {
 /// so a sized `PhysicalModel` without one shows nothing there
 /// (`packages/flutter/lib/src/rendering/proxy_box.dart:2205`); here it is a surface.
 fn paint_surface<C: PhysicalClipSource>(
-    shown: &Shown<'_, RenderPhysicalClip<C>>,
+    shown: &LaidOutNode<'_, RenderPhysicalClip<C>>,
     ctx: &mut PaintContext<'_, Single>,
 ) {
     let node = shown.node;

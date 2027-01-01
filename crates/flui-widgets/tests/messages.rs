@@ -14,7 +14,7 @@ use flui_platform::{Locale, NumberingSystem, RegionOverride, RegionalFormats};
 use flui_view::prelude::*;
 
 use flui_widgets::{
-    ActivityIndicator, BoundPack, Catalog, Localizations, Localized, Messages, Pack, SizedBox,
+    ActivityIndicator, BoundPack, Catalog, Localizations, LocalizedLabel, Messages, Pack, SizedBox,
     WidgetsMessages,
 };
 
@@ -447,7 +447,7 @@ fn a_root_rebuild_keeps_the_scopes_tables() {
 /// An indicator's default label is a message, which holds no heap.
 #[test]
 fn a_default_label_asks_nothing_of_the_heap() {
-    let (label, _) = HeapCounts::during(|| Localized::from(WidgetsMessages::LOADING));
+    let (label, _) = HeapCounts::during(|| LocalizedLabel::from(WidgetsMessages::LOADING));
     assert_eq!(label.allocations, 0);
     let (default, _) = HeapCounts::during(ActivityIndicator::new);
     let (labelled, _) = HeapCounts::during(|| ActivityIndicator::new().label("Loading"));

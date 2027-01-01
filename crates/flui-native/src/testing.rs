@@ -53,7 +53,7 @@ pub use crate::window::headless::{
 #[must_use]
 pub fn data_transfer<H: crate::host::Host>(
     platform: &crate::platform::HostPlatform<H>,
-) -> std::rc::Rc<dyn flui_platform::transfer::data::DragTransport> {
+) -> std::rc::Rc<dyn flui_platform::transfer::DragTransport> {
     <H::Drag as crate::host::Drag<H::Loop>>::data_transfer(platform.owner())
 }
 

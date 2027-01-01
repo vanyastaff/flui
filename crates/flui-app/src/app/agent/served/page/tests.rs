@@ -18,7 +18,7 @@ use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::{AppDescription, Epoch};
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
-use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig};
+use flui_runtime::agent::{AcceptRefusal, Limits, Service, ServiceConfig};
 use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -454,12 +454,12 @@ fn a_page_connection_the_service_refuses_gets_its_refusal() {
     let _served = Connection::accept(&service);
     let accept = || Conversation::accept(&service, Rc::new(ManualClock::new()));
     assert!(
-        matches!(accept(), Err(Refused::Full)),
+        matches!(accept(), Err(AcceptRefusal::Full)),
         "the service is full"
     );
     service.stop();
     assert!(
-        matches!(accept(), Err(Refused::Stopped)),
+        matches!(accept(), Err(AcceptRefusal::Stopped)),
         "the service has stopped"
     );
 }

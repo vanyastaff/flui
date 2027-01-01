@@ -11,9 +11,9 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_testing::scenario::{InspectLevel, InspectNode, Tester};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, Provided, ProvidedValue,
-    RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView, RenderViewState,
-    StatefulRenderView, StatelessView, View, ViewExt,
+    BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, ProvidedSlot,
+    ProvidedValue, RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView,
+    RenderViewState, StatefulRenderView, StatelessView, View, ViewExt,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -167,7 +167,7 @@ impl RenderViewState<Fade> for FadeState {
         apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
     }
 
-    fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.wires.log.borrow_mut().push("provide");
         values.value(Tint(view.tint));
     }

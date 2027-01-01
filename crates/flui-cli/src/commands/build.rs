@@ -8,7 +8,7 @@ use crate::build::error::BuildError;
 use crate::build::linux_package::{self, Format};
 use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
-use crate::build::util::cargo;
+use crate::build::toolchain::cargo;
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
     Profile, WebBuilder,
@@ -1392,7 +1392,7 @@ fn build_macos_universal(
     let status = std::process::Command::new("lipo")
         .args(&args)
         .status()
-        .map_err(|error| crate::build::util::not_started("lipo", "lipo -create", error))?;
+        .map_err(|error| crate::build::toolchain::not_started("lipo", "lipo -create", error))?;
     if !status.success() {
         return Err(crate::error::CliError::BuildFailed {
             platform: "macos".to_string(),

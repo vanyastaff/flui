@@ -19,8 +19,8 @@ use std::sync::Arc;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::WindowId;
 use flui_platform::capability::questions::{
-    self as asked, Asked, Asks, Client, QuestionChange, QuestionNumber, Questions, Reply,
-    ReplyRefused, Taken,
+    self as asked, Asks, Client, PendingQuestion, QuestionChange, QuestionNumber, Questions, Reply,
+    ReplyOutcome, ReplyRefused,
 };
 use flui_protocol::dialog::{
     Answerer, AnswererParams, ButtonOffered, DialogAnswer, DialogAnswerParams,
@@ -91,7 +91,7 @@ impl UiRuntime {
             .asks()
     }
 
-    fn asked_in(&self, state: &PresentationState) -> Option<Asked> {
+    fn asked_in(&self, state: &PresentationState) -> Option<PendingQuestion> {
         self.asks()?.open_in(state.window_id())
     }
 
@@ -195,7 +195,7 @@ fn refusal(refused: ReplyRefused, dialog: DialogId) -> AgentError {
     }
 }
 
-fn answered(taken: Taken) -> DialogAnswered {
+fn answered(taken: ReplyOutcome) -> DialogAnswered {
     DialogAnswered::new(taken.saved.map(|saved| {
         use std::fmt::Write as _;
 
@@ -219,15 +219,17 @@ fn answer(
     };
     let (heard, hears) = ctx.runtime.owner_jobs.completions().pending();
     let caller = ctx.park();
-    heard.on_complete(move |outcome: Result<Result<Taken, ReplyRefused>, _>| {
-        let answer = match outcome {
-            Ok(Ok(taken)) => Ok(answered(taken)),
-            Ok(Err(refused)) => Err(refusal(refused, dialog)),
-            // Whoever looked at the reply panicked.
-            Err(_) => Err(AgentError::Panicked),
-        };
-        send_reply(&caller, None, answer);
-    });
+    heard.on_complete(
+        move |outcome: Result<Result<ReplyOutcome, ReplyRefused>, _>| {
+            let answer = match outcome {
+                Ok(Ok(taken)) => Ok(answered(taken)),
+                Ok(Err(refused)) => Err(refusal(refused, dialog)),
+                // Whoever looked at the reply panicked.
+                Err(_) => Err(AgentError::Panicked),
+            };
+            send_reply(&caller, None, answer);
+        },
+    );
     let asked = number(dialog);
     asks.answer(ctx.state.window_id(), asked, reply, hears);
     Answer::Later
@@ -413,7 +415,7 @@ impl Text {
     }
 }
 
-fn read(asked: Asked) -> OpenDialog {
+fn read(asked: PendingQuestion) -> OpenDialog {
     let mut text = Text {
         left: MAX_QUESTION_TEXT,
         omitted: 0,

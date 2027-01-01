@@ -170,7 +170,7 @@ pub use element::notification::{
     LayoutChangedNotification, Notification, SizeChangedNotification,
 };
 // Values a view or a state publishes to its subtree
-pub use element::provided::{Provided, ProvidedValue};
+pub use element::provided::{ProvidedSlot, ProvidedValue};
 // Keys
 pub use key::{GlobalKey, KeyLookup, ObjectKey, ValueKey};
 // An element's owner, and the handles a state keeps
@@ -179,9 +179,9 @@ pub use owner::{
 };
 pub use reactive::{
     EventContext, EventContextError, EventError, EventOutcome, Field, FieldWriteExt, Model,
-    ModelSender, ModelWriteExt, Reactive, ReadScope, ReadSignal, Signal, SignalError, SignalSender,
-    SignalSlot, SignalWriteExt, Tracked, WriteTarget, Writer, WriterSource, callback, callback_ref,
-    callback_with,
+    ModelSender, ModelWrite, ModelWriteExt, Reactive, ReadScope, ReadSignal, Signal, SignalError,
+    SignalSender, SignalSlot, SignalWriteExt, WriteTarget, Writer, WriterSource, callback,
+    callback_ref, callback_with,
 };
 // Heterogeneous children
 pub use seq::ViewSeq;

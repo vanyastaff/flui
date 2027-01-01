@@ -983,7 +983,7 @@ the death settles `Failed`); their layer reads wait for a later scene. A frame i
 undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
 version it held is offered again at once, with no streak and no backoff; one painted from an older
 tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
-matches is `Settled::Stale` (ADR-0305 §4). The frame's
+matches is `SettleOutcome::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
@@ -1565,7 +1565,7 @@ only from the list of what keeps the application from being idle (ADR-0400 §3, 
 no host's answer can be made from a half it does not see. A condition that counts frames asks
 for a redraw while it is parked, because an idle window presents none. The deadline is on the
 presentation's clock (a manual clock expires it deterministically) and is a wake of the list
-(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+(`UnsettledCauses::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
 ending `unsatisfied` with the last observation and the causes. The window closing answers `gone`,
 unless the close is what the wait held out for: its `window.closed`, or the input that closed it.
 A tree that cannot be read keeps its waits parked for the frame that mends it, and
@@ -1577,7 +1577,7 @@ that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/age
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list
 (`flui_runtime::settledness::Unsettled`): after each turn and its own steps it gathers the
-runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `Unsettled::wake`, a settle
+runtime's half (`UiRuntime::unsettled`) and its own, its loop wakes at `UnsettledCauses::wake`, a settle
 ends when the list names no cause, and, while an agent's wait is parked
 (`UiRuntime::awaits_settled_answer`), it hands the list to `UiRuntime::answer_settled`
 (`HostHalf::Complete`); a turn nobody waits on gathers nothing. A cause is added through the
@@ -2160,7 +2160,7 @@ drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of
-another runtime or of a closed presentation is `Settled::Stale`, otherwise the presentation's
+another runtime or of a closed presentation is `SettleOutcome::Stale`, otherwise the presentation's
 root pipeline tells each render object whose track rests at `at`
 (`PipelineOwner::settle_tracks`). A track still moving at `at` is not told, so a late report or
 one for an older frame tells nothing wrong. flui-widgets' `motion_tracks` contract and

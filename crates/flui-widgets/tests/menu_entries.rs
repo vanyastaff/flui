@@ -14,7 +14,7 @@ use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, NamedKey};
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::locator::{Locator, StateFilter};
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -344,7 +344,7 @@ fn a_marked_item_says_whether_it_is_on() {
     let marked = |label: &str| Find::from_locator(Locator::role(Role::CheckBox).name(label));
     live.t.expect(&marked("Word wrap"), matcher::checked());
     let mut unchecked = StateFilter::default();
-    unchecked.checked = Some(Checked::False);
+    unchecked.checked = Some(CheckedState::False);
     live.t.expect(&marked("Minimap"), matcher::state(unchecked));
     let starts = ["Word wrap", "Minimap", "Rename"].map(|label| live.written(label)[0].x);
     assert_eq!(starts, [starts[0]; 3], "the labels are in one line");

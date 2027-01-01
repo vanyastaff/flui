@@ -166,7 +166,7 @@ The triad is the best shape of the group. `PlatformWindow` around it is not fini
 - **An escape hatch nobody can reach.** `as_any` is a required method of the open window trait
   (`PlatformWindow::as_any` at `b4ff641e5`); the per-OS extension traits sit in the host crate, which the facade
   does not publish (`crates/flui-native/src/window/windows/backdrop.rs:48`,
-  `crates/flui-native/src/window/apple/macos/ext.rs:41`; `src/lib.rs:147`).
+  `crates/flui-native/src/window/apple/macos/appkit_window.rs:41`; `src/lib.rs:147`).
   `WindowEvent` and `Platform::on_window_event` have no production caller above the host.
 
 winit pairs a `Send + Sync` window with a single handler trait and pays with blocking

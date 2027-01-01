@@ -48,7 +48,7 @@ pub(crate) mod ime {
     //! method's text and the owner still replays the edits ([`Install::Keep`]):
     //! nothing typed is lost. If it changed the text, the application's text
     //! wins: the view takes it and the input method starts over, and the owner
-    //! drops the edits made before it ([`Replayed::Stale`]). Otherwise the
+    //! drops the edits made before it ([`EditReplay::Stale`]). Otherwise the
     //! input method starts over only when the snapshot ends its composition
     //! or changes the composed text; a text or selection change outside the
     //! composition is only told (`updateSelection`), and leaves the
@@ -245,7 +245,7 @@ pub(crate) mod ime {
 
     /// What [`Ledger::replay`] did with an edit.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Replayed {
+    pub enum EditReplay {
         /// The store took it.
         Applied,
         /// It was made before a publication that replaced the text, on text
@@ -258,7 +258,7 @@ pub(crate) mod ime {
         Refused,
     }
 
-    impl Replayed {
+    impl EditReplay {
         /// Whether the owner must restart the view on a fresh snapshot of the
         /// store: only after a refused step, which no publication in flight
         /// corrects.
@@ -346,20 +346,20 @@ pub(crate) mod ime {
         /// Replay `edit` into `session`, unless a publication that replaced the
         /// text came after the one it was made on. Edits arrive in the order
         /// the view reported them.
-        pub fn replay(&self, edit: &ImeEdit, session: &mut dyn TextStoreEdit) -> Replayed {
+        pub fn replay(&self, edit: &ImeEdit, session: &mut dyn TextStoreEdit) -> EditReplay {
             {
                 let mut state = self.0.lock();
                 state.seen = state.seen.max(Some(edit.report));
                 if Some(edit.base) < state.text_base {
-                    return Replayed::Stale;
+                    return EditReplay::Stale;
                 }
             }
             match edit.replay(session) {
                 Ok(()) => {
                     self.0.lock().composition = edit.composition;
-                    Replayed::Applied
+                    EditReplay::Applied
                 }
-                Err(_) => Replayed::Refused,
+                Err(_) => EditReplay::Refused,
             }
         }
 
@@ -933,7 +933,7 @@ mod input {
     use jni::{JValue, jni_sig, jni_str};
 
     use super::ime::{
-        Change, EditorInfo, EditorReport, ImeEdit, Install, Ledger, Mirror, Replayed, Snapshot,
+        Change, EditReplay, EditorInfo, EditorReport, ImeEdit, Install, Ledger, Mirror, Snapshot,
         character_bounds, cursor_anchor, starts_handwriting,
     };
     use crate::owner::android::EditorState;
@@ -1212,7 +1212,7 @@ mod input {
 
     impl Publisher {
         /// Replay `edit` into `session` by the ledger's rule.
-        fn replay(&self, edit: &ImeEdit, session: &mut dyn TextStoreEdit) -> Replayed {
+        fn replay(&self, edit: &ImeEdit, session: &mut dyn TextStoreEdit) -> EditReplay {
             self.ledger.replay(edit, session)
         }
 
