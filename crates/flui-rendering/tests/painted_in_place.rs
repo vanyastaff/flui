@@ -351,3 +351,152 @@ fn a_changed_group_and_a_strip_in_it_are_painted_once_together() {
         assert_eq!(painted(&mut stage), 1, "it is found where it came to stand");
     }
 }
+
+/// A boundary whose change grew it moves in the same frame into an empty box of another boundary:
+/// the walk of that box comes to it, and takes over what was painted of it already.
+///
+/// Fails against a walk that reads the changes of a part from the list the loop over the parts holds.
+#[test]
+fn a_changed_boundary_that_moves_into_another_shows_its_change_there() {
+    for grown in [false, true] {
+        let mut strips = Strips::default();
+        let moved = boundary(
+            drawn(only_children)
+                .child(strips.next())
+                .child(strips.next()),
+        );
+        let from = drawn(only_children)
+            .label("from")
+            .child(moved.label("moved"));
+        let other = boundary(
+            drawn(only_children)
+                .child(drawn(only_children).label("to"))
+                .child(strips.next()),
+        );
+        let root = box_node(open()).label("window").child(from).child(other);
+        let mut stage = Stage::of(root, strips);
+        let _ = stage.tree();
+        let (moved, to) = (labelled(&stage, "moved"), labelled(&stage, "to"));
+        recolor(&mut stage, 1, BLUE);
+        if grown {
+            stage.set_rise(1, 5.0);
+        }
+        stage.owner.set_render_children(to, &[moved]);
+        let before = stage.owner.probes();
+        let _ = stage.tree();
+        let taken_over = stage.owner.probes().since(before).parts_taken_over;
+        assert_eq!(taken_over, u64::from(grown));
+        let mut shown = colors(&stage);
+        shown.sort_unstable_by_key(|color| *color != BLUE);
+        assert_eq!(shown, [BLUE, RED, RED], "grown: {grown}");
+        recolor(&mut stage, 0, GREEN);
+        let _ = stage.tree();
+        assert!(colors(&stage).contains(&GREEN), "grown: {grown}");
+    }
+}
+
+/// A strip that changed under an opacity of nothing keeps its mark, though what the opacity left is
+/// taken over by the walk of a window another strip grew in: it shows its change once the opacity
+/// does.
+///
+/// Fails against a part taken over that clears the marks its paint did not come to.
+#[test]
+fn a_change_under_a_hidden_opacity_shows_once_it_is_shown() {
+    let fade = |stage: &mut Stage, alpha| {
+        let faded = labelled(stage, "faded");
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, faded, |opacity| {
+            opacity.update(&mut RenderOpacity::new(alpha))
+        });
+    };
+    for frames in [false, true] {
+        let mut strips = Strips::default();
+        let mut clipped = box_node(Window::new());
+        for _ in 0..4 {
+            clipped = clipped.child(strips.next());
+        }
+        let root = box_node(open())
+            .label("window")
+            .child(
+                box_node(Mounted::new(RenderOpacity::new(1.0)))
+                    .label("faded")
+                    .child(clipped),
+            )
+            .child(strips.next());
+        let mut stage = Stage::of(root, strips);
+        let _ = stage.tree();
+        fade(&mut stage, 0.0);
+        if frames {
+            let _ = stage.tree();
+        }
+        // Out of the clip before, and in it now.
+        stage.set_rise(3, 30.0);
+        recolor(&mut stage, 3, BLUE);
+        stage.set_rise(4, 70.0);
+        let before = stage.owner.probes();
+        let _ = stage.tree();
+        let done = stage.owner.probes().since(before);
+        let left = done.parts_taken_over_with_a_change_left;
+        assert_eq!(left, 1, "{done:?}");
+        assert!(!colors(&stage).contains(&BLUE));
+        fade(&mut stage, 1.0);
+        let _ = stage.tree();
+        assert!(colors(&stage).contains(&BLUE), "a frame between: {frames}");
+    }
+}
+
+/// Of two boundaries that changed in one frame, one is patched and the other walked whole, for a
+/// strip that reaches farther: no strip is painted twice, whichever comes first.
+///
+/// Fails against a patch that lets go of the parts of another boundary.
+#[test]
+fn a_patched_boundary_leaves_the_parts_of_a_walked_one() {
+    for grown in [0, 2] {
+        let mut strips = Strips::default();
+        let pair = |strips: &mut Strips| {
+            boundary(
+                drawn(only_children)
+                    .child(strips.next())
+                    .child(strips.next()),
+            )
+        };
+        let (first, second) = (pair(&mut strips), pair(&mut strips));
+        let root = box_node(open()).label("window").child(first).child(second);
+        let mut stage = Stage::of(root, strips);
+        let _ = stage.tree();
+        recolor(&mut stage, 0, BLUE);
+        recolor(&mut stage, 2, BLUE);
+        stage.set_rise(grown, 5.0);
+        let _ = stage.tree();
+        assert_eq!(stage.paints(), [2, 1, 2, 1], "strip {grown} grew");
+        assert_eq!(colors(&stage), [BLUE, RED, BLUE, RED]);
+    }
+}
+
+/// One row of a long column that changes its colour costs a look at no child, however long the
+/// column is.
+#[test]
+fn a_changed_row_of_a_long_column_looks_at_no_other() {
+    for rows in [30, 3000] {
+        let mut strips = Strips::default();
+        let mut column = drawn(only_children);
+        for row in 0..rows {
+            column = column.child(if row == 20 {
+                strips.next()
+            } else {
+                drawn(|_| {})
+            });
+        }
+        let root = box_node(open())
+            .label("window")
+            .child(column)
+            .child(strips.next());
+        let mut stage = Stage::of(root, strips);
+        let _ = stage.tree();
+        recolor(&mut stage, 0, BLUE);
+        let before = stage.owner.probes();
+        assert_eq!(painted(&mut stage), 1, "{rows} rows");
+        let looked = stage.owner.probes().since(before).children_looked_at;
+        assert_eq!(looked, 0, "{rows} rows");
+        assert_eq!(colors(&stage), [BLUE, RED]);
+    }
+}

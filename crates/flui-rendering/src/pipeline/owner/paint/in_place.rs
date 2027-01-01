@@ -28,7 +28,7 @@ use super::super::PipelineOwner;
 use super::composer::FragmentComposer;
 use super::effect_layers::EffectSlots;
 use super::reach::WalkReport;
-use super::stretches::{Around, PaintSerial, Place, Spot};
+use super::stretches::{Around, PaintSerial, Place, Spot, Stretch, Stretches};
 use super::{ContentPatch, PaintInputs, PaintSite};
 
 /// A part of a boundary's content to paint again for a change in it.
@@ -52,8 +52,6 @@ pub(super) struct PaintedPart {
     pub(super) walked: WalkReport,
     /// The paint.
     pub(super) serial: PaintSerial,
-    /// The ones of the pass's `changed_parts` that it served.
-    pub(super) changes: Range<usize>,
 }
 
 /// A part painted in this pass, kept until its boundary is settled: a walk of the whole boundary
@@ -65,7 +63,44 @@ pub(super) struct DrawnPart {
     pub(super) spot: Spot,
     pub(super) walked: WalkReport,
     pub(super) serial: PaintSerial,
-    pub(super) changes: Range<usize>,
+    /// What was marked again after it, to be cleared where it is taken over.
+    marked_again: SmallVec<[MarkedAgain; 1]>,
+    /// Whether its paint came to each change in it: not to one under a layer that shows nothing, or
+    /// under a render object that panicked.
+    reached_every_change: bool,
+}
+
+impl DrawnPart {
+    pub(super) fn new(
+        painted: PaintedPart,
+        content: Arc<BoundaryContent>,
+        effect_slots: Vec<(RenderId, EffectSlots)>,
+    ) -> Self {
+        let PaintedPart {
+            child: _,
+            spot,
+            walked,
+            serial,
+        } = painted;
+        Self {
+            content,
+            effect_slots,
+            spot,
+            walked,
+            serial,
+            marked_again: SmallVec::new(),
+            reached_every_change: true,
+        }
+    }
+}
+
+/// The marks set again after a paint of a part spent them: on `lowest` and the render objects over
+/// it up to the child of the part.
+#[derive(Clone, Copy, Debug)]
+struct MarkedAgain {
+    lowest: RenderId,
+    /// Whether `lowest` is marked as changed itself, by this.
+    changed: bool,
 }
 
 /// What a boundary, or the frame of a root that is none, was last published with.
@@ -81,6 +116,34 @@ pub(super) struct Published<'a> {
     pub(super) effect_slots: Option<&'a [(RenderId, EffectSlots)]>,
 }
 
+impl Published<'_> {
+    /// Where the part of `child` lies in the content, and the site to paint it at
+    /// again. `None` where a paint of it alone cannot stand for a walk of the boundary, or spares
+    /// little of one.
+    fn standing_part(
+        self,
+        stretches: &Stretches,
+        child: RenderId,
+    ) -> Option<(Stretch, Spot, PaintSite)> {
+        let (mut before, stretch, spot) = stretches.standing(child, self.painted_in)?;
+        before.at = self.starts.past(before.at);
+        // A slotted boundary may be owed more than its slot, and a follower is placed by the record.
+        if stretch.len.children > 0 || stretch.len.followers > 0 {
+            return None;
+        }
+        let len = stretch.len.entries as usize;
+        if len > SMALL_PART && len > self.content.entries().len() / 2 {
+            return None;
+        }
+        let site = spot.site(Around {
+            of: Some(child),
+            before: Some(before),
+            now: Place::default(),
+        })?;
+        Some((stretch, spot, site))
+    }
+}
+
 /// As many parts of a boundary are painted in place whatever its size.
 const FEW_PARTS: usize = 16;
 
@@ -88,6 +151,17 @@ const FEW_PARTS: usize = 16;
 /// its render object and a content of its own, where a walk of the boundary costs a look at each
 /// child.
 const PARTS_SHARE: usize = 8;
+
+/// A part of as many entries is painted in place however little of the content is beside it. One of
+/// more entries than that and than half of the content is left to the walk of the boundary: it spares
+/// less than half of it, and costs a copy of the part where it does not take the place of the one
+/// before.
+const SMALL_PART: usize = 64;
+
+/// How many parts of `content` are painted in place at most.
+fn most_parts(content: &BoundaryContent) -> usize {
+    FEW_PARTS.max(content.entries().len() / PARTS_SHARE)
+}
 
 impl PipelineOwner {
     /// Paints what changed in each boundary queued for a repaint in place, where that can be done,
@@ -103,12 +177,23 @@ impl PipelineOwner {
         if !composer.after_commit() {
             return;
         }
+        let Some(marked) = self.scheduler.marked_for_paint() else {
+            return;
+        };
+        // A mark costs the way up from it: a frame that changed much is painted whole without one.
+        let few = (self.scheduler.queued_for_paint())
+            .filter_map(|id| self.published(id))
+            .map(|published| most_parts(published.content))
+            .sum::<usize>();
+        if marked.len() > few {
+            return;
+        }
         let mut parts = std::mem::take(&mut composer.work.changed_parts);
         parts.clear();
         // One boundary after another: a mark that leads to no part keeps its boundary whole.
         let mut whole = std::mem::take(&mut composer.work.painted_whole);
         whole.clear();
-        for &marked in self.scheduler.marked_for_paint() {
+        for &marked in marked {
             if let Some((boundary, part)) = self.changed_part(composer, marked) {
                 match part {
                     Some(part) => parts.push(part),
@@ -123,21 +208,19 @@ impl PipelineOwner {
         while let Some(boundary) = parts.get(end).map(|part| part.boundary) {
             let start = end;
             end += parts[start..].partition_point(|part| part.boundary == boundary);
-            let changes = start..end;
-            let parts = &mut parts[changes.clone()];
+            let parts = &mut parts[start..end];
             if whole.contains(&boundary) || !self.scheduler.is_queued_for_repaint(boundary) {
                 continue;
             }
             let Some(published) = self.published(boundary) else {
                 continue;
             };
-            if parts.len() > FEW_PARTS.max(published.content.entries().len() / PARTS_SHARE) {
+            self.take_parts_in_others(parts);
+            let distinct = parts.chunk_by(|one, two| one.child == two.child).count();
+            if distinct > most_parts(published.content) {
                 continue;
             }
-            self.take_parts_in_others(parts);
-            if let Some(chunks) =
-                self.paint_parts(composer, published, parts, changes.start, inputs)
-            {
+            if let Some(chunks) = self.paint_parts(composer, published, parts, inputs) {
                 patches.push((boundary, ContentPatch::Chunks(chunks)));
             }
         }
@@ -165,34 +248,41 @@ impl PipelineOwner {
         }
     }
 
-    /// Paints `parts`, all those of one boundary, which begin at `first` in the pass's
-    /// `changed_parts`. Answers where the chunks that changed lie in its `chunk_patches`, or `None`
-    /// where the boundary is to be painted whole: that walk takes over each part painted here.
+    /// Paints `parts`, all those of one boundary. Answers where the chunks that changed lie in the
+    /// pass's `chunk_patches`, or `None` where the boundary is to be painted whole: that walk takes
+    /// over each part painted here.
     fn paint_parts(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         published: Published<'_>,
         parts: &[ChangedPart],
-        first: usize,
         inputs: &PaintInputs<'_>,
     ) -> Option<Range<usize>> {
+        // Asked of each before one is painted: what is not worth a try costs none.
+        let distinct = || parts.chunk_by(|one, two| one.child == two.child);
+        if !distinct().all(|same| {
+            (published.standing_part(&composer.work.reach.stretches, same[0].child)).is_some()
+        }) {
+            return None;
+        }
         let chunks = composer.work.chunk_patches.len();
         let mut end = 0;
         let mut stand = true;
         // One walk of a part serves each change in it.
-        for same in parts.chunk_by(|one, two| one.child == two.child) {
-            let changes = first + end..first + end + same.len();
+        for same in distinct() {
             end += same.len();
             stand = self
-                .paint_part(composer, published, &same[0], changes, inputs)
+                .paint_part(composer, published, &same[0], inputs)
                 .is_some();
             if !stand {
                 break;
             }
         }
         if stand {
-            composer.discard_drawn_parts();
             for part in parts {
+                if let Some(drawn) = composer.work.drawn_parts.remove(&part.child) {
+                    composer.discard_part(drawn);
+                }
                 self.clear_marks_over(part);
             }
             return Some(chunks..composer.work.chunk_patches.len());
@@ -224,9 +314,11 @@ impl PipelineOwner {
             composer.discard_part(part);
             return None;
         }
-        for change in part.changes.clone() {
-            self.clear_marks_in(&composer.work.changed_parts[change]);
+        for &again in &part.marked_again {
+            self.clear_mark_again(child, again);
         }
+        #[cfg(any(test, feature = "testing"))]
+        (self.probes).part_taken_over(!part.reached_every_change);
         let walked = part.walked;
         composer.splice_part(child, spot, site.around, part);
         Some(walked)
@@ -331,44 +423,29 @@ impl PipelineOwner {
 
     /// Paints `part` of the content `published` holds, and adds to the pass's `chunk_patches` each chunk
     /// that is not the one before it. `None` where what it holds besides its chunks changed, or may have.
-    /// `changes` are the ones of the pass's `changed_parts` in it.
     fn paint_part(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         published: Published<'_>,
         part: &ChangedPart,
-        changes: Range<usize>,
         inputs: &PaintInputs<'_>,
     ) -> Option<()> {
-        let (mut before, stretch, spot) = composer
-            .work
-            .reach
-            .stretches
-            .standing(part.child, published.painted_in)?;
-        before.at = published.starts.past(before.at);
-        // A slotted boundary may be owed more than its slot, and a follower is placed by the record.
-        if stretch.len.children > 0 || stretch.len.followers > 0 {
-            return None;
-        }
-        let site = spot.site(Around {
-            of: Some(part.child),
-            before: Some(before),
-            now: Place::default(),
-        })?;
+        let (stretch, spot, site) =
+            published.standing_part(&composer.work.reach.stretches, part.child)?;
+        let from = site.around.before?.at;
         let served = composer.serve_mark();
         let serial = self.paint_serials.next();
         let id = published.effect_slots.is_some().then_some(part.boundary);
         composer.begin_boundary(id, Some(published.content), serial);
-        composer.look_from(before.at);
+        composer.look_from(from);
         let walked = self.paint_subtree(composer, part.child, site, inputs);
         let drawn = PaintedPart {
             child: part.child,
             spot,
             walked,
             serial,
-            changes,
         };
-        let same = composer.end_part(self, published, before.at, stretch.len, served, drawn);
+        let same = composer.end_part(self, published, from, stretch.len, served, drawn);
         if !same || walked != stretch.walked {
             return None;
         }
@@ -377,40 +454,52 @@ impl PipelineOwner {
             .reach
             .stretches
             .walked_again(part.child, serial);
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.part_painted_in_place();
         Some(())
     }
 
     /// Lets the walk of the whole boundary find what a paint of `part` found: its flags are spent, and
-    /// what it left is in no content.
+    /// what it left is in no content. A render object it did not reach has its marks.
     fn mark_part_again(&self, composer: &mut FragmentComposer<'_, '_, '_>, part: &ChangedPart) {
         composer.work.reach.stretches.forget(part.child);
-        if let Some(node) = self.render_tree.get(part.changed) {
-            node.mark_paint_changed();
-        }
+        let mut lowest = None;
         let mut at = Some(part.changed);
         while let Some(id) = at
             && let Some(node) = self.render_tree.get(id)
         {
-            node.mark_paint_flag();
-            at = (id != part.boundary)
+            if !node.needs_paint() {
+                lowest.get_or_insert(id);
+                node.mark_paint_flag();
+            }
+            at = (id != part.child)
                 .then(|| self.render_tree.parent(id))
                 .flatten();
         }
+        let is_reached = lowest == Some(part.changed);
+        let changed = is_reached
+            && (self.render_tree.get(part.changed)).is_some_and(|node| !node.mark_paint_changed());
+        if let Some(drawn) = composer.work.drawn_parts.get_mut(&part.child) {
+            drawn.reached_every_change &= is_reached;
+            if let Some(lowest) = lowest {
+                (drawn.marked_again).push(MarkedAgain { lowest, changed });
+            }
+        }
     }
 
-    /// Clears what [`Self::mark_part_again`] marked from the change up to the child of `part`.
-    fn clear_marks_in(&self, part: &ChangedPart) {
-        if let Some(node) = self.render_tree.get(part.changed) {
+    /// Takes back what [`Self::mark_part_again`] marked in the part of `child`.
+    fn clear_mark_again(&self, child: RenderId, again: MarkedAgain) {
+        if again.changed
+            && let Some(node) = self.render_tree.get(again.lowest)
+        {
             node.take_paint_changed();
         }
-        let mut at = Some(part.changed);
+        let mut at = Some(again.lowest);
         while let Some(id) = at
             && let Some(node) = self.render_tree.get(id)
         {
             node.clear_needs_paint();
-            at = (id != part.child)
-                .then(|| self.render_tree.parent(id))
-                .flatten();
+            at = (id != child).then(|| self.render_tree.parent(id)).flatten();
         }
     }
 

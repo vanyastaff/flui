@@ -114,6 +114,7 @@ impl BoundaryBuild {
     }
 
     /// Notes that the entries `range`, the last of the content, were recorded by no walk into it.
+    #[inline]
     fn note_taken_over(&mut self, range: Range<usize>) {
         // Children that stand side by side make one run.
         match self.taken_over.last_mut() {
@@ -123,6 +124,7 @@ impl BoundaryBuild {
     }
 
     /// Adds `effect_slots` of another content, each entry of it at the place `moved` gives in this one.
+    #[inline]
     fn take_effect_slots(
         &mut self,
         effect_owner: &mut FxHashMap<(PaintSerial, RenderId), usize>,
@@ -513,21 +515,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             );
         let stands_alone =
             painted.children == 0 && painted.followers == 0 && build.painted_in().is_some();
-        let PaintedPart {
-            child,
-            spot,
-            walked,
-            serial,
-            changes,
-        } = part;
-        let part = DrawnPart {
-            content: build.builder.finish_shared(),
-            effect_slots: build.effect_slots,
-            spot,
-            walked,
-            serial,
-            changes,
-        };
+        let child = part.child;
+        let part = DrawnPart::new(part, build.builder.finish_shared(), build.effect_slots);
         if stands_alone {
             self.work.drawn_parts.insert(child, part);
         } else {
@@ -546,8 +535,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.writer.discard(part.content);
     }
 
-    /// Lets go of every part painted so far that no content took over.
-    pub(super) fn discard_drawn_parts(&mut self) {
+    /// Lets go of every part painted in the pass that no content took over.
+    fn discard_drawn_parts(&mut self) {
         let mut parts = std::mem::take(&mut self.work.drawn_parts);
         for (_, part) in parts.drain() {
             self.discard_part(part);

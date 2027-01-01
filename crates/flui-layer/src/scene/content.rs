@@ -856,6 +856,7 @@ impl BoundaryContent {
 
     /// The stream in paint order.
     #[must_use]
+    #[inline]
     pub fn entries(&self) -> ContentEntries<'_> {
         ContentEntries::new(&self.stream.entries, &self.redrawn)
     }
@@ -1133,7 +1134,8 @@ impl BoundaryContent {
     ///
     /// # Errors
     ///
-    /// The first index that names no chunk; `target` then holds what it did.
+    /// The first index that names no chunk; `target` then holds the chunks it was handed, for the caller
+    /// to drop.
     pub(crate) fn chunks_into(
         &self,
         target: &mut Self,

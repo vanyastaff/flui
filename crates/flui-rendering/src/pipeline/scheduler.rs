@@ -1008,11 +1008,20 @@ impl DirtyTracker {
         self.dirty.needs_paint.kind(id) == Some(&PaintKind::Repaint)
     }
 
+    /// The queued repaint boundaries.
+    pub(super) fn queued_for_paint(&self) -> impl Iterator<Item = RenderId> {
+        self.dirty
+            .needs_paint
+            .as_slice()
+            .iter()
+            .map(|entry| entry.id)
+    }
+
     /// The render objects whose marks queued the paint ([`PaintQueue::marked`]).
     ///
     /// [`PaintQueue::marked`]: super::dirty::PaintQueue::marked
     #[inline]
-    pub(super) fn marked_for_paint(&self) -> &[RenderId] {
+    pub(super) fn marked_for_paint(&self) -> Option<&[RenderId]> {
         self.dirty.needs_paint.marked()
     }
 

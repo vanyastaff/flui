@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::{RenderId, Variable};
 use flui_layer::{Layer, ResyncReason, StaysWithin};
 use flui_objects::{
@@ -940,12 +941,23 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
     let (mut hidden, mut boundaries) = (0, 0);
+    let goals = Goals::new();
+    let in_place = goals.must_times(200, "a part was painted in place");
+    let taken_over = goals.must_times(50, "a walk took over a part painted for it");
+    let left = goals.must("a part was taken over with a change in it that its paint did not reach");
+    let apart = goals.must("one boundary was patched in the frame another took its parts over");
     for seed in 0..APART.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
             let (fresh_seen, fresh) = retained.afresh();
             let after = format!("seed {seed}, frame {frame}, after{}", retained.log);
+            let before = retained.owner.probes();
             retained.frame();
+            let done = retained.owner.probes().since(before);
+            in_place.reach_if(done.parts_painted_in_place > 0);
+            taken_over.reach_if(done.parts_taken_over > 0);
+            left.reach_if(done.parts_taken_over_with_a_change_left > 0);
+            apart.reach_if(done.parts_taken_over > 0 && done.parts_painted_in_place > 0);
             // Of a boundary that a bound says is hidden, the frame before it is left out shows the
             // ink outside the bound.
             if !retained.model.careless {

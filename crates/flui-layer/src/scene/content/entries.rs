@@ -18,12 +18,14 @@ pub struct ContentEntries<'c> {
 }
 
 impl<'c> ContentEntries<'c> {
+    #[inline]
     pub(super) fn new(stream: &'c [Entry], redrawn: &'c [(EntryIndex, Entry)]) -> Self {
         Self { stream, redrawn }
     }
 
     /// How many entries there are.
     #[must_use]
+    #[inline]
     pub fn len(&self) -> usize {
         self.stream.len()
     }
@@ -36,6 +38,7 @@ impl<'c> ContentEntries<'c> {
 
     /// The entry at `position`, `None` past the last one.
     #[must_use]
+    #[inline]
     pub fn get(&self, position: usize) -> Option<&'c Entry> {
         let entry = self.stream.get(position)?;
         if self.redrawn.is_empty() {
@@ -54,6 +57,7 @@ impl<'c> ContentEntries<'c> {
 
     /// The entries in paint order.
     #[must_use]
+    #[inline]
     pub fn iter(&self) -> ContentEntriesIter<'c> {
         self.range(0..self.len())
     }
@@ -64,12 +68,14 @@ impl<'c> ContentEntries<'c> {
     ///
     /// When the range reaches past the last entry.
     #[must_use]
+    #[inline]
     pub fn range(&self, range: Range<usize>) -> ContentEntriesIter<'c> {
         let redrawn = self.redrawn;
         let from = redrawn.partition_point(|(index, _)| index.get() < range.start);
         ContentEntriesIter {
             position: range.start,
             stream: self.stream[range].iter(),
+            next_redrawn: position_of_first(&redrawn[from..]),
             redrawn: &redrawn[from..],
         }
     }
@@ -78,6 +84,7 @@ impl<'c> ContentEntries<'c> {
 impl Index<usize> for ContentEntries<'_> {
     type Output = Entry;
 
+    #[inline]
     fn index(&self, position: usize) -> &Entry {
         self.get(position)
             .expect("BUG: a position of a content's entries is below their number")
@@ -93,6 +100,15 @@ impl<'c> IntoIterator for ContentEntries<'c> {
     }
 }
 
+impl<'c> IntoIterator for &ContentEntries<'c> {
+    type Item = &'c Entry;
+    type IntoIter = ContentEntriesIter<'c>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// The entries of a content from one position to another ([`ContentEntries::iter`]).
 #[derive(Debug, Clone)]
 pub struct ContentEntriesIter<'c> {
@@ -100,22 +116,31 @@ pub struct ContentEntriesIter<'c> {
     stream: std::slice::Iter<'c, Entry>,
     /// Those drawn again from `position` on.
     redrawn: &'c [(EntryIndex, Entry)],
+    /// Where the first of those stands, past every entry where there is none: all that a step of a
+    /// content nothing was drawn again in reads.
+    next_redrawn: usize,
+}
+
+/// Where the first of `redrawn` stands, past every entry where there is none.
+fn position_of_first(redrawn: &[(EntryIndex, Entry)]) -> usize {
+    redrawn.first().map_or(usize::MAX, |(index, _)| index.get())
 }
 
 impl<'c> Iterator for ContentEntriesIter<'c> {
     type Item = &'c Entry;
 
+    #[inline]
     fn next(&mut self) -> Option<&'c Entry> {
         let entry = self.stream.next()?;
         let position = self.position;
         self.position += 1;
-        match self.redrawn.split_first() {
-            Some(((index, redrawn), rest)) if index.get() == position => {
-                self.redrawn = rest;
-                Some(redrawn)
-            }
-            _ => Some(entry),
+        if position != self.next_redrawn {
+            return Some(entry);
         }
+        let ((_, redrawn), rest) = self.redrawn.split_first()?;
+        self.redrawn = rest;
+        self.next_redrawn = position_of_first(rest);
+        Some(redrawn)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

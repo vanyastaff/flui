@@ -1214,7 +1214,7 @@ and the marks above are cleared. Otherwise the boundary is walked, and the walk 
 then (`adopt_part`), whose marks stand until it does. The content of a frame whose root is no boundary is patched as a
 boundary's.
 
-**What breaks it:** a mark that is set and not listed (`PaintQueue::list_mark`; `RenderScheduler` is the only caller),
+**What breaks it:** a mark that is set and not listed (`PaintQueue::list_mark`; `DirtyTracker` is the only caller),
 which leaves a change out of a boundary another change was painted in place for. And a fact a paint depends on that
 is in no `Spot`, as for a stretch taken over.
 

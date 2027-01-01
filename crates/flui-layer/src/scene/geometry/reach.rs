@@ -39,6 +39,7 @@ impl Reach {
         }
     }
 
+    #[inline]
     pub(crate) fn union(self, other: Self) -> Self {
         match (self, other) {
             (Self::NonFinite, _) | (_, Self::NonFinite) => Self::NonFinite,

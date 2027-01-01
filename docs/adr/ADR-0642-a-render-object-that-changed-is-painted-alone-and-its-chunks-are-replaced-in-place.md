@@ -61,12 +61,22 @@ render objects' chunks, effects with equal layers, in the same scopes. What the 
 part, how far it reaches and what it reads, has to equal what the last one reported. Then the
 chunks that differ are the whole change, and the marks above the part are cleared.
 
-A boundary is painted by a walk as before when that does not hold, and when: the boundary changed
-itself; the part holds a slotted boundary or a follower; the pass before unwound; or there are more
-parts than 16 and than one in eight of the content's entries. The
-parts painted until then are kept for that walk (`DrawnPart`): where it comes to one at the same spot
+A boundary is painted by a walk as before when that does not hold, and when one of these does:
+
+- the boundary changed itself, or no settled stretch lies between it and what changed;
+- its record is stale, or the pass before unwound;
+- the part holds a slotted boundary or a follower, or draws an annotated region, whose value is equal
+  to none;
+- the part lies in a space a track moves, as the rows of a list that coasts do, or is placed by a
+  paint anchor outside the content: its spot does not say where it stands now;
+- the part has more than 64 entries and than half of the content's;
+- there are more parts than 16 and than one in eight of the content's entries, or more marks in the
+  frame than that comes to for all its queued boundaries.
+
+The parts painted until then are kept for that walk (`DrawnPart`): where it comes to one at the same spot
 it takes it over, so no render object paints twice for a frame. Their marks stand until it does, so a
-walk that comes by another way paints them. A part that slotted a boundary or a follower in its new
+walk that comes by another way paints them, and a mark that the paint of the part did not come to,
+under a layer that shows nothing, stands after it too. A part that slotted a boundary or a follower in its new
 paint is not kept, and is painted again.
 
 ### §3 A content holds redrawn chunks beside its stream

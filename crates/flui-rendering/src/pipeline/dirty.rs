@@ -249,9 +249,15 @@ pub struct PaintQueue {
     index: SlotIndex<RenderId>,
     /// The render objects whose marks queued the entries, each at least once: where in a queued
     /// boundary something changed, so that its paint need not look for it (ADR-0642 §1). One that
-    /// left the tree since stays until the queue is cleared.
+    /// left the tree since stays until the queue is cleared. At most [`MOST_MARKED`]: with one more
+    /// the list is left empty, and `marked_past_most` says so.
     marked: Vec<RenderId>,
+    marked_past_most: bool,
 }
+
+/// How many marks a [`PaintQueue`] lists: a frame with more of them is painted whole, and marks set
+/// while no paint runs do not add up.
+const MOST_MARKED: usize = 4096;
 
 impl PaintQueue {
     /// Queues `id`, or raises an existing entry's kind. Returns `true` when a
@@ -298,14 +304,20 @@ impl PaintQueue {
 
     /// Lists `id` among the render objects whose marks queued the entries.
     pub fn list_mark(&mut self, id: RenderId) {
-        self.marked.push(id);
+        if self.marked.len() == MOST_MARKED {
+            self.marked.clear();
+            self.marked_past_most = true;
+        }
+        if !self.marked_past_most {
+            self.marked.push(id);
+        }
     }
 
     /// The render objects whose marks queued the entries, in the order they were marked, one that
-    /// was marked again after a pass that unwound twice.
+    /// was marked again after a pass that unwound twice. `None` where there were too many to list.
     #[inline]
-    pub fn marked(&self) -> &[RenderId] {
-        &self.marked
+    pub fn marked(&self) -> Option<&[RenderId]> {
+        (!self.marked_past_most).then_some(&self.marked)
     }
 
     /// Whether `id` is queued at all.
@@ -383,6 +395,7 @@ impl PaintQueue {
         self.index.remove_all(self.entries.iter().map(|e| e.id));
         self.entries.clear();
         self.marked.clear();
+        self.marked_past_most = false;
     }
 
     /// Moves every entry of `other` into `self`, clearing `other`.
@@ -392,7 +405,10 @@ impl PaintQueue {
     /// same boundary with different kinds, and dropping the incoming one would
     /// lose a repaint that arrived mid-paint.
     pub fn append(&mut self, other: &mut Self) {
-        self.marked.append(&mut other.marked);
+        self.marked_past_most |= std::mem::take(&mut other.marked_past_most);
+        for id in other.marked.drain(..) {
+            self.list_mark(id);
+        }
         other.index.remove_all(other.entries.iter().map(|e| e.id));
         for entry in other.entries.drain(..) {
             self.enqueue(entry.id, entry.depth, entry.kind);
@@ -625,5 +641,32 @@ mod room_tests {
         sets.release_room();
         assert_eq!(each(&sets), [0; 3], "every set lets its room go");
         assert_eq!(sets.room_bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marks set while no paint runs do not add up: past the most listed the queue says that it
+    /// lists none, in a queue another was appended to too, and lists again once it is cleared.
+    #[test]
+    fn a_queue_lists_no_more_marks_than_the_most() {
+        let id = RenderId::new(7);
+        let (mut queue, mut other) = (PaintQueue::default(), PaintQueue::default());
+        for _ in 0..MOST_MARKED {
+            queue.list_mark(id);
+        }
+        assert_eq!(queue.marked().map(<[_]>::len), Some(MOST_MARKED));
+        other.list_mark(id);
+        queue.append(&mut other);
+        assert_eq!(other.marked(), Some(&[][..]));
+        assert_eq!(queue.marked(), None);
+        assert_eq!(queue.marked, []);
+        other.append(&mut queue);
+        assert_eq!(other.marked(), None);
+        other.clear();
+        other.list_mark(id);
+        assert_eq!(other.marked(), Some(&[id][..]));
     }
 }

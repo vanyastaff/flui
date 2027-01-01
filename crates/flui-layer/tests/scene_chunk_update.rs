@@ -125,7 +125,7 @@ fn rects(damage: DamageRegion) -> Vec<DamageRect> {
             rects
         }
         DamageRegion::Unchanged => Vec::new(),
-        other => panic!("expected a region, got {other:?}"),
+        other @ DamageRegion::Full(_) => panic!("expected a region, got {other:?}"),
     }
 }
 
@@ -252,7 +252,7 @@ fn a_row_drawn_again_each_frame_is_published_without_allocating() {
             );
         }
         // The version before is the one a host may still show: the chunk leaves with the next.
-        let older = std::mem::replace(&mut before, Some(fresh));
+        let older = before.replace(fresh);
         if let Some(older) = older.filter(|_| frame >= 4) {
             assert_eq!(older.strong_count(), 0, "frame {frame} holds an old chunk");
         }

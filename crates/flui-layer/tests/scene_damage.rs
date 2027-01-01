@@ -2109,6 +2109,9 @@ pub(crate) struct Model {
     /// Whether a patch may move a boundary to another parent, leave it
     /// unattached, add one and retire one, and slots share an effect.
     reshapes: bool,
+    /// How many contents [`mutate`] published with a few chunks replaced, each where the one before
+    /// it lay, and how many with one that lies elsewhere.
+    replaced: [u64; 2],
 }
 
 impl Model {
@@ -2137,6 +2140,7 @@ impl Model {
             filter: None,
             nested_slots: true,
             reshapes: false,
+            replaced: [0, 0],
         }
     }
 
@@ -2162,6 +2166,7 @@ impl Model {
             nested_slots: self.nested_slots,
             gone: self.gone.clone(),
             reshapes: self.reshapes,
+            replaced: self.replaced,
         }
     }
 
@@ -2688,6 +2693,11 @@ pub(crate) fn mutate(
             Some(before) if only_chunks[&node] && rng.chance(70) => {
                 let before = Arc::clone(before.content());
                 let drawn = redrawn(&before, &content);
+                let moved = drawn.iter().any(|(at, chunk)| {
+                    !matches!(&before.entries()[at.get()], Entry::Chunk { chunk: held, .. }
+                        if held.bounds() == chunk.bounds())
+                });
+                model.replaced[usize::from(moved)] += 1;
                 writer.with_chunks(&before, drawn).expect("its own chunks")
             }
             _ => content,
@@ -2919,6 +2929,8 @@ pub(crate) fn patch_damage_covers_diff_damage() {
 pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     let goals = Goals::new();
     let damaged = goals.must("a patch damaged a region, so a chunk was landed");
+    let in_place = goals.must_times(100, "chunks were replaced where they lay");
+    let elsewhere = goals.must_times(100, "a chunk was replaced by one elsewhere");
     for case in 0..2_000_u64 {
         let seed = 0x6A09_E667_F3BC_C909 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let run = |unshared: bool| {
@@ -2934,6 +2946,8 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
                 mutate(&mut rng, &mut owner, &mut model, false);
                 seen.push(owner.patch_damage());
             }
+            in_place.reach_if(model.replaced[0] > 0);
+            elsewhere.reach_if(model.replaced[1] > 0);
             seen
         };
         let (shared, alone) = (run(false), run(true));
