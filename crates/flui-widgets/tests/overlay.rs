@@ -26,6 +26,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use flui_foundation::{ChangeNotifier, ElementId, Listenable, ValueKey};
 use flui_view::GlobalKey;
@@ -36,7 +37,9 @@ use flui_widgets::{
     AnimatedBuilder, InsertPosition, Overlay, OverlayEntry, OverlayHandle, Row, SizedBox,
 };
 
-use crate::common::harness::{Harness, mount};
+use flui_foundation::inspect::Link;
+use flui_protocol::inspect::InspectLevel;
+use flui_testing::scenario::Tester;
 
 // ============================================================================
 // PROBES
@@ -75,27 +78,23 @@ fn recorded_entry(recording: &Recording) -> OverlayEntry {
     })
 }
 
-/// The `Theater` element the overlay builds, inside the anchor that names
-/// the overlay's render node.
-fn stack_element(harness: &mut Harness, overlay_element: ElementId) -> ElementId {
-    let anchor = harness.only_child(overlay_element);
-    harness.only_child(anchor)
-}
-
-/// The overlay's layer elements, bottom → top.
-fn layer_elements(harness: &mut Harness) -> Vec<ElementId> {
-    let root = harness.root();
-    let stack = stack_element(harness, root);
-    // Each stands in a scope that says whether an opaque one covers it.
-    let scopes = harness.children_of(stack);
-    scopes
-        .into_iter()
-        .map(|scope| harness.only_child(scope))
+/// The element of each overlay entry on screen, bottom → top, by the name inspection gives it.
+fn layer_elements(t: &mut Tester) -> Vec<String> {
+    t.inspect_widget_tree(InspectLevel::Summary)
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "OverlayEntryView")
+        .map(|node| node.id.as_str().to_owned())
         .collect()
 }
 
-fn layer_count(harness: &mut Harness) -> usize {
-    layer_elements(harness).len()
+/// The name inspection gives `element`.
+fn named(element: ElementId) -> String {
+    Link::Element(element.name()).to_string()
+}
+
+fn layer_count(t: &mut Tester) -> usize {
+    layer_elements(t).len()
 }
 
 /// An overlay pre-loaded with `entries`, bottom → top.
@@ -129,18 +128,18 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
     let (recording_a, recording_b) = (Recording::new(), Recording::new());
     let (entry_a, entry_b) = (recorded_entry(&recording_a), recorded_entry(&recording_b));
     let (handle, overlay) = overlay_with(&[entry_a.clone(), entry_b.clone()]);
-    let mut harness = mount(overlay);
+    let mut t = Tester::mount(overlay);
 
     let (element_a, element_b) = (
         entry_a.element_id().expect("A mounted"),
         entry_b.element_id().expect("B mounted"),
     );
-    assert_eq!(layer_elements(&mut harness), vec![element_a, element_b]);
+    assert_eq!(layer_elements(&mut t), [named(element_a), named(element_b)]);
     assert_eq!(recording_a.count(Record::StateCreated), 1);
     assert_eq!(recording_b.count(Record::StateCreated), 1);
 
     handle.rearrange(&[entry_b.clone(), entry_a.clone()]);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(
         handle.entry_ids(),
@@ -148,8 +147,8 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
         "order swapped"
     );
     assert_eq!(
-        layer_elements(&mut harness),
-        vec![element_b, element_a],
+        layer_elements(&mut t),
+        [named(element_b), named(element_a)],
         "the same elements moved; they were not recreated in place"
     );
     assert_eq!(
@@ -163,6 +162,7 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
         "A's subtree state was preserved across the reorder"
     );
     assert_eq!(recording_b.count(Record::StateCreated), 1);
+    t.finish();
 }
 
 // ============================================================================
@@ -181,18 +181,19 @@ pub(crate) fn overlay_opaque_top_entry_drops_lower_entries_entirely() {
     let entry_a = counting_entry(&bottom);
     let entry_b = counting_entry(&top).with_opaque(true);
     let (_handle, overlay) = overlay_with(&[entry_a.clone(), entry_b]);
-    let mut harness = mount(overlay);
+    let mut t = Tester::mount(overlay);
 
     assert_eq!(
         (bottom.get(), top.get()),
         (0, 1),
         "the covered entry must not be built at all"
     );
-    assert_eq!(layer_count(&mut harness), 1);
+    assert_eq!(layer_count(&mut t), 1);
     assert!(
         !entry_a.is_mounted(),
         "a covered entry without maintain_state has no mounted subtree"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -236,12 +237,12 @@ pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
             }
         })
     };
-    let mut harness = mount(root);
+    let mut t = Tester::mount(root);
     assert_eq!(first.get(), 1);
 
     wrapped.set(false);
     toggle.notify_listeners();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert!(
         entry.is_mounted(),
         "the new element builds the handle's entries in the frame the old one leaves"
@@ -252,8 +253,9 @@ pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
     );
 
     handle.insert(&counting_entry(&second), &InsertPosition::Top);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(second.get(), 1, "an insertion after the hand-over is built");
+    t.finish();
 }
 
 /// Its child, under a global key.
@@ -296,7 +298,7 @@ pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
             Row::new(children)
         })
     };
-    let mut harness = mount(root);
+    let mut t = Tester::mount(root);
     let first_owner = entry
         .element_id()
         .expect("the first overlay builds the entry");
@@ -304,7 +306,7 @@ pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
     for shown_now in [[true, true, false], [false, true, false]] {
         shown.set(shown_now);
         toggle.notify_listeners();
-        harness.tick();
+        t.pump_for(Duration::ZERO);
     }
     assert!(handle.is_mounted(), "the second overlay serves the handle");
     let second_owner = entry
@@ -314,11 +316,12 @@ pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
 
     shown.set([false, false, false]);
     toggle.notify_listeners();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert!(
         !handle.is_mounted(),
         "with every overlay gone, nothing serves the handle"
     );
+    t.finish();
 }
 
 /// Its child, under a value key.

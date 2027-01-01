@@ -25,9 +25,9 @@
 | TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
 | TP9 | `flui-widgets`: раскладка | сделано | все файлы раскладки на `scenario::Tester`; обрезку читает `Frame::clip_rects`, зависимых `Frame::inherited_dependents` |
 | TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs` |
-| TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`; нет: названные ниже |
+| TP11 | `flui-widgets`: прокрутка и сливеры | сделано | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`, `animated_list.rs` |
 | TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`, `anchored_drag.rs`, `reorderable.rs`, `gesture_alternatives.rs`, `context_menu_area.rs`, `dismissible.rs` без одного теста; нет: остаток, названный ниже |
-| TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs`, `animated_icon.rs`, `symbol_effect.rs`, `particles.rs`, `page_indicator.rs`, `page_transitions.rs`, `transitions.rs`, `binding_animation.rs`, `frame_partitions.rs` целиком, часть `implicit_animations.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
+| TP13 | `flui-widgets`: навигация и анимация | сделано | `motion.rs`, `animated_icon.rs`, `symbol_effect.rs`, `particles.rs`, `page_indicator.rs`, `page_transitions.rs`, `transitions.rs`, `binding_animation.rs`, `frame_partitions.rs`, `implicit_animations.rs`, `animated_size.rs`, навигация (`navigator*.rs`, `router.rs`, `hero*.rs`, `page_route.rs`, `modal_route.rs`, `overlay.rs`, `transition_route.rs`, `back_gesture.rs`), `activity_indicator.rs` на `scenario::Tester` |
 | TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` , `image.rs`, `image_async.rs`, `image_background.rs` на `scenario::Tester`; нет: тесты, названные ниже |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
@@ -124,13 +124,8 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   паника шага, преобразования слоёв, `SignalProbe`)
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
-- **TP11, остались на старой форме:** `animated_list.rs` (прозрачность строки
-  как произведение, переопределение движения, паника при сбросе элемента).
 - **TP12, остались на старой форме:** `dismissal_updates_follow_owner_lifetime` в `dismissible.rs`
   (свой обратный вызов после кадра рядом с обновлениями, паника позднего деструктора).
-- **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
-  `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs` и
-  `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).
 - **TP14, остались на старой форме:** 8 тестов `semantics.rs` (обновления, которые окно отдаёт
   платформе по одному, прозрачность слоя, исчерпание номеров узлов, коэффициент
   пикселей у владельца конвейера, паника подписчика журнала), по одному в `focus.rs` (сбой запроса
