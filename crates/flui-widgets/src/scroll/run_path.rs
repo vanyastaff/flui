@@ -10,9 +10,9 @@ use flui_rendering::view::ScrollPosition;
 /// How far apart the samples of a path are.
 const STEP: Duration = Duration::from_millis(16);
 
-/// How many samples a path has: 304 ms of a run, which is [`SPARE`] and a tenth of a second in which the
+/// How many samples a path has: 320 ms of a run, which is [`SPARE`], a refresh and a tenth of a second in which the
 /// application makes no frame.
-const SAMPLES: usize = 20;
+const SAMPLES: usize = 21;
 
 /// How long the window goes on by itself from any moment on, where the rows are there: an application
 /// that is busy for as long, as it is from time to time, does not stop its lists. What the path leads

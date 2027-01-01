@@ -25,7 +25,8 @@ impl App {
 }
 
 /// A fling is drawn refresh by refresh as an application draws it that makes each frame, with a frame
-/// at one refresh of four, and ends where it does.
+/// at one refresh of four, and ends where it does. The last step of a run, at which it snaps to its end
+/// from less than a pixel away, may be seen one refresh sooner: the path goes there between two samples.
 ///
 /// Red-check: ask for each frame.
 /// ```diff
@@ -37,17 +38,22 @@ impl App {
 pub(crate) fn a_coast_is_shown_whole_with_few_frames() {
     let mut on_time = App::running(&App::fling, 1);
     let mut app = App::running(&App::fling, 1);
-    let mut frames = 0;
+    let (mut frames, mut snaps) = (0, 0);
+    let mut sooner: Option<Vec<String>> = None;
     for refresh in 0..COAST {
         on_time.pump(1);
         frames += usize::from(app.refresh());
         let at = on_time.now();
-        assert_eq!(
-            app.picture(at).content,
-            on_time.picture(at).content,
-            "refresh {refresh}, after {frames} frames"
-        );
+        let (shown, each_frame) = (app.picture(at).content, on_time.picture(at).content);
+        if let Some(sooner) = sooner.take() {
+            assert_eq!(sooner, each_frame, "refresh {refresh}: no later step");
+        }
+        if shown != each_frame {
+            snaps += 1;
+            sooner = Some(shown);
+        }
     }
+    assert!(snaps <= 1, "{snaps} steps were seen sooner");
     assert_eq!(app.controller.pixels(), on_time.controller.pixels());
     assert!(!app.controller.position().is_scrolling(), "the coast ended");
     assert!(frames * 4 <= COAST, "{frames} frames in {COAST} refreshes");

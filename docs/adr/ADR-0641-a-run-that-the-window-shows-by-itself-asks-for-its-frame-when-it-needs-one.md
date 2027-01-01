@@ -19,7 +19,7 @@ When does a run that the window shows by itself need a frame of the tree, and wh
 
 | Target | Bar |
 |---|---|
-| Each refresh of a coast | the commands of an application that makes each frame, at the same device pixels |
+| Each refresh of a coast | the commands of an application that makes each frame, at the same device pixels; the last snap to the end, of less than a pixel, may come one refresh sooner |
 | A freeze of 200 ms that begins at any moment of a sleep | does not stop the list where its rows were ready before |
 | UI thread time of a whole coast at 120 Hz | at most half |
 | A listener of the offset | hears each step, with nothing to turn on |
@@ -58,8 +58,8 @@ has the next frame tick the run.
 
 §4 **A scroll view answers from its track** (`ScrollTrack::next_frame_at`). It sleeps until 200 ms and a refresh before the
 rows that are laid out end along the path, or the path does; the refresh is what the window may take to give the
-frame. The path is 304 ms long for that, so the frames of a coast are a tenth of a second apart at most. Where the run comes
-to rest within the path and its rows, the tree sleeps until it has, which is up to 304 ms. The 200 ms are the promise of
+frame. The path is 320 ms long for that, so the frames of a coast are a tenth of a second apart at most. Where the run comes
+to rest within the path and its rows, the tree sleeps until it has, which is up to 320 ms. The 200 ms are the promise of
 ADR-0639: an application that is busy for so long at any time stops no list. The reserve grows by the rule of its §3, so a
 fast coast begins with a frame at each refresh, sleeps as soon as it has more than the 200 ms, and builds the same rows in
 fewer frames, each of 200 px of them at most.
@@ -87,9 +87,9 @@ click during an easing is for a row (ADR-0639 §7), and a tree that has not laid
   row in a sleep. FLUI attaches one.
 - Neutral, because hosts that draw on the UI thread state no path, so their runs want each frame.
 - Bad, because an application that reads `ScrollController::offset` in a timer, with no listener, reads the offset of a frame
-  up to a tenth of a second ago, and up to 304 ms ago while the run comes to rest. An input starts from what is shown (ADR-0639 §6).
+  up to a tenth of a second ago, and up to 320 ms ago while the run comes to rest. An input starts from what is shown (ADR-0639 §6).
 - Bad, because rows come under a mouse that does not move, and a screen reader hears the offset, at the frames.
-- Bad, because a path of 304 ms has rows up to a quarter farther ahead in the tree than one of 240 ms.
+- Bad, because a path of 320 ms has rows up to a quarter farther ahead in the tree than one of 240 ms.
 
 ### Confirmation
 

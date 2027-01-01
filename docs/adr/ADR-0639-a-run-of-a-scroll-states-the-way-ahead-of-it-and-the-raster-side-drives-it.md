@@ -52,7 +52,7 @@ Chosen option: 1, because it is the only one that serves every run with what the
 
 §1 **A `PathTrack` is a way ahead in samples.** It holds its start, a step, and a displacement and a speed at each
 step, and answers a cubic between two samples, kept within the two. `AnimationController::samples_ahead` fills it
-from the run the controller drives, at its time of the frame: 20 samples 16 ms apart, 304 ms of it. Before the start it is at zero,
+from the run the controller drives, at its time of the frame: 21 samples 16 ms apart, 320 ms of it. Before the start it is at zero,
 after the last sample it stays there. A curve of a wheel and a simulation of an application give samples alike. The
 code of the application is called on the UI thread, in the tick, as it is called for the frame's own value. Where
 frames alone move stated motion (`ScreenTime::frame` is `None`), nothing is sampled.
@@ -171,7 +171,7 @@ and no row gets it (`RenderObject::keeps_hits_at`).
 
 - Good, because the run is asked through what it already answers, its value and speed at a time.
 - Good, because a path ends by itself: a UI thread that never returns leaves no content in motion.
-- Bad, because a coast takes 20 evaluations and one allocation in each frame.
+- Bad, because a coast takes 21 evaluations and one allocation in each frame.
 
 ### 2. A closed form for each run
 
