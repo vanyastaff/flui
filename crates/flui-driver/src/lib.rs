@@ -63,6 +63,7 @@ pub mod rows;
 pub mod scenario;
 #[cfg(any(unix, windows))]
 pub mod session;
+pub mod spare;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]
 pub mod testing;

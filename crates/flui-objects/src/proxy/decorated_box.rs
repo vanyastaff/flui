@@ -111,6 +111,7 @@ impl Inspect for RenderDecoratedBox {
         );
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);
+        out.field("anti_alias", &self.anti_alias).default(&true);
     }
 }
 

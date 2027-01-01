@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [checkbox_hovered_and_pressed]
-allocated_bytes = 42548
-allocations = 164
+allocated_bytes = 41468
+allocations = 159
 builds_run = 4
 damage_full = 0
 damage_rects = 1

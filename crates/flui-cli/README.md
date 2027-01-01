@@ -755,6 +755,16 @@ Under the score each finding has the step that shows it and the place it points 
   is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on
   an enum, `should_skip_rebuild` in a hand-written `View`. A view of a crate named `flui` or
   `flui_…` other than the package checked is taken for the framework's and not named.
+- **Elements to spare** names a place of the application whose widgets another shape shows alike with fewer
+  elements, where one screen has 50 of them or more to spare. An element costs its creation, its removal and its
+  memory. Two shapes are found. A chain of wrappers that one source file states in the order of a margin, a
+  size, a colour, a padding and an alignment is one `Container`: `SizedBox > Align (src/orders.rs:88:13): 1000
+  times on one screen, 1000 elements too many`. A `Row` of a fixed height, whose three cells or more stand each
+  in a `SizedBox` or an `Expanded` for their width, one `Expanded` at least, is a `Grid` whose `columns` hold
+  the widths; a cell that has to fill its column keeps its `SizedBox` and is not counted. A wrapper may count in both. They cost no points,
+  and only the report of the command names them, not the answer of `app.check`. The trees of a screen are read
+  to their first 4096 nodes, and as often as a twentieth of the check's time allows, so a place further down may
+  go unnamed.
 - **Memory that stays** names each way there and back that left more on the heap every time, by its
   steps and the bytes a time: `about 22.1 KiB stay each time: tap button "Archive", then tap button
   "Cancel"`.

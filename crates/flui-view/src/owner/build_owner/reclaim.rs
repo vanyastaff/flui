@@ -102,15 +102,12 @@ mod tests {
         let grown = owner.dirty_queue_room_bytes();
         owner.reclaim(MemoryPressureLevel::Critical);
         assert!(owner.dirty_queue_room_bytes() < grown);
-        // The heap and the reasons shrink to the 10 entries they hold, and the
-        // index of the reasons to the 10 slots those name.
+        // The heap and the reasons shrink to the 10 entries they hold, which a scan finds
+        // without an index.
         let entry =
             std::mem::size_of::<std::cmp::Reverse<crate::owner::dirty_queue::DirtyElement>>();
         let reason = std::mem::size_of::<(ElementId, flui_foundation::RebuildReasons)>();
-        assert_eq!(
-            owner.dirty_queue_room_bytes(),
-            10 * entry + 10 * reason + 10 * std::mem::size_of::<u32>()
-        );
+        assert_eq!(owner.dirty_queue_room_bytes(), 10 * entry + 10 * reason);
         assert_eq!(owner.dirty_count(), 10);
         assert_eq!(owner.dirty_reasons.len(), 10);
         for raw in 1..=10 {

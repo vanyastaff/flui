@@ -8,7 +8,8 @@
 //! Then the ways that led back are gone again and again, and the heap is read after each (`app.memory`).
 //! What comes back is one [`Report`]: a score, the failures with the steps that reach them, the steps
 //! whose frames ran late, the views that build because their parent did and are never skipped, the
-//! defects of the screens, the ways there and back that leave memory behind.
+//! defects of the screens, the ways there and back that leave memory behind. Beside them it reads the
+//! trees of the screens (`inspect`) for elements that another shape would spare.
 
 mod against;
 mod report;
@@ -23,12 +24,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_driver::explore::{Exploration, Progress, Tried};
+use flui_driver::spare::Spares;
 use flui_driver::{Driver, Explore, Interrupt, Launch};
 
 use flui_protocol::check::CheckedWork;
 use flui_protocol::emulation::TextScale;
+use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
 use flui_protocol::locator::Locator;
-use flui_protocol::method::{PerfExplain, PerfStart, PerfStop};
+use flui_protocol::method::{
+    InspectRenderTree, InspectWidgetTree, PerfExplain, PerfStart, PerfStop,
+};
 use flui_protocol::perf::{FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::WindowId;
@@ -48,6 +53,9 @@ const FRAMES_KEPT: u32 = 64;
 
 /// The views a step's span names, by the time their builds took.
 const VIEWS_KEPT: u32 = 16;
+
+/// Of the time of a check, the part that reading the trees of its screens may take: one in this many.
+const READING_TAKES_ONE_IN: u32 = 20;
 
 /// How many failures a check looks for.
 const FAILURES: usize = 3;
@@ -124,6 +132,8 @@ trait Asked {
     fn start(&mut self, window: WindowId) -> bool;
     /// Closes the span, for what it measured; `None` where the app has none or does not answer.
     fn stop(&mut self, window: WindowId) -> Option<Measured>;
+    /// The widget tree and the render tree of what the window shows; `None` where the app does not answer.
+    fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]>;
 }
 
 impl Asked for Driver {
@@ -149,6 +159,17 @@ impl Asked for Driver {
             Some(CheckedWork::new(most.kind, name, place, most.own_ms))
         });
         Some(Measured { report, longest })
+    }
+
+    fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
+        let renders = InspectParams::new(window);
+        // Where a widget is created is a field of this level.
+        let mut widgets = renders.clone();
+        widgets.level = InspectLevel::Debug;
+        Some([
+            self.call::<InspectWidgetTree>(widgets).ok()?,
+            self.call::<InspectRenderTree>(renders).ok()?,
+        ])
     }
 }
 
@@ -194,15 +215,36 @@ struct Seen {
     frames: Frames,
     slow: Vec<SlowStep>,
     views: BTreeMap<(String, Option<String>), ViewCost>,
+    spares: Spares,
+    /// When the app was looked at first, and the time that reading its trees took since.
+    since: Option<Instant>,
+    reading: Duration,
 }
 
 impl Seen {
+    /// Reads the trees of what `window` shows, as long as the readings take a small part of the check: the
+    /// app answers nothing else meanwhile, and the same screen comes again and again.
+    fn read(&mut self, window: WindowId, app: &mut impl Asked) {
+        let asked = Instant::now();
+        let since = *self.since.get_or_insert(asked);
+        if self.reading * READING_TAKES_ONE_IN > asked.duration_since(since) {
+            return;
+        }
+        if let Some([widgets, renders]) = app.trees(window) {
+            self.spares.take(&widgets, &renders);
+        }
+        self.reading += asked.elapsed();
+    }
+
     /// Takes in what `app` says of `window` `after` a step. With none, it is measured afresh: as a run opens,
     /// and once the exploration has audited the screen, which costs the app time and frames of its own.
     fn look(&mut self, window: WindowId, after: Option<After>, app: &mut impl Asked) {
         match after {
             // The app the last span was opened in is gone, or did what no step of the search asked for.
-            None => self.span = None,
+            None => {
+                self.span = None;
+                self.read(window, app);
+            }
             Some(tried) => {
                 if let Some(span) = &mut self.span {
                     span.actions.push(tried.action);
@@ -344,6 +386,7 @@ impl Search<'_> {
                 frames: seen.frames,
                 slow: seen.slow,
                 views: seen.views.into_values().collect(),
+                spares: seen.spares.told(),
             },
             lasted: started.elapsed(),
         })
@@ -468,7 +511,9 @@ fn verdict(failures: usize, score: u8, least: Option<u8>) -> CliResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use flui_protocol::inspect::{InspectField, InspectNode, InspectValue};
     use flui_protocol::perf::{BuildCause, CauseCount};
+    use flui_protocol::tree::Preorder;
 
     use super::report::tests::{span, view};
     use super::*;
@@ -580,12 +625,31 @@ mod tests {
         );
     }
 
+    /// The widget tree of a screen with sixty times a wrapper in a wrapper, as the application creates them.
+    fn sixty_chains() -> InspectReading {
+        let node = |kind: &str| {
+            let mut node = InspectNode::new("v1".parse().expect("a handle"), kind);
+            let place = InspectValue::Str("src/shop.rs:20:9".to_owned());
+            node.fields.push(InspectField::new("created_at", place));
+            node
+        };
+        let chains = (0..60).map(|_| {
+            let inner = Preorder::leaf(node("Padding"));
+            Preorder::under(node("SizedBox"), [inner])
+        });
+        let mut reading = InspectReading::default();
+        reading.nodes = Preorder::under(node("Column"), chains);
+        reading
+    }
+
     /// An app that answers from a script, and keeps what it was asked.
     #[derive(Default)]
     struct Scripted {
         asked: Vec<String>,
         /// The windows with a span open.
         open: std::collections::BTreeSet<WindowId>,
+        /// The windows whose trees were read.
+        trees: Vec<WindowId>,
     }
 
     impl Asked for Scripted {
@@ -594,10 +658,39 @@ mod tests {
             self.open.insert(window)
         }
 
+        fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
+            self.trees.push(window);
+            Some([sixty_chains(), InspectReading::default()])
+        }
+
         fn stop(&mut self, window: WindowId) -> Option<Measured> {
             self.asked.push(format!("stop {window}"));
             self.open.remove(&window).then(|| measured(span(&[30.0])))
         }
+    }
+
+    /// The trees of a screen are read as a run opens and after an audit, never after a step, and not again
+    /// while the readings took more than their part of the check.
+    #[test]
+    fn the_trees_of_the_screens_are_read_in_a_small_part_of_the_time() {
+        let window = WindowId::nth(1).expect("a window");
+        let mut app = Scripted::default();
+        let mut seen = Seen::default();
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window]);
+        seen.reading = Duration::ZERO;
+        seen.look(window, Some(after(1, "tap a", true)), &mut app);
+        assert_eq!(app.trees, [window], "after a step");
+        seen.reading = Duration::from_secs(1);
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window], "too soon");
+        seen.since = seen
+            .since
+            .and_then(|since| since.checked_sub(Duration::from_secs(60)));
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window, window]);
+        let told = seen.spares.told();
+        assert_eq!(told.len(), 1, "what was read is taken in: {told:?}");
     }
 
     fn after(number: u32, action: &str, is_awaited: bool) -> After {
