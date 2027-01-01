@@ -377,6 +377,17 @@ impl Inspect for RenderContainer {
             out.value("decoration", Value::Debug(Untyped::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
+        if let Some(limits) = self.additional_constraints {
+            let unit = Unit::LogicalPx;
+            out.field("additional_min_width", &limits.min_width)
+                .unit(unit);
+            out.field("additional_min_height", &limits.min_height)
+                .unit(unit);
+            out.field("additional_max_width", &limits.max_width)
+                .unit(unit);
+            out.field("additional_max_height", &limits.max_height)
+                .unit(unit);
+        }
         out.field("hasTransform", &self.transform.is_some());
     }
 }

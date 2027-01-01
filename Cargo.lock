@@ -1849,6 +1849,7 @@ dependencies = [
  "flui-foundation",
  "flui-interaction",
  "flui-native",
+ "flui-painting",
  "flui-platform",
  "flui-protocol",
  "flui-runtime",

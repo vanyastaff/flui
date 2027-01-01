@@ -202,6 +202,7 @@ flui-foundation = { workspace = true, features = ["testing"] }
 flui-protocol = { workspace = true, features = ["serde", "schemars", "testing"] }
 # The platform a headless scenario follows the conventions of (`PlatformConvention`).
 flui-platform = { workspace = true }
+flui-painting = { workspace = true }
 flui-view = { workspace = true }
 flui-widgets = { workspace = true }
 # The conformance rows a plan lowers into (`input_lowering::host_input`), played on a headless

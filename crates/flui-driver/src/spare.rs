@@ -7,10 +7,12 @@
 //!   alignment, each around the next. A chain of single wrappers that states them in that order is
 //!   one `Container`.
 //! - **A row of sized cells.** The tracks of a `Grid` hold the widths that a `SizedBox` or an
-//!   `Expanded` around each cell states.
+//!   `Expanded` around each cell states. A grid gives its cells room and no size, so only a content
+//!   that stands the same in more room than it needs loses its wrapper: a text from the start edge, an
+//!   alignment, a row that fills.
 //!
 //! What is told is only what the trees of `inspect` prove: a wrapper whose fields say that it does
-//! more, or that it stands in another order, ends its chain.
+//! more, that stands in another order, or that another source file states ends its chain.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -26,10 +28,17 @@ const WORTH_A_LINE: usize = 50;
 /// The cells of a row from which its widths are columns.
 const COLUMNS: usize = 3;
 
+/// What takes the place of a chain of wrappers.
+const A_CONTAINER: &str = "one `Container` states all of it: `margin`, `width` and `height`, `color`, `padding`, `alignment`";
+/// What takes the place of a row of sized cells.
+const A_GRID: &str = "a `Grid` holds the widths in its `columns`, `Fixed` for a `SizedBox` and `Flex` for an \
+     `Expanded`: give it `rows` of one `Flex(1.0)`, the alignment `CENTER_START` and the row's spacing \
+     as `column_gap`. A cell that has to fill its column keeps its `SizedBox`";
+
 /// A place of the application whose elements another shape has fewer of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Spare {
-    /// The widgets, from the outermost: `SizedBox > Align`, or `Row of 5 cells`.
+    /// The widgets, from the outermost: `SizedBox > Align`, or `Row of 5 sized cells`.
     pub shape: String,
     /// Where the outermost is created.
     pub created_at: String,
@@ -110,10 +119,10 @@ impl<'a> Screen<'a> {
     fn walk(&self, from: Place<'a, InspectNode>, found: &mut Found) {
         let mut left = vec![from];
         while let Some(place) = left.pop() {
-            let end = self.chain(place, found);
-            self.row(place, found);
             // A chain that was told is not told again from its second wrapper.
-            left.extend(end.unwrap_or(place).children());
+            let place = self.chain(place, found).unwrap_or(place);
+            self.row(place, found);
+            left.extend(place.children());
         }
     }
 
@@ -123,6 +132,9 @@ impl<'a> Screen<'a> {
         head: Place<'a, InspectNode>,
         found: &mut Found,
     ) -> Option<Place<'a, InspectNode>> {
+        // A wrapper that the framework puts around what it was given is no edit of the application's, and
+        // one of another file is likely of another view, which is used without this one too.
+        let file = the_apps_file(head.node())?;
         let (mut last, mut names) = (head, vec![head.node().kind.as_str()]);
         // The innermost layer stated so far; before the second wrapper a lone `Padding` at the head
         // is the margin of what follows it.
@@ -133,7 +145,9 @@ impl<'a> Screen<'a> {
             } if head.node().kind == "Padding" => Layer::Margin,
             wraps => wraps.inner,
         };
-        while let Some(next) = only_child(last) {
+        while let Some(next) =
+            only_child(last).filter(|next| the_apps_file(next.node()) == Some(file))
+        {
             match self.wraps(next.node()) {
                 Some(wraps) if wraps.outer > reached => reached = wraps.inner,
                 _ => break,
@@ -144,10 +158,13 @@ impl<'a> Screen<'a> {
         if names.len() == 1 {
             return None;
         }
-        note(found, head.node(), names.join(" > "), names.len() - 1, {
-            "one `Container` states all of it: `margin`, `width` and `height`, `color`, `padding`, \
-             `alignment`"
-        });
+        note(
+            found,
+            head.node(),
+            names.join(" > "),
+            names.len() - 1,
+            A_CONTAINER,
+        );
         Some(last)
     }
 
@@ -161,7 +178,11 @@ impl<'a> Screen<'a> {
         };
         match widget.kind.as_str() {
             "SizedBox" | "ConstrainedBox" => one(Layer::Limits),
-            "ColoredBox" => one(Layer::Ground),
+            "ColoredBox" => {
+                let is_smooth = field(self.render(widget)?, "anti_alias")
+                    .is_none_or(|smooth| *smooth == InspectValue::Bool(true));
+                is_smooth.then(|| one(Layer::Ground)).flatten()
+            }
             "Padding" => one(Layer::Inset),
             "Align" | "Center" => {
                 let render = self.render(widget)?;
@@ -201,38 +222,62 @@ impl<'a> Screen<'a> {
         })
     }
 
-    /// Takes in `row`, where each of its cells is wrapped for its width alone. A row with no height of
-    /// its own is left out: the grid would measure its cells to find one.
+    /// Takes in the row that `parent` holds, where each of its cells is wrapped for its width and a grid
+    /// places them alike. A row with no height of its own is left out: the grid would measure its cells
+    /// to find one.
     fn row(&self, parent: Place<'a, InspectNode>, found: &mut Found) {
         let Some(row) = only_child(parent).filter(|row| row.node().kind == "Row") else {
             return;
         };
-        if !self.has_a_height(parent.node()) {
+        let Some(render) = self.render(row.node()) else {
+            return;
+        };
+        let is = |name, variant| is_variant(render, name, variant);
+        if !self.has_a_height(parent.node())
+            || row.node().omitted_children > 0
+            || !is("cross_axis_alignment", "Center")
+            || !matches!(field(render, "spacing"), Some(InspectValue::Float(gap)) if *gap >= 0.0)
+        {
             return;
         }
-        let (mut cells, mut wrapped) = (0, 0);
+        let (mut cells, mut spare, mut is_filled) = (0, 0, false);
         for cell in row.children() {
             cells += 1;
-            match cell.node().kind.as_str() {
-                "Expanded" => wrapped += 1,
+            let Some(content) = only_child(cell) else {
                 // A spacer between the cells: a track has no cell for it.
-                "SizedBox" if only_child(cell).is_none() => return,
-                "SizedBox" if self.is_a_width(cell.node()) => wrapped += 1,
-                _ => {}
+                return;
+            };
+            let stands = self.stands_in_more_room(content.node());
+            match cell.node().kind.as_str() {
+                // It stands in no grid, so it has to be spare.
+                "Expanded" if stands => is_filled = true,
+                "SizedBox" if self.is_a_width(cell.node()) => {}
+                _ => return,
             }
+            spare += usize::from(stands);
         }
-        if wrapped >= COLUMNS && row.node().omitted_children == 0 {
-            note(
-                found,
-                row.node(),
-                format!("Row of {cells} cells"),
-                wrapped,
-                {
-                    "a `Grid` holds the widths in its `columns`, `Fixed` for a `SizedBox` and `Flex` for \
-                 an `Expanded`, with `rows` of one `Flex(1.0)` where the \
-                 row's height is fixed: its cells need no wrapper"
-                },
-            );
+        // With no cell to take the rest, the row is as wide as its room and the grid as its columns.
+        if cells >= COLUMNS && is_filled {
+            let shape = format!("Row of {cells} sized cells");
+            note(found, row.node(), shape, spare, A_GRID);
+        }
+    }
+
+    /// Whether `content` looks the same in a room of just its size and in more: it fills what it is given,
+    /// or begins at its start edge.
+    fn stands_in_more_room(&self, content: &InspectNode) -> bool {
+        let Some(render) = self.render(content) else {
+            return false;
+        };
+        let is = |name, variant| is_variant(render, name, variant);
+        match content.kind.as_str() {
+            "Text" => {
+                is("text_align", "Start")
+                    || (is("text_align", "Left") && is("text_direction", "Ltr"))
+            }
+            "Align" | "Center" => self.wraps(content).is_some(),
+            "Row" => is("main_axis_size", "Max"),
+            _ => false,
         }
     }
 
@@ -241,12 +286,10 @@ impl<'a> Screen<'a> {
         let Some(render) = self.render(widget) else {
             return false;
         };
-        match widget.kind.as_str() {
-            // It does not say which side its limits are of.
-            "Container" => field(render, "hasConstraints") == Some(&InspectValue::Bool(true)),
-            "SizedBox" => is_tight(render, "height"),
-            _ => false,
-        }
+        // An alignment gives its child room and no height.
+        let gives_it_on = widget.kind == "SizedBox"
+            || (widget.kind == "Container" && field(render, "alignment").is_none());
+        gives_it_on && is_tight(render, "height")
     }
 
     /// Whether `sized` states a width and no height.
@@ -269,7 +312,7 @@ fn note(found: &mut Found, head: &InspectNode, shape: String, elements: usize, h
     let Some(InspectValue::Str(created_at)) = field(head, "created_at") else {
         return;
     };
-    if !is_the_apps(created_at) {
+    if the_apps_file(head).is_none() {
         return;
     }
     let spare =
@@ -286,16 +329,21 @@ fn note(found: &mut Found, head: &InspectNode, shape: String, elements: usize, h
     spare.elements += elements;
 }
 
-/// Whether the file of `created_at` is the application's: a dependency is built by its whole path, and
-/// the sources of the framework in its own repository lie in `flui-…/src`.
-fn is_the_apps(created_at: &str) -> bool {
-    let path = Path::new(created_at);
-    let parts: Vec<_> = (path.components())
+/// The source file that creates `widget`, where it is the application's: a dependency is built by its
+/// whole path, and the sources of the framework in its own repository lie in `flui-…/src`.
+fn the_apps_file(widget: &InspectNode) -> Option<&str> {
+    let Some(InspectValue::Str(created_at)) = field(widget, "created_at") else {
+        return None;
+    };
+    // `src/orders.rs:88:13`.
+    let file = created_at.rsplitn(3, ':').last()?;
+    let parts: Vec<_> = (Path::new(file).components())
         .map(|part| part.as_os_str().to_string_lossy())
         .collect();
     let is_the_frameworks =
         |pair: &[Cow<'_, str>]| pair[0].starts_with("flui-") && pair[1] == "src";
-    !path.is_absolute() && !parts.windows(2).any(is_the_frameworks)
+    let is_ours = Path::new(file).is_absolute() || parts.windows(2).any(is_the_frameworks);
+    (!is_ours).then_some(file)
 }
 
 /// The only child of `place`, where the reading holds all its children.
@@ -318,4 +366,9 @@ fn is_tight(sized: &InspectNode, side: &str) -> bool {
         (Some(InspectValue::Float(min)), Some(InspectValue::Float(max))) => min >= max,
         _ => false,
     }
+}
+
+/// Whether the field `name` is the variant `variant` of its enum.
+fn is_variant(node: &InspectNode, name: &str, variant: &str) -> bool {
+    matches!(field(node, name), Some(InspectValue::Variant { name, .. }) if name == variant)
 }

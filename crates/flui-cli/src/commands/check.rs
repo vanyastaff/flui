@@ -629,6 +629,9 @@ mod tests {
         asked: Vec<String>,
         /// The windows with a span open.
         open: std::collections::BTreeSet<WindowId>,
+        /// The windows whose trees were read.
+        trees: Vec<WindowId>,
+        reading_takes: Duration,
     }
 
     impl Asked for Scripted {
@@ -637,7 +640,9 @@ mod tests {
             self.open.insert(window)
         }
 
-        fn trees(&mut self, _: WindowId) -> Option<[InspectReading; 2]> {
+        fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
+            self.trees.push(window);
+            std::thread::sleep(self.reading_takes);
             None
         }
 
@@ -645,6 +650,26 @@ mod tests {
             self.asked.push(format!("stop {window}"));
             self.open.remove(&window).then(|| measured(span(&[30.0])))
         }
+    }
+
+    /// The trees of a screen are read as a run opens and after an audit, never after a step, and not again
+    /// while the readings took more than their part of the check.
+    #[test]
+    fn the_trees_of_the_screens_are_read_in_a_small_part_of_the_time() {
+        let window = WindowId::nth(1).expect("a window");
+        let mut app = Scripted::default();
+        app.reading_takes = Duration::from_millis(5);
+        let mut seen = Seen::default();
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window]);
+        seen.look(window, Some(after(1, "tap a", true)), &mut app);
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window], "too soon");
+        seen.since = seen
+            .since
+            .and_then(|since| since.checked_sub(Duration::from_secs(60)));
+        seen.look(window, None, &mut app);
+        assert_eq!(app.trees, [window, window]);
     }
 
     fn after(number: u32, action: &str, is_awaited: bool) -> After {
