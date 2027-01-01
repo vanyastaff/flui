@@ -127,13 +127,16 @@ impl WebBuilder {
                 .arg(wasm),
         )
         .await?;
+        let page = web_platform_page(ctx)?;
         std::fs::write(
             staging.join(web_page::BOOTSTRAP),
             web_page::BOOTSTRAP_SCRIPT,
         )?;
-        std::fs::write(staging.join(web_page::STYLESHEET), web_page::STYLES)?;
+        std::fs::write(
+            staging.join(web_page::STYLESHEET),
+            web_page::stylesheet(page),
+        )?;
 
-        let page = web_platform_page(ctx)?;
         // The application's name: `flui.toml`'s, else the package compiled.
         let name = page
             .title

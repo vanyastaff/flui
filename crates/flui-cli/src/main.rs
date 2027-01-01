@@ -59,6 +59,7 @@ mod https;
 mod interrupt;
 mod keys;
 mod languages;
+mod launch_color;
 mod orientation;
 mod output_lines;
 mod proc;

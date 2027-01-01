@@ -422,7 +422,7 @@ pub(crate) async fn package_application(
 }
 
 /// The `Info.plist` keys Xcode's tools state of the bundle staged at
-/// `staged` for `sdk`: its icon, compiled into it when `flui.toml` names one,
+/// `staged` for `sdk`: its icon and launch colour, compiled into it when `flui.toml` names them,
 /// and in a device bundle, the one App Store Connect reads, the SDK.
 fn toolchain_keys(
     bundle: &crate::build::AppBundle,
@@ -433,12 +433,12 @@ fn toolchain_keys(
 ) -> BuildResult<serde_json::Map<String, serde_json::Value>> {
     let scratch = work.path().to_path_buf();
     let mut run = |program: &str, args: &[OsString]| work.run(program, args);
-    let mut keys = match &bundle.icon {
-        Some(icon) => {
-            crate::build::apple_icon::compile(icon, staged, sdk, minimum, &scratch, &mut run)?
-        }
-        None => serde_json::Map::new(),
+    let assets = crate::build::apple_assets::Assets {
+        icon: bundle.icon.as_ref(),
+        launch_color: bundle.launch_color.as_ref(),
     };
+    let mut keys =
+        crate::build::apple_assets::compile(assets, staged, sdk, minimum, &scratch, &mut run)?;
     if sdk == IosSdk::Device {
         keys.extend(sdk.info_plist_keys(&mut run)?);
     }
