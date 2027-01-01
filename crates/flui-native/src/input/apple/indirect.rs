@@ -79,6 +79,22 @@ pub(crate) fn button(mask: isize) -> flui_platform::input::pointer::PointerButto
     }
 }
 
+/// Every button held in a UIKit `UIEventButtonMask`.
+pub(crate) fn buttons(mask: isize) -> flui_platform::input::pointer::PointerButtons {
+    use flui_platform::input::pointer::{PointerButton, PointerButtons};
+    let mut held = PointerButtons::NONE;
+    if mask & 0b01 != 0 {
+        held = held.with(PointerButton::PRIMARY);
+    }
+    if mask & 0b10 != 0 {
+        held = held.with(PointerButton::SECONDARY);
+    }
+    if mask & 0b100 != 0 {
+        held = held.with(PointerButton::AUXILIARY);
+    }
+    held
+}
+
 /// Whether `point` is off a view of `size`, whose origin is its corner: the
 /// cursor is over something else, or past the window's edge.
 pub(crate) fn is_outside((x, y): (f64, f64), (width, height): (f64, f64)) -> bool {
@@ -148,6 +164,10 @@ mod tests {
         );
         assert_eq!(button(0b01), PointerButton::PRIMARY);
         assert_eq!(button(0b10), PointerButton::SECONDARY);
+        let chord = super::buttons(0b11);
+        assert!(chord.contains(PointerButton::PRIMARY));
+        assert!(chord.contains(PointerButton::SECONDARY));
+        assert!(!chord.contains(PointerButton::AUXILIARY));
         assert_eq!(
             button(0b11),
             PointerButton::PRIMARY,

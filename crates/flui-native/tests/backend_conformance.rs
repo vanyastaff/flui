@@ -778,6 +778,10 @@ impl PlatformHaptics for TableHaptics {
 /// One reading of the shared decoder: a pointer reading, or a scroll, which
 /// each backend assembles itself around the shared phase grammar.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "test fixture enum carries NativeReading by value to stay Copy"
+)]
 enum Reading {
     Pointer(NativeReading),
     /// A key decoded by the backend's shared table, with the Shift the OS

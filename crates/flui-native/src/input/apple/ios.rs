@@ -19,8 +19,8 @@ use std::time::Duration;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
-    MotionAcceleration, MotionDelta, PenOrientation, PenTool, PointerButton, PointerKind,
-    ScrollInversion,
+    MotionAcceleration, MotionDelta, PenOrientation, PenTool, PointerButton, PointerButtons,
+    PointerKind, ScrollInversion,
 };
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_foundation::NSObjectProtocol;
@@ -130,8 +130,8 @@ pub(crate) struct TouchInputState {
     contacts: ContactRegistry,
     /// The touch the primary Pencil's contact is, while its tip is down.
     pencil_touch: Option<usize>,
-    /// The button the indirect pointer holds, from its press to its release.
-    cursor_button: Option<PointerButton>,
+    /// The buttons the indirect pointer currently holds (from `UIEvent.buttonMask`).
+    cursor_buttons: PointerButtons,
     /// The trackpad's two-finger scrolls.
     scrolling: ScrollPhases,
     /// The last value each indirect gesture reported.
@@ -157,7 +157,7 @@ impl Default for TouchInputState {
         Self {
             contacts: ContactRegistry::new(clock).with_reserved_contact(CURSOR),
             pencil_touch: None,
-            cursor_button: None,
+            cursor_buttons: PointerButtons::NONE,
             scrolling: ScrollPhases::default(),
             indirect: IndirectGestures::default(),
             wheel: IndirectGestures::default(),
@@ -174,7 +174,7 @@ impl TouchInputState {
         let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
         let surface = NativeSurface::default();
         self.pencil_touch = None;
-        self.cursor_button = None;
+        self.cursor_buttons = PointerButtons::NONE;
         self.indirect = IndirectGestures::default();
         self.wheel = IndirectGestures::default();
         self.pressed_as = crate::input::keys::PressedAs::default();
@@ -267,6 +267,25 @@ impl TouchInputState {
                 recognizer.azimuthAngleInView(Some(view)),
             );
         }
+        // iOS 16.1+ Pencil hover distance (`zOffset` in [0, 1]).
+        if recognizer.respondsToSelector(sel!(zOffset)) {
+            // SAFETY: `zOffset` returns `CGFloat` (f64 on 64-bit Apple targets).
+            let z: f64 = unsafe { msg_send![recognizer, zOffset] };
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the f32 sensor representation"
+            )]
+            {
+                sensors.hover_distance = Some(z as f32);
+            }
+        }
+        // iOS 17.5+ Apple Pencil Pro barrel roll (`rollAngle` in radians).
+        if recognizer.respondsToSelector(sel!(rollAngle)) {
+            // SAFETY: `rollAngle` returns `CGFloat` in radians.
+            let roll: f64 = unsafe { msg_send![recognizer, rollAngle] };
+            sensors.twist_degrees = Some(roll.to_degrees());
+        }
+        let sensors = sensors.normalize_driver_readings();
         let moved = pencil(ReadingAction::Move)
             .at_logical(location.x, location.y)
             .with_sensors(sensors);
@@ -340,7 +359,7 @@ impl TouchInputState {
             ),
             TrackpadGesture::Hover => {
                 // A held button makes the cursor's moves the press's own.
-                if self.cursor_button.is_some() {
+                if !self.cursor_buttons.is_empty() {
                     return Vec::new();
                 }
                 let cursor = |action| {
@@ -459,23 +478,37 @@ impl TouchInputState {
         if contact == PENCIL && matches!(phase, TouchPhase::Up | TouchPhase::Cancel) {
             self.pencil_touch = None;
         }
-        // An indirect press is the button its event names (iOS 13.4); a
-        // finger or a Pencil is the primary one.
-        let pressed = if contact == CURSOR {
+        // An indirect press carries the full `UIEvent.buttonMask` (iOS 13.4+);
+        // a finger or a Pencil is the primary button.
+        let (pressed, reported_buttons) = if contact == CURSOR {
+            let mask = event.map_or(0, |event| event.buttonMask().0);
+            let live = crate::input::apple::indirect::buttons(mask);
             match phase {
                 TouchPhase::Down => {
-                    let buttons = event.map_or(0, |event| event.buttonMask().0);
-                    let button = crate::input::apple::indirect::button(buttons);
-                    self.cursor_button = Some(button);
-                    button
+                    let button = crate::input::apple::indirect::button(mask);
+                    let buttons = if live.is_empty() {
+                        PointerButtons::only(button)
+                    } else {
+                        live
+                    };
+                    self.cursor_buttons = buttons;
+                    (button, Some(buttons))
+                }
+                TouchPhase::Move => {
+                    if !live.is_empty() {
+                        self.cursor_buttons = live;
+                    }
+                    (PointerButton::PRIMARY, Some(self.cursor_buttons))
                 }
                 TouchPhase::Up | TouchPhase::Cancel => {
-                    self.cursor_button.take().unwrap_or(PointerButton::PRIMARY)
+                    let prev = self.cursor_buttons;
+                    let released = prev.iter().next().unwrap_or(PointerButton::PRIMARY);
+                    self.cursor_buttons = PointerButtons::NONE;
+                    (released, Some(PointerButtons::NONE))
                 }
-                TouchPhase::Move => PointerButton::PRIMARY,
             }
         } else {
-            PointerButton::PRIMARY
+            (PointerButton::PRIMARY, None)
         };
         let action = match phase {
             TouchPhase::Down => ReadingAction::Press(pressed),
@@ -492,8 +525,13 @@ impl TouchInputState {
             modifiers_of_flags(event.modifierFlags())
         });
         let read = |sample: &UITouch, action| {
-            touch_reading(sample, contact, kind, action, view.as_deref(), has_force)
-                .with_modifiers(modifiers)
+            let mut reading =
+                touch_reading(sample, contact, kind, action, view.as_deref(), has_force)
+                    .with_modifiers(modifiers);
+            if let Some(buttons) = reported_buttons {
+                reading = reading.with_buttons(buttons);
+            }
+            reading
         };
         let reading = read(touch, action);
         // A move carries the samples UIKit coalesced into it (a Pencil
@@ -566,7 +604,13 @@ fn touch_reading(
     );
     if matches!(kind, PointerKind::Pen { .. }) {
         sensors.angles = pen_angles(touch.altitudeAngle(), touch.azimuthAngleInView(view));
+        if touch.respondsToSelector(sel!(rollAngle)) {
+            // SAFETY: `rollAngle` returns `CGFloat` in radians (iOS 17.5+).
+            let roll: f64 = unsafe { msg_send![touch, rollAngle] };
+            sensors.twist_degrees = Some(roll.to_degrees());
+        }
     }
+    let sensors = sensors.normalize_driver_readings();
     let reading = NativeReading::new(
         contact,
         kind,

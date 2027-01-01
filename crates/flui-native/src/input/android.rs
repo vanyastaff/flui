@@ -519,10 +519,19 @@ pub(crate) mod motion {
         pub const TOUCH_MINOR: u32 = 5;
         /// `AXIS_ORIENTATION`.
         pub const ORIENTATION: u32 = 8;
+        /// `AXIS_DISTANCE`.
+        pub const DISTANCE: u32 = 24;
         /// `AXIS_TILT`.
         pub const TILT: u32 = 25;
         /// Every axis the decoder asks a device's motion ranges about.
-        pub const SENSORS: [u32; 5] = [PRESSURE, TOUCH_MAJOR, TOUCH_MINOR, TILT, ORIENTATION];
+        pub const SENSORS: [u32; 6] = [
+            PRESSURE,
+            TOUCH_MAJOR,
+            TOUCH_MINOR,
+            DISTANCE,
+            TILT,
+            ORIENTATION,
+        ];
     }
 
     /// One pointer's axis values at one instant, as the event reports them.
@@ -540,6 +549,8 @@ pub(crate) mod motion {
         pub touch_minor: f32,
         /// `AXIS_TILT`, radians from the screen normal.
         pub tilt: f32,
+        /// `AXIS_DISTANCE`, hover distance above the screen.
+        pub distance: f32,
         /// `AXIS_ORIENTATION`, radians clockwise from up.
         pub orientation: f32,
         /// `AXIS_HSCROLL`.
@@ -1612,6 +1623,10 @@ pub(crate) mod motion {
                     .has(axis::ORIENTATION)
                     .then(|| f64::from(axes.orientation)),
             );
+            if capabilities.has(axis::DISTANCE) {
+                let distance = axes.distance;
+                sensors.hover_distance = distance.is_finite().then(|| distance.clamp(0.0, 1.0));
+            }
         }
         sensors
     }
@@ -1703,9 +1718,10 @@ pub(crate) mod scroll {
     }
 
     impl AxisPolicy {
-        /// The step `AXIS_HSCROLL` and `AXIS_VSCROLL` make, by the one wheel
-        /// rule: Android's scroll axes move the content. `None` for an axis
-        /// value that is not finite; the event is dropped.
+        /// The step `AXIS_HSCROLL` and `AXIS_VSCROLL` make: Android's
+        /// `AXIS_HSCROLL` is positive right (increasing scroll offset), while
+        /// `AXIS_VSCROLL` is positive up (moving content down). `None` for an
+        /// axis value that is not finite; the event is dropped.
         pub(crate) fn delta(self, horizontal: f32, vertical: f32) -> Option<ScrollDelta> {
             let (unit, horizontal, vertical) = match self {
                 Self::Pixels(factors) => (
@@ -1722,7 +1738,7 @@ pub(crate) mod scroll {
             wheel_step(
                 None,
                 unit,
-                WheelAmount::content(horizontal),
+                WheelAmount::offset(horizontal),
                 WheelAmount::content(vertical),
             )
         }
@@ -1753,7 +1769,7 @@ pub(crate) mod scroll {
             let fallback = cache.policy().delta(0.25, -0.5).expect("authored fallback");
             assert_eq!(
                 (fallback.unit(), fallback.x(), fallback.y()),
-                (ScrollUnit::Lines, -0.25, 0.5)
+                (ScrollUnit::Lines, 0.25, 0.5)
             );
             cache.observe(PixelFactors::from_physical(
                 48.0,
@@ -1768,7 +1784,7 @@ pub(crate) mod scroll {
                     .expect("accepted native factors");
                 assert_eq!(
                     (accepted.unit(), accepted.x(), accepted.y()),
-                    (ScrollUnit::Pixels, -6.0, 16.0)
+                    (ScrollUnit::Pixels, 6.0, 16.0)
                 );
             }
             cache.observe(PixelFactors::from_physical(
@@ -1777,7 +1793,7 @@ pub(crate) mod scroll {
                 DevicePixelRatio::try_new(3.0).expect("new density"),
             ));
             let recovered = cache.policy().delta(0.25, -0.5).expect("new context");
-            assert_eq!((recovered.x(), recovered.y()), (-1.0, 4.0));
+            assert_eq!((recovered.x(), recovered.y()), (1.0, 4.0));
             for value in [-1.0, f64::NAN, f64::INFINITY] {
                 assert!(PixelFactors::from_physical(value, 1.0, DevicePixelRatio::ONE).is_none());
             }
@@ -2224,6 +2240,7 @@ fn axes(value: &dyn Fn(Axis) -> f32) -> Axes {
         touch_major: value(Axis::TouchMajor),
         touch_minor: value(Axis::TouchMinor),
         tilt: value(Axis::Tilt),
+        distance: value(Axis::from(axis::DISTANCE)),
         orientation: value(Axis::Orientation),
         hscroll: value(Axis::Hscroll),
         vscroll: value(Axis::Vscroll),

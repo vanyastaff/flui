@@ -404,23 +404,18 @@ mod native_pointer_contracts {
     }
 
     fn invalid_native_sensor_is_refused() {
-        let packet = pen(POINTER_PEN_INFO {
+        // Digitizer calibration overshoot (e.g. 1025/1024) is clamped by
+        // `RawSensors::normalize_driver_readings` instead of cancelling contact.
+        let (_, clamped) = sampled(pen(POINTER_PEN_INFO {
             penMask: PEN_MASK_PRESSURE,
             pressure: 1025,
             ..Default::default()
-        });
-        let reading = pointer_reading(
-            packet,
-            WM_POINTERUPDATE,
-            Moment {
-                surface: SURFACE,
-                client_offset: POINT::default(),
-                scale: DevicePixelRatio::ONE,
-                now_ms: 0,
-                modifiers: KeyboardModifiers::NONE,
-            },
+        }));
+        assert_eq!(
+            clamped.pressure.map(Pressure::get),
+            Some(1.0),
+            "driver overshoot clamps to 1.0"
         );
-        assert!(decode(&mut registry(), &reading).is_err());
         let (_, sample) = sampled(pen(POINTER_PEN_INFO {
             penMask: PEN_MASK_PRESSURE,
             pressure: 0,
@@ -430,6 +425,34 @@ mod native_pointer_contracts {
             sample.pressure.map(Pressure::get),
             Some(0.0),
             "reported zero is a sensor reading"
+        );
+        // Hovering inverted pen reports Eraser and maps barrel flag to SECONDARY.
+        let hover_eraser = pointer_reading(
+            pen(POINTER_PEN_INFO {
+                penFlags: windows::Win32::UI::WindowsAndMessaging::PEN_FLAG_INVERTED
+                    | windows::Win32::UI::WindowsAndMessaging::PEN_FLAG_BARREL,
+                ..Default::default()
+            }),
+            WM_POINTERUPDATE,
+            Moment {
+                surface: SURFACE,
+                client_offset: POINT::default(),
+                scale: DevicePixelRatio::ONE,
+                now_ms: 0,
+                modifiers: KeyboardModifiers::NONE,
+            },
+        );
+        assert_eq!(
+            hover_eraser.kind,
+            flui_platform::input::pointer::PointerKind::Pen {
+                tool: flui_platform::input::pointer::PenTool::Eraser,
+            }
+        );
+        assert!(
+            hover_eraser.buttons.is_some_and(
+                |b| b.contains(flui_platform::input::pointer::PointerButton::SECONDARY)
+            ),
+            "PEN_FLAG_BARREL must set SECONDARY even while hovering"
         );
     }
 

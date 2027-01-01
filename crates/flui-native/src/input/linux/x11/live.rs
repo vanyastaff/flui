@@ -103,6 +103,11 @@ struct LabelAtoms {
     pressure: xproto::Atom,
     tilt_x: xproto::Atom,
     tilt_y: xproto::Atom,
+    distance: xproto::Atom,
+    wheel: xproto::Atom,
+    rotation: xproto::Atom,
+    touch_major: xproto::Atom,
+    touch_minor: xproto::Atom,
 }
 
 impl LabelAtoms {
@@ -115,6 +120,16 @@ impl LabelAtoms {
             AxisLabel::TiltX
         } else if atom == self.tilt_y {
             AxisLabel::TiltY
+        } else if atom == self.distance {
+            AxisLabel::Distance
+        } else if atom == self.wheel {
+            AxisLabel::Wheel
+        } else if atom == self.rotation {
+            AxisLabel::Rotation
+        } else if atom == self.touch_major {
+            AxisLabel::TouchMajor
+        } else if atom == self.touch_minor {
+            AxisLabel::TouchMinor
         } else {
             AxisLabel::Other
         }
@@ -465,6 +480,11 @@ impl X11Input {
             pressure: atom(b"Abs Pressure"),
             tilt_x: atom(b"Abs Tilt X"),
             tilt_y: atom(b"Abs Tilt Y"),
+            distance: atom(b"Abs Distance"),
+            wheel: atom(b"Abs Wheel"),
+            rotation: atom(b"Abs Rotation"),
+            touch_major: atom(b"Abs MT Touch Major"),
+            touch_minor: atom(b"Abs MT Touch Minor"),
         };
         let keyboard = Self::keyboard(connection);
         let cursors = x11rb::resource_manager::new_from_default(xcb)

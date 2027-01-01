@@ -1886,6 +1886,7 @@ fn reading_from_wire(dto: wire::Reading) -> DtoResult<NativeReading> {
         tangential_pressure: dto.tangential_pressure,
         angles: dto.angles.map(angles_from_wire).transpose()?,
         twist_degrees: dto.twist_degrees,
+        hover_distance: None,
         contact_size: dto.contact_size.map(|[width, height]| (width, height)),
     });
     reading.scale = ratio(dto.scale)?;

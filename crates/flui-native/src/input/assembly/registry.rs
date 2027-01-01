@@ -1398,6 +1398,11 @@ pub(super) fn sample(
         }
         sample = sample.with_twist(Twist::try_new(degrees.to_radians())?);
     }
+    if let Some(distance) = sensors.hover_distance {
+        sample = sample.with_hover_distance(flui_platform::input::pointer::HoverDistance::try_new(
+            distance,
+        )?);
+    }
     if let Some((width, height)) = sensors.contact_size {
         sample = sample.with_contact_size(ContactSize::try_new(Size::new(
             reading.scale.to_logical(width),

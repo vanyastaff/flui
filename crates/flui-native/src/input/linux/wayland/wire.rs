@@ -303,6 +303,8 @@ pub enum ToolWire {
     },
     /// Its pressure, `0` to `65535`.
     Pressure(u32),
+    /// Its hover distance above the surface, `0` to `65535`.
+    Distance(u32),
     /// Its tilt in degrees.
     Tilt {
         /// Toward positive x.
@@ -1383,6 +1385,16 @@ impl SeatAssembly {
             }
             ToolWire::Pressure(pressure) => {
                 state.sensors.pressure = Some(f64::from(pressure) / 65_535.0);
+                frame.moved = true;
+            }
+            ToolWire::Distance(distance) => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "16-bit tablet distance normalized to [0, 1]"
+                )]
+                {
+                    state.sensors.hover_distance = Some((f64::from(distance) / 65_535.0) as f32);
+                }
                 frame.moved = true;
             }
             ToolWire::Tilt { x, y } => {
