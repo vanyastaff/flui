@@ -603,6 +603,15 @@ impl DisplayList {
         self.push(IDENTITY, DrawOp::Restore);
     }
 
+    /// Fast identity check for a transform yielded by a [`DisplayList`]:
+    /// compares against the shared static identity address before inspecting
+    /// all 16 matrix entries.
+    #[inline]
+    #[must_use]
+    pub fn is_identity_transform(transform: &Matrix4) -> bool {
+        std::ptr::eq(transform, IDENTITY) || transform.is_identity()
+    }
+
     /// Counts a draw refused before constructing its op (for instance, a shadow
     /// whose blur radius is not finite), under the reason `record_parts` would
     /// count it under: the transform's refusal first, then the value.
