@@ -169,7 +169,7 @@ pub(crate) struct TraceWriter {
     /// The window the trace is of, the main one as it began.
     window: Option<WindowId>,
     /// What the last look at a window found, which the next is compared with.
-    looked: Option<WindowLook>,
+    looked: Option<WindowCapture>,
     pending_evidence: Vec<String>,
     pending_gap: u64,
     pending_withheld: u64,
@@ -184,7 +184,7 @@ pub(crate) struct TraceWriter {
 
 /// What a look at a window found.
 #[derive(Debug)]
-struct WindowLook {
+struct WindowCapture {
     shown: WindowEvidence,
     /// Its pixels, which are not encoded again while they stay the same, and the file they are in.
     picture: Option<(Image, String)>,
@@ -656,7 +656,7 @@ impl TraceWriter {
             tree,
             picture: picture.as_ref().map(|(_, name)| name.clone()),
         };
-        self.looked = Some(WindowLook {
+        self.looked = Some(WindowCapture {
             shown: shown.clone(),
             picture,
         });

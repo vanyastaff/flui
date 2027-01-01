@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Offset, Rect};
 
 use crate::storage::RenderNode;
 
-use super::kept::{ChildPlace, SharedSurroundings, Surroundings, translation_of};
+use super::kept::{ChildPlace, SiblingSurroundings, Surroundings, translation_of};
 use super::{
     InheritedSemantics, LastPass, LazySlot, PresentedChild, Walk, present_child, stamped_slot,
 };
@@ -89,7 +89,7 @@ impl Arrangement {
             return false;
         }
         let children = if presents { node.children() } else { &[] };
-        let mut shared: Option<SharedSurroundings> = None;
+        let mut shared: Option<SiblingSurroundings> = None;
         let mut presented = 0;
         for (slot, &child_id) in children.iter().enumerate() {
             let Some(child) = present_child(
@@ -118,8 +118,12 @@ impl Arrangement {
                 }
                 return false;
             };
-            shared =
-                SharedSurroundings::with(shared.take(), &above, child.is_only_offset, Some(record));
+            shared = SiblingSurroundings::with(
+                shared.take(),
+                &above,
+                child.is_only_offset,
+                Some(record),
+            );
             let place = ChildPlace {
                 id: child_id,
                 node: child.node,

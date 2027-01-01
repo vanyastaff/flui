@@ -39,7 +39,7 @@ pub(super) struct Turn {
 
 /// The end of a call.
 #[derive(Debug)]
-pub(super) struct CallEnd {
+pub(super) struct FinishedCall {
     /// Its [`Turn`]'s.
     pub(super) ticket: u64,
     pub(super) came_to: CameTo,
@@ -174,7 +174,7 @@ fn make<H: Host>(asked: &Receiver<Turn>, events: &SyncSender<Event>, session: &m
             Err(why) => Err(why),
         };
         let came_to = CameTo::Result(result::of(row, answer, budget));
-        let made = Event::Made(CallEnd { ticket, came_to });
+        let made = Event::Made(FinishedCall { ticket, came_to });
         if events.send(made).is_err() {
             return;
         }

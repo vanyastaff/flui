@@ -150,7 +150,7 @@ impl ViewState<ToolbarUnfold> for ToolbarUnfoldState {
         let grown = self.grown.stream();
         let view = view.clone();
         AnimatedBuilder::new(std::rc::Rc::new(grown.clone()), move || UnfoldClip {
-            shape: UnfoldedPart {
+            shape: ToolbarReveal {
                 grown: grown.value(),
                 row_height: view.row_height,
                 placement: view.placement.clone(),
@@ -171,13 +171,13 @@ impl ViewState<ToolbarUnfold> for ToolbarUnfoldState {
 /// It reads the side at the cut, since the layout of the frame that opens the toolbar may move
 /// it across the selection. The layout that does moves the clip's box too, so it is cut again.
 #[derive(Debug, Clone)]
-struct UnfoldedPart {
+struct ToolbarReveal {
     grown: f64,
     row_height: f64,
     placement: ToolbarPlacementWatch,
 }
 
-impl PartialEq for UnfoldedPart {
+impl PartialEq for ToolbarReveal {
     fn eq(&self, other: &Self) -> bool {
         self.grown == other.grown
             && self.row_height == other.row_height
@@ -185,7 +185,7 @@ impl PartialEq for UnfoldedPart {
     }
 }
 
-impl ClipShape for UnfoldedPart {
+impl ClipShape for ToolbarReveal {
     const KIND: &'static str = "RenderToolbarUnfold";
 
     fn cut(&self, size: Size, behavior: Clip) -> PaintClip {
@@ -207,20 +207,20 @@ impl ClipShape for UnfoldedPart {
 /// The clip of one moment of the growth.
 #[derive(Debug, Clone)]
 struct UnfoldClip {
-    shape: UnfoldedPart,
+    shape: ToolbarReveal,
     open: bool,
     child: Child,
 }
 
 impl ConfiguredView for UnfoldClip {
     type Protocol = BoxProtocol;
-    type Render = RenderClip<UnfoldedPart>;
+    type Render = RenderClip<ToolbarReveal>;
 
     fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _shown: Option<&RenderClip<UnfoldedPart>>,
-    ) -> RenderClip<UnfoldedPart> {
+        _shown: Option<&RenderClip<ToolbarReveal>>,
+    ) -> RenderClip<ToolbarReveal> {
         // A toolbar at rest has no clip layer, and its shadow no cut.
         let behavior = if self.open && self.shape.grown < 1.0 {
             Clip::HardEdge

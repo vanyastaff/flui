@@ -3,7 +3,7 @@
 - **`flui-animation`**: `Flipped` is `FlippedCurve`
 - **`flui-app`**: `Declared` is `DeclarationRecord`
 - **`flui-driver`**: `Awaited` is `AwaitedCondition`, `Cut` is `WalkCutoff`, `Delivered` is
-  `DeliveryCount`, `Found` is `FoundDefect`, `Held` is `LaneHolds`, `Observed` is `GuardEvent`,
+  `DeliveryCount`, `Found` is `FoundDefect`, `Held` is `HeldInputs`, `Observed` is `GuardEvent`,
   `Observed` is `ObservedTapEvent`, `Observed` is `RawGuardEvent`, `Placed` is `PlacedBar`,
   `Printed` is `CommandOutput`, `Repeated` is `RepeatedLoop`, `Replayed` is `ReplayOutcome`,
   `Shown` is `WindowEvidence`, `Skipped` is `SkippedCommand`, `Started` is `StartedApp`, `Tried` is
@@ -11,7 +11,7 @@
   `WalkedElement`
 - **`flui-embed`**: `Drawn` is `DrawOutcome`
 - **`flui-foundation`**: `Counted` is `CountingSystemAllocator`, `Hosted`
-  is `SharedListenable`, `Ran` is `TrailStep`, `Reached` is `ReachedMark`, `Retired` is
+  is `SharedListenable`, `Ran` is `TrailStep`, `Reached` is `ReachedFlag`, `Retired` is
   `RetiredStack`, `Shared` is `SharedObject`, `Untyped` is `DebugField`
 - **`flui-layer`**: `Applied` is `AppliedPatch`, `Reclaimed` is `SpareStorage`
 - **`flui-native`**: `Captured` is `CapturedCall`, `Decoded` is `DecodedEvent`, `Delivered` is
@@ -22,7 +22,7 @@
 - **`flui-platform`**: `Abandoned` is `AbandonedReason`, `Asked` is `PendingQuestion`, `Heard` is
   `AudioMixing`, `Misspelled` is `MisspelledReply`, `Opened` is `OpenedItems`, `Placed` is
   `PlacedPopup`, `Resolved` is `ResolvedValue`, `Shown` is `WebContent`, `Stored` is `StoredValue`,
-  `Suggested` is `SuggestedReply`, `Taken` is `ReplyOutcome`, `Told` is `EngineFact`
+  `Suggested` is `SuggestedReply`, `Taken` is `ReplyOutcome`, `Told` is `EngineValue`
 - **`flui-protocol`**: `Addressed` is `TargetsWindow`, `Advanced` is `ClockAdvance`, `Attached`
   is `AttachReply`, `Checked` is `CheckedState`, `Closed` is `CloseReply`, `Described` is
   `LocatorSubject`, `Performed` is `ActionReport`, `Placed` is `RelativePlacement`, `Qualified` is
@@ -37,5 +37,5 @@
 - **`flui-view`**: `Provided` is `ProvidedSlot`, `Tracked` is `ModelWrite`, `Unapplied` is
   `UnappliedConfiguration`, `Uncompared` is `UncomparedView`
 - **`flui-widgets`**: `Branched` is `BranchedRoute`, `Localized` is `LocalizedLabel`, `Taken` is
-  `TakenStep`
+  `AppliedStep`
 - **`tools/red-checks`**: `Passed` is `PassingTests`, `Switched` is `SwitchedFile`

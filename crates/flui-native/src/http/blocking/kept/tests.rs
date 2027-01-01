@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use flui_platform::http::{AnswerTimes, HeaderName, HeaderValue, Headers, HttpUrl, KeptHead};
 use sha2::{Digest as _, Sha256};
 
-use super::{BodyDigest, CachedAnswer, Era, FolderUsage, KeptAnswers, LONGEST, Name};
+use super::{BodyDigest, CachedResponse, Era, FolderUsage, KeptAnswers, LONGEST, Name};
 
 fn answers(folder: &Path, limit: u64) -> KeptAnswers {
     let folder = folder.join("deeper").join("kept");
@@ -70,7 +70,7 @@ fn an_answer_is_found_as_it_was_kept_and_its_address_is_not_written() {
     answers.keep(name(1), &head(7), b"a tile", Era::default());
     answers.keep(name(2), &head(8), b"", Era::default());
     let found = |head, body: &[u8]| {
-        Some(CachedAnswer {
+        Some(CachedResponse {
             head,
             body: body.to_vec(),
             digest: digest(body),

@@ -259,7 +259,7 @@ pub(super) struct Stretch {
 
 /// A [`Stretch`] as kept.
 #[derive(Clone, Copy, Debug)]
-struct KeptStretch {
+struct CachedStretch {
     stretch: Stretch,
     /// The origin of its spot.
     origin: Offset,
@@ -269,7 +269,7 @@ struct KeptStretch {
 }
 
 // One for each child in a content that has siblings there or a space of its own.
-const _: () = assert!(size_of::<KeptStretch>() == 168);
+const _: () = assert!(size_of::<CachedStretch>() == 168);
 
 /// Fewer stretches than these are not worth a search for the ones out of use.
 const FEWEST_DROPPED: usize = 64;
@@ -284,7 +284,7 @@ const FEWEST_DROPPED: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct Stretches {
     at: FxHashMap<RenderId, u32>,
-    kept: PagedSlab<KeptStretch>,
+    kept: PagedSlab<CachedStretch>,
     /// What the spots of the stretches share, each with the number of stretches that name it.
     surroundings: PagedSlab<(Surroundings, u32)>,
     /// The surroundings of the stretch kept last, which the next one mostly has too.
@@ -349,7 +349,7 @@ impl Stretches {
     }
 
     /// Where the child of `kept` was painted, `None` while its stretch is unsettled.
-    fn spot(&self, kept: &KeptStretch) -> Option<Spot> {
+    fn spot(&self, kept: &CachedStretch) -> Option<Spot> {
         kept.surroundings.map(|at| Spot {
             origin: kept.origin,
             surroundings: self.surroundings[at as usize].0,
@@ -363,13 +363,13 @@ impl Stretches {
         }
     }
 
-    fn of(&self, child: RenderId) -> Option<&KeptStretch> {
+    fn of(&self, child: RenderId) -> Option<&CachedStretch> {
         self.at.get(&child).map(|&at| &self.kept[at as usize])
     }
 
     /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before.
     pub(super) fn keep(&mut self, child: RenderId, stretch: Stretch, spot: Spot) {
-        let kept = KeptStretch {
+        let kept = CachedStretch {
             stretch,
             origin: spot.origin,
             surroundings: Some(self.share(spot.surroundings)),

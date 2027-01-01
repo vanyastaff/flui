@@ -126,7 +126,7 @@ pub(crate) struct DueRestart {
 
 /// What lending the hook for one call produced.
 #[cfg(not(target_arch = "wasm32"))]
-enum HookLoan<R> {
+enum HookCallOutcome<R> {
     /// No hook: none was installed, a call already has it, or it panicked
     /// earlier.
     Absent,
@@ -194,10 +194,10 @@ impl CodeReload {
         let reload = self.reload.as_ref()?;
         let wake = ReloadWake::new(move || wake());
         match reload.lend("attach", |hook| hook.attach(wake)) {
-            HookLoan::Returned(()) => Some(HookAttachment {
+            HookCallOutcome::Returned(()) => Some(HookAttachment {
                 reload: Rc::clone(reload),
             }),
-            HookLoan::Absent | HookLoan::Panicked => None,
+            HookCallOutcome::Absent | HookCallOutcome::Panicked => None,
         }
     }
 
@@ -247,7 +247,7 @@ impl CodeReload {
             return;
         }
         let polled = reload.lend("poll", DevReloadHook::poll);
-        if let HookLoan::Returned(event) = polled {
+        if let HookCallOutcome::Returned(event) = polled {
             let mut slot = reload.state.borrow_mut();
             if let Some(version) = slot.record.report(event) {
                 slot.restart_to(version);
@@ -289,8 +289,10 @@ impl CodeReload {
         match reload.lend("run_entry", |hook| {
             hand_over::run_entry(|| hook.run_entry())
         }) {
-            HookLoan::Returned(handed) => handed,
-            HookLoan::Absent | HookLoan::Panicked => Err(hand_over::EntryFailure::NoApplication),
+            HookCallOutcome::Returned(handed) => handed,
+            HookCallOutcome::Absent | HookCallOutcome::Panicked => {
+                Err(hand_over::EntryFailure::NoApplication)
+            }
         }
     }
 
@@ -378,8 +380,8 @@ impl RuntimeReload {
         let (restart, due, wake) = {
             let mut slot = reload.state.borrow_mut();
             let restart = match polled {
-                HookLoan::Returned(event) => slot.record.report(event),
-                HookLoan::Absent | HookLoan::Panicked => None,
+                HookCallOutcome::Returned(event) => slot.record.report(event),
+                HookCallOutcome::Absent | HookCallOutcome::Panicked => None,
             };
             let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
             let restart = restart.and_then(|version| {
@@ -422,12 +424,12 @@ impl RuntimeReload {
             // own, so no user code runs while the hook is lent (ADR-0394 §2); a version the hook
             // lends no image for keeps none.
             let image = match reload.lend("image_code", |hook| hook.image_code(version)) {
-                HookLoan::Returned(Some(image)) => {
+                HookCallOutcome::Returned(Some(image)) => {
                     flui_view::dev_reload::ReassembleImage::Lent(image)
                 }
-                HookLoan::Returned(None) | HookLoan::Absent | HookLoan::Panicked => {
-                    flui_view::dev_reload::ReassembleImage::Without
-                }
+                HookCallOutcome::Returned(None)
+                | HookCallOutcome::Absent
+                | HookCallOutcome::Panicked => flui_view::dev_reload::ReassembleImage::Without,
             };
             // A presentation whose reassemble panicked leaves the others reassembled: the
             // reassemble is recorded below as any other, the raise and the report (user code)

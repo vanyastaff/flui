@@ -82,7 +82,7 @@ pub trait NativeViewHost {
 pub struct NativeViews<C> {
     places: Arc<NativeViewPlaces>,
     asked: RefCell<VecDeque<NativeViewCommand>>,
-    held: RefCell<Vec<HeldView<C>>>,
+    held: RefCell<Vec<HostedView<C>>>,
     heard: Arc<CrossThreadMutex<Vec<(NativeViewId, NativeViewReport)>>>,
     /// Code of a view may run, inside which no other view is brought up to date.
     is_following: Cell<bool>,
@@ -103,7 +103,7 @@ fn report_to(
     failure.contain(|| host.report(view, event));
 }
 
-struct HeldView<C> {
+struct HostedView<C> {
     id: NativeViewId,
     container: C,
     /// `None` once the view went, its container still under a frame that shows it, and while its
@@ -409,7 +409,7 @@ impl<C: Clone> NativeViews<C> {
     fn with_held<R>(
         &self,
         id: NativeViewId,
-        read: impl FnOnce(&mut HeldView<C>) -> R,
+        read: impl FnOnce(&mut HostedView<C>) -> R,
     ) -> Option<R> {
         let mut held = self.held.borrow_mut();
         held.iter_mut().find(|held| held.id == id).map(read)
@@ -453,7 +453,7 @@ impl<C: Clone> NativeViews<C> {
                 host.close_container(container);
             }
             Ok(view) => {
-                self.held.borrow_mut().push(HeldView {
+                self.held.borrow_mut().push(HostedView {
                     id,
                     container,
                     view: Some(view),

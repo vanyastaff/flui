@@ -210,7 +210,7 @@ struct Span {
 
 /// What the steps of a run came to.
 #[derive(Debug, Default)]
-struct StepFindings {
+struct StepSummary {
     span: Option<Span>,
     frames: Frames,
     slow: Vec<SlowStep>,
@@ -221,7 +221,7 @@ struct StepFindings {
     reading: Duration,
 }
 
-impl StepFindings {
+impl StepSummary {
     /// Reads the trees of what `window` shows, as long as the readings take a small part of the check: the
     /// app answers nothing else meanwhile, and the same screen comes again and again.
     fn read(&mut self, window: WindowId, app: &mut impl CheckedApp) {
@@ -354,7 +354,7 @@ impl Search<'_> {
         watch: impl FnMut(&Progress),
     ) -> flui_driver::Result<SearchOutcome> {
         let started = Instant::now();
-        let seen = RefCell::new(StepFindings::default());
+        let seen = RefCell::new(StepSummary::default());
         let launch = || {
             let fresh = app.launch().quiet().interruptible(stop);
             Driver::launch(self.args.iter().fold(fresh, Launch::arg))
@@ -587,7 +587,7 @@ mod tests {
     /// views add up over the spans, cause by cause.
     #[test]
     fn a_span_is_charged_to_the_steps_taken_while_it_was_open() {
-        let mut seen = StepFindings::default();
+        let mut seen = StepSummary::default();
         seen.cost(1, open(&["tap a"]), measured(span(&[4.0])));
         assert!(seen.slow.is_empty(), "no frame ran late: {:?}", seen.slow);
 
@@ -675,7 +675,7 @@ mod tests {
     fn the_trees_of_the_screens_are_read_in_a_small_part_of_the_time() {
         let window = WindowId::nth(1).expect("a window");
         let mut app = Scripted::default();
-        let mut seen = StepFindings::default();
+        let mut seen = StepSummary::default();
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window]);
         seen.reading = Duration::ZERO;
@@ -707,7 +707,7 @@ mod tests {
     fn a_span_is_closed_on_its_own_window_once_the_app_was_waited_for() {
         let [one, two] = [1, 2].map(|n| WindowId::nth(n).expect("a window"));
         let mut app = Scripted::default();
-        let mut seen = StepFindings::default();
+        let mut seen = StepSummary::default();
         seen.look(one, None, &mut app);
         seen.look(one, Some(after(1, "tap a", false)), &mut app);
         assert_eq!(app.asked, [format!("start {one}")]);
@@ -739,7 +739,7 @@ mod tests {
     fn what_the_app_does_not_answer_is_counted() {
         let one = WindowId::nth(1).expect("a window");
         let mut app = Scripted::default();
-        let mut seen = StepFindings::default();
+        let mut seen = StepSummary::default();
         seen.look(one, None, &mut app);
         // The app lost the span.
         app.open.clear();

@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use super::Widths;
 use super::cut::{Extent, cut, starts_paragraph};
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{ParagraphLayout, RewidthOutcome};
+use crate::parley_text::{ParagraphLayout, ReflowOutcome};
 use crate::text_painter::decor::SpanDecor;
 use crate::typography::SpanPaint;
 
@@ -211,7 +211,7 @@ impl Block {
             return false;
         };
         let moved = laid.layout.move_to_box(least, most, None);
-        if moved == RewidthOutcome::Lines {
+        if moved == ReflowOutcome::Lines {
             laid.lines_moved();
             laid.layout.leave_last_line_out(!last);
             if !laid.layout.is_placed_in_box() {
@@ -220,7 +220,7 @@ impl Block {
             self.measure(&laid.layout);
         }
         self.laid = Some(laid);
-        moved != RewidthOutcome::Unknown
+        moved != ReflowOutcome::Unknown
     }
 
     /// Places the lines it moved to, where the ones before were read.

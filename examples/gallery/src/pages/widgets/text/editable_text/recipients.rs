@@ -57,12 +57,12 @@ const PEOPLE: [Recipient; 3] = [
 #[derive(Clone, StatefulView)]
 pub(super) struct Recipients;
 
-pub(super) struct Kept {
+pub(super) struct RecipientsState {
     controller: TextEditingController,
     focus: Rc<FocusNode>,
 }
 
-impl Kept {
+impl RecipientsState {
     /// Puts the next of [`PEOPLE`] at the caret.
     fn add(controller: &TextEditingController) {
         let count = controller.value().placeholders().len();
@@ -74,20 +74,20 @@ impl Kept {
 }
 
 impl StatefulView for Recipients {
-    type State = Kept;
+    type State = RecipientsState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Kept {
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RecipientsState {
         let controller = TextEditingController::with_text("To: ");
-        Kept::add(&controller);
-        Kept::add(&controller);
-        Kept {
+        RecipientsState::add(&controller);
+        RecipientsState::add(&controller);
+        RecipientsState {
             controller,
             focus: FocusNode::new(),
         }
     }
 }
 
-impl ViewState<Recipients> for Kept {
+impl ViewState<Recipients> for RecipientsState {
     fn build(&self, _view: &Recipients, _ctx: &dyn BuildContext) -> impl IntoView {
         let (adds, undoes) = (self.controller.clone(), self.controller.clone());
         let read = self.controller.clone();

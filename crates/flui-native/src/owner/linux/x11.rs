@@ -522,7 +522,7 @@ pub(crate) trait LoopInput: KeyTypist {
 
     /// A run of one pointer's motions over one window, delivered as one move
     /// through them; `true` when it was input's alone.
-    fn motions(&self, run: &TurnEvent<'_>) -> bool;
+    fn motions(&self, run: &CoalescedEvent<'_>) -> bool;
 
     /// The turn's events are heard: what they marked changed and left to be
     /// read once (the keymap) is read now.
@@ -1227,7 +1227,7 @@ impl X11Loop {
     /// Hand one event to the features that hear it, in their order: a run
     /// of motions is its last to every feature but the input, which reads
     /// the whole run.
-    fn hear(&self, heard: &TurnEvent<'_>) {
+    fn hear(&self, heard: &CoalescedEvent<'_>) {
         let event = heard.event();
         if let Event::Error(error) = event {
             // A request on a window the server no longer has (a property
@@ -1433,12 +1433,12 @@ fn read_turn_events<S: WaitSource>(
 /// One event of a turn as the features hear it, with the motions a pointer
 /// made on its way to it. Only [`heard_events`] makes one.
 #[derive(Debug)]
-pub(crate) struct TurnEvent<'a> {
+pub(crate) struct CoalescedEvent<'a> {
     passed: &'a [Event],
     last: &'a Event,
 }
 
-impl<'a> TurnEvent<'a> {
+impl<'a> CoalescedEvent<'a> {
     /// The motions before the last that one pointer made over one window with
     /// nothing between them, oldest first; none for any other event.
     pub(crate) fn passed(&self) -> &'a [Event] {
@@ -1455,11 +1455,11 @@ impl<'a> TurnEvent<'a> {
 /// pointer's motions as its last: every feature hears where the pointer is,
 /// once, and the input alone reads what it passed through. Any other event
 /// between two motions keeps them apart, so nothing is heard out of its order.
-fn heard_events(events: &[Event]) -> impl Iterator<Item = TurnEvent<'_>> {
+fn heard_events(events: &[Event]) -> impl Iterator<Item = CoalescedEvent<'_>> {
     events
         .chunk_by(one_pointers_motions)
         .filter_map(<[Event]>::split_last)
-        .map(|(last, passed)| TurnEvent { passed, last })
+        .map(|(last, passed)| CoalescedEvent { passed, last })
 }
 
 /// Whether `later` is the next motion of the pointer that made `earlier`:

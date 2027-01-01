@@ -20,7 +20,7 @@ use super::super::eviction::evict_records;
 use super::clips::{Clearance, Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
 use super::laid_out::Arrangement;
-use super::marks::{MarkedPaths, StandingNode};
+use super::marks::{MarkedPaths, UnchangedNode};
 use super::placing::meets;
 use super::regions::{AssemblyRegions, SemanticsSource};
 use super::runs::{FEWEST, Runs};
@@ -97,7 +97,7 @@ pub(super) enum Holds {
 }
 
 /// What a subtree that is not walked contributes.
-pub(super) struct KeptContribution<'f> {
+pub(super) struct CachedContribution<'f> {
     pub(super) fragments: SemanticsFragments<'f>,
     /// The record of the subtree as it is cut now, where the paint clip leaves another part of it.
     pub(super) cut: Option<SubtreeRecord>,
@@ -124,7 +124,7 @@ fn moves_whole(transform: Matrix4) -> bool {
 
 /// The surroundings a child shares with the siblings around it, compared once for all of them.
 #[derive(Debug)]
-pub(super) struct SharedSurroundings {
+pub(super) struct SiblingSurroundings {
     surroundings: Rc<Surroundings>,
     /// They are those of every child its parent only offsets and clips nothing of.
     of_each_offset_child: bool,
@@ -132,7 +132,7 @@ pub(super) struct SharedSurroundings {
     clearance: Clearance,
 }
 
-impl SharedSurroundings {
+impl SiblingSurroundings {
     /// Those of a child that inherits `above`: `known` where they are, else what `record` of the child
     /// has where it still holds. `None` where the child has others than were recorded.
     pub(super) fn with(
@@ -176,7 +176,7 @@ pub(super) struct ChildPlace<'a> {
     pub(super) parent: RenderId,
     pub(super) above: &'a InheritedSemantics,
     /// The surroundings `above` gives, where a record has them.
-    pub(super) shared: Option<&'a SharedSurroundings>,
+    pub(super) shared: Option<&'a SiblingSurroundings>,
     /// What the last passes recorded of the child.
     pub(super) record: Option<&'a SubtreeRecord>,
 }
@@ -192,7 +192,7 @@ impl ChildPlace<'_> {
         self,
         last: LastPass<'_>,
         scratch: &'f FrameArena,
-    ) -> Option<KeptContribution<'f>> {
+    ) -> Option<CachedContribution<'f>> {
         let record = self.record?;
         if last.marks.contains(self.id) || !record.layout_stands(self.node) {
             return None;
@@ -202,7 +202,7 @@ impl ChildPlace<'_> {
             Holds::Whole => None,
             Holds::ButForPaintClip => Some(SubtreeRecord::of(self, &fragments)?),
         };
-        Some(KeptContribution { fragments, cut })
+        Some(CachedContribution { fragments, cut })
     }
 
     /// What `record` of the child contributes where the child stands and as the clips cut it there.
@@ -551,7 +551,7 @@ impl SubtreeRecord {
     ///
     /// It says yes only where [`Surroundings::stand_as`] does, without comparing the surroundings
     /// again: of the rows a scroll moves all but the ones at an edge are told by it.
-    fn is_clear_in(&self, shared: &SharedSurroundings, moved: Offset) -> bool {
+    fn is_clear_in(&self, shared: &SiblingSurroundings, moved: Offset) -> bool {
         Rc::ptr_eq(&self.surroundings, &shared.surroundings)
             && (moved == Offset::ZERO
                 || shared.moves_whole
@@ -717,7 +717,7 @@ impl KeptSubtrees {
     ) {
         let mut standing = Vec::with_capacity_in(regions.standing.nodes.len(), regions.built);
         let mut arranged = Vec::new_in(regions.built);
-        for &StandingNode {
+        for &UnchangedNode {
             id,
             at,
             layout_generation,

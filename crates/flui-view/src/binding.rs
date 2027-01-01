@@ -487,7 +487,11 @@ impl WidgetsBinding {
         let inner = self.inner.read();
         let elements = inner.elements();
         let mut record = flui_foundation::testing::seam::Record::new();
-        record.tree(0, &elements, flui_foundation::testing::seam::Kept::kind());
+        record.tree(
+            0,
+            &elements,
+            flui_foundation::testing::seam::NodeDetails::kind(),
+        );
         record.finish()
     }
 

@@ -12,7 +12,7 @@ use flui_platform::http::{
 use super::body::{Body, Wire};
 use super::coding::{self, CodingOffer};
 use super::exchange::Exchange;
-use super::kept::{BodyDigest, CachedAnswer, Era, KeptAnswers, Name};
+use super::kept::{BodyDigest, CachedResponse, Era, KeptAnswers, Name};
 use super::watchdog::Watchdog;
 use super::workers::{Job, MovedJob, Place};
 use super::{Head, Stack, Upload};
@@ -172,7 +172,7 @@ impl<S: Stack> Service<S> {
         let name = Name::of(&request.url);
         let kept = self.kept.as_ref()?;
         let found = (kept.look(name)).filter(|found| found.head.answers(&request));
-        let Some(CachedAnswer { head, body, digest }) = found else {
+        let Some(CachedResponse { head, body, digest }) = found else {
             return Some(self.ask(request, serving, None));
         };
         let answer = Head {

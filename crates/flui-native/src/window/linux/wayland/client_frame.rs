@@ -989,7 +989,7 @@ impl BufferLease {
 
 /// One buffer a frame surface drew into.
 #[derive(Debug)]
-struct KeptBuffer<B> {
+struct SurfaceBuffer<B> {
     buffer: B,
     width: u32,
     height: u32,
@@ -1003,7 +1003,7 @@ struct KeptBuffer<B> {
 /// two draws back at least.
 #[derive(Debug)]
 pub(crate) struct BufferSet<B> {
-    kept: Vec<KeptBuffer<B>>,
+    kept: Vec<SurfaceBuffer<B>>,
     /// How many buffers it made, for a test.
     #[cfg(any(test, feature = "testing"))]
     made: usize,
@@ -1031,7 +1031,7 @@ impl<B> BufferSet<B> {
         make: impl FnOnce(&BufferLease) -> Option<B>,
         mut destroy: impl FnMut(B),
     ) -> Option<&B> {
-        let fits = |kept: &KeptBuffer<B>| kept.width == width && kept.height == height;
+        let fits = |kept: &SurfaceBuffer<B>| kept.width == width && kept.height == height;
         if let Some(index) = self
             .kept
             .iter()
@@ -1055,7 +1055,7 @@ impl<B> BufferSet<B> {
                 self.made = self.made.saturating_add(1);
             }
             lent.lend();
-            self.kept.push(KeptBuffer {
+            self.kept.push(SurfaceBuffer {
                 buffer,
                 width,
                 height,
@@ -1970,7 +1970,7 @@ pub(crate) mod surfaces {
 
     /// What a piece shows: drawn again only when this changes.
     #[derive(Debug, Clone, PartialEq)]
-    struct PieceLook {
+    struct PieceAppearance {
         rect: Rect,
         scale: BufferScale,
         /// The title bar's look; `None` for a margin.
@@ -1994,7 +1994,7 @@ pub(crate) mod surfaces {
         surface: WlSurface,
         subsurface: WlSubsurface,
         viewport: Option<WpViewport>,
-        shown: Option<PieceLook>,
+        shown: Option<PieceAppearance>,
         /// The buffers it draws into.
         buffers: BufferSet<ShmBuffer>,
     }
@@ -2164,7 +2164,7 @@ pub(crate) mod surfaces {
                 let piece = self.pieces[index].piece;
                 let shown = frame.and_then(|frame| {
                     let rect = frame.rect(piece)?;
-                    Some(PieceLook {
+                    Some(PieceAppearance {
                         rect,
                         scale,
                         header: (piece == Piece::Header).then(|| HeaderShown {
@@ -2195,7 +2195,7 @@ pub(crate) mod surfaces {
         /// Draw piece `index` as `shown` and commit it; `None` where it
         /// could not be drawn (no size, past the largest area, no
         /// shared memory).
-        fn draw(&mut self, index: usize, shown: &PieceLook) -> Option<()> {
+        fn draw(&mut self, index: usize, shown: &PieceAppearance) -> Option<()> {
             let rect = shown.rect;
             let pixels = if let Some(header) = &shown.header {
                 let room = header.frame.title_room();

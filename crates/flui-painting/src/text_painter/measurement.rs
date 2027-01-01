@@ -12,7 +12,7 @@ use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
     DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
 };
-use crate::parley_text::{ParagraphLayout, Purpose, ReusableShaping, RewidthOutcome};
+use crate::parley_text::{ParagraphLayout, Purpose, ReflowOutcome, ReusableShaping};
 use crate::typography::{PlaceholderDimensions, TextLanguage, TextStyle};
 use crate::{TextContext, TextLayoutError};
 
@@ -313,14 +313,14 @@ enum ProbeLayout {
 }
 
 /// Takes `layout` to `shaped`; `false` where only laying it out tells the lines it has there
-/// ([`RewidthOutcome::Unknown`]).
+/// ([`ReflowOutcome::Unknown`]).
 fn moves_to(layout: &mut ParagraphLayout, shaped: ShapedBox) -> bool {
     let ShapedBox {
         min_width,
         max_width,
         max_height,
     } = shaped;
-    layout.move_to_box(min_width, max_width, max_height) != RewidthOutcome::Unknown
+    layout.move_to_box(min_width, max_width, max_height) != ReflowOutcome::Unknown
 }
 
 /// The painter's text resolved under `sizing` to be laid out.

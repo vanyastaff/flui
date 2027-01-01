@@ -413,7 +413,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::references::{Drawn, Scene};
+    use crate::testing::references::{ReferenceCase, Scene};
 
     /// `method` asked by one who is there for `asks` questions whether to go on, and then is not.
     fn asked_for(
@@ -441,7 +441,7 @@ mod tests {
         let scene = Scene::new();
         let files = ["a.jsonl", "b.jsonl", "c.jsonl"].map(|name| scene.write(name, "old"));
         for file in &files {
-            scene.differs("a", file, Drawn::MOVED);
+            scene.differs("a", file, ReferenceCase::MOVED);
         }
         let ids: Vec<_> = scene.waiting().iter().map(Change::id).collect();
         let listed = asked_for(&scene, 2, ReferencesList::NAME, json!({})).expect_err("given up");

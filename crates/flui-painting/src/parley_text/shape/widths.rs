@@ -23,7 +23,7 @@ use crate::typography::TextWrap;
 /// What other widths make of a laid-out paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-pub(crate) enum RewidthOutcome {
+pub(crate) enum ReflowOutcome {
     /// Its lines end and stand where they did: what it was painted as paints it still.
     Nothing,
     /// Its lines end or stand elsewhere. What was read off them before goes, and then
@@ -72,14 +72,14 @@ impl ParagraphLayout {
     /// `max_width`, both valid, in a box `max_height` high at most, as laying its spans out
     /// would. It shapes nothing and places nothing.
     ///
-    /// [`RewidthOutcome::Unknown`] for a paragraph that is justified, or whose lines sums do not
+    /// [`ReflowOutcome::Unknown`] for a paragraph that is justified, or whose lines sums do not
     /// tell ([`LineEnds::lines_at`]), unless hard breaks alone end them.
     pub(crate) fn move_to_box(
         &mut self,
         min_width: f32,
         max_width: Option<f32>,
         max_height: Option<f32>,
-    ) -> RewidthOutcome {
+    ) -> ReflowOutcome {
         let truncated = self.is_truncated();
         let box_width = break_width(max_width);
         let alignment_width = self.allocated(min_width, box_width, self.lines.reach);
@@ -100,12 +100,12 @@ impl ParagraphLayout {
         let width = self.broken_at(box_width);
         if stand && self.stable_widths.move_to(width) {
             self.alignment_width = alignment_width;
-            return RewidthOutcome::Nothing;
+            return ReflowOutcome::Nothing;
         }
         if stand && let Some(stable_widths) = self.widths_it_fits(width) {
             self.stable_widths = stable_widths;
             self.alignment_width = alignment_width;
-            return RewidthOutcome::Nothing;
+            return ReflowOutcome::Nothing;
         }
         if !stand
             && self.shaping.label().is_some()
@@ -115,17 +115,17 @@ impl ParagraphLayout {
             self.stable_widths = stable_widths;
             self.alignment_width = alignment_width;
             self.forget_lines();
-            return RewidthOutcome::Lines;
+            return ReflowOutcome::Lines;
         }
         if self.cut_again(min_width, box_width) {
-            return RewidthOutcome::Lines;
+            return ReflowOutcome::Lines;
         }
         if self.alignment != Some(Alignment::Justify)
             && self.count_lines(min_width, box_width, width)
         {
-            RewidthOutcome::Lines
+            ReflowOutcome::Lines
         } else {
-            RewidthOutcome::Unknown
+            ReflowOutcome::Unknown
         }
     }
 

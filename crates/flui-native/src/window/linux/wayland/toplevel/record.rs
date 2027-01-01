@@ -22,7 +22,7 @@ use crate::window::linux::wayland::scale::ToldScale;
 /// and what other threads asked of it. The user data of every object of
 /// the window, so it is `Send + Sync`; nothing here runs a handler.
 pub(crate) struct ToplevelRecord {
-    pub(super) protocol: CrossThreadMutex<CompositorFacts>,
+    pub(super) protocol: CrossThreadMutex<CompositorState>,
     /// Whether the window's next frame is asked for, and since when.
     pub(super) asked: FrameAsked,
     /// What the surface committed, and when that lets the next frame start.
@@ -52,7 +52,7 @@ pub(crate) struct ToplevelRecord {
 
 /// What the compositor told the window.
 #[derive(Debug, Clone, Default)]
-pub(super) struct CompositorFacts {
+pub(super) struct CompositorState {
     /// The toplevel's configure, waiting for its `xdg_surface.configure`.
     pub(super) toplevel: Option<(i32, i32, ToplevelStates)>,
     /// The size the last toplevel configure gave, `0` where it left
@@ -112,12 +112,12 @@ pub(super) enum Stage {
     /// It answered with a configure.
     Configured,
     /// The surface entered an output after that, which only a mapped one does.
-    /// `CompositorFacts::outputs` does not say so: a compositor (sway) may send no `leave` for a
+    /// `CompositorState::outputs` does not say so: a compositor (sway) may send no `leave` for a
     /// surface that is hidden, and no second `enter` for one shown again.
     Entered,
 }
 
-impl CompositorFacts {
+impl CompositorState {
     /// The surface entered `output`.
     pub(super) fn entered(&mut self, output: Option<OutputName>) {
         if self.stage == Stage::Configured {
@@ -151,14 +151,14 @@ impl CompositorFacts {
 pub(super) struct Configure {
     pub(super) serial: u32,
     /// What it gives the window geometry, with the bounds the compositor
-    /// recommended before it as `CompositorFacts` holds them.
+    /// recommended before it as `CompositorState` holds them.
     pub(super) geometry: GeometryConfigure,
 }
 
 impl ToplevelRecord {
     pub(super) fn new() -> Self {
         Self {
-            protocol: CrossThreadMutex::new(CompositorFacts::default()),
+            protocol: CrossThreadMutex::new(CompositorState::default()),
             asked: FrameAsked::default(),
             commits: CrossThreadMutex::default(),
             configure_commit: CrossThreadMutex::default(),
@@ -212,7 +212,7 @@ impl ToplevelRecord {
 
     /// What the owner carries out now: the configure and the close
     /// request are taken, the rest is read.
-    pub(super) fn take(&self) -> CompositorFacts {
+    pub(super) fn take(&self) -> CompositorState {
         let mut told = self.protocol.lock();
         let taken = told.clone();
         told.configure = None;

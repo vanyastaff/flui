@@ -20,7 +20,7 @@ use flui_platform::video::{
     VideoEngineState, VideoFailureKind, VideoOrder, VideoRules, VideoShowing, VideoSource, Videos,
     Volume,
 };
-use flui_platform::{EngineFact, Unsupported};
+use flui_platform::{EngineValue, Unsupported};
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
@@ -222,15 +222,15 @@ async fn a_film_plays_and_the_application_knows_where_it_is() {
     scene.becomes(&video, Playing::Running).await;
     assert!(view.is_ready());
     let state = video.state();
-    assert_eq!(state.facts.size, EngineFact::Is(Size::new(64.0, 36.0)));
-    let EngineFact::Is(Length::Whole(length)) = state.facts.length else {
+    assert_eq!(state.facts.size, EngineValue::Is(Size::new(64.0, 36.0)));
+    let EngineValue::Is(Length::Whole(length)) = state.facts.length else {
         panic!("{:?}", state.facts.length);
     };
     assert!(
         length.abs_diff(LONG) < Duration::from_millis(100),
         "{length:?}"
     );
-    assert_eq!(state.facts.has_volume, EngineFact::Is(true));
+    assert_eq!(state.facts.has_volume, EngineValue::Is(true));
     let (width, height) = (
         view.element().offset_width(),
         view.element().offset_height(),
@@ -362,7 +362,7 @@ async fn a_seek_in_a_live_film_is_over_at_once() {
     let video = scene.open(silent());
     let _view = View::of(&scene, &video);
     scene.becomes(&video, Playing::Running).await;
-    assert_eq!(video.state().facts.length, EngineFact::Is(Length::Live));
+    assert_eq!(video.state().facts.length, EngineValue::Is(Length::Live));
     video.seek(Duration::from_secs(60), SeekTo::Exact);
     video.look();
     scene

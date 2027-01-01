@@ -44,8 +44,8 @@ use crate::input::presses::Presses;
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
-    ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopPopup, LoopText, PopupGrabRefused,
-    TurnEvent, WindowRef, X11Connection, X11Key,
+    CoalescedEvent, ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopPopup, LoopText,
+    PopupGrabRefused, WindowRef, X11Connection, X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -763,7 +763,7 @@ impl X11Input {
 
     /// What a pointer's motion over one surface delivers: `last`, and the
     /// motions `passed` it came through in the same turn (the rest of its
-    /// [`TurnEvent`]), as one move.
+    /// [`CoalescedEvent`]), as one move.
     fn pointer_motions(
         &self,
         passed: &[Event],
@@ -1548,7 +1548,7 @@ impl LoopInput for X11Input {
         true
     }
 
-    fn motions(&self, run: &TurnEvent<'_>) -> bool {
+    fn motions(&self, run: &CoalescedEvent<'_>) -> bool {
         let Some(last) = copied_event(run.event()) else {
             return false;
         };

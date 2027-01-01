@@ -536,7 +536,7 @@ impl<'a> Explore<'a> {
         let mut run = match RunningApp::open(driver, self.patience, &self.conditions)? {
             StartOutcome::Run(run) => run,
             StartOutcome::Wrong(violation) => {
-                search.come_upon(FailureSighting::after(rounds::Path::default(), violation));
+                search.come_upon(FailureRecord::after(rounds::Path::default(), violation));
                 return Ok(());
             }
         };
@@ -663,8 +663,8 @@ impl<'a> Explore<'a> {
                         .flatten();
                     let guess =
                         way.map(|way| way.into_iter().chain(path.steps.last().cloned()).collect());
-                    let failed = FailureSighting::after(path, violation);
-                    search.come_upon(FailureSighting { guess, ..failed });
+                    let failed = FailureRecord::after(path, violation);
+                    search.come_upon(FailureRecord { guess, ..failed });
                     return Ok(());
                 }
                 (Came::Taken { .. }, Some(_)) if is_hurried => {
@@ -722,7 +722,7 @@ impl<'a> Explore<'a> {
             let came = run.rest()?;
             search.places.append(&mut run.take_places());
             if let Came::Missed(Some(violation)) = came {
-                search.come_upon(FailureSighting::after(path, violation));
+                search.come_upon(FailureRecord::after(path, violation));
             } else if !matches!(came, Came::Left) {
                 let there = run.shown(&self.mix);
                 self.audit(search, &mut run, there, &mut path, began)?;
@@ -805,7 +805,7 @@ impl<'a> Explore<'a> {
             }
             Came::Wrong(violation) | Came::Missed(Some(violation)) => {
                 path.steps = at_scale;
-                search.come_upon(FailureSighting::after(std::mem::take(path), violation));
+                search.come_upon(FailureRecord::after(std::mem::take(path), violation));
                 return Ok(None);
             }
             Came::Left => return Ok(None),
@@ -825,7 +825,7 @@ impl<'a> Explore<'a> {
         if let Came::Wrong(violation) | Came::Missed(Some(violation)) = came {
             path.steps = at_scale;
             path.steps.push(back);
-            search.come_upon(FailureSighting::after(std::mem::take(path), violation));
+            search.come_upon(FailureRecord::after(std::mem::take(path), violation));
             return Ok(None);
         }
         // An app that keeps the larger text is not the one the steps so far lead to.
@@ -901,7 +901,7 @@ impl<'a> Explore<'a> {
                 if let Some(violation) = taken.violation.take()
                     && !taken.is_barred
                 {
-                    met.push(FailureSighting {
+                    met.push(FailureRecord {
                         violation,
                         path: steps[..taken.steps.length].to_vec(),
                         idle: taken.steps.idle.clone(),
@@ -955,7 +955,7 @@ impl<'a> Explore<'a> {
         let mut run = match RunningApp::open(driver, self.patience, &self.conditions)? {
             StartOutcome::Run(run) => run,
             StartOutcome::Wrong(violation) => {
-                search.come_upon(FailureSighting::after(path, violation));
+                search.come_upon(FailureRecord::after(path, violation));
                 return Ok(());
             }
         };
@@ -967,7 +967,7 @@ impl<'a> Explore<'a> {
                 return Ok(());
             }
             rounds::Heap::Wrong(violation) => {
-                search.come_upon(FailureSighting::after(path, violation));
+                search.come_upon(FailureRecord::after(path, violation));
                 return Ok(());
             }
             rounds::Heap::Left => return Ok(()),
@@ -988,7 +988,7 @@ impl<'a> Explore<'a> {
             let came = rounds::take_all(&mut run, &way, &mut path)?;
             search.places.append(&mut run.take_places());
             if let Some(Came::Wrong(violation) | Came::Missed(Some(violation))) = came {
-                search.come_upon(FailureSighting::after(path, violation));
+                search.come_upon(FailureRecord::after(path, violation));
                 return Ok(());
             }
             if came.is_some() || run.shown(&self.mix).state != round.state {
@@ -1022,7 +1022,7 @@ impl<'a> Explore<'a> {
                 }
                 Went::Astray => return Ok(()),
                 Went::Wrong(violation) => {
-                    search.come_upon(FailureSighting::after(path, violation));
+                    search.come_upon(FailureRecord::after(path, violation));
                     return Ok(());
                 }
                 Went::Unread(why) => {
@@ -1055,7 +1055,7 @@ impl<'a> Explore<'a> {
 
     /// Find the fewest steps of `failed` that fail as it did. It is found though the app cannot be run
     /// any more, as short as it was made until then.
-    fn shorten(&mut self, failed: FailureSighting, search: &mut Search) -> Result<()> {
+    fn shorten(&mut self, failed: FailureRecord, search: &mut Search) -> Result<()> {
         let mut found = failed.as_it_was(self.patience);
         let began = Instant::now();
         let once = |spent: Duration| began.checked_add(spent);
@@ -1126,7 +1126,7 @@ impl<'a> Explore<'a> {
         violation: &Violation,
         steps: &[Step],
         until: Option<Instant>,
-        others: &mut Vec<FailureSighting>,
+        others: &mut Vec<FailureRecord>,
     ) -> Result<Rerun> {
         let Some(taken) = self.take_steps(steps, until, &mut |_| Ok(()))? else {
             return Ok(Rerun::CutOff);
@@ -1137,7 +1137,7 @@ impl<'a> Explore<'a> {
         if met.is_like(violation) {
             return Ok(Rerun::Failed(taken.steps, taken.given, met));
         }
-        others.push(FailureSighting {
+        others.push(FailureRecord {
             violation: met,
             path: steps[..taken.steps.length].to_vec(),
             idle: taken.steps.idle,
@@ -1300,7 +1300,7 @@ struct Search {
     /// How many ways back were known as the repeating began.
     ways_back: usize,
     /// The failures come upon and not shortened yet, each once.
-    met: VecDeque<FailureSighting>,
+    met: VecDeque<FailureRecord>,
     found: Vec<FoundDefect>,
     /// What of the clock was spent on shortening failures.
     shortened: Duration,
@@ -1342,7 +1342,7 @@ impl Search {
     }
 
     /// The exploration came upon `failed`.
-    fn come_upon(&mut self, failed: FailureSighting) {
+    fn come_upon(&mut self, failed: FailureRecord) {
         let mut found = self.found.iter_mut();
         match found.find(|found| found.violation.is_like(&failed.violation)) {
             Some(known) => known.times += 1,
@@ -1351,7 +1351,7 @@ impl Search {
     }
 
     /// Keep `failed` to be shortened, unless it is known.
-    fn meet(&mut self, failed: FailureSighting) {
+    fn meet(&mut self, failed: FailureRecord) {
         let known = self.found.iter().map(|found| &found.violation);
         let mut known = known.chain(self.met.iter().map(|met| &met.violation));
         if !known.any(|violation| violation.is_like(&failed.violation)) {
@@ -1361,7 +1361,7 @@ impl Search {
 }
 
 /// A failure as it was come upon.
-struct FailureSighting {
+struct FailureRecord {
     violation: Violation,
     /// The steps since the app started, the failing one last.
     path: Vec<Step>,
@@ -1373,7 +1373,7 @@ struct FailureSighting {
     guess: Option<Vec<Step>>,
 }
 
-impl FailureSighting {
+impl FailureRecord {
     /// `violation`, after what `path` holds.
     fn after(path: rounds::Path, violation: Violation) -> Self {
         Self {

@@ -16,7 +16,7 @@ use flui_platform::testing::{ScriptedPlayer, VideoCall};
 use flui_platform::video::{
     Length, Playing, VideoCapability, VideoEngineState, VideoFacts, VideoRules, VideoSource, Videos,
 };
-use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 use flui_protocol::geometry::LogicalPoint;
 use flui_scheduler::Instant;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HostClock};
@@ -635,12 +635,12 @@ fn a_bar_draws_a_frame_for_each_pixel_and_builds_nothing() {
 
     // What is there of the film goes on by a tenth of a pixel.
     let mut facts = VideoFacts::new();
-    facts.size = EngineFact::Is(ScriptedPlayer::SIZE);
-    facts.length = EngineFact::Is(Length::Whole(ScriptedPlayer::LENGTH));
-    facts.buffered = EngineFact::Is(Duration::from_secs(8));
+    facts.size = EngineValue::Is(ScriptedPlayer::SIZE);
+    facts.length = EngineValue::Is(Length::Whole(ScriptedPlayer::LENGTH));
+    facts.buffered = EngineValue::Is(Duration::from_secs(8));
     scene.player.video().end().facts(facts);
     assert!(scene.runs(FRAME * 4) > 0);
-    facts.buffered = EngineFact::Is(Duration::from_millis(8005));
+    facts.buffered = EngineValue::Is(Duration::from_millis(8005));
     scene.player.video().end().facts(facts);
     assert_eq!(scene.runs(FRAME * 4), 0, "the same picture");
 }
@@ -652,7 +652,7 @@ fn the_bar_of_a_live_video_stands_still() {
         Column::new((Expanded::new(VideoView::new(video)), bar)).boxed()
     });
     let mut facts = VideoFacts::new();
-    facts.length = EngineFact::Is(Length::Live);
+    facts.length = EngineValue::Is(Length::Live);
     scene.player.video().end().facts(facts);
     scene.runs(FRAME * 4);
     assert_eq!(scene.runs(SECOND * 5), 0);
@@ -696,7 +696,7 @@ fn a_bar_that_grows_goes_on_by_its_new_width() {
     // A film of two hours: the narrow bar waits a minute for its percent.
     let _ = scene.player.clone().by_hand();
     let mut facts = VideoFacts::new();
-    facts.length = EngineFact::Is(Length::Whole(SECOND * 7200));
+    facts.length = EngineValue::Is(Length::Whole(SECOND * 7200));
     scene.player.video().end().facts(facts);
     scene.runs(SECOND);
     assert_eq!(scene.runs(SECOND * 30), 0);

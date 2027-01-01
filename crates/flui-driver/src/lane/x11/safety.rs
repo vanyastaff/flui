@@ -214,7 +214,7 @@ impl Landing {
 
 /// What the lane itself holds down.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaneHolds {
+pub struct HeldInputs {
     /// The mouse buttons it pressed.
     pub buttons: ButtonBits,
     /// The keys it pressed.
@@ -230,7 +230,7 @@ pub struct LaneHolds {
 pub fn check_event(
     desk: &Desk,
     landing: Option<&Landing>,
-    held: &LaneHolds,
+    held: &HeldInputs,
 ) -> Result<(), Refusal> {
     if !desk.window_alive {
         return Err(Refusal::WindowGone);

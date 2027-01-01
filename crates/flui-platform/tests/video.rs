@@ -21,7 +21,7 @@ use flui_platform::video::{
     Stop, VideoEngineState, VideoFacts, VideoFailure, VideoFailureKind, VideoRules, VideoShowing,
     VideoSource, Videos, Volume,
 };
-use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 
 use crate::capability::Owner;
 
@@ -179,8 +179,8 @@ fn a_player_is_made_as_the_video_is_first_seen() {
     assert_eq!(state.playing, Playing::Running);
     assert_eq!(state.engine, VideoEngineState::Live);
     let length = Length::Whole(ScriptedPlayer::LENGTH);
-    assert_eq!(state.facts.length, EngineFact::Is(length));
-    assert_eq!(state.facts.size, EngineFact::Is(ScriptedPlayer::SIZE));
+    assert_eq!(state.facts.length, EngineValue::Is(length));
+    assert_eq!(state.facts.size, EngineValue::Is(ScriptedPlayer::SIZE));
     assert_eq!(scene.player.videos().len(), 1);
 }
 
@@ -585,7 +585,7 @@ fn a_finger_that_comes_back_from_the_end_does_not_stop_the_film() {
     film.end().ready();
     film.start();
     let mut facts = VideoFacts::new();
-    facts.length = EngineFact::Is(Length::Whole(ScriptedPlayer::LENGTH));
+    facts.length = EngineValue::Is(Length::Whole(ScriptedPlayer::LENGTH));
     film.end().facts(facts);
     scene.turns();
     let _ = film.take_calls();
@@ -617,7 +617,7 @@ fn a_live_video_joins_its_edge_again() {
     let (video, _showing, film) = scene.shown(VideoRules::new().plays_at_once());
     film.end().ready();
     let mut facts = VideoFacts::new();
-    facts.length = EngineFact::Is(Length::Live);
+    facts.length = EngineValue::Is(Length::Live);
     film.end().facts(facts);
     film.start();
     scene.after(secs(40));
@@ -768,7 +768,7 @@ fn a_video_out_of_sight_gives_its_player_back() {
     assert_eq!(state.playing, Playing::Held(Hold::Unseen));
     assert_eq!(
         state.facts.size,
-        EngineFact::Is(ScriptedPlayer::SIZE),
+        EngineValue::Is(ScriptedPlayer::SIZE),
         "a list keeps its height"
     );
     assert!(showing.view().is_none());
@@ -1186,7 +1186,7 @@ fn volumes_and_speeds_are_ones_every_player_takes() {
 /// Red-check: take the engine at its word.
 /// ```diff
 /// src/video/course.rs
-/// -            facts.size = EngineFact::Never;
+/// -            facts.size = EngineValue::Never;
 /// ```
 #[test]
 fn a_film_of_no_size_has_no_picture() {
@@ -1199,12 +1199,12 @@ fn a_film_of_no_size_has_no_picture() {
         (f64::INFINITY, 1.0),
     ] {
         let mut facts = VideoFacts::new();
-        facts.size = EngineFact::Is(Size::new(width, height));
+        facts.size = EngineValue::Is(Size::new(width, height));
         film.end().facts(facts);
         scene.turns();
         assert_eq!(
             video.state().facts.size,
-            EngineFact::Never,
+            EngineValue::Never,
             "{width} by {height}"
         );
     }

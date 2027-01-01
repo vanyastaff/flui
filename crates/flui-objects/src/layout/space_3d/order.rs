@@ -88,13 +88,13 @@ pub(super) enum Keep {
 
 /// A cut through what is drawn of a plane, along lines of the screen about the middle of the box.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct PlaneCut {
+pub(super) struct PlaneClip {
     /// Each is what lies on all of its sides.
     shapes: Vec<Lines>,
     keep: Keep,
 }
 
-impl PlaneCut {
+impl PlaneClip {
     fn new(sides: Lines, keep: Keep) -> Self {
         Self {
             shapes: vec![sides],
@@ -132,7 +132,7 @@ impl PlaneCut {
 pub(super) struct Part {
     /// Its place in the list.
     pub(super) plane: usize,
-    pub(super) cuts: Vec<PlaneCut>,
+    pub(super) cuts: Vec<PlaneClip>,
 }
 
 impl Part {
@@ -379,17 +379,17 @@ impl Piece {
     fn draw(self, order: &mut Vec<Part>) {
         let plane = self.plane;
         let hard =
-            (!self.sides.is_empty()).then(|| PlaneCut::new(self.sides.clone(), Keep::Inside));
+            (!self.sides.is_empty()).then(|| PlaneClip::new(self.sides.clone(), Keep::Inside));
         if self.over.is_empty() {
             let without = self
                 .without
-                .map(|sides| PlaneCut::new(sides, Keep::Outside));
+                .map(|sides| PlaneClip::new(sides, Keep::Outside));
             let cuts = hard.into_iter().chain(without).collect();
             order.push(Part { plane, cuts });
             return;
         }
         let near: Lines = self.over.iter().map(|(side, _)| *side).collect();
-        let smooth = PlaneCut::new(near.clone(), Keep::SmoothlyInside);
+        let smooth = PlaneClip::new(near.clone(), Keep::SmoothlyInside);
         let is_in = |outline: &Lines| {
             let mut corners = self.seen.shape.iter();
             corners.all(|&[x, y, _]| outline.iter().all(|side| side.at(x, y) > -SHARED))
@@ -405,15 +405,15 @@ impl Piece {
         sides.extend(near);
         let beside = outlines
             .iter()
-            .map(|sides| PlaneCut::new(sides.clone(), Keep::Outside));
+            .map(|sides| PlaneClip::new(sides.clone(), Keep::Outside));
         order.push(Part {
             plane,
-            cuts: [PlaneCut::new(sides, Keep::Inside)]
+            cuts: [PlaneClip::new(sides, Keep::Inside)]
                 .into_iter()
                 .chain(beside)
                 .collect(),
         });
-        let before = PlaneCut {
+        let before = PlaneClip {
             shapes: outlines,
             keep: Keep::Inside,
         };
@@ -781,7 +781,7 @@ mod tests {
         let parts = assert_is_right_everywhere(&pages);
         let drawn: Vec<_> = parts.iter().map(|part| part.plane).collect();
         assert_eq!(drawn, [1, 0, 1]);
-        let keeps: Vec<_> = parts[2].cuts.iter().map(PlaneCut::keep).collect();
+        let keeps: Vec<_> = parts[2].cuts.iter().map(PlaneClip::keep).collect();
         assert_eq!(keeps, [Keep::Inside, Keep::SmoothlyInside]);
     }
 

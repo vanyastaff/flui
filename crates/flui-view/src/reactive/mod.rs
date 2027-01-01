@@ -103,7 +103,7 @@ use crate::owner::BuildAdmission;
 
 mod computed;
 pub use computed::ComputeScope;
-use computed::{Compute, ComputedValues, Listed};
+use computed::{Compute, ComputedValues, PendingCompute};
 
 mod ledger;
 use ledger::{Ledger, MarkOutcome, SourceValue};
@@ -303,7 +303,7 @@ impl Inner {
 }
 
 /// What a released slot held: user code runs when either part is dropped.
-struct Retired {
+struct ReleasedSlot {
     value: Option<SourceValue>,
     compute: Option<Compute>,
 }
@@ -678,8 +678,8 @@ impl Reactive {
 
     /// Takes the source at `index` out of the ledger, its edges left as tombstones, and gives
     /// the slot back. Returns what it held, which the caller drops outside the graph borrow.
-    fn release_index(inner: &mut Inner, index: u32) -> Retired {
-        let retired = Retired {
+    fn release_index(inner: &mut Inner, index: u32) -> ReleasedSlot {
+        let retired = ReleasedSlot {
             value: inner.ledger.release(index),
             compute: inner.computed.release(index),
         };
@@ -695,7 +695,7 @@ impl Reactive {
     /// destructors run without a graph borrow, each under containment; after
     /// the first failure the rest are still destroyed and the first failure
     /// is the one resumed (ADR-0281 §3).
-    fn retire_released(values: impl IntoIterator<Item = Retired>) {
+    fn retire_released(values: impl IntoIterator<Item = ReleasedSlot>) {
         let mut first = FirstPanic::new();
         Self::retire_released_into(values, &mut first);
         raise_held(first);
@@ -703,7 +703,10 @@ impl Reactive {
 
     /// [`Self::retire_released`] for one batch of a larger release: `first`
     /// is the failure an earlier batch already caught, if any.
-    fn retire_released_into(values: impl IntoIterator<Item = Retired>, first: &mut FirstPanic) {
+    fn retire_released_into(
+        values: impl IntoIterator<Item = ReleasedSlot>,
+        first: &mut FirstPanic,
+    ) {
         for value in values {
             first.contain(|| drop(value.value));
             first.contain(|| drop(value.compute));
@@ -964,7 +967,7 @@ impl Reactive {
             // can ask for a new owned slot while it is retiring.
             inner.retiring.push(element);
             let mut released: SmallVec<[SignalSlot; 4]> = SmallVec::with_capacity(owned.len());
-            let mut values: SmallVec<[Retired; 4]> = SmallVec::with_capacity(owned.len());
+            let mut values: SmallVec<[ReleasedSlot; 4]> = SmallVec::with_capacity(owned.len());
             for index in owned {
                 let generation = inner
                     .generations
@@ -1369,12 +1372,12 @@ impl Reactive {
         let marked = inner.ledger.mark(index, fields);
         let listed = inner.computed.source_changed(index, fields, &inner.ledger);
         let fresh = match (marked, listed) {
-            (MarkOutcome::Unread, Listed::Nothing) => return (false, None),
-            (MarkOutcome::Pending { fresh: marked }, Listed::Pending { fresh: listed }) => {
+            (MarkOutcome::Unread, PendingCompute::Nothing) => return (false, None),
+            (MarkOutcome::Pending { fresh: marked }, PendingCompute::Pending { fresh: listed }) => {
                 marked || listed
             }
-            (MarkOutcome::Pending { fresh }, Listed::Nothing)
-            | (MarkOutcome::Unread, Listed::Pending { fresh }) => fresh,
+            (MarkOutcome::Pending { fresh }, PendingCompute::Nothing)
+            | (MarkOutcome::Unread, PendingCompute::Pending { fresh }) => fresh,
         };
         self.flags.marked.set(true);
         let admission = inner.admission.clone().map(|to| Admission { to, fresh });

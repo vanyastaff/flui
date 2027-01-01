@@ -2,7 +2,7 @@
 
 use super::{Ask, Page, answers, roboto};
 use crate::parley_text::line_ends::ROUNDED;
-use crate::parley_text::shape::{ParagraphLayout, ParagraphSpec, Purpose, RewidthOutcome};
+use crate::parley_text::shape::{ParagraphLayout, ParagraphSpec, Purpose, ReflowOutcome};
 use crate::text_layout::TextContext;
 use crate::typography::{FontWeight, SharedText, TextAlign, TextWrap};
 use flui_foundation::TextDirection;
@@ -87,7 +87,7 @@ fn compare(page: &mut Page, text: &str) -> (usize, usize) {
         );
         if let Some(held) = &mut held
             && held.move_to_box(spec.min_width, spec.max_width, spec.max_height)
-                != RewidthOutcome::Unknown
+                != ReflowOutcome::Unknown
         {
             held.place_read_lines();
             moved += 1;

@@ -14,7 +14,7 @@ use flui_platform::video::{
     HeldVideo, Length, Playing, Position, SeekTo, Speed, VideoCapability, VideoEngineState,
     VideoFailure, VideoRules, VideoSource, VideoState, Volume,
 };
-use flui_platform::{EngineFact, Unsupported};
+use flui_platform::{EngineValue, Unsupported};
 use flui_view::WriterSource;
 use flui_view::prelude::*;
 
@@ -28,7 +28,7 @@ pub use view::{VideoView, VideoViewState};
 /// It is made in `create_state` and kept in the state. Its facts are signals of that state: they are
 /// read in `build`, in the window the state is of, for as long as the state lives. Another state
 /// reads the same video by [`shared_with`](Self::shared_with); a [`VideoView`] shows it in any
-/// window as it is. A fact the player never tells is [`EngineFact::Never`]. Clones are the same
+/// window as it is. A fact the player never tells is [`EngineValue::Never`]. Clones are the same
 /// video.
 ///
 /// ```
@@ -92,10 +92,10 @@ struct Film {
 struct Facts {
     playing: Signal<Playing>,
     position: Signal<Position>,
-    length: Signal<EngineFact<Length>>,
-    size: Signal<EngineFact<Size<f64>>>,
-    buffered: Signal<EngineFact<Duration>>,
-    has_volume: Signal<EngineFact<bool>>,
+    length: Signal<EngineValue<Length>>,
+    size: Signal<EngineValue<Size<f64>>>,
+    buffered: Signal<EngineValue<Duration>>,
+    has_volume: Signal<EngineValue<bool>>,
     volume: Signal<Volume>,
     is_muted: Signal<bool>,
     speed: Signal<Speed>,
@@ -194,26 +194,26 @@ impl Video {
 
     /// How long it is.
     #[must_use]
-    pub fn length(&self) -> Signal<EngineFact<Length>> {
+    pub fn length(&self) -> Signal<EngineValue<Length>> {
         self.0.told.length
     }
 
     /// The size of its picture as it is shown, in the pixels of the film.
     #[must_use]
-    pub fn size(&self) -> Signal<EngineFact<Size<f64>>> {
+    pub fn size(&self) -> Signal<EngineValue<Size<f64>>> {
         self.0.told.size
     }
 
     /// How far from its beginning what the player has of it goes without a gap, from where it is.
     #[must_use]
-    pub fn buffered(&self) -> Signal<EngineFact<Duration>> {
+    pub fn buffered(&self) -> Signal<EngineValue<Duration>> {
         self.0.told.buffered
     }
 
     /// Whether [`set_volume`](Self::set_volume) does something: a browser on a phone may leave the
     /// volume to the keys of the phone.
     #[must_use]
-    pub fn has_volume(&self) -> Signal<EngineFact<bool>> {
+    pub fn has_volume(&self) -> Signal<EngineValue<bool>> {
         self.0.told.has_volume
     }
 

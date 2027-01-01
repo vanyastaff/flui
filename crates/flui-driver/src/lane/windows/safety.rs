@@ -239,14 +239,14 @@ impl Landing {
 
 /// What the lane itself holds down.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaneHolds {
+pub struct HeldInputs {
     /// The mouse buttons it pressed.
     pub buttons: ButtonBits,
     /// The keys it pressed, by virtual-key code, modifiers included.
     pub keys: Vec<u16>,
 }
 
-impl LaneHolds {
+impl HeldInputs {
     fn holds_modifier(&self, modifier: Modifier) -> bool {
         self.keys.iter().any(|&code| {
             Modifier::of(VirtualKey {
@@ -266,7 +266,7 @@ impl LaneHolds {
 pub fn check_event(
     desk: &Desk,
     landing: Option<&Landing>,
-    held: &LaneHolds,
+    held: &HeldInputs,
 ) -> Result<(), Refusal> {
     if !desk.input_desktop {
         return Err(Refusal::OffInputDesktop);

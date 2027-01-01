@@ -36,7 +36,7 @@ use crate::traits::{
 use crate::{RenderResult, RenderUpdateImpact};
 
 /// How the child of a box is seen in it.
-enum ChildLook {
+enum ChildPresentation {
     /// Where the layout placed it.
     InPlace,
     /// Through a matrix that leaves an area of it.
@@ -143,7 +143,7 @@ impl<T: Render> Mounted<T> {
     /// input regions.
     fn presents(&self, slot: usize, size: Size) -> bool {
         !self.is_awaiting_layout()
-            && !matches!(self.seen(size), ChildLook::Nowhere)
+            && !matches!(self.seen(size), ChildPresentation::Nowhere)
             && !self.is_only_drawn(slot)
             && self.visits(slot, size)
     }
@@ -168,13 +168,13 @@ impl<T: Render> Mounted<T> {
     }
 
     /// How the child is seen in a box of `size`.
-    fn seen(&self, size: Size) -> ChildLook {
+    fn seen(&self, size: Size) -> ChildPresentation {
         let Some(present) = T::HOOKS.present else {
-            return ChildLook::InPlace;
+            return ChildPresentation::InPlace;
         };
         match present(&self.shown(size)) {
-            Some(presented) if !presented.is_collapsed() => ChildLook::Under(presented),
-            _ => ChildLook::Nowhere,
+            Some(presented) if !presented.is_collapsed() => ChildPresentation::Under(presented),
+            _ => ChildPresentation::Nowhere,
         }
     }
 
@@ -208,13 +208,13 @@ impl<T: Render> Mounted<T> {
             return paint(&self.shown(size), ctx);
         }
         match self.seen(size) {
-            ChildLook::InPlace => ctx.paint_children_in_order(),
+            ChildPresentation::InPlace => ctx.paint_children_in_order(),
             // A matrix that is no move is in `paint_effects`.
-            ChildLook::Under(presented) => match presented.as_move() {
+            ChildPresentation::Under(presented) => match presented.as_move() {
                 Some(by) => ctx.paint_slot_at(0, self.child_place().origin() + by),
                 None => ctx.paint_children_in_order(),
             },
-            ChildLook::Nowhere => {}
+            ChildPresentation::Nowhere => {}
         }
     }
 
@@ -260,9 +260,9 @@ impl<T: Render> Mounted<T> {
         ctx: &mut BoxHitTestContext<'_, <T::Children as Children>::Arity, BoxParentData>,
     ) -> bool {
         let presented = match self.seen(size) {
-            ChildLook::Nowhere => return false,
-            ChildLook::Under(presented) if presented.is_hit_where_seen() => presented,
-            ChildLook::Under(_) | ChildLook::InPlace => {
+            ChildPresentation::Nowhere => return false,
+            ChildPresentation::Under(presented) if presented.is_hit_where_seen() => presented,
+            ChildPresentation::Under(_) | ChildPresentation::InPlace => {
                 let asks_each = T::HOOKS.only_drawn.is_some();
                 let runs = T::HOOKS
                     .in_runs
@@ -374,7 +374,7 @@ macro_rules! answers_of_both_protocols {
             if let Some(pose) = self.pose(size) {
                 pose.draw_on(&mut effects);
             }
-            if let ChildLook::Under(presented) = self.seen(size)
+            if let ChildPresentation::Under(presented) = self.seen(size)
                 && presented.as_move().is_none()
             {
                 effects.get_or_insert_with(|| PaintEffects::NONE).transform =

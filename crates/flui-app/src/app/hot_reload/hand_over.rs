@@ -112,7 +112,7 @@ pub(crate) fn hand(run: HandedRun) -> Result<(), LaunchError> {
 /// [`EntryFailure`]: the entry panicked, handed nothing over, or had its
 /// application refused.
 pub(crate) fn run_entry(entry: impl FnOnce()) -> Result<HandedRun, EntryFailure> {
-    let open = OpenHandOver::open();
+    let open = HandOverGuard::open();
     let mut panic = FirstPanic::new();
     let ran = panic.contain(entry);
     let handed = open.drain();
@@ -143,11 +143,11 @@ pub(crate) fn run_entry(entry: impl FnOnce()) -> Result<HandedRun, EntryFailure>
 
 /// The open hand-over: drained when the entry returns, and on any unwind
 /// that passes it.
-struct OpenHandOver {
+struct HandOverGuard {
     drained: bool,
 }
 
-impl OpenHandOver {
+impl HandOverGuard {
     fn open() -> Self {
         with_hand_over(|hand_over| {
             assert!(
@@ -166,7 +166,7 @@ impl OpenHandOver {
     }
 }
 
-impl Drop for OpenHandOver {
+impl Drop for HandOverGuard {
     fn drop(&mut self) {
         // Only an unwind out of the entry's own containment passes here; a
         // borrow it left held keeps the slot, which the next `open` refuses.

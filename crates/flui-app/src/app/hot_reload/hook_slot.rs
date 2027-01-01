@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use flui_foundation::panic::catch;
 
-use super::{HookLoan, contain, disable};
+use super::{HookCallOutcome, contain, disable};
 
 /// A hook an event loop built on its owner thread. Empty while a call has the hook lent out, and
 /// for good once a call panicked or the slot was [destroyed](Self::destroy).
@@ -37,16 +37,16 @@ impl<H: ?Sized> HookSlot<H> {
         &self,
         what: &'static str,
         call: impl FnOnce(&mut H) -> R,
-    ) -> HookLoan<R> {
+    ) -> HookCallOutcome<R> {
         let Some(mut hook) = self.0.borrow_mut().take() else {
-            return HookLoan::Absent;
+            return HookCallOutcome::Absent;
         };
         if let Ok(value) = catch(|| call(hook.as_mut())) {
             self.0.replace(Some(hook));
-            HookLoan::Returned(value)
+            HookCallOutcome::Returned(value)
         } else {
             disable(what, hook);
-            HookLoan::Panicked
+            HookCallOutcome::Panicked
         }
     }
 
@@ -75,12 +75,15 @@ mod tests {
         let slot: HookSlot<u32> = HookSlot::build(|| Some(Box::new(1)));
         let outer = slot.lend("outer", |hook| {
             *hook += 1;
-            matches!(slot.lend("inner", |hook| *hook += 10), HookLoan::Absent)
+            matches!(
+                slot.lend("inner", |hook| *hook += 10),
+                HookCallOutcome::Absent
+            )
         });
-        assert!(matches!(outer, HookLoan::Returned(true)));
+        assert!(matches!(outer, HookCallOutcome::Returned(true)));
         assert!(matches!(
             slot.lend("after", |hook| *hook),
-            HookLoan::Returned(2)
+            HookCallOutcome::Returned(2)
         ));
     }
 }

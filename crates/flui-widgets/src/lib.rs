@@ -318,8 +318,8 @@ pub use router::__derive;
 /// is to be panned and zoomed, take [`InteractiveViewer`]: this is for whoever draws the scene.
 pub mod scene {
     pub use crate::scroll::scene_gestures::{
-        DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
-        SceneRules, SceneStep, SceneStretch, TakenStep,
+        AppliedStep, DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading,
+        SceneRoute, SceneRules, SceneStep, SceneStretch,
     };
 }
 /// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the

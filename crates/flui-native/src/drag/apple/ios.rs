@@ -66,15 +66,15 @@ impl PartialEq for Over {
 }
 
 /// What a drop is read from.
-enum DropContents {
+enum DropPayload {
     /// The loads of a drag of another application.
-    Loaded(Rc<DropLoads>),
+    Loaded(Rc<DropLoader>),
     /// The source, where the drag began in a window of the application.
     Own(Rc<OwnDrag>),
 }
 
 /// The representations of a drop as they arrive, and UIKit's loads of them.
-struct DropLoads {
+struct DropLoader {
     arrivals: Arc<Arrivals>,
     loads: RefCell<Vec<Retained<NSProgress>>>,
 }
@@ -82,7 +82,7 @@ struct DropLoads {
 /// The iOS host's drops: the drags over its windows and what was dropped on them.
 #[derive(Default)]
 pub(crate) struct UIKitDrops {
-    drops: RefCell<Drops<Over, DropContents>>,
+    drops: RefCell<Drops<Over, DropPayload>>,
     reads: ArrivalReads,
 }
 
@@ -146,15 +146,15 @@ impl UIKitDrops {
         let loaded = own.is_none().then(|| {
             let items = over.session.items();
             let parts = parts_of(&formats, &types_of(&items));
-            let loaded = Rc::new(DropLoads {
+            let loaded = Rc::new(DropLoader {
                 arrivals: Arc::new(Arrivals::new(parts.iter().map(Vec::len))),
                 loads: RefCell::default(),
             });
             (loaded, parts, items)
         });
         let dropped = match (&own, &loaded) {
-            (Some(own), _) => DropContents::Own(Rc::clone(own)),
-            (None, Some((loaded, ..))) => DropContents::Loaded(Rc::clone(loaded)),
+            (Some(own), _) => DropPayload::Own(Rc::clone(own)),
+            (None, Some((loaded, ..))) => DropPayload::Loaded(Rc::clone(loaded)),
             (None, None) => return,
         };
         let performed = self.drops.borrow_mut().perform(over, at, dropped);
@@ -204,7 +204,7 @@ fn formats_of(session: &ProtocolObject<dyn UIDropSession>) -> Vec<TransferFormat
     )
 }
 
-impl DropLoads {
+impl DropLoader {
     fn load(&self, parts: &[Vec<Part>], items: &NSArray<UIDragItem>) {
         for (index, parts) in parts.iter().enumerate() {
             for (part, (item, name)) in parts.iter().enumerate() {
@@ -252,7 +252,7 @@ impl DropLoads {
 }
 
 /// The host may go with a drop nobody concluded.
-impl Drop for DropLoads {
+impl Drop for DropLoader {
     fn drop(&mut self) {
         self.conclude();
     }
@@ -285,14 +285,14 @@ impl DragTransport for UIKitDrops {
     ) -> TransferRequest {
         let now = Instant::now();
         let read = match self.drops.borrow().source(id, representation) {
-            Ok((DropContents::Loaded(loaded), format)) => Ok(ArrivalRead {
+            Ok((DropPayload::Loaded(loaded), format)) => Ok(ArrivalRead {
                 arrivals: Arc::clone(&loaded.arrivals),
                 index: usize::from(representation.0),
                 format: format.clone(),
                 limits,
                 deadline: now + TRANSFER_TIMEOUT,
             }),
-            Ok((DropContents::Own(own), _)) => Err(Rc::clone(own)),
+            Ok((DropPayload::Own(own), _)) => Err(Rc::clone(own)),
             Err(error) => return TransferRequest::ready(Err(error)),
         };
         let read = match read {
@@ -315,13 +315,13 @@ impl DragTransport for UIKitDrops {
     /// application is told now.
     fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let dropped = self.drops.borrow_mut().conclude(id);
-        if let Some(DropContents::Loaded(loaded)) = &dropped {
+        if let Some(DropPayload::Loaded(loaded)) = &dropped {
             loaded.conclude();
         }
         let mut after = After::default();
         self.reads.0.lock().retire(id, &mut after);
         reads::run(&self.reads, after);
-        if let Some(DropContents::Own(own)) = dropped {
+        if let Some(DropPayload::Own(own)) = dropped {
             own.concluded(conclusion);
         }
     }

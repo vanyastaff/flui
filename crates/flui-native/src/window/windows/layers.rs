@@ -302,7 +302,7 @@ struct Stage {
     views: IDCompositionVisual,
     /// The window's hold on the tree: it shows nothing of it once this is released.
     shown: Option<ShownView>,
-    held: Vec<HeldView>,
+    held: Vec<LayeredView>,
     /// The views that stand, back to front.
     standing: Vec<NativeViewId>,
     /// What is under each view, from the first one on.
@@ -315,7 +315,7 @@ struct ShownView {
     chain: IDCompositionVisual,
 }
 
-struct HeldView {
+struct LayeredView {
     id: NativeViewId,
     /// In device pixels, cut to what the frame shows of the view.
     cut: IDCompositionVisual,
@@ -432,7 +432,7 @@ impl Stage {
             placed.AddVisual(&stretch, false, None)?;
             placed.AddVisual(&container.visual(), true, &stretch)?;
             cut.AddVisual(&placed, false, None)?;
-            let held = HeldView {
+            let held = LayeredView {
                 id,
                 cut,
                 placed,
@@ -497,12 +497,12 @@ impl Stage {
         Ok(())
     }
 
-    fn held(&self, id: NativeViewId) -> Option<&HeldView> {
+    fn held(&self, id: NativeViewId) -> Option<&LayeredView> {
         self.held.iter().find(|held| held.id == id)
     }
 }
 
-impl HeldView {
+impl LayeredView {
     fn lay_on(&self, backing: &Backing) -> windows::core::Result<()> {
         // SAFETY: calls on a visual and a surface of one device.
         unsafe {

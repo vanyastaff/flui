@@ -16,7 +16,7 @@ use flui_platform::testing::{PageCall, ScriptedEngine};
 use flui_platform::web_page::{
     GoingBy, Loading, PageEngine, PageStep, PageTarget, WebPageCapability, WebPageRules, WebPages,
 };
-use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_widgets::prelude::*;
@@ -86,9 +86,9 @@ impl StatelessView for Title {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         self.1.titles.set(self.1.titles.get() + 1);
         Text::new(match self.0.title().get(ctx) {
-            EngineFact::Is(title) => format!("Title: {title}"),
-            EngineFact::NotYet => "Title: none yet".to_owned(),
-            EngineFact::Never => "Title: never".to_owned(),
+            EngineValue::Is(title) => format!("Title: {title}"),
+            EngineValue::NotYet => "Title: none yet".to_owned(),
+            EngineValue::Never => "Title: never".to_owned(),
         })
     }
 }
@@ -482,7 +482,7 @@ impl ViewState<Opens> for () {
 #[derive(Clone, StatefulView)]
 struct ShowsWhatIsThere {
     page: WebPage,
-    titles: Rc<RefCell<Vec<EngineFact<Rc<str>>>>>,
+    titles: Rc<RefCell<Vec<EngineValue<Rc<str>>>>>,
 }
 
 impl StatefulView for ShowsWhatIsThere {
@@ -542,7 +542,7 @@ fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     assert_eq!(engine.pages().len(), 1);
     assert_eq!(
         titles.borrow().last(),
-        Some(&EngineFact::Is("/help".into()))
+        Some(&EngineValue::Is("/help".into()))
     );
 
     let first = host.primary_window();
@@ -554,7 +554,7 @@ fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     frames(&mut host);
     assert_eq!(
         titles.borrow().last(),
-        Some(&EngineFact::Is("/guide".into()))
+        Some(&EngineValue::Is("/guide".into()))
     );
 }
 

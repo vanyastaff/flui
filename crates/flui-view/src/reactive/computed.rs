@@ -105,7 +105,7 @@ pub(super) struct ComputedValues {
 
 /// What a change of a source left to the next fan-out.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Listed {
+pub(super) enum PendingCompute {
     /// No element reads what depends on the source.
     Nothing,
     /// A computed value waits. `fresh`: none did before.
@@ -162,7 +162,7 @@ impl ComputedValues {
         index: u32,
         fields: FieldSet,
         ledger: &Ledger,
-    ) -> Listed {
+    ) -> PendingCompute {
         let listed_before = self.listed.len();
         let mut behind: SmallVec<[u32; 8]> = SmallVec::new();
         self.mark_readers(index, Some(fields), &mut behind, ledger);
@@ -170,9 +170,9 @@ impl ComputedValues {
             self.mark_readers(node, None, &mut behind, ledger);
         }
         if self.listed.len() == listed_before {
-            Listed::Nothing
+            PendingCompute::Nothing
         } else {
-            Listed::Pending {
+            PendingCompute::Pending {
                 fresh: listed_before == 0,
             }
         }

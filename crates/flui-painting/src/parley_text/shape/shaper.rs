@@ -25,7 +25,7 @@ use super::shifted::SpanShift;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
 use super::style_properties::{Strut, adjusted_weight, locale, properties};
 use super::validity::{validate_items, validate_lines};
-use super::widths::RewidthOutcome;
+use super::widths::ReflowOutcome;
 use super::{NoBrush, ParagraphLayout, ParagraphSpec, ShapedSpan, ShapingBuffers};
 use crate::display_list::ShapedFamily;
 use crate::parley_text::breaks::{BreakHints, Breaks};
@@ -148,8 +148,8 @@ impl TextContext {
                     && !matches!(held, CacheLookup::Paragraph(_)) =>
             {
                 match label.move_to_box(min_width, max_width, paragraph.max_height) {
-                    RewidthOutcome::Nothing => return Ok(label),
-                    RewidthOutcome::Lines => {
+                    ReflowOutcome::Nothing => return Ok(label),
+                    ReflowOutcome::Lines => {
                         self.shape_cache.offer(
                             slots,
                             paragraph,
@@ -158,7 +158,7 @@ impl TextContext {
                         );
                         return Ok(label);
                     }
-                    RewidthOutcome::Unknown => {}
+                    ReflowOutcome::Unknown => {}
                 }
                 Some(ReusableShaping::Shaping(label))
             }
@@ -176,16 +176,16 @@ impl TextContext {
             (Start::Spans { .. }, CacheLookup::InAnotherBox(mut kept)) => {
                 match kept.move_to_box(min_width, max_width, paragraph.max_height) {
                     // The cache holds these lines as they are.
-                    RewidthOutcome::Nothing => return Ok(kept),
-                    RewidthOutcome::Lines => {
+                    ReflowOutcome::Nothing => return Ok(kept),
+                    ReflowOutcome::Lines => {
                         self.shape_cache
                             .offer(slots, paragraph, ParagraphOrigin::Moved, &mut kept);
                         return Ok(kept);
                     }
-                    RewidthOutcome::Unknown if kept.is_label() => {
+                    ReflowOutcome::Unknown if kept.is_label() => {
                         (Start::AGAIN, ParagraphOrigin::ShapedAgain)
                     }
-                    RewidthOutcome::Unknown => (Start::Lines(kept), ParagraphOrigin::Moved),
+                    ReflowOutcome::Unknown => (Start::Lines(kept), ParagraphOrigin::Moved),
                 }
             }
             // Its letters are shaped alone.

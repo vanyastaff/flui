@@ -13,7 +13,7 @@ use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
 use flui_foundation::inspect::{Link, SharedObject, SnapshotNode, SnapshotQuery, snapshot};
-use flui_foundation::testing::seam::{Kept, Names, Record};
+use flui_foundation::testing::seam::{Names, NodeDetails, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::{FragmentShader, Image, ImageContent};
 use flui_painting::scene3d::SurfaceContent;
@@ -32,7 +32,7 @@ pub const OWED_FACTS: &[&str] = &["needs_layout", "needs_paint", "needs_build"];
 /// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
 /// but a picture's fingerprint, which holds across one build only and whose commands the
 /// record prints in full.
-pub const LAYER: Kept<'static> = Kept::kind().fields(Names::Except(&["content"]));
+pub const LAYER: NodeDetails<'static> = NodeDetails::kind().fields(Names::Except(&["content"]));
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
 /// a line a node, indented by its depth.
@@ -43,7 +43,7 @@ pub const LAYER: Kept<'static> = Kept::kind().fields(Names::Except(&["content"])
 pub fn configuration(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().fields(Names::All));
+    record.tree(0, &tree, NodeDetails::kind().fields(Names::All));
     record.finish()
 }
 
@@ -55,7 +55,11 @@ pub fn configuration(owner: &PipelineOwner) -> String {
 pub fn layout(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().facts(Names::Except(OWED_FACTS)));
+    record.tree(
+        0,
+        &tree,
+        NodeDetails::kind().facts(Names::Except(OWED_FACTS)),
+    );
     record.finish()
 }
 
@@ -70,7 +74,7 @@ pub fn semantics(owner: &PipelineOwner) -> Option<String> {
     record.tree(
         0,
         semantics.tree(),
-        Kept::kind().fields(Names::All).facts(Names::All),
+        NodeDetails::kind().fields(Names::All).facts(Names::All),
     );
     Some(record.finish())
 }

@@ -316,7 +316,7 @@ enum ManagerBinding {
 /// flipped, and the first-focus requests the move may fulfil. Both run user
 /// code, so they run last, in one recovery round.
 #[must_use = "a move owes its listeners and its first-focus requests"]
-struct AdoptionDebt {
+struct PendingAdoption {
     node: Rc<FocusNode>,
     parent: Rc<FocusNode>,
     /// Whether the old ancestors let descendant focus reach the node; `None`
@@ -326,7 +326,7 @@ struct AdoptionDebt {
     focused: bool,
 }
 
-impl AdoptionDebt {
+impl PendingAdoption {
     fn settle(self) {
         let Self {
             node,
@@ -2054,12 +2054,12 @@ impl FocusNode {
 
     /// Move `node` below this node, or attach it when it has no parent. Returns
     /// the pre-callback [`FocusAttachment`] alongside what a move still owes
-    /// (see [`AdoptionDebt`]), so callers never re-read the node's generation after
+    /// (see [`PendingAdoption`]), so callers never re-read the node's generation after
     /// user focus listeners run.
     fn adopt_node_internal(
         self: &Rc<Self>,
         node: &Rc<FocusNode>,
-    ) -> Result<(FocusAttachment, Option<AdoptionDebt>), FocusTreeError> {
+    ) -> Result<(FocusAttachment, Option<PendingAdoption>), FocusTreeError> {
         self.validate_edge(node)?;
         if let Some(parent) = node.parent() {
             if Rc::ptr_eq(&parent, self) {
@@ -2067,7 +2067,7 @@ impl FocusNode {
                 let attachment = FocusAttachment::current(node);
                 return Ok((
                     attachment,
-                    Some(AdoptionDebt {
+                    Some(PendingAdoption {
                         node: Rc::clone(node),
                         parent: Rc::clone(self),
                         reached: None,
@@ -2107,7 +2107,7 @@ impl FocusNode {
 
             return Ok((
                 attachment,
-                Some(AdoptionDebt {
+                Some(PendingAdoption {
                     node: Rc::clone(node),
                     parent: Rc::clone(self),
                     reached: Some(reached),

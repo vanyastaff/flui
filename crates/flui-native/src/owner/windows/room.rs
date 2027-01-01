@@ -39,10 +39,10 @@ use crate::owner::frame_pace::FramePace;
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
 #[derive(Debug, Default)]
-pub(crate) struct SwapChainRoom(CrossThreadMutex<KeptRoom>);
+pub(crate) struct SwapChainRoom(CrossThreadMutex<SwapChainState>);
 
 #[derive(Debug, Default)]
-struct KeptRoom {
+struct SwapChainState {
     /// The chain's signal; `None` while there is no chain, or one that gives
     /// none, whose room nobody waits for.
     signal: Option<Arc<OwnedHandle>>,
@@ -113,14 +113,14 @@ impl SwapChainRoom {
         }
         let mut count = std::mem::take(&mut kept.count);
         count.on_chain_replaced();
-        *kept = KeptRoom {
+        *kept = SwapChainState {
             signal: signal.map(Arc::new),
             latency,
             count,
             display_refreshed: kept.display_refreshed,
             period: kept.period,
             before_size: kept.before_size,
-            ..KeptRoom::default()
+            ..SwapChainState::default()
         };
     }
 
@@ -129,7 +129,7 @@ impl SwapChainRoom {
     pub(crate) fn on_present(&self, frame: Option<FrameStamp>) {
         let now = Instant::now();
         let mut kept = self.0.lock();
-        let KeptRoom { signal, count, .. } = &mut *kept;
+        let SwapChainState { signal, count, .. } = &mut *kept;
         // A signal the system refuses is given up by the next frame's look at it.
         count.on_present(frame, now, || {
             signal
@@ -273,7 +273,7 @@ impl SwapChainRoom {
         asked: impl FnOnce(&mut CountedRoom, u32, &mut dyn FnMut() -> bool) -> T,
     ) -> Option<T> {
         let mut kept = self.0.lock();
-        let KeptRoom {
+        let SwapChainState {
             signal,
             latency,
             count,

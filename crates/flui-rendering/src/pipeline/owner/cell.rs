@@ -90,7 +90,7 @@ struct PipelineSlot {
 
 /// A render object lent out of its slot with no borrow of the cell held. Dropping it, a panic of
 /// the borrower included, puts the object back and applies `impact`.
-struct LentObject<'a> {
+struct RenderObjectLease<'a> {
     cell: &'a PipelineCell,
     id: flui_foundation::RenderId,
     /// `None` once the object is back, or taken by who puts it back.
@@ -98,7 +98,7 @@ struct LentObject<'a> {
     impact: crate::RenderUpdateImpact,
 }
 
-impl LentObject<'_> {
+impl RenderObjectLease<'_> {
     fn object(&mut self) -> &mut dyn std::any::Any {
         self.object
             .as_mut()
@@ -107,7 +107,7 @@ impl LentObject<'_> {
     }
 }
 
-impl Drop for LentObject<'_> {
+impl Drop for RenderObjectLease<'_> {
     fn drop(&mut self) {
         let Some(object) = self.object.take() else {
             return;
@@ -358,7 +358,7 @@ impl PipelineCell {
         type_id: std::any::TypeId,
         update: &mut dyn FnMut(&mut dyn std::any::Any) -> crate::RenderUpdateImpact,
     ) -> Option<crate::RenderUpdateImpact> {
-        let mut lent = LentObject {
+        let mut lent = RenderObjectLease {
             cell: self,
             id,
             object: Some(self.check_out(id, type_id)?),
@@ -440,7 +440,7 @@ impl PipelineCell {
         let Some(object) = self.check_out(id, type_id) else {
             return self.remove_render_object(id);
         };
-        let mut lent = LentObject {
+        let mut lent = RenderObjectLease {
             cell: self,
             id,
             object: Some(object),

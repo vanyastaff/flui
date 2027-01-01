@@ -59,7 +59,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use self::expansion::Expansion;
-use self::retired::{HeldValue, RetiredModelValues};
+use self::retired::{RetiredModelValues, RetiringValue};
 pub use self::roster::TreeRowExtent;
 use self::roster::{Roster, Row};
 use crate::Directionality;
@@ -387,7 +387,7 @@ struct Model<N> {
 
 /// What a walk of the source produced.
 struct Walk<N: 'static> {
-    rows: HeldValue<Vec<Row<N>>>,
+    rows: RetiringValue<Vec<Row<N>>>,
     /// The rows of the nodes that start expanded and nothing was decided for, in walk order.
     starting: Vec<usize>,
 }

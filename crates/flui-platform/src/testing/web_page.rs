@@ -14,7 +14,7 @@ use crate::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
     PageFacts, PageStep, PageTarget, WebContent, WebPageEngine,
 };
-use crate::{EngineFact, Unsupported};
+use crate::{EngineValue, Unsupported};
 
 /// What a [`ScriptedPage`] was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,13 +254,13 @@ impl ScriptedPage {
         let mut facts = PageFacts::never();
         if !self.0.engine.is_blind.get() {
             let (history, at) = (self.0.history.borrow(), self.0.at.get());
-            facts.shown = EngineFact::Is(history[at].clone());
-            facts.title = EngineFact::Is(match &history[at] {
+            facts.shown = EngineValue::Is(history[at].clone());
+            facts.title = EngineValue::Is(match &history[at] {
                 WebContent::Address(address) => address.path_and_query().into(),
                 WebContent::Text => "".into(),
             });
-            facts.can_go_back = EngineFact::Is(at > 0);
-            facts.can_go_forward = EngineFact::Is(at + 1 < history.len());
+            facts.can_go_back = EngineValue::Is(at > 0);
+            facts.can_go_forward = EngineValue::Is(at + 1 < history.len());
         }
         self.0.end.facts(facts);
         self.0.end.ended(navigation, NavigationEnd::Finished);

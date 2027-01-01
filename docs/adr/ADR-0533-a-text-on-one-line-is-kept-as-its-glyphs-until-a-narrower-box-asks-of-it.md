@@ -78,7 +78,7 @@ layout. What breaks lines (`LineEnds`, `StableWidths`, `Cutting`, `move_to_box`)
 layout, and has one answer for a label: its line fits every box as wide as its advance, and any box where
 the text does not wrap. Where an alignment places the line, `line_start` computes it from the box's
 width and the line's, so another box moves a label without a breaking. What was placed and painted of it
-goes with that move (`RewidthOutcome::Lines`), and its ink is not kept in the shaping, which stands for each box.
+goes with that move (`ReflowOutcome::Lines`), and its ink is not kept in the shaping, which stands for each box.
 
 §3. **A label is made where the text stands, and once.** A painter's committed layout makes it
 (`Purpose::Commit`), out of a shaping that nothing else holds; a measurement never does, so a text

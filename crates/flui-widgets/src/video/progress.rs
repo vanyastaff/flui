@@ -108,7 +108,7 @@ impl fmt::Debug for VideoProgressState {
 /// What the bar shows, and the wait for its next picture.
 struct Bar {
     course: Cell<Option<Course>>,
-    drawn: Cell<DrawnShares>,
+    drawn: Cell<ProgressFractions>,
     /// The width of the bar in pixels of the display, as it was painted.
     width: Cell<f64>,
     is_painted: Cell<bool>,
@@ -130,7 +130,7 @@ struct Course {
 
 /// The shares of the whole that a picture shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct DrawnShares {
+struct ProgressFractions {
     played: f64,
     there: f64,
     /// The share means something: the video is neither unknown nor without an end.
@@ -143,7 +143,7 @@ fn pixels(share: f64, width: f64) -> f64 {
     (share * width + 1e-4).floor().min(width)
 }
 
-impl DrawnShares {
+impl ProgressFractions {
     /// The pixels of a bar of `width`, and the percent a reader says: where they are the same, the
     /// picture is.
     fn look(self, width: f64) -> (f64, f64, Option<f64>) {
@@ -165,14 +165,14 @@ impl Course {
         })
     }
 
-    fn at(&self, now: Instant) -> DrawnShares {
+    fn at(&self, now: Instant) -> ProgressFractions {
         let share = |time: Duration| match self.length {
             Length::Live => 1.0,
             Length::Whole(whole) if whole.is_zero() => 0.0,
             Length::Whole(whole) => (time.as_secs_f64() / whole.as_secs_f64()).min(1.0),
         };
         let played = share(self.position.at(now));
-        DrawnShares {
+        ProgressFractions {
             played,
             there: share(self.buffered).max(played),
             has_end: matches!(self.length, Length::Whole(_)),
@@ -275,7 +275,7 @@ impl Bar {
         let Some(clock) = &self.clock else { return };
         let (now, width) = (clock.now(), self.width.get());
         let course = self.course.get();
-        let drawn = course.map_or_else(DrawnShares::default, |course| course.at(now));
+        let drawn = course.map_or_else(ProgressFractions::default, |course| course.at(now));
         self.drawn.set(drawn);
         if !self.is_painted.get() || !self.is_window_seen.get() || width < 1.0 {
             return;

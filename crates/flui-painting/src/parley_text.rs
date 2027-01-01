@@ -46,7 +46,7 @@ pub use inline_box::InlineBoxSpec;
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{
     ClusterSite, DecoratedStretch, DecorationMetrics, LineBand, LinePlacement, NoBrush,
-    PreparedStyles, Purpose, ReusableShaping, RewidthOutcome, ShapingBuffers,
+    PreparedStyles, Purpose, ReflowOutcome, ReusableShaping, ShapingBuffers,
 };
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;

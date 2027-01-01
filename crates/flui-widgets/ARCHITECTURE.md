@@ -3612,7 +3612,7 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   `Drop` that panics finds the expansion, the roster and its edit number
   already in step, and the first panic resumes after every release. A value
   the model may still hand on (the rows and levels of a walk, a copy of the
-  rows, the node of a new animation) is held (`HeldValue`), so a panic that unwinds
+  rows, the node of a new animation) is held (`RetiringValue`), so a panic that unwinds
   past it keeps it for that release and drops it nowhere else. A walk clones
   no node: it tells the nodes it met apart by their hash and their rows.
 - **Settling happens in `build`.** A clock that settles schedules a rebuild,

@@ -288,7 +288,7 @@ impl Payload for SpatialPlacement {}
 pub(crate) use private::StoredPayload;
 
 mod private {
-    use flui_foundation::reached::ReachedMark;
+    use flui_foundation::reached::ReachedFlag;
 
     use super::super::recorded::{MarkedKind, RecordedPayload};
 
@@ -364,8 +364,8 @@ mod private {
         ($($kind:ident => $entry:ident),* $(,)?) => {
             $(impl MarkedKind for $kind {
                 #[inline]
-                fn mark() -> &'static ReachedMark {
-                    static RECORDED: ReachedMark = ReachedMark::new();
+                fn mark() -> &'static ReachedFlag {
+                    static RECORDED: ReachedFlag = ReachedFlag::new();
                     &RECORDED
                 }
             }

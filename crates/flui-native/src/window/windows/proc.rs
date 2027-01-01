@@ -53,7 +53,7 @@ use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
 use super::set::{WindowSet, restore_rectangle};
-use super::standing::{InputNotice, Keyboard, Standing};
+use super::standing::{InputChange, Keyboard, Standing};
 use super::visibility::Visibility;
 
 use crate::input::view_routes::Route;
@@ -436,7 +436,7 @@ impl WindowContext {
     /// it: the desktop's clip before anything that can run user code. The hooks
     /// go before the rest of that end, whose callbacks may bring the window
     /// back to the front and tell them so.
-    fn stand(&self, hwnd: HWND, told: InputNotice) {
+    fn stand(&self, hwnd: HWND, told: InputChange) {
         // SAFETY: a plain query with no arguments.
         let front = unsafe { GetForegroundWindow() };
         // None is in front on a desktop that takes no input, and for a moment
@@ -1700,7 +1700,7 @@ impl WindowProc {
                 WM_ACTIVATE => {
                     let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, InputNotice::Active(active));
+                        ctx.stand(hwnd, InputChange::Active(active));
                         ctx.keep_the_views_keyboard(hwnd);
                     }
                     let answer = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1713,21 +1713,21 @@ impl WindowProc {
                 // The default procedure draws the title as it says.
                 WM_NCACTIVATE => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, InputNotice::Title);
+                        ctx.stand(hwnd, InputChange::Title);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
                 WM_SETFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, InputNotice::Focus(true));
+                        ctx.stand(hwnd, InputChange::Focus(true));
                     }
                     LRESULT(0)
                 }
 
                 WM_KILLFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, InputNotice::Focus(false));
+                        ctx.stand(hwnd, InputChange::Focus(false));
                     }
                     LRESULT(0)
                 }

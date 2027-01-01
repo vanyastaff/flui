@@ -20,7 +20,7 @@ use super::controller::{RouteFrom, SceneController, SceneGuide, SceneMove};
 use super::input::{PanAxis, PanIntent, ZoomIntent};
 use super::leaf::{ContactlessInput, GestureTracking, SceneLeaf};
 use super::readings::Readings;
-use super::rules::{SceneReading, SceneRules, SceneStep, TakenStep};
+use super::rules::{AppliedStep, SceneReading, SceneRules, SceneStep};
 use super::run::{SceneRun, Trip};
 use super::stretch::{SceneStretch, Travel};
 use super::{KEY_STEP, OnSceneEvent, PAGE_FRACTION, SceneGestures, SceneInput};
@@ -181,7 +181,7 @@ impl<R: SceneRules> MountedScene<R> {
     }
 
     /// Where `step` leads from the place inside the bounds, as the rules take it.
-    pub(super) fn after(&self, step: SceneStep) -> Option<TakenStep<R::Place>> {
+    pub(super) fn after(&self, step: SceneStep) -> Option<AppliedStep<R::Place>> {
         let view = self.view()?;
         self.rules().after(self.base(), step, view)
     }

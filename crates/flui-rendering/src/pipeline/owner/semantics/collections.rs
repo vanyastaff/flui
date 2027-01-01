@@ -50,8 +50,8 @@ pub(super) struct Membership {
 }
 
 impl Membership {
-    fn found(&self) -> SubtreeFindings {
-        SubtreeFindings {
+    fn found(&self) -> SubtreeSummary {
+        SubtreeSummary {
             any: true,
             withholds: self.withholds,
         }
@@ -105,7 +105,7 @@ pub(super) fn reconcile_collections(
 
 /// What the nodes above one learn from its subtree.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct SubtreeFindings {
+struct SubtreeSummary {
     /// Something in it has a place, or is a set or a table.
     any: bool,
     /// A member in it belongs to none of the sets above it.
@@ -122,7 +122,7 @@ impl Reconciliation<'_> {
         &mut self,
         node: &mut BuiltSemanticsNode<'_>,
         nearest: Option<&Rc<NearestCollections>>,
-    ) -> Result<SubtreeFindings, CollectionsChanged> {
+    ) -> Result<SubtreeSummary, CollectionsChanged> {
         ensure_stack(|| {
             let above = nearest.map_or_default(|nearest| **nearest);
             // A position is held to its own set's size only: a node that
@@ -136,7 +136,7 @@ impl Reconciliation<'_> {
                 is_member && member_matches(node.config.index_origin(), above.set.as_ref());
             let effective_size = own_set_size
                 .or_else(|| above.set.filter(|_| member_of_nearest).map(|set| set.size));
-            let mut found = SubtreeFindings {
+            let mut found = SubtreeSummary {
                 any: has_place(&node.config),
                 withholds: is_member && !member_of_nearest,
             };
@@ -232,9 +232,9 @@ impl Reconciliation<'_> {
         &mut self,
         membership: Option<&Membership>,
         nearest: Option<&Rc<NearestCollections>>,
-    ) -> Result<SubtreeFindings, CollectionsChanged> {
+    ) -> Result<SubtreeSummary, CollectionsChanged> {
         let Some(membership) = membership else {
-            return Ok(SubtreeFindings::default());
+            return Ok(SubtreeSummary::default());
         };
         if membership.nearest.as_ref() != nearest {
             return Err(CollectionsChanged);

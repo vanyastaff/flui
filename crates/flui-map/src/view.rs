@@ -30,7 +30,7 @@ use flui_sdk::widgets::{
 use crate::clusters::{BuildCluster, ClusterPins, MapCluster, MapClusters};
 use crate::geo::{GeoPoint, World};
 use crate::loader::Services;
-use crate::map::{Map, ViewFacts};
+use crate::map::{Map, MoveContext};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
 use crate::shapes::{MapGeometry, MapShape, OverPainter};
@@ -349,7 +349,7 @@ impl MapSizer {
             zooms: view.source.tiles().zooms(),
             view: size,
         };
-        let seen = ViewFacts {
+        let seen = MoveContext {
             rules,
             is_still: self.is_still,
         };

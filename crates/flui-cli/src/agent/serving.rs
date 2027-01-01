@@ -157,7 +157,7 @@ enum Turn {
 
 /// A call on its way to whoever makes it.
 #[derive(Debug, Default)]
-struct CallInTransit {
+struct InFlightCall {
     turn: OnceLock<Turn>,
     /// Raised once nobody waits for a call that was begun.
     interrupt: Interrupt,
@@ -171,7 +171,7 @@ pub(super) struct PendingReply {
     at_the_end: &'static str,
     /// Whether the call does the same twice, so one that may have run is asked again.
     repeats: bool,
-    handed: Arc<CallInTransit>,
+    handed: Arc<InFlightCall>,
     /// When its client withdrew it.
     withdrawn: Option<Instant>,
 }
@@ -246,7 +246,7 @@ impl Drop for PendingReply {
 #[derive(Debug)]
 pub(super) struct Answering {
     answer: Sender<Answer>,
-    handed: Arc<CallInTransit>,
+    handed: Arc<InFlightCall>,
     /// The endpoint's, which waits for the answer among its clients.
     endpoint: Thread,
 }
@@ -255,7 +255,7 @@ pub(super) struct Answering {
 /// `at_the_end` when the endpoint ends first. Called on the endpoint's thread.
 pub(super) fn handed_on(at_the_end: &'static str, repeats: bool) -> (Answering, PendingReply) {
     let (answer, answered) = mpsc::channel();
-    let handed = Arc::new(CallInTransit::default());
+    let handed = Arc::new(InFlightCall::default());
     (
         Answering {
             answer,

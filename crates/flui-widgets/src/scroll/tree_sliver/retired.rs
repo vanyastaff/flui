@@ -27,8 +27,8 @@ impl RetiredModelValues {
 
     /// `value`, kept when it is dropped: by a panic that unwinds past it, or at the end of its
     /// scope.
-    pub(super) fn hold<T: Any>(&self, value: T) -> HeldValue<T> {
-        HeldValue {
+    pub(super) fn hold<T: Any>(&self, value: T) -> RetiringValue<T> {
+        RetiringValue {
             value: Some(value),
             retired: self.clone(),
         }
@@ -59,12 +59,12 @@ impl Drop for Release {
 }
 
 /// A value its [`RetiredModelValues`] keeps when it is dropped (see [`RetiredModelValues::hold`]).
-pub(super) struct HeldValue<T: Any> {
+pub(super) struct RetiringValue<T: Any> {
     value: Option<T>,
     retired: RetiredModelValues,
 }
 
-impl<T: Any> HeldValue<T> {
+impl<T: Any> RetiringValue<T> {
     /// The value, no longer held.
     pub(super) fn take(mut self) -> T {
         self.value
@@ -73,7 +73,7 @@ impl<T: Any> HeldValue<T> {
     }
 }
 
-impl<T: Any> Deref for HeldValue<T> {
+impl<T: Any> Deref for RetiringValue<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -83,7 +83,7 @@ impl<T: Any> Deref for HeldValue<T> {
     }
 }
 
-impl<T: Any> DerefMut for HeldValue<T> {
+impl<T: Any> DerefMut for RetiringValue<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.value
             .as_mut()
@@ -91,7 +91,7 @@ impl<T: Any> DerefMut for HeldValue<T> {
     }
 }
 
-impl<T: Any> Drop for HeldValue<T> {
+impl<T: Any> Drop for RetiringValue<T> {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
             self.retired.keep(value);

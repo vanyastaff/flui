@@ -14,7 +14,7 @@ use flui_driver::lane::windows::contacts::{Contacts, Frame, Phase, PointerKind};
 use flui_driver::lane::windows::held::{HeldButtons, HeldKeys, KeyInput, Keystroke, MASK};
 use flui_driver::lane::windows::keys::{self, KeyName, Modifier, TextStroke, VirtualKey};
 use flui_driver::lane::windows::roles::{self, ControlType, ROLES, RoleFlags};
-use flui_driver::lane::windows::safety::{self, Desk, Landing, LaneHolds, Refusal, check_event};
+use flui_driver::lane::windows::safety::{self, Desk, HeldInputs, Landing, Refusal, check_event};
 use flui_driver::lane::windows::screen;
 use flui_driver::lane::windows::send_input::KeyboardEvent;
 use flui_driver::lane::{ActingInput, DeliveryCount, SendFailure, release_outcome, windows};
@@ -251,16 +251,16 @@ fn on_target() -> Landing {
 
 #[test]
 fn each_safety_rule_refuses_with_its_code() {
-    let held_shift = LaneHolds {
+    let held_shift = HeldInputs {
         keys: vec![keys::SHIFT.code],
-        ..LaneHolds::default()
+        ..HeldInputs::default()
     };
     /// A row: its name, the desktop, where the event lands, what the lane holds, the refusal.
     type Row = (
         &'static str,
         Desk,
         Option<Landing>,
-        LaneHolds,
+        HeldInputs,
         Option<Refusal>,
     );
     let rows: Vec<Row> = vec![
@@ -268,7 +268,7 @@ fn each_safety_rule_refuses_with_its_code() {
             "a quiet desktop",
             desk(),
             Some(on_target()),
-            LaneHolds::default(),
+            HeldInputs::default(),
             None,
         ),
         (
@@ -278,7 +278,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::OffInputDesktop),
         ),
         (
@@ -288,7 +288,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::WindowGone),
         ),
         (
@@ -299,7 +299,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::NotForeground {
                 foreground: Some("\"Notepad\"".into()),
             }),
@@ -312,7 +312,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 false,
                 Some("\"Overlay\"".into()),
             )),
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::Covered {
                 point: DevicePoint::new(10, 10),
                 covered_by: Some("\"Overlay\"".into()),
@@ -325,7 +325,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::InputHeld {
                 what: "a mouse button the lane did not press is held (buttons 0b00010)".into(),
             }),
@@ -337,9 +337,9 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             Some(on_target()),
-            LaneHolds {
+            HeldInputs {
                 buttons: 0b01,
-                ..LaneHolds::default()
+                ..HeldInputs::default()
             },
             None,
         ),
@@ -372,7 +372,7 @@ fn each_safety_rule_refuses_with_its_code() {
                 ..desk()
             },
             None,
-            LaneHolds::default(),
+            HeldInputs::default(),
             Some(Refusal::InputHeld {
                 what: "a key (virtual key 0x57) the lane did not press is held".into(),
             }),

@@ -81,7 +81,7 @@ impl DamageTracker {
         // The region was read by the frame's plan; given back, the debt is
         // full and needs it no more.
         self.region = None;
-        let owed = DamageDebt {
+        let owed = PendingDamage {
             full: self.full.take(),
             damage_off: std::mem::take(&mut self.damage_off),
             had_scene_damage,
@@ -203,7 +203,7 @@ impl DamageTracker {
 
 /// The debt a frame took out of its [`DamageTracker`].
 #[derive(Debug, Clone, Copy)]
-struct DamageDebt {
+struct PendingDamage {
     full: Option<FullReason>,
     damage_off: bool,
     had_scene_damage: bool,
@@ -225,7 +225,7 @@ struct DamageDebt {
 pub(crate) struct OwedDamage<'a> {
     tracker: &'a mut DamageTracker,
     /// `None` once paid.
-    owed: Option<DamageDebt>,
+    owed: Option<PendingDamage>,
 }
 
 impl OwedDamage<'_> {

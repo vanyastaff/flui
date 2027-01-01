@@ -23,7 +23,7 @@ use crate::native_view::{
     FocusSide, MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMessage,
     NativeViewMounting, NativeViewSource,
 };
-use crate::{EngineFact, Unsupported};
+use crate::{EngineValue, Unsupported};
 
 /// The capability of web pages: `ctx.capability::<WebPageCapability>()` hands out [`WebPages`].
 #[derive(Debug)]
@@ -495,11 +495,11 @@ impl State {
             || matches!(self.loading, Loading::Failed(_) | Loading::Refused(_))
             || match self.facts.shown {
                 // One that is there by going back may be another than the last.
-                EngineFact::Is(WebContent::Text) => self.passage.aims_at_a_text(),
-                EngineFact::Is(WebContent::Address(_)) => false,
+                EngineValue::Is(WebContent::Text) => self.passage.aims_at_a_text(),
+                EngineValue::Is(WebContent::Address(_)) => false,
                 // Nor has an engine anything else to load that shows nothing yet, as the
                 // application stopped it, or never tells where the page is.
-                EngineFact::NotYet | EngineFact::Never => true,
+                EngineValue::NotYet | EngineValue::Never => true,
             }
     }
 

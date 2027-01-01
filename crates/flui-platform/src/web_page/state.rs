@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::http::HttpUrl;
-use crate::{EngineFact, Unsupported};
+use crate::{EngineValue, Unsupported};
 
 /// What a page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,13 +21,13 @@ pub enum WebContent {
 #[non_exhaustive]
 pub struct PageFacts {
     /// What it shows, not what was asked for.
-    pub shown: EngineFact<WebContent>,
+    pub shown: EngineValue<WebContent>,
     /// Its title. At most [`MAX_TITLE_LEN`](Self::MAX_TITLE_LEN) bytes of it are kept.
-    pub title: EngineFact<Rc<str>>,
+    pub title: EngineValue<Rc<str>>,
     /// Whether there is a page before it.
-    pub can_go_back: EngineFact<bool>,
+    pub can_go_back: EngineValue<bool>,
     /// Whether there is a page after it.
-    pub can_go_forward: EngineFact<bool>,
+    pub can_go_forward: EngineValue<bool>,
 }
 
 impl PageFacts {
@@ -44,19 +44,19 @@ impl PageFacts {
     #[must_use]
     pub fn never() -> Self {
         Self {
-            shown: EngineFact::Never,
-            title: EngineFact::Never,
-            can_go_back: EngineFact::Never,
-            can_go_forward: EngineFact::Never,
+            shown: EngineValue::Never,
+            title: EngineValue::Never,
+            can_go_back: EngineValue::Never,
+            can_go_forward: EngineValue::Never,
         }
     }
 
     pub(super) fn bounded(mut self) -> Self {
-        if let EngineFact::Is(title) = &self.title
+        if let EngineValue::Is(title) = &self.title
             && title.len() > Self::MAX_TITLE_LEN
         {
             let kept = title.floor_char_boundary(Self::MAX_TITLE_LEN);
-            self.title = EngineFact::Is(title[..kept].into());
+            self.title = EngineValue::Is(title[..kept].into());
         }
         self
     }

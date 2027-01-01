@@ -275,7 +275,7 @@ struct Of<'a> {
 
 /// What came of one run.
 #[derive(Debug)]
-struct Told {
+struct RunSummary {
     end: CliResult<()>,
     passed: u64,
     /// The tests that still fail in what a run of a watch left out.
@@ -285,7 +285,7 @@ struct Told {
 impl Request<'_> {
     /// Runs the tests of a project until `stop`: all of them, or in a watch those `up_to_date` does
     /// not hold.
-    fn run(&self, of: Of<'_>, stop: &Stop, up_to_date: Option<&mut UpToDate>) -> Told {
+    fn run(&self, of: Of<'_>, stop: &Stop, up_to_date: Option<&mut UpToDate>) -> RunSummary {
         let Of {
             project,
             revision,
@@ -307,7 +307,7 @@ impl Request<'_> {
         let goldens = match Goldens::try_in(project.target_directory(), options.goldens) {
             Ok(goldens) => goldens,
             Err(end) => {
-                return Told {
+                return RunSummary {
                     end: Err(end),
                     passed: 0,
                     failed_before: Vec::new(),
@@ -361,7 +361,7 @@ impl Request<'_> {
                 failed_before: failed_before.len(),
             },
         );
-        Told {
+        RunSummary {
             end,
             passed: totals.passed,
             failed_before: failed_before.iter().map(TestName::to_string).collect(),

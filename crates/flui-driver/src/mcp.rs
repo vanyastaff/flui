@@ -75,7 +75,7 @@ use crate::rows::schema::Shape;
 use crate::trace::{TraceOptions, TraceSummary};
 use crate::{Endpoint, Interrupt};
 use budget::Budget;
-use calls::{Call, CallEnd, Calls, CameTo, receive};
+use calls::{Call, Calls, CameTo, FinishedCall, receive};
 use message::{Era, Message, Refusal, Request, code};
 use session::News;
 use streams::{Input, Output};
@@ -256,7 +256,7 @@ enum Event {
     /// The app queued the wait of this ticket for its window: it holds up no call from here on.
     Queued(u64),
     /// A call ended.
-    Made(CallEnd),
+    Made(FinishedCall),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
     CallsEnded,
     /// What the client is read from, or written to, panicked.
@@ -431,7 +431,7 @@ impl Server {
     }
 
     /// Ends a call: answers whoever still waits for it, or has it made anew.
-    fn end(&mut self, CallEnd { ticket, came_to }: CallEnd) -> io::Result<()> {
+    fn end(&mut self, FinishedCall { ticket, came_to }: FinishedCall) -> io::Result<()> {
         let Some(caller) = self.turns.ended(ticket) else {
             return Ok(());
         };

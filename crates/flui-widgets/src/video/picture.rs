@@ -336,7 +336,7 @@ impl Picture {
         let seen = self.seen();
         let shown = |place: &Rc<Place>| {
             let has_it = seen.as_ref().is_some_and(|other| Rc::ptr_eq(other, place));
-            PlaceContents {
+            VideoPlaceState {
                 asked: opened,
                 // Each draws it, so that one that comes has it from its first frame, and none is
                 // without it as another goes.
@@ -374,7 +374,7 @@ fn refusal(error: &SubmitError) -> NativeViewError {
 
 /// What a place shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct PlaceContents {
+pub(super) struct VideoPlaceState {
     /// The view that is to have a picture: another one is made as a frame lays the place out.
     asked: Option<NativeViewId>,
     /// The view, once it has.
@@ -394,7 +394,7 @@ pub(super) struct Place {
     /// Some of it is in the window's picture.
     is_painted: Cell<bool>,
 
-    shown: Signal<PlaceContents>,
+    shown: Signal<VideoPlaceState>,
     writer: WriterSource,
 }
 
@@ -405,7 +405,7 @@ impl Place {
         video: &Rc<Pictures>,
         window: WindowHandle,
         stands: SubtreeAnchor,
-        shown: Signal<PlaceContents>,
+        shown: Signal<VideoPlaceState>,
         writer: WriterSource,
     ) -> Rc<Self> {
         let picture = video.in_window(window);

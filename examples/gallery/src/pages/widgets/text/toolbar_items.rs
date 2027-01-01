@@ -22,17 +22,17 @@ fn commands() -> ToolbarItems {
 #[derive(Clone, StatefulView)]
 struct Steered;
 
-struct Held(ToolbarItemsController);
+struct SteeredState(ToolbarItemsController);
 
 impl StatefulView for Steered {
-    type State = Held;
+    type State = SteeredState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        Held(ToolbarItemsController::new())
+        SteeredState(ToolbarItemsController::new())
     }
 }
 
-impl ViewState<Steered> for Held {
+impl ViewState<Steered> for SteeredState {
     fn build(&self, _view: &Steered, _ctx: &dyn BuildContext) -> impl IntoView {
         let controller = self.0.clone();
         Column::new((

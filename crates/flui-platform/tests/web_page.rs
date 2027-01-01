@@ -22,7 +22,7 @@ use flui_platform::web_page::{
     GoingBy, GoingTo, HeldPage, Loading, NavigationDecision, NavigationEnd, PageChannel,
     PageEngine, PageMessage, PageShowing, PageStep, PageTarget, WebContent, WebPageRules, WebPages,
 };
-use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 
 use crate::capability::Owner;
 
@@ -150,7 +150,7 @@ impl View {
 
 fn address(page: &HeldPage) -> Option<String> {
     match page.state().facts.shown {
-        EngineFact::Is(WebContent::Address(address)) => Some(address.as_str().to_owned()),
+        EngineValue::Is(WebContent::Address(address)) => Some(address.as_str().to_owned()),
         _ => None,
     }
 }
@@ -377,7 +377,7 @@ fn a_text_is_shown_once_and_has_no_origin() {
     let page = scene.open(PageTarget::Text("<p>hi".into()), rules);
     let _view = Scene::mounted(page.showing());
     scene.turns();
-    assert_eq!(page.state().facts.shown, EngineFact::Is(WebContent::Text));
+    assert_eq!(page.state().facts.shown, EngineValue::Is(WebContent::Text));
     let engine = scene.engine.page();
     let again = (engine.end()).may_go(GoingTo::Text, GoingBy::Other);
     assert_eq!(again, NavigationDecision::Stay);
@@ -399,7 +399,7 @@ fn a_text_is_shown_once_and_has_no_origin() {
     scene.turns();
     page.step(PageStep::Back);
     scene.turns();
-    assert_eq!(page.state().facts.shown, EngineFact::Is(WebContent::Text));
+    assert_eq!(page.state().facts.shown, EngineValue::Is(WebContent::Text));
     assert_eq!(page.state().refusals, refused);
     // The target is the address now, and a reload stays at the text.
     let _ = engine.take_calls();
@@ -409,7 +409,7 @@ fn a_text_is_shown_once_and_has_no_origin() {
     let reload = (engine.end()).may_go(GoingTo::Text, GoingBy::Reload);
     assert_eq!(reload, NavigationDecision::Stay, "it would come empty");
     scene.turns();
-    assert_eq!(page.state().facts.shown, EngineFact::Is(WebContent::Text));
+    assert_eq!(page.state().facts.shown, EngineValue::Is(WebContent::Text));
     assert_eq!(page.state().refusals, refused, "nothing was refused");
 
     // The limit counts UTF-16.
