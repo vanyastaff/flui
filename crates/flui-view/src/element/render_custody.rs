@@ -515,8 +515,8 @@ pub(crate) fn unmount<V, A, R>(
 ///
 /// The hook and the removal are one call of the pipeline cell
 /// ([`PipelineCell::release_render_object`](flui_rendering::pipeline::PipelineCell::release_render_object)).
-/// The removal runs the render object's `detach` and destructor. A panic of
-/// one is recorded like the hook's, once the render object is out of the tree:
+/// The removal runs the render object's `detach`; its destructor waits for the
+/// frame to end (ADR-0541). A panic of `detach` is recorded like the hook's, once the render object is out of the tree:
 /// raised from here, it would leave the element half unmounted, a child of its
 /// parent with no render object behind its id.
 #[inline(never)]

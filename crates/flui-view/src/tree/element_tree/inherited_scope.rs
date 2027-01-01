@@ -271,7 +271,7 @@ mod tests {
         for _ in 0..10 * CROWD {
             asks();
         }
-        assert!(!holds_a_table(), "two holders, however often they ask");
+        assert!(!holds_a_table(), "one holder, however often it asks");
         let _crowd = vec![scope.clone(); CROWD];
         asks();
         assert!(holds_a_table(), "a crowd shares one table");
