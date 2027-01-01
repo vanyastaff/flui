@@ -504,6 +504,8 @@ struct Inner {
     /// `Listenable` sink — what `ScrollController::listenable()` and
     /// `AnimatedBuilder` subscribe to.
     notifier: ChangeNotifier,
+    /// Who is content with the offset of each frame ([`ScrollPosition::listen_at_frames`]).
+    at_frames: ChangeNotifier,
     /// The `ViewportOffset` trait's own listeners, kept apart from `notifier`
     /// because they are removed by `Rc` identity, not by `ListenerId`.
     offset_listeners: OffsetListeners,
@@ -561,8 +563,14 @@ impl Inner {
         recovery.finish();
     }
 
-    fn notify_with_recovery(&self, recovery: &mut flui_foundation::panic::RecoveryScope<'_>) {
+    /// Tells those of [`ScrollPosition::listen_at_frames`], then those of each step.
+    fn tell_listeners(&self, recovery: &mut flui_foundation::panic::RecoveryScope<'_>) {
+        self.at_frames.notify_listeners_with_recovery(recovery);
         self.notifier.notify_listeners_with_recovery(recovery);
+    }
+
+    fn notify_with_recovery(&self, recovery: &mut flui_foundation::panic::RecoveryScope<'_>) {
+        self.tell_listeners(recovery);
         // Accepted pixel geometry must reach render invalidation even when a
         // widget listener failed. Both channels share the first failure and
         // the existing notifier's live-membership and retirement rules.
@@ -590,7 +598,9 @@ impl Inner {
         if owed {
             self.notify_listeners();
         } else {
-            self.notifier.notify_listeners();
+            let mut recovery = flui_foundation::panic::PanicRecovery::new();
+            self.tell_listeners(&mut recovery.scope());
+            recovery.finish();
         }
     }
 
@@ -713,6 +723,7 @@ impl ScrollPosition {
                 }),
                 ahead: RefCell::new(Ahead::default()),
                 notifier: ChangeNotifier::new(),
+                at_frames: ChangeNotifier::new(),
                 offset_listeners: OffsetListeners::default(),
                 described: ChangeNotifier::new(),
                 flush: RefCell::new(FlushState::new()),
@@ -1027,6 +1038,22 @@ impl ScrollPosition {
         Rc::clone(&self.inner) as Rc<dyn Listenable>
     }
 
+    /// Hears what a listener of [`listenable`](Self::listenable) hears, before each of those, and is
+    /// content with the offset of the frames the tree makes. While a run scrolls the content, the
+    /// window moves it between two of them and the tree makes few: a listener of `listenable` has each
+    /// refresh of the window make one, so that it hears each step
+    /// ([`is_heard_at_each_step`](Self::is_heard_at_each_step)).
+    pub fn listen_at_frames(&self, listener: ListenerCallback) -> flui_foundation::Subscription {
+        self.inner.at_frames.listen(listener)
+    }
+
+    /// Whether somebody hears each step of a run that scrolls this position, which a frame of the tree
+    /// alone makes.
+    #[must_use]
+    pub fn is_heard_at_each_step(&self) -> bool {
+        self.inner.notifier.has_listeners()
+    }
+
     /// Whether any listeners are currently registered on this position's
     /// notifier.
     ///
@@ -1039,14 +1066,14 @@ impl ScrollPosition {
     /// or leaked past a controller swap.
     #[must_use]
     pub fn has_listeners(&self) -> bool {
-        self.inner.notifier.has_listeners()
+        self.len() != 0
     }
 
     /// The number of listeners currently registered on this position's
     /// notifier. See [`has_listeners`](Self::has_listeners).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner.notifier.len()
+        self.inner.notifier.len() + self.inner.at_frames.len()
     }
 
     /// Whether this position's notifier currently has no listeners. See
@@ -1438,6 +1465,7 @@ impl ViewportOffset for ScrollPosition {
         if let Some(subscription) = self.inner.offset_listeners.take(listener) {
             let mut recovery = flui_foundation::panic::PanicRecovery::new();
             self.inner.notifier.inherit_failure(&mut recovery.scope());
+            self.inner.at_frames.inherit_failure(&mut recovery.scope());
             self.inner
                 .offset_listeners
                 .notifier()

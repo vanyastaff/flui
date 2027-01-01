@@ -1369,7 +1369,7 @@ impl UiRuntime {
         // this method raised it. Reason, found by a production-sequence
         // probe rather than assumed:
         // `draw_frame_entered`'s own tick already ran (this method called
-        // it above), so `presentation.vsync().has_running()` here reads
+        // it above), so `animation_asks_next_frame()` here reads
         // the SAME post-tick state the ticker's should-schedule-tick check
         // reads — but `mark_rendered()` unconditionally clears
         // `needs_redraw` to `false`, and a `wake_frame()` call made BEFORE
@@ -1391,7 +1391,7 @@ impl UiRuntime {
         // under backpressure into one wake, same as before this move) —
         // only the ordering relative to `mark_rendered()` changed.
         for presentation in self.presentations.iter() {
-            let ticks = presentation.vsync().has_running() && !presentation.motion_is_paused();
+            let ticks = presentation.animation_asks_next_frame();
             // A motion track the window's frames move wants the next one as a ticker does.
             let tracks = tracks_move && presentation.id() == producer.id();
             if (ticks || tracks)

@@ -22,8 +22,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation};
+use flui_animation::{Animation, AnimationController, AnimationRunFuture, Simulation, TickDemand};
 use flui_animation::{
     BoundedFrictionSimulation, SimulationBounds, SpringDescription, SpringSimulation,
 };
@@ -46,7 +47,7 @@ use super::nested::{
     ScrollDevice, ScrollEndReason, ScrollSequence, ScrollStep, SequenceSource, SnapPolicy,
     SnapTravel, WheelRest,
 };
-use super::run_path::{path_of, shown_late};
+use super::run_path::{goes_alone_until, path_of, shown_late};
 use super::scroll_activity::ScrollActivity;
 use super::scroll_controller::PendingScrollCommand;
 use super::scroll_physics::rest_slop;
@@ -105,6 +106,18 @@ impl OwnerEnv {
         };
         let owner: Option<Rc<ScrollOwner>> = slot.borrow().clone();
         owner.is_some_and(|owner| owner.controller.position().ptr_eq(position) && owner.rests())
+    }
+}
+
+/// Asks the owner that serves a scrollable now when its run wants the next tick: the controller of the
+/// runs outlives an owner.
+pub(crate) struct RunDemand(pub(crate) Weak<RefCell<Option<Rc<ScrollOwner>>>>);
+
+impl TickDemand for RunDemand {
+    fn next_tick_at(&self) -> Option<Duration> {
+        let slot = self.0.upgrade()?;
+        let owner = slot.borrow().clone()?;
+        owner.next_tick_at()
     }
 }
 
@@ -1274,6 +1287,21 @@ impl ScrollOwner {
             }
         }
         failure.resume();
+    }
+
+    /// When the run wants its next tick, where the window shows it by itself until then, over the rows
+    /// that are laid out and along the path that is stated (ADR-0640). `None` for the next frame: where
+    /// somebody hears each step of the run, and in the easing of a wheel, in which a click is for the
+    /// row under it, which the tree finds where it laid the row out.
+    fn next_tick_at(&self) -> Option<Duration> {
+        let is_eased_wheel =
+            (self.driving.borrow().as_ref()?.run.as_ref())?.cause == ScrollCause::UserInput;
+        let position = self.controller.position();
+        let is_heard = position.is_heard_at_each_step() || self.env.motion.borrow().is_some();
+        if is_eased_wheel || is_heard {
+            return None;
+        }
+        goes_alone_until(&position)
     }
 
     /// The path the run goes on along from `next`, a step that takes the leaf where the run's value

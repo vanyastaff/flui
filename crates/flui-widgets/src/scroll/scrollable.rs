@@ -96,7 +96,9 @@ use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
     NestedScrollScope, ScrollCause, ScrollDevice, presentation_device_pixel_ratio,
 };
-use crate::scroll::scroll_owner::{AT_TARGET, MoveOutcome, OwnerConfig, OwnerEnv, ScrollOwner};
+use crate::scroll::scroll_owner::{
+    AT_TARGET, MoveOutcome, OwnerConfig, OwnerEnv, RunDemand, ScrollOwner,
+};
 use crate::scroll::{
     DefaultScrollBehavior, ScrollBehavior, ScrollBehaviorDetails, ScrollConfiguration,
     ScrollController, ScrollMetrics, ScrollView, ScrollViewConfig, ScrollableDetails,
@@ -573,6 +575,8 @@ impl StatefulView for Scrollable {
             .behavior(flui_animation::AnimationBehavior::Preserve)
             .unbounded()
             .build_on(None);
+        let demand = Rc::new(RunDemand(Rc::downgrade(&owner)));
+        (fling_controller.controller()).set_tick_demand(Some(demand));
         let focus = FocusNode::with_debug_label("Scrollable");
         let cancelled = Rc::clone(&owner);
         let key_cancel = focus.register_on_key_cancel(Rc::new(move |press: &KeyEvent| {
@@ -850,8 +854,8 @@ impl ScrollableState {
         self.remove_command_listener();
         let scroll_ref = self.scroll_controller.clone();
         let owner = Rc::clone(&self.owner);
-        let listenable = self.scroll_controller.listenable();
-        let listener_id = listenable.listen(std::rc::Rc::new(move || {
+        let position = self.scroll_controller.position();
+        let listener_id = position.listen_at_frames(Rc::new(move || {
             service_pending_command(&owner, &scroll_ref);
         }));
         self.command_listener = Some(listener_id);

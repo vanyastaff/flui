@@ -160,12 +160,27 @@ impl PathTrack {
     /// The first time from which the value stays where it is.
     #[must_use]
     pub fn settles_at(&self) -> TrackTime {
-        let steps = u64::try_from(self.samples.len() - 1).unwrap_or(u64::MAX);
-        TrackTime(
-            self.start
-                .0
-                .saturating_add(steps.saturating_mul(self.step.get())),
-        )
+        self.time_of(self.samples.len() - 1)
+    }
+
+    /// The last time of the path up to which the value stays between `least` and `most`, as far as its
+    /// samples tell. `None` where it never leaves them.
+    pub(crate) fn stays_until(&self, least: f64, most: f64) -> Option<TrackTime> {
+        let left = (self.samples.iter())
+            .position(|sample| sample.value < least || sample.value > most)?
+            .saturating_sub(1);
+        Some(self.time_of(left))
+    }
+
+    /// Whether the value stands still once the path has ended, rather than goes on where the path does
+    /// not tell.
+    pub(crate) fn comes_to_rest(&self) -> bool {
+        (self.samples.last()).is_none_or(|last| last.velocity == 0.0)
+    }
+
+    fn time_of(&self, sample: usize) -> TrackTime {
+        let steps = u64::try_from(sample).unwrap_or(u64::MAX);
+        TrackTime((self.start.0).saturating_add(steps.saturating_mul(self.step.get())))
     }
 
     /// The least and the greatest the value is at, as far from where it stands now.

@@ -150,6 +150,8 @@ mod input_tap;
 #[path = "contracts/io_runtime.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod io_runtime;
+#[path = "contracts/later_tick.rs"]
+mod later_tick;
 #[path = "contracts/motion_tracks.rs"]
 mod motion_tracks;
 #[path = "contracts/not_shown_retry.rs"]

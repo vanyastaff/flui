@@ -2,9 +2,9 @@
 //! state and the frame-rate hold.
 
 use flui_animation::__runtime::VsyncDriver;
-use flui_animation::{FrameTick, Vsync};
+use flui_animation::{FrameTick, NextTick, Vsync};
 use flui_scheduler::FrameClock;
-use web_time::Duration;
+use web_time::{Duration, Instant};
 
 use super::PresentationState;
 use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
@@ -73,6 +73,37 @@ impl PresentationState {
             && !self.clock.is_hidden()
             && self.vsync_driver.vsync().has_running()
             && !self.motion_is_paused()
+    }
+
+    /// Whether a running animation asks this presentation for the next frame, rather than for one at a
+    /// later time of its own, until which the window shows it by itself (ADR-0640).
+    pub(crate) fn animation_asks_next_frame(&self) -> bool {
+        !self.motion_is_paused()
+            && match self.vsync_driver.vsync().next_tick() {
+                NextTick::Never => false,
+                NextTick::NextFrame => true,
+                // A time the clock cannot tell never comes, so the animation asks at once.
+                NextTick::At(at) => (self.tick_instant(at)).is_none_or(|at| self.clock.now() >= at),
+            }
+    }
+
+    /// The instant at which the running animations want a frame, where they want none sooner and a
+    /// frame at it serves them: none while this presentation cannot be seen or its sink is full, whose
+    /// settlement wakes it, and none while a dropped frame waits for its retry, which ticks them.
+    pub(crate) fn tick_served_at(&self) -> Option<Instant> {
+        let waits = !self.is_shown()
+            || self.motion_is_paused()
+            || self.frames_in_flight().is_saturated()
+            || self.device_abandoned()
+            || self.failure_retry_at().is_some();
+        match self.vsync_driver.vsync().next_tick() {
+            NextTick::At(at) if !waits => self.tick_instant(at),
+            _ => None,
+        }
+    }
+
+    fn tick_instant(&self, at: Duration) -> Option<Instant> {
+        flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at)
     }
 
     /// Whether this presentation can draw: it is neither hidden nor closing.

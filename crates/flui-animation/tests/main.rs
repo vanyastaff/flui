@@ -33,6 +33,9 @@ mod vsync;
 #[path = "contracts/samples_ahead.rs"]
 mod samples_ahead;
 
+#[path = "contracts/next_tick.rs"]
+mod next_tick;
+
 #[path = "contracts/sampling.rs"]
 mod sampling;
 

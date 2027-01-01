@@ -109,6 +109,8 @@ impl UiRuntime {
                 if !presentation.closing_requested.get()
                     && !presentation.device_abandoned()
                     && presentation.animation_running(frames_enabled)
+                    // One that the window shows by itself is waited for below, as the tick it wants.
+                    && presentation.animation_asks_next_frame()
                 {
                     if presentation.frames_in_flight().is_saturated() {
                         let window = super::agent::window_of(presentation.id());

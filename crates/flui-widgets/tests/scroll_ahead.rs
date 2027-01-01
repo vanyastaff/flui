@@ -40,6 +40,9 @@ use flui_widgets::{
     ValueListenableBuilder,
 };
 
+#[path = "scroll_ahead/asleep.rs"]
+mod asleep;
+
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 600.0;
 const ROW: f64 = 40.0;

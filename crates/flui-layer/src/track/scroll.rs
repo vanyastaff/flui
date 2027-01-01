@@ -1,5 +1,7 @@
 //! Where a viewport's content stands while a run scrolls it, for layout and the raster side alike.
 
+use std::time::Duration;
+
 use flui_foundation::geometry::{DevicePixelRatio, snap_device};
 
 use super::{PathTrack, TrackTime};
@@ -114,6 +116,24 @@ impl ScrollTrack {
     #[must_use]
     pub fn strays_at(&self, at: TrackTime) -> bool {
         self.path.is_late(at) && self.moved_at(at) != 0.0
+    }
+
+    /// Until when the window shows the content by itself, and a freeze of the UI thread as long as
+    /// `spare` from then on would not stop it: that long before the rows that are there end, or the
+    /// path does. A path that comes to rest over its rows serves until it does.
+    ///
+    /// Not after the [start](PathTrack::start) of the path where there is less than that, so that the
+    /// next frame is wanted at once.
+    #[must_use]
+    pub fn goes_alone_until(&self, spare: Duration) -> TrackTime {
+        let (least, most) = self.rows;
+        let ends = match (self.path).stays_until(least - self.offset, most - self.offset) {
+            Some(held) => held,
+            None if self.path.comes_to_rest() => return self.path.settles_at(),
+            None => self.path.settles_at(),
+        };
+        let spare = u64::try_from(spare.as_nanos()).unwrap_or(u64::MAX);
+        TrackTime(ends.0.saturating_sub(spare)).max(self.path.start())
     }
 
     /// The least and the greatest [`moved_at`](Self::moved_at) answers, and no less than they are.
@@ -258,6 +278,36 @@ mod tests {
         assert_eq!(back.moved_at(back.path().settles_at()), -60.0);
         let past = track(100.0, 200.0, ScrollRange::UNKNOWN, (300.0, 50.0));
         assert_eq!(past.moved_at(past.path().settles_at()), 0.0);
+    }
+
+    /// Red-check: take a path that goes on for one that has come to rest.
+    /// ```diff
+    /// src/track/scroll.rs
+    /// -            None if self.path.comes_to_rest() => return self.path.settles_at(),
+    /// +            None => return self.path.settles_at(),
+    /// ```
+    #[test]
+    fn goes_alone_as_long_as_its_rows_and_its_path_leave_time_to_spare() {
+        let at = |millis: u64| TrackTime::from_nanos(millis * 1_000_000);
+        let spare = Duration::from_millis(20);
+        // 100 px a step.
+        let goes = |velocity: f64, rows: (f64, f64)| {
+            let gone =
+                [0.0, 100.0, 200.0, 300.0, 400.0].map(|value| TrackSample { value, velocity });
+            let path = PathTrack::try_new(TrackTime::ZERO, STEP, gone).expect("a path");
+            ScrollTrack::new(
+                path,
+                50.0,
+                ScrollRange::UNKNOWN,
+                DevicePixelRatio::ONE,
+                rows,
+            )
+            .goes_alone_until(spare)
+        };
+        assert_eq!(goes(6250.0, (0.0, 450.0)), at(64 - 20), "the path ends");
+        assert_eq!(goes(0.0, (0.0, 450.0)), at(64), "the run ends with it");
+        assert_eq!(goes(0.0, (0.0, 449.0)), at(48 - 20), "the rows end");
+        assert_eq!(goes(0.0, (0.0, 100.0)), TrackTime::ZERO, "they end at once");
     }
 
     /// Red-check: count the place from the offset, and content that only snapped strays.
