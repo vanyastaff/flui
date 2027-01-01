@@ -981,6 +981,16 @@ impl ScrollPosition {
         self.inner.activity_notifier.listen_with_recovery(relay)
     }
 
+    /// Calls `listener` after each change of what the viewport shows for this position: of the offset,
+    /// and of the [`track`](Self::track) its content follows where the offset stays. Not of extents
+    /// alone, which [`listenable`](Self::listenable) tells.
+    pub fn listen_offset(
+        &self,
+        listener: flui_foundation::ListenerCallback,
+    ) -> flui_foundation::Subscription {
+        self.inner.offset_listeners.notifier().listen(listener)
+    }
+
     /// Returns an `Rc<dyn Listenable>` sharing this position's notification channel.
     /// Each call retains the same channel identity without allocating a new notifier.
     #[must_use]

@@ -15,7 +15,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Unit};
-use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TransformTrack};
+use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TrackTime, TransformTrack};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -698,6 +698,11 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             grow_along_axis(bounds, along, cache)
         };
         SemanticsClip::ScrollCache { bounds, along }
+    }
+
+    /// Whether the content is shown elsewhere than it was laid out, for want of a frame.
+    pub(super) fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.way.track().is_some_and(|track| track.strays_at(at))
     }
 
     /// Hit tests the children in the reverse of paint order, the topmost

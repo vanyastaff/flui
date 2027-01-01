@@ -12,7 +12,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::ScrollRange;
+use flui_layer::{ScrollRange, TrackTime};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
@@ -749,6 +749,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
 
     fn describe_semantics_clip(&self, _child_slot: usize, size: Size) -> Option<SemanticsClip> {
         Some(self.core.semantics_clip(size))
+    }
+
+    fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        self.core.keeps_hits_at(at)
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, Self::ParentData>) -> bool {

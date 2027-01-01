@@ -109,6 +109,27 @@ impl PathTrack {
         value.max(a.value.min(b.value)).min(a.value.max(b.value))
     }
 
+    /// How fast the value goes at `at`, in its units a second: between two samples a part of each, and
+    /// past the last one as there, since the run the samples are of may go on.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a number of steps, not below zero; past the last sample each one is the last"
+    )]
+    pub fn velocity_at(&self, at: TrackTime) -> f64 {
+        if at == TrackTime::REST || at < self.start {
+            return 0.0;
+        }
+        let steps = (at.0 - self.start.0) as f64 / self.step.get() as f64;
+        let last = self.samples.len() - 1;
+        let before = (steps as usize).min(last);
+        let part = (steps - before as f64).min(1.0);
+        let [a, b] = [before, (before + 1).min(last)].map(|index| self.samples[index].velocity);
+        a + (b - a) * part
+    }
+
     /// The first time from which the value stays where it is.
     #[must_use]
     pub fn settles_at(&self) -> TrackTime {

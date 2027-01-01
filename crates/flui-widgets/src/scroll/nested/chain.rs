@@ -161,6 +161,12 @@ impl ChainNode {
     pub(crate) fn is_user_connection(&self) -> bool {
         matches!(self.participant, Participant::Connection(_))
     }
+
+    /// Whether a user connection is somewhere above this node: it may take any part of a step.
+    pub(crate) fn is_under_user_connection(&self) -> bool {
+        std::iter::successors(self.parent(), |node| node.parent())
+            .any(|node| node.is_user_connection())
+    }
 }
 
 /// Publishes the nearest chain node to a subtree.

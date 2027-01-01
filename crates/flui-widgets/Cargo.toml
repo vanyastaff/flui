@@ -250,3 +250,8 @@ order = 3
 # A reader of JSON belongs to an agent's host above this crate, so an intent with arguments brings none into a
 # binary that serves no agent (ADR-0526 §4).
 reach-forbid = ["flui-testing", "serde_json"]
+
+[[test]]
+name = "zz_ahead"
+path = "tests/scroll_ahead.rs"
+harness = true

@@ -1,5 +1,7 @@
 //! Where a viewport's content stands while a run scrolls it, for layout and the raster side alike.
 
+use std::time::Duration;
+
 use flui_foundation::geometry::{DevicePixelRatio, snap_device};
 
 use super::{PathTrack, TrackTime};
@@ -57,6 +59,10 @@ impl ScrollRange {
     }
 }
 
+/// Two refreshes of a 60 Hz display: content that has gone on that long without a frame is ahead of
+/// its tree.
+const IN_TIME: Duration = Duration::from_millis(34);
+
 /// Where the content of a viewport stands along the path of a run (ADR-0637 §3): at each time where
 /// a layout of that time would put it, as far as the rows are there to be shown.
 ///
@@ -107,6 +113,15 @@ impl ScrollTrack {
             return 0.0;
         }
         self.range.layout_pixels(self.offset_at(at), self.ratio) - self.laid_out
+    }
+
+    /// Whether the content stands at `at` where nobody meant it to without a frame: elsewhere than it
+    /// was laid out, longer after that than the two frames a tree in time takes.
+    #[must_use]
+    pub fn strays_at(&self, at: TrackTime) -> bool {
+        at != TrackTime::REST
+            && at >= self.path.start().saturating_add(IN_TIME)
+            && self.moved_at(at) != 0.0
     }
 
     /// The least and the greatest [`moved_at`](Self::moved_at) answers, and no less than they are.

@@ -438,6 +438,9 @@ pub struct ScrollableState {
     /// Registry identity for the scroll-specific cancel-on-clock-change policy.
     /// The driven controller alone owns its registration.
     fling_clock: Option<Vsync>,
+    /// Withdraws the path of a run that `fling_clock` no longer moves in real time: nothing else would
+    /// stop the screen from going on along it.
+    pace_subscription: Option<Subscription>,
     /// Owner-local accepted wheel work, independent of the displayed pixels.
     wheel_motion: Rc<RefCell<Option<Rc<WheelMotion>>>>,
     /// The part of a detent turned since the last whole one, under a snap
@@ -590,6 +593,7 @@ impl StatefulView for Scrollable {
             build_phase: flui_foundation::BuildPhase::new(),
             fling_controller,
             fling_clock: None,
+            pace_subscription: None,
             wheel_motion: Rc::new(RefCell::new(None)),
             carried_detents: Rc::default(),
             autoscroll: Rc::new(DragAutoscroll::new(Rc::clone(&owner))),
@@ -623,6 +627,20 @@ impl ScrollableState {
         if let Err(error) = self.fling_controller.rebind(self.fling_clock.as_ref()) {
             tracing::error!(%error, "Scrollable lost its frame registry");
         }
+        self.pace_subscription = self.fling_clock.as_ref().map(|clock| {
+            let (owner, fling) = (
+                Rc::clone(&self.owner),
+                self.fling_controller.controller().clone(),
+            );
+            clock.listen_pace(Rc::new(move || {
+                let owner = owner.borrow().clone();
+                if fling.screen_time().is_none()
+                    && let Some(owner) = owner
+                {
+                    owner.writer().withdraw_path();
+                }
+            }))
+        });
     }
 
     /// The owner serving `view`'s configuration under the chain above
@@ -1158,6 +1176,7 @@ impl ViewState<Scrollable> for ScrollableState {
         drop(self.fling_listener_id.take());
         drop(self.fling_status_subscription.take());
         self.remove_command_listener();
+        drop(self.pace_subscription.take());
         // Release the vsync registration so the binding does not hold a
         // reference to the disposed controller.
         // Detach the ADR-0037 stop hook and drop any not-yet-serviced
@@ -1405,6 +1424,7 @@ impl ScrollableState {
                 if anchored {
                     return EventPropagation::Continue;
                 }
+                owner_wheel.catch_up_with_screen();
                 // Platform deltas arrive already normalized:
                 // positive = content scrolls down (each backend converts its native axes
                 // and units at its own boundary). Only the reversed-axis
@@ -1698,6 +1718,7 @@ impl ScrollableState {
             if event.composition == ImeComposition::Active {
                 return KeyEventResult::Ignored;
             }
+            key_owner.catch_up_with_screen();
             let position = key_owner.controller().position();
             let target = if anchored {
                 anchored_key_target(
@@ -1770,6 +1791,7 @@ fn semantic_scroll_mover(
     pipeline: Option<WeakPipelineCell>,
 ) -> SemanticMove {
     Rc::new(move |target, cause| {
+        owner.catch_up_with_screen();
         let device_pixel_ratio = presentation_device_pixel_ratio(pipeline.as_ref());
         let target = match target {
             SemanticTarget::Offset(offset) if !offset.is_finite() => {

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{ScrollRange, ScrollTrack};
+use flui_layer::{ScrollRange, ScrollTrack, TrackTime};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -417,6 +417,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         };
         let content = ctx.child_dry_layout(0, self.content_constraints(&constraints, least))?;
         Ok(constraints.constrain(content))
+    }
+
+    fn keeps_hits_at(&self, at: TrackTime) -> bool {
+        (self.track.as_ref()).is_some_and(|track| track.strays_at(at))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

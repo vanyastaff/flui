@@ -38,8 +38,10 @@ use std::time::Duration;
 
 mod driver;
 mod retirement;
+mod screen_time;
 pub use driver::VsyncDriver;
 pub use retirement::VsyncRetirement;
+pub use screen_time::ScreenTime;
 
 /// Opaque identity for one admission to a [`Vsync`] registry.
 ///
@@ -334,6 +336,9 @@ struct VsyncInner {
     /// Whether runs on the presentation this registry ticks for move with the frame clock, as
     /// its [`VsyncDriver`] says; a registry without a word reads its parent's.
     real_time: Option<bool>,
+    /// The times of the presentation this registry ticks for; a registry without them reads its
+    /// parent's.
+    screen_time: Option<Rc<dyn ScreenTime>>,
     /// Told when [`Vsync::runs_in_real_time`] may answer otherwise than before; made by the first
     /// that listens.
     pace: Option<Rc<ChangeNotifier>>,

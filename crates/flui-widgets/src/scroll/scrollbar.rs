@@ -40,6 +40,7 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::{PointerEvent, PointerEventExt as _};
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_layer::TransformTrack;
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::pointer::ScrollEvent;
@@ -47,7 +48,7 @@ use flui_platform::{
     ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, WheelPreferences,
 };
 use flui_rendering::constraints::AxisDirection;
-use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter, InkMotion};
 use flui_rendering::view::ViewportOffset as _;
 use flui_view::environment::{GestureArenaScope, MediaQuery, VsyncScope};
 use flui_view::prelude::StatefulView;
@@ -341,7 +342,13 @@ impl Scrollbar {
 struct BarGeometry {
     track: Rect,
     thumb: Rect,
+    /// How far down the bar the thumb goes for each unit of the offset, less than zero where the content
+    /// runs the other way.
+    share: f64,
 }
+
+/// How far past an end, in logical pixels, a run that stops at it may compute.
+const AT_AN_END: f64 = 1e-3;
 
 /// What the painter reads off the position.
 #[derive(Debug, Clone, Copy)]
@@ -449,7 +456,17 @@ fn bar_geometry(
             Rect::from_ltwh(thumb_start, cross_start, thumb_length, thickness),
         ),
     };
-    Some(BarGeometry { track, thumb })
+    let share = travel / (max - min);
+    let share = if axis_direction.is_reversed() {
+        -share
+    } else {
+        share
+    };
+    Some(BarGeometry {
+        track,
+        thumb,
+        share,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -483,7 +500,8 @@ struct Bar {
     /// The pixels the bar last saw, so a change of extents alone shows nothing.
     last_pixels: Cell<f64>,
     repaint: ChangeNotifier,
-    position: RefCell<Option<Subscription>>,
+    /// To the position, and to what its viewport makes of it between two offsets.
+    position: RefCell<Option<[Subscription; 2]>>,
     activity: RefCell<Option<Subscription>>,
 }
 
@@ -516,6 +534,30 @@ impl Bar {
             shown.axis_direction,
             self.text_direction.get(),
         )
+    }
+
+    /// How the thumb goes on while the run that scrolls the content is late for its frame: with the
+    /// content (ADR-0637 §5). Past an end the thumb shrinks, which only a frame draws.
+    fn thumb_motion(&self, geometry: &BarGeometry) -> InkMotion {
+        let Some(shown) = self.shown() else {
+            return InkMotion::new();
+        };
+        let position = shown.controller.position();
+        let Some(track) = position.track() else {
+            return InkMotion::new();
+        };
+        let (back, on) = track.path().extent();
+        let pixels = position.pixels();
+        if pixels + back < position.min_scroll_extent() - AT_AN_END
+            || pixels + on > position.max_scroll_extent() + AT_AN_END
+        {
+            return InkMotion::new();
+        }
+        let along = match shown.axis_direction.axis() {
+            Axis::Vertical => Offset::new(0.0, geometry.share),
+            Axis::Horizontal => Offset::new(geometry.share, 0.0),
+        };
+        InkMotion::new().transformed(TransformTrack::shared(track, along))
     }
 
     /// Whether the thumb shows while the position rests: as its author set
@@ -582,13 +624,19 @@ impl Bar {
                     }
                 }));
                 let weak = Rc::downgrade(self);
+                let path = position.listen_offset(Rc::new(move || {
+                    if let Some(bar) = weak.upgrade() {
+                        bar.repaint.notify_listeners();
+                    }
+                }));
+                let weak = Rc::downgrade(self);
                 let watched = position.clone();
                 let activity = position.add_activity_listener(Rc::new(move || {
                     if let Some(bar) = weak.upgrade() {
                         bar.scrolling(watched.is_scrolling());
                     }
                 }));
-                (Some(moved), Some(activity))
+                (Some([moved, path]), Some(activity))
             }
             None => (None, None),
         };
@@ -873,7 +921,6 @@ impl fmt::Debug for ScrollbarPainter {
 impl CustomPainter for ScrollbarPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let canvas = ctx.canvas();
         let bar = &self.bar;
         bar.size.set(size);
         let knobs = bar.knobs.get();
@@ -898,10 +945,11 @@ impl CustomPainter for ScrollbarPainter {
         };
         if knobs.track_visibility {
             let (rect, paint) = fill(geometry.track, knobs.track_color);
-            draw(canvas, rect, radius, &paint);
+            draw(ctx.canvas(), rect, radius, &paint);
         }
         let (rect, paint) = fill(geometry.thumb, knobs.thumb_color);
-        draw(canvas, rect, radius, &paint);
+        let motion = bar.thumb_motion(&geometry);
+        ctx.draw_in_motion(&motion, |canvas| draw(canvas, rect, radius, &paint));
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {

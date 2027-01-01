@@ -153,7 +153,7 @@ pub use animated_value::{AnimatedValue, AnimatedValueBuilder, AnimatedValueView,
 pub use animation::{Animation, StatusCallback, StatusObserver};
 pub use builder::{AnimationControllerBuilder, ValueRange};
 pub use constant::{ConstantAnimation, UNIT_END_ANIMATION, UNIT_START_ANIMATION};
-pub use controller::AnimationController;
+pub use controller::{AnimationController, MotionSample};
 pub use curved::CurvedAnimation;
 pub use driven::DrivenController;
 pub use error::{AnimationError, AnimationInput, RangeDefect};
@@ -182,7 +182,7 @@ pub use vsync_update::{VsyncPublication, VsyncUpdate};
 pub use flui_macros::MotionValue;
 pub use switch::AnimationSwitch;
 pub use tween::TweenAnimation;
-pub use vsync::{Vsync, VsyncRegistration, VsyncRegistrationError};
+pub use vsync::{ScreenTime, Vsync, VsyncRegistration, VsyncRegistrationError};
 
 // Re-exports from data type modules
 pub use curve::{

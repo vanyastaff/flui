@@ -734,6 +734,12 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         let _ = handle;
     }
 
+    /// See [`RenderObject::keeps_hits_at`].
+    fn keeps_hits_at(&self, at: flui_layer::TrackTime) -> bool {
+        let _ = at;
+        false
+    }
+
     /// The scene this box's paint effects stated a track in was drawn with one of them settled
     /// by `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
     /// [`RenderObject::track_settled`].
@@ -1078,6 +1084,10 @@ where
 
     fn attach(&mut self, handle: crate::pipeline::LocalRenderInvalidationHandle) {
         <T as RenderBox>::attach(self, handle);
+    }
+
+    fn keeps_hits_at(&self, at: flui_layer::TrackTime) -> bool {
+        <T as RenderBox>::keeps_hits_at(self, at)
     }
 
     fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {

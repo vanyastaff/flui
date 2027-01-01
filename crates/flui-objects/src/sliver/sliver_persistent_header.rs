@@ -690,8 +690,10 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
             .with_max_scroll_obstruction(min_extent)
             .with_cache_extent(if layout_extent > 0.0 {
                 -constraints.cache_origin + layout_extent
+            } else if constraints.scroll_offset > 0.0 {
+                0.0
             } else {
-                // Past the edge the cache has it, for a scroll that brings it in.
+                // Past the edge the cache has it, for a scroll that brings it in (ADR-0637 §4).
                 self.calculate_cache_offset(&constraints, 0.0, max_extent)
             })
             .with_visual_overflow(true);
