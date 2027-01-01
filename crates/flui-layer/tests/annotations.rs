@@ -22,7 +22,8 @@ fn labels(tree: &LayerTree, x: f64, y: f64) -> Vec<&'static str> {
 }
 
 /// Later siblings and a region's own children paint above it.
-pub(crate) fn topmost_first() {
+#[test]
+fn topmost_first() {
     let mut tree = tree();
     let root = tree.root();
     let below = tree.push_child(root, region(Rect::from_xywh(0.0, 0.0, 50.0, 50.0), "below"));
@@ -40,7 +41,8 @@ pub(crate) fn topmost_first() {
     assert_eq!(labels(&tree, 30.0, 30.0), ["below"]);
 }
 
-pub(crate) fn offsets_and_transforms_map_the_point() {
+#[test]
+fn offsets_and_transforms_map_the_point() {
     let mut tree = tree();
     let root = tree.push_child(
         tree.root(),
@@ -63,7 +65,8 @@ pub(crate) fn offsets_and_transforms_map_the_point() {
 }
 
 /// A clip hides what it excludes; `Clip::None` clips nothing.
-pub(crate) fn clips_hide_what_they_exclude() {
+#[test]
+fn clips_hide_what_they_exclude() {
     for (behavior, outside) in [(Clip::HardEdge, Vec::new()), (Clip::None, vec!["clipped"])] {
         let mut tree = tree();
         let clip = tree.push_child(
@@ -82,7 +85,8 @@ pub(crate) fn clips_hide_what_they_exclude() {
     }
 }
 
-pub(crate) fn singular_transforms_hide_their_subtree() {
+#[test]
+fn singular_transforms_hide_their_subtree() {
     let mut tree = tree();
     let flat = tree.push_child(
         tree.root(),
@@ -97,7 +101,8 @@ pub(crate) fn singular_transforms_hide_their_subtree() {
 
 /// A transform singular in depth alone draws its subtree, which lies in a plane, and is found where
 /// it is drawn.
-pub(crate) fn a_transform_of_no_depth_shows_its_subtree() {
+#[test]
+fn a_transform_of_no_depth_shows_its_subtree() {
     let mut tree = tree();
     let flat = tree.push_child(
         tree.root(),
@@ -110,7 +115,8 @@ pub(crate) fn a_transform_of_no_depth_shows_its_subtree() {
 
 /// Under perspective, a region behind the camera is not painted, so the scene
 /// point that its inverse division would land on does not find it.
-pub(crate) fn perspective_hides_what_lies_behind_the_camera() {
+#[test]
+fn perspective_hides_what_lies_behind_the_camera() {
     // w = 1 - x / 100: local x = 50 draws at scene x = 100, and local x = 200
     // has w = -1, behind the camera.
     let mut perspective = Matrix4::identity();
@@ -134,7 +140,8 @@ pub(crate) fn perspective_hides_what_lies_behind_the_camera() {
 
 /// Another annotation type is skipped, a sized-by-parent region matches
 /// wherever its parent admits the point, and a region elsewhere is missed.
-pub(crate) fn other_types_and_regions_elsewhere_are_skipped() {
+#[test]
+fn other_types_and_regions_elsewhere_are_skipped() {
     let mut tree = tree();
     let root = tree.root();
     tree.push_child(
@@ -163,7 +170,8 @@ pub(crate) fn other_types_and_regions_elsewhere_are_skipped() {
 }
 
 /// A region on a popup's page is not the window's, wherever the page lies over it.
-pub(crate) fn a_popups_regions_are_not_the_windows() {
+#[test]
+fn a_popups_regions_are_not_the_windows() {
     let page = Rect::from_xywh(0.0, 0.0, 50.0, 50.0);
     let id = flui_foundation::IdMint::new().next().expect("an id");
     let mut tree = tree();

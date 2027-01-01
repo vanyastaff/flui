@@ -125,43 +125,32 @@ fn observes(kind: RecognizerKind, expected: &str) {
     });
 }
 
+#[test]
 fn tap_reports_admission() {
     observes(RecognizerKind::Tap, "recognizer_added");
 }
+
+#[test]
 fn tap_reports_dispatch() {
     observes(RecognizerKind::Tap, "event_received");
 }
+
+#[test]
 fn long_press_reports_admission() {
     observes(RecognizerKind::LongPress, "recognizer_added");
 }
+
+#[test]
 fn long_press_reports_dispatch() {
     observes(RecognizerKind::LongPress, "event_received");
 }
+
+#[test]
 fn multi_drag_reports_admission() {
     observes(RecognizerKind::MultiDrag, "recognizer_added");
 }
-fn multi_drag_reports_dispatch() {
-    observes(RecognizerKind::MultiDrag, "event_received");
-}
 
 #[test]
-fn stable_recognizer_observability_kinds_reach_the_subscriber() {
-    let cases: &[(&str, fn())] = &[
-        ("tap admission", tap_reports_admission),
-        ("tap dispatch", tap_reports_dispatch),
-        ("long press admission", long_press_reports_admission),
-        ("long press dispatch", long_press_reports_dispatch),
-        ("multi drag admission", multi_drag_reports_admission),
-        ("multi drag dispatch", multi_drag_reports_dispatch),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("case {name}");
-            failures.push(payload);
-        }
-    }
-    if let Some(first) = failures.into_iter().next() {
-        first.raise();
-    }
+fn multi_drag_reports_dispatch() {
+    observes(RecognizerKind::MultiDrag, "event_received");
 }

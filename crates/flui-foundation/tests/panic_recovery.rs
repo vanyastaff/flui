@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
 fn a_nested_delivery_keeps_the_first_failure_and_later_computation() {
     let notifier = Notifier::<()>::new();
     let _failing = notifier.subscribe(Rc::new(|()| panic!("first delivery")));
@@ -46,6 +47,7 @@ fn a_nested_delivery_keeps_the_first_failure_and_later_computation() {
     drop(failure);
 }
 
+#[test]
 fn computation_remains_authoritative_before_delivery() {
     let mut recovery = PanicRecovery::new();
     recovery
@@ -85,6 +87,7 @@ impl Drop for Counted {
     }
 }
 
+#[test]
 fn unproved_retirement_does_not_inherit_a_delivery_claim() {
     let drops = Arc::new(AtomicUsize::new(0));
     let mut recovery = PanicRecovery::new();
@@ -136,18 +139,22 @@ fn notification_capture_retirement(class: FailureClass) {
     assert_eq!(delivered.get(), 2, "the next notification remains usable");
 }
 
+#[test]
 fn committed_notification_retirement_preserves_delivery_proof() {
     notification_capture_retirement(FailureClass::Delivery);
 }
 
+#[test]
 fn computation_notification_retirement_preserves_computation_proof() {
     notification_capture_retirement(FailureClass::Computation);
 }
 
+#[test]
 fn unclassified_notification_retirement_stays_unknown() {
     notification_capture_retirement(FailureClass::Unknown);
 }
 
+#[test]
 fn an_inherited_failure_keeps_local_annotation_without_rethrowing_it() {
     let mut recovery = PanicRecovery::new();
     recovery.inherit_failure();
@@ -179,6 +186,7 @@ fn an_inherited_failure_keeps_local_annotation_without_rethrowing_it() {
     );
 }
 
+#[test]
 fn a_nested_channel_latch_does_not_demote_its_owners_original_failure() {
     let notifier = Rc::new(Notifier::<()>::new());
     let _failing = notifier.subscribe(Rc::new(|()| panic!("first channel failure")));
@@ -255,18 +263,22 @@ fn forwarded_receipt_authority(source_inherited: bool, receiver_inherited: bool)
     }
 }
 
+#[test]
 fn an_authoritative_receipt_precedes_a_later_callback_failure() {
     forwarded_receipt_authority(false, false);
 }
 
+#[test]
 fn an_inherited_receipt_never_acquires_standalone_authority() {
     forwarded_receipt_authority(true, false);
 }
 
+#[test]
 fn a_receiver_with_an_earlier_inherited_failure_keeps_outer_authority() {
     forwarded_receipt_authority(false, true);
 }
 
+#[test]
 fn a_receipt_keeps_blocking_evidence_separate_from_its_first_payload() {
     let mut source = PanicRecovery::new();
     source
@@ -296,6 +308,7 @@ fn a_receipt_keeps_blocking_evidence_separate_from_its_first_payload() {
     );
 }
 
+#[test]
 fn a_later_opaque_receipt_keeps_the_first_cause_and_adds_its_blocker() {
     let drops = Arc::new(AtomicUsize::new(0));
     let captured = Arc::clone(&drops);
@@ -324,6 +337,7 @@ fn a_later_opaque_receipt_keeps_the_first_cause_and_adds_its_blocker() {
     );
 }
 
+#[test]
 fn an_inherited_opaque_receipt_finishes_without_a_new_unwind() {
     let drops = Arc::new(AtomicUsize::new(0));
     let captured = Arc::clone(&drops);
@@ -357,6 +371,7 @@ impl Drop for CountedRetirement {
 /// ADR-0281 §3: after a caught failure a retired value is destroyed, not
 /// leaked, and a destructor that panics there competes without replacing
 /// the first failure.
+#[test]
 fn a_value_retired_after_a_caught_failure_is_destroyed_under_containment() {
     let healthy = Arc::new(AtomicUsize::new(0));
     let hostile = Arc::new(AtomicUsize::new(0));
@@ -387,6 +402,7 @@ fn a_value_retired_after_a_caught_failure_is_destroyed_under_containment() {
 /// ADR-0281 §3: a later callback's payload whose destructor panics is
 /// discarded under containment, so the next callback still runs and the
 /// first failure is the one resumed.
+#[test]
 fn a_later_payload_with_a_panicking_destructor_is_contained() {
     let hostile = Arc::new(AtomicUsize::new(0));
     let ran = Arc::new(AtomicUsize::new(0));
@@ -430,6 +446,7 @@ fn a_later_payload_with_a_panicking_destructor_is_contained() {
 
 /// ADR-0281 §3: a value destroyed after a caught failure that stays the
 /// first one is dropped, and its destructor's panic is discarded.
+#[test]
 fn drop_contained_destroys_the_value_and_discards_its_panic() {
     let hostile = Arc::new(AtomicUsize::new(0));
     let value = HostileDrop(Arc::clone(&hostile));
@@ -446,6 +463,7 @@ fn drop_contained_destroys_the_value_and_discards_its_panic() {
 
 /// One `FirstPanic` folded into another keeps the earlier one's panic and
 /// discards the later; `held` reports the kept payload before it resumes.
+#[test]
 fn an_absorbed_first_panic_keeps_the_earlier_failure() {
     let mut first = flui_foundation::panic::FirstPanic::new();
     assert!(!first.is_held(), "nothing is held yet");
@@ -483,6 +501,7 @@ fn an_absorbed_first_panic_keeps_the_earlier_failure() {
 /// containment. A destructor that panics after a held failure is discarded
 /// and the earlier failure stays held; one that panics when none is held
 /// becomes the held failure.
+#[test]
 fn a_first_panic_retires_a_value_under_containment() {
     let hostile = Arc::new(AtomicUsize::new(0));
     let mut first = flui_foundation::panic::FirstPanic::new();
@@ -533,6 +552,7 @@ fn a_first_panic_retires_a_value_under_containment() {
 /// A `FirstPanic` resumed from a `Drop` that an earlier failure's unwind
 /// runs discards what it holds: the unwinding failure is the first one, and
 /// raising out of that destructor would abort (ADR-0281 §1).
+#[test]
 fn a_first_panic_resumed_during_an_unwind_discards_what_it_holds() {
     struct ResumesOnDrop(Arc<AtomicUsize>);
     impl Drop for ResumesOnDrop {
@@ -560,6 +580,7 @@ fn a_first_panic_resumed_during_an_unwind_discards_what_it_holds() {
 /// `catch` hands back the closure's value, or a `CaughtPanic` that reads,
 /// raises and converts the payload it always holds; dropped, it destroys
 /// the payload under containment.
+#[test]
 fn a_caught_panic_holds_its_payload_until_raised_or_dropped() {
     use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 
@@ -606,94 +627,4 @@ fn a_caught_panic_holds_its_payload_until_raised_or_dropped() {
         FirstPanic::new().into_caught().is_none(),
         "an empty collector holds nothing"
     );
-}
-
-#[test]
-fn recovery_preserves_provenance_and_owned_failure() {
-    crate::run_table(&[
-        (
-            "caught panic",
-            a_caught_panic_holds_its_payload_until_raised_or_dropped,
-        ),
-        (
-            "nested delivery then computation",
-            a_nested_delivery_keeps_the_first_failure_and_later_computation,
-        ),
-        (
-            "computation then delivery",
-            computation_remains_authoritative_before_delivery,
-        ),
-        (
-            "retirement after a caught failure",
-            a_value_retired_after_a_caught_failure_is_destroyed_under_containment,
-        ),
-        (
-            "later payload with a panicking destructor",
-            a_later_payload_with_a_panicking_destructor_is_contained,
-        ),
-        (
-            "contained drop of a panicking destructor",
-            drop_contained_destroys_the_value_and_discards_its_panic,
-        ),
-        (
-            "first panic resumed during an unwind",
-            a_first_panic_resumed_during_an_unwind_discards_what_it_holds,
-        ),
-        (
-            "absorbed first panic",
-            an_absorbed_first_panic_keeps_the_earlier_failure,
-        ),
-        (
-            "first panic retirement",
-            a_first_panic_retires_a_value_under_containment,
-        ),
-        (
-            "unproved retirement",
-            unproved_retirement_does_not_inherit_a_delivery_claim,
-        ),
-        (
-            "committed notification retirement",
-            committed_notification_retirement_preserves_delivery_proof,
-        ),
-        (
-            "computation notification retirement",
-            computation_notification_retirement_preserves_computation_proof,
-        ),
-        (
-            "unclassified notification retirement",
-            unclassified_notification_retirement_stays_unknown,
-        ),
-        (
-            "inherited local annotation",
-            an_inherited_failure_keeps_local_annotation_without_rethrowing_it,
-        ),
-        (
-            "nested channel authority",
-            a_nested_channel_latch_does_not_demote_its_owners_original_failure,
-        ),
-        (
-            "authoritative receipt chronology",
-            an_authoritative_receipt_precedes_a_later_callback_failure,
-        ),
-        (
-            "inherited receipt authority",
-            an_inherited_receipt_never_acquires_standalone_authority,
-        ),
-        (
-            "receiving inherited authority",
-            a_receiver_with_an_earlier_inherited_failure_keeps_outer_authority,
-        ),
-        (
-            "receipt blocking evidence",
-            a_receipt_keeps_blocking_evidence_separate_from_its_first_payload,
-        ),
-        (
-            "later opaque receipt",
-            a_later_opaque_receipt_keeps_the_first_cause_and_adds_its_blocker,
-        ),
-        (
-            "inherited opaque receipt",
-            an_inherited_opaque_receipt_finishes_without_a_new_unwind,
-        ),
-    ]);
 }

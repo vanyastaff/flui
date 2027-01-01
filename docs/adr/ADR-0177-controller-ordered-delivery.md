@@ -7,6 +7,7 @@
   only its sentence putting snapshots and displaced resources under ADR-0127's exceptional
   retention: they are destroyed under the delivery's containment.
 - **Date:** 2026-10-08
+- **Revised:** 2027-01-01: Verification and limits names `crates/flui-animation/tests/contracts/status_delivery.rs` directly.
 - **Amended:** 2026-10-11 — the delivery type is `RunDelivery`; ordering and first-failure custody are unchanged.
 - **Related:** [ADR-0064](ADR-0064-animation-completion-is-one-controller-resolved-future.md),
   [ADR-0106](ADR-0106-ticker-continuation-ownership-and-terminal-waiters.md),
@@ -80,7 +81,7 @@ core migration. Keeping the FIFO in controller state localizes these obligations
 
 ## Verification and limits
 
-Public `status_delivery_contract` exercises reentrant status and run-outcome
+Public tests in `crates/flui-animation/tests/contracts/status_delivery.rs` exercise reentrant status and run-outcome
 ordering, late subscription, A to B to A, and the next frame after a failure.
 `status_delivery_failure_custody` runs hostile captures and competing opaque
 payloads in a child process, checking the healthy tail and subsequent completion.

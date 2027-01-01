@@ -1197,6 +1197,7 @@ fn assert_flat(t: &mut Tester, what: &str) {
     }
 }
 
+#[test]
 fn flat_under_reduced_motion() {
     let mut t = mount(SizedBox::shrink());
     t.platform().set_motion(MotionOverride::Reduce);
@@ -1204,6 +1205,7 @@ fn flat_under_reduced_motion() {
     assert_flat(&mut t, "reduced motion");
 }
 
+#[test]
 fn flat_once_motion_is_reduced_mid_sweep() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     t.platform().set_motion(MotionOverride::Full);
@@ -1214,6 +1216,7 @@ fn flat_once_motion_is_reduced_mid_sweep() {
     assert_flat(&mut t, "reduced while running");
 }
 
+#[test]
 fn flat_when_disabled() {
     let mut t = mount(Shimmer::new(two_skeletons()).enabled(false));
     assert_flat(&mut t, "enabled(false)");
@@ -1223,31 +1226,16 @@ fn flat_when_disabled() {
     );
 }
 
+#[test]
 fn flat_under_a_disabled_ticker_mode() {
     let mut t = mount(TickerMode::new(Shimmer::new(two_skeletons())).enabled(false));
     assert_flat(&mut t, "disabled ticker mode");
 }
 
+#[test]
 fn flat_without_a_clock() {
     let mut t = mount(VsyncScope::detached(Shimmer::new(two_skeletons())));
     assert_flat(&mut t, "no clock");
-}
-
-/// A shimmer that holds still paints every skeleton in its flat base
-/// colour: reduced motion (from the start and mid-sweep), `enabled(false)`,
-/// a disabled ticker mode and a missing clock.
-#[test]
-pub(crate) fn a_still_shimmer_paints_skeletons_flat() {
-    crate::common::cases::run_cases(
-        "still shimmer",
-        &[
-            ("reduced motion", flat_under_reduced_motion),
-            ("reduced mid-sweep", flat_once_motion_is_reduced_mid_sweep),
-            ("enabled(false)", flat_when_disabled),
-            ("disabled ticker mode", flat_under_a_disabled_ticker_mode),
-            ("no clock", flat_without_a_clock),
-        ],
-    );
 }
 
 /// Assistive technology hears one loading indicator for the whole

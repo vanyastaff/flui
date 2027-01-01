@@ -6,6 +6,7 @@ use flui_painting::styling::Color;
 /// background the result alpha is exactly 1: `r = 255 · 128/255 = 128`,
 /// `b = 255 · 127/255 = 127`. Over a translucent one the background keeps
 /// `56/255 · 245/255` of its alpha: `10/255 + 0.2110 = 0.2502 → 63.8 → 64`.
+#[test]
 pub(crate) fn blend_over_is_source_over_alpha_blend() {
     assert_eq!(
         Color::rgba(255, 0, 0, 128)

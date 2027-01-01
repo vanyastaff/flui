@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2027-01-01: Evidence names `crates/flui-interaction/tests/gesture_lifecycle.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where remaining user ownership follows ADR-0127's retention after the first failure: it is
   destroyed under the delivery's containment.
@@ -35,7 +36,7 @@ notifications. The first failure propagates after delivery, and remaining
 user ownership follows ADR-0127 retention. This containment cannot rescue a
 single aggregate whose fields double-panic before reaching the boundary.
 
-The public `gesture_lifecycle_matrix` covers candidate destructor reentry,
+The public tests in `crates/flui-interaction/tests/gesture_lifecycle.rs` cover candidate destructor reentry,
 competing retirement failures and recovery, and deadline order.
 `arena_settles_every_member_exactly_once` covers held generations, deferred
 resolution, stale entries and pointer reuse.

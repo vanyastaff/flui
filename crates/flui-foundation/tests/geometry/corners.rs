@@ -29,6 +29,7 @@ fn drawn(rect: Rect<f64>, corners: [Radius<f64>; 4]) -> [[Radius<f64>; 4]; 2] {
     ]
 }
 
+#[test]
 fn a_corner_square_on_one_axis_takes_no_room() {
     let rect = Rect::from_xywh(10.0, 10.0, 200.0, 20.0);
     let pill = Radius::circular(10.0);
@@ -53,6 +54,7 @@ fn a_corner_square_on_one_axis_takes_no_room() {
     }
 }
 
+#[test]
 fn corners_that_do_not_fit_shrink_by_one_factor_beside_a_square_one() {
     // The bottom right corner is square, so the right side holds the top right one alone. Along the
     // top 60 and 40 share 50, which halves all three.
@@ -75,6 +77,7 @@ fn corners_that_do_not_fit_shrink_by_one_factor_beside_a_square_one() {
     }
 }
 
+#[test]
 fn a_radius_that_is_not_a_number_squares_every_corner() {
     let rect = Rect::from_xywh(0.0, 0.0, 50.0, 40.0);
     let corners = [
@@ -88,6 +91,7 @@ fn a_radius_that_is_not_a_number_squares_every_corner() {
     }
 }
 
+#[test]
 fn an_infinite_radius_is_no_curve_in_an_infinite_box() {
     let infinite = Radius::circular(f64::INFINITY);
     for (rect, corner, inside) in [
@@ -111,6 +115,7 @@ fn an_infinite_radius_is_no_curve_in_an_infinite_box() {
     }
 }
 
+#[test]
 fn a_rounded_shape_is_finite_when_its_box_and_every_radius_are() {
     // The box's four edges, then the eight radii.
     let finite = [
@@ -139,30 +144,4 @@ fn a_rounded_shape_is_finite_when_its_box_and_every_radius_are() {
             );
         }
     }
-}
-
-#[test]
-fn drawn_corners() {
-    crate::run_table(&[
-        (
-            "a_corner_square_on_one_axis_takes_no_room",
-            a_corner_square_on_one_axis_takes_no_room,
-        ),
-        (
-            "corners_that_do_not_fit_shrink_by_one_factor_beside_a_square_one",
-            corners_that_do_not_fit_shrink_by_one_factor_beside_a_square_one,
-        ),
-        (
-            "a_radius_that_is_not_a_number_squares_every_corner",
-            a_radius_that_is_not_a_number_squares_every_corner,
-        ),
-        (
-            "an_infinite_radius_is_no_curve_in_an_infinite_box",
-            an_infinite_radius_is_no_curve_in_an_infinite_box,
-        ),
-        (
-            "a_rounded_shape_is_finite_when_its_box_and_every_radius_are",
-            a_rounded_shape_is_finite_when_its_box_and_every_radius_are,
-        ),
-    ]);
 }

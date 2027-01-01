@@ -20,6 +20,7 @@ use std::{
     rc::Rc,
 };
 
+#[test]
 fn first_multidrag_update_reports_observed_transformed_coordinates() {
     use flui_foundation::MonotonicClock;
     use flui_platform::EventTime;
@@ -216,6 +217,7 @@ impl MultiDragHandle for CountingHandle {
     }
 }
 
+#[test]
 fn multidrag_contacts_update_independently() {
     let arena = GestureArena::new();
     let first_updates = Rc::new(Cell::new(0));
@@ -262,6 +264,7 @@ fn multidrag_contacts_update_independently() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn multidrag_cancel_finishes_every_contact_and_recovers() {
     let arena = GestureArena::new();
     let later_cancels = Rc::new(Cell::new(0));
@@ -320,15 +323,4 @@ fn multidrag_cancel_finishes_every_contact_and_recovers() {
         "the next contact completes after containment"
     );
     assert!(arena.is_empty());
-}
-
-#[test]
-fn multidrag_lifecycle_contracts() {
-    for case in [
-        first_multidrag_update_reports_observed_transformed_coordinates as fn(),
-        multidrag_contacts_update_independently as fn(),
-        multidrag_cancel_finishes_every_contact_and_recovers,
-    ] {
-        case();
-    }
 }

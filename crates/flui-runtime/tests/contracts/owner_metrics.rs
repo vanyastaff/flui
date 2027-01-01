@@ -585,6 +585,7 @@ impl Effects {
     }
 }
 
+#[test]
 fn initial_inherited_scale_matches_the_renderer() {
     use flui_runtime::ui_runtime::RuntimeHostServices;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -660,6 +661,7 @@ fn initial_inherited_scale_matches_the_renderer() {
     }
 }
 
+#[test]
 fn resize_and_surface_restore_reach_the_product_frame() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -869,6 +871,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
     assert_eq!(owner.phase(), Ok(None));
 }
 
+#[test]
 fn a_secondary_window_observation_does_not_present_the_primary() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -930,106 +933,6 @@ fn a_secondary_window_observation_does_not_present_the_primary() {
 }
 
 #[test]
-fn owner_metrics_contract() {
-    crate::table_test::run_table(
-        "owner_metrics_contract",
-        &[
-            (
-                "initial_inherited_scale_matches_the_renderer",
-                initial_inherited_scale_matches_the_renderer as fn(),
-            ),
-            (
-                "bold_text_changes_the_painted_glyphs",
-                bold_text_changes_the_painted_glyphs as fn(),
-            ),
-            (
-                "preferred_locales_select_resources_and_direction",
-                preferred_locales_select_resources_and_direction as fn(),
-            ),
-            (
-                "regional_formats_reach_media_query",
-                regional_formats_reach_media_query as fn(),
-            ),
-            (
-                "native_geometry_controls_admission_and_retries_without_a_frame",
-                native_geometry_controls_admission_and_retries_without_a_frame as fn(),
-            ),
-            (
-                "late_geometry_recovery_is_isolated_per_presentation",
-                late_geometry_recovery_is_isolated_per_presentation as fn(),
-            ),
-            (
-                "native_fling_profile_controls_real_scroll_inertia",
-                native_fling_profile_controls_real_scroll_inertia as fn(),
-            ),
-            (
-                "wheel_preferences_reach_the_next_mounted_input",
-                wheel_preferences_reach_the_next_mounted_input as fn(),
-            ),
-            (
-                "gesture_preferences_are_captured_in_input_order_before_a_frame",
-                gesture_preferences_are_captured_in_input_order_before_a_frame as fn(),
-            ),
-            (
-                "gesture_values_follow_the_presentation_display",
-                gesture_values_follow_the_presentation_display as fn(),
-            ),
-            (
-                "a_failed_move_keeps_its_regions_subscribers_and_row",
-                a_failed_move_keeps_its_regions_subscribers_and_row as fn(),
-            ),
-            (
-                "accessibility_floor_holds_under_an_authored_scope",
-                accessibility_floor_holds_under_an_authored_scope as fn(),
-            ),
-            (
-                "preference_fanout_survives_a_failing_runtime",
-                preference_fanout_survives_a_failing_runtime as fn(),
-            ),
-            (
-                "preference_fanout_passes_a_closed_sibling",
-                preference_fanout_passes_a_closed_sibling as fn(),
-            ),
-            (
-                "a_revision_is_accepted_before_the_turn_that_delivers_it",
-                a_revision_is_accepted_before_the_turn_that_delivers_it as fn(),
-            ),
-            (
-                "an_older_preference_revision_cannot_replace_a_newer_seed",
-                an_older_preference_revision_cannot_replace_a_newer_seed as fn(),
-            ),
-            (
-                "queued_preferences_are_not_coalesced_across_an_input",
-                queued_preferences_are_not_coalesced_across_an_input as fn(),
-            ),
-            (
-                "text_scale_reaches_a_late_runtime_and_its_later_presentation",
-                text_scale_reaches_a_late_runtime_and_its_later_presentation as fn(),
-            ),
-            (
-                "a_secondary_window_observation_does_not_present_the_primary",
-                a_secondary_window_observation_does_not_present_the_primary as fn(),
-            ),
-            (
-                "resize_failure_preserves_other_batched_window_state",
-                resize_failure_preserves_other_batched_window_state as fn(),
-            ),
-            (
-                "pointer_stream_and_keyboard_survive_interleaved_resize",
-                pointer_stream_and_keyboard_survive_interleaved_resize as fn(),
-            ),
-            (
-                "queued_state_bursts_coalesce_between_observing_frames",
-                queued_state_bursts_coalesce_between_observing_frames as fn(),
-            ),
-            (
-                "resize_and_surface_restore_reach_the_product_frame",
-                resize_and_surface_restore_reach_the_product_frame as fn(),
-            ),
-        ],
-    );
-}
-
 fn bold_text_changes_the_painted_glyphs() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::{FontVariation, FontWeight, OpenTypeTag, TextSpan, TextStyle};
@@ -1367,6 +1270,7 @@ fn bold_text_changes_the_painted_glyphs() {
 /// the accepted snapshot (ADR-0278), and a reader of them rebuilds only when
 /// they change. Fails if the runtime's commit drops the formats, or the
 /// field is not its own dependency.
+#[test]
 fn regional_formats_reach_media_query() {
     use flui_platform::{HourCycle, RegionalFormats, SystemPreferences, Weekday};
 
@@ -1425,6 +1329,7 @@ fn regional_formats_reach_media_query() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn preferred_locales_select_resources_and_direction() {
     use flui_foundation::TextDirection;
     use flui_platform::{Locale, SystemPreferences};
@@ -1698,6 +1603,7 @@ fn preferred_locales_select_resources_and_direction() {
     }
 }
 
+#[test]
 fn native_fling_profile_controls_real_scroll_inertia() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -1863,6 +1769,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn late_geometry_recovery_is_isolated_per_presentation() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -2108,6 +2015,7 @@ impl ScriptedGeometry {
 /// Geometry belongs to the display a presentation is on: a move to a display
 /// of equal or different scale re-reads it for new contacts, while a contact
 /// admitted before the move keeps its snapshot.
+#[test]
 fn gesture_values_follow_the_presentation_display() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -2301,6 +2209,7 @@ impl flui_platform::WindowControl for SharedControl {
 /// still commits them, a move whose gesture-geometry refresh panics still
 /// re-sends them, and a move whose re-send panics still reaches the window's
 /// state subscribers and the recording, with the regions kept for the next.
+#[test]
 fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     use flui_foundation::geometry::Point;
     use flui_platform::WindowRevision;
@@ -2460,6 +2369,7 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     tap.finish().expect("complete recording");
 }
 
+#[test]
 fn native_geometry_controls_admission_and_retries_without_a_frame() {
     use flui_foundation::{
         ManualClock, MonotonicClock,
@@ -3051,6 +2961,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn wheel_preferences_reach_the_next_mounted_input() {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
@@ -3306,6 +3217,7 @@ impl flui_view::ViewState<AuthoredGestureTiming> for AuthoredGestureTimingState 
     }
 }
 
+#[test]
 fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
     use flui_foundation::{ManualClock, MonotonicClock, geometry::Offset};
     use flui_interaction::{
@@ -3466,6 +3378,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
 
 /// An authored scope below the host's observed touch-and-hold delay is raised
 /// to it for new admissions, and follows the host when the floor goes away.
+#[test]
 fn accessibility_floor_holds_under_an_authored_scope() {
     use flui_foundation::{ManualClock, MonotonicClock, geometry::Offset};
     use flui_interaction::{
@@ -3573,6 +3486,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn preference_fanout_survives_a_failing_runtime() {
     use std::sync::{
         Arc,
@@ -3699,6 +3613,7 @@ fn preference_fanout_survives_a_failing_runtime() {
     }
 }
 
+#[test]
 fn preference_fanout_passes_a_closed_sibling() {
     let owner = OwnerHost::new();
     let (closing, _) = preference_recipient(&owner);
@@ -3730,6 +3645,7 @@ fn preference_fanout_passes_a_closed_sibling() {
 
 /// The host commits a revision before any of its delivery runs: the owner turn
 /// that delivers it already finds it accepted.
+#[test]
 fn a_revision_is_accepted_before_the_turn_that_delivers_it() {
     let owner = OwnerHost::new();
     let (recipient, _) = preference_recipient(&owner);
@@ -3748,6 +3664,7 @@ fn a_revision_is_accepted_before_the_turn_that_delivers_it() {
     owner.shutdown(&recipient.host);
 }
 
+#[test]
 fn an_older_preference_revision_cannot_replace_a_newer_seed() {
     let owner = OwnerHost::new();
     let (first, _) = preference_recipient(&owner);
@@ -3814,6 +3731,7 @@ fn an_older_preference_revision_cannot_replace_a_newer_seed() {
 /// Preferences and input accepted while the owner is busy run in the order they
 /// were accepted, and no frame separates them: each wheel input scrolls by the
 /// step of the revision accepted just before it, not of an earlier or later one.
+#[test]
 fn queued_preferences_are_not_coalesced_across_an_input() {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
@@ -3939,6 +3857,7 @@ fn pump_once(runtime: &mut UiRuntime) {
     );
 }
 
+#[test]
 fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     let owner = OwnerHost::new();
     let (first, _) = preference_recipient(&owner);
@@ -3966,6 +3885,7 @@ fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     owner.shutdown(&first.host);
 }
 
+#[test]
 fn queued_state_bursts_coalesce_between_observing_frames() {
     let owner = OwnerHost::new();
     let runtime = crate::owner_publication::runtime();
@@ -4045,6 +3965,7 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
     owner.shutdown(&host);
 }
 
+#[test]
 fn resize_failure_preserves_other_batched_window_state() {
     use flui_platform::Brightness;
     use std::sync::{
@@ -4219,6 +4140,7 @@ fn resize_failure_preserves_other_batched_window_state() {
     }
 }
 
+#[test]
 fn pointer_stream_and_keyboard_survive_interleaved_resize() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::{

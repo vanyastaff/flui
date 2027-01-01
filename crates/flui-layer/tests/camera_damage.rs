@@ -130,7 +130,8 @@ fn assert_fits(name: &str, damage: DamageRegion, exact: Rect<f64>, loose: f64) {
 
 /// A box painted again under a camera damages the box the camera shows it in, and a cull reads it
 /// there alone, whatever maps, moves or clips the layer from outside.
-pub(crate) fn a_change_under_a_camera_damages_where_it_is_shown() {
+#[test]
+fn a_change_under_a_camera_damages_where_it_is_shown() {
     let card = turned(0.9, 500.0);
     let place = Matrix4::translation(300.0, 200.0, 0.0);
     let small = place * Matrix4::scaling(0.4, 0.4, 1.0);
@@ -180,7 +181,8 @@ pub(crate) fn a_change_under_a_camera_damages_where_it_is_shown() {
 }
 
 /// A card that turns on damages where it stood and where it stands.
-pub(crate) fn a_card_that_turns_damages_both_its_places() {
+#[test]
+fn a_card_that_turns_damages_both_its_places() {
     let place = Matrix4::translation(300.0, 200.0, 0.0);
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -206,7 +208,8 @@ pub(crate) fn a_card_that_turns_damages_both_its_places() {
 /// What stands inside the layer is read in the flat picture: a clip cuts there, and a blur spreads
 /// there and is shown as large as the camera shows the card. A clip around the layer cuts what is
 /// shown.
-pub(crate) fn a_clip_and_a_blur_under_a_camera_are_read_flat() {
+#[test]
+fn a_clip_and_a_blur_under_a_camera_are_read_flat() {
     let (place, card) = (Matrix4::translation(300.0, 200.0, 0.0), turned(0.9, 500.0));
     let clip = |rect| Effect::from(ClipRectLayer::new(rect, Clip::AntiAlias));
     let sigma = 5.0;
@@ -254,7 +257,8 @@ pub(crate) fn a_clip_and_a_blur_under_a_camera_are_read_flat() {
 
 /// What lies behind the camera shows nowhere and damages nothing. What crosses its plane has no
 /// bound but the clips around the layer.
-pub(crate) fn a_card_behind_the_camera_damages_nothing() {
+#[test]
+fn a_card_behind_the_camera_damages_nothing() {
     // The card's right edge comes at the eye, 50 px from it: past x = 150 it is behind.
     let near = turned(-std::f64::consts::FRAC_PI_2 + 0.1, 50.0);
     let place = Matrix4::translation(300.0, 200.0, 0.0);
@@ -289,7 +293,8 @@ pub(crate) fn a_card_behind_the_camera_damages_nothing() {
 
 /// The picture a camera shows is drawn on a grid of its own, finer than the surface's and begun
 /// elsewhere, so a clip in it shows some of what stands less than a pixel past its edge.
-pub(crate) fn ink_just_past_a_clip_under_a_camera_is_damaged() {
+#[test]
+fn ink_just_past_a_clip_under_a_camera_is_damaged() {
     let clip = Rect::from_ltrb(0.0, 0.0, 10.0, 120.0);
     let effects = [
         at_rest(Matrix4::translation(300.0, 200.0, 0.0)),
@@ -308,7 +313,8 @@ pub(crate) fn ink_just_past_a_clip_under_a_camera_is_damaged() {
 
 /// A card flipped by exactly half a turn keeps a residue of a perspective, which the renderer
 /// shows through a camera, with the pixels of one around the box.
-pub(crate) fn a_card_flipped_by_half_a_turn_is_seen_through_a_camera() {
+#[test]
+fn a_card_flipped_by_half_a_turn_is_seen_through_a_camera() {
     let flipped = Matrix4::translation(300.0, 200.0, 0.0) * turned(std::f64::consts::PI, 500.0);
     assert!(flipped.flattened().has_perspective_row());
     let mut owner = SceneOwner::new();
@@ -333,7 +339,8 @@ pub(crate) fn a_card_flipped_by_half_a_turn_is_seen_through_a_camera() {
 
 /// A follower of a leader on the card stands there through the camera, and a card that turns moves
 /// it: both places are damaged, not the window.
-pub(crate) fn a_follower_through_a_camera_damages_where_it_is_shown() {
+#[test]
+fn a_follower_through_a_camera_damages_where_it_is_shown() {
     let link = LayerLink::new();
     let place = Matrix4::translation(300.0, 200.0, 0.0);
     let ink = Rect::from_ltrb(0.0, 0.0, 30.0, 20.0);
@@ -376,7 +383,8 @@ pub(crate) fn a_follower_through_a_camera_damages_where_it_is_shown() {
 /// A turned card is drawn at the scale its box asks for, so another box is another picture of all of
 /// it: the damage is where the camera shows the card, not where it shows what changed in it. The
 /// same box damages what changed alone.
-pub(crate) fn another_box_of_a_card_damages_all_of_it() {
+#[test]
+fn another_box_of_a_card_damages_all_of_it() {
     let map = Matrix4::translation(300.0, 200.0, 0.0) * turned(0.9, 500.0);
     let holding = |right: f64| {
         let own = Rect::from_ltrb(0.0, 0.0, right, 120.0);
@@ -487,7 +495,8 @@ fn faded(alpha: f64) -> Effect {
 
 /// A fade above a boundary that holds a card, a change of what maps it and the boundary's own move
 /// damage where the page shows, whatever scale it has: no bound of it is stored.
-pub(crate) fn a_page_that_holds_a_card_damages_where_it_shows() {
+#[test]
+fn a_page_that_holds_a_card_damages_where_it_shows() {
     let at = Matrix4::translation(200.0, 150.0, 0.0);
     for (name, map) in [
         ("as it is", at),
@@ -527,7 +536,8 @@ pub(crate) fn a_page_that_holds_a_card_damages_where_it_shows() {
 
 /// The clips around the page cut what its parts land in, and a page a
 /// clip around it holds is damaged where it shows, not all the clip.
-pub(crate) fn the_clips_around_a_card_page_cut_its_damage() {
+#[test]
+fn the_clips_around_a_card_page_cut_its_damage() {
     let at = Matrix4::translation(200.0, 150.0, 0.0);
     let all = CardPage::shown(at);
     for (name, window, exact) in [
@@ -547,7 +557,8 @@ pub(crate) fn the_clips_around_a_card_page_cut_its_damage() {
 
 /// What has no bound of its own still damages all the clips around it allow, and so does a page
 /// with more in it than one footprint reads.
-pub(crate) fn a_card_page_with_no_bound_damages_the_window() {
+#[test]
+fn a_card_page_with_no_bound_damages_the_window() {
     let over = |alpha| {
         [
             faded(alpha),
@@ -621,7 +632,8 @@ pub(crate) fn a_card_page_with_no_bound_damages_the_window() {
 
 /// The parts of a page that holds a card are each read where they stand: an effect before the card
 /// and a boundary after it count in the page's move, and in no fade of the card alone.
-pub(crate) fn what_stands_beside_a_card_counts_with_the_page_alone() {
+#[test]
+fn what_stands_beside_a_card_counts_with_the_page_alone() {
     let place_at = Offset::new(300.0, 200.0);
     let card = turned(0.9, 500.0);
     let (left, right) = (
@@ -680,7 +692,8 @@ pub(crate) fn what_stands_beside_a_card_counts_with_the_page_alone() {
 /// Glass on a card reads what lies under it on the card: a change it does not reach damages its own
 /// box alone, on the page and on the card, and one it reads takes all the glass, where the camera
 /// shows it. A blurred part of the card is read the same way.
-pub(crate) fn a_filter_on_a_card_takes_the_damage_it_reads() {
+#[test]
+fn a_filter_on_a_card_takes_the_damage_it_reads() {
     let at = Matrix4::translation(300.0, 200.0, 0.0);
     let card = turned(0.9, 500.0);
     let sigma = FilterLength::new(2.0);
@@ -755,7 +768,8 @@ pub(crate) fn a_filter_on_a_card_takes_the_damage_it_reads() {
 /// A plane that goes through another is drawn a part at a time, each from a picture of its own that
 /// is cut by the part: glass on the plane is drawn anew with all the parts, by any change that meets
 /// them, and a change apart from them takes its own box.
-pub(crate) fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
+#[test]
+fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
     let at = Matrix4::translation(300.0, 200.0, 0.0);
     let card = turned(0.9, 500.0);
     let blur = ImageFilter::blur(FilterLength::new(2.0));
@@ -804,7 +818,8 @@ pub(crate) fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
 }
 
 /// One part of a plane is cut to a box, and another shows all of it: a change past the box shows.
-pub(crate) fn a_plane_with_a_whole_part_is_drawn_anew_as_a_whole() {
+#[test]
+fn a_plane_with_a_whole_part_is_drawn_anew_as_a_whole() {
     let half = Path::rectangle(Rect::from_ltrb(200.0, 100.0, 300.0, 400.0));
     let cut = PlanePart::new(0, vec![ClipPathLayer::hard_edge(half.clone())]);
     let no_clip = ClipPathLayer::new(half, Clip::None);

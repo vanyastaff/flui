@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-10)
 - **Date:** 2026-10-10
+- **Revised:** 2027-01-01: Evidence names `tests/input_vocabulary.rs` and `tests/hit_test_transform.rs` directly.
 - **Related:** [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md),
   [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
 
@@ -31,11 +32,11 @@ Source-event construction continues to enforce ADR-0143's admission rules.
 
 ## Evidence
 
-The public `input_vocabulary_contract` row
-`position_mapping_preserves_readings_and_refuses_partial_output` covers mapping
+The public test `position_mapping_preserves_readings_and_refuses_partial_output`
+in `crates/flui-platform/tests/input_vocabulary.rs` covers mapping
 failure at current, measured and predicted positions, source preservation, and
-successful recovery retaining all readings. The actual public hit-route
-`hit_test_transform_admission` row
+successful recovery retaining all readings. The actual public hit-route test
 `localization_preserves_distinct_readings_that_round_to_the_same_position`
+in `crates/flui-interaction/tests/hit_test_transform.rs`
 pins global source preservation and local history cardinality, positions,
 timestamps and sensors under an admitted affine transform.

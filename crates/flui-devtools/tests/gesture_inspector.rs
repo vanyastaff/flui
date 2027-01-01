@@ -30,30 +30,6 @@ use flui_sdk::foundation::RebuildReason;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
 
-fn run_rows(rows: &[(&str, fn())]) {
-    for &(name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("row `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
-#[test]
-fn gesture_inspector_contract() {
-    run_rows(&[
-        (
-            "a_scripted_contest_builds_the_inspector_model",
-            a_scripted_contest_builds_the_inspector_model,
-        ),
-        (
-            "a_recording_replays_to_the_model_the_live_run_built",
-            a_recording_replays_to_the_model_the_live_run_built,
-        ),
-        ("detaching_stops_observation", detaching_stops_observation),
-    ]);
-}
-
 fn pointer(raw: u64) -> PointerId {
     PointerId::try_from(raw).expect("nonzero pointer id")
 }
@@ -91,6 +67,7 @@ fn number(member: InspectedMember) -> u64 {
 /// A fallback claims while its preferred branch still competes, a plain
 /// member's deadline elapses and it withdraws, then the preferred branch
 /// withdraws and the fallback's claim wins; a second contact is abandoned.
+#[test]
 fn a_scripted_contest_builds_the_inspector_model() {
     let clock = Rc::new(ManualClock::new());
     let arena = GestureArena::with_clock(clock.clone());
@@ -258,6 +235,7 @@ fn winner_type(contest: &ContestReport) -> Option<&'static str> {
         .and_then(|name| name.rsplit("::").next())
 }
 
+#[test]
 fn a_recording_replays_to_the_model_the_live_run_built() {
     let mut live = host();
     let inspector = GestureInspector::attach(live.arena()).expect("observer registration");
@@ -295,6 +273,7 @@ fn a_recording_replays_to_the_model_the_live_run_built() {
     );
 }
 
+#[test]
 fn detaching_stops_observation() {
     let mut host = host();
     let mut inspector = GestureInspector::attach(host.arena()).expect("observer registration");
@@ -310,28 +289,6 @@ fn detaching_stops_observation() {
         1,
         "a detached inspector keeps what it saw and sees nothing more"
     );
-}
-
-#[test]
-fn gesture_overlay_contract() {
-    run_rows(&[
-        (
-            "the_overlay_draws_each_contest_by_its_pointer_then_fades_it",
-            the_overlay_draws_each_contest_by_its_pointer_then_fades_it,
-        ),
-        (
-            "toggling_hides_the_overlay_without_rebuilding_the_app",
-            toggling_hides_the_overlay_without_rebuilding_the_app,
-        ),
-        (
-            "the_overlay_observes_only_while_mounted_and_shown",
-            the_overlay_observes_only_while_mounted_and_shown,
-        ),
-        (
-            "a_replaced_controller_hands_the_overlay_to_the_new_one",
-            a_replaced_controller_hands_the_overlay_to_the_new_one,
-        ),
-    ]);
 }
 
 /// The application under the overlay: a box that taps and long-presses,
@@ -455,6 +412,7 @@ fn tap(t: &mut Tester, x: f64, y: f64) {
     t.pump();
 }
 
+#[test]
 fn the_overlay_draws_each_contest_by_its_pointer_then_fades_it() {
     let fixture = Fixture::new(true);
     let mut t = fixture.mounted();
@@ -493,6 +451,7 @@ fn the_overlay_draws_each_contest_by_its_pointer_then_fades_it() {
     t.finish();
 }
 
+#[test]
 fn toggling_hides_the_overlay_without_rebuilding_the_app() {
     let fixture = Fixture::new(true);
     let mut t = fixture.mounted();
@@ -525,6 +484,7 @@ fn toggling_hides_the_overlay_without_rebuilding_the_app() {
     t.finish();
 }
 
+#[test]
 fn the_overlay_observes_only_while_mounted_and_shown() {
     let fixture = Fixture::new(false);
     let mut t = fixture.mounted();
@@ -556,6 +516,7 @@ fn the_overlay_observes_only_while_mounted_and_shown() {
     t.finish();
 }
 
+#[test]
 fn a_replaced_controller_hands_the_overlay_to_the_new_one() {
     let fixture = Fixture::new(true);
     let mut t = fixture.mounted();

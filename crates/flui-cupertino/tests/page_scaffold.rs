@@ -56,7 +56,8 @@ impl StatelessView for TopPaddingReader {
 /// the bar, and reads the obstructed height (44 + the 20-point top inset) as
 /// its `MediaQuery` top padding; under an opaque bar the content is pushed
 /// down by that height and its top padding is consumed.
-pub fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
+#[test]
+fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
     let opaque = Color::from_argb(0xFFF9_F9F9);
     for (name, bar, expected_top, expected_padding_top) in [
         ("translucent", CupertinoNavigationBar::new(), 0.0, 64.0),

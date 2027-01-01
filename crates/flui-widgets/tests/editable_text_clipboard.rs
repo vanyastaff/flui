@@ -261,21 +261,11 @@ pub(crate) fn a_cut_answered_after_its_field_left_deletes_nothing() {
 }
 
 #[test]
-pub(crate) fn select_all_replaces_the_complete_unicode_document_without_reporting_selection_as_an_edit()
- {
-    crate::common::cases::run_cases(
-        "select all",
-        &[
-            ("plain field", select_all_plain as fn()),
-            ("obscured field", select_all_obscured),
-        ],
-    );
-}
-
 fn select_all_plain() {
     select_all_replacement(false);
 }
 
+#[test]
 fn select_all_obscured() {
     select_all_replacement(true);
 }

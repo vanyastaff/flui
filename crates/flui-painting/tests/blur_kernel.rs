@@ -12,6 +12,7 @@ fn sigmas() -> impl Iterator<Item = f64> {
 /// The levels and the Gaussian of every sigma add up to it: a level that
 /// starts from a texel of `t` device pixels adds `1.5 t²` of variance, the
 /// Gaussian its own in the last level's texels.
+#[test]
 pub fn the_levels_and_the_gaussian_draw_the_sigma_asked_for() {
     for sigma in sigmas() {
         let axis = BlurAxis::of(sigma);
@@ -32,6 +33,7 @@ pub fn the_levels_and_the_gaussian_draw_the_sigma_asked_for() {
 /// An axis is halved the most times that leave its Gaussian a sigma of a
 /// texel and a half, so the first halving comes at `sqrt(10.5)`, and the
 /// Gaussian of every sigma reads at most `MAX_RADIUS` texels a side.
+#[test]
 pub fn a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left() {
     let mut halvings = 0;
     for sigma in sigmas() {
@@ -63,6 +65,7 @@ pub fn a_blur_is_halved_while_a_texel_and_a_half_of_sigma_is_left() {
 
 /// A sigma that is not positive, or too small to move a pixel by half a
 /// level of 255, blurs nothing, and one past `MAX_SIGMA` is drawn as it.
+#[test]
 pub fn a_sigma_outside_the_drawn_range_is_none_or_the_largest() {
     for sigma in [0.0, -1.0, 0.06, f64::NAN, f64::NEG_INFINITY] {
         let axis = BlurAxis::of(sigma);
@@ -79,6 +82,7 @@ pub fn a_sigma_outside_the_drawn_range_is_none_or_the_largest() {
 }
 
 /// The reach never falls as sigma grows and stays within `5 sigma + 1`.
+#[test]
 pub fn a_reach_grows_with_sigma_within_five_of_it() {
     let mut reach = 0.0;
     for sigma in sigmas() {
@@ -114,6 +118,7 @@ fn kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
 /// reading between texels add up to the covariance asked for, in device pixels. A kernel thinner
 /// than its fetches is drawn as thin as they are, and a long one as thin as its halvings leave it, which
 /// `a_long_streak_takes_few_fetches` bounds.
+#[test]
 pub fn the_passes_of_a_kernel_draw_its_covariance() {
     for (sigma, correlation) in kernels() {
         let name = format!("sigma {sigma:?}, correlation {correlation}");
@@ -201,6 +206,7 @@ fn dense_kernels() -> impl Iterator<Item = ([f64; 2], f64)> {
 }
 
 /// What the passes read, each to the whole texel past its last place, lies within the reach.
+#[test]
 pub fn a_kernel_reads_within_its_reach() {
     // Two whose passes round up to more than 7.25 sigma.
     let rounded_far = [([172.788, 338.301], 0.785), ([41.285, 42.26], 0.7675)];
@@ -223,6 +229,7 @@ pub fn a_kernel_reads_within_its_reach() {
 
 /// A long kernel is halved, so that however thin it is its Gaussians take at most 55 fetches for each
 /// pixel they draw, and the halvings of an axis soften it across by at most 1/48 of its length.
+#[test]
 pub fn a_long_streak_takes_few_fetches() {
     for (sigma, correlation) in kernels().chain(dense_kernels()) {
         let name = format!("sigma {sigma:?}, correlation {correlation}");
@@ -259,6 +266,7 @@ pub fn a_long_streak_takes_few_fetches() {
 }
 
 /// A correlation of none, or one with an axis that is not blurred, is drawn along the axes alone.
+#[test]
 pub fn a_kernel_the_axes_hold_takes_no_line() {
     for (sigma, correlation) in [
         ([20.0, 3.0], 0.0),

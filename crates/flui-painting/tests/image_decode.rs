@@ -65,6 +65,7 @@ fn png_declaring_colour(width: u32, height: u32, bit_depth: u8, colour_type: u8)
 
 /// A well-formed image of each format this build decodes comes out at its own
 /// size, every pixel present. The same three files seed the fuzz target.
+#[test]
 pub(crate) fn each_format_decodes_to_its_pixels() {
     let fixtures: [(&str, &[u8]); 3] = [
         ("PNG", TINY_PNG),
@@ -81,6 +82,7 @@ pub(crate) fn each_format_decodes_to_its_pixels() {
 /// A JPEG decodes to the pixels the `image` crate reads from it, opaque, at each width a
 /// row of blocks may end in: colour, grey, colour at half the resolution in a progressive
 /// file, and CMYK, which takes another route.
+#[test]
 pub(crate) fn a_jpeg_decodes_to_its_pixels_at_any_width() {
     let expected = |bytes: &[u8]| {
         image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
@@ -134,6 +136,7 @@ pub(crate) fn a_jpeg_decodes_to_its_pixels_at_any_width() {
 }
 
 /// A JPEG cut short keeps the rows it has and shows the rest in an opaque grey.
+#[test]
 pub(crate) fn a_jpeg_cut_short_stays_opaque() {
     let photo = image::RgbImage::from_fn(40, 80, |x, y| {
         image::Rgb([x * 6, y * 3, (x * y) % 251].map(|level| level.to_le_bytes()[0]))
@@ -160,6 +163,7 @@ pub(crate) fn a_jpeg_cut_short_stays_opaque() {
 /// with a `tRNS` alpha per entry, grey below eight bits scaled to eight, a `tRNS`
 /// colour made transparent, sixteen-bit samples read big-endian (a sample whose
 /// bytes swap reads as another), and Adam7's passes put back in place.
+#[test]
 pub(crate) fn each_png_form_decodes_to_its_pixels() {
     use crate::png_chunks::{PngHeader, png_of_rows};
 
@@ -305,6 +309,7 @@ pub(crate) fn each_png_form_decodes_to_its_pixels() {
 /// the check of the header's dimensions, which runs before the decoder
 /// allocates its pixels: a refusal from the decoder's own allocation limit
 /// cannot name it.
+#[test]
 pub(crate) fn a_header_past_the_limit_is_refused_before_decoding() {
     let refused = Image::decode(&png_declaring(60_000, 60_000, 8));
     assert_eq!(
@@ -325,6 +330,7 @@ pub(crate) fn a_header_past_the_limit_is_refused_before_decoding() {
 /// within the limit: its decoder asks for one block of that size, and the
 /// property takes it. The fuzzer reaches this header in a few bytes, so a
 /// bound off by one at the limit would fail every night on a legal image.
+#[test]
 pub(crate) fn a_header_at_the_limit_asks_for_one_block_of_the_limit() {
     let width = 8192_u32;
     let height = u32::try_from(MAX_DECODED_IMAGE_BYTES / (4 * u64::from(width)))
@@ -346,6 +352,7 @@ pub(crate) fn a_header_at_the_limit_asks_for_one_block_of_the_limit() {
 /// one or two rows over are refused with what the buffer would take. The
 /// fuzzer found the last row as `fixtures/rgba16-png-at-the-limit.png`, whose
 /// RGBA8 copy is half the limit and whose 16-bit buffer is 64 bytes past it.
+#[test]
 pub(crate) fn a_sixteen_bit_header_is_measured_at_its_own_depth() {
     const WIDTH: u32 = 4;
     const ROW: u64 = 8 * WIDTH as u64;
@@ -378,6 +385,7 @@ pub(crate) fn a_sixteen_bit_header_is_measured_at_its_own_depth() {
 /// Arbitrary bytes, and the fixture with arbitrary bytes overwritten, decode
 /// to an image within the limit or to a typed error; nothing panics. The fuzz
 /// target `fuzz/image_decode.rs` holds the same property under libFuzzer.
+#[test]
 pub(crate) fn arbitrary_bytes_decode_or_fail_typed() {
     proptest!(|(bytes in proptest::collection::vec(any::<u8>(), 0..512))| {
         decodes_within_the_limit_or_fails_typed(&bytes);
@@ -425,6 +433,7 @@ fn png_of(pixels: &image::RgbaImage) -> Vec<u8> {
 /// `Image::decode_at` asks for its size once, with the source's, keeps what
 /// it is answered within `1..=source` on each axis, and reports the source's
 /// size beside the kept pixels.
+#[test]
 pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
     let source = image::RgbaImage::from_fn(40, 30, |x, y| {
         image::Rgba([
@@ -479,6 +488,7 @@ pub(crate) fn a_decode_at_a_size_keeps_it_and_reports_its_source() {
 /// to a darker or greener red: the reduction averages in premultiplied alpha,
 /// where a transparent pixel's colour weighs nothing, by blocks where both
 /// axes halve and by a triangle filter where one keeps more than half.
+#[test]
 pub(crate) fn a_reduction_weighs_each_colour_by_its_alpha() {
     let checker = image::RgbaImage::from_fn(12, 12, |x, y| {
         if (x + y).is_multiple_of(2) {
@@ -504,6 +514,7 @@ pub(crate) fn a_reduction_weighs_each_colour_by_its_alpha() {
 /// whole source pixels: block averaging at 0.84 keeps most pixels pure black
 /// or white, the triangle filter blends them. One axis keeping more than
 /// half is enough, whichever axis it is and though the other halves.
+#[test]
 pub(crate) fn a_slight_reduction_filters_instead_of_picking() {
     let across = |x: u32| {
         let level = if x.is_multiple_of(2) { 0 } else { 255 };
@@ -536,6 +547,7 @@ pub(crate) fn a_slight_reduction_filters_instead_of_picking() {
 /// An RGB header is measured as the RGBA8 copy it becomes, four bytes a
 /// pixel, not as its own three: one row past the RGBA8 limit is refused
 /// though its RGB buffer fits.
+#[test]
 pub(crate) fn an_rgb_header_is_measured_as_its_rgba8_copy() {
     const WIDTH: u32 = 8192;
     let rows = u32::try_from(MAX_DECODED_IMAGE_BYTES / (4 * u64::from(WIDTH)))
@@ -553,6 +565,7 @@ pub(crate) fn an_rgb_header_is_measured_as_its_rgba8_copy() {
 
 /// Bytes that are not an image fail `decode_at` as they fail `decode`,
 /// before the size is asked for.
+#[test]
 pub(crate) fn a_decode_at_of_malformed_bytes_fails_before_asking_a_size() {
     let mut asked = false;
     let failed = Image::decode_at(b"not an image", |size| {
@@ -570,6 +583,7 @@ pub(crate) fn a_decode_at_of_malformed_bytes_fails_before_asking_a_size() {
 /// itself, its alpha kept: the premultiplied round trip rounds to nearest
 /// both ways. A transparent pixel in a block with translucent ones leaves
 /// their colour straight.
+#[test]
 pub(crate) fn a_translucent_colour_survives_a_reduction() {
     for level in 0..=255_u8 {
         let colour = image::Rgba([level, 255 - level, level / 2, 128]);
@@ -616,6 +630,7 @@ pub(crate) fn a_translucent_colour_survives_a_reduction() {
 /// A reduction by two or more on both axes averages whole blocks: an edge on
 /// a block boundary stays sharp, where a filter wider than a block would
 /// blend across it.
+#[test]
 pub(crate) fn a_halving_averages_whole_blocks() {
     let edge = image::RgbaImage::from_fn(8, 8, |x, _| {
         let level = if x < 4 { 0 } else { 255 };
@@ -637,6 +652,7 @@ pub(crate) fn a_halving_averages_whole_blocks() {
 /// 4200 × 4200 white, 17.6 million pixels, reduced to one. A slight
 /// reduction of the same source asks for no block of twice the source's
 /// RGBA8 pixels, where a filter through `f32` would take four times them.
+#[test]
 pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
     let white = image::RgbaImage::from_pixel(4200, 4200, image::Rgba([255, 255, 255, 255]));
     let png = png_of(&white);
@@ -654,6 +670,7 @@ pub(crate) fn a_reduction_of_a_large_block_keeps_its_colour() {
 
 /// `decode_step` keeps the smallest step of `2^(-1/4)` of the source that
 /// covers the drawn size, and the source or one pixel at the edges.
+#[test]
 pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers() {
     // 400 × 2^(-8/4) = 100 exactly; 400 × 2^(-6/4) = 141.4 covers 133.3
     // where 400 × 2^(-7/4) = 118.9 does not.
@@ -702,6 +719,7 @@ pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_cov
 /// -            width.clamp(1, source.0.max(1)),
 /// +            width.clamp(1, source.0),
 /// ```
+#[test]
 pub(crate) fn a_request_size_stays_within_the_source() {
     let answering = |size: (u32, u32)| ImageRequest::new(move |_source| size);
     for (request, source, kept) in [

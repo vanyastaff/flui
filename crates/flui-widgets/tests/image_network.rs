@@ -2,8 +2,6 @@
 //! scripted HTTP client: no test reaches the network.
 #![cfg(feature = "images")]
 
-#[path = "common/cases.rs"]
-mod cases;
 #[path = "common/image_cache.rs"]
 mod image_cache;
 
@@ -95,20 +93,11 @@ fn a_network_image_asks_the_host_to_keep_what_it_says() {
 }
 
 #[test]
-fn network_images_scope_cached_and_pending_responses_to_their_cache() {
-    cases::run_cases(
-        "network cache identity",
-        &[
-            ("cached responses", cached_responses),
-            ("pending responses", pending_responses),
-        ],
-    );
-}
-
 fn cached_responses() {
     cache_responses(false);
 }
 
+#[test]
 fn pending_responses() {
     cache_responses(true);
 }

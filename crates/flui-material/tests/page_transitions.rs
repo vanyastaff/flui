@@ -8,8 +8,6 @@
 //! longer), the curve (an intermediate value the named curve predicts, which
 //! a linear run would miss) and the settled frame.
 
-use crate::common;
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -209,6 +207,7 @@ fn pushed(theme: Themed) -> (Nav, Tester) {
 }
 
 /// Android: fade-forwards, 450 ms along `EASE_IN_OUT_CUBIC_EMPHASIZED`.
+#[test]
 fn android_fades_forwards_over_450_ms() {
     let (_navigator, mut app) = pushed(themed(
         TargetPlatform::Android,
@@ -241,6 +240,7 @@ fn android_fades_forwards_over_450_ms() {
 /// A back swipe in progress moves the page with the finger: each report of the
 /// system shows in the next frame, and a swipe turned back leaves the page
 /// where it was.
+#[test]
 fn a_back_swipe_moves_the_page_with_the_finger() {
     let (nav, mut t) = mount(themed(
         TargetPlatform::Android,
@@ -286,6 +286,7 @@ fn a_back_swipe_moves_the_page_with_the_finger() {
 
 /// iOS and macOS: the shared parallax slide, 500 ms along
 /// `FAST_EASE_IN_TO_SLOW_EASE_OUT`.
+#[test]
 fn apple_platforms_slide_over_500_ms() {
     for platform in [TargetPlatform::iOS, TargetPlatform::MacOS] {
         let (_navigator, mut app) = pushed(themed(platform, PageTransitionsTheme::default()));
@@ -306,6 +307,7 @@ fn apple_platforms_slide_over_500_ms() {
 
 /// Desktop and web: zoom, 300 ms, scaling along
 /// `EASE_IN_OUT_CUBIC_EMPHASIZED` and fading in over 12.5–25 %.
+#[test]
 fn desktop_platforms_zoom_over_300_ms() {
     for platform in [
         TargetPlatform::Windows,
@@ -329,6 +331,7 @@ fn desktop_platforms_zoom_over_300_ms() {
 /// starts at 30 %.
 const LATE_FADE: f64 = (0.5 - 0.3) / 0.7;
 
+#[test]
 fn shared_axis_moves_30_px_and_fades_in_late() {
     let travel = 30.0 * (1.0 - curves::FAST_OUT_SLOW_IN.transform(0.5));
     for (axis, left, top) in [
@@ -347,6 +350,7 @@ fn shared_axis_moves_30_px_and_fades_in_late() {
     }
 }
 
+#[test]
 fn scaled_shared_axis_grows_from_80_percent() {
     let (_navigator, mut app) = pushed(running(PageTransition::SharedAxis(SharedAxis::Scaled)));
     app.pump_for(ms(150));
@@ -362,6 +366,7 @@ fn scaled_shared_axis_grows_from_80_percent() {
     assert_settled(&mut app);
 }
 
+#[test]
 fn fade_through_fades_and_scales_in_over_the_last_14_20() {
     let (_navigator, mut app) = pushed(running(PageTransition::FadeThrough));
     app.pump_for(ms(150));
@@ -374,6 +379,7 @@ fn fade_through_fades_and_scales_in_over_the_last_14_20() {
     app.finish();
 }
 
+#[test]
 fn none_cuts_at_once() {
     let (_navigator, mut app) = pushed(running(PageTransition::None));
     app.pump();
@@ -401,6 +407,7 @@ impl PageTransitionBuilder for CountingFade {
     }
 }
 
+#[test]
 fn a_custom_builder_runs_with_its_own_duration() {
     let builds = Rc::new(Cell::new(0));
     let custom = PageTransition::Custom(Rc::new(CountingFade(Rc::clone(&builds))));
@@ -414,6 +421,7 @@ fn a_custom_builder_runs_with_its_own_duration() {
 }
 
 /// A route's own transitions win over the theme's.
+#[test]
 fn an_explicit_route_transition_wins_over_the_theme() {
     let (navigator, mut app) = mount_with(running(PageTransition::FadeThrough), true);
     navigator.push(Screen::Page);
@@ -427,6 +435,7 @@ fn an_explicit_route_transition_wins_over_the_theme() {
 
 /// Under reduced motion the theme's transition settles on the first frame,
 /// and it is the theme's builder that paints that frame.
+#[test]
 fn reduced_motion_settles_on_the_first_frame() {
     for platform in [
         TargetPlatform::Android,
@@ -508,6 +517,7 @@ fn covered_page(
 
 /// Fade-forwards slides the covered page a quarter width back and fades it
 /// out along the same curve as the entering page.
+#[test]
 fn fade_forwards_moves_and_fades_the_covered_page() {
     let progress = curves::EASE_IN_OUT_CUBIC_EMPHASIZED.transform(0.5);
     covered_page(
@@ -522,6 +532,7 @@ fn fade_forwards_moves_and_fades_the_covered_page() {
 }
 
 /// Zoom grows the covered page toward 105 %.
+#[test]
 fn zoom_grows_the_covered_page() {
     let progress = curves::EASE_IN_OUT_CUBIC_EMPHASIZED.transform(0.5);
     covered_page(PageTransition::Zoom, ms(300), ms(150), |page, when| {
@@ -532,6 +543,7 @@ fn zoom_grows_the_covered_page() {
 
 /// Shared axis moves the covered page 30 px back (or grows it toward 110 %)
 /// and fades it out over the first 30 %: at 15 % it is half faded.
+#[test]
 fn shared_axis_moves_and_fades_the_covered_page() {
     let leaving = curves::FAST_OUT_SLOW_IN.transform(0.15);
     covered_page(
@@ -556,6 +568,7 @@ fn shared_axis_moves_and_fades_the_covered_page() {
 
 /// Fade-through fades the covered page out over the first 30 % along
 /// `Cubic(0.4, 0, 1, 1)`, in place.
+#[test]
 fn fade_through_fades_the_covered_page() {
     let faded = Cubic::new(0.4, 0.0, 1.0, 1.0).transform(0.5);
     covered_page(
@@ -570,51 +583,10 @@ fn fade_through_fades_the_covered_page() {
     );
 }
 
-/// Each platform default, one row per transition.
-pub fn page_transitions_by_platform_and_variant() {
-    common::run_cases(&[
-        ("android fade forwards", android_fades_forwards_over_450_ms),
-        (
-            "back swipe follows the finger",
-            a_back_swipe_moves_the_page_with_the_finger,
-        ),
-        ("apple parallax slide", apple_platforms_slide_over_500_ms),
-        ("desktop zoom", desktop_platforms_zoom_over_300_ms),
-        ("shared axis", shared_axis_moves_30_px_and_fades_in_late),
-        (
-            "scaled shared axis",
-            scaled_shared_axis_grows_from_80_percent,
-        ),
-        (
-            "fade through",
-            fade_through_fades_and_scales_in_over_the_last_14_20,
-        ),
-        ("none", none_cuts_at_once),
-        ("custom", a_custom_builder_runs_with_its_own_duration),
-        (
-            "explicit transition",
-            an_explicit_route_transition_wins_over_the_theme,
-        ),
-        ("reduced motion", reduced_motion_settles_on_the_first_frame),
-        (
-            "fade forwards covered page",
-            fade_forwards_moves_and_fades_the_covered_page,
-        ),
-        ("zoom covered page", zoom_grows_the_covered_page),
-        (
-            "shared axis covered page",
-            shared_axis_moves_and_fades_the_covered_page,
-        ),
-        (
-            "fade through covered page",
-            fade_through_fades_the_covered_page,
-        ),
-    ]);
-}
-
 /// `show_dialog` under a `MaterialApp` fades in over 150 ms along
 /// `EASE_OUT`: part-way at 75 ms, opaque at 150 ms.
-pub fn a_material_dialog_fades_in_over_150_ms() {
+#[test]
+fn a_material_dialog_fades_in_over_150_ms() {
     let (navigator, mut app) = mount((TargetPlatform::Unknown, ThemeData::light()));
     let _result = show_dialog::<(), _, _>(&navigator.home(), |_ctx| {
         ColoredBox::new(PAGE).child(SizedBox::new(100.0, 100.0))
@@ -635,7 +607,8 @@ pub fn a_material_dialog_fades_in_over_150_ms() {
 }
 
 /// The defaults per platform, and identity equality for custom builders.
-pub fn page_transitions_theme_defaults_and_equality() {
+#[test]
+fn page_transitions_theme_defaults_and_equality() {
     let theme = PageTransitionsTheme::default();
     for (platform, expected) in [
         (TargetPlatform::Android, PageTransition::FadeForwards),

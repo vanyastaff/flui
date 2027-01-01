@@ -295,7 +295,8 @@ const HIDINGS: [Hiding; 3] = [
 /// -            .chain([clipboard, raster_turn, way_back, background, freeing])
 /// +            .chain([clipboard, raster_turn, way_back, freeing])
 /// ```
-pub(crate) fn a_timer_goes_on_in_a_window_nobody_sees() {
+#[test]
+fn a_timer_goes_on_in_a_window_nobody_sees() {
     for (how, set) in HIDINGS {
         let app = Started::new();
         let ticks = app.reached.tick(Duration::from_secs(1));
@@ -337,7 +338,8 @@ pub(crate) fn a_timer_goes_on_in_a_window_nobody_sees() {
 /// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
 /// -            return due;
 /// ```
-pub(crate) fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
+#[test]
+fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
     let app = Started::new();
     let ticks = app.reached.tick(Duration::from_secs(1));
     app.turn();
@@ -381,7 +383,8 @@ pub(crate) fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
 /// +        let _ = (now, due, ready);
 /// +        None
 /// ```
-pub(crate) fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
+#[test]
+fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
     let app = Started::new();
     let (first, got_first) = app.wait_for_mail();
     let (second, got_second) = app.wait_for_mail();
@@ -411,7 +414,8 @@ pub(crate) fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
 /// -            self.has_ready_work() || self.needs_redraw() || self.scheduler.is_frame_scheduled();
 /// +        let ready = self.has_ready_work();
 /// ```
-pub(crate) fn work_queued_behind_a_frame_that_does_not_come_is_done() {
+#[test]
+fn work_queued_behind_a_frame_that_does_not_come_is_done() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -443,7 +447,8 @@ pub(crate) fn work_queued_behind_a_frame_that_does_not_come_is_done() {
 /// -        let ready = if ready {
 /// +        let ready = if ready || self.ready_since.get().is_some() {
 /// ```
-pub(crate) fn a_late_frame_serves_its_own_work() {
+#[test]
+fn a_late_frame_serves_its_own_work() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -473,7 +478,8 @@ pub(crate) fn a_late_frame_serves_its_own_work() {
 /// -            first.contain(|| self.scheduler.frame_given());
 /// +            first.contain(|| {});
 /// ```
-pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
+#[test]
+fn a_change_made_without_frames_is_drawn_once_they_come() {
     let app = Started::new();
     app.stop_the_frames();
     let drawn = app.renderer.frames_presented();
@@ -503,7 +509,8 @@ pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
 /// -                .frames_withheld
 /// -                .store(false, Ordering::SeqCst);
 /// ```
-pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
+#[test]
+fn a_window_seen_again_waits_for_its_first_frame() {
     for told_late in [false, true] {
         let app = Started::new();
         let (first, got_first) = app.wait_for_mail();
@@ -542,7 +549,8 @@ pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
 /// -            owner_turn();
 /// +            let _ = &owner_turn;
 /// ```
-pub(crate) fn a_task_woken_from_a_thread_runs_in_a_covered_window() {
+#[test]
+fn a_task_woken_from_a_thread_runs_in_a_covered_window() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -565,7 +573,8 @@ pub(crate) fn a_task_woken_from_a_thread_runs_in_a_covered_window() {
 /// -            owner_turn();
 /// +            let _ = owner_turn;
 /// ```
-pub(crate) fn work_queued_before_the_window_is_covered_is_done() {
+#[test]
+fn work_queued_before_the_window_is_covered_is_done() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -583,7 +592,8 @@ pub(crate) fn work_queued_before_the_window_is_covered_is_done() {
 ///
 /// The loop refuses a turn inside a turn and keeps its wake; a turn that comes past it is what
 /// `a_runtime_on_the_stack_is_owed_the_owners_turn` holds.
-pub(crate) fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
+#[test]
+fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -593,7 +603,8 @@ pub(crate) fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
 }
 
 /// The same in a window whose frames do not come.
-pub(crate) fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again() {
+#[test]
+fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
     app.turn();
@@ -610,7 +621,8 @@ pub(crate) fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again(
 /// -        let runs = self.next.get().is_none_or(|next| now >= next);
 /// +        let runs = true;
 /// ```
-pub(crate) fn a_restless_task_is_paced_in_a_covered_window() {
+#[test]
+fn a_restless_task_is_paced_in_a_covered_window() {
     let app = Started::new();
     app.window.simulate_occlusion(true);
     let polls = Rc::new(Cell::new(0_u32));
@@ -636,7 +648,8 @@ pub(crate) fn a_restless_task_is_paced_in_a_covered_window() {
 /// -        None
 /// +        owner_wake
 /// ```
-pub(crate) fn an_idle_covered_window_asks_for_no_turns() {
+#[test]
+fn an_idle_covered_window_asks_for_no_turns() {
     let app = Started::new();
     app.window.simulate_occlusion(true);
     app.pass(IDLE);
@@ -650,7 +663,8 @@ pub(crate) fn an_idle_covered_window_asks_for_no_turns() {
 ///
 /// The frame the simulated window system kept and the one asked for as the frames come back
 /// both draw it.
-pub(crate) fn a_change_made_unseen_is_drawn_when_the_window_is_seen() {
+#[test]
+fn a_change_made_unseen_is_drawn_when_the_window_is_seen() {
     let app = Started::new();
     app.window.simulate_occlusion(true);
     app.turn();

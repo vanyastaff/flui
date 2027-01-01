@@ -247,7 +247,10 @@ press; movement beyond slop while `Possible` rejects it silently.
 
 `builder(arena, n)` recognizes `n` simultaneous contacts that stay within slop and
 are all released. Each contact is tracked by its own pointer identity
-(`multi_contact_events_keep_independent_pointer_identity`).
+(`tests/multi_tap.rs`: `released_contacts_complete_once_in_either_order`,
+`secondary_motion_uses_its_own_slop_origin`,
+`unrelated_cancel_does_not_erase_the_pair`,
+`tracked_cancel_allows_a_new_pair`).
 
 ### Trackpad pan-zoom (`pan_zoom.rs`)
 

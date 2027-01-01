@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
+- **Revised:** 2027-01-01: Verification names `crates/flui-layer/tests/annotations.rs` directly.
 - **Superseded-by:** [ADR-0567](ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §4, for the one edge
   the style is read at: each system bar has the style of its own edge
 - **Supersedes:** [ADR-0031](ADR-0031-platform-haptics-capability-and-system-chrome-deferral.md) §5, for the
@@ -63,7 +64,7 @@ no paint, so a drawer over a bar leaves the bar's style in force, as in Flutter.
 
 ## Verification
 
-`annotation_lookup` (flui-layer) pins ordering, offsets and transforms, clips,
+`crates/flui-layer/tests/annotations.rs` pins ordering, offsets and transforms, clips,
 singular transforms, perspective behind the camera and type filtering. `harness_annotated_region_is_found_in_the_scene_over_its_box`
 pins the producer. The `overlay_style` rows of `frame_pacing_and_pump_matrix`
 (flui-runtime) pin one delivery per change, no delivery for a refused frame, and

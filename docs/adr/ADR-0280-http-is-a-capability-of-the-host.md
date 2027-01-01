@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-31)
 - **Date:** 2026-10-31
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-assets/tests/network_load.rs` directly.
 - **Supersedes:** [ADR-0279](ADR-0279-image-loads-run-on-the-lanes-their-caller-holds.md) §5 (the
   network load's reactor check), and §1 only for the shape of what a load is given (lanes alone);
   [ADR-0118](ADR-0118-network-image-registry-identity.md), the registry's own HTTP client and the
@@ -189,7 +190,7 @@ lets a test hand every layer the same scripted client.
   (`flui-native`, Linux): WinHTTP's gate between the request's
   thread, the status callback and an abort, and its header and error translation; the WinHTTP
   exchange is type-checked, not yet run on Windows.
-- `network_loads_fetch_with_the_callers_client_and_recover_after_errors` and
+- `crates/flui-assets/tests/network_load.rs` and
   `an_image_request_lives_exactly_as_long_as_someone_waits_for_it` (`flui-assets`).
 - `network_image_loads_with_the_hosts_http_client` (`flui-widgets`): `Image::network` on the
   headless host.

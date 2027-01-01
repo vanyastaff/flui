@@ -124,19 +124,24 @@ fn bounded(kind: &str) {
         .case(kind)
         .run(|| in_child(kind));
 }
-pub(crate) fn physical_healthy_order() {
+#[test]
+fn physical_healthy_order() {
     bounded("physical:healthy");
 }
-pub(crate) fn physical_graph_failure() {
+#[test]
+fn physical_graph_failure() {
     bounded("physical:graph");
 }
-pub(crate) fn physical_observer_failure() {
+#[test]
+fn physical_observer_failure() {
     bounded("physical:observer");
 }
-pub(crate) fn physical_callback_failure() {
+#[test]
+fn physical_callback_failure() {
     bounded("physical:callback");
 }
-pub(crate) fn physical_incoming_failure() {
+#[test]
+fn physical_incoming_failure() {
     bounded("physical:incoming");
 }
 
@@ -538,37 +543,48 @@ fn identity() {
     assert_eq!(scope.claim_count(), 0);
     next_claim(&first, &scope);
 }
-pub(crate) fn key_release_healthy_order() {
+#[test]
+fn key_release_healthy_order() {
     bounded("release:healthy");
 }
-pub(crate) fn key_release_local_failure() {
+#[test]
+fn key_release_local_failure() {
     bounded("release:local");
 }
-pub(crate) fn key_release_scope_failure() {
+#[test]
+fn key_release_scope_failure() {
     bounded("release:scoped");
 }
-pub(crate) fn key_release_incoming_failure() {
+#[test]
+fn key_release_incoming_failure() {
     bounded("release:incoming");
 }
-pub(crate) fn key_release_reentry() {
+#[test]
+fn key_release_reentry() {
     bounded("release:reentry");
 }
-pub(crate) fn local_clone_failure() {
+#[test]
+fn local_clone_failure() {
     bounded("clone:local");
 }
-pub(crate) fn scope_clone_failure() {
+#[test]
+fn scope_clone_failure() {
     bounded("clone:scoped");
 }
-pub(crate) fn scope_clone_read_reentry() {
+#[test]
+fn scope_clone_read_reentry() {
     bounded("clone:read");
 }
-pub(crate) fn scope_clone_competing_owner_reentry() {
+#[test]
+fn scope_clone_competing_owner_reentry() {
     bounded("clone:compete");
 }
-pub(crate) fn rollback_invokes_no_key_callbacks() {
+#[test]
+fn rollback_invokes_no_key_callbacks() {
     bounded("rollback");
 }
-pub(crate) fn key_collision_same_owner_and_stale_release() {
+#[test]
+fn key_collision_same_owner_and_stale_release() {
     bounded("identity");
 }
 
@@ -714,20 +730,25 @@ fn frame(kind: &str) {
     drop(tree);
     finish_rig();
 }
-pub(crate) fn reservation_verification_healthy_order() {
+#[test]
+fn reservation_verification_healthy_order() {
     bounded("frame:healthy");
 }
-pub(crate) fn reservation_storage_failure() {
+#[test]
+fn reservation_storage_failure() {
     bounded("frame:storage");
 }
 
-pub(crate) fn reservation_verification_incoming_failure() {
+#[test]
+fn reservation_verification_incoming_failure() {
     bounded("frame:incoming");
 }
-pub(crate) fn displacement_verification_healthy_order() {
+#[test]
+fn displacement_verification_healthy_order() {
     bounded("frame:displacement-healthy");
 }
 
-pub(crate) fn local_clone_competing_owner_reentry() {
+#[test]
+fn local_clone_competing_owner_reentry() {
     bounded("clone:local-compete");
 }

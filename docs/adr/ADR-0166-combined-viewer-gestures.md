@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/pointer_vocabulary.rs`.
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/pointer_vocabulary.rs`; 2027-01-01: Consequences and verification names `crates/flui-interaction/tests/interaction_lane.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   where native ticket callbacks and captures are retained after a failure: they are destroyed under containment.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md),
@@ -150,7 +150,7 @@ This avoids a second widget resolver and preserves ownership across rebuilds.
 `viewer_reports_scale_velocity_separately_from_focal_velocity`, and
 `viewer_focal_fling_advances_then_stops_on_new_input`, and
 `viewer_focal_fling_rebuild_preserves_or_retires_geometry`.
-The interaction `binding_input_contract_matrix` includes
+The interaction tests in `crates/flui-interaction/tests/interaction_lane.rs` include
 `native_staged_retirement_preserves_delivery_and_failure`,
 `native_terminal_observation_failure_keeps_owned_delivery`, and
 `native_staged_generation_survives_geometry_and_reentry`; these cover isolated

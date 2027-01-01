@@ -21,6 +21,7 @@ use super::text_rewrap::{
 /// says so again: alone in its box or widest of its lines, however long the line, at
 /// sizes whose advances no `f32` adds up exactly, laid out anew or moved there. As wide
 /// as its widest intrinsic width it stands on one line.
+#[test]
 pub(crate) fn a_text_fits_the_width_it_says_it_has() {
     let long = "a long line of waffle, e\u{301}clairs and one more word ".repeat(24);
     for size in [11.0, 12.0, 14.0, 15.4, 16.0] {
@@ -81,6 +82,7 @@ pub(crate) fn a_text_fits_the_width_it_says_it_has() {
 ///
 /// Fails against a width read back off the corrected sum: it is the next `f32` down at one
 /// size in ten, and the last word moves to a line of its own.
+#[test]
 pub(crate) fn a_line_whose_last_space_is_shaped_again_fits_its_own_width() {
     let fonts = fonts();
     let mut ctx = keeping_nothing(&fonts);
@@ -109,6 +111,7 @@ pub(crate) fn a_line_whose_last_space_is_shaped_again_fits_its_own_width() {
 ///
 /// Fails against a paragraph that asks how many lines there are of the layout its counted ones
 /// left behind: the caret is at the top of the text.
+#[test]
 pub(crate) fn a_caret_behind_the_last_break_is_on_the_line_it_opens() {
     let text = format!("{PROSE}\n");
     let fonts = fonts();
@@ -137,6 +140,7 @@ pub(crate) fn a_caret_behind_the_last_break_is_on_the_line_it_opens() {
 
 /// A width that no longer holds a text in the lines it may have gives it its ellipsis, after
 /// widths at which its lines were added up, in a text that started from a layout others share.
+#[test]
 pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
     let set = || {
         painter(TextSpan::new(PROSE))
@@ -170,6 +174,7 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
 
 /// A box narrower than the ellipsis breaks the lines above the last as any box does, a letter to a
 /// line, and its last line shows the ellipsis alone.
+#[test]
 pub(crate) fn an_ellipsis_alone_on_a_line_is_a_line() {
     let mut ctx = TextContext::new(&fonts());
     let mut cut = painter(TextSpan::new(PROSE))
@@ -190,6 +195,7 @@ pub(crate) fn an_ellipsis_alone_on_a_line_is_a_line() {
 ///
 /// Fails against a painter that answers with the box the line was broken in at every width
 /// that breaks the same lines.
+#[test]
 pub(crate) fn a_line_that_fits_by_a_rounding_is_as_wide_as_each_box() {
     // A family the fonts have no glyph for moves the pen once for each of its members.
     let set = || {
@@ -240,6 +246,7 @@ fn same(one: &DisplayList, other: &DisplayList) -> bool {
 /// The span backgrounds, underlines and shadows of a text drawn at each width of a drag
 /// lie by its lines there, not by the lines of the width before; those of a text in
 /// blocks do too.
+#[test]
 pub(crate) fn what_is_drawn_beside_the_glyphs_moves_with_the_lines() {
     let mut marked = TextStyle::new();
     marked = marked.with_background_color(Color::rgb(255, 255, 0));
@@ -316,6 +323,7 @@ fn bytes_of_a_drag(mut step: impl FnMut(f64)) -> (u64, Vec<(f64, u64)>) {
 /// holds: a width that moves them asks the heap for far less than that layout holds. So
 /// has each block of a long text, and one whose box follows its widest line and aligns
 /// the others in it is placed once at a width like the rest.
+#[test]
 pub(crate) fn lines_read_at_every_width_are_placed_in_one_layout() {
     assert!(CountingAllocator::is_installed());
     let mut ctx = TextContext::new(&fonts());
@@ -363,6 +371,7 @@ pub(crate) fn lines_read_at_every_width_are_placed_in_one_layout() {
 
 /// Text its box places keeps its lines where a fresh layout has them, in a box wider
 /// than they are too.
+#[test]
 pub(crate) fn placed_lines_stand_where_a_fresh_layout_has_them() {
     for (align, direction) in [
         (TextAlign::Center, TextDirection::Ltr),

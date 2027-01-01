@@ -965,9 +965,14 @@ fn first_frame(rows: &[InputRecord]) -> (usize, &InputRow) {
         .expect("the session pumped a frame")
 }
 
+// Every input row names where its dispatch placed it: a pointer row the
+// input sequence, so a reader can join a gesture's input with its verdicts,
+// and a key row the window focus sent it to.
+
 /// Two contacts reusing one pointer ID are two sequences in a recording: each
 /// pointer row names the sequence its dispatch placed it in, and each verdict
 /// the sequence its contest decided.
+#[test]
 fn a_reused_pointer_id_records_two_sequences() {
     let (bytes, fired) = recorded(Privacy::Redact, |host| {
         press(host, 1, 3);
@@ -1018,6 +1023,7 @@ fn a_reused_pointer_id_records_two_sequences() {
 /// dispatches it, keeping the time the input arrived, in the sequence the
 /// dispatch placed it in and ahead of the verdicts it led to; a replay
 /// decides as the recording did.
+#[test]
 fn a_pointer_held_for_the_first_commit_records_the_sequence_its_dispatch_minted() {
     let (bytes, fired) = recorded_on(uncommitted, Privacy::Redact, |host| {
         touch(host, 1, true);
@@ -1079,6 +1085,7 @@ fn a_pointer_held_for_the_first_commit_records_the_sequence_its_dispatch_minted(
 /// window hid before the frame, ending the contact) is recorded where it was
 /// dropped: accepted, never delivered, in no sequence. A replay does not
 /// apply it, so it opens no contest there either.
+#[test]
 fn a_held_pointer_discarded_by_lifecycle_is_recorded_undelivered() {
     let (bytes, fired) = recorded_on(uncommitted, Privacy::Redact, |host| {
         touch(host, 1, true);
@@ -1147,6 +1154,7 @@ fn focused_beside(log: &Rc<RefCell<Vec<&'static str>>>) -> HeadlessHost {
 /// A replay delivers keys by the replaying host's focus, as the recorded host
 /// did, so it cannot tell the right row from the wrong one; only the row's
 /// window is asserted.
+#[test]
 fn a_key_records_the_window_focus_dispatched_it_to() {
     use flui_interaction::testing::input::KeyEventBuilder;
     use flui_platform::PlatformWindow;
@@ -1192,34 +1200,6 @@ fn a_key_records_the_window_focus_dispatched_it_to() {
         keys,
         [(b, RecordedSurface::Window, InputOutcome::Handled)],
         "the row names the window the key was dispatched to, not window {a:?}"
-    );
-}
-
-/// Every input row names where its dispatch placed it: a pointer row the
-/// input sequence, so a reader can join a gesture's input with its verdicts,
-/// and a key row the window focus sent it to.
-#[test]
-fn input_rows_carry_the_sequence_their_dispatch_placed_them_in() {
-    crate::run_table(
-        "input_rows_carry_the_sequence_their_dispatch_placed_them_in",
-        &[
-            (
-                "a_reused_pointer_id_records_two_sequences",
-                a_reused_pointer_id_records_two_sequences as fn(),
-            ),
-            (
-                "a_pointer_held_for_the_first_commit_records_the_sequence_its_dispatch_minted",
-                a_pointer_held_for_the_first_commit_records_the_sequence_its_dispatch_minted,
-            ),
-            (
-                "a_held_pointer_discarded_by_lifecycle_is_recorded_undelivered",
-                a_held_pointer_discarded_by_lifecycle_is_recorded_undelivered,
-            ),
-            (
-                "a_key_records_the_window_focus_dispatched_it_to",
-                a_key_records_the_window_focus_dispatched_it_to,
-            ),
-        ],
     );
 }
 

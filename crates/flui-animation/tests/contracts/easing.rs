@@ -14,6 +14,7 @@ fn close(actual: f64, expected: f64) {
     );
 }
 
+#[test]
 fn missing_stops_are_evenly_placed() {
     let curve = PiecewiseLinear::try_new(&[
         LinearStop::new(0.0),
@@ -39,6 +40,7 @@ fn missing_stops_are_evenly_placed() {
     close(explicit.transform(0.3), curve.transform(0.3));
 }
 
+#[test]
 fn decreasing_inputs_form_a_right_continuous_jump() {
     let curve = PiecewiseLinear::try_new(&[
         LinearStop::new(0.0),
@@ -55,6 +57,7 @@ fn decreasing_inputs_form_a_right_continuous_jump() {
     assert_eq!(curve.slope(0.4), 0.0, "a jump inherits no derivative");
 }
 
+#[test]
 fn plateaus_overshoot_and_knot_slopes() {
     let curve = PiecewiseLinear::try_new(&[
         LinearStop::new(0.0),
@@ -77,6 +80,7 @@ fn plateaus_overshoot_and_knot_slopes() {
     }
 }
 
+#[test]
 fn refused_stops_are_typed() {
     assert_eq!(
         PiecewiseLinear::try_new(&[]).unwrap_err(),
@@ -140,6 +144,7 @@ fn refused_stops_are_typed() {
     }
 }
 
+#[test]
 fn extreme_outputs_and_intervals_stay_finite() {
     let curve = PiecewiseLinear::try_new(&[
         LinearStop::new(0.0),
@@ -167,6 +172,7 @@ fn extreme_outputs_and_intervals_stay_finite() {
     assert_eq!(tiny.transform(f64::from_bits(1)), 0.5);
 }
 
+#[test]
 fn curves_keep_normalized_input_policy_and_value_equality() {
     let first = PiecewiseLinear::try_new(&[
         LinearStop::new(0.0),
@@ -208,6 +214,7 @@ fn curves_keep_normalized_input_policy_and_value_equality() {
     }
 }
 
+#[test]
 fn spring_matches_independent_physical_references() {
     for damping in [10.0, 20.0, 40.0] {
         let spring = SpringDescription::try_new(1.0, 100.0, damping).unwrap();
@@ -260,6 +267,7 @@ fn spring_matches_independent_physical_references() {
     assert!(overshoot.transform(0.33 / overshoot.duration().as_secs_f64()) > 1.0);
 }
 
+#[test]
 fn spring_refuses_unusable_duration_and_admits_nanosecond_motion() {
     let spring = SpringDescription::try_new(1.0, 100.0, 20.0).unwrap();
     assert!(matches!(
@@ -286,6 +294,7 @@ fn spring_refuses_unusable_duration_and_admits_nanosecond_motion() {
     assert!(fast.transform(0.5).is_finite());
 }
 
+#[test]
 fn equivalent_recreated_curves_keep_the_admitted_run() {
     use flui_animation::{AnimatedValue, MotionClock, MotionSpec};
     for spring in [false, true] {
@@ -339,6 +348,7 @@ fn equivalent_recreated_curves_keep_the_admitted_run() {
     }
 }
 
+#[test]
 fn natural_spring_duration_controls_once_only_completion() {
     use flui_animation::{AnimationController, Simulation, SpringSimulation};
     use std::cell::Cell;
@@ -404,6 +414,7 @@ fn natural_spring_duration_controls_once_only_completion() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 fn serialized_stops_share_curve_admission() {
     let curve: PiecewiseLinear = serde_json::from_str(
         r#"[{"output":0,"input":null},{"output":0.25,"input":null},{"output":1,"input":null}]"#,
@@ -422,40 +433,4 @@ fn serialized_stops_share_curve_admission() {
     ] {
         assert!(serde_json::from_str::<PiecewiseLinear>(wire).is_err());
     }
-}
-
-#[test]
-fn authored_easing_contract() {
-    crate::run_table(&[
-        ("missing inputs", missing_stops_are_evenly_placed),
-        (
-            "decreasing inputs and jump",
-            decreasing_inputs_form_a_right_continuous_jump,
-        ),
-        ("plateau and overshoot", plateaus_overshoot_and_knot_slopes),
-        ("refused stops", refused_stops_are_typed),
-        ("finite extremes", extreme_outputs_and_intervals_stay_finite),
-        (
-            "policy and equality",
-            curves_keep_normalized_input_policy_and_value_equality,
-        ),
-        (
-            "physical references",
-            spring_matches_independent_physical_references,
-        ),
-        (
-            "duration admission",
-            spring_refuses_unusable_duration_and_admits_nanosecond_motion,
-        ),
-        (
-            "recreated motion",
-            equivalent_recreated_curves_keep_the_admitted_run,
-        ),
-        (
-            "natural duration and completion",
-            natural_spring_duration_controls_once_only_completion,
-        ),
-        #[cfg(feature = "serde")]
-        ("serde admission", serialized_stops_share_curve_admission),
-    ]);
 }

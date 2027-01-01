@@ -196,30 +196,39 @@ fn in_child(kind: &str) {
     ));
     run_child(kind);
 }
-pub(crate) fn emission_drops_its_payload() {
+#[test]
+fn emission_drops_its_payload() {
     child("emit_payload");
 }
-pub(crate) fn emission_destroys_failed_capture_envelope() {
+#[test]
+fn emission_destroys_failed_capture_envelope() {
     child("emit_capture");
 }
-pub(crate) fn emission_drops_competing_payload_and_its_captures() {
+#[test]
+fn emission_drops_competing_payload_and_its_captures() {
     child("emit_payload_capture");
 }
-pub(crate) fn emission_contains_reporting_failure() {
+#[test]
+fn emission_contains_reporting_failure() {
     child("emit_telemetry");
 }
-pub(crate) fn emission_contains_all_opaque_obligations() {
+#[test]
+fn emission_contains_all_opaque_obligations() {
     child("emit_all");
 }
-pub(crate) fn detach_drops_its_payload() {
+#[test]
+fn detach_drops_its_payload() {
     child("detach_payload");
 }
-pub(crate) fn detach_destroys_failed_capture_envelope() {
+#[test]
+fn detach_destroys_failed_capture_envelope() {
     child("detach_capture");
 }
-pub(crate) fn detach_contains_all_opaque_obligations() {
+#[test]
+fn detach_contains_all_opaque_obligations() {
     child("detach_all");
 }
-pub(crate) fn replacement_preserves_its_new_observer_after_detach_failure() {
+#[test]
+fn replacement_preserves_its_new_observer_after_detach_failure() {
     child("replace_all");
 }

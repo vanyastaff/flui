@@ -106,6 +106,7 @@ impl flui_runtime::sink::FrameSink for DiscardSink {
     }
 }
 
+#[test]
 fn stopping_the_realm_mid_animation_cancels_every_run() {
     use flui_animation::Animation;
     use flui_runtime::pump::SampledClock;
@@ -239,6 +240,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
     }
 }
 
+#[test]
 fn close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime() {
     let owner = OwnerHost::new();
     let first = owner
@@ -339,6 +341,7 @@ fn close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime(
         .expect("surviving authorizer works");
 }
 
+#[test]
 fn native_close_failure_preserves_first_error_and_does_not_restore_the_runtime() {
     struct Capture;
     impl Drop for Capture {
@@ -426,6 +429,7 @@ impl flui_view::ViewState<DisposeProbe> for DisposeProbeState {
 /// An incoming unwind is a held failure: a UI runtime dropped during one
 /// skips its optional callbacks (`dispose`) and the unwinding failure stays
 /// the one caught; dropped healthy, it disposes its tree (ADR-0281).
+#[test]
 fn a_runtime_dropped_during_an_unwind_skips_dispose() {
     for incoming in [false, true] {
         let runtime = runtime();
@@ -458,30 +462,4 @@ fn a_runtime_dropped_during_an_unwind_skips_dispose() {
             assert_eq!(disposed.get(), 1, "a healthy drop disposes the tree");
         }
     }
-}
-#[test]
-fn owner_close_contract() {
-    crate::table_test::run_table(
-        "owner_close_contract",
-        &[
-            (
-                "stopping_the_realm_mid_animation_cancels_every_run",
-                stopping_the_realm_mid_animation_cancels_every_run,
-            ),
-            (
-                "close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime",
-                close_fences_new_work_but_preserves_earlier_frames_and_the_surviving_runtime
-                    as fn(),
-            ),
-            (
-                "native_close_failure_preserves_first_error_and_does_not_restore_the_runtime",
-                native_close_failure_preserves_first_error_and_does_not_restore_the_runtime
-                    as fn(),
-            ),
-            (
-                "a_runtime_dropped_during_an_unwind_skips_dispose",
-                a_runtime_dropped_during_an_unwind_skips_dispose,
-            ),
-        ],
-    );
 }

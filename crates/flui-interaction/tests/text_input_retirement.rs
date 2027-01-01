@@ -74,6 +74,7 @@ fn callback_client(on_drop: impl Fn() + 'static) -> TextInputClient {
     })
 }
 
+#[test]
 fn replacement_destructor_may_replace_the_new_client() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -94,6 +95,7 @@ fn replacement_destructor_may_replace_the_new_client() {
     assert_eq!(*platform.allowed.borrow_mut(), [true]);
 }
 
+#[test]
 fn detached_destructor_can_open_the_next_connection() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -112,6 +114,7 @@ fn detached_destructor_can_open_the_next_connection() {
     assert_eq!(*platform.allowed.borrow_mut(), [true, false, true]);
 }
 
+#[test]
 fn frame_retirement_releases_callback_without_borrowing_the_owner() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -131,6 +134,7 @@ fn frame_retirement_releases_callback_without_borrowing_the_owner() {
     owner.run_deferred_grants();
 }
 
+#[test]
 fn closed_owner_is_visible_during_callback_retirement() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -150,6 +154,7 @@ fn closed_owner_is_visible_during_callback_retirement() {
     owner.close();
 }
 
+#[test]
 fn retirement_can_release_the_last_external_owner() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -209,6 +214,7 @@ impl<P> TextStore for DroppingStore<P> {
     }
 }
 
+#[test]
 fn store_failure_wins_callback_failure_and_the_owner_recovers() {
     struct CallbackFailure;
     struct StoreFailure;
@@ -253,6 +259,7 @@ fn recording_client(log: &Rc<RefCell<Vec<&'static str>>>) -> TextInputClient {
     })
 }
 
+#[test]
 fn client_retires_its_store_before_its_callback() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -270,6 +277,7 @@ fn client_retires_its_store_before_its_callback() {
     assert_eq!(*log.borrow(), ["store", "callback"], "close");
 }
 
+#[test]
 fn failed_anchor_delivers_other_retired_store_grants() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -304,6 +312,7 @@ fn failed_anchor_delivers_other_retired_store_grants() {
     assert!(ran.get(), "the failed anchor delivers the accepted tail");
 }
 
+#[test]
 fn reopened_frame_preserves_older_grants_before_new_retirements() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -408,6 +417,7 @@ impl TextStore for CountingStore {
     }
 }
 
+#[test]
 fn active_store_that_reopens_the_frame_runs_once_per_anchor() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -452,6 +462,7 @@ fn active_store_that_reopens_the_frame_runs_once_per_anchor() {
     );
 }
 
+#[test]
 fn closing_during_a_grant_cancels_the_tail_and_preserves_the_first_failure() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -564,6 +575,7 @@ impl TextStore for ClosingStore {
 /// The close the store runs releases the platform capability: attach holds no
 /// clone of its own across the store, so a failing rejection of the client
 /// cannot destroy the backend during its unwind.
+#[test]
 fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind() {
     let released = Rc::new(Cell::new(None));
     let platform: Rc<dyn PlatformTextInput> = Rc::new(UnwindProbePlatform(Rc::clone(&released)));
@@ -638,6 +650,7 @@ impl Drop for CloseOnDropStore {
 /// A replaced or detached client whose store closes the owner and whose
 /// callback then panics: the owner's close releases the platform, and no
 /// clone attach or detach held is left for that unwind to destroy.
+#[test]
 fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
     for replace in [true, false] {
         let released = Rc::new(Cell::new(None));
@@ -699,6 +712,7 @@ impl flui_platform::text::store::TextStoreHost for PullHost {
 /// its own, already stale, token during replacement, detach and close. Each
 /// sees `Stale` or `Closed`, not a borrow panic, and the host still hears
 /// every focus change once, in order.
+#[test]
 fn pull_host_hears_each_focus_change_when_a_capture_detaches_on_retirement() {
     let host = Rc::new(PullHost::default());
     let owner = TextInputOwner::new(TextInputBackend::Pull(host.clone()));
@@ -831,6 +845,7 @@ impl TextStore for FailingGateStore {
     }
 }
 
+#[test]
 fn failed_nested_gate_reservation_preserves_the_valid_outer_attachment() {
     for competing_retirement in [false, true] {
         let (owner, _) = owner();
@@ -881,6 +896,7 @@ fn failed_nested_gate_reservation_preserves_the_valid_outer_attachment() {
     }
 }
 
+#[test]
 fn commit_reentry_preserves_the_newer_attachment() {
     let (owner, _) = owner();
     let handle = owner.handle();
@@ -909,95 +925,6 @@ fn commit_reentry_preserves_the_newer_attachment() {
     assert!(
         whole_text(&*nested_store).contains('!'),
         "subsequent IME events reach the newer client"
-    );
-}
-
-#[test]
-fn text_input_retirement_allows_reentry_and_preserves_recovery() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "failed nested gate reservation",
-            failed_nested_gate_reservation_preserves_the_valid_outer_attachment,
-        ),
-        (
-            "commit reentry",
-            commit_reentry_preserves_the_newer_attachment,
-        ),
-        (
-            "replacement",
-            replacement_destructor_may_replace_the_new_client,
-        ),
-        ("detach", detached_destructor_can_open_the_next_connection),
-        (
-            "frame retirement",
-            frame_retirement_releases_callback_without_borrowing_the_owner,
-        ),
-        ("close", closed_owner_is_visible_during_callback_retirement),
-        (
-            "owner release",
-            retirement_can_release_the_last_external_owner,
-        ),
-        (
-            "competing failures",
-            store_failure_wins_callback_failure_and_the_owner_recovers,
-        ),
-        ("field order", client_retires_its_store_before_its_callback),
-        (
-            "failed anchor",
-            failed_anchor_delivers_other_retired_store_grants,
-        ),
-        (
-            "reopened frame",
-            reopened_frame_preserves_older_grants_before_new_retirements,
-        ),
-        (
-            "active store reopens frame",
-            active_store_that_reopens_the_frame_runs_once_per_anchor,
-        ),
-        (
-            "close during grant",
-            closing_during_a_grant_cancels_the_tail_and_preserves_the_first_failure,
-        ),
-        (
-            "store closes owner while gated",
-            store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind,
-        ),
-        (
-            "retired store closes owner",
-            retired_store_closing_its_owner_releases_the_platform_outside_the_unwind,
-        ),
-        (
-            "pull host and reentrant retirement",
-            pull_host_hears_each_focus_change_when_a_capture_detaches_on_retirement,
-        ),
-        (
-            "callback after a failed store",
-            callback_after_a_failed_store_is_destroyed,
-        ),
-        (
-            "client rejected by a closing store",
-            client_rejected_by_a_closing_store_is_destroyed_after_its_failure,
-        ),
-        (
-            "owner drop during unwind",
-            owner_dropped_during_an_unwind_destroys_its_store,
-        ),
-        (
-            "preserving close",
-            preserving_close_destroys_the_store_and_releases_the_platform,
-        ),
-    ];
-    let failed = RefCell::new(Vec::new());
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.borrow_mut().push(name);
-            drop(payload);
-        }
-    }
-    assert!(
-        failed.borrow().is_empty(),
-        "failed cases: {:?}",
-        failed.borrow()
     );
 }
 
@@ -1034,6 +961,7 @@ fn panicking_store(message: &'static str) -> Rc<dyn TextStore> {
 
 /// A store whose destructor fails first: the callback is still destroyed,
 /// the store's failure propagates, and the owner attaches the next client.
+#[test]
 fn callback_after_a_failed_store_is_destroyed() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -1101,6 +1029,7 @@ impl TextStore for ProbedClosingStore {
     }
 }
 
+#[test]
 fn client_rejected_by_a_closing_store_is_destroyed_after_its_failure() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -1125,6 +1054,7 @@ fn client_rejected_by_a_closing_store_is_destroyed_after_its_failure() {
     assert!(platform.allowed.borrow_mut().is_empty());
 }
 
+#[test]
 fn owner_dropped_during_an_unwind_destroys_its_store() {
     let (owner, platform) = owner();
     let handle = owner.handle();
@@ -1146,6 +1076,7 @@ fn owner_dropped_during_an_unwind_destroys_its_store() {
 
 /// A preserving close destroys the user's store and releases the platform
 /// capability, a framework-owned handle that can keep the native window alive.
+#[test]
 fn preserving_close_destroys_the_store_and_releases_the_platform() {
     use flui_interaction::__runtime::{CloseMode, close_text_input};
 

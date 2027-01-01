@@ -64,7 +64,8 @@ fn points(data: AnimatedIconData, progress: f64, direction: TextDirection) -> Ve
 }
 
 /// Each pair's data is well formed, draws inside its box, and mirrors when it says so.
-pub(crate) fn every_icon_draws_inside_its_box() {
+#[test]
+fn every_icon_draws_inside_its_box() {
     let mut mirrored = Vec::new();
     for (name, data, mirrors) in ICONS {
         assert_eq!(data.check(), Ok(()), "{name}");

@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1);
-  2026-12-29: §5 says where a painter's control reads the theme, §4 how a button's icon theme merges
+  2026-12-29: §5 says where a painter's control reads the theme, §4 how a button's icon theme merges;
+  2027-01-01: Confirmation names `crates/flui-foundation/tests/hosted.rs` directly
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
   states this record reads at paint, and its painter form, which this keeps),
   [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (a render object's self-dirty
@@ -246,7 +247,7 @@ Option 3.
   while pressed runs none of its resolvers as it goes.
 - `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener, releases the
   ones it holds at its next notify and panics in a debug build; a nested round after a contained
-  panic returns to its caller (`hosted_contract`).
+  panic returns to its caller (`crates/flui-foundation/tests/hosted.rs`).
 - `flui-objects`: a `RenderPhysicalModel` whose live colour notifies is marked for paint and not
   layout; values that read one source subscribe it once, and the subscription goes when no value
   reads it; a detached one holds no subscription, a setter called while it is detached subscribes

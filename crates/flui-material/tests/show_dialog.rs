@@ -117,7 +117,8 @@ fn discard_dialog(home: &PageHandle) {
 /// the barrier (away from the dialog itself) dismisses it, and the page's
 /// own `State` survives the whole round-trip untouched — proof `PopupRoute`
 /// (`maintain_state: true`, `opaque: false`) never tore the page down.
-pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_intact() {
+#[test]
+fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_intact() {
     let created = Rc::new(Cell::new(0_u32));
     let taps = Arc::new(AtomicUsize::new(0));
     let (app, slot) = app({
@@ -207,7 +208,8 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
 /// reachable again. The window's tree (`Node`) carries the dialog's role and
 /// name but not its modal flag or the title node that labels it, so those are
 /// read as their effects: the page gone, and the dialog's name.
-pub fn a_shown_dialog_hides_the_page_beneath_from_assistive_technology() {
+#[test]
+fn a_shown_dialog_hides_the_page_beneath_from_assistive_technology() {
     let (app, slot) = app(|| {
         Center::new()
             .child(Text::new("Page body"))
@@ -240,7 +242,8 @@ pub fn a_shown_dialog_hides_the_page_beneath_from_assistive_technology() {
 /// Under Android's conventions a dialog's barrier is a button named by the
 /// localized "Dismiss", as Flutter 3.50.1's `DialogRoute` names it, and its
 /// action closes the dialog with no value, as a tap on the barrier does.
-pub fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
+#[test]
+fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
     use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
     use flui_protocol::wire::Role;
     use flui_sdk::platform::TargetPlatform;
@@ -288,7 +291,8 @@ pub fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
 
 /// A dialog opened from a subtree with a local `Theme` override inherits that
 /// local `Theme` rather than falling back to the outer app `Theme`.
-pub fn show_dialog_inherits_local_theme_override_from_opening_page() {
+#[test]
+fn show_dialog_inherits_local_theme_override_from_opening_page() {
     #[derive(Clone, StatelessView)]
     struct LocalThemedCapture {
         slot: PageSlot,
@@ -346,7 +350,8 @@ pub fn show_dialog_inherits_local_theme_override_from_opening_page() {
 /// `Router` notifies `PageHandle::of` subscribers so newly opened dialogs see
 /// the updated local theme, and multiple distinct `InheritedTheme` types plus
 /// nested overrides preserve inner-wins ordering across popup replay.
-pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle() {
+#[test]
+fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_handle() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
     struct DialogBadgeToken(u8);
 
@@ -692,7 +697,8 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
 /// -            SafeArea::new(SafeDialog {
 /// +            flui_sdk::widgets::Center::new().child(SafeDialog {
 /// ```
-pub fn a_shown_dialog_keeps_clear_of_the_safe_area() {
+#[test]
+fn a_shown_dialog_keeps_clear_of_the_safe_area() {
     let (app, slot) = app(|| Text::new("Page body").boxed());
     let safe_area = EdgeInsets::new(50.0, 0.0, 30.0, 0.0);
     let mut t = Tester::mount_in(

@@ -66,7 +66,8 @@ impl WorkerGate {
 /// A future holding `Rc` state runs on the UI runtime's driver, and a worker
 /// thread's wake is polled by the next frame, on the owner thread, never on
 /// the worker.
-pub(crate) fn owner_local_future_completes_after_a_worker_wake() {
+#[test]
+fn owner_local_future_completes_after_a_worker_wake() {
     let (mut laid, view) = mount_task_owner(false);
     laid.pump_for(Duration::from_millis(16));
     assert_eq!(
@@ -202,7 +203,8 @@ fn late_completion_after_a_teardown_that_panics() {
     );
 }
 
-pub(crate) fn late_completion_after_ui_runtime_drop_drops_captures_on_the_owner() {
+#[test]
+fn late_completion_after_ui_runtime_drop_drops_captures_on_the_owner() {
     late_completion_after_an_ordinary_teardown();
     late_completion_after_a_teardown_that_panics();
 }
@@ -210,7 +212,8 @@ pub(crate) fn late_completion_after_ui_runtime_drop_drops_captures_on_the_owner(
 /// A driver handle a widget leaked past its UI runtime keeps no task alive, and
 /// spawning through it retires the future at once instead of queueing it
 /// somewhere no frame will ever poll.
-pub(crate) fn a_leaked_async_driver_holds_no_task_after_the_ui_runtime() {
+#[test]
+fn a_leaked_async_driver_holds_no_task_after_the_ui_runtime() {
     let (laid, view) = mount_task_owner(false);
     let leaked = view
         .parked
@@ -261,25 +264,4 @@ impl Drop for HookCapture {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
-}
-
-#[test]
-fn owner_local_task_matrix() {
-    crate::run_table(
-        "owner_local_task_matrix",
-        &[
-            (
-                "owner_local_future_completes_after_a_worker_wake",
-                owner_local_future_completes_after_a_worker_wake as fn(),
-            ),
-            (
-                "late_completion_after_ui_runtime_drop_drops_captures_on_the_owner",
-                late_completion_after_ui_runtime_drop_drops_captures_on_the_owner as fn(),
-            ),
-            (
-                "a_leaked_async_driver_holds_no_task_after_the_ui_runtime",
-                a_leaked_async_driver_holds_no_task_after_the_ui_runtime as fn(),
-            ),
-        ],
-    );
 }

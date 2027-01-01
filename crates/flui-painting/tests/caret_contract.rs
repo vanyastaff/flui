@@ -90,6 +90,7 @@ fn hits_across(painter: &TextPainter, from: f64, to: f64, y: f64) -> Vec<usize> 
 }
 
 /// Carets advance along a line of Latin text.
+#[test]
 pub(crate) fn caret_position() {
     let painter = ltr("Hello");
     let (start, mid, end) = (caret(&painter, 0), caret(&painter, 2), caret(&painter, 5));
@@ -108,6 +109,7 @@ pub(crate) fn caret_position() {
 /// run, and an offset at either edge selects the adjacent word. Pinned
 /// against a two-space run specifically, since a three-space run could not
 /// distinguish "the whole run" from "a two-space sub-range".
+#[test]
 pub(crate) fn two_space_run_word_boundary() {
     let painter = ltr("foo  bar");
     let word_at = |offset: usize| {
@@ -125,6 +127,7 @@ pub(crate) fn two_space_run_word_boundary() {
 
 /// A line break belongs to no word: at the start of a line the word after it answers, and an
 /// empty line, first, last or between, answers none.
+#[test]
 pub(crate) fn a_word_never_takes_the_line_break_before_it() {
     for (text, offset, word) in [
         ("a\n\nb", 2, 2..2),
@@ -141,6 +144,7 @@ pub(crate) fn a_word_never_takes_the_line_break_before_it() {
     }
 }
 
+#[test]
 pub(crate) fn byte_offsets_snap_backward_and_clamp_at_the_text_end() {
     for text in ["é a", "中 a", "😀 a"] {
         let painter = ltr(text);
@@ -173,6 +177,7 @@ pub(crate) fn byte_offsets_snap_backward_and_clamp_at_the_text_end() {
 /// answers its start or its end, never the offset between the two scalars.
 /// The caret at that offset still lies strictly between the two, so an input
 /// method asking for a scalar's rect gets a proportional slice.
+#[test]
 pub(crate) fn a_combining_mark_is_one_hit_target() {
     let painter = ltr("e\u{301}x");
     let (start, inner, end) = (caret(&painter, 0), caret(&painter, 1), caret(&painter, 3));
@@ -190,6 +195,7 @@ pub(crate) fn a_combining_mark_is_one_hit_target() {
 
 /// A ZWJ family sequence is one grapheme: hits over it answer its start or
 /// its end.
+#[test]
 pub(crate) fn a_zwj_family_is_one_hit_target() {
     let text = "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b";
     let end_of_family = text.len() - 1;
@@ -211,6 +217,7 @@ pub(crate) fn a_zwj_family_is_one_hit_target() {
 /// right edge, the caret at its end at the left edge, carets fall monotonically
 /// in between, and a hit in the middle of each letter answers one of that
 /// letter's two edges.
+#[test]
 pub(crate) fn rtl_paragraph_carets_run_right_to_left() {
     let text = "\u{05E9}\u{05DC}\u{05D5}\u{05DD}";
     let painter = laid_out(painter(text, TextDirection::Rtl), f64::INFINITY);
@@ -242,6 +249,7 @@ pub(crate) fn rtl_paragraph_carets_run_right_to_left() {
 /// In `"abc אבג def"` the Hebrew range's boxes are right-to-left and the
 /// Latin ranges' left-to-right, and the boxes of the whole text tile the line
 /// without overlapping.
+#[test]
 pub(crate) fn mixed_bidi_boxes_carry_their_run_direction() {
     let text = "abc \u{05D0}\u{05D1}\u{05D2} def";
     let hebrew = 4..10;
@@ -295,6 +303,7 @@ pub(crate) fn mixed_bidi_boxes_carry_their_run_direction() {
 /// contiguous range that starts where the one before it ends; the clusters
 /// of a right-to-left run are painted right to left, and the empty line a
 /// trailing break opens has no run and starts at the end of the text.
+#[test]
 pub(crate) fn line_layouts_split_lines_by_direction_in_logical_order() {
     let text = "abc \u{05D0}\u{05D1}\u{05D2} def\nZ\n";
     let painter = ltr(text);
@@ -331,6 +340,7 @@ pub(crate) fn line_layouts_split_lines_by_direction_in_logical_order() {
     );
 }
 /// After a trailing newline the caret is on the empty line it starts.
+#[test]
 pub(crate) fn a_trailing_newline_puts_the_caret_on_the_empty_line() {
     let painter = ltr("A\n");
     assert_eq!(painter.line_metrics().len(), 2);
@@ -346,6 +356,7 @@ pub(crate) fn a_trailing_newline_puts_the_caret_on_the_empty_line() {
 /// CR LF is one break: the caret after it starts the next line, a hit never
 /// answers the offset between CR and LF, and a selection over both lines has
 /// a box on each.
+#[test]
 pub(crate) fn crlf_is_one_break_for_carets() {
     let painter = ltr("A\r\nB");
     assert_eq!(painter.line_metrics().len(), 2);
@@ -372,6 +383,7 @@ pub(crate) fn crlf_is_one_break_for_carets() {
 
 /// A vertical tab and a form feed end no line, though one may end after either: text
 /// that ends with one ends its line there, and so does its last kept line.
+#[test]
 pub(crate) fn a_vertical_tab_and_a_form_feed_are_text_of_their_line() {
     for text in ["ab\u{b}", "ab\u{c}"] {
         let painter = ltr(text);
@@ -392,6 +404,7 @@ pub(crate) fn a_vertical_tab_and_a_form_feed_are_text_of_their_line() {
 }
 
 /// A selection on the second line of `"ab\ncd"` is one box on that line.
+#[test]
 pub(crate) fn multi_line_selection_boxes_follow_their_line() {
     let painter = ltr("ab\ncd");
     let boxes = painter.boxes_for_selection(3, 5);
@@ -409,6 +422,7 @@ pub(crate) fn multi_line_selection_boxes_follow_their_line() {
 /// box narrower than the width they broke at: the caret at a line's first
 /// character is where its first glyph is painted, and the caret at the short
 /// line's end is the box's right edge.
+#[test]
 pub(crate) fn carets_sit_on_the_painted_glyphs() {
     let text = "Hello world\nHi";
     let painter = laid_out(painter(text, TextDirection::Rtl), 300.0);
@@ -437,6 +451,7 @@ pub(crate) fn carets_sit_on_the_painted_glyphs() {
 
 /// At a soft wrap, downstream affinity puts the caret at the next line's
 /// start and upstream affinity at the previous line's end.
+#[test]
 pub(crate) fn a_soft_wrap_caret_follows_its_affinity() {
     let text = "aaaa bbbb";
     let one_line = ltr(text).width();
@@ -455,6 +470,7 @@ pub(crate) fn a_soft_wrap_caret_follows_its_affinity() {
 /// Each line answers its box and its text without its hard break: a soft wrap
 /// ends a line where the next starts, a break at the end opens an empty line,
 /// and the line of a caret at the wrap follows its affinity.
+#[test]
 pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
     let text = "one two\r\n\nend\n";
     let wide = ltr("one ").width() + SIZE;
@@ -502,6 +518,7 @@ pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
 /// Truncation without an ellipsis keeps carets and word boundaries in the
 /// kept line: an offset in the dropped line answers the caret at the kept
 /// line's end, and the word there is one the kept line holds.
+#[test]
 pub(crate) fn truncated_text_without_an_ellipsis_stays_in_its_kept_line() {
     let text = "one two\nthree";
     let painter = laid_out(
@@ -528,6 +545,7 @@ pub(crate) fn truncated_text_without_an_ellipsis_stays_in_its_kept_line() {
 /// `end_excluding_whitespace`; and a short line aligned right starts where
 /// its glyphs are painted. Line metrics are in the paragraph's own box, the
 /// allocated paragraph box.
+#[test]
 pub(crate) fn line_metrics_index_each_line() {
     let ltr_lines = ltr("ab \ncd");
     let got: Vec<_> = ltr_lines
@@ -576,6 +594,7 @@ const PROBE_ARABIC: &[u8] = include_bytes!("../assets/fonts/probe-arabic-ligatur
 /// the nearest of its three stops. Fails if the face stops ligating (five
 /// glyphs, a wider paragraph), or if carets collapse the ligature's
 /// components into one stop (the middle caret lands on an edge).
+#[test]
 pub(crate) fn a_lam_alef_ligature_is_one_glyph_and_two_caret_stops() {
     let fonts = FontCollection::new();
     fonts
@@ -695,18 +714,22 @@ fn unequal_lines(align: TextAlign, direction: TextDirection, min: f64, max: f64,
     compare_aligned_lines(&left, &aligned, factor);
 }
 
+#[test]
 pub(crate) fn centered_lines_use_the_tight_allocated_box() {
     unequal_lines(TextAlign::Center, TextDirection::Ltr, 200.0, 200.0, 0.5);
 }
 
+#[test]
 pub(crate) fn right_aligned_lines_use_the_tight_allocated_box() {
     unequal_lines(TextAlign::Right, TextDirection::Ltr, 200.0, 200.0, 1.0);
 }
 
+#[test]
 pub(crate) fn loose_centered_lines_stay_inside_the_measured_box() {
     unequal_lines(TextAlign::Center, TextDirection::Ltr, 0.0, 200.0, 0.5);
 }
 
+#[test]
 pub(crate) fn unbounded_centered_lines_align_without_wrapping() {
     unequal_lines(
         TextAlign::Center,
@@ -717,10 +740,12 @@ pub(crate) fn unbounded_centered_lines_align_without_wrapping() {
     );
 }
 
+#[test]
 pub(crate) fn rtl_start_aligns_each_line_right() {
     unequal_lines(TextAlign::Start, TextDirection::Rtl, 200.0, 200.0, 1.0);
 }
 
+#[test]
 pub(crate) fn rtl_end_aligns_each_line_left() {
     unequal_lines(TextAlign::End, TextDirection::Rtl, 200.0, 200.0, 0.0);
     let aligned = aligned_painter("WWWW\ni", TextAlign::End, TextDirection::Rtl, 200.0, 200.0);
@@ -771,14 +796,17 @@ fn native_rtl_alignment(align: TextAlign, factor: f64) {
     }
 }
 
+#[test]
 pub(crate) fn native_rtl_lines_center_in_the_allocated_box() {
     native_rtl_alignment(TextAlign::Center, 0.5);
 }
 
+#[test]
 pub(crate) fn native_rtl_lines_align_to_the_right_edge() {
     native_rtl_alignment(TextAlign::Right, 1.0);
 }
 
+#[test]
 pub(crate) fn a_last_kept_soft_line_retains_native_justification() {
     let text = "one two three four five six seven eight nine";
     let left = aligned_painter(text, TextAlign::Left, TextDirection::Ltr, 200.0, 200.0);
@@ -822,6 +850,7 @@ pub(crate) fn a_last_kept_soft_line_retains_native_justification() {
     assert!(last - old_last > 1.0);
 }
 
+#[test]
 pub(crate) fn trailing_whitespace_does_not_shift_visible_alignment() {
     let left = aligned_painter(
         "WWWW \ni",
@@ -840,6 +869,7 @@ pub(crate) fn trailing_whitespace_does_not_shift_visible_alignment() {
     compare_aligned_lines(&left, &centered, 0.5);
 }
 
+#[test]
 pub(crate) fn justification_expands_soft_lines_but_not_the_final_line() {
     let text = "one two three four five six seven eight nine";
     let mut context = TextContext::new(&FontCollection::new());
@@ -902,6 +932,7 @@ pub(crate) fn justification_expands_soft_lines_but_not_the_final_line() {
     );
 }
 
+#[test]
 pub(crate) fn justification_leaves_hard_break_lines_unstretched() {
     let text = "one two\nthree four";
     let left = aligned_painter(text, TextAlign::Left, TextDirection::Ltr, 200.0, 200.0);
@@ -912,6 +943,7 @@ pub(crate) fn justification_leaves_hard_break_lines_unstretched() {
     }
 }
 
+#[test]
 pub(crate) fn alignment_change_replaces_cached_positions() {
     let mut context = TextContext::new(&FontCollection::new());
     let mut changed = painter("WWWW\ni", TextDirection::Ltr).with_text_align(TextAlign::Left);
@@ -940,6 +972,7 @@ pub(crate) fn alignment_change_replaces_cached_positions() {
     compare_aligned_lines(&left, &changed, 1.0);
 }
 
+#[test]
 pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
     let text = "WWWW\ni\na much longer dropped line";
     let mut context = TextContext::new(&FontCollection::new());
@@ -967,6 +1000,7 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
     assert!(end.dy < centered.height());
 }
 
+#[test]
 pub(crate) fn unbounded_breaking_uses_the_minimum_allocated_width() {
     unequal_lines(
         TextAlign::Right,

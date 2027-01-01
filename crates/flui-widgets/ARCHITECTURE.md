@@ -115,8 +115,7 @@ edits the list in the same change, which is where it is reviewed (ADR-0081 §5).
 
 Most integration tests are modules of one binary (`tests/main.rs`); the few that need a
 process of their own are `[[test]]` targets of `Cargo.toml`. Each behavioural scenario in
-`tests/*.rs` is a `#[test]` function in its topic module; a few files keep a local `run_cases`
-table (`tests/url_owner.rs`, `tests/controller_labels.rs`). Find a cited test name with
+`tests/*.rs` is a `#[test]` function in its topic module. Find a cited test name with
 `rg <name> tests/ src/`.
 
 ### Event callback phase boundary
@@ -637,10 +636,10 @@ built-in key or to a value of another type.
 **Tests:** `asset_images_share_their_runtimes_cache_until_memory_pressure`,
 `memory_and_file_images_share_their_runtimes_cache`,
 `memory_and_file_images_decode_without_a_cache`,
-`network_images_scope_cached_and_pending_responses_to_their_cache`,
+`tests/image_network.rs`,
 `an_image_missing_a_service_answers_which_one`,
 `one_cache_keeps_two_clients_images_of_one_url_apart` (`flui-assets`), and
-`asset_image_async_reuses_completed_decodes_after_cold_failure_recovery`, which
+`tests/image_async.rs`, which
 removes the actual source after decoding and repeats async resolution, including
 cold failure followed by recovery.
 
@@ -1353,7 +1352,7 @@ cannot reach a retired actor. Disposal revokes admission before cleanup.
 `authored_settings_replace_active_owners_and_preserve_equal_profiles`,
 `authored_settings_retire_tap_candidates_and_deadlines` and
 `authored_settings_retire_native_scale_session_before_fresh_admission` pin the
-six detector families. `draggable_reads_admission_profiles_and_retires_authored_owners`
+six detector families. `tests/drag_and_drop.rs`
 and `replacing_authored_back_swipe_policy_cancels_the_outgoing_contact` cover
 the direct consumers and their next healthy operation.
 
@@ -1730,7 +1729,7 @@ the caret: sideways in a field of one line, down its lines in one of many
 rectangles subtract it and intersect the actual allocated viewport. Exact
 queries outside it return `PointOutside`. Glyphs, selection, composition and
 caret paint share the viewport clip. In `tests/editable_text.rs`,
-`long_input_reveals_the_caret_and_maps_visible_pointer_positions` and
+the `text_store` scenarios and
 `editable_paint_places_long_text_under_the_viewport_clip` pin the producer and
 paint commands, including RTL and obscured cases.
 
@@ -1776,9 +1775,9 @@ resolution (ADR-0023, ADR-0079). `EditableText` records its nearest action on
 its focus node. Selection covers the complete UTF-8 document, including an
 obscured field, without changing text, reporting `on_changed`, or acquiring a
 clipboard. The action declines during IME composition and resumes after commit.
-Disabled fields cannot retain focus. `tests/editable_text_clipboard.rs` pins this with
-`select_all_replaces_the_complete_unicode_document_without_reporting_selection_as_an_edit`,
-`select_all_without_a_focused_text_field_leaves_the_key_unconsumed`, and
+Disabled fields cannot retain focus. `tests/editable_text_clipboard.rs` pins this,
+including
+`select_all_without_a_focused_text_field_leaves_the_key_unconsumed` and
 `select_all_defers_to_an_active_composition_and_recovers_after_commit`.
 
 ### A field's value is its text and its placeholders, each with its content
@@ -2066,9 +2065,9 @@ defers a lock asked for inside the frame transaction to the next frame),
 `tests/editable_text.rs`'s
 `text_store::typing_after_a_deferred_commit_lands_after_the_commit`,
 `text_store::on_changed_runs_after_the_lock_is_released` and
-`text_store::an_app_edit_during_a_lock_is_not_overwritten`,
-`text_store::swapping_the_controller_during_a_grant_drops_the_session` and
-`text_store::a_panicking_on_changed_is_reported_once_and_the_field_keeps_working`, and `tests/form.rs`'s
+`text_store::an_app_edit_during_a_lock_is_not_overwritten` and
+`text_store::swapping_the_controller_during_a_grant_drops_the_session`,
+the `on_changed` panic scenarios of `text_store`, and `tests/form.rs`'s
 `a_text_form_field_validates_and_saves_the_committed_text`. A lock
 requested from a post-frame callback specifically: **Unasserted:** no test pins
 this.
@@ -4690,7 +4689,7 @@ A query is a list of pairs kept in order with repeats, each key and value encode
 with its own set; in the query `+` is a space, an empty value prints as the bare
 key, and a pair with neither key nor value is no pair. Only the full location
 carries the query, so `back_stack` opens the pages below a deep link without it.
-`route_locations_preserve_encoded_segment_identity` pins canonical spellings and
+`tests/routable_derive.rs` pins canonical spellings and
 rejection through the public routing API.
 
 ## Heroes
@@ -4830,17 +4829,17 @@ A missing destination fades over the remaining uneased route progress, reversed
 for a pop. Spatial easing and rect remapping cannot become fade interval bounds:
 overshoot remains valid for geometry, while opacity has its own bounded domain.
 Diversion replaces the fade clock with the new manifest's route and resets its
-anchor. `disappearing_hero_destination_keeps_a_finite_fade` unmounts a destination
-through its lifecycle rebuild handle, checks gradual fading after curve recovery
-and final zero opacity, and covers push, pop and both direction-changing diversions
+anchor. The disappearing-destination scenarios in `tests/hero_flight.rs` unmount a destination
+through its lifecycle rebuild handle, check gradual fading after curve recovery
+and final zero opacity, and cover push, pop and both direction-changing diversions
 with linear, overshoot, undershoot, NaN and both infinite curve samples.
-Its visible-redirection row restores the destination, diverts the same faded
+Their visible-redirection scenario restores the destination, diverts the same faded
 shuttle to a new page and checks full opacity followed by normal landing.
 
-`hero_geometry_samples_preserve_the_last_finite_shuttle` drives mounted PageRoute
+The geometry-sampling scenarios of `tests/hero_flight.rs` drive mounted PageRoute
 flights through NaN, infinity, positive extent overflow, inverted axes and recovery
-on the same flight, then checks its retained landing rect.
-`hero_geometry_reentry_preserves_the_newer_authority` exercises factory,
+on the same flight, then check its retained landing rect; the reentry scenarios
+exercise factory,
 evaluation and mapping destruction: a nested accepted read wins; public observer
 detachment rejects the outgoing sample and a subsequent flight lands normally.
 Both use the existing ADR-0083 flight probe shared with the actual shuttle producer.
@@ -4973,7 +4972,7 @@ terminal-delivery seam, along with opaque ownership cleanup.
 Focus traversal's lazy rectangle provider reads only published complete layout.
 An incomplete paragraph or competing checkout leaves the node's explicit fallback
 rectangle available; replacement completion restores its live render geometry.
-The runtime's `parked_text_preparation_does_not_publish_partial_ime_geometry`
+The runtime's `tests/contracts/text_frame.rs`
 also pins the focus and lifecycle hit-test paths through an actual editable.
 
 `MediaQuery` and `MediaQueryData` live in `flui_view::environment`; this crate

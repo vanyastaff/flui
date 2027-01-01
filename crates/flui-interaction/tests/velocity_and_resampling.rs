@@ -31,23 +31,6 @@ use web_time::Instant;
 // Shared fixtures
 // ----------------------------------------------------------------------------
 
-/// Run each named case, collecting every failure (with its message) before
-/// failing once, so one broken row does not hide the others.
-fn run_rows(family: &str, rows: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(*row) {
-            let message = payload.text().unwrap_or_default();
-            failures.push(format!("{name}: {message}"));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{family} rows failed:\n{}",
-        failures.join("\n")
-    );
-}
-
 /// A fixed origin far enough from the process start that negative offsets
 /// stay representable.
 fn origin() -> Instant {
@@ -134,6 +117,7 @@ fn sample_all(resampler: &PointerEventResampler, at: Instant) -> Vec<PointerEven
 /// Moves drained in one frame share a timestamp: the samples carry only two
 /// distinct times, so a quadratic is rank-deficient. A straight line still
 /// fits, and a moving pointer must not report zero velocity.
+#[test]
 fn two_distinct_timestamps_still_measure_motion() {
     let t0 = origin();
     let mut tracker = VelocityTracker::new();
@@ -154,6 +138,7 @@ fn two_distinct_timestamps_still_measure_motion() {
 /// Moves drained in one frame share a timestamp. The weighted estimators take
 /// their intervals between distinct instants, so a steady 1 px/ms batched in
 /// pairs reads 1000 px/s, not the fraction a zero-length interval leaves.
+#[test]
 fn weighted_estimators_collapse_batched_timestamps() {
     for estimator in [VelocityEstimator::Ios, VelocityEstimator::Macos] {
         let t0 = origin();
@@ -175,6 +160,7 @@ fn weighted_estimators_collapse_batched_timestamps() {
 /// The stop gate measures the gap between the last sample and the query on
 /// the samples' own clock, so a virtual pause stops the fling and a virtual
 /// release right after the last move does not, whatever the wall clock did.
+#[test]
 fn stop_gate_reads_the_sample_timeline() {
     let t0 = origin();
     let mut tracker = VelocityTracker::new();
@@ -200,6 +186,7 @@ fn stop_gate_reads_the_sample_timeline() {
 
 /// Sub-millisecond spacing makes the slope astronomically large; the
 /// published estimate keeps its direction and stops at the fling bound.
+#[test]
 fn sub_millisecond_spacing_is_bounded() {
     let t0 = origin();
     let mut tracker = VelocityTracker::new();
@@ -218,6 +205,7 @@ fn sub_millisecond_spacing_is_bounded() {
 }
 
 /// Coordinates near the top of the f64 range must not overflow the fit.
+#[test]
 fn huge_coordinates_stay_finite() {
     let t0 = origin();
     let mut lsq = VelocityTracker::new();
@@ -240,6 +228,7 @@ fn huge_coordinates_stay_finite() {
     assert_bounded(macos.estimate_at(t0 + ms(7.0)), "macos");
 }
 
+#[test]
 fn selected_estimators_use_the_sample_clock_and_recover() {
     for (estimator, expected) in [
         (VelocityEstimator::LeastSquares, 500.0),
@@ -278,6 +267,7 @@ fn selected_estimators_use_the_sample_clock_and_recover() {
     }
 }
 
+#[test]
 fn impulse_recovers_constant_velocity_exactly() {
     let t0 = origin();
     let mut tracker =
@@ -341,70 +331,24 @@ fn long_pause_matches_an_independent_fresh_tail(estimator: VelocityEstimator) {
     assert_eq!(prefixed.estimate_at(terminal), fresh.estimate_at(terminal));
 }
 
+#[test]
 fn lsq_recovers_from_a_long_pause() {
     long_pause_matches_an_independent_fresh_tail(VelocityEstimator::LeastSquares);
 }
 
+#[test]
 fn impulse_recovers_from_a_long_pause() {
     long_pause_matches_an_independent_fresh_tail(VelocityEstimator::Impulse);
 }
 
+#[test]
 fn ios_weights_recover_from_a_long_pause() {
     long_pause_matches_an_independent_fresh_tail(VelocityEstimator::Ios);
 }
 
+#[test]
 fn macos_weights_recover_from_a_long_pause() {
     long_pause_matches_an_independent_fresh_tail(VelocityEstimator::Macos);
-}
-
-fn selected_estimators_recover_from_a_long_pause() {
-    run_rows(
-        "long-pause recovery",
-        &[
-            ("least squares", lsq_recovers_from_a_long_pause),
-            ("impulse", impulse_recovers_from_a_long_pause),
-            ("iOS weights", ios_weights_recover_from_a_long_pause),
-            ("macOS weights", macos_weights_recover_from_a_long_pause),
-        ],
-    );
-}
-
-#[test]
-fn velocity_estimates_are_finite_bounded_and_on_the_sample_clock() {
-    run_rows(
-        "velocity",
-        &[
-            (
-                "two distinct timestamps",
-                two_distinct_timestamps_still_measure_motion,
-            ),
-            (
-                "weighted estimators collapse batched timestamps",
-                weighted_estimators_collapse_batched_timestamps,
-            ),
-            (
-                "stop gate on the sample clock",
-                stop_gate_reads_the_sample_timeline,
-            ),
-            (
-                "sub-millisecond spacing",
-                sub_millisecond_spacing_is_bounded,
-            ),
-            ("huge coordinates", huge_coordinates_stay_finite),
-            (
-                "selected estimators on sample clock",
-                selected_estimators_use_the_sample_clock_and_recover,
-            ),
-            (
-                "constant impulse motion",
-                impulse_recovers_constant_velocity_exactly,
-            ),
-            (
-                "long-pause recovery",
-                selected_estimators_recover_from_a_long_pause,
-            ),
-        ],
-    );
 }
 
 fn time_offset() -> impl Strategy<Value = i64> {
@@ -476,6 +420,7 @@ proptest! {
 // Fling clamping and settings validation
 // ----------------------------------------------------------------------------
 
+#[test]
 fn fling_clamp_keeps_sign_and_rejects_nan() {
     let settings = GestureSettings::default();
     assert_eq!(
@@ -502,6 +447,7 @@ fn fling_clamp_keeps_sign_and_rejects_nan() {
     );
 }
 
+#[test]
 fn inverted_fling_range_is_rejected() {
     assert_eq!(
         GestureSettings::default().try_with_fling_velocity(9000.0, 8000.0),
@@ -532,6 +478,7 @@ fn inverted_fling_range_is_rejected() {
     assert!(infinite_min.pixels_per_second.dx > 0.0);
 }
 
+#[test]
 fn invalid_settings_are_rejected() {
     let base = || {
         GestureSettings::preset(
@@ -570,24 +517,13 @@ fn invalid_settings_are_rejected() {
     ));
 }
 
-#[test]
-fn fling_clamp_and_settings_never_panic_or_flip_sign() {
-    run_rows(
-        "settings",
-        &[
-            ("clamp keeps sign", fling_clamp_keeps_sign_and_rejects_nan),
-            ("inverted range", inverted_fling_range_is_rejected),
-            ("invalid values", invalid_settings_are_rejected),
-        ],
-    );
-}
-
 // ----------------------------------------------------------------------------
 // Resampler
 // ----------------------------------------------------------------------------
 
 /// Last real sample at 0 ms, next at 11 ms, frame at 10 ms: the resampled
 /// position is 10/11 of the way, not the next event's position.
+#[test]
 fn interpolation_uses_the_bracketing_samples() {
     let t0 = origin();
     let resampler = PointerEventResampler::new(contact());
@@ -615,6 +551,7 @@ fn interpolation_uses_the_bracketing_samples() {
     );
 }
 
+#[test]
 fn interpolation_does_not_publish_future_sensor_readings() {
     use flui_interaction::events::{PointerButtons, PointerMove, PointerSample};
     use flui_platform::{EventTime, input::pointer::Pressure};
@@ -656,6 +593,7 @@ fn interpolation_does_not_publish_future_sensor_readings() {
     }
 }
 
+#[test]
 fn queued_leave_does_not_starve_accepted_boundaries() {
     use flui_platform::{EventTime, input::pointer::PointerSignal};
     for contact_sequence in [false, true] {
@@ -701,6 +639,7 @@ fn queued_leave_does_not_starve_accepted_boundaries() {
 
 /// Events delivered in one burst keep their own spacing: the later event
 /// lies in the future of a sample taken between them.
+#[test]
 fn burst_keeps_event_time_spacing() {
     let resampler = PointerEventResampler::new(contact());
     resampler.start_tracking();
@@ -726,6 +665,7 @@ fn burst_keeps_event_time_spacing() {
 
 /// A full queue coalesces moves; the terminal event and the newest position
 /// survive.
+#[test]
 fn overflow_keeps_terminals_and_the_newest_move() {
     let t0 = origin();
     let resampler = PointerEventResampler::new(contact());
@@ -776,6 +716,7 @@ fn overflow_keeps_terminals_and_the_newest_move() {
 
 /// Boundary preservation takes precedence over pressure coalescing, even
 /// when many complete contacts reuse one identity before the caller samples.
+#[test]
 fn boundary_pressure_preserves_reused_contacts_and_shared_delivery() {
     let t0 = origin();
     let resampler = PointerEventResampler::new(contact());
@@ -851,6 +792,7 @@ fn boundary_pressure_preserves_reused_contacts_and_shared_delivery() {
 
 /// A sample period set on the binding paces moves frame by frame instead of holding them until the
 /// pointer lifts, and a period of zero, which has no later sample to look to, is the default one.
+#[test]
 fn a_set_sample_period_paces_moves_frame_by_frame() {
     for (set, read) in [
         (Duration::from_millis(8), Duration::from_millis(8)),
@@ -896,6 +838,7 @@ fn moves_are_paced_by(set: Duration, read: Duration) {
 /// Moves interleaved with scrolls never sit next to each other, so folding
 /// moves cannot make room; the queue still stays bounded and keeps the
 /// sequence boundaries.
+#[test]
 fn interleaved_non_moves_stay_bounded() {
     let t0 = origin();
     let resampler = PointerEventResampler::new(contact());
@@ -934,67 +877,6 @@ fn interleaved_non_moves_stay_bounded() {
 }
 
 #[test]
-fn resampler_interpolates_on_event_time_and_never_drops_terminals() {
-    run_rows(
-        "resampler",
-        &[
-            (
-                "binding keeps all measured packets",
-                binding_keeps_all_measured_packets_and_only_latest_predictions,
-            ),
-            (
-                "interpolation factor",
-                interpolation_uses_the_bracketing_samples,
-            ),
-            (
-                "sensor readings never come from the future",
-                interpolation_does_not_publish_future_sensor_readings,
-            ),
-            (
-                "Leave does not starve accepted boundaries",
-                queued_leave_does_not_starve_accepted_boundaries,
-            ),
-            ("burst keeps event spacing", burst_keeps_event_time_spacing),
-            (
-                "overflow keeps terminals",
-                overflow_keeps_terminals_and_the_newest_move,
-            ),
-            (
-                "set sample period",
-                a_set_sample_period_paces_moves_frame_by_frame,
-            ),
-            (
-                "failed delivery preserves accepted terminal debt",
-                failed_delivery_preserves_accepted_terminal_debt,
-            ),
-            (
-                "reentrant driving preserves the admitted round",
-                reentrant_driving_preserves_the_admitted_round,
-            ),
-            (
-                "binding reentry orders motion before observing input",
-                binding_reentry_orders_motion_before_observing_input,
-            ),
-            (
-                "binding terminal withdrawal cancels prepared contact output",
-                binding_terminal_withdrawal_cancels_prepared_contact_output,
-            ),
-            (
-                "boundary pressure, shared handles and independent recovery",
-                boundary_pressure_preserves_reused_contacts_and_shared_delivery,
-            ),
-            (
-                "interleaved non-moves stay bounded",
-                interleaved_non_moves_stay_bounded,
-            ),
-            (
-                "queue diagnostic permits inspection",
-                queue_diagnostic_permits_inspection,
-            ),
-        ],
-    );
-}
-
 fn failed_delivery_preserves_accepted_terminal_debt() {
     for (sample_first, stop_recovery) in
         [(false, false), (false, true), (true, false), (true, true)]
@@ -1088,6 +970,7 @@ fn failed_delivery_preserves_accepted_terminal_debt() {
     }
 }
 
+#[test]
 fn reentrant_driving_preserves_the_admitted_round() {
     for (clear, nested_drive) in [(false, false), (false, true), (true, false), (true, true)] {
         let at = origin();
@@ -1152,6 +1035,7 @@ fn reentrant_driving_preserves_the_admitted_round() {
     }
 }
 
+#[test]
 fn binding_terminal_withdrawal_cancels_prepared_contact_output() {
     use flui_foundation::MonotonicClock;
     for before_input in [false, true] {
@@ -1262,6 +1146,7 @@ fn binding_terminal_withdrawal_cancels_prepared_contact_output() {
     }
 }
 
+#[test]
 fn binding_reentry_orders_motion_before_observing_input() {
     use flui_foundation::MonotonicClock;
     use flui_platform::input::pointer::{
@@ -1347,6 +1232,7 @@ fn binding_reentry_orders_motion_before_observing_input() {
     }
 }
 
+#[test]
 fn binding_keeps_all_measured_packets_and_only_latest_predictions() {
     use flui_foundation::geometry::Point;
     use flui_platform::{
@@ -1432,6 +1318,7 @@ fn binding_keeps_all_measured_packets_and_only_latest_predictions() {
 }
 /// The subscriber reads the public handle while the resampler reports: a
 /// borrow still held there panics at the read instead of passing.
+#[test]
 fn queue_diagnostic_permits_inspection() {
     use std::cell::RefCell;
     use std::sync::{
@@ -1675,6 +1562,7 @@ fn resampler_keeps_terminals_in_order_with_monotonic_time() {
 // Checked pan/zoom transport
 // ----------------------------------------------------------------------------
 
+#[test]
 fn pinch_scale_is_finite_and_positive() {
     use flui_interaction::events::{PanZoomEvent, PanZoomPhase, PanZoomTransform};
     use flui_interaction::pointer::{EventPropagation, HitTestEntry, InteractionLane};
@@ -1717,13 +1605,5 @@ fn pinch_scale_is_finite_and_positive() {
         &*observed.borrow(),
         &[(1.25, 0.0)],
         "checked cumulative pinch reaches its actual target"
-    );
-}
-
-#[test]
-fn checked_pan_zoom_reaches_its_actual_target() {
-    run_rows(
-        "processing",
-        &[("pinch scale", pinch_scale_is_finite_and_positive)],
     );
 }

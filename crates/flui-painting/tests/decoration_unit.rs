@@ -47,14 +47,17 @@ fn hidden_uniform_border(shape: BoxShape) {
     );
 }
 
+#[test]
 pub(crate) fn hidden_uniform_rectangle_borders_do_not_paint() {
     hidden_uniform_border(BoxShape::Rectangle);
 }
 
+#[test]
 pub(crate) fn hidden_uniform_circle_borders_do_not_paint() {
     hidden_uniform_border(BoxShape::Circle);
 }
 
+#[test]
 pub(crate) fn hidden_table_borders_do_not_paint() {
     let hidden = BorderSide::new(Color::RED, 5.0, BorderStyle::None);
     let mut canvas = Canvas::new();
@@ -73,6 +76,7 @@ pub(crate) fn hidden_table_borders_do_not_paint() {
 
 /// A line between rows runs between the outer sides, and there is none in a table that its sides
 /// fill.
+#[test]
 pub(crate) fn a_line_between_rows_stays_inside_the_outer_sides() {
     let side = |width| BorderSide::new(Color::RED, width, BorderStyle::Solid);
     let border = TableBorder::symmetric(side(1.0), side(4.0));
@@ -100,6 +104,7 @@ pub(crate) fn a_line_between_rows_stays_inside_the_outer_sides() {
     }
 }
 
+#[test]
 pub(crate) fn hidden_edges_do_not_shorten_visible_neighboring_edges() {
     let decoration = BoxDecoration::new().set_border(Some(Border {
         top: Some(BorderSide::new(Color::RED, 10.0, BorderStyle::None)),
@@ -118,6 +123,7 @@ pub(crate) fn hidden_edges_do_not_shorten_visible_neighboring_edges() {
     }
 }
 
+#[test]
 pub(crate) fn paint_order_is_shadow_background_border() {
     let decoration = BoxDecoration::with_color(Color::WHITE)
         .set_border(Some(Border::all(BorderSide::new(
@@ -147,6 +153,7 @@ pub(crate) fn paint_order_is_shadow_background_border() {
     );
 }
 
+#[test]
 pub(crate) fn hit_test_respects_rounded_corners() {
     let decoration =
         BoxDecoration::with_color(Color::RED).set_border_radius(Some(BorderRadius::circular(20.0)));
@@ -173,6 +180,7 @@ fn square_rect() -> Rect<f64> {
     Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)
 }
 
+#[test]
 pub(crate) fn circular_hit_testing_preserves_finite_distance_ranges() {
     let decoration = BoxDecoration::new().set_shape(BoxShape::Circle);
     for radius in [
@@ -200,6 +208,7 @@ pub(crate) fn circular_hit_testing_preserves_finite_distance_ranges() {
     }
 }
 
+#[test]
 pub(crate) fn circle_uniform_border_is_a_stroked_circle_not_a_drrect() {
     let rect = square_rect(); // r = 50
     let decoration = BoxDecoration::with_color(Color::WHITE)
@@ -243,6 +252,7 @@ pub(crate) fn circle_uniform_border_is_a_stroked_circle_not_a_drrect() {
 /// opacity times its share; the same image on both sides stays whole; a lerp
 /// from a lerped decoration keeps the image that one was fading out; and
 /// replacing the lerped decoration's image paints the new image alone.
+#[test]
 pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     use flui_painting::paint::{BlendMode, Image};
     use flui_painting::styling::DecorationImage;
@@ -641,6 +651,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 }
 
+#[test]
 pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
     let rect = Rect::from_xywh(10.0, 20.0, 100.0, 60.0);
     let decoration = BoxDecoration::with_color(Color::WHITE)
@@ -705,6 +716,7 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
 /// A silhouette drawn by itself is a shape, whose corners are fitted to its sides; the one a
 /// border leaves is recorded with the corners of the border's hole
 /// (`overlapping_radii_are_fitted_once_for_every_edge`).
+#[test]
 pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
     let rect = Rect::from_ltrb(0.0, 0.0, 100.0, 40.0);
     let (round, square) = (Radius::circular(50.0), Radius::circular(0.0));
@@ -731,6 +743,7 @@ pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
     assert_eq!(recorded.top_right, Radius::circular(40.0));
 }
 
+#[test]
 pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
     use flui_painting::paint::{FilterQuality, Image};
     use flui_painting::styling::DecorationImage;
@@ -799,6 +812,7 @@ pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
 /// -                    );
 /// +                    canvas.clip_rrect_with(circle_rrect(*circle), ClipOp::Intersect, Clip::AntiAlias);
 /// ```
+#[test]
 pub(crate) fn a_circle_cuts_its_image_where_it_stands() {
     use flui_painting::paint::{ClipOp, Image};
     use flui_painting::styling::DecorationImage;
@@ -928,6 +942,7 @@ fn side(color: Color, width: f64) -> BorderSide {
 /// -        && side == BoxShadowSide::Outer
 /// +        && side != BoxShadowSide::Outer
 /// ```
+#[test]
 pub(crate) fn an_outer_shadow_keeps_its_offset_blur_and_color() {
     let rect = square_rect();
     let color = Color::rgba(10, 20, 30, 77);
@@ -1025,6 +1040,7 @@ pub(crate) fn an_outer_shadow_keeps_its_offset_blur_and_color() {
 /// -                CastShape::RRect(shadow_outset(&self.rrect(rect), spread))
 /// +                CastShape::RRect(self.rrect(rect).inflate(spread))
 /// ```
+#[test]
 pub(crate) fn a_shadow_spread_shapes_its_corners_by_the_css_curve() {
     let rect = square_rect();
     let spread_by = |rect: Rect<f64>, radii: BorderRadius, spread: f64| {
@@ -1176,6 +1192,7 @@ pub(crate) fn a_shadow_spread_shapes_its_corners_by_the_css_curve() {
 /// -        authored.normalized()
 /// +        authored
 /// ```
+#[test]
 pub(crate) fn overlapping_radii_are_fitted_once_for_every_edge() {
     // A side of 40 holds one radius of 100 as 40, and 100 beside 50 as two
     // thirds and one third.
@@ -1307,6 +1324,7 @@ fn shown(widths: [f64; 4], colors: [Color; 4]) -> [Color; 4] {
 /// -            Some(border) => border.inner_edge(&outer),
 /// +            Some(_) => outer,
 /// ```
+#[test]
 pub(crate) fn a_circle_border_of_sides_that_differ_is_one_band() {
     let rect = square_rect();
     for (widths, last) in [
@@ -1364,6 +1382,7 @@ pub(crate) fn a_circle_border_of_sides_that_differ_is_one_band() {
 
 /// A border whose sides differ in colour is one band where two of them meet, which rounds its
 /// corners, and rectangles where no two do. One that hides every side paints nothing.
+#[test]
 pub(crate) fn a_border_of_several_colors_is_one_band_where_its_sides_meet() {
     let rect = square_rect();
     let round = Some(BorderRadius::circular(20.0));
@@ -1407,6 +1426,7 @@ pub(crate) fn a_border_of_several_colors_is_one_band_where_its_sides_meet() {
 }
 
 /// The corners of a table's outer border are round whatever the colours of its sides.
+#[test]
 pub(crate) fn a_table_border_of_two_colors_has_round_corners() {
     let line = side(Color::RED, 2.0);
     let border = TableBorder::new(line, line, side(Color::BLUE, 2.0), line, line, line)
@@ -1444,6 +1464,7 @@ pub(crate) fn a_table_border_of_two_colors_has_round_corners() {
 ///
 /// Fails against bounds stated of every decoration: a hidden box's outer shadow, or the border of
 /// a box thinner than it, is then missing where it comes into view.
+#[test]
 pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
     let side = |width: f64| BorderSide::new(Color::RED, width, BorderStyle::Solid);
     let uneven = |left: f64, top: f64| Border {
@@ -1591,6 +1612,7 @@ pub(crate) fn a_decoration_stays_in_the_bounds_it_states() {
 
 /// A decoration's gradient paints over an opaque paint, so the paint's alpha
 /// leaves the gradient's colours as they are.
+#[test]
 pub(crate) fn a_decorations_gradient_paints_over_an_opaque_paint() {
     let decoration =
         BoxDecoration::new().set_gradient(Some(Gradient::Linear(LinearGradient::horizontal([
@@ -1651,6 +1673,7 @@ const ALIGNED: [(f64, f64, f64, [f64; 2]); 14] = [
 /// -                    outside: outside(width, side.stroke_align, ratio),
 /// +                    outside: 0.0,
 /// ```
+#[test]
 pub(crate) fn a_border_stands_where_its_alignment_says() {
     let rect = Rect::from_ltrb(20.0, 30.0, 120.0, 130.0);
     for (ratio, width, align, [outside, inside]) in ALIGNED {
@@ -1728,6 +1751,7 @@ pub(crate) fn a_border_stands_where_its_alignment_says() {
 /// -    let rect = border.outer_edge(&shape).rect;
 /// +    let rect = shape.rect;
 /// ```
+#[test]
 pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
     let rect = Rect::from_ltrb(20.0, 20.0, 120.0, 120.0);
     let sides = |last: Color| Border {
@@ -1821,6 +1845,7 @@ pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
 /// src/styling/box_decoration_paint.rs
 /// -                    canvas.clip_rrect_with(*rrect, ClipOp::Intersect, Clip::AntiAlias);
 /// ```
+#[test]
 pub(crate) fn a_rounded_box_cuts_its_image() {
     use flui_painting::paint::{Clip, ClipOp, Image};
     use flui_painting::styling::DecorationImage;
@@ -1898,6 +1923,7 @@ pub(crate) fn a_rounded_box_cuts_its_image() {
 /// +            let across = left.logical() <= rect.width() && right.logical() <= rect.width();
 /// +            let down = top.logical() <= rect.height() && bottom.logical() <= rect.height();
 /// ```
+#[test]
 pub(crate) fn a_border_around_a_small_box_may_be_wider_than_it() {
     let rect = Rect::from_ltrb(40.0, 40.0, 60.0, 60.0);
     let around = Border::all(side(Color::RED, 45.0).with_stroke_align(1.0));
@@ -1932,6 +1958,7 @@ pub(crate) fn a_border_around_a_small_box_may_be_wider_than_it() {
 /// -        let is_hidden = |side: &Self| side.width <= T::zero() || side.style.is_none();
 /// +        let is_hidden = |_: &Self| false;
 /// ```
+#[test]
 pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     let around = side(Color::RED, 4.0).with_stroke_align(1.0);
     let with = Border {
@@ -1989,6 +2016,7 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
 /// -        EdgeInsets::new(top.max(0.0), right.max(0.0), bottom.max(0.0), left.max(0.0))
 /// +        EdgeInsets::new(top, right, bottom, left)
 /// ```
+#[test]
 pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
     let outer = RRect::from_rect(square_rect());
     let colors = [Color::RED; 4];
@@ -2000,6 +2028,7 @@ pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
 
 /// A fill never goes out on its way to another: a colour takes on a gradient's colours, and a gradient
 /// evens out into one colour before another kind comes out of it.
+#[test]
 pub(crate) fn a_fill_becomes_a_gradient_without_going_out() {
     let sheen = [Color::RED, Color::BLUE];
     let linear = Gradient::Linear(LinearGradient::horizontal(sheen));
@@ -2079,6 +2108,7 @@ pub(crate) fn a_fill_becomes_a_gradient_without_going_out() {
 }
 
 /// Two decorations blend evenly unless one thing about them switches or comes out of nothing.
+#[test]
 pub(crate) fn decorations_of_the_same_parts_blend_evenly() {
     let ramp = || ColorRamp::from([Color::RED, Color::BLUE]);
     let linear = |ramp: ColorRamp| LinearGradient::horizontal(ramp);
@@ -2196,6 +2226,7 @@ fn dashed(color: Color, width: f64) -> BorderSide {
 
 /// A broken border takes the room a solid one does, is one line around a ring and a line a side
 /// about square corners, and is whole where a side is solid.
+#[test]
 pub(crate) fn a_broken_border_is_a_line_in_the_middle_of_its_band() {
     let border = Border::all(dashed(Color::RED, 4.0));
     let square = BoxDecoration::new().set_border(Some(border));
@@ -2235,6 +2266,7 @@ pub(crate) fn a_broken_border_is_a_line_in_the_middle_of_its_band() {
 }
 
 /// Two styles that draw change places half way, and a side grows from nothing in its own style.
+#[test]
 pub(crate) fn a_broken_side_keeps_its_style_until_half_way() {
     let solid = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid);
     let dashes = dashed(Color::BLUE, 4.0);
@@ -2253,6 +2285,7 @@ pub(crate) fn a_broken_side_keeps_its_style_until_half_way() {
 
 /// The gradient of a border is laid over the box, in place of the colours of the sides, and leaves
 /// no trace without a border.
+#[test]
 pub(crate) fn a_border_is_drawn_in_its_gradient() {
     let gradient = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
     let plain = BoxDecoration::new().set_border_gradient(Some(gradient));
@@ -2279,6 +2312,7 @@ pub(crate) fn a_border_is_drawn_in_its_gradient() {
 
 /// A gradient of a border starts from the one colour of a border without one, stays as it is on a
 /// border that grows from nothing, and comes half way over one of several colours.
+#[test]
 pub(crate) fn the_gradient_of_a_border_blends_with_a_colour() {
     let ring = |color| Border::all(BorderSide::new(color, 2.0, BorderStyle::Solid));
     let gradient = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
@@ -2309,6 +2343,7 @@ pub(crate) fn the_gradient_of_a_border_blends_with_a_colour() {
 }
 
 /// A side of more dashes than a renderer lays out in one line is several, each of whole dashes.
+#[test]
 pub(crate) fn a_long_broken_side_is_drawn_in_parts() {
     let height = 100_000.0;
     let left = BorderSide::new(Color::RED, 1.0, BorderStyle::Dotted);
@@ -2341,6 +2376,7 @@ pub(crate) fn a_long_broken_side_is_drawn_in_parts() {
 
 /// Dashes of sides that lie on one another would be drawn over each other: the band is whole. A
 /// single side is broken on a box of no more than its height.
+#[test]
 pub(crate) fn a_broken_border_needs_room_for_its_sides() {
     let thick = BoxDecoration::new().set_border(Some(Border::all(dashed(Color::RED, 30.0))));
     assert!(matches!(commands(&thick)[..], [DrawOp::DRRect { .. }]));

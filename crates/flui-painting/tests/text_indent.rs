@@ -35,6 +35,7 @@ fn standing_in(painter: &TextPainter) -> Vec<bool> {
 }
 
 /// The lines an indent names stand in, and no line leaves the box.
+#[test]
 pub(crate) fn an_indent_moves_the_lines_it_names() {
     // What each starts: the text, a paragraph after a hard break, or neither.
     let cases: [(TextIndent, [bool; 3]); 4] = [
@@ -72,6 +73,7 @@ pub(crate) fn an_indent_moves_the_lines_it_names() {
 
 /// The side a paragraph starts at is the right one for right-to-left text, and a centred line is in
 /// the middle of what its indent leaves.
+#[test]
 pub(crate) fn an_indent_is_from_the_side_the_text_starts_at() {
     let of = |text: &str, direction, align, indent| {
         let painter = painter(TextSpan::new(text.to_owned()))
@@ -108,6 +110,7 @@ pub(crate) fn an_indent_is_from_the_side_the_text_starts_at() {
 
 /// A box as wide as the widest an indented text can be holds it on as many lines as it has hard
 /// breaks, and one as narrow as its narrowest breaks no word.
+#[test]
 pub(crate) fn an_indented_text_fits_the_widths_it_says() {
     let mut ctx = keeping_nothing(&fonts());
     let small = (1_u8..40).map(|step| TextIndent::EachParagraph(f32::from(step) * 0.13));
@@ -145,6 +148,7 @@ pub(crate) fn an_indented_text_fits_the_widths_it_says() {
 }
 
 /// A line an ellipsis cuts stands in as any other, and is cut to what its indent leaves.
+#[test]
 pub(crate) fn a_cut_line_stands_in() {
     for overflow in [
         TextOverflow::Ellipsis,
@@ -173,6 +177,7 @@ pub(crate) fn a_cut_line_stands_in() {
 }
 
 /// The caret of an empty text stands where its first letter will.
+#[test]
 pub(crate) fn the_caret_of_an_empty_text_stands_in() {
     let caret = |text: &str| {
         let painter =
@@ -185,6 +190,7 @@ pub(crate) fn the_caret_of_an_empty_text_stands_in() {
 }
 
 /// An indented paragraph dragged through the widths of a box is counted by sums, as any other.
+#[test]
 pub(crate) fn a_dragged_indented_paragraph_asks_nothing_of_parley() {
     let fonts = fonts();
     for indent in [
@@ -219,6 +225,7 @@ pub(crate) fn a_dragged_indented_paragraph_asks_nothing_of_parley() {
 }
 
 /// An indent that is no length, or that no box has room to measure, is refused.
+#[test]
 pub(crate) fn an_indent_that_is_no_length_is_refused() {
     for em in [-1.0, f32::NAN, f32::INFINITY, f32::MAX] {
         let mut painter = painter(TextSpan::new("words")).with_indent(TextIndent::FirstLine(em));
@@ -237,6 +244,7 @@ pub(crate) fn an_indent_that_is_no_length_is_refused() {
 
 /// A box as narrow as a text says it can be shows the ellipsis of the line it cuts, and one of an
 /// empty text its caret.
+#[test]
 pub(crate) fn the_narrowest_box_has_room_for_what_stands_in() {
     let mut ctx = keeping_nothing(&fonts());
     for (indent, max_lines) in [
@@ -266,6 +274,7 @@ pub(crate) fn the_narrowest_box_has_room_for_what_stands_in() {
 }
 
 /// An empty line needs its indent in a box that has no room for it, whichever box came before.
+#[test]
 pub(crate) fn an_empty_line_stands_in_past_a_narrow_box() {
     let fonts = fonts();
     for (text, indent, max_lines) in [
@@ -294,6 +303,7 @@ pub(crate) fn an_empty_line_stands_in_past_a_narrow_box() {
 }
 
 /// Texts alike but for their indent are laid out apart by a context that keeps them.
+#[test]
 pub(crate) fn a_text_is_kept_apart_from_the_same_one_with_another_indent() {
     let fonts = fonts();
     let mut ctx = TextContext::new(&fonts);
@@ -319,6 +329,7 @@ pub(crate) fn a_text_is_kept_apart_from_the_same_one_with_another_indent() {
 }
 
 /// Balanced lines, and those that end at a soft hyphen, are broken in what their indent leaves.
+#[test]
 pub(crate) fn balanced_and_hyphenated_lines_stand_in() {
     let indent = TextIndent::Hanging(2.0);
     let heading = "Every line of a heading is about as long as the others are";

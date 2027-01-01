@@ -209,6 +209,7 @@ fn sample(binding: &GestureBinding, now: web_time::Instant) -> bool {
     recovery.has_failure()
 }
 
+#[test]
 fn query_failure_has_one_bounded_probe_and_inert_reads() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -264,6 +265,7 @@ fn query_failure_has_one_bounded_probe_and_inert_reads() {
     );
 }
 
+#[test]
 fn unknown_poll_is_not_replayed_and_healthy_tail_progresses() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -288,6 +290,7 @@ fn unknown_poll_is_not_replayed_and_healthy_tail_progresses() {
     );
 }
 
+#[test]
 fn a_reused_pointer_admits_a_new_deadline_identity() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -304,6 +307,7 @@ fn a_reused_pointer_admits_a_new_deadline_identity() {
     assert_eq!(member.effects.get(), 2);
 }
 
+#[test]
 fn explicit_same_time_rearm_is_independent_and_stale_authority_refuses() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -355,6 +359,7 @@ fn explicit_same_time_rearm_is_independent_and_stale_authority_refuses() {
     );
 }
 
+#[test]
 fn a_member_wide_poll_cannot_escape_through_another_captured_slot() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -391,6 +396,7 @@ fn a_member_wide_poll_cannot_escape_through_another_captured_slot() {
     assert_eq!(member.effects.get(), 2);
 }
 
+#[test]
 fn reentrant_query_and_poll_publications_survive_the_old_failure() {
     for during_query in [true, false] {
         let clock = ManualClock::new();
@@ -422,6 +428,7 @@ fn reentrant_query_and_poll_publications_survive_the_old_failure() {
     }
 }
 
+#[test]
 fn a_successful_reprobe_and_explicit_refresh_restore_discovery() {
     for recover_on_reprobe in [true, false] {
         let clock = ManualClock::new();
@@ -457,6 +464,7 @@ fn a_successful_reprobe_and_explicit_refresh_restore_discovery() {
     }
 }
 
+#[test]
 fn a_shared_traversal_clone_does_not_keep_the_member_alive_after_failure() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -476,6 +484,7 @@ fn a_shared_traversal_clone_does_not_keep_the_member_alive_after_failure() {
     );
 }
 
+#[test]
 fn built_in_deadline_notifications_have_a_committed_delivery_postcondition() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::gesture::{
@@ -560,6 +569,7 @@ fn built_in_deadline_notifications_have_a_committed_delivery_postcondition() {
     }
 }
 
+#[test]
 fn retired_and_held_sources_cannot_resurrect_an_unknown_poll() {
     for explicit in [true, false] {
         let clock = ManualClock::new();
@@ -596,6 +606,7 @@ fn retired_and_held_sources_cannot_resurrect_an_unknown_poll() {
     }
 }
 
+#[test]
 fn retry_failure_preserves_retirement_even_when_reentry_supersedes_observation() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -634,6 +645,7 @@ fn retry_failure_preserves_retirement_even_when_reentry_supersedes_observation()
     assert_eq!(update.refresh(), Err(GestureDeadlineError::Retired));
 }
 
+#[test]
 fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::gesture::{GestureRecognizer as _, LongPressGestureRecognizer};
@@ -685,6 +697,7 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
 /// src/gesture/recognizers/long_press.rs
 /// -                self.contact.accept_with_recovery(scope);
 /// ```
+#[test]
 fn a_release_during_the_deadline_is_still_a_long_press() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
     use flui_interaction::gesture::{
@@ -740,6 +753,7 @@ fn a_release_during_the_deadline_is_still_a_long_press() {
     }
 }
 
+#[test]
 fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
@@ -779,6 +793,7 @@ fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
     );
 }
 
+#[test]
 fn an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner() {
     use flui_interaction::events::{PointerKind, make_down_event_for_id};
     use flui_interaction::gesture::{GestureRecognizer as _, LongPressGestureRecognizer};
@@ -812,6 +827,7 @@ fn an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner() {
     );
 }
 
+#[test]
 fn a_member_withdrawal_removes_its_snapshot_before_rejection_delivery() {
     let clock = ManualClock::new();
     let binding = Rc::new(GestureBinding::with_clock(Rc::new(clock.clone())));
@@ -871,10 +887,12 @@ fn abandoned_generations_are_withdrawn_before_rejection(all_pointers: bool) {
     );
 }
 
+#[test]
 fn an_abandoned_batch_withdraws_every_generation_before_first_rejection() {
     abandoned_generations_are_withdrawn_before_rejection(false);
 }
 
+#[test]
 fn cancel_all_withdraws_every_batch_before_first_rejection() {
     abandoned_generations_are_withdrawn_before_rejection(true);
 }
@@ -1008,42 +1026,51 @@ fn builtin_deadline_verdict_retirement(kind: &str, incoming_failure: bool, fault
     }
 }
 
+#[test]
 fn long_press_verdict_destroys_its_member_after_an_incoming_failure() {
     builtin_deadline_verdict_retirement("long press", true, VerdictFault::None);
 }
 
+#[test]
 fn double_tap_verdict_destroys_its_member_after_an_incoming_failure() {
     builtin_deadline_verdict_retirement("double tap", true, VerdictFault::None);
 }
 
+#[test]
 fn multi_tap_verdict_destroys_its_member_after_an_incoming_failure() {
     builtin_deadline_verdict_retirement("multi tap", true, VerdictFault::None);
 }
 
+#[test]
 fn long_press_opaque_retirement_is_unknown() {
     builtin_deadline_verdict_retirement("long press", false, VerdictFault::Retirement);
 }
 
+#[test]
 fn double_tap_opaque_retirement_is_unknown() {
     builtin_deadline_verdict_retirement("double tap", false, VerdictFault::Retirement);
 }
 
+#[test]
 fn multi_tap_opaque_retirement_is_unknown() {
     builtin_deadline_verdict_retirement("multi tap", false, VerdictFault::Retirement);
 }
 
+#[test]
 fn builtin_verdict_healthy_destruction_remains() {
     for kind in ["long press", "double tap", "multi tap"] {
         builtin_deadline_verdict_retirement(kind, false, VerdictFault::None);
     }
 }
 
+#[test]
 fn builtin_verdict_callback_failure_protects_competing_retirement() {
     for kind in ["long press", "double tap", "multi tap"] {
         builtin_deadline_verdict_retirement(kind, false, VerdictFault::NotificationAndRetirement);
     }
 }
 
+#[test]
 fn builtin_incoming_verdict_discards_a_failing_member_destructor() {
     for kind in ["long press", "double tap", "multi tap"] {
         builtin_deadline_verdict_retirement(kind, true, VerdictFault::Retirement);
@@ -1226,10 +1253,12 @@ fn nested_public_verdict_operation(
     );
 }
 
+#[test]
 fn nested_public_abandon_destroys_after_an_incoming_failure_then_retires_normally_next_operation() {
     nested_public_verdict_operation(NestedVerdictAction::Abandon, true, NestedVerdictFault::None);
 }
 
+#[test]
 fn nested_public_retirement_keeps_unknown_provenance() {
     nested_public_verdict_operation(
         NestedVerdictAction::Abandon,
@@ -1238,6 +1267,7 @@ fn nested_public_retirement_keeps_unknown_provenance() {
     );
 }
 
+#[test]
 fn nested_public_retirement_precedes_later_callback_failure() {
     nested_public_verdict_operation(
         NestedVerdictAction::Abandon,
@@ -1246,6 +1276,7 @@ fn nested_public_retirement_precedes_later_callback_failure() {
     );
 }
 
+#[test]
 fn nested_public_verdict_healthy_retirement_remains() {
     for action in [
         NestedVerdictAction::Abandon,
@@ -1256,6 +1287,7 @@ fn nested_public_verdict_healthy_retirement_remains() {
     }
 }
 
+#[test]
 fn nested_public_resolve_destroys_after_an_incoming_failure_then_retires_normally_next_operation() {
     for fault in [
         NestedVerdictFault::None,
@@ -1265,6 +1297,7 @@ fn nested_public_resolve_destroys_after_an_incoming_failure_then_retires_normall
     }
 }
 
+#[test]
 fn nested_public_resolve_retirement_keeps_unknown_provenance() {
     nested_public_verdict_operation(
         NestedVerdictAction::Resolve,
@@ -1273,6 +1306,7 @@ fn nested_public_resolve_retirement_keeps_unknown_provenance() {
     );
 }
 
+#[test]
 fn nested_public_resolve_retirement_precedes_later_callback_failure() {
     nested_public_verdict_operation(
         NestedVerdictAction::Resolve,
@@ -1281,6 +1315,7 @@ fn nested_public_resolve_retirement_precedes_later_callback_failure() {
     );
 }
 
+#[test]
 fn nested_public_held_release_destroys_after_an_incoming_failure_then_retires_normally_next_operation()
  {
     for fault in [
@@ -1291,6 +1326,7 @@ fn nested_public_held_release_destroys_after_an_incoming_failure_then_retires_no
     }
 }
 
+#[test]
 fn nested_public_held_release_retirement_keeps_unknown_provenance() {
     nested_public_verdict_operation(
         NestedVerdictAction::HeldRelease,
@@ -1299,6 +1335,7 @@ fn nested_public_held_release_retirement_keeps_unknown_provenance() {
     );
 }
 
+#[test]
 fn nested_public_held_release_retirement_precedes_later_callback_failure() {
     nested_public_verdict_operation(
         NestedVerdictAction::HeldRelease,
@@ -1430,186 +1467,12 @@ fn open_deadline_poll_with_nested_retirement(panic_after_retirement: bool) {
     );
 }
 
+#[test]
 fn an_open_deadline_poll_preserves_nested_retirement_before_its_later_panic() {
     open_deadline_poll_with_nested_retirement(true);
 }
 
+#[test]
 fn a_returning_open_deadline_poll_contains_its_distinct_nested_failure() {
     open_deadline_poll_with_nested_retirement(false);
-}
-
-#[test]
-fn owner_deadline_recovery_matrix() {
-    let mut first_failure = None;
-    for (name, case) in [
-        (
-            "query_failure_has_one_bounded_probe_and_inert_reads",
-            query_failure_has_one_bounded_probe_and_inert_reads as fn(),
-        ),
-        (
-            "unknown_poll_is_not_replayed_and_healthy_tail_progresses",
-            unknown_poll_is_not_replayed_and_healthy_tail_progresses as fn(),
-        ),
-        (
-            "a_reused_pointer_admits_a_new_deadline_identity",
-            a_reused_pointer_admits_a_new_deadline_identity as fn(),
-        ),
-        (
-            "explicit_same_time_rearm_is_independent_and_stale_authority_refuses",
-            explicit_same_time_rearm_is_independent_and_stale_authority_refuses as fn(),
-        ),
-        (
-            "a_member_wide_poll_cannot_escape_through_another_captured_slot",
-            a_member_wide_poll_cannot_escape_through_another_captured_slot as fn(),
-        ),
-        (
-            "reentrant_query_and_poll_publications_survive_the_old_failure",
-            reentrant_query_and_poll_publications_survive_the_old_failure as fn(),
-        ),
-        (
-            "a_successful_reprobe_and_explicit_refresh_restore_discovery",
-            a_successful_reprobe_and_explicit_refresh_restore_discovery as fn(),
-        ),
-        (
-            "a_shared_traversal_clone_does_not_keep_the_member_alive_after_failure",
-            a_shared_traversal_clone_does_not_keep_the_member_alive_after_failure as fn(),
-        ),
-        (
-            "built_in_deadline_notifications_have_a_committed_delivery_postcondition",
-            built_in_deadline_notifications_have_a_committed_delivery_postcondition as fn(),
-        ),
-        (
-            "retired_and_held_sources_cannot_resurrect_an_unknown_poll",
-            retired_and_held_sources_cannot_resurrect_an_unknown_poll as fn(),
-        ),
-        (
-            "retry_failure_preserves_retirement_even_when_reentry_supersedes_observation",
-            retry_failure_preserves_retirement_even_when_reentry_supersedes_observation as fn(),
-        ),
-        (
-            "disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact",
-            disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact as fn(),
-        ),
-        (
-            "a_release_during_the_deadline_is_still_a_long_press",
-            a_release_during_the_deadline_is_still_a_long_press as fn(),
-        ),
-        (
-            "a_wake_failure_destroys_the_last_backend_owner_before_unwind",
-            a_wake_failure_destroys_the_last_backend_owner_before_unwind as fn(),
-        ),
-        (
-            "an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner",
-            an_earlier_producer_failure_does_not_leak_a_healthy_callback_owner as fn(),
-        ),
-        (
-            "a_member_withdrawal_removes_its_snapshot_before_rejection_delivery",
-            a_member_withdrawal_removes_its_snapshot_before_rejection_delivery as fn(),
-        ),
-        (
-            "an_abandoned_batch_withdraws_every_generation_before_first_rejection",
-            an_abandoned_batch_withdraws_every_generation_before_first_rejection as fn(),
-        ),
-        (
-            "cancel_all_withdraws_every_batch_before_first_rejection",
-            cancel_all_withdraws_every_batch_before_first_rejection as fn(),
-        ),
-        (
-            "long_press_verdict_destroys_its_member_after_an_incoming_failure",
-            long_press_verdict_destroys_its_member_after_an_incoming_failure as fn(),
-        ),
-        (
-            "double_tap_verdict_destroys_its_member_after_an_incoming_failure",
-            double_tap_verdict_destroys_its_member_after_an_incoming_failure as fn(),
-        ),
-        (
-            "multi_tap_verdict_destroys_its_member_after_an_incoming_failure",
-            multi_tap_verdict_destroys_its_member_after_an_incoming_failure as fn(),
-        ),
-        (
-            "long_press_opaque_retirement_is_unknown",
-            long_press_opaque_retirement_is_unknown as fn(),
-        ),
-        (
-            "double_tap_opaque_retirement_is_unknown",
-            double_tap_opaque_retirement_is_unknown as fn(),
-        ),
-        (
-            "multi_tap_opaque_retirement_is_unknown",
-            multi_tap_opaque_retirement_is_unknown as fn(),
-        ),
-        (
-            "builtin_verdict_healthy_destruction_remains",
-            builtin_verdict_healthy_destruction_remains as fn(),
-        ),
-        (
-            "builtin_verdict_callback_failure_protects_competing_retirement",
-            builtin_verdict_callback_failure_protects_competing_retirement as fn(),
-        ),
-        (
-            "builtin_incoming_verdict_discards_a_failing_member_destructor",
-            builtin_incoming_verdict_discards_a_failing_member_destructor as fn(),
-        ),
-        (
-            "nested_public_abandon_destroys_after_an_incoming_failure_then_retires_normally_next_operation",
-            nested_public_abandon_destroys_after_an_incoming_failure_then_retires_normally_next_operation as fn(),
-        ),
-        (
-            "nested_public_retirement_keeps_unknown_provenance",
-            nested_public_retirement_keeps_unknown_provenance as fn(),
-        ),
-        (
-            "nested_public_retirement_precedes_later_callback_failure",
-            nested_public_retirement_precedes_later_callback_failure as fn(),
-        ),
-        (
-            "nested_public_verdict_healthy_retirement_remains",
-            nested_public_verdict_healthy_retirement_remains as fn(),
-        ),
-        (
-            "nested_public_resolve_destroys_after_an_incoming_failure_then_retires_normally_next_operation",
-            nested_public_resolve_destroys_after_an_incoming_failure_then_retires_normally_next_operation as fn(),
-        ),
-        (
-            "nested_public_resolve_retirement_keeps_unknown_provenance",
-            nested_public_resolve_retirement_keeps_unknown_provenance as fn(),
-        ),
-        (
-            "nested_public_resolve_retirement_precedes_later_callback_failure",
-            nested_public_resolve_retirement_precedes_later_callback_failure as fn(),
-        ),
-        (
-            "nested_public_held_release_destroys_after_an_incoming_failure_then_retires_normally_next_operation",
-            nested_public_held_release_destroys_after_an_incoming_failure_then_retires_normally_next_operation
-                as fn(),
-        ),
-        (
-            "nested_public_held_release_retirement_keeps_unknown_provenance",
-            nested_public_held_release_retirement_keeps_unknown_provenance as fn(),
-        ),
-        (
-            "nested_public_held_release_retirement_precedes_later_callback_failure",
-            nested_public_held_release_retirement_precedes_later_callback_failure as fn(),
-        ),
-        (
-            "an_open_deadline_poll_preserves_nested_retirement_before_its_later_panic",
-            an_open_deadline_poll_preserves_nested_retirement_before_its_later_panic as fn(),
-        ),
-        (
-            "a_returning_open_deadline_poll_contains_its_distinct_nested_failure",
-            a_returning_open_deadline_poll_contains_its_distinct_nested_failure as fn(),
-        ),
-    ] {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("deadline recovery case `{name}` failed");
-            if first_failure.is_none() {
-                first_failure = Some(payload);
-            } else {
-                drop(payload);
-            }
-        }
-    }
-    if let Some(payload) = first_failure {
-        payload.raise();
-    }
 }

@@ -27,52 +27,6 @@ static_assertions::assert_not_impl_any!(Vsync: Send, Sync);
 static_assertions::assert_not_impl_any!(ChangeNotifier: Send, Sync);
 
 #[test]
-fn vsync_admission_contract() {
-    crate::run_table(&[
-        (
-            "second parent cannot apply its motion policy to an existing owner",
-            second_parent_cannot_apply_its_motion_policy_to_an_existing_owner,
-        ),
-        ("duplicate child is refused", duplicate_child_is_refused),
-        (
-            "cycles are refused without changing the tree",
-            cycles_are_refused_without_changing_the_tree,
-        ),
-        (
-            "a surviving child can move after parent release",
-            a_surviving_child_can_move_after_parent_release,
-        ),
-        (
-            "a failed attachment wake rolls back before recovery",
-            a_failed_attachment_wake_rolls_back_before_recovery,
-        ),
-        (
-            "moving a subtree preserves its last sampled motion",
-            moving_a_subtree_preserves_its_last_sampled_motion,
-        ),
-        (
-            "a withdrawn child waits for its new parent",
-            a_withdrawn_child_waits_for_its_new_parent,
-        ),
-        (
-            "a withdrawn ancestor stops its in-flight descendants",
-            a_withdrawn_ancestor_stops_its_in_flight_descendants,
-        ),
-        (
-            "a muted ancestor stops its in-flight descendants",
-            a_muted_ancestor_stops_its_in_flight_descendants,
-        ),
-        (
-            "direct child frames retain their parent clock authority",
-            direct_child_frames_retain_their_parent_clock_authority,
-        ),
-        (
-            "child snapshot custody survives reentry and retires outside borrows",
-            child_snapshot_custody_survives_reentry_and_retires_outside_borrows,
-        ),
-    ]);
-}
-
 fn second_parent_cannot_apply_its_motion_policy_to_an_existing_owner() {
     use flui_animation::{AnimatedValue, MotionClock, MotionOverride, MotionSpec, SharedCurve};
     let normal_driver = VsyncDriver::new();
@@ -111,6 +65,7 @@ fn second_parent_cannot_apply_its_motion_policy_to_an_existing_owner() {
     );
 }
 
+#[test]
 fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
     use flui_animation::MotionClock;
     use std::cell::{Cell, RefCell};
@@ -217,6 +172,7 @@ fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
     }
 }
 
+#[test]
 fn duplicate_child_is_refused() {
     use flui_animation::MotionClock;
     use std::cell::Cell;
@@ -256,6 +212,7 @@ fn duplicate_child_is_refused() {
     parent.detach_child(&replacement);
 }
 
+#[test]
 fn cycles_are_refused_without_changing_the_tree() {
     use flui_animation::{MotionClock, VsyncRegistrationError};
     let root_driver = VsyncDriver::new();
@@ -287,6 +244,7 @@ fn cycles_are_refused_without_changing_the_tree() {
     );
 }
 
+#[test]
 fn a_surviving_child_can_move_after_parent_release() {
     use flui_animation::MotionClock;
     let child = Vsync::new();
@@ -308,6 +266,7 @@ fn a_surviving_child_can_move_after_parent_release() {
     new.detach_child(&new_seat);
 }
 
+#[test]
 fn a_failed_attachment_wake_rolls_back_before_recovery() {
     use flui_animation::{MotionClock, VsyncRegistrationError};
     use std::rc::Rc;
@@ -349,6 +308,7 @@ fn a_failed_attachment_wake_rolls_back_before_recovery() {
     );
 }
 
+#[test]
 fn moving_a_subtree_preserves_its_last_sampled_motion() {
     use flui_animation::MotionClock;
     for origin in [Duration::ZERO, Duration::from_secs(2000)] {
@@ -408,6 +368,7 @@ fn moving_a_subtree_preserves_its_last_sampled_motion() {
     }
 }
 
+#[test]
 fn direct_child_frames_retain_their_parent_clock_authority() {
     use flui_animation::MotionClock;
     for depth in [1, 3] {
@@ -445,6 +406,7 @@ fn direct_child_frames_retain_their_parent_clock_authority() {
     }
 }
 
+#[test]
 fn a_withdrawn_child_waits_for_its_new_parent() {
     use flui_animation::MotionClock;
     use std::rc::Rc;
@@ -482,10 +444,12 @@ fn a_withdrawn_child_waits_for_its_new_parent() {
     assert!((owner.controller().value() - 0.1).abs() < 1e-10);
 }
 
+#[test]
 fn a_withdrawn_ancestor_stops_its_in_flight_descendants() {
     ancestor_changes_stop_descendants(false);
 }
 
+#[test]
 fn a_muted_ancestor_stops_its_in_flight_descendants() {
     ancestor_changes_stop_descendants(true);
 }
@@ -589,6 +553,7 @@ fn controller() -> AnimationController {
     AnimationController::builder(Duration::from_secs(1)).build()
 }
 
+#[test]
 fn dropping_a_driven_controller_unregisters_then_cancels_its_run() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -617,6 +582,7 @@ fn dropping_a_driven_controller_unregisters_then_cancels_its_run() {
     assert_eq!(observed.get(), 1);
 }
 
+#[test]
 fn dispose_then_drop_is_one_retirement() {
     let vsync = Vsync::new();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
@@ -631,6 +597,7 @@ fn dispose_then_drop_is_one_retirement() {
     assert_eq!(outcomes.get(), 1);
 }
 
+#[test]
 fn rebinding_mid_run_keeps_the_value_continuous() {
     for new_origin in [0, 100_000] {
         let old_driver = VsyncDriver::new();
@@ -659,6 +626,7 @@ fn rebinding_mid_run_keeps_the_value_continuous() {
     }
 }
 
+#[test]
 fn unbound_time_run_completes_once() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let run = owner
@@ -670,6 +638,7 @@ fn unbound_time_run_completes_once() {
     assert_eq!(owner.controller().status(), AnimationStatus::ForwardSettled);
 }
 
+#[test]
 fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -735,6 +704,7 @@ fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
     assert!(reverse.is_complete());
 }
 
+#[test]
 fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -824,6 +794,7 @@ fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
     }
 }
 
+#[test]
 fn dropping_the_last_owner_from_its_own_listener_mid_frame() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -970,35 +941,22 @@ fn disposal_registry_custody(failure: &str) {
     assert_eq!(deliveries.get(), 1, "the next disposal is inert");
 }
 
+#[test]
 fn healthy_disposal_commits_before_registry_retirement() {
     disposal_registry_custody("none");
 }
 
+#[test]
 fn failing_registry_retirement_observes_the_disposed_kernel() {
     disposal_registry_custody("registry");
 }
 
+#[test]
 fn cancellation_failure_drops_the_outgoing_registry() {
     disposal_registry_custody("cancellation");
 }
 
-fn disposal_closes_the_kernel_before_retiring_the_registry() {
-    crate::run_table(&[
-        (
-            "healthy retirement",
-            healthy_disposal_commits_before_registry_retirement,
-        ),
-        (
-            "registry retirement failure",
-            failing_registry_retirement_observes_the_disposed_kernel,
-        ),
-        (
-            "cancellation and retirement competition",
-            cancellation_failure_drops_the_outgoing_registry,
-        ),
-    ]);
-}
-
+#[test]
 fn an_unbound_infinite_repeat_parks_then_resumes_on_a_registry() {
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let run = owner
@@ -1019,6 +977,7 @@ fn an_unbound_infinite_repeat_parks_then_resumes_on_a_registry() {
     assert!(run.is_canceled());
 }
 
+#[test]
 fn unbound_finite_repeat_lands_on_its_last_leg() {
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(None);
     let run = owner
@@ -1048,6 +1007,7 @@ impl flui_animation::Simulation for NeverSettling {
     }
 }
 
+#[test]
 fn unbound_simulation_uses_the_last_finite_probe() {
     let owner = AnimationController::builder(Duration::from_secs(1))
         .unbounded()
@@ -1061,80 +1021,6 @@ fn unbound_simulation_uses_the_last_finite_probe() {
 }
 
 #[test]
-fn an_unbound_controller_settles_every_run_kind_at_once() {
-    crate::run_table(&[
-        ("finite time", unbound_time_run_completes_once),
-        ("finite repeat", unbound_finite_repeat_lands_on_its_last_leg),
-        ("simulation", unbound_simulation_uses_the_last_finite_probe),
-        (
-            "infinite repeat parks and resumes",
-            an_unbound_infinite_repeat_parks_then_resumes_on_a_registry,
-        ),
-    ]);
-}
-
-#[test]
-fn driven_controller_owns_its_seat_and_run() {
-    crate::run_table(&[
-        (
-            "reentrant owner retirement joins registry custody",
-            reentrant_owner_retirement_joins_registry_custody,
-        ),
-        (
-            "registry closure withdraws kernels before cancellation delivery",
-            closing_a_registry_withdraws_kernels_before_delivery,
-        ),
-        (
-            "disposal closes the kernel before registry retirement",
-            disposal_closes_the_kernel_before_retiring_the_registry,
-        ),
-        (
-            "rebind preserves delivery failure before outgoing retirement",
-            rebinding_preserves_delivery_failure_before_outgoing_retirement,
-        ),
-        (
-            "rebind commits the clock before retiring the outgoing registry",
-            rebinding_retires_the_old_registry_after_committing_the_new_clock,
-        ),
-        (
-            "run restart and rate resume request samples",
-            runs_and_rate_changes_request_samples,
-        ),
-        (
-            "nested mute and rebind preserve the addressed driver",
-            nested_mute_and_rebind_address_the_live_driver,
-        ),
-        (
-            "wake failure preserves delivery and recovery",
-            wake_failure_preserves_delivery_and_recovery,
-        ),
-        (
-            "wake replacement retires captures outside borrows",
-            wake_replacement_retires_captures_outside_borrows,
-        ),
-        (
-            "last driven owner release revokes its driver after wake failure",
-            last_driven_owner_release_revokes_its_driver,
-        ),
-        (
-            "drop unregisters before cancel",
-            dropping_a_driven_controller_unregisters_then_cancels_its_run,
-        ),
-        (
-            "dispose and drop are idempotent",
-            dispose_then_drop_is_one_retirement,
-        ),
-        (
-            "migration preserves elapsed",
-            rebinding_mid_run_keeps_the_value_continuous,
-        ),
-        (
-            "last owner retires itself and a peer",
-            dropping_the_last_owner_from_its_own_listener_mid_frame,
-        ),
-    ]);
-}
-
 fn reentrant_owner_retirement_joins_registry_custody() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1188,6 +1074,7 @@ fn reentrant_owner_retirement_joins_registry_custody() {
     );
 }
 
+#[test]
 fn closing_a_registry_withdraws_kernels_before_delivery() {
     use flui_animation::{AnimationError, MotionClock, VsyncRegistrationError};
     use std::cell::{Cell, RefCell};
@@ -1399,6 +1286,7 @@ fn counted_registry() -> (VsyncDriver, std::rc::Rc<std::cell::Cell<usize>>) {
     (driver, wakes)
 }
 
+#[test]
 fn wake_replacement_retires_captures_outside_borrows() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1456,6 +1344,7 @@ fn wake_replacement_retires_captures_outside_borrows() {
     assert!(run.is_complete());
 }
 
+#[test]
 fn runs_and_rate_changes_request_samples() {
     use flui_animation::{MotionClock, PlaybackRate};
     let (driver, wakes) = counted_registry();
@@ -1499,6 +1388,7 @@ fn runs_and_rate_changes_request_samples() {
     );
 }
 
+#[test]
 fn nested_mute_and_rebind_address_the_live_driver() {
     let (a_driver, a_wakes) = counted_registry();
     let a = a_driver.vsync().clone();
@@ -1540,6 +1430,7 @@ fn nested_mute_and_rebind_address_the_live_driver() {
     );
 }
 
+#[test]
 fn last_driven_owner_release_revokes_its_driver() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1620,6 +1511,7 @@ fn last_driven_owner_release_revokes_its_driver() {
     }
 }
 
+#[test]
 fn wake_failure_preserves_delivery_and_recovery() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1816,35 +1708,29 @@ fn wrapper_over_a_disposed_source(wrap: fn(AnimationHandle) -> AnimationHandle) 
     );
 }
 
+#[test]
 fn reverse_over_disposed_source() {
     wrapper_over_a_disposed_source(|parent| std::rc::Rc::new(ReverseAnimation::new(parent)));
 }
+#[test]
 fn curved_over_disposed_source() {
     wrapper_over_a_disposed_source(|parent| {
         std::rc::Rc::new(CurvedAnimation::new(parent, curves::LINEAR))
     });
 }
+#[test]
 fn tween_over_disposed_source() {
     wrapper_over_a_disposed_source(|parent| {
         std::rc::Rc::new(TweenAnimation::new(Tween::new(0.0, 10.0), parent))
     });
 }
+#[test]
 fn proxy_over_disposed_source() {
     wrapper_over_a_disposed_source(|parent| std::rc::Rc::new(ProxyAnimation::new(parent)));
 }
+#[test]
 fn switch_over_disposed_source() {
     wrapper_over_a_disposed_source(|parent| std::rc::Rc::new(AnimationSwitch::new(parent, None)));
-}
-
-#[test]
-fn wrappers_over_disposed_sources_remain_inert() {
-    crate::run_table(&[
-        ("reverse", reverse_over_disposed_source),
-        ("curved", curved_over_disposed_source),
-        ("tween", tween_over_disposed_source),
-        ("proxy", proxy_over_disposed_source),
-        ("switch", switch_over_disposed_source),
-    ]);
 }
 
 /// Adds a status listener through `wrapper`, drops the wrapper while its parent

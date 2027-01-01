@@ -111,7 +111,8 @@ fn quit(run: HeadlessRunHandle) {
 
 /// Two loops started from clones of one configuration each build a hook of
 /// their own, once, and destroy it as they end.
-pub(crate) fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
+#[test]
+fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
     let seen = Rc::new(Seen::default());
     let config = drawing(&seen, Panics::Never);
     assert_eq!(seen.built.get(), 0, "installing a factory builds nothing");
@@ -129,7 +130,8 @@ pub(crate) fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
 
 /// A factory that panics leaves the loop without the hook: the window draws
 /// its widgets, and the loop does not call the factory again.
-pub(crate) fn a_factory_that_panics_leaves_the_window_its_widgets() {
+#[test]
+fn a_factory_that_panics_leaves_the_window_its_widgets() {
     let seen = Rc::new(Seen::default());
     let run = running(drawing(&seen, Panics::InItsFactory));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
@@ -139,7 +141,8 @@ pub(crate) fn a_factory_that_panics_leaves_the_window_its_widgets() {
 
 /// A hook that panics, in its frame and again as it is dropped for it, is
 /// asked once: the frame shows the widgets and the run ends as any other.
-pub(crate) fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
+#[test]
+fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
     let seen = Rc::new(Seen::default());
     let run = running(drawing(&seen, Panics::InItsFrameAndItsDrop));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
@@ -152,7 +155,8 @@ pub(crate) fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
 
 /// A hook whose drop panics as the loop ends is destroyed contained: the run
 /// returns as any other.
-pub(crate) fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
+#[test]
+fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
     let seen = Rc::new(Seen::default());
     let run = running(drawing(&seen, Panics::InItsDrop));
     assert_eq!(seen.destroyed.get(), 0, "kept while the loop runs");
@@ -162,7 +166,8 @@ pub(crate) fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
 
 /// A window opened beside the main one asks the loop's hook for its frame, and
 /// opening it builds no hook of its own.
-pub(crate) fn a_second_window_asks_the_loops_hook() {
+#[test]
+fn a_second_window_asks_the_loops_hook() {
     let seen = Rc::new(Seen::default());
     let opened: Rc<RefCell<Option<OpenWindow>>> = Rc::default();
     let kept = Rc::clone(&opened);

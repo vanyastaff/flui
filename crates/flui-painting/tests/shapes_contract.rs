@@ -87,6 +87,7 @@ fn round(radius: f64) -> CornerRounding {
 
 // The oracle's cubic counts: one per arc (three with smoothing), one per edge a corner did
 // not consume, plus one when the outline starts in the middle of the first corner's arc.
+#[test]
 fn material_cubic_counts() {
     let expected = [
         ("circle", 11),
@@ -105,6 +106,7 @@ fn material_cubic_counts() {
 
 // Normalized: the control-point box fits the unit square with the longer side spanning it;
 // the shapes symmetric about both diagonals or four-fold fill it both ways.
+#[test]
 fn material_shapes_fill_the_unit_square() {
     for (name, shape) in material() {
         let bounds = shape.bounds();
@@ -126,6 +128,7 @@ fn material_shapes_fill_the_unit_square() {
 
 // The circle: ten 36° arcs of radius 1 / 2.032630, the box wider along x (a vertex
 // direction) than along y (a side's middle), the outline starting on +x.
+#[test]
 fn material_circle_matches_the_oracle() {
     let circle = material_shapes::circle();
     let bounds = circle.bounds();
@@ -148,6 +151,7 @@ fn material_circle_matches_the_oracle() {
 
 // Each star-like shape maps onto itself turned by one repetition about its centre, and the
 // mirrored pentagon onto itself reflected about x = 0.5.
+#[test]
 fn material_shapes_are_symmetric() {
     // The last anchor is the start, the middle of the first corner's arc, which only that
     // corner has; the rest are where arcs and edges meet, at every corner alike.
@@ -192,6 +196,7 @@ fn material_shapes_are_symmetric() {
 // A 2 x 2 square with corners of radius 0.5: arcs centred at (±0.5, ±0.5), the outline
 // starting in the middle of the first corner's arc; with full smoothing each corner takes
 // the whole half-edge and the edges vanish.
+#[test]
 fn rectangle_rounding_by_hand() {
     let square = Rect::from_ltrb(-1.0, -1.0, 1.0, 1.0);
     let plain = RoundedPolygon::rectangle(square, round(0.5)).expect("valid");
@@ -219,6 +224,7 @@ fn rectangle_rounding_by_hand() {
 }
 
 // The outline turns from +x toward +y whatever order the vertices come in.
+#[test]
 fn clockwise_input_runs_positive() {
     let ccw = [p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0), p(0.0, -1.0)];
     let cw = [ccw[0], ccw[3], ccw[2], ccw[1]];
@@ -229,6 +235,7 @@ fn clockwise_input_runs_positive() {
 }
 
 // Malformed and overflowing input is refused with the reason.
+#[test]
 fn malformed_input_is_refused() {
     let triangle = [p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0)];
     let none = CornerRounding::UNROUNDED;
@@ -319,6 +326,7 @@ fn malformed_input_is_refused() {
 
 // Thin, extreme-aspect and subnormal-scale polygons are polygons: they build, and a subnormal one still
 // normalizes to the unit square with every coordinate finite.
+#[test]
 fn extreme_but_valid_input_builds() {
     let thin = RoundedPolygon::try_new(
         &[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1e-13)],
@@ -374,6 +382,7 @@ fn extreme_but_valid_input_builds() {
 
 // The morph's ends trace the two shapes, its middle lies between them, and its domain
 // follows `Path::lerp`: overshoot allowed, a non-finite `t` or result refused.
+#[test]
 fn morph_ends_middle_and_domain() {
     let square =
         RoundedPolygon::rectangle(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), round(0.05)).expect("valid");
@@ -458,6 +467,7 @@ fn morph_ends_middle_and_domain() {
 
 // Matching pairs corners of the same convexity: a star morphing into its own copy turned
 // by one point keeps its points pointed all the way through.
+#[test]
 fn morph_matches_corners() {
     let star = |angle: f64| {
         let shape = RoundedPolygon::star(5, 1.0, 0.4, round(0.05), round(0.05)).expect("valid");
@@ -486,6 +496,7 @@ fn morph_matches_corners() {
     }
 }
 
+#[test]
 fn morph_construction_avoids_per_cubic_progress_map_allocations() {
     let burst = material_shapes::soft_burst();
     let sunny = material_shapes::sunny();
@@ -495,43 +506,5 @@ fn morph_construction_avoids_per_cubic_progress_map_allocations() {
     assert!(
         allocations <= 24,
         "Morph::new(&soft_burst, &sunny) must precompute inverse knots and slice without per-cubic Vec allocations, got {allocations} allocations"
-    );
-}
-
-#[test]
-fn shapes_contract() {
-    crate::cases::run_cases(
-        "shapes_contract",
-        &[
-            ("material_cubic_counts", material_cubic_counts),
-            (
-                "material_shapes_fill_the_unit_square",
-                material_shapes_fill_the_unit_square,
-            ),
-            (
-                "material_circle_matches_the_oracle",
-                material_circle_matches_the_oracle,
-            ),
-            (
-                "material_shapes_are_symmetric",
-                material_shapes_are_symmetric,
-            ),
-            ("rectangle_rounding_by_hand", rectangle_rounding_by_hand),
-            (
-                "clockwise_input_runs_positive",
-                clockwise_input_runs_positive,
-            ),
-            ("malformed_input_is_refused", malformed_input_is_refused),
-            (
-                "extreme_but_valid_input_builds",
-                extreme_but_valid_input_builds,
-            ),
-            ("morph_ends_middle_and_domain", morph_ends_middle_and_domain),
-            ("morph_matches_corners", morph_matches_corners),
-            (
-                "morph_construction_avoids_per_cubic_progress_map_allocations",
-                morph_construction_avoids_per_cubic_progress_map_allocations,
-            ),
-        ],
     );
 }

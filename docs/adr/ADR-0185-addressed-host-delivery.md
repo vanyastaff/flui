@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-11
+- **Revised:** 2027-01-01: Evidence and limits names `crates/flui-runtime/tests/contracts/owner_delivery.rs` directly.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md), [ADR-0039](ADR-0039-event-loop-affinity-capability.md), [ADR-0175](ADR-0175-owner-local-scheduling-and-animation.md), [ADR-0182](ADR-0182-complete-owner-execution.md).
 
 ## Decision
@@ -67,7 +68,7 @@ sibling retirement.
 `secondary_installation_contract` observes successful initialization, early close
 and initialization panic through the open's state. It also checks typed renderer and
 installer failure, cancellation after owner replacement, and shutdown of multiple
-pending windows when a receiver's waker panics. `owner_delivery_contract` observes
+pending windows when a receiver's waker panics. `crates/flui-runtime/tests/contracts/owner_delivery.rs` observes
 typed failure delivery and preserved cross-runtime work after containment.
 
 These headless and injected-driver cases establish host bookkeeping, not native

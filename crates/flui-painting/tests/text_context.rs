@@ -38,18 +38,22 @@ fn invalid_direct_shape_size_does_not_unwind(font_size: f32) {
     ));
 }
 
+#[test]
 pub(crate) fn direct_shape_zero_size_is_an_ordinary_error() {
     invalid_direct_shape_size_does_not_unwind(0.0);
 }
 
+#[test]
 pub(crate) fn direct_shape_negative_size_is_an_ordinary_error() {
     invalid_direct_shape_size_does_not_unwind(-1.0);
 }
 
+#[test]
 pub(crate) fn direct_shape_nonfinite_size_is_an_ordinary_error() {
     invalid_direct_shape_size_does_not_unwind(f32::INFINITY);
 }
 
+#[test]
 pub(crate) fn direct_shape_finite_size_cannot_publish_nonfinite_metrics() {
     let fonts = FontCollection::new();
     fonts
@@ -83,6 +87,7 @@ fn shape(context: &mut TextContext, text: &str, max_width: Option<f32>) -> Parag
         .expect("valid fixture shapes")
 }
 
+#[test]
 pub(crate) fn aligned_extreme_text_keeps_finite_paint_bounds() {
     let fonts = FontCollection::new();
     fonts
@@ -133,6 +138,7 @@ const _: () = assert_send::<TextContext>();
 /// together, but the OS may schedule one to completion before the other runs.
 /// Absence of a FLUI lock is enforced by the API and disallowed-types lint;
 /// wall-clock overlap cannot prove that contract.
+#[test]
 pub(crate) fn two_ui_runtimes_shape_in_parallel() {
     const SHAPES: usize = 200;
     let fonts = FontCollection::new();
@@ -169,6 +175,7 @@ pub(crate) fn two_ui_runtimes_shape_in_parallel() {
 /// in both. The probe face maps only the space and `A`, each one em wide, so
 /// four `A`s in it are exactly four em; Roboto, the fallback a context that
 /// never saw the face shapes with, draws a narrower `A`.
+#[test]
 pub(crate) fn a_face_registered_after_the_fork_shapes_in_every_ui_runtime() {
     const SIZE: f32 = 20.0;
     let fonts = FontCollection::new();
@@ -208,6 +215,7 @@ pub(crate) fn a_face_registered_after_the_fork_shapes_in_every_ui_runtime() {
 /// A clone is the same collection and a new one is not; every clone and
 /// every context built from it counts as a holder until it drops; bytes with
 /// no face are refused.
+#[test]
 pub(crate) fn collection_handles_are_shared_and_counted() {
     let fonts = FontCollection::new();
     assert!(FontCollection::ptr_eq(&fonts, &fonts.clone()));
@@ -228,6 +236,7 @@ pub(crate) fn collection_handles_are_shared_and_counted() {
 /// which has a glyph that can ink between the rows asked for: each glyph is taken to reach as far
 /// as its own paragraph of one line does. It gives few beside them, all of them for every row, and
 /// none beside the ink.
+#[test]
 pub(crate) fn runs_between_rows_are_the_ones_that_ink_there() {
     let fonts = FontCollection::new();
     fonts

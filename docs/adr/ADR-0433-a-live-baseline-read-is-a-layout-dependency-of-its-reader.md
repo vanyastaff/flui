@@ -9,7 +9,8 @@
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
 - **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
   (§2); 2026-12-30: the walk also enters the children of a box whose line is the highest or the first of theirs (§1),
-  so a stack, a wrap, an overflow bar, a row and a column read no line of their own in their layout (§3)
+  so a stack, a wrap, an overflow bar, a row and a column read no line of their own in their layout (§3);
+  2027-01-01: Pros and cons and Confirmation name `crates/flui-rendering/tests/text_context.rs` directly
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -76,7 +77,7 @@ that read it, and what is the rest of the baseline contract it sits in?
    parent out. Three tests that pin boundary work failed on it: `family_first_that_fits` (one
    more layout per switch), the layout-poison case
    `a_walk_that_recovers_nothing_marks_nothing_above_its_root` (two nodes laid out where one was)
-   and `text_context::rejected_text_layout_is_fallible_through_queries_and_frames`. Flutter pays
+   and `crates/flui-rendering/tests/text_context.rs` (`shared_text_alias_refuses_raw_queries_and_recovers`). Flutter pays
    less for the same rule because its Stack computes its line on demand and reads nothing in
    layout.
 2. Good: the reader relays out only when the line it saw moved, so a boundary under a reader
@@ -206,7 +207,7 @@ that policy is not adopted.
   to another parent, whole and split off a batch, and holds that a line moved before, during or
   after the move reaches its reader.
 - `family_first_that_fits`, `a_walk_that_recovers_nothing_marks_nothing_above_its_root` and
-  `rejected_text_layout_is_fallible_through_queries_and_frames` hold the boundary work option 1
+  `crates/flui-rendering/tests/text_context.rs` hold the boundary work option 1
   would have spent.
 - The objects harness holds §1 and §3 through
   `harness_stack_baselines_include_positioned_and_aligned_children`,

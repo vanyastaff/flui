@@ -314,25 +314,32 @@ fn child(kind: &str) {
         .case(kind)
         .run(|| in_child(kind));
 }
-pub(crate) fn future_publication_survives_old_value_retirement() {
+#[test]
+fn future_publication_survives_old_value_retirement() {
     child("future");
 }
-pub(crate) fn future_publication_keeps_competing_incoming_value_alive() {
+#[test]
+fn future_publication_keeps_competing_incoming_value_alive() {
     child("future_values");
 }
-pub(crate) fn future_retirement_panic_keeps_priority_over_rebuild_wake() {
+#[test]
+fn future_retirement_panic_keeps_priority_over_rebuild_wake() {
     child("future_wake");
 }
-pub(crate) fn stream_publication_survives_old_value_retirement() {
+#[test]
+fn stream_publication_survives_old_value_retirement() {
     child("stream");
 }
-pub(crate) fn stream_publication_keeps_competing_incoming_value_alive() {
+#[test]
+fn stream_publication_keeps_competing_incoming_value_alive() {
     child("stream_values");
 }
-pub(crate) fn stream_retirement_panic_keeps_priority_over_rebuild_wake() {
+#[test]
+fn stream_retirement_panic_keeps_priority_over_rebuild_wake() {
     child("stream_wake");
 }
 
-pub(crate) fn eager_failure_destroys_the_incoming_value_with_its_owners() {
+#[test]
+fn eager_failure_destroys_the_incoming_value_with_its_owners() {
     child("eager");
 }

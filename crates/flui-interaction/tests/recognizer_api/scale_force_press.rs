@@ -60,6 +60,7 @@ fn admit(recognizer: &dyn GestureRecognizer, arena: &GestureArena, event: &Point
     arena.drain_deferred_resolutions();
 }
 
+#[test]
 fn force_cancel_keeps_the_built_callbacks_for_the_next_contact() {
     let arena = GestureArena::new();
     let starts = Rc::new(Cell::new(0));
@@ -84,6 +85,7 @@ fn force_cancel_keeps_the_built_callbacks_for_the_next_contact() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn scale_cancel_keeps_the_built_callbacks_for_the_next_contacts() {
     let arena = GestureArena::new();
     let starts = Rc::new(Cell::new(0));
@@ -115,6 +117,7 @@ fn scale_cancel_keeps_the_built_callbacks_for_the_next_contacts() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn dropping_live_scale_and_force_owners_reports_no_terminal_callback() {
     for scale in [false, true] {
         let arena = GestureArena::new();
@@ -145,6 +148,7 @@ fn dropping_live_scale_and_force_owners_reports_no_terminal_callback() {
     }
 }
 
+#[test]
 fn force_start_can_cancel_reentrantly_without_delivering_a_stale_peak() {
     let arena = GestureArena::new();
     let owner = Rc::new(RefCell::new(Weak::<ForcePressGestureRecognizer>::new()));
@@ -180,6 +184,7 @@ fn force_start_can_cancel_reentrantly_without_delivering_a_stale_peak() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn scale_start_can_cancel_reentrantly_and_begin_a_healthy_later_scale() {
     let arena = GestureArena::new();
     let owner = Rc::new(RefCell::new(Weak::<ScaleGestureRecognizer>::new()));
@@ -242,6 +247,7 @@ fn timed(mut event: PointerEvent, ms: u64) -> PointerEvent {
 /// Contacts pan together at 1000 px/s and lift one at a time, 8 ms apart,
 /// with no move between: the release still flings at their speed, in a
 /// pan-or-scale lifting 2 → 0 and a scale lifting 3 → 1.
+#[test]
 fn a_staggered_lift_keeps_the_focal_fling() {
     use flui_interaction::gesture::ScaleStartMode;
     for (mode, contacts) in [
@@ -288,6 +294,7 @@ fn a_staggered_lift_keeps_the_focal_fling() {
 /// Two touches in one column have no horizontal span: a half-pixel drift
 /// against it cannot set a baseline a later 40 px slide divides into a
 /// 40x horizontal scale.
+#[test]
 fn a_same_column_pinch_does_not_jump_its_horizontal_scale() {
     let arena = GestureArena::new();
     let horizontal = Rc::new(RefCell::new(Vec::new()));
@@ -317,67 +324,6 @@ fn a_same_column_pinch_does_not_jump_its_horizontal_scale() {
 }
 
 #[test]
-fn scale_and_force_press_owner_lifecycle() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "carried scale preserves representable contraction",
-            carried_scale_does_not_underflow_its_intermediate_ratio,
-        ),
-        (
-            "force cancel is reusable",
-            force_cancel_keeps_the_built_callbacks_for_the_next_contact,
-        ),
-        (
-            "scale cancel is reusable",
-            scale_cancel_keeps_the_built_callbacks_for_the_next_contacts,
-        ),
-        (
-            "owner Drop is silent",
-            dropping_live_scale_and_force_owners_reports_no_terminal_callback,
-        ),
-        (
-            "force start reenters cancel",
-            force_start_can_cancel_reentrantly_without_delivering_a_stale_peak,
-        ),
-        (
-            "measured pressure excursions survive packet coalescing",
-            force_history_preserves_thresholds_and_first_failure,
-        ),
-        (
-            "measured pressure and geometry keep chronological order",
-            force_history_geometry_keeps_chronological_order,
-        ),
-        (
-            "replacement revokes old pressure history",
-            force_history_replacement_revokes_tail,
-        ),
-        (
-            "missing pressure preserves the measured claim coordinates",
-            force_missing_pressure_preserves_claim_coordinates,
-        ),
-        (
-            "scale start reenters cancel",
-            scale_start_can_cancel_reentrantly_and_begin_a_healthy_later_scale,
-        ),
-        (
-            "a staggered lift keeps the focal fling",
-            a_staggered_lift_keeps_the_focal_fling,
-        ),
-        (
-            "a same-column pinch does not jump its horizontal scale",
-            a_same_column_pinch_does_not_jump_its_horizontal_scale,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "failed cases: {failures:?}");
-}
-
 fn force_history_preserves_thresholds_and_first_failure() {
     use flui_platform::EventTime;
 
@@ -495,6 +441,7 @@ fn force_packet(samples: &[flui_platform::input::pointer::PointerSample]) -> Poi
     )
 }
 
+#[test]
 fn force_history_geometry_keeps_chronological_order() {
     for excursion_first in [false, true] {
         for coalesced in [false, true] {
@@ -563,6 +510,7 @@ fn force_history_geometry_keeps_chronological_order() {
     recognizer.cancel();
 }
 
+#[test]
 fn force_history_replacement_revokes_tail() {
     let arena = GestureArena::new();
     let owner = Rc::new(RefCell::new(Weak::<ForcePressGestureRecognizer>::new()));
@@ -606,6 +554,7 @@ fn force_history_replacement_revokes_tail() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn force_missing_pressure_preserves_claim_coordinates() {
     let arena = GestureArena::new();
     let starts = Rc::new(RefCell::new(Vec::new()));
@@ -632,6 +581,7 @@ fn force_missing_pressure_preserves_claim_coordinates() {
     assert!(arena.is_empty());
 }
 
+#[test]
 fn carried_scale_does_not_underflow_its_intermediate_ratio() {
     let arena = GestureArena::new();
     let updates = Rc::new(RefCell::new(Vec::new()));

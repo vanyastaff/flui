@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-foundation/tests/commit.rs` directly.
 - **Superseded-by:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md) §6 for the last bullet of Confirmation
   only: the hand-written `catch_unwind` calls are a `clippy.toml` entry with an expectation at
   each site, not a counting `cargo xtask` gate.
@@ -115,7 +116,7 @@ kinds of request apart at compile time.
 
 - `Outbox` has no public constructor and `commit` takes the cell, not a borrow, so state and user
   code cannot meet in one scope through this API (compiler).
-- The table test `commit_then_call_contract` in `flui-foundation` (`tests/commit.rs`) covers each
+- `crates/flui-foundation/tests/commit.rs` covers each
   rule above through the public API: the borrow is released before a queued call, a re-entrant
   call commits again, the first failure propagates after every item ran, a failing call's captures
   are destroyed after its panic is caught, a queued failure during an unwind is discarded behind

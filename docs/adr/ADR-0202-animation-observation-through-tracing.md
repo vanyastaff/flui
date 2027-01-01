@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Date:** 2026-10-12
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md)); 2027-01-01 (Verification names `tests/contracts/diagnostics.rs` and `tests/frame_profile_end_to_end.rs` directly)
 - **Related:** ADR-0178, ADR-0199, ADR-0088
 
 ## Context
@@ -111,17 +111,18 @@ controller and a profile containing only build/layout/paint.
 The optional observation contract also covers lifecycle correlation, filtered
 and feature-disabled capture, subscriber reentry, isolated/competing subscriber
 failures and progress after containment through public controller handles.
-`animation_observation_contract` also cancels real curve and simulation runs
+`crates/flui-animation/tests/contracts/diagnostics.rs` also cancels real curve and simulation runs
 from sampling-span creation: the displaced sources stay silent, their original
 futures are canceled, healthy peers advance and a fresh run completes.
 `diagnostic_subscriber_retirement_contract` reproduces competing listener,
 span-exit, span-close and last-subscriber destructor failures in a child process.
-`developer_history_respects_capacity_and_clear` also covers a runtime-driven
+`crates/flui-devtools/tests/frame_profile_end_to_end.rs` (`a_runtime_driven_fade_reaches_the_profiler`,
+`a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame`) also covers a runtime-driven
 `FadeTransition` and real animation in a nested foreign scheduler frame.
 Its application-frame row also proves a same-named application span cannot hide
 real animation phases, and its retained-sampling row measures an actual curved
 run despite current-span retention/reentry and release in the next idle frame.
-`animation_observation_contract` disposes an owning controller from both listener
+`crates/flui-animation/tests/contracts/diagnostics.rs` disposes an owning controller from both listener
 span creation and entry, then checks cancellation, silent listeners, healthy peers
 and a fresh owner's completion.
 The same-frame closed-sampling row bounds the original sampling operation with

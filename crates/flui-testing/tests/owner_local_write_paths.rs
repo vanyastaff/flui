@@ -10,7 +10,8 @@ use flui_view::LifecycleContext;
 use flui_view::__runtime::BuildOwner;
 use flui_view::SignalWriteExt;
 
-pub(crate) fn nested_writer_source_inside_an_event_ctx() {
+#[test]
+fn nested_writer_source_inside_an_event_ctx() {
     let owner = BuildOwner::new();
     let graph = owner.signal_graph();
     let source = owner.writer_source();
@@ -36,7 +37,8 @@ pub(crate) fn nested_writer_source_inside_an_event_ctx() {
     assert_eq!(b.peek(graph, |n| *n), Ok(2));
 }
 
-pub(crate) fn nested_write_panics_inside_an_event_ctx() {
+#[test]
+fn nested_write_panics_inside_an_event_ctx() {
     let owner = BuildOwner::new();
     let graph = owner.signal_graph();
     let source = owner.writer_source();
@@ -174,7 +176,8 @@ fn mount_reader(
 
 /// A `ChangeNotifier` listener writes through its captured `WriterSource`;
 /// the reader rebuilds on the next frame reading the write.
-pub(crate) fn listener_writes_through_a_captured_writer_source() {
+#[test]
+fn listener_writes_through_a_captured_writer_source() {
     let notifier = flui_foundation::ChangeNotifier::new();
     let (mut laid, seen) = mount_reader(Trigger::Listener(notifier.clone()));
     assert_eq!(seen.get(), Some(0));
@@ -191,7 +194,8 @@ pub(crate) fn listener_writes_through_a_captured_writer_source() {
 
 /// An animation-status listener writes when its run completes; the reader
 /// rebuilds on the next frame.
-pub(crate) fn status_listener_writes_through_a_captured_writer_source() {
+#[test]
+fn status_listener_writes_through_a_captured_writer_source() {
     let vsync = flui_animation::Vsync::new();
     let controller =
         flui_animation::AnimationController::builder(std::time::Duration::from_millis(100))
@@ -221,7 +225,8 @@ pub(crate) fn status_listener_writes_through_a_captured_writer_source() {
 
 /// A post-frame callback scheduled in `init_state` writes after the first
 /// frame; the reader rebuilds on the next one.
-pub(crate) fn post_frame_callback_writes_through_a_captured_writer_source() {
+#[test]
+fn post_frame_callback_writes_through_a_captured_writer_source() {
     let (mut laid, seen) = mount_reader(Trigger::PostFrame);
     laid.tick();
     laid.tick();

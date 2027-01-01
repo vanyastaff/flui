@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
+- **Revised:** 2027-01-01: Verification and limits names `tests/contracts/status_delivery.rs` and `tests/drawer.rs` directly.
 - **Supersedes:** [ADR-0177](ADR-0177-controller-ordered-delivery.md), settled-phase vocabulary only.
 - **Superseded-by:** [ADR-0219](ADR-0219-required-observer-registration.md), the `Animation`
   phase helpers only.
@@ -50,10 +51,10 @@ endpoint. Naming the existing phases precisely avoids those responsibilities.
 ## Verification and limits
 
 The public `a_constant_phase_does_not_install_a_run` case exercises every phase
-at an interior value through animation combinators. `status_delivery_contract`
+at an interior value through animation combinators. `crates/flui-animation/tests/contracts/status_delivery.rs`
 pins reentrant transition order; `directional_phase_wire_names` pins the serde
 spellings and rejects the former names. The controller source and run ownership cases
-pin cancellation and installed runs. `overlay_contracts` includes
+pin cancellation and installed runs. `crates/flui-material/tests/drawer.rs` includes
 `grabbing_a_closing_drawer_preserves_its_panel`, exercising interruption on both
 drawer sides and both sides of the settling threshold through public pointer
 events and committed paint.

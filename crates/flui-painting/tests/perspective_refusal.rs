@@ -46,6 +46,7 @@ fn counts(list: &DisplayList) -> (usize, usize, usize) {
 /// `transform(camera * turn)` are refused by their kinds and counted under
 /// `perspective`; after `restore` the next op records; a turn about Y without
 /// a camera maps the plane affinely and records.
+#[test]
 pub(crate) fn a_canvas_op_under_a_perspective_row_is_refused_by_its_kind() {
     let mut path = Path::new();
     path.add_rect(rect());
@@ -107,6 +108,7 @@ type TransformRow = (&'static str, fn(&mut Canvas));
 /// leaves: an affine factor over a camera keeps the row, and `set_transform`
 /// to a matrix with one sets it. The op after each is refused and counted
 /// under `perspective`.
+#[test]
 pub(crate) fn every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op() {
     let rows: [TransformRow; 6] = [
         ("translate", |canvas| {
@@ -146,6 +148,7 @@ pub(crate) fn every_transform_operation_that_leaves_a_perspective_row_refuses_th
 /// An op holding a non-finite value under a perspective row is refused for
 /// the transform first: it counts under `perspective`, not `geometry`, and
 /// its replacement is recorded under the identity, not the camera.
+#[test]
 pub(crate) fn a_non_finite_op_under_a_perspective_row_counts_under_perspective() {
     let nan = Rect::from_xywh(f64::NAN, 0.0, 1.0, 1.0);
     let list = flui_painting::testing::record(|canvas| {
@@ -183,6 +186,7 @@ pub(crate) fn a_non_finite_op_under_a_perspective_row_counts_under_perspective()
 /// nested save, leaves with the restore that brings back the matrix, leaves
 /// when a later factor cancels the row, and a new recording starts without
 /// it after `take_recording` and `reset`.
+#[test]
 pub(crate) fn a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation() {
     let mut canvas = Canvas::new();
     canvas.save();
@@ -223,6 +227,7 @@ pub(crate) fn a_perspective_flag_follows_the_matrix_through_save_restore_and_can
 /// A replacement and a scope marker under a perspective row are recorded
 /// under the identity, so no consumer reads the camera: the list's bounds and
 /// damage hold nothing of the refused draws.
+#[test]
 pub(crate) fn refused_ops_under_a_perspective_row_are_recorded_under_the_identity() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.transform(camera_over_a_turn());
@@ -246,6 +251,7 @@ pub(crate) fn refused_ops_under_a_perspective_row_are_recorded_under_the_identit
 /// A save layer under a perspective row opens unbounded with a transparent
 /// `SrcOver` paint, whatever blend mode it asked for, so its restore changes
 /// no pixel; its markers stay paired and count nothing.
+#[test]
 pub(crate) fn a_save_layer_under_a_perspective_row_composites_nothing() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.transform(camera_over_a_turn());
@@ -281,6 +287,7 @@ pub(crate) fn a_save_layer_under_a_perspective_row_composites_nothing() {
 /// an empty rectangle, keeping its clip behaviour: what follows it in its
 /// scope draws nothing, even under an affine matrix set there, until the
 /// restore.
+#[test]
 pub(crate) fn a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.save();
@@ -315,6 +322,7 @@ pub(crate) fn a_difference_clip_under_a_perspective_row_hides_what_follows_until
 /// `draw_color` and `draw_paint` read no matrix, yet under a perspective row
 /// they are refused by their kind as every draw is: the canvas is under a
 /// camera, which only a `Transform3d` layer draws.
+#[test]
 pub(crate) fn a_color_fill_under_a_perspective_row_is_refused_by_its_kind() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.transform(exact_perspective(1.0));
@@ -328,6 +336,7 @@ pub(crate) fn a_color_fill_under_a_perspective_row_is_refused_by_its_kind() {
 /// A decoration draw refused for a non-finite value before its op is built
 /// counts under the transform's refusal, as a recorded op does: one refusal,
 /// under `perspective`.
+#[test]
 pub(crate) fn a_decoration_refused_under_a_perspective_row_counts_one_refusal() {
     let decoration = BoxDecoration::new().set_box_shadow(Some(vec![
         BoxShadow::new(Color::BLACK, Offset::ZERO, f64::NAN, 0.0).with_inset(true),
@@ -349,6 +358,7 @@ pub(crate) fn a_decoration_refused_under_a_perspective_row_counts_one_refusal() 
 /// (`is_empty`, `append`, `append_isolated`, `Canvas::record_into`) but not a
 /// non-finite value, so a 3D surface whose picture refused one stays finite
 /// while one whose picture refused a NaN does not.
+#[test]
 pub(crate) fn refused_ops_count_a_perspective_refusal_in_every_reader() {
     let under_camera = || {
         flui_painting::testing::record(|canvas| {

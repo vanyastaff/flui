@@ -87,6 +87,7 @@ fn scoped(vsync: Vsync, child: impl View) -> BoxedView {
     VsyncScope::new(vsync, child).boxed()
 }
 
+#[test]
 fn activity_indicator() {
     assert_labels(
         |vsync| scoped(vsync, Center::new().child(ActivityIndicator::new())),
@@ -94,6 +95,7 @@ fn activity_indicator() {
     );
 }
 
+#[test]
 fn animated_size() {
     assert_labels(
         |vsync| {
@@ -108,6 +110,7 @@ fn animated_size() {
     );
 }
 
+#[test]
 fn implicit_single_values() {
     assert_labels(
         |vsync| {
@@ -138,6 +141,7 @@ fn implicit_single_values() {
     );
 }
 
+#[test]
 fn implicit_properties() {
     assert_labels(
         |vsync| {
@@ -182,6 +186,7 @@ fn implicit_properties() {
     );
 }
 
+#[test]
 fn interactive_viewer() {
     let labels = labels(
         |vsync| {
@@ -204,6 +209,7 @@ fn interactive_viewer() {
     );
 }
 
+#[test]
 fn refresh_indicator() {
     let labels = labels(
         |vsync| {
@@ -224,6 +230,7 @@ fn refresh_indicator() {
     assert_eq!(labels, ["RefreshIndicator.settle"]);
 }
 
+#[test]
 fn dismissible() {
     let labels = labels(
         |vsync| {
@@ -241,20 +248,4 @@ fn dismissible() {
     // The drag settles through its scrollable; the collapse has a controller
     // of its own once the card is out.
     assert_eq!(labels, ["Scrollable.fling"]);
-}
-
-#[test]
-fn framework_controllers_carry_their_widget_label() {
-    crate::common::cases::run_cases(
-        "framework_controllers_carry_their_widget_label",
-        &[
-            ("activity indicator", activity_indicator),
-            ("animated size", animated_size),
-            ("implicit single values", implicit_single_values),
-            ("implicit properties", implicit_properties),
-            ("interactive viewer", interactive_viewer),
-            ("refresh indicator", refresh_indicator),
-            ("dismissible", dismissible),
-        ],
-    );
 }

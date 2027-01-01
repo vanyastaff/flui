@@ -126,7 +126,8 @@ impl Selected {
     }
 }
 
-pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
+#[test]
+fn a_selection_shows_material_drops_pointing_at_its_ends() {
     // The dark theme's primary is not the light fallback, so a drop found in
     // it was coloured by the theme it was built under.
     for (theme, direction, words) in [
@@ -181,7 +182,8 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
     }
 }
 
-pub fn a_drop_takes_the_touch_where_it_is_drawn() {
+#[test]
+fn a_drop_takes_the_touch_where_it_is_drawn() {
     let mut selected = select_a_word(ThemeData::light(), TextDirection::Ltr, "alpha beta gamma");
     let word = selected.highlight();
     let drops = selected.drops();
@@ -206,7 +208,8 @@ pub fn a_drop_takes_the_touch_where_it_is_drawn() {
     selected.t.finish();
 }
 
-pub fn a_caret_shows_a_material_drop_pointing_up() {
+#[test]
+fn a_caret_shows_a_material_drop_pointing_up() {
     let theme = ThemeData::light();
     let primary = theme.color_scheme.primary;
     let controller = TextEditingController::with_text("alpha beta");
@@ -303,7 +306,8 @@ fn middle_word(editable: &RenderEditable) -> Option<Rect> {
     editable.local_rect_for_range(start..end)
 }
 
-pub fn a_field_selection_shows_material_drops_outside_a_word_read_against_its_line() {
+#[test]
+fn a_field_selection_shows_material_drops_outside_a_word_read_against_its_line() {
     // A word read against the field's line: each drop stands on the side its
     // end's run puts outside the word, not the field's.
     for (direction, words) in [

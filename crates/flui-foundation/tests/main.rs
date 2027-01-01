@@ -83,19 +83,6 @@ mod corners;
 #[path = "geometry/angle.rs"]
 mod angle;
 
-/// Execute every named scenario before reporting failures. A failed row's
-/// payload is discarded under containment (ADR-0281).
-pub(crate) fn run_table(cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failures.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failures.is_empty(), "failed numerical cases: {failures:?}");
-}
-
 #[path = "inspect.rs"]
 mod inspect;
 

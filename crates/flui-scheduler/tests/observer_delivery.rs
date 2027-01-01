@@ -4,6 +4,7 @@ use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{AppLifecycleState, Instant, OwnerFrame, UpdateScheduler};
 use std::{cell::RefCell, rc::Rc};
 
+#[test]
 fn lifecycle_failure_delivers_healthy_tail() {
     let scheduler = UpdateScheduler::new();
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -28,6 +29,7 @@ fn lifecycle_failure_delivers_healthy_tail() {
     );
 }
 
+#[test]
 fn lifecycle_reentry_preserves_order() {
     let scheduler = UpdateScheduler::new();
     let weak = scheduler.downgrade();
@@ -48,6 +50,7 @@ fn lifecycle_reentry_preserves_order() {
     );
 }
 
+#[test]
 fn lifecycle_removal_before_delivery_skips_retired_listener() {
     let scheduler = UpdateScheduler::new();
     let removed = Rc::new(RefCell::new(None::<Subscription>));
@@ -78,6 +81,7 @@ fn lifecycle_removal_before_delivery_skips_retired_listener() {
     );
 }
 
+#[test]
 fn observer_failures_protect_nested_retirement() {
     struct Capture(Rc<std::cell::Cell<usize>>);
     impl Drop for Capture {
@@ -167,6 +171,7 @@ fn observer_failures_protect_nested_retirement() {
     }
 }
 
+#[test]
 fn observer_failure_custody_follows_a_replacement_owner() {
     struct Capture(Rc<std::cell::Cell<usize>>);
     impl Drop for Capture {
@@ -237,34 +242,5 @@ fn observer_failure_custody_follows_a_replacement_owner() {
         drops.get(),
         3,
         "the replacement's next healthy cancellation retires normally"
-    );
-}
-
-#[test]
-fn observer_delivery_contract() {
-    crate::run_table(
-        "observer delivery",
-        &[
-            (
-                "observer_failure_custody_follows_a_replacement_owner",
-                observer_failure_custody_follows_a_replacement_owner,
-            ),
-            (
-                "observer_failures_protect_nested_retirement",
-                observer_failures_protect_nested_retirement,
-            ),
-            (
-                "lifecycle_failure_delivers_healthy_tail",
-                lifecycle_failure_delivers_healthy_tail,
-            ),
-            (
-                "lifecycle_reentry_preserves_order",
-                lifecycle_reentry_preserves_order,
-            ),
-            (
-                "lifecycle_removal_before_delivery_skips_retired_listener",
-                lifecycle_removal_before_delivery_skips_retired_listener,
-            ),
-        ],
     );
 }

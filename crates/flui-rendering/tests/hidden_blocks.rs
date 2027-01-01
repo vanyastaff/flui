@@ -186,6 +186,7 @@ impl Page {
 /// is scrolled to, and a changed row out of view has its own block looked at with them.
 ///
 /// Fails against a walk that asks each child: 3 002 of them.
+#[test]
 pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view() {
     let mut page = Page::new(3000, paint_rows);
     assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 3002), "each is new");
@@ -207,6 +208,7 @@ pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view
 /// Fails against a measure that drops the blocks once the column has recorded, with blocks that ask their
 /// children only for a mark the paint itself finds: the row is
 /// stepped over by its old reach, and holds a flag no later mark gets past.
+#[test]
 pub(crate) fn a_row_that_changes_as_a_measure_of_its_column_panics_shows() {
     let reads = Rc::new(Cell::new(false));
     let reading = Rc::clone(&reads);
@@ -235,6 +237,7 @@ pub(crate) fn a_row_that_changes_as_a_measure_of_its_column_panics_shows() {
 ///
 /// Fails against blocks that outlive a measure: each row holds a reach, and the block the union of the
 /// ones before.
+#[test]
 pub(crate) fn a_row_measured_with_its_column_out_of_view_shows_when_it_is_back() {
     let mut page = Page::new(40, paint_rows);
     let _ = page.frame();
@@ -250,6 +253,7 @@ pub(crate) fn a_row_measured_with_its_column_out_of_view_shows_when_it_is_back()
 ///
 /// Fails against a paint that vouches for the blocks it did not come to: the row is stepped over by
 /// the reach it had before.
+#[test]
 pub(crate) fn a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is() {
     let band: Rc<Cell<(usize, usize)>> = Rc::new(Cell::new((0, 40)));
     let painted = Rc::clone(&band);
@@ -275,6 +279,7 @@ pub(crate) fn a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_i
 /// only they are in view, it is painted.
 ///
 /// Fails against a step that leaves the blocks out of what the column's paint learned.
+#[test]
 pub(crate) fn a_column_that_stepped_over_its_rows_still_reaches_them() {
     let mut page = Page::new(40, paint_rows);
     let _ = page.frame();
@@ -287,6 +292,7 @@ pub(crate) fn a_column_that_stepped_over_its_rows_still_reaches_them() {
 /// A hidden row whose ink depends on the pixel ratio shows at the ratio that brings it into view.
 ///
 /// Fails against blocks that outlive the reaches a new ratio forgets.
+#[test]
 pub(crate) fn a_row_a_new_pixel_ratio_brings_into_view_shows() {
     let mut page = Page::new(40, paint_rows);
     update_render_object::<Strip>(&mut page.owner, page.rows[20], |strip| {
@@ -307,6 +313,7 @@ pub(crate) fn a_row_a_new_pixel_ratio_brings_into_view_shows() {
 /// Fails against blocks that outlive a change of the parent's child list: no layout is committed to
 /// tell them apart, and the row that was in view is stepped over in the block of the one it changed
 /// places with.
+#[test]
 pub(crate) fn a_row_that_changed_places_before_a_failed_layout_shows() {
     let mut page = Page::new(40, paint_rows);
     assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);

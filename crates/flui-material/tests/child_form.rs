@@ -83,7 +83,8 @@ fn markers(t: &mut Tester) -> usize {
 /// and mounts the one it is given. The childless size is the size of the
 /// constrained box the fixture lays the widget out in, the first in tree order,
 /// which takes the widget's size.
-pub fn optional_child_is_a_builder_and_may_be_absent() {
+#[test]
+fn optional_child_is_a_builder_and_may_be_absent() {
     let mut failures = Vec::<String>::new();
     for row in rows() {
         let mut empty = mount((row.build)(None));

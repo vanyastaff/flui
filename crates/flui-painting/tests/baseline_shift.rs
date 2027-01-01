@@ -51,6 +51,7 @@ fn runs(layout: &ParagraphLayout) -> Vec<(f32, f32)> {
 
 /// Roboto says of its superscripts and its subscripts how large they are and how far off, in its
 /// 2048 units, and it is asked. What stands beside them keeps its place, whichever comes first.
+#[test]
 pub(crate) fn a_script_stands_where_its_font_says() {
     use BaselineShift::{Em, Subscript, Superscript};
     let em = |units: f32| units / 2048.0 * SIZE;
@@ -122,6 +123,7 @@ fn with_script(font: &[u8], script: BaselineShift, size: i16, offset: i16) -> &'
 
 /// A font that leaves the fields empty, or gives what is no script, has its scripts drawn two
 /// thirds as large, a superscript raised by a third and a subscript lowered by a fifth.
+#[test]
 pub(crate) fn a_font_that_says_no_script_is_not_asked() {
     use BaselineShift::{Subscript, Superscript};
     for (shift, up, unsaid) in [(Superscript, 1.0, 1.0 / 3.0), (Subscript, -1.0, 1.0 / 5.0)] {
@@ -172,6 +174,7 @@ pub(crate) fn a_font_that_says_no_script_is_not_asked() {
 }
 
 /// A shift by hand moves with a style that is animated, and a script switches half way.
+#[test]
 pub(crate) fn a_shift_by_hand_is_interpolated() {
     use BaselineShift::{Em, Superscript};
     for (from, to, t, expected) in [
@@ -191,6 +194,7 @@ pub(crate) fn a_shift_by_hand_is_interpolated() {
 
 /// A line is as high with a script as without one, where it is broken, cut and measured too, and
 /// its baseline is where it was.
+#[test]
 pub(crate) fn a_script_does_not_move_the_lines() {
     use BaselineShift::{Subscript, Superscript};
     // At the start of the text, lower than its line.
@@ -242,6 +246,7 @@ pub(crate) fn a_script_does_not_move_the_lines() {
 }
 
 /// A shift no layout can hold is refused where the text is laid out.
+#[test]
 pub(crate) fn a_shift_that_is_no_number_is_refused() {
     for shift in [f64::NAN, f64::INFINITY, 1e300] {
         let refused = lay_out(&[("x", Some(BaselineShift::Em(shift)))], |spec| spec);
@@ -268,6 +273,7 @@ pub(crate) fn a_shift_that_is_no_number_is_refused() {
 
 /// The paragraph's own style shifts what no span's does, the ellipsis that cuts it too, and a span
 /// is put back on the baseline by a shift of nothing.
+#[test]
 pub(crate) fn a_paragraph_shifts_what_no_span_does() {
     let root = roboto().with_baseline_shift(BaselineShift::Superscript);
     let back = root.clone().with_baseline_shift(BaselineShift::Em(0.0));
@@ -292,6 +298,7 @@ pub(crate) fn a_paragraph_shifts_what_no_span_does() {
 
 /// The font asked is the paragraph's where the phrase names none. One that lists a fallback alone is
 /// drawn in the font of a text of no family, and that one is asked.
+#[test]
 pub(crate) fn a_script_asks_the_font_it_is_drawn_in() {
     // It says nothing of scripts, where Roboto, which stands for a text of no family, does.
     const PROBE: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -314,6 +321,7 @@ pub(crate) fn a_script_asks_the_font_it_is_drawn_in() {
 }
 
 /// A phrase drawn in the heavier face of its family is placed by the numbers of that one.
+#[test]
 pub(crate) fn a_script_asks_the_face_of_its_weight() {
     const LIGHT: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
     const HEAVY: &[u8] = include_bytes!("../assets/fonts/probe-mono-600.ttf");
@@ -341,6 +349,7 @@ pub(crate) fn a_script_asks_the_face_of_its_weight() {
 }
 
 /// A line that a shift by hand makes higher is as high where an ellipsis cuts it.
+#[test]
 pub(crate) fn a_cut_line_is_as_high_as_the_whole() {
     for shift in [1.5, -1.5] {
         let metrics = |max_width| {

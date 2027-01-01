@@ -35,6 +35,7 @@ fn assert_close(found: [f64; 2], expected: [f64; 2]) {
 /// Each device axis has its own scale: a map that keeps the axes or turns them by quarters draws the
 /// stated kernel, and so does any turn of an even one under an even scale. Of any other the kernel is
 /// the one the box around it holds.
+#[test]
 pub(crate) fn a_kernel_is_mapped_axis_by_axis() {
     let root_half = 0.5_f64.sqrt();
     // The map, then for a sigma of 4 along both axes, for (4, 1) and for a radius of 4 the lengths
@@ -120,6 +121,7 @@ pub(crate) fn a_kernel_is_mapped_axis_by_axis() {
 
 /// A turn or a shear that is there however small beside the scale is not rounding, and rounding is not
 /// a turn, whichever of the two sigmas is the wide one.
+#[test]
 pub(crate) fn a_kernel_is_exact_up_to_rounding() {
     let [wide, narrow] = [100.0, 0.01].map(FilterLength::new);
     for quarter in 0..8 {
@@ -208,6 +210,7 @@ proptest! {
     }
 }
 
+#[test]
 pub(crate) fn the_drawn_kernel_bounds_the_stated_one() {
     the_box_holds();
 }

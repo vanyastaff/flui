@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
+- **Revised:** 2027-01-01: Amendment confirmation names `crates/flui-assets/tests/image_load.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §3's keeping of a panicking closure's captures and of a failed IO future, and §4's payload
   retention, only: both are dropped normally.
@@ -271,7 +272,7 @@ pub trait HostIoPool: Send + Sync {
   (a repoll holds one place, a panicking waker does not cost the rest their wake),
   `a_dropped_wait_lets_go_of_its_waker`, `shutdown_wakes_a_waiter_for_room` (a wait on the
   window and a wait on a full host pool).
-- `flui-assets`' `image_loads_run_on_their_lanes_and_survive_the_requests_that_leave`:
+- `crates/flui-assets/tests/image_load.rs`:
   `a_full_compute_lane_is_waited_for_off_the_io_lane` (the IO future yields, decoding nothing,
   until the compute lane has room), `a_lane_shutting_down_ends_the_wait_for_room`, and
   `saturated_lanes_leave_the_load_to_the_request`.

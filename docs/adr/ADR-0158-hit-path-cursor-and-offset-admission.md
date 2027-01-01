@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2027-01-01: Evidence names `tests/mouse_tracking.rs` and `tests/hit_test_transform.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where later opaque captures are retained after a caught failure: they are destroyed under
   the operation's containment.
@@ -60,15 +61,18 @@ replacement and same-state reentry retain newer debt for a subsequent operation.
 
 ## Evidence
 
-The public integration contracts are `explicit_arrow_cursor_wins`,
-`hit_test_offset_admission`, `transformed_entry_receives_local_samples_and_deltas`,
-`shared_region_exit_per_device`, `ambient_refresh_contains_each_device`, and
-`released_region_destructor_reenters_tracker`. Ambient coverage asserts the
+The public integration tests in `crates/flui-interaction/tests/mouse_tracking.rs` and
+`crates/flui-interaction/tests/hit_test_transform.rs` (`explicit_arrow_overrides_an_ancestor_cursor`,
+`tracker_reports_the_explicit_arrow`, `nan_paint_offset_skips_the_callback`,
+`infinite_paint_offset_skips_the_callback`, `move_samples_are_localized`,
+`scroll_delta_is_localized_as_a_vector`, `shared_region_exits_once_per_device`,
+`refresh_callback_panic_reaches_every_device`, and
+`region_destructor_may_reenter_the_tracker`) pin cursor resolution, offset refusal, local samples and hover tracking. Ambient coverage asserts the
 first device's competing callback failure and recovery after a probe failure;
 bounded retirement children cover single and competing capture failures,
 retention of the remaining captures, and subsequent healthy enter/exit delivery.
 These contracts make no native backend execution claim.
 
-`mouse_tracking_ordering_and_cursor_deferral` additionally covers physical
+The cursor ordering tests in `crates/flui-interaction/tests/mouse_tracking.rs` additionally cover physical
 source ownership, stale ambient probes, source retirement, callback replacement,
 publication failure and recovery.

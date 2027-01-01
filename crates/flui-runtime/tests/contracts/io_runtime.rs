@@ -8,6 +8,7 @@ use flui_runtime::execution::{DeterministicExecutors, ExecutionServices, SpawnEr
 
 /// The default services lend their IO pool, started on first use, with its
 /// time driver: a task sleeps and answers on a `flui-io` thread.
+#[test]
 fn the_default_services_lend_their_io_pool() {
     let services = ExecutionServices::with_defaults();
     let runtime = services
@@ -27,12 +28,14 @@ fn the_default_services_lend_their_io_pool() {
 }
 
 /// Host-injected pools mean FLUI runs no runtime, so none is lent.
+#[test]
 fn host_pools_lend_no_runtime() {
     let services = ExecutionServices::with_host(DeterministicExecutors::new().host_executors());
     assert!(matches!(services.io_runtime(), Ok(None)));
 }
 
 /// Once shutdown began no runtime is lent.
+#[test]
 fn a_shut_down_service_lends_no_runtime() {
     let services = ExecutionServices::with_defaults();
     services.shutdown(Instant::now());
@@ -40,22 +43,4 @@ fn a_shut_down_service_lends_no_runtime() {
         services.io_runtime(),
         Err(SpawnError::ShuttingDown)
     ));
-}
-
-#[test]
-fn the_execution_services_lend_the_host_their_io_runtime() {
-    crate::table_test::run_table(
-        "the_execution_services_lend_the_host_their_io_runtime",
-        &[
-            (
-                "the_default_services_lend_their_io_pool",
-                the_default_services_lend_their_io_pool,
-            ),
-            ("host_pools_lend_no_runtime", host_pools_lend_no_runtime),
-            (
-                "a_shut_down_service_lends_no_runtime",
-                a_shut_down_service_lends_no_runtime,
-            ),
-        ],
-    );
 }

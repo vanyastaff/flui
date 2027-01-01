@@ -19,6 +19,7 @@ fn curve(curve: impl flui_animation::Curve + 'static) -> MotionSpec {
     }
 }
 
+#[test]
 fn replacement_publishes_all_components_before_cancellation() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -64,6 +65,7 @@ fn replacement_publishes_all_components_before_cancellation() {
     }
 }
 
+#[test]
 fn repeated_configuration_keeps_the_remaining_deadline() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -87,6 +89,7 @@ fn repeated_configuration_keeps_the_remaining_deadline() {
     assert_eq!(value.velocity(), [0.0]);
 }
 
+#[test]
 fn clockless_motion_and_snap_publish_the_exact_target() {
     let spring = SpringDescription::with_damping_ratio(1.0, 100.0, 0.5).expect("admitted spring");
     for motion in [curve(curves::EASE_IN), MotionSpec::Spring(spring)] {
@@ -100,6 +103,7 @@ fn clockless_motion_and_snap_publish_the_exact_target() {
     }
 }
 
+#[test]
 fn geometry_reaches_rest_before_normalized_components() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -228,6 +232,7 @@ fn refused_distance<const CASE: usize>() {
     assert_eq!(healthy.value(), 1.0);
 }
 
+#[test]
 fn invalid_rest_distances_preserve_the_accepted_run() {
     for case in [
         refused_distance::<0> as fn(),
@@ -243,6 +248,7 @@ fn invalid_rest_distances_preserve_the_accepted_run() {
     }
 }
 
+#[test]
 fn observers_do_not_prolong_the_run_or_its_seat() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -262,6 +268,7 @@ fn observers_do_not_prolong_the_run_or_its_seat() {
     assert!(!view.is_animating());
 }
 
+#[test]
 fn color_motion_publishes_fractional_running_samples() {
     use flui_painting::styling::Color;
     let driver = VsyncDriver::new();
@@ -302,6 +309,7 @@ fn color_motion_publishes_fractional_running_samples() {
 
 /// A spring between two Display P3 colours runs outside sRGB on every frame,
 /// as `Color::lerp` between them does.
+#[test]
 fn a_spring_keeps_a_display_p3_colour_wide() {
     use flui_painting::styling::Color;
     let driver = VsyncDriver::new();
@@ -327,6 +335,7 @@ fn a_spring_keeps_a_display_p3_colour_wide() {
     assert_eq!(view.value(), green);
 }
 
+#[test]
 fn admitting_motion_preserves_the_exact_displayed_origin() {
     use flui_foundation::Listenable;
     use flui_painting::styling::Color;
@@ -409,6 +418,7 @@ fn admitting_motion_preserves_the_exact_displayed_origin() {
     }
 }
 
+#[test]
 fn an_equivalent_motion_target_still_publishes_its_exact_value() {
     use flui_foundation::Listenable;
     use flui_painting::styling::Color;
@@ -434,6 +444,7 @@ fn an_equivalent_motion_target_still_publishes_its_exact_value() {
     );
 }
 
+#[test]
 fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -489,6 +500,7 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
     }
 }
 
+#[test]
 fn displaced_exact_endpoints_share_failure_custody() {
     use flui_foundation::Listenable;
     struct Value {
@@ -654,6 +666,7 @@ fn plain(position: f64) -> ReentrantValue {
     }
 }
 
+#[test]
 fn converters_can_reenter_the_registry_and_replace_a_visible_target() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -788,6 +801,7 @@ impl flui_animation::Curve for ClosingCurve {
     }
 }
 
+#[test]
 fn releasing_the_owner_stops_the_remaining_component_callouts() {
     use std::sync::{
         Arc,
@@ -851,6 +865,7 @@ impl flui_animation::Curve for FailingComponent {
     }
 }
 
+#[test]
 fn a_failed_component_keeps_the_whole_published_sample() {
     use std::sync::{
         Arc,
@@ -898,6 +913,7 @@ fn a_failed_component_keeps_the_whole_published_sample() {
 
 /// `with_duration` keeps the easing and `with_curve` keeps the duration; a
 /// spring has neither, so it takes the default one.
+#[test]
 fn motion_spec_changes_keep_the_other_half() {
     let spring = flui_animation::MotionSpec::Spring(
         flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
@@ -940,115 +956,6 @@ fn motion_spec_changes_keep_the_other_half() {
 }
 
 #[test]
-fn owning_animated_value_contract() {
-    crate::run_table(&[
-        (
-            "motion spec changes keep the other half",
-            motion_spec_changes_keep_the_other_half,
-        ),
-        (
-            "owner retirement joins every delivery channel",
-            owner_retirement_joins_every_delivery_channel,
-        ),
-        (
-            "owner retirement keeps its first destructor failure",
-            owner_retirement_keeps_its_first_destructor_failure,
-        ),
-        (
-            "retired owner cleanup passes a stale settlement fence",
-            retired_owner_cleanup_passes_a_stale_settlement_fence,
-        ),
-        (
-            "invalid rest distance preserves run",
-            invalid_rest_distances_preserve_the_accepted_run,
-        ),
-        (
-            "type-specific spring rest",
-            geometry_reaches_rest_before_normalized_components,
-        ),
-        (
-            "replacement publishes components before cancellation",
-            replacement_publishes_all_components_before_cancellation,
-        ),
-        (
-            "repeated configuration keeps remaining deadline",
-            repeated_configuration_keeps_the_remaining_deadline,
-        ),
-        (
-            "clockless motion and snap",
-            clockless_motion_and_snap_publish_the_exact_target,
-        ),
-        (
-            "observers do not prolong the owner",
-            observers_do_not_prolong_the_run_or_its_seat,
-        ),
-        (
-            "converter reentry",
-            converters_can_reenter_the_registry_and_replace_a_visible_target,
-        ),
-        (
-            "failed component keeps the whole sample",
-            a_failed_component_keeps_the_whole_published_sample,
-        ),
-        (
-            "motion admission preserves exact displayed origin",
-            admitting_motion_preserves_the_exact_displayed_origin,
-        ),
-        (
-            "immediate motion avoids displaced reconstruction",
-            immediate_motion_does_not_reconstruct_the_displaced_sample,
-        ),
-        (
-            "exact endpoints share retirement custody",
-            displaced_exact_endpoints_share_failure_custody,
-        ),
-        (
-            "equivalent motion publishes exact target",
-            an_equivalent_motion_target_still_publishes_its_exact_value,
-        ),
-        (
-            "color motion publishes fractional running samples",
-            color_motion_publishes_fractional_running_samples,
-        ),
-        (
-            "a spring keeps a display p3 colour wide",
-            a_spring_keeps_a_display_p3_colour_wide,
-        ),
-        (
-            "owner release stops remaining callouts",
-            releasing_the_owner_stops_the_remaining_component_callouts,
-        ),
-        (
-            "group publishes all owners before delivery",
-            grouped_motion_publishes_all_owners_before_delivery,
-        ),
-        (
-            "ignored refusal cannot admit a prefix",
-            an_ignored_refusal_keeps_every_old_run,
-        ),
-        (
-            "caught preparation panic cannot admit a prefix",
-            a_caught_preparation_panic_keeps_every_old_run,
-        ),
-        (
-            "later converter invalidates earlier preparation",
-            a_later_converter_invalidates_the_whole_group,
-        ),
-        (
-            "refused optional owner releases its seat",
-            a_refused_optional_owner_releases_its_registry_seat,
-        ),
-        (
-            "grouped removal commits every seat before cancellation",
-            grouped_removal_commits_every_seat_before_cancellation,
-        ),
-        (
-            "registry migration commits every seat before delivery",
-            grouped_registry_migration_commits_before_delivery,
-        ),
-    ]);
-}
-
 fn owner_retirement_joins_every_delivery_channel() {
     use flui_foundation::Listenable;
     use flui_foundation::testing::CountingWaker;
@@ -1224,6 +1131,7 @@ fn owner_retirement_joins_every_delivery_channel() {
     );
 }
 
+#[test]
 fn owner_retirement_keeps_its_first_destructor_failure() {
     use std::sync::{
         Arc,
@@ -1293,6 +1201,7 @@ fn owner_retirement_keeps_its_first_destructor_failure() {
     assert!(registry.is_empty());
 }
 
+#[test]
 fn retired_owner_cleanup_passes_a_stale_settlement_fence() {
     use flui_foundation::Listenable;
 
@@ -1359,6 +1268,7 @@ fn retired_owner_cleanup_passes_a_stale_settlement_fence() {
     );
 }
 
+#[test]
 fn grouped_registry_migration_commits_before_delivery() {
     #[derive(Clone, Copy)]
     enum Delivery {
@@ -1456,6 +1366,7 @@ fn grouped_registry_migration_commits_before_delivery() {
     }
 }
 
+#[test]
 fn grouped_motion_publishes_all_owners_before_delivery() {
     use flui_foundation::Listenable;
     let driver = VsyncDriver::new();
@@ -1526,6 +1437,7 @@ fn grouped_motion_publishes_all_owners_before_delivery() {
     assert!(registry.is_empty());
 }
 
+#[test]
 fn an_ignored_refusal_keeps_every_old_run() {
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -1560,6 +1472,7 @@ fn an_ignored_refusal_keeps_every_old_run() {
     assert_eq!((left.value(), right.value()), (3.0, 4.0));
 }
 
+#[test]
 fn a_caught_preparation_panic_keeps_every_old_run() {
     // The converter that fails is the target's, or the origin's of a restart.
     for restarted in [false, true] {
@@ -1596,6 +1509,7 @@ fn a_caught_preparation_panic_keeps_every_old_run() {
     }
 }
 
+#[test]
 fn a_later_converter_invalidates_the_whole_group() {
     let driver = Rc::new(VsyncDriver::new());
     let registry = driver.vsync().clone();
@@ -1625,6 +1539,7 @@ fn a_later_converter_invalidates_the_whole_group() {
     assert_eq!((left.value(), right.value().position), (1.0, 2.0));
 }
 
+#[test]
 fn a_refused_optional_owner_releases_its_registry_seat() {
     for panics in [false, true] {
         let registry = Vsync::new();
@@ -1667,6 +1582,7 @@ fn a_refused_optional_owner_releases_its_registry_seat() {
     }
 }
 
+#[test]
 fn grouped_removal_commits_every_seat_before_cancellation() {
     for (keep_owners, fails) in [(false, false), (false, true), (true, false), (true, true)] {
         let registry = Vsync::new();

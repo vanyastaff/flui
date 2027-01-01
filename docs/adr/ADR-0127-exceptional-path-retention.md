@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-05)
 - **Date:** 2026-10-05
+- **Revised:** 2027-01-01: Hit-test metadata retirement names `crates/flui-interaction/tests/interaction_lane.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §2–§4 and the hit-test metadata retention: values are destroyed normally, under containment after a caught failure.
 - **Amended:** 2026-10-11 — the unconditional focus-drop example is identified as the former motivating defect; operation boundaries and exceptional retention remain unchanged.
@@ -80,8 +81,8 @@ Frame delivery has a separate caught-failure boundary: the binding retires
 each metadata owner with its existing first failure before resuming that
 failure, and continues delivering accepted frame peers. Publishing a newer
 pending movement precedes outgoing retirement, so reentrant replacement and
-subsequent healthy input remain deliverable. The public
-`binding_input_contract_matrix` covers healthy destruction, callback and
+subsequent healthy input remain deliverable.
+`crates/flui-interaction/tests/interaction_lane.rs` covers healthy destruction, callback and
 metadata failure competition, queued replacement, source-metadata boundaries,
 reentrant callbacks and recovery. Competing ordinary metadata destructors run
 in child processes. A single opaque payload whose own fields double-panic

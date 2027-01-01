@@ -144,6 +144,7 @@ fn register(
 /// Fails against a query that asks the windows uncontained (the panic
 /// unwinds out of `answer`) and against a session end that hands the host
 /// its panic uncontained (the failing report unwinds out of `answer`).
+#[test]
 fn a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing() {
     for report_fails in [false, true] {
         let router = Rc::new(CloseRequestRouter::new());
@@ -210,15 +211,4 @@ fn a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing() {
             "report_fails={report_fails}: its close released the platform"
         );
     }
-}
-
-#[test]
-fn session_end_steps() {
-    crate::table_test::run_table(
-        "session_end_steps",
-        &[(
-            "a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing",
-            a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing as fn(),
-        )],
-    );
 }

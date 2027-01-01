@@ -188,6 +188,7 @@ fn calls(log: &Log) -> Vec<&'static str> {
     log.borrow().clone()
 }
 
+#[test]
 fn attach_replace_and_detach_move_the_host_focus() {
     let (owner, host, log) = pull_owner();
     let handle = owner.handle();
@@ -208,6 +209,7 @@ fn attach_replace_and_detach_move_the_host_focus() {
     );
 }
 
+#[test]
 fn host_operations_in_a_frame_wait_for_the_anchor_and_run_first() {
     let (owner, host, log) = pull_owner();
     let store = InMemoryTextStore::new("");
@@ -231,6 +233,7 @@ fn host_operations_in_a_frame_wait_for_the_anchor_and_run_first() {
     assert!(host.focuses(&store));
 }
 
+#[test]
 fn an_abandoned_completion_commits_the_composition_in_place() {
     for answer in [
         Ok(CompositionEnd::Abandoned),
@@ -250,6 +253,7 @@ fn an_abandoned_completion_commits_the_composition_in_place() {
     }
 }
 
+#[test]
 fn a_committed_or_deferred_completion_is_left_to_the_host() {
     for answer in [CompositionEnd::Committed, CompositionEnd::Deferred] {
         let (owner, host, log) = pull_owner();
@@ -265,6 +269,7 @@ fn a_committed_or_deferred_completion_is_left_to_the_host() {
     }
 }
 
+#[test]
 fn a_completion_queued_in_a_frame_keeps_its_store_after_detach() {
     let (owner, host, log) = pull_owner();
     let handle = owner.handle();
@@ -285,6 +290,7 @@ fn a_completion_queued_in_a_frame_keeps_its_store_after_detach() {
     );
 }
 
+#[test]
 fn a_host_call_reaching_the_owner_is_queued_until_it_returns() {
     let (owner, host, log) = pull_owner();
     let handle = owner.handle();
@@ -304,6 +310,7 @@ fn a_host_call_reaching_the_owner_is_queued_until_it_returns() {
     assert!(host.focuses(&b));
 }
 
+#[test]
 fn close_completes_queued_compositions_then_unfocuses() {
     let (owner, _host, log) = pull_owner();
     let handle = owner.handle();
@@ -323,6 +330,7 @@ fn close_completes_queued_compositions_then_unfocuses() {
 /// frame, and the window closes before the anchor: the close applies the
 /// queued operations in order, so C's composition is completed by the
 /// replacement before A's focus, and A's completion reaches A.
+#[test]
 fn close_applies_a_queued_focus_change_before_its_completion() {
     let (owner, host, log) = pull_owner();
     let handle = owner.handle();
@@ -360,6 +368,7 @@ impl PlatformTextInput for Push {
 
 /// A push platform's composition is committed in place, and the platform is
 /// told to forget its own copy, so its input method never commits it again.
+#[test]
 fn push_and_storeless_backends_commit_in_place() {
     let platform = Rc::new(Push::default());
     let owner = TextInputOwner::new(TextInputBackend::Push(platform.clone()));
@@ -429,6 +438,7 @@ fn leave(owner: &Rc<TextInputOwner>) {
 /// the observer of an edit not yet reported. Its composition is committed in the same turn all the same, however
 /// often that code fails and whoever writes the commit, and the first failure is reported at the owner's next
 /// turn.
+#[test]
 fn a_field_that_is_left_commits_behind_code_that_fails() {
     fn one_grant(store: &InMemoryTextStore) {
         failing_grant(store, "the first");
@@ -473,6 +483,7 @@ fn a_field_that_is_left_commits_behind_code_that_fails() {
 
 /// The field is left from inside a grant of its own, which then fails: what commits it waits in the store, and
 /// the owner runs it at its next anchor, whoever queued it.
+#[test]
 fn a_field_left_from_inside_a_failing_grant_commits_at_the_anchor() {
     for (writer, owner) in WRITERS {
         let owner = owner();
@@ -493,6 +504,7 @@ fn a_field_left_from_inside_a_failing_grant_commits_at_the_anchor() {
 
 /// A frame holds the end of a composition back, and grants that fail wait ahead of it. The next anchor gets
 /// through them, and so does a close in its place.
+#[test]
 fn a_composition_ended_in_a_frame_is_committed_behind_grants_that_fail() {
     type Ends = fn(&TextInputOwner);
     let ends: [(&str, Ends); 2] = [
@@ -528,6 +540,7 @@ fn queue_ahead(owner: &TextInputOwner, store: &InMemoryTextStore, body: impl FnO
 
 /// A grant ahead of a completion closes the owner: the store commits in place, for the work was accepted while the
 /// owner was open. A host was told by then that no field has the focus, and is asked for nothing more.
+#[test]
 fn a_close_ahead_of_a_completion_leaves_it_to_the_store() {
     let (pull, _host, log) = pull_owner();
     let push = TextInputOwner::new(TextInputBackend::Push(Rc::new(Push::default())));
@@ -542,6 +555,7 @@ fn a_close_ahead_of_a_completion_leaves_it_to_the_store() {
 }
 
 /// A grant ahead of a completion begins a frame, in which no host is called: it is asked at the anchor.
+#[test]
 fn a_host_waits_for_a_frame_begun_ahead_of_its_completion() {
     let (owner, host, log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Abandoned));
@@ -560,6 +574,7 @@ fn a_host_waits_for_a_frame_begun_ahead_of_its_completion() {
 
 /// The window begins to close from inside a grant ahead of a completion, and a frame begins there: the commit waits
 /// behind the frame, and the close that follows runs it.
+#[test]
 fn a_commit_of_an_owner_that_was_withdrawn_is_run_by_its_close() {
     let (pull, _host, _log) = pull_owner();
     let push = TextInputOwner::new(TextInputBackend::Push(Rc::new(Push::default())));
@@ -579,6 +594,7 @@ fn a_commit_of_an_owner_that_was_withdrawn_is_run_by_its_close() {
 
 /// A host that is inside a call of the platform puts the end of a composition off until that call returns. No turn
 /// follows a close, so the store commits in place then.
+#[test]
 fn a_close_does_not_wait_for_a_host_that_puts_a_completion_off() {
     let (owner, host, log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Deferred));
@@ -592,6 +608,7 @@ fn a_close_does_not_wait_for_a_host_that_puts_a_completion_off() {
 
 /// The host puts the end of a composition off, and the window closes before the platform's call returns: the close
 /// commits it, now or, where a grant runs on the store, right behind that grant. A store gone by then is passed over.
+#[test]
 fn a_completion_put_off_before_a_close_is_committed_by_it() {
     let (owner, host, log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Deferred));
@@ -619,6 +636,7 @@ fn a_completion_put_off_before_a_close_is_committed_by_it() {
 }
 
 /// The owner closes from inside the host's call, which answers after that that it puts the completion off.
+#[test]
 fn a_completion_put_off_as_the_owner_closes_is_committed() {
     let (owner, host, _log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Deferred));
@@ -631,6 +649,7 @@ fn a_completion_put_off_as_the_owner_closes_is_committed() {
 
 /// Application code that fails takes no word put off with it, be it a grant ahead in the same store or the completion of
 /// another field, asked for later.
+#[test]
 fn a_failure_at_a_close_takes_no_word_the_host_had_put_off() {
     let fails_ahead = |owner: &TextInputOwner, _: &Host, left: &InMemoryTextStore| {
         owner.set_transaction_open(true);
@@ -659,6 +678,7 @@ fn a_failure_at_a_close_takes_no_word_the_host_had_put_off() {
 
 /// The completion is put off from inside a grant that fails, with another that fails behind it: the close runs what
 /// the store owes, and then commits.
+#[test]
 fn a_word_put_off_inside_a_grant_that_fails_is_committed_by_the_close() {
     let (owner, host, _log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Deferred));
@@ -679,6 +699,7 @@ fn a_word_put_off_inside_a_grant_that_fails_is_committed_by_the_close() {
 
 /// Anchors pass between the host's answer and the close, one of them from inside a grant on the store, where nobody
 /// can ask it whether it still composes: the word is still owed.
+#[test]
 fn a_word_put_off_is_owed_past_an_anchor() {
     let (owner, host, _log) = pull_owner();
     host.answer.set(Ok(CompositionEnd::Deferred));
@@ -698,6 +719,7 @@ fn a_word_put_off_is_owed_past_an_anchor() {
 
 /// Once the host ended what it had put off, which an anchor finds or a later completion says, the close owes the
 /// field nothing: an edit of the platform that waits in it is dropped, as in any other field.
+#[test]
 fn a_completion_the_host_made_good_is_forgotten() {
     for at_an_anchor in [true, false] {
         let (owner, host, _log) = pull_owner();
@@ -723,6 +745,7 @@ fn a_completion_the_host_made_good_is_forgotten() {
 /// A field gives the input up from inside a grant of its own, which then fails, and the host commits in place what
 /// the field still composes: that commit waits in the store, and the owner runs it at its next anchor. A field
 /// another one replaces is completed first, and is left composing where the host fails at that.
+#[test]
 fn a_commit_the_host_queues_as_it_leaves_is_run_at_the_anchor() {
     type Leaves = fn(&Rc<TextInputOwner>, ClientToken);
     let ways: [(Leaves, Option<&'static str>); 2] = [
@@ -762,6 +785,7 @@ fn a_commit_the_host_queues_as_it_leaves_is_run_at_the_anchor() {
 
 /// A close is no turn of the platform's: an edit it queued in the field that has the input is dropped, also where
 /// the host ends what the field composes as the close takes the focus from it.
+#[test]
 fn a_close_runs_no_edit_that_waits_in_the_field_with_the_input() {
     let (owner, host, _log) = pull_owner();
     host.commits_as_it_leaves.set(true);
@@ -797,6 +821,7 @@ impl TextStoreObserver for FailsOnce {
 
 /// A store that fails whenever it is run is given up after as many runs as its queue is long, and an anchor goes
 /// on with the field after it.
+#[test]
 fn a_store_that_always_fails_is_given_up() {
     let bound = DEFERRED_LOCK_CAPACITY + 1;
     let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(Push::default())));
@@ -870,6 +895,7 @@ impl TextStore for Broken {
 
 /// The store of a field closes the owner as it takes the commit, in a frame: the close finds nobody owed a run yet,
 /// and the commit is written all the same.
+#[test]
 fn a_commit_whose_store_closes_the_owner_is_written() {
     let (owner, text) = meddled(TextInputOwner::close, || {});
     owner.set_transaction_open(true);
@@ -879,6 +905,7 @@ fn a_commit_whose_store_closes_the_owner_is_written() {
 
 /// A store that fails to say how many grants wait in it is owed a run: one of them may be the commit. A close
 /// runs what is owed and cancels the rest.
+#[test]
 fn a_store_that_fails_to_count_its_grants_is_run_at_the_close() {
     let fails = Cell::new(true);
     let (owner, text) = meddled(|_| {}, move || assert!(!fails.take(), "the count"));
@@ -1001,6 +1028,7 @@ impl TextStore for Field {
 
 /// A host that fails before its store was asked for a commit leaves none waiting there: a close
 /// cancels what the platform queued in that store behind the frame, as it does in any other.
+#[test]
 fn a_host_that_fails_leaves_no_commit_owed() {
     let (owner, host, _log) = pull_owner();
     let store = composing_store();
@@ -1018,119 +1046,6 @@ fn a_host_that_fails_leaves_no_commit_owed() {
     assert_eq!(written, Ok(LockOutcome::Deferred), "the frame is open");
     owner.close();
     assert!(store.composition().is_some(), "the platform's write ran");
-}
-
-#[test]
-fn the_owner_drives_its_text_store_host() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "focus follows attach",
-            attach_replace_and_detach_move_the_host_focus,
-        ),
-        (
-            "frame defers host operations",
-            host_operations_in_a_frame_wait_for_the_anchor_and_run_first,
-        ),
-        (
-            "abandoned completion",
-            an_abandoned_completion_commits_the_composition_in_place,
-        ),
-        (
-            "host-owned completion",
-            a_committed_or_deferred_completion_is_left_to_the_host,
-        ),
-        (
-            "queued completion keeps its store",
-            a_completion_queued_in_a_frame_keeps_its_store_after_detach,
-        ),
-        (
-            "reentry is queued",
-            a_host_call_reaching_the_owner_is_queued_until_it_returns,
-        ),
-        ("close", close_completes_queued_compositions_then_unfocuses),
-        (
-            "close applies a queued focus change",
-            close_applies_a_queued_focus_change_before_its_completion,
-        ),
-        ("push and none", push_and_storeless_backends_commit_in_place),
-        (
-            "a commit behind code that fails",
-            a_field_that_is_left_commits_behind_code_that_fails,
-        ),
-        (
-            "a field left from inside a failing grant",
-            a_field_left_from_inside_a_failing_grant_commits_at_the_anchor,
-        ),
-        (
-            "a composition ended in a frame",
-            a_composition_ended_in_a_frame_is_committed_behind_grants_that_fail,
-        ),
-        (
-            "a store that always fails",
-            a_store_that_always_fails_is_given_up,
-        ),
-        (
-            "a close ahead of a completion",
-            a_close_ahead_of_a_completion_leaves_it_to_the_store,
-        ),
-        (
-            "a store that closes its owner",
-            a_commit_whose_store_closes_the_owner_is_written,
-        ),
-        (
-            "a store that fails to count",
-            a_store_that_fails_to_count_its_grants_is_run_at_the_close,
-        ),
-        (
-            "a frame ahead of a completion",
-            a_host_waits_for_a_frame_begun_ahead_of_its_completion,
-        ),
-        (
-            "a commit as the host leaves",
-            a_commit_the_host_queues_as_it_leaves_is_run_at_the_anchor,
-        ),
-        (
-            "an edit that waits at a close",
-            a_close_runs_no_edit_that_waits_in_the_field_with_the_input,
-        ),
-        (
-            "a commit of a withdrawn owner",
-            a_commit_of_an_owner_that_was_withdrawn_is_run_by_its_close,
-        ),
-        (
-            "a close and a completion put off",
-            a_close_does_not_wait_for_a_host_that_puts_a_completion_off,
-        ),
-        (
-            "a completion put off before a close",
-            a_completion_put_off_before_a_close_is_committed_by_it,
-        ),
-        (
-            "a completion put off as the owner closes",
-            a_completion_put_off_as_the_owner_closes_is_committed,
-        ),
-        (
-            "a failure beside a completion put off",
-            a_failure_at_a_close_takes_no_word_the_host_had_put_off,
-        ),
-        (
-            "a completion the host made good",
-            a_completion_the_host_made_good_is_forgotten,
-        ),
-        (
-            "a word put off inside a grant that fails",
-            a_word_put_off_inside_a_grant_that_fails_is_committed_by_the_close,
-        ),
-        (
-            "a word put off past an anchor",
-            a_word_put_off_is_owed_past_an_anchor,
-        ),
-        (
-            "a failing host owes no commit",
-            a_host_that_fails_leaves_no_commit_owed,
-        ),
-    ];
-    run_rows(cases);
 }
 
 /// Run `run`, which must propagate the panic `expected`.
@@ -1163,17 +1078,6 @@ fn two_panicking_host_operations_in_a_close_still_unfocus() {
         Err(TextInputError::Closed),
         "the next operation sees the close"
     );
-}
-
-fn run_rows(cases: &[(&str, fn())]) {
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
 
 /// A store that saves its installed `CommitGate` and optionally parks a failure in that gate

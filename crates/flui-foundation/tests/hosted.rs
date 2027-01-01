@@ -32,6 +32,7 @@ fn recording(level: &Rc<Level>, seen: &Seen, name: &'static str) -> Rc<dyn Fn()>
     })
 }
 
+#[test]
 fn listeners_run_in_order_and_read_the_committed_value() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -41,6 +42,7 @@ fn listeners_run_in_order_and_read_the_committed_value() {
     assert_eq!(*seen.borrow(), [("first", 7), ("second", 7)]);
 }
 
+#[test]
 fn a_detached_listener_is_not_told_and_its_callback_goes() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -61,6 +63,7 @@ fn a_detached_listener_is_not_told_and_its_callback_goes() {
     assert!(seen.borrow().is_empty());
 }
 
+#[test]
 fn a_panicking_listener_keeps_the_rest_of_the_round() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -81,6 +84,7 @@ fn a_panicking_listener_keeps_the_rest_of_the_round() {
     assert_eq!(*seen.borrow(), [("after", 5), ("after", 6)]);
 }
 
+#[test]
 fn a_listener_that_notifies_again_delivers_its_own_round_first() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -104,6 +108,7 @@ fn a_listener_that_notifies_again_delivers_its_own_round_first() {
     );
 }
 
+#[test]
 fn a_listener_detached_during_a_round_is_skipped() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -124,6 +129,7 @@ fn a_listener_detached_during_a_round_is_skipped() {
     );
 }
 
+#[test]
 fn a_subscription_outliving_its_value_detaches_quietly() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -151,6 +157,7 @@ fn a_subscription_outliving_its_value_detaches_quietly() {
 /// -            self.inherit_failure();
 /// -        }
 /// ```
+#[test]
 fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -194,6 +201,7 @@ fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
 
 /// Two listeners that panic in one round: both run, and the first panic is
 /// the one `notify` resumes.
+#[test]
 fn of_two_panicking_listeners_the_first_resumes() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -237,6 +245,7 @@ fn of_two_panicking_listeners_the_first_resumes() {
 /// @@
 /// -            orphan_used("notify");
 /// ```
+#[test]
 fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
     let level = Hosted::new(Cell::new(0));
     let runs = Rc::new(Cell::new(0_u32));
@@ -283,46 +292,4 @@ fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
     );
     held.detach();
     assert_eq!(moved.get(), 4);
-}
-
-#[test]
-fn hosted_contract() {
-    crate::run_table(&[
-        (
-            "listeners run in order and read the committed value",
-            listeners_run_in_order_and_read_the_committed_value,
-        ),
-        (
-            "a detached listener is not told and its callback goes",
-            a_detached_listener_is_not_told_and_its_callback_goes,
-        ),
-        (
-            "a panicking listener keeps the rest of the round",
-            a_panicking_listener_keeps_the_rest_of_the_round,
-        ),
-        (
-            "a listener that notifies again delivers its own round first",
-            a_listener_that_notifies_again_delivers_its_own_round_first,
-        ),
-        (
-            "a listener detached during a round is skipped",
-            a_listener_detached_during_a_round_is_skipped,
-        ),
-        (
-            "a subscription outliving its value detaches quietly",
-            a_subscription_outliving_its_value_detaches_quietly,
-        ),
-        (
-            "a nested round after a contained panic returns to its caller",
-            a_nested_round_after_a_contained_panic_returns_to_its_caller,
-        ),
-        (
-            "of two panicking listeners the first resumes",
-            of_two_panicking_listeners_the_first_resumes,
-        ),
-        (
-            "a value moved out of its allocation is refused loudly",
-            a_value_moved_out_of_its_allocation_is_refused_loudly,
-        ),
-    ]);
 }

@@ -45,7 +45,8 @@ impl View for Leaf {
 /// The signal and the writer source the reader acquires in `create_state`.
 type Acquired = (Signal<u32>, WriterSource);
 
-pub(crate) fn writer_source_from_init_state_writes_and_rebuilds_the_reader() {
+#[test]
+fn writer_source_from_init_state_writes_and_rebuilds_the_reader() {
     let recording = Recording::new();
     let acquired: Rc<RefCell<Option<Acquired>>> = Rc::default();
     let reads: Rc<RefCell<Vec<u32>>> = Rc::default();

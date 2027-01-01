@@ -24,6 +24,7 @@ impl Log {
 
 /// A frame runs its pipeline, then its post-frame callbacks, so a post-frame
 /// callback observes everything the pipeline did.
+#[test]
 fn drive_frame_runs_post_frame_callbacks_after_the_pipeline() {
     let scheduler = UpdateScheduler::new();
     let log = Log::default();
@@ -55,6 +56,7 @@ fn drive_frame_runs_post_frame_callbacks_after_the_pipeline() {
 /// `abort_frame` must not go through `set_scheduler_phase`: `Frame -> Idle` is
 /// not a step of the phase machine, so its `debug_assert!` would fire and,
 /// were this a `Drop` guard running during unwind, double-panic into `abort`.
+#[test]
 fn a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("one frame owner");
@@ -93,6 +95,7 @@ fn a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks() {
 /// The guard the previous test's `Idle` assertion protects: a frame left open at
 /// `Frame` would make the next `handle_begin_frame` attempt an illegal
 /// `Frame -> Frame` transition.
+#[test]
 fn a_frame_after_a_panicking_frame_starts_cleanly() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("one frame owner");
@@ -116,6 +119,7 @@ fn a_frame_after_a_panicking_frame_starts_cleanly() {
     assert_eq!(scheduler.phase(), SchedulerPhase::Idle);
 }
 
+#[test]
 fn retiring_owner_cancels_the_active_local_tail() {
     for fail_after_retire in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -155,6 +159,7 @@ fn retiring_owner_cancels_the_active_local_tail() {
     }
 }
 
+#[test]
 fn retirement_orders_captures_and_destroys_tail_after_failure() {
     struct Capture {
         name: &'static str,
@@ -238,6 +243,7 @@ fn retirement_orders_captures_and_destroys_tail_after_failure() {
 /// The site a callback runs under is told as what asked for the presentation's next frame, once it
 /// is the first to ask; a callback that asks for none is told of nothing, and the frame that was
 /// asked for forgets it.
+#[test]
 fn a_frame_is_asked_for_by_the_first_callback_that_asks() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -260,6 +266,7 @@ fn a_frame_is_asked_for_by_the_first_callback_that_asks() {
     assert_eq!(asked_at(), None, "the frame came");
 }
 
+#[test]
 fn incomplete_presentations_do_not_block_eligible_siblings() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -350,6 +357,7 @@ fn incomplete_presentations_do_not_block_eligible_siblings() {
 /// segment, and the callbacks that waited for the completed geometry run at that frame's end.
 ///
 /// Fails when the aborted frame leaves the segment completing, so the next one cannot begin.
+#[test]
 fn an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -411,6 +419,7 @@ fn an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next() {
 ///
 /// Fails when the aborted frame leaves the segment running, so neither entering nor resuming it
 /// succeeds.
+#[test]
 fn an_aborted_frame_suspends_the_segment_it_left_running() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -458,6 +467,7 @@ fn an_aborted_frame_suspends_the_segment_it_left_running() {
     assert_eq!(log.get(), ["resumed geometry"]);
 }
 
+#[test]
 fn cancelled_geometry_transfers_completion_debt_to_replacement() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -490,6 +500,7 @@ fn cancelled_geometry_transfers_completion_debt_to_replacement() {
     assert_eq!(log.get(), ["coherent replacement"]);
 }
 
+#[test]
 fn eligible_panic_preserves_exact_epochs_and_healthy_recovery() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -540,6 +551,7 @@ fn eligible_panic_preserves_exact_epochs_and_healthy_recovery() {
     assert_eq!(log.get(), ["b", "a tail"]);
 }
 
+#[test]
 fn completion_demand_coalesces_and_survives_hidden_presentation_gating() {
     use flui_scheduler::{DemandKind, FrameClock, PollDecision, SkipReason};
 
@@ -607,6 +619,7 @@ fn completion_demand_coalesces_and_survives_hidden_presentation_gating() {
     assert_eq!(log.get(), ["coherent completion"]);
 }
 
+#[test]
 fn a_requested_completion_survives_wake_failure_and_host_clearing() {
     for failing_wake in [false, true] {
         let scheduler = UpdateScheduler::new();
@@ -711,6 +724,7 @@ fn a_requested_completion_survives_wake_failure_and_host_clearing() {
     }
 }
 
+#[test]
 fn reentrant_partial_geometry_blocks_an_already_selected_tail() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
@@ -784,6 +798,7 @@ fn reentrant_partial_geometry_blocks_an_already_selected_tail() {
     );
 }
 
+#[test]
 fn preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable() {
     struct Capture {
         log: Log,
@@ -833,6 +848,7 @@ fn preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable() {
     }
 }
 
+#[test]
 fn withdrawal_defers_capture_retirement_until_other_authority_is_closed() {
     struct RetiringOwner {
         handle: flui_scheduler::PostFrameHandle,
@@ -925,6 +941,7 @@ fn withdrawal_defers_capture_retirement_until_other_authority_is_closed() {
     }
 }
 
+#[test]
 fn closing_a_scope_retires_its_active_tail_without_losing_siblings() {
     struct Capture {
         handle: flui_scheduler::PostFrameHandle,
@@ -1010,6 +1027,7 @@ fn closing_a_scope_retires_its_active_tail_without_losing_siblings() {
     }
 }
 
+#[test]
 fn scope_retirement_after_live_owner_failure_destroys_captures() {
     use flui_scheduler::{OwnerFrame, PostFrameScheduleError};
     use std::cell::Cell;
@@ -1135,97 +1153,13 @@ fn scope_retirement_after_live_owner_failure_destroys_captures() {
     }
 }
 
-#[test]
-fn post_frame_ordering_matrix() {
-    crate::run_table(
-        "post_frame_ordering_matrix",
-        &[
-            (
-                "scope_retirement_after_live_owner_failure_destroys_captures",
-                scope_retirement_after_live_owner_failure_destroys_captures as fn(),
-            ),
-            (
-                "preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable",
-                preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable as fn(),
-            ),
-            (
-                "withdrawal_defers_capture_retirement_until_other_authority_is_closed",
-                withdrawal_defers_capture_retirement_until_other_authority_is_closed as fn(),
-            ),
-            (
-                "completion_demand_coalesces_and_survives_hidden_presentation_gating",
-                completion_demand_coalesces_and_survives_hidden_presentation_gating as fn(),
-            ),
-            (
-                "a_registration_while_a_segment_is_retained_asks_for_its_successor",
-                a_registration_while_a_segment_is_retained_asks_for_its_successor as fn(),
-            ),
-            (
-                "a_requested_completion_survives_wake_failure_and_host_clearing",
-                a_requested_completion_survives_wake_failure_and_host_clearing as fn(),
-            ),
-            (
-                "reentrant_partial_geometry_blocks_an_already_selected_tail",
-                reentrant_partial_geometry_blocks_an_already_selected_tail as fn(),
-            ),
-            (
-                "a_frame_is_asked_for_by_the_first_callback_that_asks",
-                a_frame_is_asked_for_by_the_first_callback_that_asks as fn(),
-            ),
-            (
-                "incomplete_presentations_do_not_block_eligible_siblings",
-                incomplete_presentations_do_not_block_eligible_siblings as fn(),
-            ),
-            (
-                "an_aborted_frame_suspends_the_segment_it_left_running",
-                an_aborted_frame_suspends_the_segment_it_left_running as fn(),
-            ),
-            (
-                "an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next",
-                an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next as fn(),
-            ),
-            (
-                "cancelled_geometry_transfers_completion_debt_to_replacement",
-                cancelled_geometry_transfers_completion_debt_to_replacement as fn(),
-            ),
-            (
-                "eligible_panic_preserves_exact_epochs_and_healthy_recovery",
-                eligible_panic_preserves_exact_epochs_and_healthy_recovery as fn(),
-            ),
-            (
-                "closing_a_scope_retires_its_active_tail_without_losing_siblings",
-                closing_a_scope_retires_its_active_tail_without_losing_siblings as fn(),
-            ),
-            (
-                "retirement_orders_captures_and_destroys_tail_after_failure",
-                retirement_orders_captures_and_destroys_tail_after_failure as fn(),
-            ),
-            (
-                "retiring_owner_cancels_the_active_local_tail",
-                retiring_owner_cancels_the_active_local_tail as fn(),
-            ),
-            (
-                "drive_frame_runs_post_frame_callbacks_after_the_pipeline",
-                drive_frame_runs_post_frame_callbacks_after_the_pipeline as fn(),
-            ),
-            (
-                "a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks",
-                a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks as fn(),
-            ),
-            (
-                "a_frame_after_a_panicking_frame_starts_cleanly",
-                a_frame_after_a_panicking_frame_starts_cleanly as fn(),
-            ),
-        ],
-    );
-}
-
 /// A callback registered while a retained segment waits to resume (suspended or
 /// servicing) joins the successor segment, which resuming does not complete: the
 /// registration asks for that successor itself.
 ///
 /// Fails when such a registration, in either retained phase, asks for nothing,
 /// so the callback waits past the resumed segment for a frame nothing asks for.
+#[test]
 fn a_registration_while_a_segment_is_retained_asks_for_its_successor() {
     /// Puts a running segment into one of the phases that retain it.
     type Retain = fn(

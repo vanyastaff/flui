@@ -217,6 +217,7 @@ fn a_real_animation_reaches_the_profiler_with_its_work() {
     }
 }
 
+#[test]
 fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
     use flui_sdk::animation::{Animation, AnimationController};
     use std::{cell::RefCell, rc::Rc};
@@ -267,6 +268,7 @@ fn a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame() {
     });
 }
 
+#[test]
 fn a_runtime_driven_fade_reaches_the_profiler() {
     use flui_sdk::animation::{Animation, AnimationController, Vsync};
     use flui_sdk::rendering::BoxConstraints;
@@ -306,6 +308,7 @@ fn a_runtime_driven_fade_reaches_the_profiler() {
     });
 }
 
+#[test]
 fn zero_history_capacity_keeps_counters_without_frames() {
     let capture = Capture::new();
     let profiler = Profiler::over(
@@ -332,6 +335,7 @@ fn zero_history_capacity_keeps_counters_without_frames() {
     assert_eq!(profiler.jank_percentage(), 100.0);
 }
 
+#[test]
 fn retained_rendering_spans_cannot_charge_a_later_frame() {
     use flui_sdk::foundation::sync::CrossThreadMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -407,6 +411,7 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
     });
 }
 
+#[test]
 fn application_frame_names_do_not_hide_real_animation_work() {
     use flui_sdk::animation::{Animation, AnimationController};
 
@@ -448,6 +453,7 @@ fn application_frame_names_do_not_hide_real_animation_work() {
     });
 }
 
+#[test]
 fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
     use flui_sdk::animation::{Animation, AnimationController, Curve};
     use std::{
@@ -520,6 +526,7 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
     });
 }
 
+#[test]
 fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     use flui_sdk::animation::{Animation, AnimationController, Curve};
     use flui_sdk::foundation::Listenable;
@@ -646,6 +653,7 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     });
 }
 
+#[test]
 fn animation_phase_names_and_inclusive_extents_are_respected() {
     fn phase_span(phase: Phase) -> tracing::Span {
         match phase {
@@ -701,6 +709,7 @@ fn animation_phase_names_and_inclusive_extents_are_respected() {
 }
 
 #[cfg(feature = "timeline")]
+#[test]
 fn a_guard_before_clear_cannot_update_a_new_event() {
     use flui_devtools::Timeline;
     let timeline = Timeline::new();
@@ -721,6 +730,7 @@ fn a_guard_before_clear_cannot_update_a_new_event() {
 }
 
 #[cfg(feature = "timeline")]
+#[test]
 fn a_guard_after_clear_updates_its_own_event() {
     use flui_devtools::Timeline;
     let timeline = Timeline::new();
@@ -736,6 +746,7 @@ fn a_guard_after_clear_updates_its_own_event() {
 }
 
 #[cfg(feature = "timeline")]
+#[test]
 fn completed_event_duration_preserves_large_values() {
     use flui_devtools::Timeline;
     let timeline = Timeline::new();
@@ -791,95 +802,19 @@ fn isolated_reentrant_name(kind: &str) {
 }
 
 #[cfg(feature = "timeline")]
+#[test]
 fn guard_name_conversion_can_reenter_the_timeline() {
     isolated_reentrant_name("guard");
 }
 #[cfg(feature = "timeline")]
+#[test]
 fn instant_name_conversion_can_reenter_the_timeline() {
     isolated_reentrant_name("instant");
 }
 #[cfg(feature = "timeline")]
+#[test]
 fn completed_name_conversion_can_reenter_the_timeline() {
     isolated_reentrant_name("completed");
-}
-
-#[test]
-fn developer_history_respects_capacity_and_clear() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "retained_rendering_spans",
-            retained_rendering_spans_cannot_charge_a_later_frame,
-        ),
-        (
-            "closed_sampling_span_in_same_frame",
-            a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame,
-        ),
-        (
-            "zero_capacity",
-            zero_history_capacity_keeps_counters_without_frames,
-        ),
-        (
-            "nested_runtime_animation",
-            a_nested_runtime_cannot_blend_its_animation_into_the_owning_frame,
-        ),
-        (
-            "runtime_fade_animation",
-            a_runtime_driven_fade_reaches_the_profiler,
-        ),
-        (
-            "animation_phase_contract",
-            animation_phase_names_and_inclusive_extents_are_respected,
-        ),
-        (
-            "application_frame_name",
-            application_frame_names_do_not_hide_real_animation_work,
-        ),
-        (
-            "retained_sampling_span",
-            retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame,
-        ),
-        #[cfg(feature = "timeline")]
-        (
-            "partitioned_real_frame",
-            a_real_runtime_frame_is_partitioned_and_exported,
-        ),
-        #[cfg(feature = "timeline")]
-        (
-            "stale_guard",
-            a_guard_before_clear_cannot_update_a_new_event,
-        ),
-        #[cfg(feature = "timeline")]
-        ("fresh_guard", a_guard_after_clear_updates_its_own_event),
-        #[cfg(feature = "timeline")]
-        (
-            "large_duration",
-            completed_event_duration_preserves_large_values,
-        ),
-        #[cfg(feature = "timeline")]
-        (
-            "reentrant_guard_name",
-            guard_name_conversion_can_reenter_the_timeline,
-        ),
-        #[cfg(feature = "timeline")]
-        (
-            "reentrant_instant_name",
-            instant_name_conversion_can_reenter_the_timeline,
-        ),
-        #[cfg(feature = "timeline")]
-        (
-            "reentrant_completed_name",
-            completed_name_conversion_can_reenter_the_timeline,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        // The child a case starts runs that case alone.
-        let row = || flui_foundation::testing::child::part(name, case);
-        if flui_foundation::panic::catch(row).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "failed cases: {failures:?}");
 }
 
 /// The framework half of the jank line: the runtime sets the scheduler's
@@ -937,6 +872,7 @@ fn a_real_frame_is_judged_against_the_period_its_scheduler_reports() {
 /// Fails when the runtime stops recording `runtime` on the `frame` span or stops opening the
 /// `presentation` span, because every span would then fall into the unknown partition.
 #[cfg(feature = "timeline")]
+#[test]
 fn a_real_runtime_frame_is_partitioned_and_exported() {
     use flui_devtools::{Timeline, TimelineEventKind};
     use flui_sdk::animation::Vsync;

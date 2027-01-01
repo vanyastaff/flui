@@ -24,6 +24,7 @@ impl Drop for Destroyed {
 }
 
 /// A queued call runs after the borrow ends and sees the committed state.
+#[test]
 fn a_queued_call_sees_the_committed_state_unborrowed() {
     let cell = Rc::new(RefCell::new(0_u32));
     let seen = Rc::new(Cell::new(None));
@@ -39,6 +40,7 @@ fn a_queued_call_sees_the_committed_state_unborrowed() {
 
 /// A queued call may commit on the same cell; its own queue runs before the
 /// rest of the outer one.
+#[test]
 fn a_queued_call_commits_again_depth_first() {
     let cell = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let inner = Rc::clone(&cell);
@@ -69,6 +71,7 @@ fn a_queued_call_commits_again_depth_first() {
 
 /// Every queued item runs; the first panic is the one resumed, and a
 /// released value's destructor is contained like a call.
+#[test]
 fn the_first_failure_propagates_after_every_item_ran() {
     let cell = RefCell::new(());
     let drops = Rc::new(Cell::new(0));
@@ -94,6 +97,7 @@ fn the_first_failure_propagates_after_every_item_ran() {
 /// A call that panics keeps its captures until its panic is caught; they are
 /// destroyed after it, contained, so a capture whose destructor panics too
 /// does not abort, and the call's panic is the one resumed.
+#[test]
 fn a_failing_calls_captures_are_destroyed_after_it() {
     let cell = RefCell::new(());
     let drops = Rc::new(Cell::new(0));
@@ -136,6 +140,7 @@ impl Drop for CommitsWhileUnwinding {
 /// While the thread already unwinds, a queued call's panic is discarded
 /// behind that unwind: the rest of the queue runs, the commit returns, and
 /// the unwinding failure is the one that arrives.
+#[test]
 fn a_queued_failure_during_an_unwind_is_discarded() {
     let ran = Rc::new(Cell::new(0));
     let probe = CommitsWhileUnwinding {
@@ -153,6 +158,7 @@ fn a_queued_failure_during_an_unwind_is_discarded() {
 /// A mutation that panics runs none of its calls, destroys them and its
 /// released values, still wakes its wakers, and its panic is the one
 /// resumed.
+#[test]
 fn a_failed_mutation_wakes_and_runs_no_call() {
     let cell = RefCell::new(0_u32);
     let wakes = CountingWaker::new().shared();
@@ -197,6 +203,7 @@ fn a_failed_mutation_wakes_and_runs_no_call() {
 
 /// A commit inside a mutation of the same cell is a framework defect: it
 /// panics with `BUG:`, and the cell is usable afterwards.
+#[test]
 fn a_reentrant_commit_panics_with_bug() {
     let cell = RefCell::new(0_u32);
     let failure = flui_foundation::panic::catch(|| {
@@ -213,6 +220,7 @@ fn a_reentrant_commit_panics_with_bug() {
 
 /// Inside an operation's recovery, an earlier failure stays first; a failed
 /// mutation answers `None`.
+#[test]
 fn commit_into_keeps_an_earlier_failure_first() {
     let cell = RefCell::new(0_u32);
     let ran = Rc::new(Cell::new(0));
@@ -238,6 +246,7 @@ fn commit_into_keeps_an_earlier_failure_first() {
 
 /// An obligation dropped without `discharge` is owed again; one raised
 /// during its delivery survives `discharge`.
+#[test]
 fn an_obligation_is_owed_until_discharged() {
     let owed = Cell::new(false);
     assert!(Obligation::take(&owed).is_none(), "nothing is owed");
@@ -270,6 +279,7 @@ fn an_obligation_is_owed_until_discharged() {
 struct Read;
 
 /// An answer is accepted only for the current ticket, once.
+#[test]
 fn a_ticket_matches_one_answer_to_its_request() {
     let source = TicketSource::<Read>::new();
     let older = source.issue().expect("a fresh source issues");
@@ -293,6 +303,7 @@ fn a_ticket_matches_one_answer_to_its_request() {
 }
 
 /// An exhausted source refuses permanently and keeps the current ticket.
+#[test]
 fn an_exhausted_ticket_source_refuses() {
     let source = TicketSource::<Read>::starting_after(u64::MAX - 1);
     let last = source.issue().expect("the last ticket is issued");
@@ -302,42 +313,4 @@ fn an_exhausted_ticket_source_refuses() {
         source.is_current(last),
         "a refusal keeps the current ticket"
     );
-}
-
-#[test]
-fn commit_then_call_contract() {
-    crate::run_table(&[
-        (
-            "a queued call sees the committed state",
-            a_queued_call_sees_the_committed_state_unborrowed,
-        ),
-        (
-            "a queued call commits again",
-            a_queued_call_commits_again_depth_first,
-        ),
-        (
-            "first failure after every item",
-            the_first_failure_propagates_after_every_item_ran,
-        ),
-        (
-            "a failing call's captures",
-            a_failing_calls_captures_are_destroyed_after_it,
-        ),
-        (
-            "queued failure during an unwind",
-            a_queued_failure_during_an_unwind_is_discarded,
-        ),
-        ("failed mutation", a_failed_mutation_wakes_and_runs_no_call),
-        ("re-entrant commit", a_reentrant_commit_panics_with_bug),
-        (
-            "commit into a recovery",
-            commit_into_keeps_an_earlier_failure_first,
-        ),
-        ("obligation", an_obligation_is_owed_until_discharged),
-        ("ticket", a_ticket_matches_one_answer_to_its_request),
-        (
-            "exhausted ticket source",
-            an_exhausted_ticket_source_refuses,
-        ),
-    ]);
 }

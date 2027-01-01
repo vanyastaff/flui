@@ -84,7 +84,8 @@ fn rect_of<R: std::any::Any>(t: &mut Tester) -> Rect {
 /// registration (or its `rebuild.schedule(reason)` call) — `tick()` then drains
 /// nothing, the decorator keeps rendering its first build's `focused: false`
 /// resolution, and the "after tap" assertion below fails.
-pub fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() {
+#[test]
+fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let controller = TextEditingController::new();
@@ -152,7 +153,8 @@ pub fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() 
 /// A node the field let go, the application's own, moves no work into the field: neither the node
 /// a replacement took over from nor the one an unmounted field had. A detached node tells its
 /// listeners nothing, so each is attached elsewhere in the window before it changes.
-pub fn replacing_and_unmounting_the_field_withdraws_its_node_subscription() {
+#[test]
+fn replacing_and_unmounting_the_field_withdraws_its_node_subscription() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let controller = TextEditingController::new();
@@ -263,7 +265,8 @@ pub fn replacing_and_unmounting_the_field_withdraws_its_node_subscription() {
 ///
 /// Fails if the error line is laid out inside the container: its top is
 /// then above the indicator, and the container's tap target covers it.
-pub fn error_line_sits_below_the_indicator_outside_the_tap_target() {
+#[test]
+fn error_line_sits_below_the_indicator_outside_the_tap_target() {
     let focus_node = FocusNode::with_debug_label("error-line");
     let decoration = InputDecoration {
         label_text: Some("Title".to_owned()),
@@ -333,7 +336,8 @@ pub fn error_line_sits_below_the_indicator_outside_the_tap_target() {
 /// its hint as the placeholder, its error as an invalid state and that it is
 /// required; the label and hint are not announced a second time as loose text,
 /// and the error line is a polite live region, read when it appears.
-pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
+#[test]
+fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
     use flui_testing::a11y::{Live, Role};
 
     let decoration = InputDecoration {
@@ -400,7 +404,8 @@ pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
 ///
 /// Mutation red-check: drop `.text_input(view.text_input)` where
 /// `TextField` builds its `EditableText`, and the platform keeps hearing of free text.
-pub fn the_text_input_reaches_the_platform() {
+#[test]
+fn the_text_input_reaches_the_platform() {
     use flui_material::TextFormField;
     use flui_sdk::platform::text_store::{EnterAction, TextInputOptions, TextInputPurpose};
 
@@ -446,7 +451,8 @@ pub fn the_text_input_reaches_the_platform() {
 /// `autofocus(true)` on a `TextField` and on a `TextFormField` reaches the
 /// field's own node: the field holds the focus once mounted, and without it
 /// nothing is focused.
-pub fn an_autofocus_field_takes_the_focus_on_mount() {
+#[test]
+fn an_autofocus_field_takes_the_focus_on_mount() {
     type Field = fn(Rc<FocusNode>, bool) -> flui_sdk::view::BoxedView;
     let cases: [(&str, Field); 2] = [
         ("TextField", |node, autofocus| {
@@ -490,7 +496,8 @@ pub fn an_autofocus_field_takes_the_focus_on_mount() {
 /// blue and both assertions fail.
 ///
 /// The highlight is read as the selection rectangles the frame paints.
-pub fn a_field_highlights_its_selection_in_the_theme_colours() {
+#[test]
+fn a_field_highlights_its_selection_in_the_theme_colours() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let controller = TextEditingController::with_text("hello world");
@@ -546,7 +553,8 @@ fn labelled() -> InputDecoration {
 /// `lines` reaches the field inside a `TextField` and a `TextFormField`: it
 /// stands three lines tall under its label before a character is typed, its
 /// decoration around it, grows to five and takes a break from Enter.
-pub fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
+#[test]
+fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
     use flui_material::TextFormField;
     use flui_sdk::widgets::FieldLines;
 
@@ -593,7 +601,8 @@ pub fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
 
 /// An anchor given to a `TextField` marks its text: the place that is reported stands where the
 /// field inside the decoration draws the word.
-pub fn a_text_field_anchors_its_text() {
+#[test]
+fn a_text_field_anchors_its_text() {
     use flui_sdk::widgets::{AnchoredText, TextAnchor, TextAnchorObserver};
 
     let word = TextAnchor::new();
@@ -628,7 +637,8 @@ pub fn a_text_field_anchors_its_text() {
 }
 
 /// Neither material field prints what was typed.
-pub fn no_debug_output_of_a_field_holds_what_was_typed() {
+#[test]
+fn no_debug_output_of_a_field_holds_what_was_typed() {
     use flui_material::TextFormField;
 
     let controller = TextEditingController::with_text("hunter2");

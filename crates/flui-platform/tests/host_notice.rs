@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_platform::{SessionEndAnswer, SessionEndBlockError, SessionEndRequest};
 
+#[test]
 fn an_unblocked_request_waits_for_nothing() {
     let request = SessionEndRequest::new();
     assert!(!request.is_blocked());
@@ -14,6 +15,7 @@ fn an_unblocked_request_waits_for_nothing() {
     assert_eq!(request.answer(), SessionEndAnswer::Proceed);
 }
 
+#[test]
 fn a_block_holds_until_dropped_and_names_its_reason() {
     let request = SessionEndRequest::new();
     let block = request.block("unsaved document").expect("open book");
@@ -23,12 +25,14 @@ fn a_block_holds_until_dropped_and_names_its_reason() {
     assert!(!request.is_blocked());
 }
 
+#[test]
 fn releasing_a_block_by_name_is_dropping_it() {
     let request = SessionEndRequest::new();
     request.block("x").expect("open book").release();
     assert!(!request.is_blocked());
 }
 
+#[test]
 fn blocks_on_clones_of_a_request_add_up() {
     let request = SessionEndRequest::new();
     let seen_by_another_presentation = request.clone();
@@ -46,6 +50,7 @@ fn blocks_on_clones_of_a_request_add_up() {
     assert!(!request.is_blocked());
 }
 
+#[test]
 fn answering_reports_the_blocks_and_closes_the_book() {
     let request = SessionEndRequest::new();
     let block = request.block("save").expect("open book");
@@ -71,6 +76,7 @@ fn answering_reports_the_blocks_and_closes_the_book() {
     );
 }
 
+#[test]
 fn the_last_block_runs_the_release_hook_once_after_the_answer() {
     let released = Rc::new(Cell::new(0));
     let counted = Rc::clone(&released);
@@ -84,6 +90,7 @@ fn the_last_block_runs_the_release_hook_once_after_the_answer() {
     assert_eq!(released.get(), 1);
 }
 
+#[test]
 fn a_block_dropped_before_the_answer_releases_nothing_the_platform_was_told() {
     let released = Rc::new(Cell::new(0));
     let counted = Rc::clone(&released);
@@ -97,6 +104,7 @@ fn a_block_dropped_before_the_answer_releases_nothing_the_platform_was_told() {
     assert_eq!(request.answer(), SessionEndAnswer::Proceed);
 }
 
+#[test]
 fn a_panicking_release_hook_reaches_the_releaser_with_the_block_gone() {
     let request = SessionEndRequest::new().on_release(|| panic!("the release hook fails"));
     let block = request.block("a").expect("open book");
@@ -113,6 +121,7 @@ fn a_panicking_release_hook_reaches_the_releaser_with_the_block_gone() {
     );
 }
 
+#[test]
 fn a_release_hook_that_panics_during_an_unwind_does_not_abort() {
     let request = SessionEndRequest::new().on_release(|| panic!("the release hook fails"));
     let block = request.block("a").expect("open book");
@@ -128,49 +137,4 @@ fn a_release_hook_that_panics_during_an_unwind_does_not_abort() {
         "the first failure stays the one unwinding"
     );
     assert!(!request.is_blocked());
-}
-
-#[test]
-fn session_end_request() {
-    crate::run_table(
-        "session_end_request",
-        &[
-            (
-                "an_unblocked_request_waits_for_nothing",
-                an_unblocked_request_waits_for_nothing as fn(),
-            ),
-            (
-                "a_block_holds_until_dropped_and_names_its_reason",
-                a_block_holds_until_dropped_and_names_its_reason as fn(),
-            ),
-            (
-                "releasing_a_block_by_name_is_dropping_it",
-                releasing_a_block_by_name_is_dropping_it as fn(),
-            ),
-            (
-                "blocks_on_clones_of_a_request_add_up",
-                blocks_on_clones_of_a_request_add_up as fn(),
-            ),
-            (
-                "answering_reports_the_blocks_and_closes_the_book",
-                answering_reports_the_blocks_and_closes_the_book as fn(),
-            ),
-            (
-                "the_last_block_runs_the_release_hook_once_after_the_answer",
-                the_last_block_runs_the_release_hook_once_after_the_answer as fn(),
-            ),
-            (
-                "a_block_dropped_before_the_answer_releases_nothing_the_platform_was_told",
-                a_block_dropped_before_the_answer_releases_nothing_the_platform_was_told as fn(),
-            ),
-            (
-                "a_panicking_release_hook_reaches_the_releaser_with_the_block_gone",
-                a_panicking_release_hook_reaches_the_releaser_with_the_block_gone as fn(),
-            ),
-            (
-                "a_release_hook_that_panics_during_an_unwind_does_not_abort",
-                a_release_hook_that_panics_during_an_unwind_does_not_abort as fn(),
-            ),
-        ],
-    );
 }

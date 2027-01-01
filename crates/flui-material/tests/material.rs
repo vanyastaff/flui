@@ -35,7 +35,8 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 /// bounding rectangle a sharp-cornered shape would fill.
 const CORNER_PROBE: LogicalPoint = LogicalPoint::new(2.0, 2.0);
 
-pub fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
+#[test]
+fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
     let taps = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&taps);
     let mut t = Tester::mount_in(
@@ -73,7 +74,8 @@ fn painted_color(t: &mut Tester) -> Color {
 /// A `Material` given no color paints the theme's `color_scheme.surface`
 /// and repaints with the new surface when the theme changes; one given a
 /// color keeps it under any theme.
-pub fn a_material_without_a_color_paints_the_theme_surface() {
+#[test]
+fn a_material_without_a_color_paints_the_theme_surface() {
     let recolored = {
         let mut theme = ThemeData::light();
         theme.color_scheme.surface = Color::rgb(12, 34, 56);
@@ -143,7 +145,8 @@ type Raised = (
 /// without a fill of its own.
 ///
 /// Fails against a surface whose shadow is black whatever it is given.
-pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
+#[test]
+fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
     let (scheme, themed, own) = (Color::RED, Color::GREEN, Color::BLUE);
     let plain = {
         let mut theme = ThemeData::light();
@@ -314,7 +317,8 @@ pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
 }
 
 /// A shadow in the theme's color follows a change of the theme.
-pub fn a_shadow_follows_the_theme() {
+#[test]
+fn a_shadow_follows_the_theme() {
     let theme = |shadow| {
         let mut theme = ThemeData::light();
         theme.color_scheme.shadow = shadow;

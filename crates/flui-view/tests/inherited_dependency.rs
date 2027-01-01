@@ -179,7 +179,8 @@ fn insert_built(
 //      dependents dirty
 // ============================================================================
 
-pub(crate) fn inherited_update_notifies_dependents() {
+#[test]
+fn inherited_update_notifies_dependents() {
     let (tree, owner) = create_tree_and_owner();
 
     let provider_v1 = ThemeProvider {
@@ -241,7 +242,8 @@ pub(crate) fn inherited_update_notifies_dependents() {
 // Edge: unmounted dependent is removed from the provider immediately
 // ============================================================================
 
-pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery() {
+#[test]
+fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery() {
     // `depend_on` subscribes the build's element to a provider it did not
     // find; `get` reads without subscribing. A failed rebuild keeps the
     // dependencies the last successful build recorded.
@@ -325,7 +327,8 @@ pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recove
     }
 }
 
-pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notification() {
+#[test]
+fn unmounted_dependent_is_removed_from_provider_before_next_notification() {
     let (tree, owner) = create_tree_and_owner();
 
     let provider_v1 = ThemeProvider {
@@ -389,7 +392,8 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
 
 /// A provider keeps every dependent through removals in any order, and an
 /// update wakes exactly the ones still mounted.
-pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
+#[test]
+fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
     let (tree, owner) = create_tree_and_owner();
     let provider_id = tree.borrow_mut().mount_root(
         &ThemeProvider {
@@ -476,7 +480,8 @@ impl flui_view::ViewState<TaggedDependent> for TaggedDependentState {
 /// Dependents that come after others left follow the ones that stayed: each is
 /// woken once, in registration order, and a second read in one build or a
 /// later rebuild adds no second entry.
-pub(crate) fn dependents_that_come_after_others_left_follow_the_ones_that_stayed() {
+#[test]
+fn dependents_that_come_after_others_left_follow_the_ones_that_stayed() {
     let (tree, owner) = create_tree_and_owner();
     let log = Rc::new(RefCell::new(Vec::new()));
     let builds = Rc::new(std::cell::Cell::new(0));
@@ -877,7 +882,8 @@ mod did_change_dependencies_on_inherited_update {
 /// +                }
 /// +            }
 /// ```
-pub(crate) fn a_failing_frame_request_while_a_provider_notifies_keeps_its_subtree() {
+#[test]
+fn a_failing_frame_request_while_a_provider_notifies_keeps_its_subtree() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};

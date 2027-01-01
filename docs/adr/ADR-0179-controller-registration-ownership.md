@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/ownership.rs` directly.
 - **Amended:** 2026-10-11 — independent token and topology authorities are linked by scope; driven ownership remains unchanged.
 - **Supersedes:** [ADR-0125](ADR-0125-vsync-registration-authority.md), public
   controller admission and explicit caller-managed controller removal only.
@@ -36,7 +37,7 @@ decisions do not restore caller-managed controller registration.
 The facade compiler suite rejects
 `registering_a_bare_controller_does_not_compile` and accepts `owner_callbacks`
 using `build_on` and owning disposal. It also rejects
-`driven_controller_has_no_bare_dispose`. Animation's `driven_controller_owns_its_seat_and_run` and the
+`driven_controller_has_no_bare_dispose`. Animation's `crates/flui-animation/tests/contracts/ownership.rs` and the
 mounted widget/runtime matrices exercise the public ownership path.
 `registration_identity_and_retirement` retains the private foreign, stale,
 expired and wrong-kind token cases, destruction reentry, competing retirement

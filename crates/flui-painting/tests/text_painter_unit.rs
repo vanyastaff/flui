@@ -62,10 +62,12 @@ fn word_spacing_changes_geometry(in_child: bool) {
     );
 }
 
+#[test]
 pub(crate) fn root_word_spacing_reaches_measurement_paint_and_carets() {
     word_spacing_changes_geometry(false);
 }
 
+#[test]
 pub(crate) fn span_word_spacing_reaches_measurement_paint_and_carets() {
     word_spacing_changes_geometry(true);
 }
@@ -100,12 +102,14 @@ fn feature_probe(features: Vec<FontFeature>) {
     assert_eq!(paragraph.size(), painter.size());
 }
 
+#[test]
 pub(crate) fn font_features_change_the_measured_and_painted_glyphs() {
     feature_probe(vec![FontFeature::disable(OpenTypeTag::new(*b"rlig"))]);
 }
 
 /// A tag the shaper would refuse is refused where the author builds it, so
 /// a style never carries a setting shaping drops in silence.
+#[test]
 pub(crate) fn an_invalid_open_type_tag_is_refused_when_built() {
     for tag in ["rl", "rligx", "", "r\nig", "r\u{7f}ig", "rïg"] {
         assert!(OpenTypeTag::try_new(tag).is_err(), "{tag:?} is not a tag");
@@ -148,6 +152,7 @@ fn weighted_variation_coords(
     coords
 }
 
+#[test]
 pub(crate) fn font_variations_select_the_painted_run_instance() {
     let low = variation_coords(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 100.0)]);
     let high = variation_coords(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 900.0)]);
@@ -189,6 +194,7 @@ pub(crate) fn font_variations_select_the_painted_run_instance() {
     }
 }
 
+#[test]
 pub(crate) fn invalid_font_variations_do_not_replace_valid_settings() {
     let valid = variation_coords(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 100.0)]);
     let filtered = variation_coords(vec![
@@ -205,6 +211,7 @@ pub(crate) fn invalid_font_variations_do_not_replace_valid_settings() {
     );
 }
 
+#[test]
 pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights() {
     use flui_painting::typography::{FontWeight, TextPosition};
     use flui_painting::{glyphs::FontRasterizer, glyphs::GlyphContent, glyphs::GlyphRasterizer};
@@ -499,6 +506,7 @@ fn text_ctx() -> flui_painting::TextContext {
 /// previous layout, and lays it out exactly as a painter that never held the
 /// longer text does: a paragraph wrapped over several lines, then replaced
 /// by one short word, keeps no line, glyph or span of the first.
+#[test]
 pub(crate) fn a_reshaped_painter_keeps_nothing_of_its_previous_text() {
     let fonts = FontCollection::new();
     let mut context = TextContext::new(&fonts);
@@ -539,6 +547,7 @@ pub(crate) fn a_reshaped_painter_keeps_nothing_of_its_previous_text() {
 /// whatever width and line count it was laid out under: a paragraph wrapped
 /// narrow and cut to one line without an ellipsis answers what a painter
 /// never laid out answers. The layout reads them from its own shaping.
+#[test]
 pub(crate) fn a_truncated_layout_caches_the_authored_intrinsic_widths() {
     let painter = || {
         TextPainter::new()
@@ -582,6 +591,7 @@ pub(crate) fn a_truncated_layout_caches_the_authored_intrinsic_widths() {
 /// root property that shapes the line counts, not only the font size the
 /// painter passes separately: a line height and a family (the probe face,
 /// whose line metrics are not Roboto's) each change the empty line too.
+#[test]
 pub(crate) fn an_empty_paragraph_measures_a_line_of_its_style() {
     use flui_painting::typography::TextBaseline;
     use flui_painting::typography::{FontWeight, TextStyle};
@@ -668,6 +678,7 @@ pub(crate) mod parley_measurement {
     /// probe width through the UI runtime whose collection holds the face, the
     /// fallback width through one that does not, and on the first exactly
     /// what that context shapes the paragraph to.
+    #[test]
     pub(crate) fn measurement_follows_the_context_it_is_given() {
         let with_probe = FontCollection::new();
         with_probe
@@ -726,6 +737,7 @@ pub(crate) mod parley_measurement {
     /// Parley starts each line with the root's box (CSS's strut). A root
     /// three times the span's size, in another family, leaves the line the
     /// probe's 1.2 em, as does no root style at all.
+    #[test]
     pub(crate) fn a_root_style_no_span_uses_adds_no_line_height() {
         let with_probe = FontCollection::new();
         with_probe
@@ -767,6 +779,7 @@ pub(crate) mod parley_measurement {
     /// The intrinsic widths a layout cached answer only for the context that
     /// laid out: asked through a context over another collection, or after
     /// a face was registered on the same one, the painter measures again.
+    #[test]
     pub(crate) fn intrinsic_widths_follow_the_context_they_are_asked_through() {
         let with_probe = FontCollection::new();
         with_probe
@@ -828,6 +841,7 @@ pub(crate) mod parley_measurement {
 
     /// A face registered on the collection after the painter measured makes
     /// the next layout measure again under the same constraints.
+    #[test]
     pub(crate) fn a_registration_on_the_collection_invalidates_the_painter_cache() {
         let fonts = FontCollection::new();
         let mut context = TextContext::new(&fonts);

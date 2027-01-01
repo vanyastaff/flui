@@ -70,6 +70,7 @@ fn keep(context: &mut TextContext, spec: &ParagraphSpec<'_>) {
 
 /// The first two layouts shape; the third shares the kept layout, which
 /// measures what the shaped one did, after another paragraph came between.
+#[test]
 pub(crate) fn a_paragraph_laid_out_a_third_time_is_not_shaped() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
@@ -100,6 +101,7 @@ pub(crate) fn a_paragraph_laid_out_a_third_time_is_not_shaped() {
 
 /// A layout seen once is not kept: a paragraph that comes back only after
 /// more distinct ones than the context remembers is shaped every time.
+#[test]
 pub(crate) fn a_paragraph_seen_once_is_not_kept() {
     let mut context = TextContext::new(&fonts());
     bound_shape_cache(&mut context, 128, usize::MAX, 64);
@@ -121,6 +123,7 @@ pub(crate) fn a_paragraph_seen_once_is_not_kept() {
 /// A kept text is shaped again only for a field of the spec that says what its glyphs are.
 /// For one that ends its lines, places them or paints them the kept shaping is laid out,
 /// as a text shaped for that spec is.
+#[test]
 pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
     let fonts = fonts();
     let mut context = TextContext::new(&fonts);
@@ -191,6 +194,7 @@ pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
 /// The greatest height of its box is part of what a kept paragraph is found by where the paragraph
 /// reads it, a text of several lines an ellipsis cuts, and nowhere else: painters of it in boxes
 /// of any height then paint the glyphs the first one built.
+#[test]
 pub(crate) fn a_height_keys_only_a_paragraph_that_reads_it() {
     for (name, overflow, max_lines, reads) in [
         ("visible", TextOverflow::Visible, None, false),
@@ -224,6 +228,7 @@ pub(crate) fn a_height_keys_only_a_paragraph_that_reads_it() {
 
 /// A text shaped twice is kept whatever boxes it was laid out in, and is shaped for none
 /// after them.
+#[test]
 pub(crate) fn a_text_is_kept_the_second_time_it_is_shaped_in_any_box() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
@@ -236,6 +241,7 @@ pub(crate) fn a_text_is_kept_the_second_time_it_is_shaped_in_any_box() {
 
 /// A kept text laid out in any box and by any rules lays out what it does where it is shaped
 /// for them, and so do the layouts of it that are kept after the first.
+#[test]
 pub(crate) fn a_kept_text_lays_out_what_one_shaped_for_its_box_does() {
     type Rules = fn(TextPainter) -> TextPainter;
     let rules: [(&str, Rules); 9] = [
@@ -317,6 +323,7 @@ pub(crate) fn a_kept_text_lays_out_what_one_shaped_for_its_box_does() {
 
 /// Where the lines of a kept text may end was read without what an ellipsis hides: a layout
 /// that cuts the same text reads it again, and is cut at every width as one shaped for it.
+#[test]
 pub(crate) fn a_text_cut_from_a_kept_one_is_cut_right_at_every_width() {
     let fonts = fonts();
     let mut context = TextContext::new(&fonts);
@@ -358,6 +365,7 @@ pub(crate) fn a_text_cut_from_a_kept_one_is_cut_right_at_every_width() {
 
 /// A face registered on the collection may shape the same text in another
 /// face: the kept paragraphs are dropped and the next layout shapes.
+#[test]
 pub(crate) fn a_registered_face_drops_the_kept_paragraphs() {
     let fonts = fonts();
     let mut context = TextContext::new(&fonts);
@@ -381,6 +389,7 @@ pub(crate) fn a_registered_face_drops_the_kept_paragraphs() {
 
 /// Memory pressure drops the kept paragraphs with the other rebuildable
 /// buffers.
+#[test]
 pub(crate) fn reclaim_drops_the_kept_paragraphs() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
@@ -400,6 +409,7 @@ pub(crate) fn reclaim_drops_the_kept_paragraphs() {
 }
 
 /// A paragraph past the size an entry may have is shaped every time.
+#[test]
 pub(crate) fn a_long_paragraph_is_not_kept() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(&TEXT.repeat(40));
@@ -415,6 +425,7 @@ pub(crate) fn a_long_paragraph_is_not_kept() {
 /// The painting a kept paragraph remembers counts toward the size an entry
 /// may have: 600 characters lay out within it, and their glyphs painted take
 /// them past it, so they are shaped every time.
+#[test]
 pub(crate) fn a_paragraph_whose_painting_passes_the_entry_size_is_not_kept() {
     let mut context = TextContext::new(&fonts());
     let text = TEXT.chars().cycle().take(600).collect::<String>();
@@ -430,6 +441,7 @@ pub(crate) fn a_paragraph_whose_painting_passes_the_entry_size_is_not_kept() {
 
 /// Past the count the context keeps, the paragraph kept longest ago that was not found since leaves
 /// first, and the one used since stays.
+#[test]
 pub(crate) fn the_least_recently_used_paragraph_leaves_first() {
     let mut context = TextContext::new(&fonts());
     bound_shape_cache(&mut context, 128, usize::MAX, 64);
@@ -462,6 +474,7 @@ pub(crate) fn the_least_recently_used_paragraph_leaves_first() {
 
 /// A context that has shaped nothing counts no shaping, and its first layout
 /// counts one.
+#[test]
 pub(crate) fn a_fresh_context_counts_its_first_shaping() {
     let mut context = TextContext::new(&fonts());
     assert_eq!(text_context_shapings(&context), 0, "nothing shaped yet");
@@ -476,6 +489,7 @@ pub(crate) fn a_fresh_context_counts_its_first_shaping() {
 
 /// Two paragraphs laid out in turn, a label toggling between two strings,
 /// are both kept and both shared from their third layout on.
+#[test]
 pub(crate) fn two_paragraphs_in_turn_are_both_kept() {
     let mut context = TextContext::new(&fonts());
     let first = plain("label 1");
@@ -496,6 +510,7 @@ pub(crate) fn two_paragraphs_in_turn_are_both_kept() {
 
 /// A kept paragraph whose lines were cut at an ellipsis is shared with the
 /// cut: it measures and reports truncation as the shaped one did.
+#[test]
 pub(crate) fn a_kept_ellipsized_paragraph_stays_truncated() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
@@ -518,6 +533,7 @@ pub(crate) fn a_kept_ellipsized_paragraph_stays_truncated() {
 /// The bytes bound evicts before the count does: paragraphs of a few
 /// hundred characters fill it with far fewer than 128 entries, and the
 /// first of them leaves. Each is small enough to be kept on its own.
+#[test]
 pub(crate) fn the_bytes_bound_evicts_before_the_count() {
     let mut context = TextContext::new(&fonts());
     bound_shape_cache(&mut context, 128, 512 * 1024, 64);
@@ -552,6 +568,7 @@ pub(crate) fn the_bytes_bound_evicts_before_the_count() {
 /// A painter laid out again after its text changed builds into the layout it
 /// replaces: the second layout allocates less than the first did on the
 /// same, already warm, context.
+#[test]
 pub(crate) fn a_relayout_builds_into_the_layout_it_replaces() {
     let mut context = TextContext::new(&fonts());
     let painter = |text: &str| {
@@ -584,6 +601,7 @@ pub(crate) fn a_relayout_builds_into_the_layout_it_replaces() {
 
 /// A paragraph that comes back after 40 others is still remembered from its
 /// first layout, and kept on its second.
+#[test]
 pub(crate) fn a_paragraph_back_after_forty_others_is_kept() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
@@ -604,6 +622,7 @@ pub(crate) fn a_paragraph_back_after_forty_others_is_kept() {
 /// A page of a thousand labels shown a second time keeps every label, and
 /// shown a third time shapes none: a page switch back to it shares the
 /// shapings of its last visit.
+#[test]
 pub(crate) fn a_page_of_labels_shown_again_is_not_shaped() {
     let mut context = TextContext::new(&fonts());
     let labels: Vec<_> = (0..1000)
@@ -639,6 +658,7 @@ fn laid_out(context: &mut TextContext, span: TextSpan) -> TextPainter {
 /// and every later painter of that paragraph paints those same glyphs
 /// instead of collecting them from the layout again; the painter before the
 /// paragraph was kept built its own.
+#[test]
 pub(crate) fn the_painters_of_a_kept_paragraph_share_its_glyphs() {
     let mut context = TextContext::new(&fonts());
     let first = laid_out(&mut context, TextSpan::new(TEXT));
@@ -668,6 +688,7 @@ pub(crate) fn the_painters_of_a_kept_paragraph_share_its_glyphs() {
 /// A colour is no part of what a kept paragraph is found by, a span's or the root's: a painter
 /// of the text in other colours shapes nothing and paints glyphs of its own, and one in the
 /// colours it was first painted in shares those.
+#[test]
 pub(crate) fn a_kept_paragraph_in_another_colour_is_painted_apart() {
     let mut context = TextContext::new(&fonts());
     let [red, green, blue] = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
@@ -709,6 +730,7 @@ pub(crate) fn a_kept_paragraph_in_another_colour_is_painted_apart() {
 
 /// A label that fits its box is one shaping and one painting in every box it fits, however many
 /// painters it has; a box too narrow for it breaks its lines, and it is kept so the second time.
+#[test]
 pub(crate) fn a_kept_label_shares_its_glyphs_in_every_box_it_fits() {
     let mut context = TextContext::new(&fonts());
     let within = |context: &mut TextContext, width| {
@@ -740,6 +762,7 @@ pub(crate) fn a_kept_label_shares_its_glyphs_in_every_box_it_fits() {
 
 /// A text is found in a box it was not laid out in by any of its kept layouts, the first of them or
 /// not, and its layouts leave one by one.
+#[test]
 pub(crate) fn a_text_is_found_while_any_of_its_layouts_is_kept() {
     let spans = plain(TEXT);
     let within = |width| spec(&spans).max_width(width);
@@ -812,6 +835,7 @@ pub(crate) fn a_text_is_found_while_any_of_its_layouts_is_kept() {
 /// A text kept both on several lines and on one is laid out in another box from the one its lines fit
 /// there, and shares its painting, whichever was kept first; so is one in two sizes, whose lines are
 /// broken again in each box and tell nothing of a narrower one.
+#[test]
 pub(crate) fn a_text_in_a_new_box_shares_the_layout_it_fits() {
     let larger = TextStyle::default().with_font_size(18.0);
     let texts = [
@@ -857,6 +881,7 @@ pub(crate) fn a_text_in_a_new_box_shares_the_layout_it_fits() {
 /// A text is kept in sixteen boxes at the most, however many it is shown in, and shaped for none of
 /// the others: where painters hold them all its layout in one more is each painter's own, and the one
 /// kept first goes for it once none holds that, after the one it was laid out from.
+#[test]
 pub(crate) fn a_text_is_kept_in_so_many_boxes() {
     const KEPT: usize = 16;
     let mut context = TextContext::new(&fonts());
@@ -910,6 +935,7 @@ pub(crate) fn a_text_is_kept_in_so_many_boxes() {
 
 /// The lines of a text are kept though painters hold it as a label in as many boxes as one is kept in:
 /// of the painters that break it the first shapes it, and none after.
+#[test]
 pub(crate) fn the_lines_of_a_label_are_kept_whoever_holds_it() {
     const KEPT: usize = 16;
     let mut context = TextContext::new(&fonts());
@@ -936,6 +962,7 @@ pub(crate) fn the_lines_of_a_label_are_kept_whoever_holds_it() {
 }
 
 /// A label lent to a measurement is kept in the box it is laid out in, as one never measured is.
+#[test]
 pub(crate) fn a_measured_label_is_kept_where_it_is_laid_out() {
     let mut context = TextContext::new(&fonts());
     let mut painted_in = |width: f64, is_measured: bool| {
@@ -962,6 +989,7 @@ pub(crate) fn a_measured_label_is_kept_where_it_is_laid_out() {
 
 /// What a painting holds of gradients is counted for each box a text is kept in, beside those of the
 /// key, which its boxes share.
+#[test]
 pub(crate) fn a_gradient_is_counted_in_every_box() {
     let added = |style: &TextStyle| {
         let mut context = TextContext::new(&fonts());
@@ -995,6 +1023,7 @@ pub(crate) fn a_gradient_is_counted_in_every_box() {
 /// The painting of a kept paragraph is kept in the gradients of its first painter, which may be others
 /// than the text is counted with, where they take no more; otherwise it is that painter's own, and the
 /// next to paint has its painting kept.
+#[test]
 pub(crate) fn a_painting_is_kept_in_gradients_its_text_is_counted_for() {
     let laid = |context: &mut TextContext, style: &TextStyle| {
         let filled = TextSpan::styled("not shaped again.", style.clone());
@@ -1032,6 +1061,7 @@ fn in_gradient(colors: [Color; 3]) -> TextStyle {
 
 /// A trim comes down to the bound past a page on screen, whose texts the hand goes by, and through one
 /// that was found for as long as it was shown.
+#[test]
 pub(crate) fn a_trim_comes_down_to_the_bound_past_a_page_on_screen() {
     const LABELS: usize = 200;
     let whole = bytes_of_a_page(LABELS);
@@ -1075,6 +1105,7 @@ fn bytes_of_a_page(labels: usize) -> usize {
 /// Two pages shown in turn shape nothing from their third visit, where the bound has room for one:
 /// the page shown is held by its painters and takes none of it, whether it is laid out before the
 /// other is taken away or after.
+#[test]
 pub(crate) fn pages_shown_in_turn_each_have_the_whole_bound() {
     const LABELS: usize = 200;
     let room = bytes_of_a_page(LABELS) * 5 / 4;
@@ -1106,6 +1137,7 @@ pub(crate) fn pages_shown_in_turn_each_have_the_whole_bound() {
 /// A page twice as long as the bound has room for comes back with the bound's worth of its labels
 /// each time, rather than with none; and what no painter holds is within the bound once the
 /// context trims it.
+#[test]
 pub(crate) fn a_page_past_the_bound_comes_back_with_the_bounds_worth() {
     const LABELS: usize = 400;
     let room = bytes_of_a_page(LABELS) / 2;
@@ -1135,6 +1167,7 @@ pub(crate) fn a_page_past_the_bound_comes_back_with_the_bounds_worth() {
 
 /// Two pages twice as large as the bound, shown in turn, each come back with the bound's worth of
 /// their labels at every visit: the page shown shapes the rest, whatever the other one left.
+#[test]
 pub(crate) fn pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth() {
     const LABELS: usize = 400;
     let room = bytes_of_a_page(LABELS) / 2;
@@ -1162,6 +1195,7 @@ pub(crate) fn pages_past_the_bound_shown_in_turn_each_keep_the_bounds_worth() {
 
 /// Until the context is trimmed, what no painter holds is within the bound or, where that is more,
 /// what the context kept in all when it last was.
+#[test]
 pub(crate) fn texts_measured_and_dropped_do_not_pile_up_before_a_trim() {
     const LABELS: usize = 200;
     let whole = bytes_of_a_page(LABELS);
@@ -1205,6 +1239,7 @@ pub(crate) fn texts_measured_and_dropped_do_not_pile_up_before_a_trim() {
 /// A painter whose lines moved holds the shaping it had, and the paragraph kept from it is none the
 /// more idle; so does one laid out from it in a box of its own. It lets go once it has a copy, which
 /// lines counted at the new width are placed in where something reads them.
+#[test]
 pub(crate) fn a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy() {
     type Case = (&'static str, bool, fn(TextPainter) -> TextPainter);
     let cases: [Case; 4] = [
@@ -1270,6 +1305,7 @@ pub(crate) fn a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy() {
 
 /// What a painter holds stays whatever else comes and goes: a later painter shares its glyphs.
 /// Its bytes count as idle from the time its last painter goes.
+#[test]
 pub(crate) fn a_paragraph_a_painter_holds_never_leaves() {
     let mut context = TextContext::new(&fonts());
     bound_shape_cache(&mut context, usize::MAX, 64 * 1024, 4096);
@@ -1299,6 +1335,7 @@ pub(crate) fn a_paragraph_a_painter_holds_never_leaves() {
 
 /// Where as many paragraphs are kept as may be and painters hold them all, one more is not kept,
 /// and is once some of them go.
+#[test]
 pub(crate) fn a_paragraph_past_the_count_waits_for_room() {
     let mut context = TextContext::new(&fonts());
     bound_shape_cache(&mut context, 8, usize::MAX, 64);
@@ -1315,6 +1352,7 @@ pub(crate) fn a_paragraph_past_the_count_waits_for_room() {
 
 /// Paragraphs with identical text and size that differ in font weight or
 /// alignment must hash to distinct slots instead of evicting each other.
+#[test]
 pub(crate) fn same_text_with_distinct_styles_coexists_in_shape_cache() {
     let mut context = TextContext::new(&fonts());
     let normal = TextSpan::styled(
@@ -1341,6 +1379,7 @@ pub(crate) fn same_text_with_distinct_styles_coexists_in_shape_cache() {
 
 /// An entry whose total byte size exceeds the cache byte budget must be
 /// rejected before evicting live entries already cached.
+#[test]
 pub(crate) fn oversized_offer_does_not_evict_live_entries() {
     let mut context = TextContext::new(&fonts());
     // Tight byte cap: fits a short word, rejects a long paragraph.
@@ -1378,6 +1417,7 @@ fn cut(context: &mut TextContext, row: usize, width: f64) -> TextPainter {
 
 /// The paragraphs a cut text is kept as in several boxes share its shaping, which is counted once, and
 /// is in use while any of them is shown.
+#[test]
 pub(crate) fn a_shaping_kept_in_several_boxes_is_counted_once() {
     const WIDTHS: [f64; 4] = [200.0, 110.0, 130.0, 90.0];
     let mut context = TextContext::new(&fonts());
@@ -1417,6 +1457,7 @@ pub(crate) fn a_shaping_kept_in_several_boxes_is_counted_once() {
 
 /// A trim takes what is over the bound and little more, also where the texts share their shapings
 /// from box to box.
+#[test]
 pub(crate) fn a_trim_takes_no_more_of_shared_shapings_than_it_has_to() {
     const ROWS: usize = 40;
     let shown = |context: &mut TextContext| -> Vec<TextPainter> {

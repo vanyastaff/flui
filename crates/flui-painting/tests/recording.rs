@@ -15,6 +15,7 @@ use flui_painting::{
     EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
 };
 
+#[test]
 pub(crate) fn save_restore_tracks_the_save_count() {
     let mut canvas = Canvas::new();
     assert_eq!(canvas.save_count(), 1);
@@ -40,6 +41,7 @@ pub(crate) fn save_restore_tracks_the_save_count() {
     }
 }
 
+#[test]
 pub(crate) fn shear_factors_map_the_named_axes_in_recorded_commands() {
     let list = flui_painting::testing::record(|canvas| {
         canvas.translate(10.0, 20.0);
@@ -57,6 +59,7 @@ pub(crate) fn shear_factors_map_the_named_axes_in_recorded_commands() {
 /// `Canvas::finish` wires a `debug_assert!` to catch unrestored `save()`
 /// calls; release builds finalise silently, so the row is debug-only.
 #[cfg(debug_assertions)]
+#[test]
 pub(crate) fn finish_panics_in_debug_on_unrestored_save() {
     let payload = flui_foundation::panic::catch(|| {
         let mut canvas = Canvas::new();
@@ -77,6 +80,7 @@ pub(crate) fn finish_panics_in_debug_on_unrestored_save() {
     );
 }
 
+#[test]
 pub(crate) fn isolated_append_preserves_bounds_and_scopes_the_run() {
     let rect = Rect::from_xywh(100.0, 200.0, 30.0, 40.0);
     let mut run = flui_painting::testing::record(|canvas| {
@@ -106,6 +110,7 @@ pub(crate) fn isolated_append_preserves_bounds_and_scopes_the_run() {
 /// A run that only draws changes no replay state, so it is spliced as it
 /// stands; a run that clips keeps the scope that ends its clip before the
 /// next run.
+#[test]
 pub(crate) fn isolated_append_scopes_only_a_run_that_changes_replay_state() {
     let first = Rect::from_xywh(0.0, 0.0, 10.0, 10.0);
     let clip = Rect::from_xywh(20.0, 0.0, 10.0, 10.0);
@@ -143,6 +148,7 @@ pub(crate) fn isolated_append_scopes_only_a_run_that_changes_replay_state() {
 
 /// A first run of one clip becomes the list's own buffer: its scope leaves
 /// the inline command for one buffer with room for all three commands.
+#[test]
 pub(crate) fn an_isolated_first_run_of_one_command_spills_once() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
@@ -169,6 +175,7 @@ fn rect_paint(cmd: DrawCommand<'_>) -> &Arc<Paint> {
 }
 
 /// Two `draw_rect` calls with the same `Paint` value share one `Arc<Paint>`.
+#[test]
 pub(crate) fn interning_shares_arc_for_identical_paints() {
     let mut canvas = Canvas::new();
     let paint = Paint::fill(Color::RED);
@@ -187,6 +194,7 @@ pub(crate) fn interning_shares_arc_for_identical_paints() {
 /// A taken recording leaves the canvas empty at the identity transform, and
 /// the next recording shares the paint allocations of the last unless the
 /// paint holds a shader.
+#[test]
 pub(crate) fn a_taken_recording_shares_its_plain_paints_with_the_next() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::paint::Shader;
@@ -233,6 +241,7 @@ pub(crate) fn a_taken_recording_shares_its_plain_paints_with_the_next() {
 /// A canvas kept between recordings lets go of the room a recording that
 /// interned many paints or saved deeply grew, so one heavy frame does not pin
 /// its memory for every frame after it.
+#[test]
 pub(crate) fn a_taken_recording_lets_go_of_a_heavy_frames_room() {
     let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
     let mut canvas = Canvas::new();
@@ -254,6 +263,7 @@ pub(crate) fn a_taken_recording_lets_go_of_a_heavy_frames_room() {
 /// A canvas handed an emptied list records into it, so a frame recorded
 /// after the first starts with the room the earlier one grew; a canvas that
 /// has already recorded keeps its own list.
+#[test]
 pub(crate) fn a_canvas_records_into_a_buffer_it_was_handed() {
     let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
     let heavy = || {
@@ -299,6 +309,7 @@ pub(crate) fn a_canvas_records_into_a_buffer_it_was_handed() {
 /// The paints without a shader a canvas drew with stay with it: the next runs of a page draw
 /// with the same few dozen, whichever of them each run needs. A canvas that has met 64 begins
 /// again, so a colour animation does not fill it for good.
+#[test]
 pub(crate) fn a_page_of_plain_paints_is_shared_by_the_recordings_after() {
     let rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
     let mut canvas = Canvas::new();
@@ -336,6 +347,7 @@ pub(crate) fn a_page_of_plain_paints_is_shared_by_the_recordings_after() {
 
 /// A list appended to another is recorded into again, buffer by buffer: a run like the last
 /// one asks for nothing, whichever of its buffers left the list's inline room.
+#[test]
 pub(crate) fn a_run_is_recorded_into_the_buffers_of_the_one_before() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
@@ -387,6 +399,7 @@ pub(crate) fn a_run_is_recorded_into_the_buffers_of_the_one_before() {
 
 /// A run a scene keeps stands in buffers of exactly its length, and the list it was recorded in
 /// keeps its room for the next, which is given back down to the room asked for.
+#[test]
 pub(crate) fn a_kept_run_fills_its_buffers() {
     use flui_foundation::testing::heap::HeapCounts;
 
@@ -476,6 +489,7 @@ pub(crate) fn a_kept_run_fills_its_buffers() {
 }
 
 /// A finished `DisplayList` moves to another thread (the GPU hand-off) intact.
+#[test]
 pub(crate) fn a_finished_display_list_is_sendable_to_another_thread() {
     let mut canvas = Canvas::new();
     for i in 0..100 {
@@ -1014,6 +1028,7 @@ fn extents_are_finite(list: &DisplayList) -> bool {
 /// and so is every op under a non-finite transform: a draw is absent, a clip
 /// is empty, a save-layer is unbounded, the scope markers remain, the list's
 /// extents stay finite and `refused()` counts the reason (ADR-0306 §4).
+#[test]
 pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     use flui_painting::paint::ClipOp;
 
@@ -1193,6 +1208,7 @@ fn paragraph_that_panics_on_drop() -> Arc<flui_painting::ShapedParagraph> {
 /// recorded, so a destructor that panics, a command's own or the one of a scene the list
 /// keeps beside its commands, leaves an empty list with no cached extent, and what is
 /// appended to it next reports only its own (ADR-0306 §7).
+#[test]
 pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
     use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
 
@@ -1245,6 +1261,7 @@ pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
 
 /// A measure hands back a recording whose drop can run a caller's code, where the code runs,
 /// and drops every other itself. The canvas measures the next drawing either way.
+#[test]
 pub(crate) fn a_measure_hands_back_what_a_callers_code_may_drop() {
     use flui_painting::scene3d::{Camera3d, Scene3d};
 
@@ -1294,6 +1311,7 @@ pub(crate) fn a_measure_hands_back_what_a_callers_code_may_drop() {
 /// A list dropped while another stands runs no caller's code where the other holds each of its
 /// paragraphs at the same command. One shaped anew, one at another command and any scene are
 /// the list's own to drop.
+#[test]
 pub(crate) fn a_list_tells_which_paragraphs_another_holds() {
     use flui_painting::scene3d::{Camera3d, Scene3d};
 
@@ -1334,6 +1352,7 @@ pub(crate) fn a_list_tells_which_paragraphs_another_holds() {
 
 /// A canvas that measures records into the room of the drawing before, and gives back the room
 /// of a drawing far larger than a node's: one such node leaves every later pass no more.
+#[test]
 pub(crate) fn a_measuring_canvas_keeps_room_up_to_a_bound() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
@@ -1366,6 +1385,7 @@ pub(crate) fn a_measuring_canvas_keeps_room_up_to_a_bound() {
 /// out of it: the canvas says of each that only a drawing tells how far it reaches, until the
 /// next recording. How many draws there are and which box they take it answers as a canvas that
 /// draws does, so a painter may ask that.
+#[test]
 pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
     type Read = fn(&mut Canvas, &DisplayList);
     let reads: [(&str, bool, Read); 7] = [
@@ -1420,6 +1440,7 @@ pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
 ///
 /// Fails against a drawing that says a measure would have answered: the painter's node is
 /// measured again before each of its paints.
+#[test]
 pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
     let shadowed =
         TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0));
@@ -1465,6 +1486,7 @@ pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
 
 /// A buffer handed to a canvas that measured something and recorded no command leaves what it
 /// measured: the canvas takes a buffer only where it holds nothing.
+#[test]
 pub(crate) fn a_buffer_handed_to_a_measure_leaves_its_extent() {
     let mut drawn = Canvas::new();
     for _ in 0..64 {
@@ -1487,6 +1509,7 @@ pub(crate) fn a_buffer_handed_to_a_measure_leaves_its_extent() {
 /// destructor that panics leaves an empty canvas with no cached extent, an
 /// identity transform and no open save, and the canvas records again
 /// (ADR-0306 §7).
+#[test]
 pub(crate) fn a_destructor_that_panics_during_reset_leaves_the_canvas_empty() {
     use flui_foundation::geometry::Offset;
 
@@ -1533,6 +1556,7 @@ pub(crate) fn a_destructor_that_panics_during_reset_leaves_the_canvas_empty() {
 /// The ops of one run share one transform entry: a reader gets the same
 /// reference for each, the identity is one shared constant, and a moved CTM
 /// takes an entry of its own (ADR-0306 §1, §5).
+#[test]
 pub(crate) fn ops_under_one_transform_share_its_entry() {
     let paint = Paint::fill(Color::RED);
     let rect = Rect::from_xywh(0.0, 0.0, 4.0, 4.0);
@@ -1569,6 +1593,7 @@ pub(crate) fn ops_under_one_transform_share_its_entry() {
 /// Appending moves each op with the transform it was recorded under, into a
 /// receiver that already holds entries of its own, both by `append` and by
 /// `append_isolated`, and a receiver that was empty takes the run as it is.
+#[test]
 pub(crate) fn appended_commands_keep_their_transforms() {
     let paint = Paint::fill(Color::RED);
     let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
@@ -1694,6 +1719,7 @@ fn sample_paths() -> (Path, Path) {
 /// for a block: its commands, transforms and payloads keep their room
 /// through `clear`, so a repaint that draws paths, shadows, rings and path
 /// clips again allocates nothing (ADR-0333).
+#[test]
 pub(crate) fn re_recording_a_warm_list_with_payloads_allocates_nothing() {
     let (card, curve) = sample_paths();
     let mut canvas = Canvas::new();
@@ -1718,6 +1744,7 @@ pub(crate) fn re_recording_a_warm_list_with_payloads_allocates_nothing() {
 /// Ops name their payloads by id: a shadowed and filled card keeps its path
 /// once, and appending rebases the ids of the moved run, so every command
 /// of the joined list reads the payload it was recorded with.
+#[test]
 pub(crate) fn appended_payloads_follow_their_commands() {
     let (card, curve) = sample_paths();
     let record = |path: &Path| {
@@ -1891,6 +1918,7 @@ pub(crate) fn appended_payloads_follow_their_commands() {
 /// the same run reads the same alone and appended after other payloads, and
 /// a command reads the same from its list, as an owned copy and borrowed
 /// back from that copy.
+#[test]
 pub(crate) fn a_command_describes_itself_wherever_its_payload_sits() {
     let (card, curve) = sample_paths();
     let run = || {
@@ -1924,6 +1952,7 @@ pub(crate) fn a_command_describes_itself_wherever_its_payload_sits() {
 /// A paint's fingerprint takes an extended colour as it is (ADR-0470 §1): a Display
 /// P3 red reads apart from the sRGB red its bytes clip to, in a fill and in a
 /// gradient's stops, and two extended colours read apart from each other.
+#[test]
 pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
     use flui_painting::paint::Shader;
 
@@ -1977,6 +2006,7 @@ pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
 /// A list's fingerprint follows what its commands draw: the same drawing
 /// reads alike wherever the list keeps its payloads, and a change of any value
 /// a command draws with, a payload's content included, reads apart.
+#[test]
 pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
     use flui_painting::paint::{
         BlendMode, ColorFilter, ColorMatrix, GainMap, GainMapChannels, GainMapMetadata,
@@ -2167,6 +2197,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
 /// either keeps its payloads, an image by the allocation that holds its
 /// pixels, a paragraph by what was shaped. A change of any value, one command
 /// more or fewer, or the same commands in another order reads apart.
+#[test]
 pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     use flui_painting::paint::Image;
     use flui_painting::{CommandValues, DisplayList};
@@ -2483,6 +2514,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
 /// A comparison asks the heap for one block, the room its values start
 /// with, and none once that room is warm, constructed shapes included, whose
 /// curves it does not build; room shrunk to nothing is asked for again.
+#[test]
 pub(crate) fn a_comparison_allocates_only_for_the_room_its_values_take() {
     use flui_painting::{CommandValues, DisplayList};
 
@@ -2542,6 +2574,7 @@ pub(crate) fn a_comparison_allocates_only_for_the_room_its_values_take() {
 /// long text do. Lists that draw equal paragraphs of their own are compared by their values.
 ///
 /// Fails against a comparison that writes a command's values before it compares any of them.
+#[test]
 pub(crate) fn a_comparison_reads_no_paragraph_both_lists_draw() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::TextSpan;
@@ -2637,6 +2670,7 @@ impl tracing::Subscriber for InfoCounter {
 /// A recording runs on every repaint of every frame: under the default
 /// `info` filter it opens no span and reports nothing while it is balanced
 /// and finite.
+#[test]
 pub(crate) fn a_balanced_recording_is_silent_at_the_default_filter() {
     let counter = Arc::new(InfoCounter {
         spans: std::sync::atomic::AtomicU64::new(0),
@@ -2669,6 +2703,7 @@ pub(crate) fn a_balanced_recording_is_silent_at_the_default_filter() {
 /// A texture describes itself by the order a record met it among the textures it holds, not by
 /// the id its registry minted: one texture met twice reads as one, and two registries that
 /// minted other ids describe one frame alike.
+#[test]
 pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     use flui_foundation::inspect::{Fields, Inspect};
     use flui_foundation::testing::seam::{Kept, Names, Record};
@@ -2712,6 +2747,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
 /// transforms and draws. Setting the transform outright, reading it, the list or its box, and
 /// starting the canvas anew each end that until the next start, and all but the transform's and
 /// the box's are told of as a reading of the commands too.
+#[test]
 pub(crate) fn a_recording_moves_with_its_start_until_the_painter_uses_where_it_is() {
     type Use = fn(&mut Canvas);
     let uses: [(&str, bool, Use); 7] = [
@@ -2767,6 +2803,7 @@ pub(crate) fn a_recording_moves_with_its_start_until_the_painter_uses_where_it_i
 /// `-0.0` vs `+0.0` floats, shaders, and dash patterns) without quadratic pool
 /// scans, keeps distinct middle-element dashes/stops apart, and releases the
 /// auxiliary index capacity on `take_recording` / `reset`.
+#[test]
 pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders() {
     use flui_foundation::geometry::Offset;
     use flui_painting::paint::{DashPattern, Image, ImageShader, Shader, TileMode};
@@ -3224,6 +3261,7 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
 
 /// A measure adds the backgrounds and the lines beside a text's glyphs as one box where a drawing
 /// records each: the count and the box after them are a drawing's to answer, in both walks.
+#[test]
 pub(crate) fn a_count_of_what_is_beside_glyphs_is_told_of() {
     use flui_painting::{FontCollection, TextContext};
 

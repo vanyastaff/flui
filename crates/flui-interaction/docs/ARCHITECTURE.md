@@ -57,7 +57,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   contact metadata, including absent sensors. It must not borrow a future
   reading. Admission tracking and queued delivery are distinct: `Leave` ends
   future tracking without erasing already accepted boundaries or hover packets.
-  `resampler_interpolates_on_event_time_and_never_drops_terminals` pins both
+  `interpolation_does_not_publish_future_sensor_readings` and
+  `queued_leave_does_not_starve_accepted_boundaries` in
+  `tests/velocity_and_resampling.rs` pin both
   sensor provenance and terminal/hover delivery.
 - **Force recognition follows measured chronology.** Coalesced readings and the
   current reading progress pressure and motion in order; predicted readings
@@ -65,14 +67,19 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   rewrite coordinates attached to the prior measured pressure. Callback failures
   preserve the first failure while the still-current tail progresses. Exact
   contact replacement revokes the old tail, even when the pointer ID is reused.
-  `scale_and_force_press_owner_lifecycle` pins ordinary/coalesced equivalence,
+  `tests/recognizer_api/scale_force_press.rs`
+  (`force_history_preserves_thresholds_and_first_failure`,
+  `force_missing_pressure_preserves_claim_coordinates`,
+  `force_history_replacement_revokes_tail`, and their siblings) pins
+  ordinary/coalesced equivalence,
   threshold excursions, missing sensors, replacement and recovery.
 - **Scale continuity includes representable contraction.** Changing the contact
   set carries the prior factor into a newly measured baseline. The ratio retries
   product-first evaluation when quotient-first loses a nonzero result through
   intermediate underflow, as well as on overflow. A real zero span still reports
   zero; an unrepresentable final result follows the existing finite-publication
-  policy. `scale_and_force_press_owner_lifecycle` pins huge rebaselines, tiny
+  policy. `carried_scale_does_not_underflow_its_intermediate_ratio` and its siblings
+  in `tests/recognizer_api/scale_force_press.rs` pin huge rebaselines, tiny
   contractions, actual zero and fresh-contact recovery through public callbacks.
 
 - **Standalone admission differs from mounted admission.** A resampler's
@@ -83,10 +90,12 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   callers must pace `sample` or `stop`; silently losing an accepted terminal
   would leave downstream recognition active. Clones share one queue, while
   separately constructed resamplers remain independent even with equal pointer
-  IDs. `resampler_interpolates_on_event_time_and_never_drops_terminals` covers
+  IDs. `overflow_keeps_terminals_and_the_newest_move` and its siblings in
+  `tests/velocity_and_resampling.rs` cover
   repeated-contact boundary pressure, mixed moves, shared delivery and fresh
   recovery. `GestureArena::with_capacity` reserves deferred-resolution storage,
-  not contact admission; `gesture_lifecycle_matrix` admits and settles contacts
+  not contact admission; `standalone_arena_capacity_does_not_refuse_contacts` in
+  `tests/gesture_lifecycle.rs` admits and settles contacts
   beyond both that reservation and the binding's limit.
 - **Prepared output survives a failed observer.** Sampling commits source state
   into shared output batches before calling user code. Each packet is consumed
@@ -101,8 +110,11 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   already-prepared prefix before terminal callbacks, while still-queued source
   samples retain their terminal flush. A reused pointer ID owns a fresh queue;
   reentrant withdrawal cannot flush the old frozen tail into its replacement.
-  The public
-  `resampler_interpolates_on_event_time_and_never_drops_terminals` pins failed
+  `tests/velocity_and_resampling.rs`
+  (`failed_delivery_preserves_accepted_terminal_debt`,
+  `reentrant_driving_preserves_the_admitted_round`,
+  `binding_reentry_orders_motion_before_observing_input`,
+  `binding_terminal_withdrawal_cancels_prepared_contact_output`, and their siblings) pins failed
   Down delivery with Up/Cancel tails, shared and independent recovery, clear,
   reentrant Move ordering before button or pending-input observation, and
   Up/Cancel withdrawal with same-ID recovery during frame/input driving.
@@ -141,9 +153,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   Standalone drivers close after Down routing, sweep after Up (abandon on
   Cancel), drain deferred resolutions and poll deadlines when due. Holds must
   eventually release their exact entry handle, including after pointer reuse;
-  reserving capacity does not remove those obligations. The public
-  `gesture_lifecycle_matrix` covers held release and pointer reuse, while
-  `binding_input_contract_matrix` covers the contact limit, superseded
+  reserving capacity does not remove those obligations.
+  `tests/gesture_lifecycle.rs` covers held release and pointer reuse, while
+  `tests/interaction_lane.rs` covers the contact limit, superseded
   contacts, refused tails and lifecycle reset. A pressed move with no contact
   reaches the pointer router only: no target heard its Down. A mouse or pen
   with every button up hovers whatever refusal its contact carried. The
@@ -159,8 +171,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   competing failures, reentry, destruction during an unwind and surviving-lane
   recovery.
   Every target snapshot also carries terminal lane authority, including raw
-  registrations without a presentation owner. `lane_snapshot_authority_contract`
-  pins cached mouse exits after lane closure and revocation between callbacks
+  registrations without a presentation owner. `cached_mouse_exit_cannot_outlive_its_lane`
+  and `snapshotted_mouse_exits_recheck_lane_after_reentry` in `tests/lane_retirement.rs`
+  pin cached mouse exits after lane closure and revocation between callbacks
   already admitted to one round. Final framework snapshots are destroyed after
   a preserving close too. Fresh stale-handle values retire ordinarily after the
   close window returns, while rejected ownership during that window follows its
@@ -171,23 +184,26 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   scope for mounted consumers; standalone composition uses
   `InteractionLane::enter`. Nested activation decrements the lane's entry depth
   on return or unwind. An unentered, foreign-ticket or closed lane is rejected
-  before invoking its targets. `lane_capability_matrix` pins those authority
+  before invoking its targets. `lane_mints_an_owner_local_least_privilege_handle`,
+  `ui_runtime_recreation_rejects_every_old_capability` (`tests/interaction_lane.rs`)
+  and `activation_restores_exact_owner` (`tests/lane_retirement.rs`) pin those authority
   boundaries and stale capabilities after owner recreation.
 
 - **Diagnostics participate in the subsystem's ownership boundary.** Router
   mutations and ignored sampling windows release their borrow before
   tracing invokes user code. Focus commits primary/history and enters its
   notification round before diagnostics, then completes observers and accepted
-  FIFO requests before resuming the first failure. The public
-  `binding_input_contract_matrix`,
-  `resampler_interpolates_on_event_time_and_never_drops_terminals` and
-  `caught_callback_failures_leave_captures_with_their_owner` cover diagnostic
+  FIFO requests before resuming the first failure.
+  `tests/interaction_lane.rs` (`router_mutation_diagnostics_observe_committed_unborrowed_state`),
+  `tests/velocity_and_resampling.rs` and
+  `tests/focus_retention.rs` (`commit_diagnostics_preserve_focus_round_and_queued_requests`) cover diagnostic
   reentry, competing failures and subsequent healthy delivery.
 - **A router snapshot identifies a registration, independently of its callback.**
   Removing a callback removes its duplicate registrations; adding the same
   callback creates new registrations eligible for the next event. Private
-  retained identities cannot alias an outstanding snapshot. The
-  `binding_input_contract_matrix` pins pointer/global duplicates, removal,
+  retained identities cannot alias an outstanding snapshot.
+  `router_registration_reentry_keeps_fresh_work_for_the_next_event` and its siblings
+  in `tests/interaction_lane.rs` pin pointer/global duplicates, removal,
   re-admission and accepted healthy tails after failure.
 - **Cursor publication belongs to the latest physical source.** Device-local
   enter/exit rounds remain independent. Ambient refresh updates the current
@@ -198,24 +214,31 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   arrow with its actual source metadata and permits retry without probing the
   removed source. Ambient probes revalidate their exact device observation
   after user code, so stale results cannot replace a newer physical reading or
-  a re-admitted source. `mouse_tracking_ordering_and_cursor_deferral` pins these
+  a re-admitted source. `tests/mouse_tracking.rs`
+  (`ambient_refresh_preserves_the_latest_physical_cursor_owner`,
+  `ambient_probe_preserves_same_position_reentry`,
+  `ambient_probe_preserves_removed_and_readmitted_source`, and their siblings) pins these
   boundaries, same-position reentry, callback failure and healthy recovery.
 - **Checked positions do not guarantee representable derived motion.**
   TapAndDrag checks initial, incremental and measured historical displacement
   before recognition, velocity sampling or publication;
   overflow cancels the attempt rather than fabricating a clamped delta.
-  `tap_and_drag_resolves_through_the_shared_arena` covers these boundaries,
+  `tests/multi_pointer_recognizers.rs` covers these boundaries,
   cancellation failure and finite same-pointer recovery. Scale commits its
   admitted contact before calling the user clock outside its state borrow,
-  then revalidates the exact generation. `public_recognizer_extension_contracts`
-  covers clock cancellation, repeated-pointer replacement, failure and recovery.
+  then revalidates the exact generation.
+  `scale_clock_can_cancel_admission_and_preserve_reentrant_replacements` and
+  `clock_reentry_cannot_arm_a_replacement_contact` in
+  `tests/recognizer_api/contracts.rs`
+  cover clock cancellation, repeated-pointer replacement, failure and recovery.
 
 - **Render hit paths contain identities, not executable target objects.**
   Rendering protocols produce `RenderId` paths and data-only owner-lane targets;
   `InteractionLane` resolves them and `GestureBinding` retains pointer routes.
   A second target trait or generic dispatcher would duplicate this ownership
-  boundary without providing a producer. `transformed_entry_receives_local_samples_and_deltas`
-  pins dispatch through the actual lane, including local geometry.
+  boundary without providing a producer. `move_samples_are_localized` and its
+  localization siblings in `tests/mouse_tracking.rs`
+  pin dispatch through the actual lane, including local geometry.
 - **Exact root identity borrows complete pointer readings.**
   `HitTestResult::add` composes an identity for targets in root space. Resolving
   that exact matrix as an unlocalized route keeps measured and predicted
@@ -241,7 +264,10 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   unregistered target hears the contact's Up or Cancel, not its later moves
   (`unregistered_target_hears_only_its_contacts_end`); presentation close has
   its separate retirement policy. This controls logical routing and does not
-  advertise an OS capture-release operation. `explicit_pointer_capture_contract`
+  advertise an OS capture-release operation. `tests/interaction_lane.rs`
+  (`capture_keeps_the_full_implicit_down_route`,
+  `capture_selects_one_target_after_the_down_round`,
+  `capture_release_defers_exactly_one_loss_to_owner_entry`, and their siblings)
   and widget `listener_unmount_preserves_one_captured_contact_terminal` pin the
   lifecycle, failure and accepted-motion boundaries.
 - **An arrow request differs from deferring a cursor (ADR-0158).** `CursorRequest::Defer`
@@ -252,7 +278,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   arrow where its window refuses an image (`Unsupported`, or a `Platform`
   failure to make the cursor). Render objects without
   a cursor contribution and unconfigured `MouseRegion` widgets defer.
-  `explicit_arrow_cursor_wins` pins both hit-path resolution and tracker delivery.
+  `explicit_arrow_overrides_an_ancestor_cursor` and
+  `tracker_reports_the_explicit_arrow` in `tests/mouse_tracking.rs`
+  pin both hit-path resolution and tracker delivery.
 - **Hover annotations survive until every device leaves.** The tracker keeps a
   shared resolved annotation while any device remains in its region. Devices
   refresh in identity order, delivering each committed callback round before
@@ -275,15 +303,19 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   `Leave`, its device removed) exits what it hovered and is forgotten; a
   window leave keeps sources for their return. Either way the regions no
   source still hovers are released after the exits run.
-  `hover_ends_when_its_source_leaves`, `shared_region_exit_per_device`,
-  `ambient_refresh_contains_each_device` (including later-probe reentry) and
-  `released_region_destructor_reenters_tracker` pin these contracts.
+  In `tests/mouse_tracking.rs`, `pen_leave_exits_its_hover`,
+  `removed_device_exits_its_hover`, `shared_region_exits_once_per_device`,
+  `surfaces_keep_their_regions_apart_under_one_render_id`,
+  `refresh_callback_panic_reaches_every_device` and
+  `region_destructor_may_reenter_the_tracker` pin these contracts.
 - **Hover payload retirement preserves delivery and first failure (ADR-0281).**
   Queued replacement commits its newer movement before the outgoing hit path
   retires. Each entry detaches metadata before destroying it under
   containment. Frame delivery destroys metadata after an already caught
   callback failure too, while accepted sibling movements still run.
-  `binding_input_contract_matrix` pins healthy destruction, callback and
+  `tests/interaction_lane.rs` (`queued_hover_healthy_retirement`,
+  `queued_hover_competing_retirement`, `hover_callback_failure_destroys_metadata`,
+  and their siblings) pins healthy destruction, callback and
   metadata retirement competition, reentrant replacement and fresh recovery.
   A payload destructor that panics while the thread unwinds aborts, as in std.
 
@@ -301,7 +333,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   one reported, and outgoing observers are destroyed after the call in flight,
   a destructor failure contained apart from it. Handles name an id that is
   never reissued; registration refuses at the terminal value.
-  `gesture_observer_delivery_contract` pins these rows, and
+  `tests/gesture_observer.rs` pins these cases, and
   `arena_decisions_allocate_nothing_for_observation_without_observers` the
   unsubscribed budget.
 - **Focus node identities are never reissued.** The allocator admits its final nonzero identity once and then refuses every new `FocusNode` with a panic, permanently, even after that panic is caught. Wrapping would hand a retired identity, and the focus authority it names, to a new node; refusing keeps every attached node's requests and listeners intact.
@@ -312,7 +344,11 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   callbacks. The `PrimaryContact` helper refuses overlapping admission and
   gives each sequence a non-reissued `ContactId`; multi-contact recognizers use
   `ArenaMembership` independently for each pointer.
-  `public_recognizer_extension_contracts` pins overlapping admission, settings
+  `tests/recognizer_api/contracts.rs`
+  (`second_pointer_does_not_replace_the_primary_contact`,
+  `invalid_admission_remains_idle_and_settings_are_frozen`,
+  `cancellation_finishes_every_owner_before_first_panic_resumes`, and their siblings)
+  pins overlapping admission, settings
   freezing, cancellation of every owner, silent Drop and later recovery.
 - **A recognizer that recognized nothing leaves at release.**
   `PrimaryContact::finish` takes a `ContactEnd`: `Contending` stays in the
@@ -328,8 +364,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   ends the attempt (`multi_tap_needs_its_contacts_down_together`). Either release order completes once; an unrelated
   cancellation leaves the group intact, while a tracked cancellation retires
   the attempt and allows the next group. This is the policy documented in
-  [GESTURES.md](GESTURES.md), pinned by
-  `multi_contact_events_keep_independent_pointer_identity`.
+  [GESTURES.md](GESTURES.md), pinned by `tests/multi_tap.rs`
+  (`released_contacts_complete_once_in_either_order` and its siblings).
 - **One owned input vocabulary (ADR-0143).** Platform dispatch, interaction,
   runtime replay and widget callbacks share `flui-platform`'s pointer and
   keyboard types. Pointer and hardware IDs remain distinct; absent device or
@@ -353,10 +389,14 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   displacement from Down rescaled to its root-space length (`slop_travel`),
   so a tolerance does not shrink inside a zoom and an axial slop still reads
   the local axis; positions are still reported locally.
-  `tap_and_drag_resolves_through_the_shared_arena` pins each recognizer's isolated
+  `tests/multi_pointer_recognizers.rs` (`queued_out_and_back_motion_is_a_drag`,
+  `prediction_does_not_admit_drag`,
+  `coalesced_drag_start_reentry_finishes_the_old_generation`, and the per-recognizer
+  `*_measured_excursion` tests) pins each recognizer's isolated
   excursion, queued/authored history equivalence, prediction exclusion, reused-ID
   recovery and cancellation from a coalesced start callback.
-  `resampler_interpolates_on_event_time_and_never_drops_terminals` pins preservation
+  `binding_keeps_all_measured_packets_and_only_latest_predictions` in
+  `tests/velocity_and_resampling.rs` pins preservation
   of three packets' six measured readings and only the newest prediction family.
 - **Resampler delivery preserves owned history storage.** An unchanged event
   timestamp reuses its measured and predicted vectors; raising a timestamp still
@@ -374,7 +414,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
 - **Weak arena membership.** The inline-four member list stores weak identities,
   not lifetime ownership. Dead members withdraw; queued verdicts recheck
   liveness at each invocation. `gesture_arena_bench` measures empty and busy
-  admission separately. `gesture_lifecycle_matrix` pins withdrawal, generation
+  admission separately. `tests/gesture_lifecycle.rs` pins withdrawal, generation
   isolation, first-failure authority and subsequent recovery.
   The generated operation sequences in
   `arena_settles_every_member_exactly_once` assert terminal verdict uniqueness
@@ -384,8 +424,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   down, so `accept_gesture` and `reject_gesture` receive the `GestureContest`
   they settle and a member that outlives one contact compares it with its
   entry's (`PrimaryContact::tracks_contest`). Sweeping a contest ends only the
-  `Sequenced` successors that contest carried. The `gesture_lifecycle_matrix`
-  rows `a_held_earlier_contest_cannot_end_the_next_contact` and
+  `Sequenced` successors that contest carried. In `tests/gesture_lifecycle.rs`,
+  `a_held_earlier_contest_cannot_end_the_next_contact` and
   `a_swept_earlier_generation_keeps_the_next_contacts_successors` pin both.
 - **One ownership table decides a moving contact (ADR-0208).** Drag, multi-drag,
   tap-and-drag and scale admit with a `MotionRole` (axial, free, channel leaf) and claims through
@@ -421,8 +461,8 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   contact's end rejects them. Each node budgets its wait in the handle's
   settings (double-tap interval for `RequireFailure`, the authored long press
   for `Sequenced`, before floors); a path past `max_resolution_delay` for any
-  pointer kind is `CompositionError::DelayCeilingExceeded`. The
-  `gesture_lifecycle_matrix` rows
+  pointer kind is `CompositionError::DelayCeilingExceeded`. In
+  `tests/gesture_lifecycle.rs`,
   `nested_composition_waits_on_an_enclosing_preferred_branch`,
   `sequenced_hold_hands_its_won_contact_to_the_successor`,
   `sequenced_successor_fails_with_its_hold`,
@@ -469,8 +509,12 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   `SwipeGestureRecognizer` is an axial member that fires on a fling-fast
   release; `SwipeStart::FromEdge` restricts the direction, and the region
   the recognizer is attached to decides where a swipe may start, since a
-  recognizer does not know its region's size. `axis_and_transform_locks`
-  and `swipe_recognizer` (`recognizer_api`) pin them.
+  recognizer does not know its region's size.
+  `tests/recognizer_api/locks_swipe.rs`
+  (`rails_keep_a_near_axial_touch_pan_on_its_axis`,
+  `a_scale_begun_as_a_pan_keeps_its_rotation_locked`,
+  `a_fast_release_along_the_axis_swipes_towards_its_edge`, and their siblings)
+  pins them.
 - **A touchpad swipe is a gesture, a hold a signal.** A
   `PointerEvent::TouchpadSwipe` is never a scroll: the binding's
   `TouchpadSwipes` hit-tests its `Start` once and delivers every later phase
@@ -496,7 +540,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
 - **Gesture extension points are open.** External recognizers implement the same
   dyn-compatible `GestureRecognizer` and `GestureArenaMember` traits as built-ins.
   Arbitration and deadlines use one path, with no marker-trait bridge losing
-  deadline behavior. `public_recognizer_extension_contracts` drives external
+  deadline behavior. `tests/recognizer_api/contracts.rs` drives external
   implementations through the same attachment and arbitration path.
   Hit-test contracts are a separate surface.
 - **`pending_up` deferral for `on_tap_up`.** Before the fix, `handle_tap_up` fired `on_tap_up` and `on_tap` unconditionally on pointer up, even though every arena member receives Up events. The fix stores a `pending_up` until `accept_gesture` confirms arena victory; only the eventual winner fires the user callback. The same pattern was extended to per-button slots.
@@ -530,15 +574,17 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   with its verdict (`double_tap_bounce_yields_no_tap_of_its_own`). Exact 40 ms is eligible. Timeout and inter-tap distance retain
   their separate frozen-settings policy. A clock callback can retire or replace
   the contact, so the first-release snapshot commits only after checking the
-  exact contact identity again. `tap_and_drag_resolves_through_the_shared_arena`
-  pins 39/40 ms admission, both mouse and touch, a held first contact and reused-ID
-  recovery; `tap_builder_lifecycle_contract` pins cancellation and later reuse.
+  exact contact identity again. `double_tap_rejects_39ms_bounce` and
+  `double_tap_admits_exact_40ms` in `tests/multi_pointer_recognizers.rs`
+  pin 39/40 ms admission, both mouse and touch, a held first contact and reused-ID
+  recovery; `cancel_reuses_tap` and `cancel_reuses_double_tap` in
+  `tests/recognizer_api/tap_contracts.rs` pin cancellation and later reuse.
 - **Gesture settings belong to the admitted sequence.** A presentation has one
   `GestureSettingsSource` producer and supplies readonly owner-local providers.
   Authored `GestureSettings` remain fixed. New contacts observe the provider;
   active contacts, drag handoff groups, scale sessions and consecutive-tap
   candidates retain their admitted policy. Publishing a replacement invokes no
-  callback and requests no frame. `admitted_gesture_settings_contract` exercises
+  callback and requests no frame. `tests/recognizer_api/settings_admission.rs` exercises
   retained, next-contact and restored controls through gesture callbacks.
   Exact presentation geometry keeps mouse rectangles per axis; observed touch
   distances preserve authored hit-to-pan and hit-to-span ratios. A zero baseline
@@ -570,11 +616,11 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   hit testing or raw observation can admit a replacement Start for the same
   source and timestamp. A superseded Start or Update cannot invoke the cached
   actor; rejecting its claim after invocation would already mutate the newer
-  session. `binding_input_contract_matrix` covers both observation paths,
+  session. `tests/interaction_lane.rs` covers both observation paths,
   competing observation failure and subsequent Update/End recovery.
-- **Focus scope identity is explicit.** A `FocusScopeNode` owns an inner `FocusNode`, and that backing node carries a `Weak<FocusScopeNode>` owner link. This keeps enclosing-scope lookup, focused-child history, and `FocusManager::focus_next` / `focus_previous` rooted in the same tree instead of relying on a parallel manager structure. `descendants_are_focusable=false` gates descendant requests; a true-to-false transition evicts focus held by the node or its subtree while leaving the node eligible for a later explicit request. FLUI clears primary focus to `None` rather than selecting a previously focused child. A change of a node's effective `can_request_focus` (an ancestor's `descendants_are_focusable`, a scope's own `can_request_focus`, a move under another parent) is delivered to the listeners of every node whose answer it flipped, so a `Focus` widget that publishes the flag in its semantics hears it (`focus_transition_contracts`).
+- **Focus scope identity is explicit.** A `FocusScopeNode` owns an inner `FocusNode`, and that backing node carries a `Weak<FocusScopeNode>` owner link. This keeps enclosing-scope lookup, focused-child history, and `FocusManager::focus_next` / `focus_previous` rooted in the same tree instead of relying on a parallel manager structure. `descendants_are_focusable=false` gates descendant requests; a true-to-false transition evicts focus held by the node or its subtree while leaving the node eligible for a later explicit request. FLUI clears primary focus to `None` rather than selecting a previously focused child. A change of a node's effective `can_request_focus` (an ancestor's `descendants_are_focusable`, a scope's own `can_request_focus`, a move under another parent) is delivered to the listeners of every node whose answer it flipped, so a `Focus` widget that publishes the flag in its semantics hears it (`tests/focus_keys.rs`).
 - **`gesture`'s `lsq_solver` is crate-internal.** `VelocityTracker` is its only user; the resampler interpolates linearly and does not fit a polynomial.
-- **Observability is crate-public.** `pub mod observability` exports stable `GestureEvent` spellings, component-name constants, and `pointer_event_kind`. `flui-app` configures a generic subscriber; gesture-specific devtools consumption requires its own integration. `stable_recognizer_observability_kinds_reach_the_subscriber` pins admission and dispatch fields through public recognizer calls.
+- **Observability is crate-public.** `pub mod observability` exports stable `GestureEvent` spellings, component-name constants, and `pointer_event_kind`. `flui-app` configures a generic subscriber; gesture-specific devtools consumption requires its own integration. `tests/recognizer_api/observability.rs` (`tap_reports_admission`, `tap_reports_dispatch`, and their siblings) pins admission and dispatch fields through public recognizer calls.
 - **Synchronous FIFO reentrant-focus queue vs six different reference shapes, none of them adopted as-is.** Surveyed in [`.rust-studio/specs/1040-ordered-focus-notifications/survey.md`](https://github.com/vanyastaff/flui/blob/e30ab7194d50ac1c11ffe17c59230958d2fbeecd/.rust-studio/specs/1040-ordered-focus-notifications/survey.md) (issue #1040). Six engines/frameworks solve "a focus listener changes focus again" six different ways:
   - **Flutter** (`focus_manager.dart`, `FocusManager.applyFocusChangesIfNeeded` / `_markedForFocus` / `_markNextFocus`): defers every `requestFocus`/`unfocus` to a microtask (`_markNeedsUpdate` → `scheduleMicrotask`) and collapses every request made before that microtask runs into one `_markedForFocus` slot — last request wins, and `_markNextFocus` clears the pending mark outright when a request names the already-current node. Chronological by construction and every listener sees a coherent order, at the cost of up to one frame of lag and a reentrant chain that livelocks across microtasks (still yielding frames, so it never hangs the caller). The deferral traces to flutter/flutter#9074 (2017): *"Focus notifications trigger[ed] by tree mutations are now delayed by one frame, which is necessary to handle certain complex tree mutations"* — reentrancy safety is a side effect of that motive, not the reason it was built.
   - **Jetpack Compose** (`androidx.compose.ui.focus.FocusTransactionManager`): a reentrant `requestFocus` from inside `onFocusChanged` **cancels and reverts** the in-flight transaction before starting the new one. Compose later had to add a dedicated cancellation-notification path (b/319817633, b/312524818) specifically because a silent revert left observers holding stale state — a second notification kind existing only to patch the first one's blind spot.
@@ -583,13 +629,13 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   - **Masonry/Xilem** (`masonry_core/src/passes/update.rs`, `run_update_focus_pass`): `request_focus` writes a pending `next_focused_widget` slot; the update pass commits it and delivers `FocusChanged` to the old and new widget — last-wins, applied in a pass after event handling, the same family of solutions as Flutter's.
   - **Qt** (widgets): fully synchronous nested dispatch — `setFocus` called from inside `focusInEvent` simply recurses, and `QApplication::focusChanged` fires per change with no engine-side reentrancy bound at all; the escape hatch it gives a handler is `QFocusEvent::reason()`, so code can recognize and decline to react to a focus change it caused itself. Real infinite-focus-loop reports exist in the wild for exactly this shape.
 
-  FLUI's synchronous `request_focus`/`unfocus` cannot defer admission to an unavailable microtask. `FocusManager` queues reentrant requests and revalidates them immediately before applying each FIFO entry: attached, focusable, and still owned by this manager. Each application commits state, publishes node observers, then publishes manager observers. One `PanicRecovery` round owns the whole committed run; the node and manager notification channels join its recovery scope (ADR-0287), so delivery, membership snapshots, mid-dispatch removal and listener failures are the channels', and the round's first-failure rule resumes the first caught failure once the accepted FIFO tail has drained — a competing failure does not erase delivery debt. This preserves chronological edges without recursive application or transaction rollback. The public `caught_callback_failures_leave_captures_with_their_owner` table pins node and manager origins, queued request/unfocus ordering, competing failures, observer replacement, and healthy recovery. `finish_node_replacement` participates in the same ordering, publishing a manager edge only when primary identity changes; a `replace_node` requested while a notification is in flight is refused with `FocusTreeError::NotificationInFlight` before any mutation, in every build (`nested_replacement_publishes_no_stale_edge`), so the completion always enters at depth zero. The ordering itself is pinned by `reentrant_request_during_notification_is_applied_after_and_published_in_order` in `tests/focus_keys.rs`. Terminal `close` retains its distinct policy: commit terminal state first, omit optional notifications on a close that already owes a failure, stop final node notifications after the first caught failure (the close's tombstone preserves that policy through the flag bridge from the round's failure state), and omit manager publication while an ordinary notification is in flight. The synchronous drain remains bounded to 32 committed applications per outermost call; it warns once and cancels the remaining tail (`ping_pong_listeners_are_bounded_and_warned`). The channels snapshot their membership per delivery and skip a listener removed earlier in the same dispatch, so withdrawal takes effect immediately and newly added listeners wait for a later snapshot.
+  FLUI's synchronous `request_focus`/`unfocus` cannot defer admission to an unavailable microtask. `FocusManager` queues reentrant requests and revalidates them immediately before applying each FIFO entry: attached, focusable, and still owned by this manager. Each application commits state, publishes node observers, then publishes manager observers. One `PanicRecovery` round owns the whole committed run; the node and manager notification channels join its recovery scope (ADR-0287), so delivery, membership snapshots, mid-dispatch removal and listener failures are the channels', and the round's first-failure rule resumes the first caught failure once the accepted FIFO tail has drained: a competing failure does not erase delivery debt. This preserves chronological edges without recursive application or transaction rollback. `tests/focus_retention.rs` (`bounded_focus_reentry_publishes_in_order_and_recovers`, `node_listener_reentry_publishes_each_transition_in_order`, `commit_diagnostics_preserve_focus_round_and_queued_requests`, and their siblings) pins node and manager origins, queued request/unfocus ordering, competing failures, observer replacement, and healthy recovery. `finish_node_replacement` participates in the same ordering, publishing a manager edge only when primary identity changes; a `replace_node` requested while a notification is in flight is refused with `FocusTreeError::NotificationInFlight` before any mutation, in every build (`nested_replacement_publishes_no_stale_edge`), so the completion always enters at depth zero. The ordering itself is pinned by `reentrant_request_during_notification_is_applied_after_and_published_in_order` in `tests/focus_keys.rs`. Terminal `close` retains its distinct policy: commit terminal state first, omit optional notifications on a close that already owes a failure, stop final node notifications after the first caught failure (the close's tombstone preserves that policy through the flag bridge from the round's failure state), and omit manager publication while an ordinary notification is in flight. The synchronous drain remains bounded to 32 committed applications per outermost call; it warns once and cancels the remaining tail (`ping_pong_listeners_are_bounded_and_warned`). The channels snapshot their membership per delivery and skip a listener removed earlier in the same dispatch, so withdrawal takes effect immediately and newly added listeners wait for a later snapshot.
 
-- **Committed focus notifications finish before propagating failure.** Node and manager observers join one `PanicRecovery` round across the outer request and its accepted FIFO tail (ADR-0287). Every still-registered observer in each channel snapshot runs, even after an earlier observer panics; the callbacks the channels retire (snapshots and canceled queued nodes) go through the round's retire containment and preserve the first failure. Diagnostic subscribers are contained by the same round. Reentrant registration changes affect subsequent snapshots, and a listener removed earlier in the same dispatch is skipped. The public `caught_callback_failures_leave_captures_with_their_owner` table pins node-only failures, competing manager failures, node/manager competition, self-replacement, queued requests, canceled-target retirement, diagnostic failures, and the next healthy focus operation. Terminal close notifications retain their separate stop-on-failure policy. The depth guard restores only depth: it neither cancels accepted debt nor executes user code on an unexpected unwind.
+- **Committed focus notifications finish before propagating failure.** Node and manager observers join one `PanicRecovery` round across the outer request and its accepted FIFO tail (ADR-0287). Every still-registered observer in each channel snapshot runs, even after an earlier observer panics; the callbacks the channels retire (snapshots and canceled queued nodes) go through the round's retire containment and preserve the first failure. Diagnostic subscribers are contained by the same round. Reentrant registration changes affect subsequent snapshots, and a listener removed earlier in the same dispatch is skipped. `tests/focus_retention.rs` (`commit_diagnostics_preserve_focus_round_and_queued_requests` and its observer-failure siblings) pins node-only failures, competing manager failures, node/manager competition, self-replacement, queued requests, canceled-target retirement, diagnostic failures, and the next healthy focus operation. Terminal close notifications retain their separate stop-on-failure policy. The depth guard restores only depth: it neither cancels accepted debt nor executes user code on an unexpected unwind.
 
-- **Nested focus cleanup inherits a caught observer failure.** A scoped owner-local `CloseMode` is established before subsequent observers or queued-retirement diagnostics run, and updated immediately after containment before the channels retire their callbacks. A later observer calling `close` therefore commits terminal state and destroys opaque captures under containment, discarding their failures, so the earlier saved failure stays the one reported (ADR-0281). Nested scopes restore the previous mode; a live owner's later healthy operations do not inherit a policy from a failure its caller already caught. The public `caught_callback_failures_leave_captures_with_their_owner` table pins healthy and panicking nested-close captures, the exact first observer failure, terminal state, stale requests, and repeated close.
+- **Nested focus cleanup inherits a caught observer failure.** A scoped owner-local `CloseMode` is established before subsequent observers or queued-retirement diagnostics run, and updated immediately after containment before the channels retire their callbacks. A later observer calling `close` therefore commits terminal state and destroys opaque captures under containment, discarding their failures, so the earlier saved failure stays the one reported (ADR-0281). Nested scopes restore the previous mode; a live owner's later healthy operations do not inherit a policy from a failure its caller already caught. `tests/focus_retention.rs` pins healthy and panicking nested-close captures, the exact first observer failure, terminal state, stale requests, and repeated close.
 
-- **Scoped hit-test transforms survive caught panics.** `with_paint_offset` and `with_paint_transform` restore their entry transform depth through `TransformGuard`, whether the callback returns or unwinds. Pending transform parts may have become globalized while entries were added, so rollback restores the combined depth rather than blindly popping one part. The rendering consumer `hit_test_matrix` catches a transformed descendant failure and checks the healthy sibling's emitted local coordinates. Raw pushes still require balanced pops; scopes do not authorize removing their ancestors' transforms.
+- **Scoped hit-test transforms survive caught panics.** `with_paint_offset` and `with_paint_transform` restore their entry transform depth through `TransformGuard`, whether the callback returns or unwinds. Pending transform parts may have become globalized while entries were added, so rollback restores the combined depth rather than blindly popping one part. `flui-rendering`'s `tests/hit_test_pipeline.rs` (`caught_*_scope_restores_hit_coordinates`) catches a transformed descendant failure and checks the healthy sibling's emitted local coordinates. Raw pushes still require balanced pops; scopes do not authorize removing their ancestors' transforms.
 
 ## Testing strategy
 
@@ -727,8 +773,10 @@ the raw root measurement, while `global_fling_velocity()` preserves the local
 recognizer's admitted threshold and cap. Cancellation gives zero admitted fling
 in both spaces without erasing the raw observations. Multi-drag forwards its
 actual root movement through Draggable's public update adapter.
-`drag_motion_retains_root_units_under_scale_and_rotation` and
-`draggable_reads_admission_profiles_and_retires_authored_owners` observe these
+`drag_motion_retains_root_units_under_scale_and_rotation`,
+`draggable_retains_down_profile_and_refreshes_next_contact` and
+`draggable_cancels_authored_replacement_before_stale_terminal`
+(`flui-widgets`' `tests/drag_and_drop.rs`) observe these
 differences through transformed, mounted widget consumers.
 
 `DragEndDetails::reason` reports `GestureEndReason::Completed` for pointer Up and
@@ -748,8 +796,10 @@ an admitted inverse through `Matrix4::try_inverse` before changing the stack or
 calling the descendant. Refusal publishes no descendant entries; callers can
 map `None` to a subtree miss. The callback capture is retired normally even on
 refusal; the helper introduces no callback panic containment. Successful scopes
-keep the existing combined-depth unwind guard. The public
-`hit_test_transform_admission` family covers singular, non-finite and computed
+keep the existing combined-depth unwind guard. `tests/hit_test_transform.rs`
+(`singular_paint_transform_skips_the_callback`,
+`tiny_invertible_paint_transform_maps_local_coordinates`, and their siblings)
+covers singular, non-finite and computed
 range refusals, tiny finite scales, a healthy scope after each refusal, and
 caught descendant failure after entries have globalized the transform stack.
 The row `refused_callback_retirement_failure_preserves_the_next_scope` owns a
@@ -859,9 +909,9 @@ access before applying the same retirement fence across pointer and global
 callbacks. No diagnostics run between detachment and retirement. A weak handle
 cannot upgrade during last-owner destruction; callback cleanup must accept that
 absent-owner fallback instead of trying to resurrect the retired owner.
-The public binding test
-`pointer_route_retirement_reenters_and_preserves_the_next_contact` covers normal
-capture reentry and a panic after reentry, then delivers the next contact through
+In `tests/interaction_lane.rs`, `pointer_route_capture_reentry` and
+`pointer_route_capture_panic_after_reentry` cover normal
+capture reentry and a panic after reentry, then deliver the next contact through
 `GestureBinding` to the replacement route.
 `pointer_router_competing_retirement_preserves_first_failure_and_recovery`
 uses bounded child processes for each collection-removal operation, with one or
@@ -905,18 +955,23 @@ Closed owners return `GlobalKeyRegistrationError::OwnerClosed`; identity
 exhaustion permanently returns `IdentityExhausted`, preserving older handlers.
 Healthy rejection retires incoming captures; an earlier unwind or caught focus
 observer failure selects the owner's existing preservation policy.
-`scoped_global_key_registration_contracts` covers independent owners, snapshot
+In `tests/focus_retention.rs`, `scoped_keys_withdraw_only_their_owner`,
+`scoped_keys_revoke_before_their_dispatch_turn`,
+`scoped_keys_retire_outside_borrows_and_recover` and their `scoped_keys_*` siblings
+cover independent owners, snapshot
 revocation, weak ownership, rejection, hostile retirement, reentry, competing
 observer failures and recovery. The private terminal-counter row of
 `focus_traversal_matrix` proves identities cannot be reused.
-`manager_listener_withdrawal_preserves_a_caught_failure` pins the same cleanup
+`remove_manager_listener_after_failure`, `drop_second_subscription_after_failure`
+and `clear_global_keys_after_failure` in `tests/focus_retention.rs` pin the same cleanup
 policy for an individual subscription drop and the second subscription's
 withdrawal of a caught failure.
 Nested global key dispatch inherits a focus notification's saved failure before
 invoking a callback, and keeps that scoped policy until the protected callback
 snapshot retires. Withdrawing the current registration cannot make its last
-dispatch clone run hostile captures under an ordinary cleanup policy. The
-nested-dispatch rows in `scoped_global_key_registration_contracts` pin healthy
+dispatch clone run hostile captures under an ordinary cleanup policy.
+`nested_keys_preserve_caught_focus_failure` and
+`nested_key_failure_preserves_caught_focus_failure` in `tests/focus_retention.rs` pin healthy
 and failing key callbacks, the first focus failure and subsequent delivery.
 
 Focus closure detaches the complete node tree and withdraws node properties
@@ -935,7 +990,7 @@ no guard (ADR-0281).
 
 After a caught failure, a callback, handler or policy snapshot is still
 destroyed, under containment, so its captures never outlive the manager, node
-or scope that registered them (`caught_callback_failures_leave_captures_with_their_owner`,
+or scope that registered them (`tests/focus_retention.rs`,
 ADR-0281).
 
 Closed-manager rejection uses the same ownership fence for incoming callbacks,
@@ -955,7 +1010,7 @@ key-down that is not a modifier sets it and `note_pointer_input` clears it;
 modifier alone does not count: Alt on its way to Alt+Tab, or Shift held before
 a click, says nothing about how the user moves focus. A modality change
 notifies the primary node's listeners under the notification-depth guard, so
-an indicator can follow it (`keyboard_focus_contracts`).
+an indicator can follow it (`tests/focus_keys.rs`).
 
 The manager also remembers the last key-down that nothing went with: no
 modifier held, and since then no other key, pointer button or gesture, wheel or loss of the
@@ -999,7 +1054,8 @@ unit, and landing on a unit (by Tab, an arrow, `set_first_focus` or a deferred f
 focus) asks its entry. The entry is user code run with no borrow held; a
 target outside the unit, a `Pending` or `Unit` answer, or a panic lands on the
 unit itself, and the panic propagates after focus has moved
-(`traversal_unit_contracts`). The focusable list of `flui-widgets`
+(`unit_is_one_tab_stop`, `panicking_entry_focuses_the_unit`, and their siblings
+in `tests/focus_keys.rs`). The focusable list of `flui-widgets`
 (`scroll/list_focus.rs`, behind `ListView::focusable`, `GridView::focusable` and
 `FocusableSliver`) registers one for each list node.
 
@@ -1025,7 +1081,8 @@ node's place is gone by the time the removal is seen. Any committed
 transition clears the marker, so an explicit request replaces the successor,
 and key dispatch and traversal settle before they read the primary. The runtime calls it once
 per frame after build and layout settle, before paint, so the edge lands in the
-frame that removed the node (`focus_transition_contracts`; through a mounted
+frame that removed the node (`removal_publishes_one_edge_to_the_next_candidate`
+and its removal siblings in `tests/focus_keys.rs`; through a mounted
 tree, `rebuild_with_the_same_keys_keeps_focus` and `removal_moves_focus_to_the_next_field` in `flui-widgets`).
 
 A node its widget created for itself is marked through
@@ -1077,10 +1134,12 @@ session; `the_ledger_follows_the_reference` checks mixed edits and marks against
 an independent character-based model.
 
 **Tests:** the `text_input` modules' unit tests, `flui-testing`'s
-`in_memory_store_conforms_to_kit_v1`; the public
-`queued_text_store_grants_respect_gate_changes` family covers gate closure
+`in_memory_store_conforms_to_kit_v1`; in `tests/lock_gate.rs`,
+`deferred_draining_stops_when_a_grant_closes_the_gate`,
+`a_sync_request_is_refused_after_an_older_grant_closes_the_gate` and their siblings
+cover gate closure
 during deferred and direct grants, FIFO ordering, refusal and resumed progress,
-and `settling_runs_owner_code_outside_the_lock` the settle order and its
+and `settle_runs_after_each_grant_releases_its_lock` and its siblings cover the settle order and its
 failure paths.
 
 ## Text-input retirement and deferred delivery
@@ -1093,8 +1152,8 @@ lifecycle. Closure cancels its remaining tail. Detach, replacement, close,
 deferred grants and owner drop share one retirement path: it preserves the
 first failure and destroys the remaining stores and callbacks under
 containment, discarding their later failures (ADR-0281). Owner drop follows the
-same order and discards the failure it cannot propagate. The public
-`text_input_retirement_allows_reentry_and_preserves_recovery` table pins
+same order and discards the failure it cannot propagate.
+`tests/text_input_retirement.rs` pins
 replacement, owner release, custom store destructor competition, grant
 ordering, gate changes, destruction after a failed callback and under an
 unwinding owner drop, and the next operation.
@@ -1127,7 +1186,9 @@ arena's and the pointer router's authority immediately, so the rest of that
 dispatch reaches no further handler, and defers member rejection, route release
 and capture loss to the drain. Callbacks the drain runs execute with every
 service borrow released; input they dispatch is refused and a close they request
-is settled after the drain (`a_closed_binding_drains_services_after_dispatch`).
+is settled after the drain (`a_close_from_a_callback_retires_after_the_dispatch`,
+`a_drain_callback_that_dispatches_is_refused` and
+`a_drain_callback_that_closes_again_settles_once` in `tests/binding_services.rs`).
 
 ## Terminal drag ownership
 

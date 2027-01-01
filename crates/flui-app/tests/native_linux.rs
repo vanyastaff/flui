@@ -111,7 +111,8 @@ const SESSION_VARIABLES: [&str; 4] = [
 ];
 
 /// The application on a Wayland session runs on the native Wayland host.
-pub(crate) fn an_app_runs_on_the_native_wayland_host() {
+#[test]
+fn an_app_runs_on_the_native_wayland_host() {
     let Some(compositor) = Weston::start() else {
         return;
     };
@@ -146,7 +147,8 @@ pub(crate) fn an_app_runs_on_the_native_wayland_host() {
 /// until then no callback holds the window's next frame back; taken then,
 /// that frame is presented right behind the first, with no callback, and the
 /// compositor is handed two buffers for each one it would show.
-pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
+#[test]
+fn an_app_whose_window_is_never_drawn_still_quits() {
     use flui_native::testing::wayland_compositor::{Offer, ScriptedCompositor};
 
     // The compositor offers `wl_shm` alone, which a software Vulkan driver
@@ -207,7 +209,8 @@ const WARMUP_BUDGET: Duration = Duration::from_secs(90);
 /// starts once the warm-up reports it has built that order and its threads
 /// end, so it measures the application with nothing left to do; a warm-up
 /// that never reports fails the case.
-pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
+#[test]
+fn an_idle_window_draws_no_frame_and_sleeps() {
     use flui_native::testing::wayland_compositor::{
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
     };
@@ -291,7 +294,8 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
 /// -        for id in frameless {
 /// +        for id in frameless.into_iter().take(0) {
 /// ```
-pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
+#[test]
+fn a_timer_goes_on_in_a_suspended_wayland_window() {
     use flui_native::testing::wayland_compositor::{
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
     };
@@ -342,7 +346,8 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
 /// -            if raster.set_surface(dispatcher.address, available) {
 /// +            if !available && raster.set_surface(dispatcher.address, available) {
 /// ```
-pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
+#[test]
+fn a_wayland_window_hidden_and_shown_draws_again() {
     use flui_native::testing::wayland_compositor::{Offer, ScriptedCompositor};
 
     let Some(lavapipe) = lavapipe() else {
@@ -396,7 +401,8 @@ pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
 /// -            flui_native::WhenRunning::RunBeside
 /// +            flui_native::WhenRunning::HandOn
 /// ```
-pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
+#[test]
+fn a_drivers_process_runs_beside_the_running_instance() {
     // The driver agent is built into a debug build alone.
     if !cfg!(debug_assertions) {
         return;
@@ -460,7 +466,8 @@ pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
 /// -                .map(|routing| routing.refused_links(opened))
 /// +                .map(|_| flui_native::RefusedLinks::default())
 /// ```
-pub(crate) fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
+#[test]
+fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
     let (Some(server), Some(bus)) = (Xvfb::start(), SessionBus::start()) else {
         return;
     };
@@ -698,7 +705,8 @@ fn voluntary_switches(status: &str) -> Option<u64> {
 /// A thread's sleeps are read from the `voluntary_ctxt_switches` line of its
 /// status, not from the `nonvoluntary_ctxt_switches` line that ends the same
 /// way, and a status without the line reads as nothing.
-pub(crate) fn a_threads_sleeps_are_read_from_its_status() {
+#[test]
+fn a_threads_sleeps_are_read_from_its_status() {
     let status = "Name:\tflui (pipe) w\n\
                   State:\tS (sleeping)\n\
                   nonvoluntary_ctxt_switches:\t3\n\
@@ -775,7 +783,8 @@ fn lavapipe() -> Option<&'static str> {
 }
 
 /// The application on an X11 session runs on the native X11 host.
-pub(crate) fn an_app_runs_on_the_native_x11_host() {
+#[test]
+fn an_app_runs_on_the_native_x11_host() {
     let Some(server) = Xvfb::start() else {
         return;
     };

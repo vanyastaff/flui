@@ -97,6 +97,7 @@ fn fingerprint(t: &flui_layer::LayerTree) -> Vec<(&'static str, usize)> {
 /// The comparison is against a SECOND owner that never retains anything,
 /// because it paints its first frame — so any divergence is the graft's, not
 /// the scenario's.
+#[test]
 pub(crate) fn a_retained_frame_matches_what_a_full_repaint_produces() {
     const N: usize = 8;
 
@@ -138,6 +139,7 @@ pub(crate) fn a_retained_frame_matches_what_a_full_repaint_produces() {
 ///
 /// The oracle is a leaf that counts its own `paint` calls: the boundary itself does not
 /// count what the pipeline paints.
+#[test]
 pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
     use flui_foundation::Leaf;
     use flui_rendering::{
@@ -346,6 +348,7 @@ fn set_opacity(owner: &mut PipelineOwner, id: flui_foundation::RenderId, value: 
 /// Both halves are asserted and neither alone is evidence: the paint count
 /// alone passes if nothing painted at all, and the alpha alone passes on a
 /// full repaint.
+#[test]
 pub(crate) fn an_alpha_change_updates_the_layer_without_repainting_the_subtree() {
     let (mut owner, opacity_id, _sibling, painted) = mount_opacity_under_boundary(0.5);
     let mut scene = SceneHost::new();
@@ -391,6 +394,7 @@ pub(crate) fn an_alpha_change_updates_the_layer_without_repainting_the_subtree()
 /// Note this is a regression the update path can introduce and the paint path
 /// alone cannot: without an update queued, the still-queued boundary is in
 /// `dirty_set` and refuses the graft outright.
+#[test]
 pub(crate) fn a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update() {
     let painted = Arc::new(AtomicUsize::new(0));
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -509,6 +513,7 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
 /// record and no scene node of its own or of any boundary under it, whatever
 /// the pass staged for them: a patched content, a repaint, a boundary first
 /// painted in the pass, or nothing.
+#[test]
 pub(crate) fn a_boundary_removed_before_its_patch_applies_retires_every_node_under_it() {
     use OwedBeforeRemoval::{LayerUpdate, NewBoundary, RepaintInner, RepaintP, RootOnly};
     // (what the pass owes, whether `g` or only `p` is removed)
@@ -617,6 +622,7 @@ enum OwedWithoutRoot {
 /// so the window shows nothing of the root that left. When the root returns, its first frame repaints the tree with the change
 /// made while it was gone, and the scene holds the nodes a fresh owner's
 /// would.
+#[test]
 pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
     use OwedWithoutRoot::{QueuedPaint, UnappliedPatch};
     for owed in [UnappliedPatch, QueuedPaint] {
@@ -718,6 +724,7 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
 /// Removing the root takes its frame and every boundary under it out of the
 /// scene at the next frame: the scene's root slots nothing, and no node of
 /// the removed tree stays published.
+#[test]
 pub(crate) fn a_removed_root_takes_its_scene_with_it() {
     let (mut owner, _) = mount_nested_under_opacity();
     let root = owner.root_id().expect("the tree has a root");
@@ -745,6 +752,7 @@ pub(crate) fn a_removed_root_takes_its_scene_with_it() {
 /// staged nothing, so the scene still holds the frame and the boundaries the
 /// owner keeps no record of. Removing the root retires them at the next
 /// frame, and the frames after it have nothing left to retire.
+#[test]
 pub(crate) fn a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(

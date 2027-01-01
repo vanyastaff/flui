@@ -35,7 +35,8 @@ fn scroll_view_at(offset: f64, bar: SliverAppBar) -> Theme {
 /// height, with no bottom and no inset). The header lays its child out to that extent and
 /// paints all of it, as the window leaves it the room: the header's paint extent is the
 /// child's box.
-pub fn a_pinned_bar_holds_its_collapsed_height_at_deep_scroll() {
+#[test]
+fn a_pinned_bar_holds_its_collapsed_height_at_deep_scroll() {
     let bar = SliverAppBar::new()
         .title(Text::new("FLUI"))
         .expanded_height(200.0)

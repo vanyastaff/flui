@@ -14,6 +14,7 @@ fn hit_entry(target: PointerTarget) -> HitTestEntry {
     HitTestEntry::new(RenderId::new(1)).pointer_target(target)
 }
 
+#[test]
 fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event_for_id};
@@ -128,6 +129,7 @@ impl tracing::Subscriber for RouterDiagnosticRead {
     }
 }
 
+#[test]
 fn router_mutation_diagnostics_observe_committed_unborrowed_state() {
     use flui_interaction::{
         ids::PointerId,
@@ -679,84 +681,6 @@ fn a_press_probe_asked_during_its_lanes_drop_refuses() {
     );
 }
 
-#[test]
-fn explicit_pointer_capture_contract() {
-    let rows: &[(&str, fn())] = &[
-        ("implicit_route", capture_keeps_the_full_implicit_down_route),
-        (
-            "exclusive_route",
-            capture_selects_one_target_after_the_down_round,
-        ),
-        (
-            "first_claim",
-            capture_cannot_be_stolen_by_a_later_down_target,
-        ),
-        (
-            "drop_loss",
-            capture_drop_defers_exactly_one_loss_to_owner_entry,
-        ),
-        (
-            "release_loss",
-            capture_release_defers_exactly_one_loss_to_owner_entry,
-        ),
-        (
-            "native_terminal",
-            capture_native_terminal_invalidates_the_token,
-        ),
-        (
-            "reused_identity",
-            capture_old_token_cannot_cancel_a_replacement_down,
-        ),
-        (
-            "callback_release",
-            capture_release_inside_motion_defers_loss_until_next_entry,
-        ),
-        (
-            "loss_failure",
-            capture_loss_callback_failure_still_retires_contact,
-        ),
-        (
-            "competing_loss_failure",
-            capture_loss_preserves_first_failure_and_next_contact,
-        ),
-        (
-            "owner_close",
-            capture_owner_close_invalidates_retained_token,
-        ),
-        (
-            "device_removal",
-            capture_device_removal_invalidates_retained_token,
-        ),
-        (
-            "accepted_motion",
-            capture_release_delivers_accepted_motion_before_loss,
-        ),
-        (
-            "released_tail",
-            capture_released_tail_waits_for_a_fresh_down,
-        ),
-        ("wake_failure", capture_wake_failure_preserves_release_debt),
-        (
-            "wake_during_unwind",
-            capture_wake_during_unwind_preserves_the_earlier_failure,
-        ),
-        (
-            "committed_frame_release",
-            capture_release_keeps_another_pointers_committed_frame_motion,
-        ),
-        (
-            "released_device_identity",
-            capture_release_refuses_only_its_own_device_tail,
-        ),
-    ];
-    for &(name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("capture contract row `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureCase {
     Implicit,
@@ -775,49 +699,64 @@ enum CaptureCase {
     ReleasedTail,
 }
 
+#[test]
 fn capture_keeps_the_full_implicit_down_route() {
     assert_capture_route(CaptureCase::Implicit);
 }
+#[test]
 fn capture_selects_one_target_after_the_down_round() {
     assert_capture_route(CaptureCase::Exclusive);
 }
+#[test]
 fn capture_cannot_be_stolen_by_a_later_down_target() {
     assert_capture_route(CaptureCase::FirstClaim);
 }
+#[test]
 fn capture_drop_defers_exactly_one_loss_to_owner_entry() {
     assert_capture_route(CaptureCase::Drop);
 }
+#[test]
 fn capture_release_defers_exactly_one_loss_to_owner_entry() {
     assert_capture_route(CaptureCase::Release);
 }
+#[test]
 fn capture_native_terminal_invalidates_the_token() {
     assert_capture_route(CaptureCase::NativeLoss);
 }
+#[test]
 fn capture_old_token_cannot_cancel_a_replacement_down() {
     assert_capture_route(CaptureCase::ReusedId);
 }
+#[test]
 fn capture_release_inside_motion_defers_loss_until_next_entry() {
     assert_capture_route(CaptureCase::CallbackRelease);
 }
+#[test]
 fn capture_loss_callback_failure_still_retires_contact() {
     assert_capture_route(CaptureCase::LossFailure);
 }
+#[test]
 fn capture_loss_preserves_first_failure_and_next_contact() {
     assert_capture_route(CaptureCase::CompetingLossFailure);
 }
+#[test]
 fn capture_owner_close_invalidates_retained_token() {
     assert_capture_route(CaptureCase::OwnerClose);
 }
+#[test]
 fn capture_device_removal_invalidates_retained_token() {
     assert_capture_route(CaptureCase::DeviceRemoval);
 }
+#[test]
 fn capture_release_delivers_accepted_motion_before_loss() {
     assert_capture_route(CaptureCase::QueuedRelease);
 }
+#[test]
 fn capture_released_tail_waits_for_a_fresh_down() {
     assert_capture_route(CaptureCase::ReleasedTail);
 }
 
+#[test]
 fn capture_release_keeps_another_pointers_committed_frame_motion() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -889,6 +828,7 @@ fn capture_release_keeps_another_pointers_committed_frame_motion() {
     });
 }
 
+#[test]
 fn capture_release_refuses_only_its_own_device_tail() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -963,9 +903,11 @@ fn capture_release_refuses_only_its_own_device_tail() {
     });
 }
 
+#[test]
 fn capture_wake_failure_preserves_release_debt() {
     assert_capture_wake_failure(false);
 }
+#[test]
 fn capture_wake_during_unwind_preserves_the_earlier_failure() {
     assert_capture_wake_failure(true);
 }
@@ -1363,320 +1305,6 @@ fn assert_capture_route(case: CaptureCase) {
     });
 }
 
-#[test]
-fn binding_input_contract_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "router_registration_reentry",
-            router_registration_reentry_keeps_fresh_work_for_the_next_event,
-        ),
-        (
-            "router_diagnostic_reentry",
-            router_mutation_diagnostics_observe_committed_unborrowed_state,
-        ),
-        (
-            "queued_hover_healthy_retirement",
-            queued_hover_healthy_retirement,
-        ),
-        (
-            "queued_hover_failed_retirement",
-            queued_hover_failed_retirement,
-        ),
-        (
-            "queued_hover_competing_retirement",
-            queued_hover_competing_retirement,
-        ),
-        (
-            "mismatched_hover_healthy_retirement_and_reentry",
-            mismatched_hover_healthy_retirement_and_reentry,
-        ),
-        (
-            "mismatched_hover_failed_retirement_and_reentry",
-            mismatched_hover_failed_retirement_and_reentry,
-        ),
-        (
-            "mismatched_hover_competing_retirement",
-            mismatched_hover_competing_retirement,
-        ),
-        (
-            "hover_healthy_metadata_retirement",
-            hover_healthy_metadata_retirement,
-        ),
-        (
-            "hover_callback_destroys_metadata",
-            hover_callback_failure_destroys_metadata,
-        ),
-        (
-            "hover_callback_first_before_metadata_drop",
-            hover_callback_failure_stays_first_before_metadata_drop,
-        ),
-        (
-            "hover_competing_metadata_drop",
-            hover_competing_metadata_retirement_is_contained,
-        ),
-        (
-            "hover_metadata_failure_alone",
-            hover_metadata_retirement_failure_alone,
-        ),
-        (
-            "hover_metadata_failures_compete_without_body_failure",
-            hover_metadata_retirement_failures_compete_without_body_failure,
-        ),
-        (
-            "non_finite_hover_move_is_refused",
-            non_finite_hover_move_is_refused,
-        ),
-        (
-            "non_finite_contact_move_is_refused",
-            non_finite_contact_move_is_refused,
-        ),
-        (
-            "non_finite_wheel_position_is_refused",
-            non_finite_wheel_position_is_refused,
-        ),
-        (
-            "non_finite_pinch_position_is_refused",
-            non_finite_pinch_position_is_refused,
-        ),
-        (
-            "non_finite_pinch_during_contact_is_refused",
-            non_finite_pinch_during_contact_is_refused,
-        ),
-        (
-            "frame_coalescing_preserves_hardware_history",
-            frame_coalescing_preserves_hardware_history,
-        ),
-        (
-            "frame_coalesced_history_reaches_drag_velocity",
-            frame_coalesced_history_reaches_drag_velocity,
-        ),
-        (
-            "frame_coalesced_history_reaches_multi_drag_velocity",
-            frame_coalesced_history_reaches_multi_drag_velocity,
-        ),
-        (
-            "frame_coalesced_history_reaches_scale_velocity",
-            frame_coalesced_history_reaches_scale_velocity,
-        ),
-        (
-            "frame_coalesced_history_reaches_tap_drag_velocity",
-            frame_coalesced_history_reaches_tap_drag_velocity,
-        ),
-        (
-            "focus_loss_cancellation_refuses_the_contact_tail",
-            focus_loss_cancellation_refuses_the_contact_tail,
-        ),
-        (
-            "window_leave_drops_queued_hover_moves",
-            window_leave_drops_queued_hover_moves,
-        ),
-        (
-            "device_removal_preserves_a_reentrant_replacement",
-            device_removal_preserves_a_reentrant_replacement,
-        ),
-        (
-            "device_removal_preserves_replacement_after_competing_failures",
-            device_removal_preserves_replacement_after_competing_failures,
-        ),
-        (
-            "focus_loss_preserves_a_reentrant_replacement",
-            focus_loss_preserves_a_reentrant_replacement,
-        ),
-        (
-            "focus_loss_preserves_replacement_after_competing_failures",
-            focus_loss_preserves_replacement_after_competing_failures,
-        ),
-        (
-            "checked_down_refuses_non_finite_position",
-            checked_down_refuses_non_finite_position,
-        ),
-        (
-            "contact_limit_supersedes_the_oldest_contact",
-            contact_limit_supersedes_the_oldest_contact,
-        ),
-        (
-            "superseding_down_cancels_the_old_contact_once",
-            superseding_down_cancels_the_old_contact_once,
-        ),
-        (
-            "pressed_move_without_contact_reaches_only_the_router",
-            pressed_move_without_contact_reaches_only_the_router,
-        ),
-        (
-            "unregistered_target_hears_only_its_contacts_end",
-            unregistered_target_hears_only_its_contacts_end,
-        ),
-        (
-            "refused_mouse_hovers_once_its_buttons_are_up",
-            refused_mouse_hovers_once_its_buttons_are_up,
-        ),
-        (
-            "refusal_saturation_preserves_admitted_contacts_and_resets_with_lifecycle",
-            refusal_saturation_preserves_admitted_contacts_and_resets_with_lifecycle,
-        ),
-        (
-            "wheel_listener_failure_keeps_claim_delivery",
-            wheel_listener_failure_keeps_claim_delivery,
-        ),
-        (
-            "scroll_selected_failure",
-            scroll_selected_failure_keeps_lease,
-        ),
-        (
-            "scroll_competing_failure",
-            scroll_observer_failure_stays_first,
-        ),
-        (
-            "scroll_retired_target",
-            scroll_retired_target_does_not_chain,
-        ),
-        (
-            "scroll_terminal_reentry",
-            scroll_terminal_reentry_keeps_new_lease,
-        ),
-        ("scroll_claim_reentry", scroll_claim_reentry_keeps_new_lease),
-        ("scroll_focus_loss", scroll_focus_loss_releases_lease),
-        ("scroll_kind_metadata", scroll_kind_metadata_keeps_lease),
-        ("scroll_role_metadata", scroll_role_metadata_keeps_lease),
-        (
-            "native_selected_failure",
-            native_selected_failure_keeps_lease,
-        ),
-        (
-            "native_competing_failure",
-            native_observer_failure_stays_first,
-        ),
-        (
-            "native_retired_target",
-            native_retired_target_does_not_chain,
-        ),
-        (
-            "native_terminal_reentry",
-            native_terminal_reentry_keeps_new_lease,
-        ),
-        ("native_claim_reentry", native_claim_reentry_keeps_new_lease),
-        (
-            "native_staged_generation",
-            native_staged_generation_survives_geometry_and_reentry,
-        ),
-        (
-            "native_staged_retirement_failure",
-            native_staged_retirement_preserves_delivery_and_failure,
-        ),
-        (
-            "native_claim_prior_observation_failure",
-            native_claim_prior_observation_failure_destroys_captures,
-        ),
-        (
-            "native_staged_owner_cleanup",
-            native_staged_owner_cleanup_is_exact,
-        ),
-        (
-            "native_terminal_observation_failure",
-            native_terminal_observation_failure_keeps_owned_delivery,
-        ),
-        (
-            "native_close_retirement_failure",
-            native_close_preserves_retirement_ownership,
-        ),
-        (
-            "native_same_actor_terminal_reentry",
-            native_same_actor_terminal_reentry_preserves_new_generation,
-        ),
-        (
-            "native_cached_start_hit_test_reentry",
-            native_cached_start_hit_test_reentry,
-        ),
-        (
-            "native_cached_start_observer_reentry",
-            native_cached_start_observer_reentry,
-        ),
-        (
-            "native_cached_update_hit_test_reentry",
-            native_cached_update_hit_test_reentry,
-        ),
-        (
-            "native_cached_update_observer_reentry",
-            native_cached_update_observer_reentry,
-        ),
-        (
-            "native_cancellation_prior_capture_failure",
-            native_cancellation_destroys_captures_after_prior_capture_failure,
-        ),
-        ("native_focus_loss", native_focus_loss_releases_lease),
-        (
-            "native_claim_retirement",
-            native_claim_survives_capture_retirement,
-        ),
-        (
-            "native_competing_retirement",
-            native_first_failure_survives_capture_retirement,
-        ),
-        (
-            "native_repeated_start_owner",
-            native_repeated_start_keeps_selected_owner,
-        ),
-        (
-            "scroll_batch_reentry",
-            scroll_owner_batch_preserves_reentrant_admission,
-        ),
-        (
-            "scroll_device_batch_reentry",
-            scroll_device_batch_preserves_reentrant_admission,
-        ),
-        (
-            "native_focus_batch_reentry",
-            native_focus_batch_preserves_reentrant_admission,
-        ),
-        (
-            "native_device_batch_reentry",
-            native_device_batch_preserves_reentrant_admission,
-        ),
-        (
-            "scroll_first_terminal_delta",
-            scroll_first_terminal_delta_remains_deliverable,
-        ),
-        (
-            "scroll_claim_retirement",
-            scroll_claim_survives_capture_retirement,
-        ),
-        (
-            "scroll_competing_retirement",
-            scroll_first_failure_survives_capture_retirement,
-        ),
-        (
-            "wheel_first_failure_survives_claim_failure",
-            wheel_first_failure_survives_claim_failure,
-        ),
-        (
-            "pinch_listener_failure_keeps_claim_delivery",
-            pinch_listener_failure_keeps_claim_delivery,
-        ),
-        (
-            "pinch_first_failure_survives_claim_failure",
-            pinch_first_failure_survives_claim_failure,
-        ),
-        (
-            "captured_pinch_listener_failure_keeps_claim_delivery",
-            captured_pinch_listener_failure_keeps_claim_delivery,
-        ),
-        (
-            "captured_pinch_first_failure_survives_claim_failure",
-            captured_pinch_first_failure_survives_claim_failure,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(|| child::part(name, case)) {
-            failures.push(format!(
-                "{name}: {}",
-                payload.text().unwrap_or("unknown failure")
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "failed rows:\n{}", failures.join("\n"));
-}
-
 fn assert_hover_path_retirement(callback_fails: bool, failing_metadata: usize) {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -1837,24 +1465,30 @@ fn assert_hover_path_retirement(callback_fails: bool, failing_metadata: usize) {
     });
 }
 
+#[test]
 fn hover_healthy_metadata_retirement() {
     assert_hover_path_retirement(false, 0);
 }
+#[test]
 fn hover_callback_failure_destroys_metadata() {
     assert_hover_path_retirement(true, 0);
 }
+#[test]
 fn hover_callback_failure_stays_first_before_metadata_drop() {
     assert_hover_path_retirement(true, 1);
 }
+#[test]
 fn hover_competing_metadata_retirement_is_contained() {
     // Two metadata destructors that fail must not end the process.
     child::of_this_test().run(|| assert_hover_path_retirement(true, 2));
 }
 
+#[test]
 fn hover_metadata_retirement_failure_alone() {
     assert_hover_path_retirement(false, 1);
 }
 
+#[test]
 fn hover_metadata_retirement_failures_compete_without_body_failure() {
     child::of_this_test().run(|| assert_hover_path_retirement(false, 2));
 }
@@ -1988,21 +1622,27 @@ fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
     });
 }
 
+#[test]
 fn queued_hover_healthy_retirement() {
     assert_queued_hover_retirement(false, 0);
 }
+#[test]
 fn queued_hover_failed_retirement() {
     assert_queued_hover_retirement(false, 1);
 }
+#[test]
 fn queued_hover_competing_retirement() {
     child::of_this_test().run(|| assert_queued_hover_retirement(false, 2));
 }
+#[test]
 fn mismatched_hover_healthy_retirement_and_reentry() {
     assert_queued_hover_retirement(true, 0);
 }
+#[test]
 fn mismatched_hover_failed_retirement_and_reentry() {
     assert_queued_hover_retirement(true, 1);
 }
+#[test]
 fn mismatched_hover_competing_retirement() {
     child::of_this_test().run(|| assert_queued_hover_retirement(true, 2));
 }
@@ -2010,6 +1650,7 @@ fn mismatched_hover_competing_retirement() {
 /// A hover move queued for the frame, then the pointer leaves: the window,
 /// through the pointer's own `Leave`, or with its device. The frame flush
 /// delivers no hover move after the leave; with no leave it delivers one.
+#[test]
 fn window_leave_drops_queued_hover_moves() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{DeviceId, PointerEvent, PointerKind, make_move_event};
@@ -2083,6 +1724,7 @@ fn window_leave_drops_queued_hover_moves() {
 /// Focus loss cancels a contact whose pointer is still pressed: the moves and
 /// release the platform still reports for it reach no listener, and the
 /// pointer's next Down is admitted.
+#[test]
 fn focus_loss_cancellation_refuses_the_contact_tail() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -2129,18 +1771,22 @@ fn focus_loss_cancellation_refuses_the_contact_tail() {
     );
 }
 
+#[test]
 fn device_removal_preserves_a_reentrant_replacement() {
     assert_lifecycle_snapshot_preserves_replacement(true, false);
 }
 
+#[test]
 fn device_removal_preserves_replacement_after_competing_failures() {
     assert_lifecycle_snapshot_preserves_replacement(true, true);
 }
 
+#[test]
 fn focus_loss_preserves_a_reentrant_replacement() {
     assert_lifecycle_snapshot_preserves_replacement(false, false);
 }
 
+#[test]
 fn focus_loss_preserves_replacement_after_competing_failures() {
     assert_lifecycle_snapshot_preserves_replacement(false, true);
 }
@@ -2299,6 +1945,7 @@ fn assert_lifecycle_snapshot_preserves_replacement(device_removed: bool, competi
     );
 }
 
+#[test]
 fn checked_down_refuses_non_finite_position() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_down_event_for_id, make_up_event_for_id};
@@ -2458,18 +2105,23 @@ fn assert_non_finite_motion_or_signal_is_refused(input: NonFiniteInput) {
     }
 }
 
+#[test]
 fn non_finite_hover_move_is_refused() {
     assert_non_finite_motion_or_signal_is_refused(NonFiniteInput::HoverMove);
 }
+#[test]
 fn non_finite_contact_move_is_refused() {
     assert_non_finite_motion_or_signal_is_refused(NonFiniteInput::ContactMove);
 }
+#[test]
 fn non_finite_wheel_position_is_refused() {
     assert_non_finite_motion_or_signal_is_refused(NonFiniteInput::Wheel);
 }
+#[test]
 fn non_finite_pinch_position_is_refused() {
     assert_non_finite_motion_or_signal_is_refused(NonFiniteInput::Pinch);
 }
+#[test]
 fn non_finite_pinch_during_contact_is_refused() {
     assert_non_finite_motion_or_signal_is_refused(NonFiniteInput::PinchDuringContact);
 }
@@ -2536,6 +2188,7 @@ fn curved_hardware_moves() -> Vec<flui_interaction::events::PointerEvent> {
     moves
 }
 
+#[test]
 fn frame_coalescing_preserves_hardware_history() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::{
@@ -2755,18 +2408,22 @@ fn velocity_for_hardware_trace(producer: HardwareVelocityProducer, flush_each: b
     values[0]
 }
 
+#[test]
 fn frame_coalesced_history_reaches_drag_velocity() {
     assert_frame_coalesced_velocity(HardwareVelocityProducer::Drag, 2_000.0);
 }
 
+#[test]
 fn frame_coalesced_history_reaches_multi_drag_velocity() {
     assert_frame_coalesced_velocity(HardwareVelocityProducer::MultiDrag, 2_000.0);
 }
 
+#[test]
 fn frame_coalesced_history_reaches_scale_velocity() {
     assert_frame_coalesced_velocity(HardwareVelocityProducer::Scale, -20.0);
 }
 
+#[test]
 fn frame_coalesced_history_reaches_tap_drag_velocity() {
     assert_frame_coalesced_velocity(HardwareVelocityProducer::TapDrag, 2_000.0);
 }
@@ -2807,6 +2464,7 @@ fn heard(event: &flui_interaction::events::PointerEvent) -> String {
 /// A Down for a pointer whose earlier contact never ended: the old contact's
 /// route hears one `Cancel(Superseded)` before the new Down, and the new
 /// contact completes.
+#[test]
 fn superseding_down_cancels_the_old_contact_once() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -2860,6 +2518,7 @@ fn superseding_down_cancels_the_old_contact_once() {
 
 /// At the simultaneous-contact limit a new Down cancels the oldest contact,
 /// once, and is admitted: a backend that lost Ups cannot lock input out.
+#[test]
 fn contact_limit_supersedes_the_oldest_contact() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -2916,6 +2575,7 @@ fn contact_limit_supersedes_the_oldest_contact() {
 
 /// A pressed move with no contact (a drag begun outside the window) reaches
 /// the router, never a target as a drag; hover still follows it.
+#[test]
 fn pressed_move_without_contact_reaches_only_the_router() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event_for_id};
@@ -2982,6 +2642,7 @@ fn pressed_move_without_contact_reaches_only_the_router() {
 
 /// A target unregistered while its contact is down hears no more of that
 /// contact's moves, and still hears the contact's end (ADR-0164).
+#[test]
 fn unregistered_target_hears_only_its_contacts_end() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -3029,6 +2690,7 @@ fn unregistered_target_hears_only_its_contacts_end() {
 /// A mouse whose contact was refused (cancelled on focus loss while pressed,
 /// or refused because the binding could admit nothing) hovers again once its
 /// buttons are up.
+#[test]
 fn refused_mouse_hovers_once_its_buttons_are_up() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -3093,6 +2755,7 @@ fn refused_mouse_hovers_once_its_buttons_are_up() {
     }
 }
 
+#[test]
 fn refusal_saturation_preserves_admitted_contacts_and_resets_with_lifecycle() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{
@@ -3318,6 +2981,7 @@ fn assert_signal_claim_delivery(route: SignalRoute, competing: bool) {
     });
 }
 
+#[test]
 fn wheel_listener_failure_keeps_claim_delivery() {
     assert_signal_claim_delivery(SignalRoute::Wheel, false);
 }
@@ -3335,43 +2999,55 @@ enum ScrollLeaseCase {
     RepeatedStart,
 }
 
+#[test]
 fn scroll_selected_failure_keeps_lease() {
     assert_scroll_lease(ScrollLeaseCase::Failure);
 }
+#[test]
 fn scroll_observer_failure_stays_first() {
     assert_scroll_lease(ScrollLeaseCase::Competing);
 }
+#[test]
 fn scroll_retired_target_does_not_chain() {
     assert_scroll_lease(ScrollLeaseCase::Retired);
 }
+#[test]
 fn scroll_terminal_reentry_keeps_new_lease() {
     assert_scroll_lease(ScrollLeaseCase::TerminalReentry);
 }
+#[test]
 fn scroll_claim_reentry_keeps_new_lease() {
     assert_scroll_lease(ScrollLeaseCase::ClaimReentry);
 }
+#[test]
 fn scroll_focus_loss_releases_lease() {
     assert_scroll_lease(ScrollLeaseCase::FocusLoss);
 }
 
+#[test]
 fn scroll_kind_metadata_keeps_lease() {
     assert_scroll_lease(ScrollLeaseCase::KindMetadata);
 }
+#[test]
 fn scroll_role_metadata_keeps_lease() {
     assert_scroll_lease(ScrollLeaseCase::RoleMetadata);
 }
 
+#[test]
 fn scroll_owner_batch_preserves_reentrant_admission() {
     assert_signal_owner_batch(false, false);
 }
 
+#[test]
 fn scroll_device_batch_preserves_reentrant_admission() {
     assert_signal_owner_batch(true, false);
 }
 
+#[test]
 fn native_focus_batch_preserves_reentrant_admission() {
     assert_signal_owner_batch(false, true);
 }
+#[test]
 fn native_device_batch_preserves_reentrant_admission() {
     assert_signal_owner_batch(true, true);
 }
@@ -3531,6 +3207,7 @@ fn assert_signal_owner_batch(device_removal: bool, native: bool) {
     });
 }
 
+#[test]
 fn scroll_first_terminal_delta_remains_deliverable() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerEvent, make_scroll_event};
@@ -3594,10 +3271,12 @@ fn scroll_first_terminal_delta_remains_deliverable() {
     }
 }
 
+#[test]
 fn scroll_claim_survives_capture_retirement() {
     assert_scroll_claim_retirement(false);
 }
 
+#[test]
 fn scroll_first_failure_survives_capture_retirement() {
     assert_scroll_claim_retirement(true);
 }
@@ -3606,9 +3285,11 @@ fn assert_scroll_claim_retirement(competing: bool) {
     assert_signal_claim_retirement(competing, false);
 }
 
+#[test]
 fn native_claim_survives_capture_retirement() {
     assert_signal_claim_retirement(false, true);
 }
+#[test]
 fn native_first_failure_survives_capture_retirement() {
     assert_signal_claim_retirement(true, true);
 }
@@ -3773,29 +3454,37 @@ fn assert_scroll_lease(case: ScrollLeaseCase) {
     assert_signal_lease(case, false);
 }
 
+#[test]
 fn native_selected_failure_keeps_lease() {
     assert_signal_lease(ScrollLeaseCase::Failure, true);
 }
+#[test]
 fn native_observer_failure_stays_first() {
     assert_signal_lease(ScrollLeaseCase::Competing, true);
 }
+#[test]
 fn native_retired_target_does_not_chain() {
     assert_signal_lease(ScrollLeaseCase::Retired, true);
 }
+#[test]
 fn native_terminal_reentry_keeps_new_lease() {
     assert_signal_lease(ScrollLeaseCase::TerminalReentry, true);
 }
+#[test]
 fn native_claim_reentry_keeps_new_lease() {
     assert_signal_lease(ScrollLeaseCase::ClaimReentry, true);
 }
+#[test]
 fn native_focus_loss_releases_lease() {
     assert_signal_lease(ScrollLeaseCase::FocusLoss, true);
 }
 
+#[test]
 fn native_repeated_start_keeps_selected_owner() {
     assert_signal_lease(ScrollLeaseCase::RepeatedStart, true);
 }
 
+#[test]
 fn native_staged_retirement_preserves_delivery_and_failure() {
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{PanZoomDisposition, ScaleGestureRecognizer};
@@ -3899,6 +3588,7 @@ fn native_staged_retirement_preserves_delivery_and_failure() {
     }
 }
 
+#[test]
 fn native_cancellation_destroys_captures_after_prior_capture_failure() {
     use flui_foundation::geometry::{Offset, Point};
     use flui_interaction::events::make_down_event;
@@ -4027,6 +3717,7 @@ fn native_cancellation_destroys_captures_after_prior_capture_failure() {
     }
 }
 
+#[test]
 fn native_claim_prior_observation_failure_destroys_captures() {
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{PanZoomDisposition, ScaleGestureRecognizer};
@@ -4182,18 +3873,22 @@ fn native_claim_prior_observation_failure_destroys_captures() {
     }
 }
 
+#[test]
 fn native_cached_start_hit_test_reentry() {
     native_cached_actor_reentry_preserves_new_generation(true, false);
 }
 
+#[test]
 fn native_cached_start_observer_reentry() {
     native_cached_actor_reentry_preserves_new_generation(true, true);
 }
 
+#[test]
 fn native_cached_update_hit_test_reentry() {
     native_cached_actor_reentry_preserves_new_generation(false, false);
 }
 
+#[test]
 fn native_cached_update_observer_reentry() {
     native_cached_actor_reentry_preserves_new_generation(false, true);
 }
@@ -4306,6 +4001,7 @@ fn native_cached_actor_reentry_preserves_new_generation(
     }
 }
 
+#[test]
 fn native_same_actor_terminal_reentry_preserves_new_generation() {
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{PanZoomDisposition, ScaleGestureRecognizer};
@@ -4416,6 +4112,7 @@ fn native_same_actor_terminal_reentry_preserves_new_generation() {
     }
 }
 
+#[test]
 fn native_close_preserves_retirement_ownership() {
     use flui_foundation::geometry::{Offset, Point};
     use flui_interaction::events::make_down_event_for_id;
@@ -4569,6 +4266,7 @@ fn native_close_preserves_retirement_ownership() {
     }
 }
 
+#[test]
 fn native_terminal_observation_failure_keeps_owned_delivery() {
     use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{PanZoomDisposition, ScaleGestureRecognizer};
@@ -4648,6 +4346,7 @@ fn native_terminal_observation_failure_keeps_owned_delivery() {
     }
 }
 
+#[test]
 fn native_staged_owner_cleanup_is_exact() {
     use flui_foundation::geometry::Point;
     use flui_interaction::pointer::EventPropagation;
@@ -4730,6 +4429,7 @@ fn native_staged_owner_cleanup_is_exact() {
     }
 }
 
+#[test]
 fn native_staged_generation_survives_geometry_and_reentry() {
     use flui_foundation::geometry::{Offset, Point};
     use flui_interaction::events::{make_down_event_for_id, make_move_event_for_id};
@@ -5136,18 +4836,23 @@ fn assert_signal_lease(case: ScrollLeaseCase, native: bool) {
         }
     });
 }
+#[test]
 fn wheel_first_failure_survives_claim_failure() {
     assert_signal_claim_delivery(SignalRoute::Wheel, true);
 }
+#[test]
 fn pinch_listener_failure_keeps_claim_delivery() {
     assert_signal_claim_delivery(SignalRoute::Pinch, false);
 }
+#[test]
 fn pinch_first_failure_survives_claim_failure() {
     assert_signal_claim_delivery(SignalRoute::Pinch, true);
 }
+#[test]
 fn captured_pinch_listener_failure_keeps_claim_delivery() {
     assert_signal_claim_delivery(SignalRoute::CapturedPinch, false);
 }
+#[test]
 fn captured_pinch_first_failure_survives_claim_failure() {
     assert_signal_claim_delivery(SignalRoute::CapturedPinch, true);
 }
@@ -5170,37 +4875,14 @@ assert_not_impl_any!(MouseRegionTarget: Send, Sync);
 assert_impl_all!(ResolvedRouteToken: Clone);
 assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
 
-// Lane capability matrix: least-privilege handle and ui_runtime recreation.
 #[test]
-fn lane_capability_matrix() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "activation_restores_exact_owner",
-            super::lane_retirement::activation_restores_exact_owner,
-        ),
-        (
-            "lane_mints_an_owner_local_least_privilege_handle",
-            lane_mints_an_owner_local_least_privilege_handle,
-        ),
-        (
-            "ui_runtime_recreation_rejects_every_old_capability",
-            ui_runtime_recreation_rejects_every_old_capability,
-        ),
-    ];
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("matrix case `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 fn lane_mints_an_owner_local_least_privilege_handle() {
     let lane = InteractionLane::try_new().expect("lane identity should be available");
     let handle = lane.dispatch_handle();
     assert_eq!(format!("{handle:?}"), "InteractionDispatchHandle { .. }");
 }
 
+#[test]
 fn ui_runtime_recreation_rejects_every_old_capability() {
     let old_lane = InteractionLane::try_new().expect("old lane");
     let old_handle = old_lane.dispatch_handle();
@@ -5243,28 +4925,11 @@ fn ui_runtime_recreation_rejects_every_old_capability() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn pointer_route_retirement_reenters_and_preserves_the_next_contact() {
-    let cases: &[(&str, fn())] = &[
-        ("capture_reentry", pointer_route_capture_reentry),
-        (
-            "capture_panic_after_reentry",
-            pointer_route_capture_panic_after_reentry,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "failed retirement rows: {failures:?}");
-}
-
 fn pointer_route_capture_reentry() {
     assert_pointer_route_retirement(false);
 }
 
+#[test]
 fn pointer_route_capture_panic_after_reentry() {
     assert_pointer_route_retirement(true);
 }
@@ -6527,35 +6192,6 @@ fn assert_stop_tracking_preserves_reentrant_contact(fail_after_admission: bool) 
     fresh_drag_completes_after_retirement();
 }
 
-/// A batch snapshots its callbacks before running any of them. When one of
-/// them closes its presentation, the rest of the batch from that presentation
-/// must not run.
-#[test]
-fn reentrant_presentation_close_stops_snapshotted_callbacks() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "mouse tracker enter batch",
-            enter_batch_stops_after_owner_close,
-        ),
-        (
-            "mouse tracker hover batch",
-            hover_batch_stops_after_owner_close,
-        ),
-        (
-            "interleaved hover dispatch",
-            interleaved_hover_stops_after_owner_close,
-        ),
-    ];
-    let mut failed = Vec::new();
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            failed.push(name);
-            drop(payload);
-        }
-    }
-    assert!(failed.is_empty(), "failed cases: {failed:?}");
-}
-
 /// Two hover-sensitive regions of one presentation whose callbacks each count
 /// a call and close the presentation's dispatch owner.
 struct ClosingRegions {
@@ -6618,6 +6254,7 @@ fn hover_move() -> flui_interaction::events::PointerEvent {
     event
 }
 
+#[test]
 fn enter_batch_stops_after_owner_close() {
     use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 
@@ -6633,6 +6270,7 @@ fn enter_batch_stops_after_owner_close() {
     );
 }
 
+#[test]
 fn hover_batch_stops_after_owner_close() {
     use flui_interaction::pointer::MouseTracker;
 
@@ -6649,6 +6287,7 @@ fn hover_batch_stops_after_owner_close() {
     );
 }
 
+#[test]
 fn interleaved_hover_stops_after_owner_close() {
     use flui_interaction::binding::GestureBinding;
 

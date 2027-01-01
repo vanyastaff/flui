@@ -83,30 +83,6 @@ fn directory(name: &str) -> AppDataDir {
 }
 
 #[test]
-fn headless_storage_reaches_app_lifecycle() {
-    super::run_table(
-        "headless_storage_reaches_app_lifecycle",
-        &[
-            (
-                "directory selection and shared memory",
-                selected_memory_reaches_app,
-            ),
-            (
-                "platform isolation and retirement",
-                memory_isolated_across_runs,
-            ),
-            (
-                "explicit disk root survives a fresh platform",
-                disk_survives_fresh_platform,
-            ),
-            (
-                "the engine's pipeline cache is not a widget's to touch",
-                pipeline_cache_refused_to_widgets,
-            ),
-        ],
-    );
-}
-
 fn selected_memory_reaches_app() {
     let app_id = AppId::try_new("dev.flui.storage_acceptance").expect("a valid app id");
     let explicit = directory("explicit-storage");
@@ -175,6 +151,7 @@ fn selected_memory_reaches_app() {
     }
 }
 
+#[test]
 fn memory_isolated_across_runs() {
     let app = directory("isolated-storage");
     let platform = HeadlessPlatform::new();
@@ -236,6 +213,7 @@ fn memory_isolated_across_runs() {
     );
 }
 
+#[test]
 fn disk_survives_fresh_platform() {
     let root = tempfile::tempdir().expect("temporary disk root");
     let app = directory("disk-storage");
@@ -305,6 +283,7 @@ fn disk_survives_fresh_platform() {
 /// -    Arc::new(WidgetStorage(Arc::clone(storage)))
 /// +    Arc::clone(storage)
 /// ```
+#[test]
 fn pipeline_cache_refused_to_widgets() {
     let app = directory("pipeline-cache-storage");
     let platform = HeadlessPlatform::new();

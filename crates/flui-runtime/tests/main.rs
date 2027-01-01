@@ -190,8 +190,6 @@ mod session_end_report;
 mod session_end_steps;
 #[path = "contracts/settledness.rs"]
 mod settledness;
-#[path = "../src/table_test.rs"]
-mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
 #[path = "contracts/unseen_runtime.rs"]

@@ -143,6 +143,7 @@ fn indicator(vsync: &Vsync) -> LaidOut {
     laid
 }
 
+#[test]
 fn arc_at_published_times() {
     let mut t = spinning();
     let mut now = 0;
@@ -171,6 +172,7 @@ fn arc_at_published_times() {
     }
 }
 
+#[test]
 fn sweep_grows_then_shrinks() {
     let mut t = spinning();
     let mut sweeps = vec![the_arc(&mut t).1];
@@ -183,6 +185,7 @@ fn sweep_grows_then_shrinks() {
     assert!(sweeps[6..].windows(2).all(|w| w[0] > w[1]), "{sweeps:?}");
 }
 
+#[test]
 fn registry_migration_preserves_the_painted_phase() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
@@ -217,6 +220,7 @@ fn registry_migration_preserves_the_painted_phase() {
     );
 }
 
+#[test]
 fn zero_dt() {
     let mut t = spinning();
     t.pump_for(ms(700));
@@ -231,6 +235,7 @@ fn zero_dt() {
     assert_eq!(the_arc(&mut t), before, "no time, no motion");
 }
 
+#[test]
 fn indicator_ticks_preserve_surrounding_paint_content() {
     use flui_painting::styling::Color;
     use flui_widgets::ColoredBox;
@@ -287,6 +292,7 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
     }
 }
 
+#[test]
 fn a_day_later() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
@@ -306,6 +312,7 @@ fn a_day_later() {
     assert!((sweep - before.1).abs() < 1e-6, "{sweep} vs {}", before.1);
 }
 
+#[test]
 fn announced_as_a_loading_spinner() {
     let mut t = spinning();
     let node = t.read(&find::role(WireRole::ProgressIndicator));
@@ -316,14 +323,20 @@ fn announced_as_a_loading_spinner() {
     );
 }
 
-fn reduced_motion_keeps_visible_loading_without_continuation() {
+mod reduced_motion_keeps_visible_loading_without_continuation {
+    use super::*;
     use flui_animation::MotionOverride;
+
+    #[test]
     fn live() {
         policy_case(false);
     }
+
+    #[test]
     fn initial() {
         policy_case(true);
     }
+
     fn policy_case(initially_reduced: bool) {
         let vsync = Vsync::new();
         let mut laid = lay_out_animated(
@@ -373,10 +386,6 @@ fn reduced_motion_keeps_visible_loading_without_continuation() {
             "unmount releases the parked or resumed owner"
         );
     }
-    crate::common::cases::run_cases(
-        "reduced indicator",
-        &[("live preference", live), ("initial preference", initial)],
-    );
 }
 
 #[derive(Clone, flui_view::StatefulView)]
@@ -426,10 +435,12 @@ impl flui_view::ViewState<KeyedIndicator> for KeyedIndicatorState {
     }
 }
 
+#[test]
 fn keyed_indicator_moves_between_configured_permissions_without_restarting() {
     keyed_indicator_permission_case(false);
 }
 
+#[test]
 fn isolated_keyed_indicator_moves_between_configured_permissions_without_restarting() {
     keyed_indicator_permission_case(true);
 }
@@ -505,40 +516,6 @@ fn keyed_indicator_permission_case(isolated: bool) {
 }
 
 #[test]
-fn activity_indicator_arc_follows_keyframes() {
-    crate::common::cases::run_cases(
-        "activity_indicator_arc_follows_keyframes",
-        &[
-            ("published times", arc_at_published_times),
-            (
-                "registry migration",
-                registry_migration_preserves_the_painted_phase,
-            ),
-            ("sweep", sweep_grows_then_shrinks),
-            ("zero_dt", zero_dt),
-            (
-                "localized paint content",
-                indicator_ticks_preserve_surrounding_paint_content,
-            ),
-            ("a day later", a_day_later),
-            ("semantics", announced_as_a_loading_spinner),
-            (
-                "reduced motion",
-                reduced_motion_keeps_visible_loading_without_continuation,
-            ),
-            (
-                "keyed permission migration",
-                keyed_indicator_moves_between_configured_permissions_without_restarting,
-            ),
-            (
-                "isolated keyed permission migration",
-                isolated_keyed_indicator_moves_between_configured_permissions_without_restarting,
-            ),
-        ],
-    );
-}
-
-#[test]
 fn indicator_paused_paints_static_frame() {
     let first_frame = |(start, sweep): (f64, f64)| {
         assert_angle(start, 0.0, "first frame");
@@ -592,25 +569,18 @@ fn two_indicators_share_one_vsync() {
     }
 }
 
-#[test]
-fn indicator_unmount_mid_frame_releases_controller() {
+mod indicator_unmount_mid_frame_releases_controller {
+    use super::*;
+
+    #[test]
     fn first_source_requests_removal() {
         indicator_callback_requests_removal(0);
     }
+
+    #[test]
     fn second_source_requests_removal() {
         indicator_callback_requests_removal(1);
     }
-    crate::common::cases::run_cases(
-        "indicator retirement",
-        &[
-            ("first repaint source", first_source_requests_removal),
-            ("second repaint source", second_source_requests_removal),
-            (
-                "inherited registry replacement",
-                indicator_rebind_after_unmount,
-            ),
-        ],
-    );
 }
 
 #[derive(Clone)]
@@ -744,6 +714,7 @@ fn indicator_callback_requests_removal(source: usize) {
     drop(monitors);
 }
 
+#[test]
 fn indicator_rebind_after_unmount() {
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(
@@ -787,20 +758,24 @@ fn indicator_ui_runtime_stop_mid_repeat() {
     assert_eq!(vsync.len(), 0, "teardown releases the endless run");
 }
 
-#[test]
-fn refresh_indicator_spins_while_refreshing() {
+mod refresh_indicator_spins_while_refreshing {
+    use super::*;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::task::{Poll, Waker};
 
     use flui_animation::MotionOverride;
 
+    #[test]
     fn full() {
         refreshing_case(MotionOverride::Full);
     }
+
+    #[test]
     fn reduced() {
         refreshing_case(MotionOverride::Reduce);
     }
+
     fn refreshing_case(preference: MotionOverride) {
         let refresh = RefreshController::new();
         let done = Rc::new(Cell::new(false));
@@ -888,15 +863,14 @@ fn refresh_indicator_spins_while_refreshing() {
         assert!(arcs(&laid).is_empty(), "no spinner after the refresh");
         assert_eq!(vsync.len(), idle, "the spinner's controller is released");
     }
-    crate::common::cases::run_cases("refresh loading", &[("Full", full), ("Reduce", reduced)]);
 }
 
 /// A `RefreshIndicatorStyle` builds the indicator from the phase: the pull's share of the
 /// threshold while pulling (capped at one), and its own refreshing indicator in place of the
 /// default spinner. A threshold that is not finite and positive is refused where it is set, so
 /// the default stands.
-#[test]
-fn refresh_style_builds_the_indicator_from_the_phase() {
+mod refresh_style_builds_the_indicator_from_the_phase {
+    use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -905,15 +879,21 @@ fn refresh_style_builds_the_indicator_from_the_phase() {
 
     const STYLED: Color = Color::rgb(1, 2, 3);
 
+    #[test]
     fn threshold_80() {
         style_case(80.0, |pull| pull / 80.0, true);
     }
+
+    #[test]
     fn threshold_zero() {
         style_case(0.0, |pull| pull / 80.0, true);
     }
+
+    #[test]
     fn threshold_nan() {
         style_case(f64::NAN, |pull| pull / 80.0, true);
     }
+
     fn style_case(threshold: f64, progress: fn(f64) -> f64, refreshes: bool) {
         let refresh = RefreshController::new();
         let phases = Rc::new(RefCell::new(Vec::new()));
@@ -993,12 +973,4 @@ fn refresh_style_builds_the_indicator_from_the_phase() {
             );
         }
     }
-    crate::common::cases::run_cases(
-        "refresh style",
-        &[
-            ("threshold 80", threshold_80),
-            ("zero threshold", threshold_zero),
-            ("NaN threshold", threshold_nan),
-        ],
-    );
 }

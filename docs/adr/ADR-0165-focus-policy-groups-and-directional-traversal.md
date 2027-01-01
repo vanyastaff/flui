@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget shortcut evidence tests run directly in `crates/flui-widgets/tests/focus.rs`.
+- **Revised:** 2026-12-31: widget shortcut evidence tests run directly in `crates/flui-widgets/tests/focus.rs`; 2027-01-01: Evidence names `crates/flui-interaction/tests/focus_retention.rs` directly.
 - **Supersedes:** [ADR-0026](ADR-0026-focus-traversal-seam.md) §2's scope-only
   resolver and §3's scope-only parent retry; its widget and scope-history contracts remain
 - **Supersedes:** [ADR-0160](ADR-0160-focus-reading-order.md)'s claim that the
@@ -89,7 +89,7 @@ The mounted tests in `crates/flui-widgets/tests/focus.rs` cover the production s
   `nested_scope_edges_visit_the_containing_group_and_reuse_policy_order` pin widget
   configuration, actual boundary ancestry and one policy invocation across parent retries.
 
-The public `caught_callback_failures_leave_captures_with_their_owner` table includes
+The public tests in `crates/flui-interaction/tests/focus_retention.rs` include
 `geometric_focus_navigation_pins_ranking_and_admission`,
 `directional_edges_match_linear_scope_outcomes`,
 `weak_traversal_links_revalidate_groups_and_registration_generations`,

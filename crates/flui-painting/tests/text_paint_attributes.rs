@@ -98,6 +98,7 @@ fn close(a: f64, b: f64) -> bool {
 /// share a glyph run) and a coloured span: each span's background fills its
 /// own glyphs, and each shadow carries exactly the glyphs of the span that
 /// casts it, in list order, before the glyphs themselves.
+#[test]
 pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
     let fonts = FontCollection::new();
     let near = Shadow::new(Color::RED, Offset::new(2.0, 3.0), 4.0);
@@ -183,6 +184,7 @@ pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
 /// Adding, changing or clearing a shadow or a background, on the root span
 /// or on a child, keeps the measured layout: the painter repaints without
 /// laying out, and the new paint shows.
+#[test]
 pub(crate) fn a_shadow_only_change_repaints_without_relayout() {
     let fonts = FontCollection::new();
     let red = Shadow::new(Color::RED, Offset::new(1.0, 1.0), 2.0);
@@ -234,6 +236,7 @@ pub(crate) fn a_shadow_only_change_repaints_without_relayout() {
 /// A transparent shadow, a non-finite blur or offset are dropped; a blur
 /// wider than [`BlurSigma::MAX`] is clamped; the other shadows and the text
 /// still paint.
+#[test]
 pub(crate) fn refused_shadows_are_dropped_and_the_rest_painted() {
     let fonts = FontCollection::new();
     let at = Offset::new(1.0, 1.0);
@@ -271,6 +274,7 @@ pub(crate) fn refused_shadows_are_dropped_and_the_rest_painted() {
 }
 
 /// A span with a shadow and no glyph to cast it keeps no later span from casting its own.
+#[test]
 pub(crate) fn a_span_without_a_glyph_leaves_the_next_its_shadow() {
     let at = Offset::new(1.0, 1.0);
     let text = TextSpan::styled("Above", base())
@@ -295,6 +299,7 @@ pub(crate) fn a_span_without_a_glyph_leaves_the_next_its_shadow() {
 
 /// A shadow's blur radius converts to a sigma as Flutter's does, bounded to
 /// [`BlurSigma::MAX`]; a non-finite radius has none.
+#[test]
 pub(crate) fn blur_sigma_converts_and_bounds_a_blur_radius() {
     let radii: [(f64, Option<f32>); 9] = [
         (0.0, Some(0.0)),
@@ -337,6 +342,7 @@ pub(crate) fn blur_sigma_converts_and_bounds_a_blur_radius() {
 
 /// A shadow's damage covers its glyphs' ink at its offset, grown by three sigmas and the
 /// pixel its edge is smoothed over; a sharp shadow's is the ink at its offset alone.
+#[test]
 pub(crate) fn a_text_shadow_extent_covers_its_blur() {
     let fonts = FontCollection::new();
     let text = TextSpan::styled("Hgjpqy", base().with_font_size(40.0).with_height(0.5));
@@ -388,6 +394,7 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
 /// weight it lacks (none at Medium, 200 at SemiBold, 500 at Black), and a
 /// face with a `wght` axis reaches every weight through
 /// its instance and is never emboldened.
+#[test]
 pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
     use flui_painting::glyphs::Synthesis;
     use flui_painting::typography::FontWeight;
@@ -437,6 +444,7 @@ pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
 /// spans that set their own letter spacing the growth adds to it, and the
 /// optional ligatures the face forms at the requested weight's spacing stay
 /// formed.
+#[test]
 pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
     use flui_painting::glyphs::Synthesis;
     use flui_painting::typography::{FontFeature, FontWeight, OpenTypeTag};
@@ -574,6 +582,7 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
 /// A face whose `OS/2` weight class is not a CSS weight (here 0) has no
 /// weight to compare, so a bold style on it is not emboldened: read as 0 it
 /// would lack the capped 600 and paint at twice the Bold growth.
+#[test]
 pub(crate) fn a_face_with_no_css_weight_class_is_not_emboldened() {
     use flui_painting::typography::FontWeight;
 

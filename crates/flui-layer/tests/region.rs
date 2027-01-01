@@ -35,7 +35,8 @@ fn eight_squares() -> Region {
     region
 }
 
-pub(crate) fn a_ninth_rect_merges_the_cheapest_pair() {
+#[test]
+fn a_ninth_rect_merges_the_cheapest_pair() {
     let mut region = eight_squares();
     assert_eq!(region.rects().len(), Region::MAX);
     // A ninth square right beside the last one: merging those two adds the
@@ -61,7 +62,8 @@ pub(crate) fn a_ninth_rect_merges_the_cheapest_pair() {
 /// Two rects that share a whole side tile their box, which holds no pixel
 /// more, so they merge; rects that only touch along part of a side or at a
 /// corner stay apart.
-pub(crate) fn rects_that_share_a_side_merge() {
+#[test]
+fn rects_that_share_a_side_merge() {
     let mut region = Region::new(rect(0, 0, 10, 10));
     region.insert(rect(10, 0, 20, 10));
     assert_eq!(
@@ -85,7 +87,8 @@ pub(crate) fn rects_that_share_a_side_merge() {
     );
 }
 
-pub(crate) fn merged_rects_stay_pairwise_disjoint() {
+#[test]
+fn merged_rects_stay_pairwise_disjoint() {
     // A rect overlapping two of the squares merges with both, and the box it
     // grows into reaches a third, which merges too.
     let mut region = eight_squares();
@@ -119,7 +122,8 @@ pub(crate) fn merged_rects_stay_pairwise_disjoint() {
     );
 }
 
-pub(crate) fn a_non_finite_rect_escalates_to_full() {
+#[test]
+fn a_non_finite_rect_escalates_to_full() {
     for edge in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             DamageRect::try_covering(Rect::from_ltrb(0.0, 0.0, edge, 10.0), SURFACE),
@@ -138,7 +142,8 @@ pub(crate) fn a_non_finite_rect_escalates_to_full() {
     );
 }
 
-pub(crate) fn full_keeps_its_first_reason() {
+#[test]
+fn full_keeps_its_first_reason() {
     let region = DamageRegion::Region(Region::new(rect(0, 0, 10, 10)));
     let first = DamageRegion::Full(FullReason::SurfaceChanged);
     let second = DamageRegion::Full(FullReason::Resync(ResyncReason::BaseMismatch));
@@ -148,7 +153,8 @@ pub(crate) fn full_keeps_its_first_reason() {
     assert_eq!(DamageRegion::Unchanged.union(second).union(first), second);
 }
 
-pub(crate) fn an_enclosing_rect_takes_its_whole_pixels_without_a_margin() {
+#[test]
+fn an_enclosing_rect_takes_its_whole_pixels_without_a_margin() {
     let enclosing = |rect| DamageRect::try_enclosing(rect, SURFACE);
     let damage = enclosing(Rect::from_ltrb(10.25, 20.5, 30.75, 40.0))
         .expect("finite")

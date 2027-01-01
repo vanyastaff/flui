@@ -39,6 +39,7 @@ fn assert_fixture(image: &DecodedImage) {
 /// -            || (self.hash == other.hash
 /// +            || (false && self.hash == other.hash
 /// ```
+#[test]
 fn equal_bytes_in_two_allocations_share_one_decode() {
     let cache = ImageCache::default();
     let first = ImageSource::memory(EncodedImage::new(fixture_bytes()));
@@ -75,6 +76,7 @@ fn equal_bytes_in_two_allocations_share_one_decode() {
 }
 
 /// Bytes that do not decode fail with `Decode`, and nothing is kept.
+#[test]
 fn bytes_that_do_not_decode_fail_with_decode() {
     let cache = ImageCache::default();
     let source = ImageSource::memory(EncodedImage::new(&b"not an image"[..]));
@@ -90,6 +92,7 @@ fn bytes_that_do_not_decode_fail_with_decode() {
 }
 
 /// A file is read and decoded, and kept under its path.
+#[test]
 fn a_file_loads_and_is_kept_under_its_path() {
     let cache = ImageCache::default();
     let source = ImageSource::file(std::path::Path::new(fixture_path()));
@@ -112,6 +115,7 @@ fn a_file_loads_and_is_kept_under_its_path() {
 
 /// Each refusal of the file reader keeps its kind: a missing file, a path
 /// that is not a regular file, a file over the encoded-image cap.
+#[test]
 fn a_file_the_reader_refuses_keeps_its_kind() {
     let directory = std::env::temp_dir().join(format!(
         "flui-assets-local-{}-{}",
@@ -159,6 +163,7 @@ fn a_file_the_reader_refuses_keeps_its_kind() {
 
 /// Each source answers only its own accessor, and names itself by its path
 /// or by the length of its bytes.
+#[test]
 fn a_local_source_names_itself() {
     let file = ImageSource::file(std::path::Path::new(fixture_path()));
     let memory = ImageSource::memory(EncodedImage::new(vec![0_u8; 5]));
@@ -184,6 +189,7 @@ fn a_local_source_names_itself() {
 /// -        SourceKey::Memory(encoded) => encoded.bytes().len(),
 /// +        SourceKey::Memory(_) => 0,
 /// ```
+#[test]
 fn an_image_in_memory_is_charged_its_encoded_bytes() {
     let bytes = fixture_bytes();
     let charge = 4 * 2 * 4 + bytes.len();
@@ -204,6 +210,7 @@ fn an_image_in_memory_is_charged_its_encoded_bytes() {
 
 /// A kept gain-mapped image is charged its map's samples beside its base's
 /// pixels: a budget one byte short of base, map and encoded bytes keeps nothing.
+#[test]
 fn a_gain_mapped_image_is_charged_its_map() {
     use flui_painting::paint::{
         GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
@@ -236,31 +243,4 @@ fn a_gain_mapped_image_is_charged_its_map() {
             "budget {budget} of {charge}"
         );
     }
-}
-
-/// Images in memory and in local files load through the cache and are
-/// shared by every equal source.
-#[test]
-fn local_sources_load_through_the_cache() {
-    crate::cases::run_cases(&[
-        (
-            "equal bytes share one decode",
-            equal_bytes_in_two_allocations_share_one_decode,
-        ),
-        (
-            "bytes that do not decode",
-            bytes_that_do_not_decode_fail_with_decode,
-        ),
-        ("a file", a_file_loads_and_is_kept_under_its_path),
-        ("a source names itself", a_local_source_names_itself),
-        (
-            "memory is charged its encoded bytes",
-            an_image_in_memory_is_charged_its_encoded_bytes,
-        ),
-        (
-            "a gain-mapped image is charged its map",
-            a_gain_mapped_image_is_charged_its_map,
-        ),
-        ("refused files", a_file_the_reader_refuses_keeps_its_kind),
-    ]);
 }

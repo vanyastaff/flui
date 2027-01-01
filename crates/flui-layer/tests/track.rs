@@ -44,7 +44,8 @@ fn spring_track(spring: Spring, from: TrackSample, to: f64, rest: f64) -> Spring
 
 /// In each damping case the track starts at its value and velocity, its velocity is the slope
 /// of its value, and value, velocity and acceleration satisfy `x'' + (c/m) x' + (k/m) x = 0`.
-pub(crate) fn a_spring_follows_its_equation_in_every_damping_case() {
+#[test]
+fn a_spring_follows_its_equation_in_every_damping_case() {
     for (case, spring) in springs() {
         let ratio = match case {
             "under-damped" => 0.4,
@@ -92,7 +93,8 @@ pub(crate) fn a_spring_follows_its_equation_in_every_damping_case() {
 /// From the time it settles a spring holds its resting value exactly, and the spring it
 /// stands for is within the rest distance of that value from then on: half a device pixel at
 /// each ratio (ADR-0415), sooner on a coarser display.
-pub(crate) fn a_spring_holds_its_rest_from_the_time_it_settles() {
+#[test]
+fn a_spring_holds_its_rest_from_the_time_it_settles() {
     for (case, spring) in springs() {
         let mut settled_before = TrackTime::ZERO;
         for ratio in [1.0, 2.0, 3.0] {
@@ -130,7 +132,8 @@ pub(crate) fn a_spring_holds_its_rest_from_the_time_it_settles() {
 }
 
 /// A motion that never leaves the rest distance is at rest from its start.
-pub(crate) fn a_spring_released_within_its_rest_distance_is_settled_at_once() {
+#[test]
+fn a_spring_released_within_its_rest_distance_is_settled_at_once() {
     for (case, spring) in springs() {
         let track = spring_track(spring, TrackSample::resting(99.9), 100.0, 0.5);
         assert_eq!(track.settles_at(), START, "{case}");
@@ -151,7 +154,8 @@ pub(crate) fn a_spring_released_within_its_rest_distance_is_settled_at_once() {
 
 /// A track that replaces another at a time starts from the other's value and velocity there,
 /// for a spring and for a curve, and arrives at its own target.
-pub(crate) fn a_retargeted_track_keeps_value_and_velocity() {
+#[test]
+fn a_retargeted_track_keeps_value_and_velocity() {
     let switch = after(37.0);
     let mut tracks: Vec<(&str, MotionTrack)> = springs()
         .into_iter()
@@ -441,7 +445,8 @@ fn bezier_point(controls: (f64, f64, f64, f64), s: f64) -> (f64, f64) {
 
 /// A curve's progress is found for every time, flat control points included, and a track on
 /// it starts and ends on its values with the curve's own slope.
-pub(crate) fn a_bezier_track_follows_its_curve() {
+#[test]
+fn a_bezier_track_follows_its_curve() {
     let curves = [
         (0.0, 0.0, 1.0, 1.0),
         (0.25, 0.1, 0.25, 1.0),
@@ -505,7 +510,8 @@ pub(crate) fn a_bezier_track_follows_its_curve() {
 }
 
 /// A track that could not be evaluated to a finite value at every time is refused.
-pub(crate) fn a_refused_track_names_its_reason() {
+#[test]
+fn a_refused_track_names_its_reason() {
     assert_eq!(
         Spring::try_new(1.0, 100.0, 0.0),
         Err(TrackError::SpringParameters)
@@ -585,7 +591,8 @@ fn slide(to: Offset<f64>) -> TransformTrack {
 /// A tracked transform layer states the matrix it rests at and answers the one it shows at a
 /// time, moving until its track settles; a tracked opacity layer answers its alpha the same
 /// way, held to its range.
-pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
+#[test]
+fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let track = slide(Offset::new(300.0, 40.0));
     let base = Matrix4::scaling(2.0, 2.0, 1.0);
     let layer = TransformLayer::tracked(base, track);
@@ -657,7 +664,8 @@ fn chunk(owner: usize, version: flui_layer::ContentVersion) -> Arc<Chunk> {
 /// A scene answers the last time a track of it settles at, from the nodes that state one:
 /// stating a track, replacing it by a layer at rest and removing its boundary each move the
 /// answer, and stating one damages everything its clips allow.
-pub(crate) fn a_scene_reports_when_its_last_track_settles() {
+#[test]
+fn a_scene_reports_when_its_last_track_settles() {
     let mut owner = SceneOwner::new();
     assert_eq!(owner.current().tracks_settle_at(), None);
 
@@ -806,7 +814,8 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
 /// A track scaled into another unit draws its motion times the factor at every time: a
 /// spring's settle time follows the rest distance it is given in the new unit, and a curve,
 /// its carried velocity included, keeps its duration.
-pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
+#[test]
+fn a_scaled_track_draws_its_motion_in_the_new_unit() {
     let spring = Spring::try_with_damping_ratio(1.0, 400.0, 0.4).expect("a spring");
     let from = TrackSample {
         value: -1.0,
@@ -873,7 +882,8 @@ pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
 /// A track of a scale or a turn moves the plane about its point, over the layer's own matrix;
 /// a scale that rests at nothing leaves the matrix it had before that; one stated in a space is
 /// the same motion where that space's origin stands elsewhere.
-pub(crate) fn a_scale_and_a_turn_go_about_their_point() {
+#[test]
+fn a_scale_and_a_turn_go_about_their_point() {
     let linear = |from: f64, to: f64| {
         let length = Duration::from_millis(100);
         CubicBezierTrack::try_new(CubicBezier::LINEAR, START, length, from, to)
@@ -946,7 +956,8 @@ fn sweep(period: Duration, from: f64, to: f64) -> RepeatTrack {
 /// +        let since = Duration::from_nanos(ran + self.into).as_secs_f64();
 /// +        let passed = (since % self.period().as_secs_f64() * 1e9) as u64;
 /// ```
-pub(crate) fn a_repeating_track_is_even_however_long_it_runs() {
+#[test]
+fn a_repeating_track_is_even_however_long_it_runs() {
     let period = Duration::from_nanos(1_500_000_007);
     let track = sweep(period, 20.0, -40.0);
     let year = period * 21_000_000;
@@ -981,7 +992,8 @@ pub(crate) fn a_repeating_track_is_even_however_long_it_runs() {
 
 /// A stepped motion holds each place for its share of the round and changes on the nanosecond the
 /// share ends; it never stands at the far end.
-pub(crate) fn a_stepped_track_changes_on_the_nanosecond() {
+#[test]
+fn a_stepped_track_changes_on_the_nanosecond() {
     let period = Duration::from_secs(1);
     let steps = NonZeroU32::new(8).expect("not zero");
     let track = sweep(period, 0.0, 1.0).stepped(steps);
@@ -1010,7 +1022,8 @@ pub(crate) fn a_stepped_track_changes_on_the_nanosecond() {
 
 /// A repeating track is refused where it has no period or no finite speed, keeps its steps when it
 /// is scaled, and hands its place over to the motion that ends it.
-pub(crate) fn a_repeating_track_is_refused_scaled_and_ended() {
+#[test]
+fn a_repeating_track_is_refused_scaled_and_ended() {
     let new = |period, from, to| RepeatTrack::try_new(START, period, from, to);
     let second = Duration::from_secs(1);
     assert_eq!(new(Duration::ZERO, 0.0, 1.0), Err(TrackError::Duration));
@@ -1036,7 +1049,8 @@ pub(crate) fn a_repeating_track_is_refused_scaled_and_ended() {
 }
 
 /// Beside a motion without end a scene still tells when the last of its other tracks rests.
-pub(crate) fn a_scene_tells_when_all_but_the_endless_rest() {
+#[test]
+fn a_scene_tells_when_all_but_the_endless_rest() {
     let endless = MotionTrack::from(sweep(Duration::from_secs(1), 0.0, 1.0));
     let fade = |millis| {
         let length = Duration::from_millis(millis);

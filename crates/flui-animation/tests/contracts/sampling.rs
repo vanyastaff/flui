@@ -180,25 +180,32 @@ fn sample(first: Fault, second: Option<Fault>) {
     assert_eq!(tail.controller().value(), 0.5);
 }
 
+#[test]
 fn delivery_only() {
     sample(Fault::Delivery, None);
 }
+#[test]
 fn curve_computation() {
     sample(Fault::Curve, None);
 }
+#[test]
 fn position_computation() {
     sample(Fault::Position, None);
 }
+#[test]
 fn done_computation() {
     sample(Fault::Done, None);
 }
+#[test]
 fn delivery_then_computation() {
     sample(Fault::Delivery, Some(Fault::Curve));
 }
+#[test]
 fn computation_then_delivery() {
     sample(Fault::Curve, Some(Fault::Delivery));
 }
 
+#[test]
 fn reduced_policy_source_failure_preserves_the_run_and_healthy_peer() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -320,12 +327,15 @@ fn terminal_delivery(stage: TerminalDelivery) {
     assert_eq!(controller.value(), 0.5);
 }
 
+#[test]
 fn status_delivery() {
     terminal_delivery(TerminalDelivery::Status);
 }
+#[test]
 fn continuation_delivery() {
     terminal_delivery(TerminalDelivery::Continuation);
 }
+#[test]
 fn waiter_delivery() {
     terminal_delivery(TerminalDelivery::Waiter);
 }
@@ -339,6 +349,7 @@ impl Drop for RetiredListenerCapture {
     }
 }
 
+#[test]
 fn withdrawn_value_listener_retirement_preserves_the_commit() {
     let driver = VsyncDriver::new();
     let vsync = driver.vsync().clone();
@@ -395,27 +406,4 @@ fn withdrawn_value_listener_retirement_preserves_the_commit() {
     assert!(next.into_failure().is_none(), "the next sample progresses");
     assert_eq!(controller.value(), 0.5);
     assert_eq!(tail.get(), 2);
-}
-
-#[test]
-fn sampling_preserves_failure_origin_and_publication_integrity() {
-    crate::run_table(&[
-        ("committed delivery", delivery_only),
-        ("curve computation", curve_computation),
-        ("simulation position", position_computation),
-        ("simulation completion", done_computation),
-        ("delivery before computation", delivery_then_computation),
-        ("computation before delivery", computation_then_delivery),
-        (
-            "reduced-policy source query",
-            reduced_policy_source_failure_preserves_the_run_and_healthy_peer,
-        ),
-        ("committed status delivery", status_delivery),
-        ("committed continuation delivery", continuation_delivery),
-        ("committed waiter delivery", waiter_delivery),
-        (
-            "withdrawn value listener retirement",
-            withdrawn_value_listener_retirement_preserves_the_commit,
-        ),
-    ]);
 }

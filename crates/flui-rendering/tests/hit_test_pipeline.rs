@@ -35,6 +35,7 @@ fn hits(
 // 1. Leaf-first recursion through a positioned child
 // ============================================================================
 
+#[test]
 pub(crate) fn padding_child_hits_leaf_first_at_laid_out_offset() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let padding_id =
@@ -63,6 +64,7 @@ pub(crate) fn padding_child_hits_leaf_first_at_laid_out_offset() {
 // 1b. A walk from a subtree's root, in that root's local coordinates
 // ============================================================================
 
+#[test]
 pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
 
@@ -172,6 +174,7 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
 /// A root the window does not show hits nothing from its own walk: one its
 /// parent's last layout did not place, and a sliver, whose positions are not
 /// a box's local coordinates.
+#[test]
 pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
 
@@ -239,6 +242,7 @@ pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
 /// A root under a follower the last composite hid hits nothing from its own
 /// walk, as the window's walk finds nothing under it; a follower shown (its
 /// leader stands, or it shows when unlinked) is walked.
+#[test]
 pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
     use flui_objects::{RenderFollowerLayer, RenderRepaintBoundary};
@@ -295,6 +299,7 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
 /// ancestor, which places its child but paints it nowhere, the root hits
 /// nothing; under `IgnorePointer` or `AbsorbPointer`, which decline the
 /// window's walk but leave the subtree drawn, the root's walk still hits.
+#[test]
 pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it() {
     use flui_interaction::{events::PointerKind, pointer::HitTestResult};
     use flui_objects::{
@@ -385,6 +390,7 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
 // 3. D8 gate: hit-test under transform walks the inverse paint matrix
 // ============================================================================
 
+#[test]
 pub(crate) fn transform_child_hits_through_inverse_matrix() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let transform_id =
@@ -411,6 +417,7 @@ pub(crate) fn transform_child_hits_through_inverse_matrix() {
     );
 }
 
+#[test]
 pub(crate) fn perspective_transform_unprojects_to_the_child_plane() {
     use flui_foundation::geometry::{Matrix4, Point};
 
@@ -448,6 +455,7 @@ pub(crate) fn perspective_transform_unprojects_to_the_child_plane() {
     );
 }
 
+#[test]
 pub(crate) fn perspective_transform_refuses_hidden_and_degenerate_planes() {
     use flui_foundation::geometry::{Matrix4, Point};
 
@@ -500,6 +508,7 @@ pub(crate) fn perspective_transform_refuses_hidden_and_degenerate_planes() {
     }
 }
 
+#[test]
 pub(crate) fn plane_unprojection_preserves_admitted_anisotropic_transforms() {
     use flui_foundation::geometry::{Matrix4, Point};
     for z_scale in [1.0, 1e200] {
@@ -529,6 +538,7 @@ fn tilted_plane_transform() -> flui_foundation::geometry::Matrix4 {
     ])
 }
 
+#[test]
 pub(crate) fn perspective_container_hits_its_actual_child_plane() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(flui_rendering::layout::Mounted::new(
@@ -578,6 +588,7 @@ impl flui_rendering::delegates::FlowDelegate for TiltedPlaneFlow {
     }
 }
 
+#[test]
 pub(crate) fn perspective_flow_hits_its_actual_child_plane() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(flui_objects::RenderFlow::new(std::rc::Rc::new(
@@ -614,6 +625,7 @@ pub(crate) fn perspective_flow_hits_its_actual_child_plane() {
 /// bridge creates FlexParentData slots lazily. Before that, this exact
 /// tree PANICKED in from_erased (the walk hardcoded BoxParentData) —
 /// Flex/Stack were impossible in production layout.
+#[test]
 pub(crate) fn flex_lays_out_and_hits_children_at_layout_offsets() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let flex_id = owner.insert(Box::new(Mounted::new(RenderFlex::row())) as BoxedRenderObject);
@@ -729,6 +741,7 @@ impl flui_rendering::traits::RenderBox for UndeclaredBox {
 /// enters children its search rules out, or searches when one child has not
 /// declared, or a sized box no longer declares; or if an insertion path does
 /// not count the node it inserts.
+#[test]
 pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
     let owner = row_of_ten(Box::new(RenderColoredBox::red(10.0, 10.0)));
     assert_eq!(
@@ -992,22 +1005,28 @@ fn assert_recovered_hit_coordinates(scope: FailedHitScope) {
     }
 }
 
+#[test]
 pub(crate) fn caught_offset_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::Offset);
 }
+#[test]
 pub(crate) fn caught_matrix_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::Transform);
 }
+#[test]
 pub(crate) fn caught_nested_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::Nested);
 }
+#[test]
 pub(crate) fn caught_child_offset_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::ChildOffset);
 }
+#[test]
 pub(crate) fn caught_driver_node_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::ChildLayoutOffset);
 }
 
+#[test]
 pub(crate) fn caught_zero_offset_driver_node_scope_restores_hit_coordinates() {
     assert_recovered_hit_coordinates(FailedHitScope::ChildOverride);
 }
@@ -1159,6 +1178,7 @@ impl flui_rendering::traits::RenderBox for PanicsAfterChild {
 /// its destructors: a child's entry whose metadata panics on drop is retained,
 /// so the ancestor's original panic is the one reported, and the walk still
 /// reaches the healthy sibling below.
+#[test]
 pub(crate) fn a_contained_hit_panic_retains_the_discarded_entries() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root = owner.insert(Box::new(DefaultHitParent) as BoxedRenderObject);
@@ -1255,6 +1275,7 @@ impl flui_rendering::traits::RenderBox for NeverHit {
 /// walk: an entry whose metadata panics on drop is retained once the walk
 /// already holds a failure, so the first render-object panic is the one
 /// reported rather than a destructor's.
+#[test]
 pub(crate) fn a_rejected_slop_rewalk_retains_its_entries_behind_an_earlier_panic() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root = owner.insert(Box::new(PlacedParent(vec![
@@ -1307,6 +1328,7 @@ pub(crate) fn a_rejected_slop_rewalk_retains_its_entries_behind_an_earlier_panic
     assert_eq!(targets, vec![bomb, root], "the visual path stands");
 }
 
+#[test]
 pub(crate) fn a_contained_hit_panic_rolls_back_the_barrier_its_subtree_hit() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root = owner.insert(
@@ -1351,6 +1373,7 @@ pub(crate) fn a_contained_hit_panic_rolls_back_the_barrier_its_subtree_hit() {
 /// A parent that keeps the default `hit_test` hands the position to its
 /// children, topmost first, and is hit only through one: it neither claims
 /// the empty space of its own box nor blocks the children it covers.
+#[test]
 pub(crate) fn default_parent_hit_test_reaches_its_children() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(DefaultHitParent) as BoxedRenderObject);
@@ -1381,6 +1404,7 @@ pub(crate) fn default_parent_hit_test_reaches_its_children() {
 /// A render object whose hit test panics is a miss that blocks nothing
 /// below: the walk goes on to its siblings, and once the path is complete
 /// the FIRST panic resumes — later ones are retained, not raised.
+#[test]
 pub(crate) fn a_panicking_hit_test_is_a_miss_and_the_first_panic_resumes_after_the_path() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(DefaultHitParent) as BoxedRenderObject);
@@ -1408,6 +1432,7 @@ pub(crate) fn a_panicking_hit_test_is_a_miss_and_the_first_panic_resumes_after_t
     }
 }
 
+#[test]
 pub(crate) fn nested_tiny_transforms_emit_the_correct_local_hit_point() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let ancestor = owner.insert(Box::new(Mounted::new(
@@ -1580,24 +1605,28 @@ fn assert_refused_transform_preserves_sibling(
     }
 }
 
+#[test]
 pub(crate) fn singular_node_transform_refuses_before_hit_and_preserves_sibling() {
     assert_refused_transform_preserves_sibling(
         flui_foundation::geometry::Matrix4::scaling(0.0, 1.0, 1.0),
         false,
     );
 }
+#[test]
 pub(crate) fn nonfinite_node_transform_refuses_before_hit_and_preserves_sibling() {
     assert_refused_transform_preserves_sibling(
         flui_foundation::geometry::Matrix4::scaling(f64::NAN, 1.0, 1.0),
         false,
     );
 }
+#[test]
 pub(crate) fn singular_context_transform_refuses_before_hit_and_preserves_sibling() {
     assert_refused_transform_preserves_sibling(
         flui_foundation::geometry::Matrix4::scaling(0.0, 1.0, 1.0),
         true,
     );
 }
+#[test]
 pub(crate) fn nonfinite_context_transform_refuses_before_hit_and_preserves_sibling() {
     assert_refused_transform_preserves_sibling(
         flui_foundation::geometry::Matrix4::scaling(f64::INFINITY, 1.0, 1.0),
@@ -1631,6 +1660,7 @@ pub(crate) fn nonfinite_context_transform_refuses_before_hit_and_preserves_sibli
 /// src/pipeline/owner/paint/records.rs
 /// -        self.hit_records_revision += 1;
 /// ```
+#[test]
 pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     use flui_foundation::geometry::Size;
     use flui_layer::TrackTime;
@@ -1777,6 +1807,7 @@ impl flui_rendering::traits::RenderBox for DeclaresButTransforms {
 ///
 /// Fails if the walk asks a declaring node's `hit_test` about a point
 /// outside its size, or rejects one inside it.
+#[test]
 pub(crate) fn a_node_that_stays_in_its_size_is_not_hit_outside_it() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let leaf = owner.insert(Box::new(ClaimsEverywhere) as BoxedRenderObject);
@@ -1802,6 +1833,7 @@ pub(crate) fn a_node_that_stays_in_its_size_is_not_hit_outside_it() {
 /// A release build leaves it to the walk's size gate.
 ///
 /// Fails if a debug build lets the contradiction through silently.
+#[test]
 pub(crate) fn a_declaring_node_with_a_hit_transform_is_a_debug_assertion() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let leaf = owner.insert(Box::new(DeclaresButTransforms) as BoxedRenderObject);

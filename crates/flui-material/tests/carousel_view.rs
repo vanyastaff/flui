@@ -83,7 +83,8 @@ fn card_widths(t: &mut Tester) -> Vec<f64> {
     widths
 }
 
-pub fn every_layout_implies_its_snap() {
+#[test]
+fn every_layout_implies_its_snap() {
     let cases = [
         (
             "multi-browse",
@@ -116,7 +117,8 @@ pub fn every_layout_implies_its_snap() {
     }
 }
 
-pub fn the_implied_snap_settles_a_release_and_none_scrolls_freely() {
+#[test]
+fn the_implied_snap_settles_a_release_and_none_scrolls_freely() {
     // The default multi-browse view returns to its first item after a short slow drag.
     let scopes = Scopes::default();
     let mut t = mount(view(10, &scopes));
@@ -152,7 +154,8 @@ pub fn the_implied_snap_settles_a_release_and_none_scrolls_freely() {
     t.finish();
 }
 
-pub fn cards_cover_the_shown_part_of_each_item() {
+#[test]
+fn cards_cover_the_shown_part_of_each_item() {
     let scopes = Scopes::default();
     let mut t = mount(view(10, &scopes));
     let expected: Vec<f64> = (0..3)
@@ -171,7 +174,8 @@ pub fn cards_cover_the_shown_part_of_each_item() {
 
 /// The widget's color beats the theme's, which beats the tokens, as the card paints it, and
 /// the theme's elevation reaches the card. Each case shows one item, so its one card is read.
-pub fn the_widget_beats_the_theme_which_beats_the_tokens() {
+#[test]
+fn the_widget_beats_the_theme_which_beats_the_tokens() {
     let themed = Color::rgb(11, 22, 33);
     let mine = Color::rgb(44, 55, 66);
     let mut theme = ThemeData::light();
@@ -205,7 +209,8 @@ pub fn the_widget_beats_the_theme_which_beats_the_tokens() {
     }
 }
 
-pub fn a_tap_reports_its_card_and_cards_are_buttons_only_with_on_tap() {
+#[test]
+fn a_tap_reports_its_card_and_cards_are_buttons_only_with_on_tap() {
     let taps = Rc::new(RefCell::new(Vec::new()));
     let scopes = Scopes::default();
     let tapped = {

@@ -128,7 +128,8 @@ fn turn(host: &mut HeadlessHost) {
 
 /// The answer a test gives reaches the service at the next owner turn, once,
 /// with its `Intent` to take; a host offered no Activity refuses the service.
-pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
+#[test]
+fn an_answer_reaches_the_service_at_the_next_turn() {
     let mut without = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &Services);
     assert!(
         acquire_capability::<Picker>(&mut without).is_err(),
@@ -170,7 +171,8 @@ pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
 /// A request whose ticket is let go ends as cancelled and frees its place. One
 /// past the bound is accepted, as on Android, whose main thread refuses it
 /// later: it starts nothing and ends so at a turn.
-pub(crate) fn a_ticket_let_go_ends_its_request_and_frees_its_place() {
+#[test]
+fn a_ticket_let_go_ends_its_request_and_frees_its_place() {
     let activity = ScriptedActivity::new();
     let mut host = host(&activity);
     let picker = acquire_capability::<Picker>(&mut host).expect("provided");
@@ -214,7 +216,8 @@ enum RunEnds {
 /// A request outlives its Activity however the run ends: the answer reaches
 /// the service that reattaches in the next run, whether it reattaches before
 /// the answer or after, and the ended run's service reaches neither.
-pub(crate) fn an_answer_that_outlives_its_activity_reaches_the_next_run() {
+#[test]
+fn an_answer_that_outlives_its_activity_reaches_the_next_run() {
     let cases = [RunEnds::ActivityEnds, RunEnds::Quit, RunEnds::Dropped]
         .into_iter()
         .flat_map(|ends| [true, false].map(|answered_first| (ends, answered_first)));
@@ -304,7 +307,8 @@ impl ViewState<Picking> for PickingState {
 /// The Activity ends before the widget that holds the ticket goes, on every
 /// way a run ends, so the request is not cancelled and the next run hears its
 /// answer.
-pub(crate) fn a_ticket_its_widget_holds_outlives_the_run() {
+#[test]
+fn a_ticket_its_widget_holds_outlives_the_run() {
     use flui_platform::{SessionEndPhase, TargetPlatform};
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
@@ -355,7 +359,8 @@ pub(crate) fn a_ticket_its_widget_holds_outlives_the_run() {
 
 /// The closure that fills an `Intent` is the provider's own code: an Activity
 /// it ends starts nothing.
-pub(crate) fn an_activity_that_ends_while_its_intent_is_made_starts_nothing() {
+#[test]
+fn an_activity_that_ends_while_its_intent_is_made_starts_nothing() {
     let activity = ScriptedActivity::new();
     let mut host = host(&activity);
     let picker = acquire_capability::<Picker>(&mut host).expect("provided");
@@ -368,33 +373,4 @@ pub(crate) fn an_activity_that_ends_while_its_intent_is_made_starts_nothing() {
         });
     assert_eq!(request.map(|_| ()), Err(ResultRefused::ActivityEnded));
     assert_eq!(activity.taken(), 0);
-}
-
-#[test]
-fn activity_results() {
-    crate::run_table(
-        "activity_results",
-        &[
-            (
-                "an_answer_reaches_the_service_at_the_next_turn",
-                an_answer_reaches_the_service_at_the_next_turn as fn(),
-            ),
-            (
-                "a_ticket_let_go_ends_its_request_and_frees_its_place",
-                a_ticket_let_go_ends_its_request_and_frees_its_place,
-            ),
-            (
-                "an_answer_that_outlives_its_activity_reaches_the_next_run",
-                an_answer_that_outlives_its_activity_reaches_the_next_run,
-            ),
-            (
-                "an_activity_that_ends_while_its_intent_is_made_starts_nothing",
-                an_activity_that_ends_while_its_intent_is_made_starts_nothing,
-            ),
-            (
-                "a_ticket_its_widget_holds_outlives_the_run",
-                a_ticket_its_widget_holds_outlives_the_run,
-            ),
-        ],
-    );
 }

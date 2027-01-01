@@ -12,10 +12,11 @@
 //! not draw), and the device row the first baseline is painted on
 //! (`ShapedRun::placed_glyphs`, `round(baseline × scale)`).
 //!
-//! `measured_lines_are_painted_lines` extends it past one line: wrapped
-//! paragraphs, hard breaks, and style combinations the painter normalizes
-//! measure the lines and height they paint, and hard breaks lay out the lines
-//! Parley gives them.
+//! The multi-line tests below (`a_trailing_newline_is_a_line`, `crlf_breaks`,
+//! `words_break_where_paint_breaks_them`, and their siblings) extend it past
+//! one line: wrapped paragraphs, hard breaks, and style combinations the
+//! painter normalizes measure the lines and height they paint, and hard breaks
+//! lay out the lines Parley gives them.
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
@@ -207,6 +208,7 @@ fn assert_paints_lines(text: &str, lines: usize) {
 
 /// A trailing newline ends a line and starts an empty one: Parley's reading,
 /// which the owner chose (ADR-0416 §1).
+#[test]
 fn a_trailing_newline_is_a_line() {
     assert_paints_lines("A\n", 2);
 }
@@ -214,23 +216,27 @@ fn a_trailing_newline_is_a_line() {
 /// CR LF breaks the line once, as LF does: `"A\r\nB"` is two lines, and a
 /// trailing CR LF adds one empty line, as a trailing LF does (painting
 /// mapping decision 18). Parley alone breaks at the CR and again at the LF.
+#[test]
 fn crlf_breaks() {
     assert_paints_lines("A\r\nB", 2);
     assert_paints_lines("A\r\n", 2);
 }
 
 /// U+2028 LINE SEPARATOR breaks the line.
+#[test]
 fn a_line_separator_breaks() {
     assert_paints_lines("A\u{2028}B", 2);
 }
 
 /// U+2029 PARAGRAPH SEPARATOR breaks the line, trailing or not.
+#[test]
 fn a_paragraph_separator_breaks() {
     assert_paints_lines("A\u{2029}B", 2);
     assert_paints_lines("A\u{2029}", 2);
 }
 
 /// U+0085 NEXT LINE does not break the line.
+#[test]
 fn next_line_does_not_break() {
     assert_paints_lines("A\u{85}B", 1);
 }
@@ -242,16 +248,19 @@ fn painter(text: &str, style: TextStyle) -> TextPainter {
 }
 
 /// A word wider than the line breaks between its glyphs on both shapers.
+#[test]
 fn an_overlong_word_breaks_between_glyphs() {
     assert_measures_what_it_paints(painter("supercalifragilistic", TextStyle::default()), 50.0);
 }
 
 /// Words, one of which is wider than the line.
+#[test]
 fn words_break_where_paint_breaks_them() {
     assert_measures_what_it_paints(painter("one two three four", TextStyle::default()), 30.0);
 }
 
 /// A short word, then one that must break by glyph on a line of its own.
+#[test]
 fn a_short_word_then_an_overlong_one() {
     assert_measures_what_it_paints(
         painter("a supercalifragilistic", TextStyle::default()),
@@ -260,6 +269,7 @@ fn a_short_word_then_an_overlong_one() {
 }
 
 /// A hard break between two wrapped paragraphs.
+#[test]
 fn a_hard_break_between_wrapped_lines() {
     assert_measures_what_it_paints(painter("one two\nthree four", TextStyle::default()), 30.0);
 }
@@ -269,11 +279,13 @@ fn spaced() -> TextStyle {
 }
 
 /// Letter spacing on a style that sets no size applies at the default size.
+#[test]
 fn letter_spacing_without_a_size() {
     assert_measures_what_it_paints(painter("AAAA", spaced()), f64::INFINITY);
 }
 
 /// The same, under a text scale factor.
+#[test]
 fn scaled_letter_spacing_without_a_size() {
     assert_measures_what_it_paints(
         painter("AAAA", spaced()).with_text_scale_factor(1.5),
@@ -282,60 +294,17 @@ fn scaled_letter_spacing_without_a_size() {
 }
 
 /// A line height on a style that sets no size is a multiple of the default.
+#[test]
 fn line_height_without_a_size() {
     let style = TextStyle::new().with_height(2.0);
     assert_measures_what_it_paints(painter("A", style), f64::INFINITY);
 }
 
 /// `max_lines` of zero keeps every line on both shapers.
+#[test]
 fn zero_max_lines_keeps_every_line() {
     assert_measures_what_it_paints(
         painter("one two three four", TextStyle::default()).with_max_lines(Some(0)),
         30.0,
-    );
-}
-
-/// Each row measures the height it paints, and a single line its width; the
-/// hard-break rows also paint the number of lines they name.
-#[test]
-fn measured_lines_are_painted_lines() {
-    crate::cases::run_cases(
-        "measured_lines_are_painted_lines",
-        &[
-            (
-                "an_overlong_word_breaks_between_glyphs",
-                an_overlong_word_breaks_between_glyphs,
-            ),
-            (
-                "words_break_where_paint_breaks_them",
-                words_break_where_paint_breaks_them,
-            ),
-            (
-                "a_short_word_then_an_overlong_one",
-                a_short_word_then_an_overlong_one,
-            ),
-            (
-                "a_hard_break_between_wrapped_lines",
-                a_hard_break_between_wrapped_lines,
-            ),
-            (
-                "letter_spacing_without_a_size",
-                letter_spacing_without_a_size,
-            ),
-            (
-                "scaled_letter_spacing_without_a_size",
-                scaled_letter_spacing_without_a_size,
-            ),
-            ("line_height_without_a_size", line_height_without_a_size),
-            (
-                "zero_max_lines_keeps_every_line",
-                zero_max_lines_keeps_every_line,
-            ),
-            ("a_trailing_newline_is_a_line", a_trailing_newline_is_a_line),
-            ("crlf_breaks", crlf_breaks),
-            ("a_line_separator_breaks", a_line_separator_breaks),
-            ("a_paragraph_separator_breaks", a_paragraph_separator_breaks),
-            ("next_line_does_not_break", next_line_does_not_break),
-        ],
     );
 }

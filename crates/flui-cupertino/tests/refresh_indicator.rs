@@ -49,7 +49,8 @@ fn indicator_sizes(t: &mut Tester) -> Vec<Option<Size>> {
 /// While pulling, the indicator shows the share of its eight ticks the pull
 /// has reached, each at alpha 147; once the refresh runs, all eight spin.
 /// Without the app's style the band shows the themeless `ActivityIndicator`.
-pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
+#[test]
+fn a_cupertino_app_refresh_shows_the_activity_indicator() {
     let refresh = RefreshController::new();
     let alternatives = GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
         RefreshIntent::command("Refresh"),

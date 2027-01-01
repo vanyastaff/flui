@@ -26,7 +26,7 @@
   whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
   repaint steps over hidden children by blocks of 16 (§5). 2026-12-30: that larger box holds the paragraph's span
   backgrounds and decorations too, whose count a measure does not tell (§4); and
-  option 6 is built beside the chosen ones (ADR-0304 §2); a moved space carries the reach and the cull over its edge (§1, §2, ADR-0622)
+  option 6 is built beside the chosen ones (ADR-0304 §2); a moved space carries the reach and the cull over its edge (§1, §2, ADR-0622). 2027-01-01: Confirmation names the `long_text` test module directly (`#[test]` per scenario).
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -567,8 +567,8 @@ painted again. Three things keep the two equal:
 
 ### Confirmation
 
-Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, run by
-`paint_matrix`), most of which compare the scene with a first paint under the same clips:
+Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named),
+most of which compare the scene with a first paint under the same clips:
 
 - §1: `a_clipped_subtree_reaches_as_far_as_its_clip`,
   `a_hidden_child_stays_under_a_scope_that_pins_or_moves_it`,
@@ -643,7 +643,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_mended_strip_under_a_row_that_panics_is_painted_once_the_row_is` (`tests/bounded_drawings.rs`);
 - §4, in `flui-painting`: `a_measuring_canvas_learns_the_extent_a_drawing_has`, over every style,
   placement and width of its text cases, `a_measure_collects_no_glyph`,
-  `a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph` (`long_text_contract`),
+  `a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph` (`tests/long_text.rs`),
   `a_painter_that_reads_or_replaces_a_measure_is_told_of`,
   `a_count_a_shadow_may_not_be_in_is_told_of`,
   `a_measure_hands_back_what_a_callers_code_may_drop`,

@@ -147,27 +147,12 @@ fn abandoned_numeric_answers_are_released(reject_sampling: bool) {
     );
 }
 
+#[test]
 fn sampling_rejection_releases_abandoned_answers() {
     abandoned_numeric_answers_are_released(true);
 }
 
+#[test]
 fn ordinary_withdrawal_releases_abandoned_answers() {
     abandoned_numeric_answers_are_released(false);
-}
-
-#[test]
-fn cancelled_text_attempt_releases_numeric_answers() {
-    crate::table_test::run_table(
-        "cancelled numeric text answers",
-        &[
-            (
-                "sampling_rejection_releases_abandoned_answers",
-                sampling_rejection_releases_abandoned_answers,
-            ),
-            (
-                "ordinary_withdrawal_releases_abandoned_answers",
-                ordinary_withdrawal_releases_abandoned_answers,
-            ),
-        ],
-    );
 }

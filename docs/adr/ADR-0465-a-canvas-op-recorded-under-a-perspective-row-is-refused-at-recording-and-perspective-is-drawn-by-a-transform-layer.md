@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-painting/tests/perspective_refusal.rs` directly.
 - **Supersedes:** [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   §3 (the engine collapses a command's perspective row), which this record moves to the recording
   seam; [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
@@ -134,8 +135,7 @@ a camera.
 
 ### Confirmation
 
-- `perspective_refusal_contract` (`crates/flui-painting/tests/main.rs`), rows of
-  `tests/perspective_refusal.rs`: `a_canvas_op_under_a_perspective_row_is_refused_by_its_kind` (a
+- `crates/flui-painting/tests/perspective_refusal.rs`: `a_canvas_op_under_a_perspective_row_is_refused_by_its_kind` (a
   rect, a path, a clip and a save layer after `transform(camera * turn)` are refused by their
   kinds and counted under `perspective`; after `restore` the next op records; a turn about Y
   without a camera records),

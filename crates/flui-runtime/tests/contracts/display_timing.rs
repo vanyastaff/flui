@@ -164,6 +164,7 @@ impl Rig {
 const FAST_US: u64 = 8_333;
 const SLOW_US: u64 = 1_000_000;
 
+#[test]
 fn frame_period_follows_the_current_display() {
     for micros in [FAST_US, SLOW_US] {
         let rig = rig();
@@ -177,6 +178,7 @@ fn frame_period_follows_the_current_display() {
     }
 }
 
+#[test]
 fn shared_frame_period_is_the_shortest_one() {
     // One runtime serving a slow window and a fast window labels its frame with
     // the faster one, whichever window the frame happens to belong to.
@@ -207,6 +209,7 @@ fn shared_frame_period_is_the_shortest_one() {
     }
 }
 
+#[test]
 fn a_hidden_window_does_not_set_the_shared_frame_period() {
     // A minimised window on a fast display is not produced for, so the frames
     // of the visible window beside it carry the visible window's period.
@@ -233,6 +236,7 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
     );
 }
 
+#[test]
 fn frame_aligned_resampling_window_follows_the_display_period() {
     let rig = rig();
     let window_of = |rig: &Rig| rig.read(|runtime, _| runtime.gestures().sample_period());
@@ -257,6 +261,7 @@ fn frame_aligned_resampling_window_follows_the_display_period() {
 
 /// A host that shows each frame for several refreshes says so with the request: the runtime
 /// goes by that until a request says nothing, or the window is on another display.
+#[test]
 fn an_interval_the_host_told_stands_before_the_display_period() {
     let rig = rig();
     let request = flui_platform::FrameRequest::new(crate::VSYNC);
@@ -302,6 +307,7 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// +            Self::sample_pointers_each(presentation, interval_of(presentation));
 /// +        }
 /// ```
+#[test]
 fn a_moving_track_is_told_of_another_display() {
     let host = ManualClock::new();
     let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);
@@ -320,6 +326,7 @@ fn a_moving_track_is_told_of_another_display() {
     assert_eq!(frame(), []);
 }
 
+#[test]
 fn unknown_refresh_period_uses_the_60_hz_fallback() {
     let rig = rig();
     let interval =
@@ -348,6 +355,7 @@ fn unknown_refresh_period_uses_the_60_hz_fallback() {
 /// the factor times its period, read again after the window moves. The
 /// runtime's next wake is the earliest of its deadlines, so a request moves
 /// it only when its own deadline is the earliest.
+#[test]
 fn haptic_frame_deadline_follows_the_display() {
     use flui_platform::HapticFeedback;
     use flui_platform::haptics::{HapticOutcome, HapticRequest, HapticTiming};
@@ -401,6 +409,7 @@ fn haptic_frame_deadline_follows_the_display() {
     );
 }
 
+#[test]
 fn display_change_runs_the_dpi_geometry_barrier() {
     // A window that counts how often the gesture geometry was re-read.
     let reads = Rc::new(Cell::new(0_usize));
@@ -441,50 +450,5 @@ fn display_change_runs_the_dpi_geometry_barrier() {
         count(),
         settled,
         "an unchanged display re-read the geometry"
-    );
-}
-
-#[test]
-fn display_timing_contract() {
-    crate::table_test::run_table(
-        "display_timing_contract",
-        &[
-            (
-                "frame_period_follows_the_current_display",
-                frame_period_follows_the_current_display as fn(),
-            ),
-            (
-                "shared_frame_period_is_the_shortest_one",
-                shared_frame_period_is_the_shortest_one as fn(),
-            ),
-            (
-                "a_hidden_window_does_not_set_the_shared_frame_period",
-                a_hidden_window_does_not_set_the_shared_frame_period as fn(),
-            ),
-            (
-                "frame_aligned_resampling_window_follows_the_display_period",
-                frame_aligned_resampling_window_follows_the_display_period as fn(),
-            ),
-            (
-                "an_interval_the_host_told_stands_before_the_display_period",
-                an_interval_the_host_told_stands_before_the_display_period as fn(),
-            ),
-            (
-                "a_moving_track_is_told_of_another_display",
-                a_moving_track_is_told_of_another_display as fn(),
-            ),
-            (
-                "unknown_refresh_period_uses_the_60_hz_fallback",
-                unknown_refresh_period_uses_the_60_hz_fallback as fn(),
-            ),
-            (
-                "haptic_frame_deadline_follows_the_display",
-                haptic_frame_deadline_follows_the_display as fn(),
-            ),
-            (
-                "display_change_runs_the_dpi_geometry_barrier",
-                display_change_runs_the_dpi_geometry_barrier as fn(),
-            ),
-        ],
     );
 }

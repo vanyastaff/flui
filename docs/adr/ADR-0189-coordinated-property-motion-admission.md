@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-09
-- **Revised:** 2026-12-31: widget container and align evidence tests run directly in `crates/flui-widgets/tests/implicit_animations.rs`.
+- **Revised:** 2026-12-31: widget container and align evidence tests run directly in `crates/flui-widgets/tests/implicit_animations.rs`; 2027-01-01: Evidence names `crates/flui-animation/tests/contracts/animated_value.rs` directly.
 - **Related:** [ADR-0176](ADR-0176-presentation-animation-playback.md),
   [ADR-0178](ADR-0178-notification-first-failure-custody.md),
   [ADR-0179](ADR-0179-controller-registration-ownership.md)
@@ -71,7 +71,7 @@ sampling retains the existing allocation-free contract.
 
 ## Evidence
 
-`owning_animated_value_contract` checks all-owner visibility before cancellation
+`crates/flui-animation/tests/contracts/animated_value.rs` checks all-owner visibility before cancellation
 and value delivery, ignored refusal, caught preparation panic, cross-owner
 converter reentry, rejected optional-owner registration cleanup and grouped
 removal with cancellation failure and accepted tail delivery.

@@ -77,6 +77,7 @@ impl RenderSliver for BadGeometrySliver {
     }
 }
 
+#[test]
 pub(crate) fn sliver_leaf_layout_rejects_invalid_geometry_before_state_commit() {
     let text = flui_rendering::TextContextHandle::standalone();
     let mut owner = PipelineOwner::new(text.clone());

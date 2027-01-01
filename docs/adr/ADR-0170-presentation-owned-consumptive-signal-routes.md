@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/{scroll,pointer_vocabulary}.rs`.
+- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/{scroll,pointer_vocabulary}.rs`; 2027-01-01: Validation names `crates/flui-interaction/tests/interaction_lane.rs` directly.
 - **Superseded in part by:** [ADR-0209](ADR-0209-nested-scroll-connection.md) §5 (a burst
   expires after the preset's idle time, and a phased one that never ends after the longer phased
   time, not after a fixed 500 ms)
@@ -101,7 +101,7 @@ user callbacks or retirement.
 
 ## Validation
 
-`binding_input_contract_matrix` exercises selected-target failure and recovery,
+`crates/flui-interaction/tests/interaction_lane.rs` exercises selected-target failure and recovery,
 fresh observer failure competing with consumer failure, target retirement,
 terminal and claim reentry, repeated native Start, capture retirement,
 absent-device kind/role changes, and independent focus/device cancellation

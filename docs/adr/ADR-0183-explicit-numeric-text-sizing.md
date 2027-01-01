@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-10)
 - **Date:** 2026-10-09
+- **Revised:** 2027-01-01: Native integration boundary names `tests/contracts/{text_frame,owner_delivery}.rs` and their `#[test]` functions directly.
 - **Supersedes:** ADR-0092 §10, raw query and text-acquisition contract only.
 - **Superseded-by:** [ADR-0367](ADR-0367-a-post-frame-callback-asks-for-no-frame.md) in part
   (completion demand from a registration between segments)
@@ -102,7 +103,7 @@ these raw-hook boundaries. Independently held aliases of the shared scratch
 resources return `TextContextBusy` instead of panicking. The pipeline retains
 layout debt without poisoning; the runtime waits for explicit input invalidation
 rather than continuously retrying the competing loan. The public
-`competing_text_measurement_waits_for_changed_input` pins this recovery path.
+`a_competing_text_loan_waits_for_an_explicit_input_change` (`tests/contracts/text_frame.rs`) pins this recovery path.
 
 Post-frame callbacks belong to the presentation whose lifecycle issued their
 handle. An incomplete segment withholds its callbacks while healthy scopes and
@@ -116,9 +117,11 @@ the owner's weak cleanup authority and establishes the same execution exclusion
 and live first-failure custody as owner retirement. A caught nested failure
 retains remaining opaque captures while healthy sibling debt stays deliverable.
 The cleanup metadata retains no scheduler or queue; the runtime owner is its
-sole persistent strong owner. The runtime's
-`native_text_preparation_does_not_complete_the_presentation` and
-`clean_presentation_completion_keeps_the_tree_clean` pin these consumer paths.
+sole persistent strong owner. The runtime's `tests/contracts/text_frame.rs`
+(`measured_text_delivers_its_lifecycle_completion_callback`,
+`missing_captured_sizes_withhold_the_lifecycle_completion_callback`,
+`an_unregistered_capture_parks_until_its_provider_changes`, and
+`a_clean_presentation_delivers_successor_callbacks_without_rebuilding`) pins these consumer paths.
 
 A registered producer's incomplete segment retains its original animation tick,
 host instant, constraints, accepted DPR, numeric policy and multi-source cohort.
@@ -143,7 +146,7 @@ IME, lifecycle hit-test and focus rectangle readers use only published complete
 layout. A parked or competing checkout produces the reader's existing unavailable
 result instead of exposing partially changed nodes. Focus keeps its explicit
 fallback rectangle; repair restores live geometry. The public
-`parked_text_preparation_does_not_publish_partial_ime_geometry` exercises these
+`parked_partial_text_geometry_is_unavailable_to_the_real_ime_store` (`tests/contracts/text_frame.rs`) exercises these
 three readers through the actual mounted editable and later failing paragraph.
 
 The composition root receives an owned numeric frontier after Runtime checkout
@@ -164,15 +167,17 @@ do, and it is dropped. A frame runs again at most eight times, since each run ma
 one more round of layout and a source may answer nothing it was asked. Past that, for an answer that
 comes later and for the frame of another presentation, the settlement asks the window for a frame.
 `tests/contracts/resumed_text_frame.rs` pins the drawn frame, the dropped one, the late answer and
-the bound; `owner_delivery_contract` the refused answer.
+the bound; `tests/contracts/owner_delivery.rs` the refused answer.
 
 A frame finds a capture that is current: one withdrawn since the last turn (UIKit changes a window's
 traits just before it lays the window out turned) is taken anew before the frame, not at the end of
 its turn (`a_capture_withdrawn_before_a_frame_is_taken_anew_for_it`).
 
-`registered_text_preparation_preserves_the_actual_presentation_attempt` pins
+`tests/contracts/text_frame.rs` (`an_animated_size_resumes_its_original_tick_after_host_service_yields`,
+`deadline_delivery_does_not_discard_the_retained_animation_tick`) pins
 fractional continuation and rejection of an obsolete already-pending rebuild.
-`owner_delivery_contract` pins released-checkout native service and refusal of
+`tests/contracts/owner_delivery.rs` (`detached_text_service_can_publish_after_checkout`,
+`detached_text_service_reentry_cannot_settle_a_closed_presentation`) pins released-checkout native service and refusal of
 a reply after addressed close.
 
 The portable contract does not establish native sizing support by itself.
@@ -191,7 +196,7 @@ document grants. Caret, range, bounds and point queries use the same guarded
 layout reader and return `NoLayout` while unavailable. Document reads and edits
 remain possible. Only completing the replacement segment republishes geometry;
 admitting numeric answers alone does not. The public
-`parked_text_preparation_does_not_publish_partial_ime_geometry` pins refusal,
+`parked_partial_text_geometry_is_unavailable_to_the_real_ime_store` (`tests/contracts/text_frame.rs`) pins refusal,
 document repair and restoration through the real focused text store.
 
 Native capture acquisition belongs at the existing host-only `HostWindow` /

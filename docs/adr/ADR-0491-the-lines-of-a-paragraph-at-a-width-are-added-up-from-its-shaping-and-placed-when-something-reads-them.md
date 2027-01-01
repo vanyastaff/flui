@@ -22,7 +22,8 @@
   [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
   (each block of a long text is such a paragraph)
 - **Revised:** 2026-12-30: a line that ends inside a word is added up where an edge there changes no cluster
-  (§1, §2), and a measure of span backgrounds and decorations places no line (§3, §4)
+  (§1, §2), and a measure of span backgrounds and decorations places no line (§3, §4);
+  2027-01-01: Confirmation names `tests/text_rewrap.rs` and `tests/text_counted_lines.rs` directly
 - **Sources:** `parley` 0.14.0 `src/layout/line_break.rs` (`BreakLines::break_next`,
   `break_next_with_length`, the `Reshaper` each `Layout::break_lines` makes);
   `chenglou/pretext@6ed1edd2` `README.md:32` (`prepare()` measures segments once and `layout()` is "pure
@@ -204,7 +205,7 @@ own lines, and those are placed at each width as a paragraph in view has them.
 
 ### Confirmation
 
-In `flui-painting`, `text_rewrap_contract` and `text_counted_lines_contract`:
+In `crates/flui-painting/tests/text_rewrap.rs` and `crates/flui-painting/tests/text_counted_lines.rs`:
 
 - §1 and §2: `any_text_dragged_lays_out_what_a_fresh_one_does` drags random text (words, every hard break,
   hanging and zero-width spaces, hyphens, marks, ideographs, kana, Thai, Hebrew and Arabic, one size and

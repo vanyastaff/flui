@@ -12,6 +12,7 @@ fn assert_near(actual: f32, expected: f32, what: &str) {
 
 /// The midpoint of 350° and 10° is 0°, not 180°, in either direction, and
 /// from 0° to 270° the hue turns back through 315°.
+#[test]
 pub(crate) fn the_hue_takes_the_shorter_arc() {
     let hsl = |hue| HslColor::new(hue, 1.0, 0.5, 1.0);
     assert_near(hsl(350.0).lerp_to(&hsl(10.0), 0.5).hue, 0.0, "350 to 10");
@@ -46,6 +47,7 @@ pub(crate) fn the_hue_takes_the_shorter_arc() {
 /// A grey, black or white end has no hue, so the other end's hue holds for
 /// the whole way and only the other channels move; between two such ends the
 /// stored hues interpolate as usual.
+#[test]
 pub(crate) fn a_colourless_end_takes_the_other_ends_hue() {
     let blue = HslColor::new(240.0, 1.0, 0.5, 1.0);
     for (name, colourless) in [
@@ -77,6 +79,7 @@ pub(crate) fn a_colourless_end_takes_the_other_ends_hue() {
 
 /// Past either end the hue keeps turning and wraps; saturation, lightness,
 /// value and alpha stop at 0 and 1.
+#[test]
 pub(crate) fn overshoot_wraps_the_hue_and_saturates_the_channels() {
     let from = HslColor::new(350.0, 0.2, 0.4, 0.5);
     let to = HslColor::new(10.0, 0.8, 0.6, 1.0);
@@ -115,6 +118,7 @@ pub(crate) fn overshoot_wraps_the_hue_and_saturates_the_channels() {
 }
 
 /// `t == 0` and `t == 1` return the ends unchanged, and a NaN `t` the start.
+#[test]
 pub(crate) fn the_ends_are_exact_and_nan_keeps_the_start() {
     let from = HslColor::new(123.4, 0.3, 0.6, 0.7);
     let to = HslColor::new(301.2, 0.9, 0.1, 0.2);
@@ -131,6 +135,7 @@ pub(crate) fn the_ends_are_exact_and_nan_keeps_the_start() {
 
 /// At the ends a colourless colour keeps its own stored hue: the other end's
 /// hue stands in only between them.
+#[test]
 pub(crate) fn a_colourless_end_is_returned_as_stored() {
     let blue = HslColor::new(240.0, 1.0, 0.5, 1.0);
     for colourless in [
@@ -154,6 +159,7 @@ pub(crate) fn a_colourless_end_is_returned_as_stored() {
 
 /// A hue stored several turns outside `0..360` (the fields are public) still
 /// takes the shorter arc, and a half turn goes up the wheel from either end.
+#[test]
 pub(crate) fn turns_and_half_turns_keep_the_shorter_arc() {
     let far = HslColor {
         hue: -720.0,
@@ -174,6 +180,7 @@ pub(crate) fn turns_and_half_turns_keep_the_shorter_arc() {
 
 /// Past the ends a colourless end still holds the other end's hue, and every
 /// unit channel of both types stops at 0 and at 1.
+#[test]
 pub(crate) fn overshoot_holds_a_borrowed_hue_and_clamps_every_channel() {
     let grey = HslColor::new(0.0, 0.0, 0.5, 1.0);
     let blue = HslColor::new(240.0, 1.0, 0.5, 1.0);

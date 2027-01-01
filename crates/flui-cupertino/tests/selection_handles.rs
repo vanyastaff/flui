@@ -135,7 +135,8 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.5
 }
 
-pub fn a_selection_shows_stems_with_knobs_outside_the_line() {
+#[test]
+fn a_selection_shows_stems_with_knobs_outside_the_line() {
     for (brightness, color, direction, words) in [
         (
             Brightness::Light,
@@ -196,7 +197,8 @@ pub fn a_selection_shows_stems_with_knobs_outside_the_line() {
     }
 }
 
-pub fn a_knob_takes_the_touch_where_it_is_drawn() {
+#[test]
+fn a_knob_takes_the_touch_where_it_is_drawn() {
     let mut selected = select_a_word(
         Brightness::Light,
         SYSTEM_BLUE_LIGHT,
@@ -221,7 +223,8 @@ pub fn a_knob_takes_the_touch_where_it_is_drawn() {
     selected.t.finish();
 }
 
-pub fn a_caret_box_takes_the_touch_over_the_line() {
+#[test]
+fn a_caret_box_takes_the_touch_over_the_line() {
     let controller = TextEditingController::with_text("alpha beta gamma");
     let field = EditableText::new(controller.clone(), FocusNode::with_debug_label("field"))
         .caret_handle(CaretHandle::on_tap());

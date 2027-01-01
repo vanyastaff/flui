@@ -614,6 +614,7 @@ fn no_fullscreen_or_minimize() -> WindowCapabilities {
     capabilities.into_capabilities()
 }
 
+#[test]
 fn the_headless_window_conforms_under_every_capability_set() {
     for (name, capabilities) in [
         ("all", WindowCapabilities::ALL),
@@ -635,6 +636,7 @@ fn the_headless_window_conforms_under_every_capability_set() {
     assert!(violations.is_empty(), "no input regions: {violations:?}");
 }
 
+#[test]
 fn a_window_whose_verbs_ignore_their_capabilities_is_caught() {
     for capabilities in [WindowCapabilities::NONE, WindowCapabilities::ALL] {
         let without_input_regions = InputCapabilities::builder().build();
@@ -665,6 +667,7 @@ fn caught(fault: Fault) -> Vec<&'static str> {
         .collect()
 }
 
+#[test]
 fn a_window_that_reverts_what_it_accepted_fails_to_converge() {
     let checks = caught(Fault::RevertsWhileSettling);
     assert!(
@@ -673,11 +676,13 @@ fn a_window_that_reverts_what_it_accepted_fails_to_converge() {
     );
 }
 
+#[test]
 fn a_window_that_stays_open_is_caught_accepting_commands_after_close() {
     let checks = caught(Fault::IgnoresClose);
     assert_eq!(checks, ["a_closed_window_refuses"]);
 }
 
+#[test]
 fn a_window_that_claims_what_it_cannot_do_is_caught() {
     let checks: Vec<_> = window_conformance::check(&mut Fixture::new(
         WindowCapabilities::NONE,
@@ -695,6 +700,7 @@ fn a_window_that_claims_what_it_cannot_do_is_caught() {
     );
 }
 
+#[test]
 fn a_host_that_reissues_a_closed_windows_id_is_caught() {
     assert_eq!(
         caught(Fault::ReissuesAClosedId),
@@ -702,6 +708,7 @@ fn a_host_that_reissues_a_closed_windows_id_is_caught() {
     );
 }
 
+#[test]
 fn a_window_that_publishes_a_report_of_no_window_is_caught() {
     assert_eq!(
         caught(Fault::PublishesAReportOfNoWindow),
@@ -709,6 +716,7 @@ fn a_window_that_publishes_a_report_of_no_window_is_caught() {
     );
 }
 
+#[test]
 fn a_window_that_drops_its_facts_with_a_bad_report_is_caught() {
     assert_eq!(
         caught(Fault::DropsFactsWithABadReport),
@@ -716,6 +724,7 @@ fn a_window_that_drops_its_facts_with_a_bad_report_is_caught() {
     );
 }
 
+#[test]
 fn a_closed_window_that_takes_input_regions_is_caught() {
     assert_eq!(
         caught(Fault::TakesInputRegionsAfterClose),
@@ -723,6 +732,7 @@ fn a_closed_window_that_takes_input_regions_is_caught() {
     );
 }
 
+#[test]
 fn a_window_that_ignores_the_token_is_caught() {
     let checks = caught(Fault::IgnoresTheToken);
     assert_eq!(
@@ -736,6 +746,7 @@ fn a_window_that_ignores_the_token_is_caught() {
 
 /// A host that publishes anew on every read never opens a command admitted
 /// against its own snapshot.
+#[test]
 fn a_window_that_republishes_on_every_read_is_caught() {
     let checks = caught(Fault::RepublishesOnEveryRead);
     assert!(
@@ -744,6 +755,7 @@ fn a_window_that_republishes_on_every_read_is_caught() {
     );
 }
 
+#[test]
 fn a_surface_target_that_blocks_or_withholds_is_caught() {
     for fault in [Fault::PresentNotifyBlocks, Fault::SurfaceWithheld] {
         assert_eq!(
@@ -753,6 +765,7 @@ fn a_surface_target_that_blocks_or_withholds_is_caught() {
     }
 }
 
+#[test]
 fn a_window_whose_presentation_reports_disagree_with_its_capabilities_is_caught() {
     assert_eq!(
         window_conformance::check(&mut Fixture::new(
@@ -772,6 +785,7 @@ fn a_window_whose_presentation_reports_disagree_with_its_capabilities_is_caught(
 
 /// A report that names a frame no present carried is caught, however well its
 /// time fits.
+#[test]
 fn a_window_whose_reports_name_another_frame_is_caught() {
     assert_eq!(
         caught(Fault::NamesAnotherFrame),
@@ -779,6 +793,7 @@ fn a_window_whose_reports_name_another_frame_is_caught() {
     );
 }
 
+#[test]
 fn a_window_whose_frame_stamps_are_off_the_timeline_is_caught() {
     assert_eq!(
         caught(Fault::StampsFramesOffTheTimeline),
@@ -786,6 +801,7 @@ fn a_window_whose_frame_stamps_are_off_the_timeline_is_caught() {
     );
 }
 
+#[test]
 fn a_snapshot_without_the_windows_facts_is_caught() {
     let checks = caught(Fault::SnapshotWithoutFacts);
     assert_eq!(checks, ["the_snapshot_agrees_with_the_window_system"]);
@@ -794,6 +810,7 @@ fn a_snapshot_without_the_windows_facts_is_caught() {
 /// A window that hides itself when minimized is caught even where its
 /// fixture's readback agrees with it: the expectation that a minimized window
 /// stays shown is the contract's, not the window system's.
+#[test]
 fn a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says() {
     let checks = caught(Fault::HidesWhenMinimized);
     assert_eq!(checks, ["accepted_commands_converge"]);
@@ -802,6 +819,7 @@ fn a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says() {
 /// A window that publishes its focus loss and leaves its window system
 /// holding the pointer is caught: the grab ends with the focus in the window
 /// system, not only in the snapshot.
+#[test]
 fn a_grab_kept_after_the_focus_went_is_caught() {
     let checks = caught(Fault::KeepsTheGrabWithoutFocus);
     assert_eq!(checks, ["a_grab_ends_with_the_focus"]);
@@ -809,6 +827,7 @@ fn a_grab_kept_after_the_focus_went_is_caught() {
 
 /// A window that publishes no grab it was given is caught, unless its window
 /// system holds the grab back until a pointer comes over the window.
+#[test]
 fn a_grab_no_window_system_holds_back_is_published() {
     assert_eq!(
         caught(Fault::PublishesNoGrab { waiting: false }),
@@ -823,6 +842,7 @@ fn a_grab_no_window_system_holds_back_is_published() {
 
 /// A headless window that holds the pointer lets it go with the focus, and
 /// its snapshot says so at the revision the focus went.
+#[test]
 fn a_headless_grab_ends_with_the_focus() {
     let fixture = Fixture::new(WindowCapabilities::ALL, None);
     let window = Rc::clone(&fixture.window);
@@ -867,6 +887,7 @@ fn a_headless_grab_ends_with_the_focus() {
 
 /// The snapshot's occlusion is the window system's, and is compared only
 /// while the window is shown and not minimized.
+#[test]
 fn the_snapshot_follows_the_window_systems_occlusion() {
     let mut fixture = Fixture::new(WindowCapabilities::ALL, None);
     fixture.mock().simulate_occlusion(true);
@@ -876,98 +897,4 @@ fn the_snapshot_follows_the_window_systems_occlusion() {
         "{state:?}"
     );
     assert_eq!(window_conformance::check(&mut fixture), []);
-}
-
-#[test]
-fn window_conformance_checks() {
-    crate::run_table(
-        "window_conformance_checks",
-        &[
-            (
-                "the_headless_window_conforms_under_every_capability_set",
-                the_headless_window_conforms_under_every_capability_set as fn(),
-            ),
-            (
-                "a_window_that_reverts_what_it_accepted_fails_to_converge",
-                a_window_that_reverts_what_it_accepted_fails_to_converge as fn(),
-            ),
-            (
-                "a_window_that_stays_open_is_caught_accepting_commands_after_close",
-                a_window_that_stays_open_is_caught_accepting_commands_after_close as fn(),
-            ),
-            (
-                "a_window_that_claims_what_it_cannot_do_is_caught",
-                a_window_that_claims_what_it_cannot_do_is_caught as fn(),
-            ),
-            (
-                "a_host_that_reissues_a_closed_windows_id_is_caught",
-                a_host_that_reissues_a_closed_windows_id_is_caught as fn(),
-            ),
-            (
-                "a_snapshot_without_the_windows_facts_is_caught",
-                a_snapshot_without_the_windows_facts_is_caught as fn(),
-            ),
-            (
-                "a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says",
-                a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says as fn(),
-            ),
-            (
-                "a_grab_no_window_system_holds_back_is_published",
-                a_grab_no_window_system_holds_back_is_published as fn(),
-            ),
-            (
-                "a_grab_kept_after_the_focus_went_is_caught",
-                a_grab_kept_after_the_focus_went_is_caught as fn(),
-            ),
-            (
-                "a_headless_grab_ends_with_the_focus",
-                a_headless_grab_ends_with_the_focus as fn(),
-            ),
-            (
-                "the_snapshot_follows_the_window_systems_occlusion",
-                the_snapshot_follows_the_window_systems_occlusion as fn(),
-            ),
-            (
-                "a_window_that_ignores_the_token_is_caught",
-                a_window_that_ignores_the_token_is_caught as fn(),
-            ),
-            (
-                "a_window_that_republishes_on_every_read_is_caught",
-                a_window_that_republishes_on_every_read_is_caught as fn(),
-            ),
-            (
-                "a_window_that_publishes_a_report_of_no_window_is_caught",
-                a_window_that_publishes_a_report_of_no_window_is_caught as fn(),
-            ),
-            (
-                "a_window_that_drops_its_facts_with_a_bad_report_is_caught",
-                a_window_that_drops_its_facts_with_a_bad_report_is_caught as fn(),
-            ),
-            (
-                "a_closed_window_that_takes_input_regions_is_caught",
-                a_closed_window_that_takes_input_regions_is_caught as fn(),
-            ),
-            (
-                "a_surface_target_that_blocks_or_withholds_is_caught",
-                a_surface_target_that_blocks_or_withholds_is_caught as fn(),
-            ),
-            (
-                "a_window_whose_verbs_ignore_their_capabilities_is_caught",
-                a_window_whose_verbs_ignore_their_capabilities_is_caught as fn(),
-            ),
-            (
-                "a_window_whose_presentation_reports_disagree_with_its_capabilities_is_caught",
-                a_window_whose_presentation_reports_disagree_with_its_capabilities_is_caught
-                    as fn(),
-            ),
-            (
-                "a_window_whose_reports_name_another_frame_is_caught",
-                a_window_whose_reports_name_another_frame_is_caught as fn(),
-            ),
-            (
-                "a_window_whose_frame_stamps_are_off_the_timeline_is_caught",
-                a_window_whose_frame_stamps_are_off_the_timeline_is_caught as fn(),
-            ),
-        ],
-    );
 }

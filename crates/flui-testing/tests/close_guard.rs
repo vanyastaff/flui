@@ -170,7 +170,8 @@ fn two_held_windows() -> (
 /// The guard belongs to the presentation, not to the root: a hold taken
 /// before the root is replaced still refuses the close, and the new root
 /// finds the same recorded close.
-pub(crate) fn a_guard_survives_a_root_remount() {
+#[test]
+fn a_guard_survives_a_root_remount() {
     let first = Seen::default();
     let mut tree = lay_out(
         Guarded {
@@ -211,7 +212,8 @@ pub(crate) fn a_guard_survives_a_root_remount() {
 ///
 /// Fails against a turn that carries the closes out uncontained: the second
 /// window, its close already taken out of its guard, stays open.
-pub(crate) fn a_panicking_close_reaches_the_test_once_every_due_close_is_done() {
+#[test]
+fn a_panicking_close_reaches_the_test_once_every_due_close_is_done() {
     let (mut host, first, second, failing, other) = two_held_windows();
     assert!(!host.request_close(first, CloseReason::User));
     assert!(!host.request_close(second, CloseReason::User));
@@ -232,7 +234,8 @@ pub(crate) fn a_panicking_close_reaches_the_test_once_every_due_close_is_done() 
 /// is asked, so the window stays open.
 ///
 /// Fails against a host that carries every due close out whatever its reason.
-pub(crate) fn a_held_program_close_is_consent_to_a_quit_and_closes_nothing() {
+#[test]
+fn a_held_program_close_is_consent_to_a_quit_and_closes_nothing() {
     let (mut host, first, _second, failing, _other) = two_held_windows();
     assert!(!host.request_close(first, CloseReason::Program));
     failing.holds.borrow_mut().clear();
@@ -251,7 +254,8 @@ pub(crate) fn a_held_program_close_is_consent_to_a_quit_and_closes_nothing() {
 /// keeps every window open for the user's return.
 ///
 /// Fails against a host that keeps every window open on every platform.
-pub(crate) fn a_session_end_follows_the_platform_the_window_names() {
+#[test]
+fn a_session_end_follows_the_platform_the_window_names() {
     use flui_platform::{SessionEndAnswer, SessionEndPhase, TargetPlatform};
 
     for (platform, ends_application) in [
@@ -293,7 +297,8 @@ pub(crate) fn a_session_end_follows_the_platform_the_window_names() {
 /// is told: the browser's query is refused by the handler and its user close
 /// by the hold. That the page writes nothing within its end is
 /// `a_page_ends_its_session_with_the_notice_alone`'s.
-pub(crate) fn a_window_playing_the_browser_ends_its_session_as_a_page() {
+#[test]
+fn a_window_playing_the_browser_ends_its_session_as_a_page() {
     use flui_platform::{SessionEndAnswer, SessionEndPhase, SessionEndSupport, TargetPlatform};
 
     for in_browser in [false, true] {
@@ -378,7 +383,8 @@ pub(crate) fn a_window_playing_the_browser_ends_its_session_as_a_page() {
 ///
 /// Fails against a host that opens any window: the secondary window's
 /// browser flag would be ignored, its host playing the primary's system.
-pub(crate) fn a_window_of_another_window_system_is_refused() {
+#[test]
+fn a_window_of_another_window_system_is_refused() {
     use flui_platform::TargetPlatform;
     use flui_runtime::window_system::WindowSystem;
 
@@ -462,7 +468,8 @@ impl ViewState<SpendsAtSessionEnd> for SpendsAtSessionEndState {
 ///
 /// Fails against a budget on the wall clock: the subscriber's advance spends
 /// none of it, and the host retires.
-pub(crate) fn a_session_end_spends_the_budget_on_the_hosts_clock() {
+#[test]
+fn a_session_end_spends_the_budget_on_the_hosts_clock() {
     use flui_platform::{SessionEndAnswer, SessionEndPhase, TargetPlatform};
 
     for (spent, ends) in [
@@ -578,7 +585,8 @@ impl ViewState<FailsAtSessionEnding> for FailsAtSessionEndingState {
 /// Fails against a host that logs before it keeps the step's panic: the log
 /// fails first, the step's panic is lost, and the query returns as if
 /// nothing failed.
-pub(crate) fn a_session_end_steps_panic_is_kept_before_the_host_logs_it() {
+#[test]
+fn a_session_end_steps_panic_is_kept_before_the_host_logs_it() {
     use flui_platform::{SessionEndPhase, TargetPlatform};
 
     let mut host =
@@ -599,47 +607,6 @@ pub(crate) fn a_session_end_steps_panic_is_kept_before_the_host_logs_it() {
     assert!(
         message.contains("a subscriber fails at the session-end query"),
         "the step's panic is the one raised, not the log's: {message}"
-    );
-}
-
-#[test]
-fn close_guard_hosting() {
-    crate::run_table(
-        "close_guard_hosting",
-        &[
-            (
-                "a_guard_survives_a_root_remount",
-                a_guard_survives_a_root_remount as fn(),
-            ),
-            (
-                "a_panicking_close_reaches_the_test_once_every_due_close_is_done",
-                a_panicking_close_reaches_the_test_once_every_due_close_is_done,
-            ),
-            (
-                "a_window_of_another_window_system_is_refused",
-                a_window_of_another_window_system_is_refused,
-            ),
-            (
-                "a_window_playing_the_browser_ends_its_session_as_a_page",
-                a_window_playing_the_browser_ends_its_session_as_a_page,
-            ),
-            (
-                "a_session_end_steps_panic_is_kept_before_the_host_logs_it",
-                a_session_end_steps_panic_is_kept_before_the_host_logs_it,
-            ),
-            (
-                "a_session_end_spends_the_budget_on_the_hosts_clock",
-                a_session_end_spends_the_budget_on_the_hosts_clock,
-            ),
-            (
-                "a_held_program_close_is_consent_to_a_quit_and_closes_nothing",
-                a_held_program_close_is_consent_to_a_quit_and_closes_nothing,
-            ),
-            (
-                "a_session_end_follows_the_platform_the_window_names",
-                a_session_end_follows_the_platform_the_window_names,
-            ),
-        ],
     );
 }
 

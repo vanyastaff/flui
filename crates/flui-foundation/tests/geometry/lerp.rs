@@ -2,6 +2,7 @@
 
 use flui_foundation::geometry::{EdgeInsets, Lerp, Offset, Radius, Rect, Size};
 
+#[test]
 fn opposite_extremes_have_finite_intermediate_values() {
     for magnitude in [1e308, f64::MAX] {
         for (t, expected) in [
@@ -27,6 +28,7 @@ fn opposite_extremes_have_finite_intermediate_values() {
     }
 }
 
+#[test]
 fn composite_geometry_preserves_representable_components() {
     let magnitude = 1e308;
     let opposite = -magnitude;
@@ -58,6 +60,7 @@ fn composite_geometry_preserves_representable_components() {
     );
 }
 
+#[test]
 fn endpoint_samples_keep_authored_bits() {
     let nan = f64::from_bits(0x7ff8_0000_0000_0042);
     for (begin, end) in [(-0.0, 0.0), (f64::MAX, -f64::MAX), (nan, 2.0), (1.0, nan)] {
@@ -66,6 +69,7 @@ fn endpoint_samples_keep_authored_bits() {
     }
 }
 
+#[test]
 fn extrapolation_and_nan_remain_visible() {
     for (t, expected) in [(-0.5, -2.0), (0.5, 2.0), (1.5, 6.0)] {
         assert_eq!(0.0_f64.lerp_to(&4.0, t), expected);
@@ -79,6 +83,7 @@ fn extrapolation_and_nan_remain_visible() {
     assert!(0.0_f64.lerp_to(&f64::NAN, 0.5).is_nan());
 }
 
+#[test]
 fn extrapolation_preserves_a_representable_sum_after_product_overflow() {
     for magnitude in [4.0, 1e308, f64::MAX] {
         for sign in [-1.0, 1.0] {
@@ -96,6 +101,7 @@ fn extrapolation_preserves_a_representable_sum_after_product_overflow() {
     }
 }
 
+#[test]
 fn shared_values_share_their_endpoints() {
     use std::rc::Rc;
     let (begin, end) = (
@@ -108,28 +114,4 @@ fn shared_values_share_their_endpoints() {
     assert!(!Rc::ptr_eq(&middle, &begin) && !Rc::ptr_eq(&middle, &end));
     assert_eq!(*middle, Offset::new(2.0, 15.0));
     assert_eq!(*begin.lerp_to(&end, 1.5), Offset::new(12.0, 40.0));
-}
-
-#[test]
-fn scalar_and_composite_lerp_preserve_representable_values() {
-    crate::run_table(&[
-        (
-            "opposite extremes",
-            opposite_extremes_have_finite_intermediate_values,
-        ),
-        (
-            "composite geometry",
-            composite_geometry_preserves_representable_components,
-        ),
-        ("authored endpoints", endpoint_samples_keep_authored_bits),
-        (
-            "extrapolation and NaN",
-            extrapolation_and_nan_remain_visible,
-        ),
-        (
-            "extrapolation product overflow",
-            extrapolation_preserves_a_representable_sum_after_product_overflow,
-        ),
-        ("shared endpoints", shared_values_share_their_endpoints),
-    ]);
 }

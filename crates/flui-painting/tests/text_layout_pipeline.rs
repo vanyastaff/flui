@@ -69,18 +69,22 @@ fn invalid_font_size_does_not_unwind(font_size: f64, scale: f64) {
     }
 }
 
+#[test]
 pub(crate) fn authored_font_size_overflow_is_an_ordinary_error() {
     invalid_font_size_does_not_unwind(f64::MAX, 1.0);
 }
 
+#[test]
 pub(crate) fn scaled_font_size_overflow_is_an_ordinary_error() {
     invalid_font_size_does_not_unwind(f64::MAX, 64.0);
 }
 
+#[test]
 pub(crate) fn font_size_narrowing_to_zero_is_an_ordinary_error() {
     invalid_font_size_does_not_unwind(1e-50, 1.0);
 }
 
+#[test]
 pub(crate) fn changing_to_an_invalid_scale_cannot_reuse_successful_geometry() {
     let fonts = flui_painting::FontCollection::new();
     let mut context = flui_painting::TextContext::new(&fonts);
@@ -106,6 +110,7 @@ pub(crate) fn changing_to_an_invalid_scale_cannot_reuse_successful_geometry() {
     }
 }
 
+#[test]
 pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
     use flui_foundation::{
         TextScaleProfile as Profile, TextSize, TextSizeRequest, TextSizingIntent,
@@ -286,6 +291,7 @@ pub(crate) fn exact_profiles_reach_every_measurement_and_painted_run() {
     assert_eq!(painter.size(), explicit);
 }
 
+#[test]
 pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
     use flui_foundation::{
         TextScaleProfile as Profile, TextSize, TextSizeRequest, TextSizingIntent,
@@ -371,6 +377,7 @@ pub(crate) fn exact_frontier_is_complete_and_does_not_publish_stale_geometry() {
     assert_eq!(frontier.requests[0].profile, Profile::Body);
 }
 
+#[test]
 pub(crate) fn captured_answers_reach_retained_clones_without_reshaping_old_geometry() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{
@@ -460,6 +467,7 @@ pub(crate) fn captured_answers_reach_retained_clones_without_reshaping_old_geome
     assert!(sizes.iter().all(|size| *size == 30.5));
 }
 
+#[test]
 pub(crate) fn captured_live_geometry_rejects_conflicts_after_warm_eviction() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextMeasurementError, TextSizing, TextSizingAdmissionError};
@@ -528,6 +536,7 @@ pub(crate) fn captured_live_geometry_rejects_conflicts_after_warm_eviction() {
 /// A limited policy sizes each request as the policy it was made of does, up to its limit, and is
 /// another policy than it, so that no layout is reused between the two. A capture is asked as before:
 /// what it has not answered stays pending, whose source is the capture's own.
+#[test]
 pub(crate) fn a_limit_holds_every_kind_of_sizing_to_its_factor() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextLayoutError, TextMeasurementError, TextSizing};
@@ -603,6 +612,7 @@ pub(crate) fn a_limit_holds_every_kind_of_sizing_to_its_factor() {
     }
 }
 
+#[test]
 pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
@@ -694,6 +704,7 @@ pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history(
     );
 }
 
+#[test]
 pub(crate) fn captured_cohorts_do_not_pin_other_attempts_history() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextMeasurementError, TextSizing};
@@ -780,6 +791,7 @@ pub(crate) fn captured_cohorts_do_not_pin_other_attempts_history() {
     );
 }
 
+#[test]
 pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
@@ -859,6 +871,7 @@ pub(crate) fn captured_attempts_retain_nested_sources_across_frontiers() {
     ));
 }
 
+#[test]
 pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
@@ -937,6 +950,7 @@ pub(crate) fn fixed_and_linear_attempts_retain_multiple_nested_sources() {
     }
 }
 
+#[test]
 pub(crate) fn captured_debug_releases_infrastructure_before_formatter_reentry() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextSizing, TextSizingAdmission};
@@ -980,6 +994,7 @@ pub(crate) fn captured_debug_releases_infrastructure_before_formatter_reentry() 
     );
 }
 
+#[test]
 pub(crate) fn captured_cache_hits_pin_the_current_attempt_before_font_invalidation() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
@@ -1068,6 +1083,7 @@ fn text_ctx() -> flui_painting::TextContext {
 // Full pipeline: measure -> layout -> paint -> display list
 // ============================================================================
 
+#[test]
 pub(crate) fn full_pipeline_with_styled_text() {
     let style = TextStyle::new()
         .with_font_size(20.0)
@@ -1091,6 +1107,7 @@ pub(crate) fn full_pipeline_with_styled_text() {
     assert!(!dl.is_empty());
 }
 
+#[test]
 pub(crate) fn a_reused_attempt_allocation_retains_nothing_for_the_retired_attempts_policies() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextMeasurementError, TextSizing};

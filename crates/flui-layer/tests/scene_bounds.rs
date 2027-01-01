@@ -362,7 +362,8 @@ fn turned() -> Effect {
 /// list published with its rows as they are. Under a turn or a turning filter
 /// a corner of the rows' box is none of a row's, so no row answers for it. A blur in some of
 /// the rows is in the list's bound as a list published at once has it.
-pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
+#[test]
+fn rows_under_one_effect_keep_the_lists_bound() {
     let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
     let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
     let clip = |rect: Rect<f64>| Effect::from(ClipRectLayer::hard_edge(rect));
@@ -468,7 +469,8 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
 /// Rows each moved by an effect of their own: a row that drew back from the
 /// side it alone held leaves the list the side the others reach, and what a row
 /// beside it draws is read where its own effect puts it.
-pub(crate) fn rows_under_effects_of_their_own_keep_the_lists_bound() {
+#[test]
+fn rows_under_effects_of_their_own_keep_the_lists_bound() {
     let moved = |at: usize| {
         let x = if at == 3 { 50.0 } else { 0.0 };
         Effect::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)))
@@ -489,7 +491,8 @@ pub(crate) fn rows_under_effects_of_their_own_keep_the_lists_bound() {
 /// A row under a filter that draws nothing (a collapsed panel under a blur) holds the filter's kernel
 /// alone. A clip over the rows spends it on what the others draw, so moving
 /// the row leaves the list the bound it is published with there.
-pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
+#[test]
+fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
     let clip = Rect::from_ltrb(30.0, 5.0, 300.0, 75.0);
     let collapsed_at = |x: f64| {
         let mut list = ListScene::blurring(
@@ -531,7 +534,8 @@ pub(crate) fn a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel() {
 
 /// Magnifiers whose product is past what `f64` holds leave a boundary under them unbounded, and
 /// so does a scale that takes one row's blur past it, whether the row grew there or was published so.
-pub(crate) fn a_reach_past_f64_is_none() {
+#[test]
+fn a_reach_past_f64_is_none() {
     let huge = ImageFilter::Transform {
         transform: ImageTransform::try_new(1e150, 0.0, 0.0, 1e150, 0.0, 0.0)
             .expect("a scale with a finite inverse"),
@@ -565,7 +569,8 @@ fn mirror() -> Effect {
 /// A long list keeps what runs of its rows draw between one fold and the next. Rows that repaint,
 /// move and go back, one at a time and half the list at once, with patches refused and followers
 /// moved between them, leave its bound that of a list published with its rows as they are.
-pub(crate) fn a_long_list_keeps_its_bound_as_its_rows_change() {
+#[test]
+fn a_long_list_keeps_its_bound_as_its_rows_change() {
     let link = LayerLink::new();
     let clip = Rect::from_ltrb(-20.0, 40.0, 260.0, 5_000.0);
     // Rows under effects of their own stand between the others, so a run of slots under one
@@ -670,7 +675,8 @@ pub(crate) fn a_long_list_keeps_its_bound_as_its_rows_change() {
 
 /// The rows of a long list under one effect and those after it share a block of its runs: each
 /// draws where its own effects put it once a row alone at the top draws back.
-pub(crate) fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
+#[test]
+fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
     let mut list = ListScene::showing(&vec![ROW; 600], &[]);
     let aside = Effect::from(TransformLayer::at_rest(Matrix4::translation(
         -300.0, 0.0, 0.0,
@@ -699,7 +705,8 @@ pub(crate) fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
 
 /// More long lists than have their runs kept, their widest rows drawing back in turn: each
 /// list's bound is that of its own rows, whichever list was read last where its runs stand.
-pub(crate) fn long_lists_past_those_kept_keep_their_own_bounds() {
+#[test]
+fn long_lists_past_those_kept_keep_their_own_bounds() {
     const LISTS: usize = 11;
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -765,7 +772,8 @@ fn folded(rows: usize, effects: usize) -> u64 {
 /// are read the first time and one run of them from then on. An effect update folds its content
 /// and reads no slot to attach or detach a child; a content painted again reads
 /// its slots before and after.
-pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
+#[test]
+fn a_patch_over_a_list_reads_only_what_it_has_to() {
     let inset = Rect::from_ltrb(0.0, 0.0, 90.0, 20.0);
     let wide = Rect::from_ltrb(0.0, 0.0, 200.0, 20.0);
     let faded = |alpha: f64| Effect::from(OpacityLayer::new(alpha));
@@ -989,7 +997,8 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
 /// A clip that cuts away whole what is under it keeps in a stored bound the strip of itself
 /// nearest to that, however far the two are apart: a scale above the node, which the bound does
 /// not know, may put both in one device pixel. The strip is a unit of the clip's space wide.
-pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
+#[test]
+fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts() {
     let scaled =
         |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let clip_from = |left: f64| {
@@ -1072,7 +1081,8 @@ pub(crate) fn a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts()
 /// pixels, so no scale above the node says anything of it: half a pixel for a turn that scales both
 /// axes alike, more under a map that stretches one direction more than another, and as much under a
 /// track that turns as at the worst of its angles.
-pub(crate) fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
+#[test]
+fn how_far_a_turned_pixel_stands_is_kept_in_pixels() {
     let scaled =
         |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
     let spinning = || {
@@ -1216,7 +1226,8 @@ fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
 /// +                let _ = sweep;
 /// +                out.push(Link::Everywhere);
 /// ```
-pub(crate) fn a_track_leaves_its_ancestors_bounded() {
+#[test]
+fn a_track_leaves_its_ancestors_bounded() {
     let mut scene = Scene::new(Some(sliding()));
     assert_eq!(
         rects(scene.move_page()),
@@ -1236,7 +1247,8 @@ pub(crate) fn a_track_leaves_its_ancestors_bounded() {
 
 /// A badge that drew across the page once and then drew back leaves the
 /// boundaries above it as small as itself.
-pub(crate) fn a_child_that_drew_back_shrinks_its_ancestors() {
+#[test]
+fn a_child_that_drew_back_shrinks_its_ancestors() {
     let mut scene = Scene::new(None);
     scene.show_badge(Rect::from_ltrb(0.0, 0.0, 700.0, 500.0));
     scene.show_badge(BADGE);
@@ -1250,7 +1262,8 @@ pub(crate) fn a_child_that_drew_back_shrinks_its_ancestors() {
 /// An effect update attaches and detaches nothing: retiring a child its
 /// content still slots in the same patch is refused, and a later repaint that
 /// drops the slot lets the child go.
-pub(crate) fn an_effect_update_still_holds_its_children() {
+#[test]
+fn an_effect_update_still_holds_its_children() {
     let shifted =
         |dx: f64| Effect::from(TransformLayer::moving(Matrix4::translation(dx, 0.0, 0.0)));
     let mut owner = SceneOwner::new();

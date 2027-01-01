@@ -125,6 +125,7 @@ impl RenderSliver for MainAxisBandSliver {
     }
 }
 
+#[test]
 pub(crate) fn sliver_hit_direction_matrix_through_box_host() {
     let cases = [
         (

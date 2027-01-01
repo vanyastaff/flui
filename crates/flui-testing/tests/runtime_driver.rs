@@ -602,7 +602,8 @@ impl ViewState<ReplacingRenderRoot> for ReplacingRenderRootState {
     }
 }
 
-pub fn logical_render_root_tracks_replacement_and_build_recovery() {
+#[test]
+fn logical_render_root_tracks_replacement_and_build_recovery() {
     let mode = Rc::new(Cell::new(0));
     let rebuild = Rc::new(RefCell::new(None));
     let mut laid = lay_out(
@@ -644,7 +645,8 @@ pub fn logical_render_root_tracks_replacement_and_build_recovery() {
 }
 
 /// A reused probe follows the new owning UI runtime rather than its released signal.
-pub fn a_signal_probe_reads_and_writes_its_current_mount_after_remount() {
+#[test]
+fn a_signal_probe_reads_and_writes_its_current_mount_after_remount() {
     let probe = SignalProbe::new(|ProbeSignals { count, .. }| {
         GestureDetector::new()
             .on_tap(move |ctx| count.update(ctx, |value| *value += 1))

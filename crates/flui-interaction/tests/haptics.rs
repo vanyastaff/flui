@@ -125,17 +125,9 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
     flui_foundation::panic::payload_text(payload).unwrap_or("<opaque>")
 }
 
-fn run_table(table: &str, cases: &[(&str, fn())]) {
-    let failed: Vec<&str> = cases
-        .iter()
-        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
-}
+// --- frame-presented haptics ------------------------------------------------
 
-// --- frame_presented_haptics_play_with_the_frame ----------------------------
-
+#[test]
 fn the_frame_is_requested_and_the_ticket_matched() {
     let f = fixture();
     let delivered = f.observe();
@@ -149,6 +141,7 @@ fn the_frame_is_requested_and_the_ticket_matched() {
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Submitted)]);
 }
 
+#[test]
 fn an_expired_request_is_suppressed_and_never_played_late() {
     let f = fixture();
     let delivered = f.observe();
@@ -172,6 +165,7 @@ fn an_expired_request_is_suppressed_and_never_played_late() {
     assert_eq!(f.host.next_wake(), None);
 }
 
+#[test]
 fn a_frame_presented_exactly_at_the_deadline_plays() {
     let f = fixture();
     let delivered = f.observe();
@@ -183,6 +177,7 @@ fn a_frame_presented_exactly_at_the_deadline_plays() {
     assert_eq!(f.played(), 1);
 }
 
+#[test]
 fn a_request_queued_after_the_frame_was_cut_waits_for_its_own_frame() {
     let f = fixture();
     let delivered = f.observe();
@@ -206,6 +201,7 @@ fn a_request_queued_after_the_frame_was_cut_waits_for_its_own_frame() {
     );
 }
 
+#[test]
 fn a_frame_after_the_deadline_suppresses_whichever_wake_comes_first() {
     let f = fixture();
     let delivered = f.observe();
@@ -217,6 +213,7 @@ fn a_frame_after_the_deadline_suppresses_whichever_wake_comes_first() {
     assert_eq!(f.played(), 0);
 }
 
+#[test]
 fn hiding_drains_the_queue_and_nothing_plays_while_hidden() {
     let f = fixture();
     let delivered = f.observe();
@@ -249,6 +246,7 @@ fn hiding_drains_the_queue_and_nothing_plays_while_hidden() {
     );
 }
 
+#[test]
 fn turning_haptics_off_drains_the_queue_and_nothing_plays_while_off() {
     let f = fixture();
     let delivered = f.observe();
@@ -296,6 +294,7 @@ fn turning_haptics_off_drains_the_queue_and_nothing_plays_while_off() {
     assert_eq!(f.played(), 2);
 }
 
+#[test]
 fn a_visible_surface_that_never_presents_resolves_by_its_wake() {
     let f = fixture();
     let delivered = f.observe();
@@ -306,12 +305,14 @@ fn a_visible_surface_that_never_presents_resolves_by_its_wake() {
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Suppressed)]);
 }
 
+#[test]
 fn a_request_outside_dispatch_carries_no_sequence() {
     let f = fixture();
     let _ = f.handle.perform(HapticFeedback::SelectionClick, NOW);
     assert_eq!(f.fake.calls()[0].request.sequence, None);
 }
 
+#[test]
 fn ticket_exhaustion_degrades_to_immediate() {
     let f = fixture_with(|host| host.tickets_after(u64::MAX - 1));
     let last = f.queue();
@@ -325,6 +326,7 @@ fn ticket_exhaustion_degrades_to_immediate() {
     assert_eq!(f.frames.get(), 1, "the degraded request queued nothing");
 }
 
+#[test]
 fn both_tiers_queue() {
     let f = fixture();
     let delivered = f.observe();
@@ -341,58 +343,9 @@ fn both_tiers_queue() {
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Submitted)]);
 }
 
-#[test]
-fn frame_presented_haptics_play_with_the_frame() {
-    run_table(
-        "frame-presented haptics",
-        &[
-            (
-                "the_frame_is_requested_and_the_ticket_matched",
-                the_frame_is_requested_and_the_ticket_matched,
-            ),
-            (
-                "an_expired_request_is_suppressed_and_never_played_late",
-                an_expired_request_is_suppressed_and_never_played_late,
-            ),
-            (
-                "a_frame_presented_exactly_at_the_deadline_plays",
-                a_frame_presented_exactly_at_the_deadline_plays,
-            ),
-            (
-                "a_request_queued_after_the_frame_was_cut_waits_for_its_own_frame",
-                a_request_queued_after_the_frame_was_cut_waits_for_its_own_frame,
-            ),
-            (
-                "a_frame_after_the_deadline_suppresses_whichever_wake_comes_first",
-                a_frame_after_the_deadline_suppresses_whichever_wake_comes_first,
-            ),
-            (
-                "hiding_drains_the_queue_and_nothing_plays_while_hidden",
-                hiding_drains_the_queue_and_nothing_plays_while_hidden,
-            ),
-            (
-                "turning_haptics_off_drains_the_queue_and_nothing_plays_while_off",
-                turning_haptics_off_drains_the_queue_and_nothing_plays_while_off,
-            ),
-            (
-                "a_visible_surface_that_never_presents_resolves_by_its_wake",
-                a_visible_surface_that_never_presents_resolves_by_its_wake,
-            ),
-            (
-                "a_request_outside_dispatch_carries_no_sequence",
-                a_request_outside_dispatch_carries_no_sequence,
-            ),
-            (
-                "ticket_exhaustion_degrades_to_immediate",
-                ticket_exhaustion_degrades_to_immediate,
-            ),
-            ("both_tiers_queue", both_tiers_queue),
-        ],
-    );
-}
-
 // --- deadline ---------------------------------------------------------------
 
+#[test]
 fn overflowing_deadline() {
     let f = fixture_with(|host| host.deadline_factor(NonZeroU32::MIN));
     f.period.set(Some(Duration::from_nanos(u64::MAX)));
@@ -411,6 +364,7 @@ fn overflowing_deadline() {
     );
 }
 
+#[test]
 fn deadline_at_the_terminal_time() {
     let f = fixture_with(|host| host.deadline_factor(NonZeroU32::MIN));
     f.period.set(Some(Duration::from_nanos(u64::MAX)));
@@ -421,20 +375,6 @@ fn deadline_at_the_terminal_time() {
     );
     assert_eq!((f.played(), f.frames.get()), (0, 0));
     assert_eq!(f.host.next_wake(), None);
-}
-
-#[test]
-fn deadline_overflow_resolves_without_queueing() {
-    run_table(
-        "deadline overflow",
-        &[
-            ("overflowing_deadline", overflowing_deadline),
-            (
-                "deadline_at_the_terminal_time",
-                deadline_at_the_terminal_time,
-            ),
-        ],
-    );
 }
 
 fn two(period: Option<Duration>) -> Duration {
@@ -451,19 +391,23 @@ fn falls_back_with_a_diagnostic(period: Option<Duration>) {
     );
 }
 
+#[test]
 fn unknown_period() {
     falls_back_with_a_diagnostic(None);
     assert_eq!(FALLBACK_REFRESH_PERIOD, Duration::from_nanos(16_666_667));
 }
 
+#[test]
 fn zero_period() {
     falls_back_with_a_diagnostic(Some(Duration::ZERO));
 }
 
+#[test]
 fn overflowing_product() {
     falls_back_with_a_diagnostic(Some(Duration::MAX));
 }
 
+#[test]
 fn known_period() {
     let (deadline, log) =
         flui_testing::log_capture::capture(|| two(Some(Duration::from_nanos(8_333_333))));
@@ -471,6 +415,7 @@ fn known_period() {
     assert_eq!(log.count_containing("the 60 Hz period"), 0, "{log}");
 }
 
+#[test]
 fn a_queued_request_keeps_its_snapshot_across_a_display_change() {
     let f = fixture();
     let delivered = f.observe();
@@ -490,23 +435,6 @@ fn a_queued_request_keeps_its_snapshot_across_a_display_change() {
         delivered.borrow().last(),
         Some(&(later, HapticOutcome::Suppressed)),
         "a request queued after the change waits four periods of the new display"
-    );
-}
-
-#[test]
-fn unknown_refresh_period_uses_the_60_hz_fallback() {
-    run_table(
-        "frame deadline",
-        &[
-            ("unknown_period", unknown_period),
-            ("zero_period", zero_period),
-            ("overflowing_product", overflowing_product),
-            ("known_period", known_period),
-            (
-                "a_queued_request_keeps_its_snapshot_across_a_display_change",
-                a_queued_request_keeps_its_snapshot_across_a_display_change,
-            ),
-        ],
     );
 }
 

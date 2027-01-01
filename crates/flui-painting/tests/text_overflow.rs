@@ -156,6 +156,7 @@ fn hidden_of(
 ///
 /// The texts are random, over characters that join, combine, are drawn as one and read from right to
 /// left, with blanks and hard breaks among them, in boxes from nothing to the whole line.
+#[test]
 pub(crate) fn what_is_kept_is_the_longest_that_fits() {
     let piece = select(vec![
         "a", "W", "i", ".", "7", "e\u{301}", "\u{5e9}", "\u{5dc}", "\u{645}", "\u{628}",
@@ -265,6 +266,7 @@ pub(crate) fn what_is_kept_is_the_longest_that_fits() {
 
 /// The lines above the last are those the text has in its box, and the last is filled up to the
 /// ellipsis: a word too long for it is cut, not left out.
+#[test]
 pub(crate) fn a_cut_word_is_filled_up_to_the_ellipsis() {
     let whole = laid_out(painter(TextSpan::new(PROSE)), 96.0);
     let cut = laid_out(
@@ -288,6 +290,7 @@ pub(crate) fn a_cut_word_is_filled_up_to_the_ellipsis() {
 
 /// A carriage return before the line feed that ends a cut line takes no room there: the line stands,
 /// is painted and is found where one that ends in a line feed alone does.
+#[test]
 pub(crate) fn a_carriage_return_takes_no_room_beside_the_ellipsis() {
     let red = || TextStyle::new().with_background_color(Color::RED);
     for (name, direction) in [
@@ -347,6 +350,7 @@ pub(crate) fn a_carriage_return_takes_no_room_beside_the_ellipsis() {
 /// A box too narrow for one character beside the ellipsis shows the ellipsis alone, and one too
 /// narrow for that is as wide as it says. The least width a text asks for has room for the
 /// ellipsis, or for the whole text where that is narrower.
+#[test]
 pub(crate) fn a_box_without_room_shows_the_ellipsis_alone() {
     let ellipsis = ellipsis_width();
     for overflow in CUTS {
@@ -398,6 +402,7 @@ enum Side {
 /// The ellipsis stands where the text goes on: beside the letter that is hidden next, on the side
 /// it has in the whole line, whichever way the letters and the paragraph read. The line that is
 /// left is placed by its alignment as any line that ends hard is.
+#[test]
 pub(crate) fn the_ellipsis_stands_where_the_text_goes_on() {
     use TextDirection::{Ltr, Rtl};
     use TextOverflow::{Ellipsis, MiddleEllipsis, StartEllipsis};
@@ -552,6 +557,7 @@ pub(crate) fn the_ellipsis_stands_where_the_text_goes_on() {
 
 /// A cut line is as high as what it shows makes it, and the lines below it follow: a span larger
 /// than the rest counts where some of it is shown and not where it is hidden whole.
+#[test]
 pub(crate) fn a_cut_line_has_the_box_of_what_it_shows() {
     let sized = |size: f64| TextStyle::new().with_font_size(size);
     // Eleven letters of 14, five of 40, and a line below.
@@ -640,6 +646,7 @@ fn rects(list: &DisplayList) -> Vec<Rect<f64>> {
 
 /// The colour behind a text reaches under the white space its lines end with, and the box a text is
 /// measured to draw in has it, cut by an ellipsis or not.
+#[test]
 pub(crate) fn what_is_drawn_behind_hanging_space_is_measured() {
     let coloured = TextStyle::new().with_background_color(Color::RED);
     let shallow = format!("a line    \nwith what it ends with{}", " ".repeat(20));
@@ -674,6 +681,7 @@ pub(crate) fn what_is_drawn_behind_hanging_space_is_measured() {
 /// The ellipsis is painted as the text of the root is, not as the span it follows: in its colour,
 /// its weight and its size, over its background, under its decoration and with its shadow, and the
 /// ink of the paragraph holds it.
+#[test]
 pub(crate) fn the_ellipsis_is_painted_as_the_root_is() {
     let child = "the child is long enough to be cut";
     let red = Color::rgb(200, 0, 0);
@@ -786,6 +794,7 @@ pub(crate) fn in_box(
 /// A text an ellipsis cuts keeps the lines that end within the height of its box, one at least, and
 /// no more than it is told to. A dry layout and a dry baseline are of the same lines, a box that
 /// changes in height alone has them at once, and no height cuts a text that is only clipped.
+#[test]
 pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
     let mut ctx = TextContext::new(&fonts());
     let set = |overflow| painter(TextSpan::new(PROSE)).with_overflow(overflow);
@@ -920,6 +929,7 @@ pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
 /// To a reader the ellipsis is one character that spans the hidden text: a caret in that text
 /// stands in it, a hit answers the nearer end, a selection of the text highlights it, and
 /// a word that is cut is still the whole word.
+#[test]
 pub(crate) fn the_ellipsis_is_the_place_of_the_hidden_text() {
     let text = "report-2027.pdf";
     let whole = laid_out(
@@ -1015,6 +1025,7 @@ pub(crate) fn the_ellipsis_is_the_place_of_the_hidden_text() {
 /// Dragged over widths that cut it anew, a label is shaped once and the ellipsis of its style is
 /// shared: nothing is shaped again, nothing is broken again, and while nobody reads the label
 /// nothing is asked of the heap.
+#[test]
 pub(crate) fn a_drag_of_a_cut_label_shapes_nothing() {
     assert!(CountingAllocator::is_installed());
     let wrapped = |overflow| {
@@ -1084,6 +1095,7 @@ pub(crate) fn a_drag_of_a_cut_label_shapes_nothing() {
 
 /// A cut label whose text holds a character that moves the pen back, dragged pixel by pixel, hides
 /// what a fresh one hides: the box has room for the character before that one too.
+#[test]
 pub(crate) fn a_drag_over_letters_set_back_hides_what_a_fresh_label_does() {
     let style = |size, spacing| {
         let style = TextStyle::new().with_font_size(size);

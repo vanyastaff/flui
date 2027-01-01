@@ -234,7 +234,8 @@ fn reading(version: &SceneVersion, link: LayerLink) -> Reading {
 
 /// Two hundred rows of a list, each a boundary with a leader, beside a spinner: a patch names
 /// the leaders under what it changed.
-pub(crate) fn a_patch_names_the_leaders_under_what_it_changed() {
+#[test]
+fn a_patch_names_the_leaders_under_what_it_changed() {
     const ROWS: usize = 200;
     let links: Vec<LayerLink> = (0..ROWS).map(|_| LayerLink::new()).collect();
     let (list, spinner, first) = (1, 2, 3);
@@ -280,7 +281,8 @@ pub(crate) fn a_patch_names_the_leaders_under_what_it_changed() {
 
 /// Rows and a spinner in one boundary: a patch names the leaders under the effects it changed,
 /// whether it updates those effects or paints the boundary again.
-pub(crate) fn a_patch_names_the_leaders_under_the_effects_it_changed() {
+#[test]
+fn a_patch_names_the_leaders_under_the_effects_it_changed() {
     let links: Vec<LayerLink> = (0..20).map(|_| LayerLink::new()).collect();
     let all: Vec<u64> = links.iter().map(LayerLink::id).collect();
     let row = |at: usize, y: f64| Branch {
@@ -360,7 +362,8 @@ pub(crate) fn a_patch_names_the_leaders_under_the_effects_it_changed() {
 /// The last watched leader under a node takes out what was kept of the nodes over it, wherever
 /// their parents' contents have come to hold them since: all the heap a scene that did not
 /// change gives back.
-pub(crate) fn a_leader_let_go_leaves_nothing_of_the_nodes_over_it() {
+#[test]
+fn a_leader_let_go_leaves_nothing_of_the_nodes_over_it() {
     assert!(CountingAllocator::is_installed());
     let link = LayerLink::new();
     let kept = |shifted: bool| {
@@ -387,7 +390,8 @@ pub(crate) fn a_leader_let_go_leaves_nothing_of_the_nodes_over_it() {
 }
 
 /// A leader is named when it enters the scene, when it leaves, and never once nobody watches it.
-pub(crate) fn a_leader_is_named_as_it_comes_and_goes() {
+#[test]
+fn a_leader_is_named_as_it_comes_and_goes() {
     let [shown, late, idle, brief] = std::array::from_fn(|_| LayerLink::new());
     let mut scene = Watched::watching(vec![
         vec![slot(1), slot(2)],
@@ -423,7 +427,8 @@ pub(crate) fn a_leader_is_named_as_it_comes_and_goes() {
 
 /// A leader drawn inside a follower stands where that one's leader does, so a patch that moves
 /// the other names it, as does one that lets another boundary publish its link.
-pub(crate) fn a_leader_another_chain_places_is_named_each_time() {
+#[test]
+fn a_leader_another_chain_places_is_named_each_time() {
     let [anchor, inside, shared] = std::array::from_fn(|_| LayerLink::new());
     let follower = Effect::from(FollowerLayer::new(anchor).with_size(Size::new(10.0, 10.0)));
     let followed = Branch {
@@ -467,7 +472,8 @@ pub(crate) fn a_leader_another_chain_places_is_named_each_time() {
 }
 
 /// A version read after others nobody named here, or from another scene, names every leader.
-pub(crate) fn a_version_out_of_turn_names_every_leader() {
+#[test]
+fn a_version_out_of_turn_names_every_leader() {
     let links = [LayerLink::new(), LayerLink::new()];
     let mut scene = Watched::watching(vec![
         vec![slot(1), slot(2)],
@@ -524,7 +530,8 @@ impl Rng {
 /// Over random patches (boundaries painted again, placed, made, moved to another parent and
 /// retired; leaders published in several, one or none, under followers or not) and random
 /// watches, each watched leader whose reading changed is named, each once, and no other link.
-pub(crate) fn no_patch_moves_a_leader_it_does_not_name() {
+#[test]
+fn no_patch_moves_a_leader_it_does_not_name() {
     let links: Vec<LayerLink> = (0..6).map(|_| LayerLink::new()).collect();
     let goals = Goals::new();
     let changed = goals.must_times(1_000, "a patch moved a watched leader");

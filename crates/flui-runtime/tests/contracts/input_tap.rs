@@ -105,6 +105,7 @@ impl Drop for PanickingCapture {
     }
 }
 
+#[test]
 fn a_tap_may_dispatch_reentrantly() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -140,6 +141,7 @@ fn a_tap_may_dispatch_reentrantly() {
     assert_eq!(recorded.borrow().last().map(String::as_str), Some("end 0"));
 }
 
+#[test]
 fn a_tap_installed_mid_call_records_from_the_next_row_beside_the_first() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -179,6 +181,7 @@ fn a_tap_installed_mid_call_records_from_the_next_row_beside_the_first() {
 
 /// An application's tap and a driver's record side by side: each keeps its
 /// own losses, gaps and end row.
+#[test]
 fn each_tap_keeps_its_own_gaps_and_end_row() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -212,6 +215,7 @@ fn each_tap_keeps_its_own_gaps_and_end_row() {
 
 /// A tap that finishes another's recording before the running row reached it
 /// counts that row as lost to it.
+#[test]
 fn a_tap_finished_by_another_before_the_running_row_reached_it_counts_that_row_lost() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -244,6 +248,7 @@ fn a_tap_finished_by_another_before_the_running_row_reached_it_counts_that_row_l
     );
 }
 
+#[test]
 fn a_panicking_tap_is_contained_and_the_first_failure_kept() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -274,6 +279,7 @@ fn a_panicking_tap_is_contained_and_the_first_failure_kept() {
     );
 }
 
+#[test]
 fn tap_registration_refuses_at_generation_exhaustion() {
     let fixture = Fixture::new();
     fixture.taps.issue_generations_after(u64::MAX - 1);
@@ -291,6 +297,7 @@ fn tap_registration_refuses_at_generation_exhaustion() {
     assert!(last.is_registered(), "a refusal leaves the registered tap");
 }
 
+#[test]
 fn a_failing_tap_keeps_its_losses_and_retires_contained_beside_a_tap_it_installed() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -331,6 +338,7 @@ fn a_failing_tap_keeps_its_losses_and_retires_contained_beside_a_tap_it_installe
     );
 }
 
+#[test]
 fn releasing_the_owner_during_a_tap_call_finishes_cleanly() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -354,6 +362,7 @@ fn releasing_the_owner_during_a_tap_call_finishes_cleanly() {
     assert_eq!(*recorded.borrow(), ["key F1", "end 0"]);
 }
 
+#[test]
 fn a_panic_on_the_final_row_still_writes_its_gap() {
     let fixture = Fixture::new();
     let recorded = rows();
@@ -384,6 +393,7 @@ fn a_panic_on_the_final_row_still_writes_its_gap() {
     assert_eq!(*recorded.borrow(), ["key F1", "gap 1", "end 1"]);
 }
 
+#[test]
 fn a_tap_that_fails_at_finish_reports_an_incomplete_recording() {
     // Refusing the end row.
     let fixture = Fixture::new();
@@ -427,6 +437,7 @@ fn a_tap_that_fails_at_finish_reports_an_incomplete_recording() {
 /// A tap that finishes its own recording inside a call ends the pass it is
 /// part of: the rows that pass has not offered yet are lost, and the final
 /// rows say so instead of claiming none were.
+#[test]
 fn finishing_inside_a_tap_call_counts_the_rows_it_skips() {
     use flui_runtime::owner::WindowObservation;
 
@@ -489,6 +500,7 @@ fn finishing_inside_a_tap_call_counts_the_rows_it_skips() {
 
 /// An assistive request no handler ran for is recorded as unhandled, as a
 /// key is, so a replay tells a dropped action from one that ran.
+#[test]
 fn an_assistive_request_no_handler_ran_is_recorded_unhandled() {
     use flui_runtime::owner::InputOutcome;
 
@@ -517,61 +529,4 @@ fn an_assistive_request_no_handler_ran_is_recorded_unhandled() {
     assert!(!handled, "no node was ever published");
     handle.finish().expect("complete recording");
     assert_eq!(*outcomes.borrow(), [InputOutcome::Unhandled]);
-}
-
-#[test]
-fn input_tap_delivery_contract() {
-    crate::table_test::run_table(
-        "input_tap_delivery_contract",
-        &[
-            (
-                "a_tap_may_dispatch_reentrantly",
-                a_tap_may_dispatch_reentrantly as fn(),
-            ),
-            (
-                "a_tap_installed_mid_call_records_from_the_next_row_beside_the_first",
-                a_tap_installed_mid_call_records_from_the_next_row_beside_the_first,
-            ),
-            (
-                "each_tap_keeps_its_own_gaps_and_end_row",
-                each_tap_keeps_its_own_gaps_and_end_row,
-            ),
-            (
-                "a_tap_finished_by_another_before_the_running_row_reached_it_counts_that_row_lost",
-                a_tap_finished_by_another_before_the_running_row_reached_it_counts_that_row_lost,
-            ),
-            (
-                "a_panicking_tap_is_contained_and_the_first_failure_kept",
-                a_panicking_tap_is_contained_and_the_first_failure_kept,
-            ),
-            (
-                "tap_registration_refuses_at_generation_exhaustion",
-                tap_registration_refuses_at_generation_exhaustion,
-            ),
-            (
-                "a_failing_tap_keeps_its_losses_and_retires_contained_beside_a_tap_it_installed",
-                a_failing_tap_keeps_its_losses_and_retires_contained_beside_a_tap_it_installed,
-            ),
-            (
-                "releasing_the_owner_during_a_tap_call_finishes_cleanly",
-                releasing_the_owner_during_a_tap_call_finishes_cleanly,
-            ),
-            (
-                "a_panic_on_the_final_row_still_writes_its_gap",
-                a_panic_on_the_final_row_still_writes_its_gap,
-            ),
-            (
-                "a_tap_that_fails_at_finish_reports_an_incomplete_recording",
-                a_tap_that_fails_at_finish_reports_an_incomplete_recording,
-            ),
-            (
-                "finishing_inside_a_tap_call_counts_the_rows_it_skips",
-                finishing_inside_a_tap_call_counts_the_rows_it_skips,
-            ),
-            (
-                "an_assistive_request_no_handler_ran_is_recorded_unhandled",
-                an_assistive_request_no_handler_ran_is_recorded_unhandled,
-            ),
-        ],
-    );
 }

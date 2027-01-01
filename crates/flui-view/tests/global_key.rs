@@ -172,7 +172,8 @@ fn set_sentinel(key: &GlobalKey<KeyedCounterState>, value: u64) -> bool {
 ///
 /// The previously-keyed element is pulled out of the inactive queue and
 /// re-mounted under the new parent.
-pub(crate) fn global_key_state_migrates_to_new_parent_slot() {
+#[test]
+fn global_key_state_migrates_to_new_parent_slot() {
     let (tree, owner) = fresh_tree();
 
     // Two distinct parents to migrate between.

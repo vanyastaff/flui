@@ -23,6 +23,7 @@ fn extent(draw: impl FnOnce(&mut Canvas)) -> Option<DamageExtent> {
 ///
 /// Fails against an extent that asks no clip: a circle of 500 then reaches 500 every way, and a
 /// colour fill everywhere.
+#[test]
 pub(crate) fn a_clip_cuts_how_far_a_draw_reaches() {
     let rrect = RRect::from_rect_circular(OPEN, 8.0);
     let squircle = RSuperellipse::from_rect_circular(OPEN, 8.0);
@@ -106,6 +107,7 @@ pub(crate) fn a_clip_cuts_how_far_a_draw_reaches() {
 /// A clip cuts what is drawn while it is open and nothing else: not what comes before it or
 /// after its scope, not a draw that lies in it, and a clip that cuts a hole or that has no
 /// effect cuts nothing.
+#[test]
 pub(crate) fn a_clip_cuts_only_what_is_drawn_under_it() {
     let whole = extent(fill);
     let inner = Rect::from_ltrb(25.0, 35.0, 30.0, 40.0);
@@ -232,6 +234,7 @@ pub(crate) fn a_clip_cuts_only_what_is_drawn_under_it() {
 
 /// A clip the list refuses clips everything until its scope ends, so nothing drawn under it
 /// changes a pixel, and a layer refused with it is bounded by the clip around it alone.
+#[test]
 pub(crate) fn a_refused_clip_leaves_nothing_to_reach() {
     let refused = Rect::from_ltrb(0.0, 0.0, f64::NAN, 10.0);
     let list = record(|canvas| {
@@ -254,6 +257,7 @@ pub(crate) fn a_refused_clip_leaves_nothing_to_reach() {
 
 /// The part of the list whose pixels others replace is cut with the rest: a texture past its
 /// clip is damaged each frame no farther than the clip.
+#[test]
 pub(crate) fn a_clip_cuts_the_volatile_extent() {
     let list = record(|canvas| {
         canvas.clip_rect(OPEN);
@@ -285,6 +289,7 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 ///
 /// Fails against a plain intersection of the two boxes, which is empty there, and against one
 /// that keeps the nearest edge of the clip alone, which has no area to be damaged.
+#[test]
 pub(crate) fn a_pixel_shared_by_ink_and_clip_is_in_the_extent() {
     let clips: [&[(f64, f64)]; 5] = [
         &[(4.1, 7.9)],
@@ -355,6 +360,7 @@ fn draw_blurred(canvas: &mut Canvas, ink: Rect<f64>, sigma: f64) {
 
 /// Ink beside a clip is said to reach a strip of the clip and not the whole of it: rows drawn
 /// past the end of a clipped list add nothing to speak of.
+#[test]
 pub(crate) fn ink_beside_a_clip_reaches_a_strip_of_it() {
     let beside = [
         (
@@ -389,6 +395,7 @@ pub(crate) fn ink_beside_a_clip_reaches_a_strip_of_it() {
 
 /// A blurred draw is cut by its clip as ink of its reach is: what of the blur lies in the clip, and
 /// a strip of the clip beside one that lies off it.
+#[test]
 pub(crate) fn a_blurred_draw_reaches_no_more_than_its_clip() {
     let wide = Rect::from_ltrb(0.0, 0.0, 400.0, 400.0);
     let small = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
@@ -428,6 +435,7 @@ pub(crate) fn a_blurred_draw_reaches_no_more_than_its_clip() {
 
 /// A drawing that is measured reaches what the same drawing recorded reaches, its clips
 /// included.
+#[test]
 pub(crate) fn a_measure_cuts_as_a_recording_does() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Offset;

@@ -8,6 +8,7 @@ use flui_interaction::gesture::{
 };
 use web_time::Instant;
 
+#[test]
 fn finite_extreme_samples_do_not_publish_nan() {
     let mut filter = OneEuroFilter::default();
     assert_eq!(filter.filter(f64::MAX, 1.0), Ok(f64::MAX));
@@ -18,6 +19,7 @@ fn finite_extreme_samples_do_not_publish_nan() {
     assert_eq!(filter.filter(f64::MAX, 1.0), Ok(f64::MAX));
 }
 
+#[test]
 fn regressed_timestamp_preserves_the_last_accepted_anchor() {
     let start = Instant::now();
     let mut actual = OneEuroFilter2D::default();
@@ -43,6 +45,7 @@ fn regressed_timestamp_preserves_the_last_accepted_anchor() {
     );
 }
 
+#[test]
 fn tuning_admission() {
     for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
@@ -66,6 +69,7 @@ fn tuning_admission() {
     }
 }
 
+#[test]
 fn nonfinite_samples_and_invalid_intervals_preserve_history() {
     let mut actual = OneEuroFilter::default();
     assert_eq!(
@@ -94,6 +98,7 @@ fn nonfinite_samples_and_invalid_intervals_preserve_history() {
     assert_eq!(actual.filter(20.0, 1.0), control.filter(20.0, 1.0));
 }
 
+#[test]
 fn duplicate_scalar_sample_keeps_the_derivative() {
     let mut actual = OneEuroFilter::default();
     actual.filter(0.0, 0.0).expect("first sample");
@@ -103,6 +108,7 @@ fn duplicate_scalar_sample_keeps_the_derivative() {
     assert_eq!(actual.filter(20.0, 1.0), control.filter(20.0, 1.0));
 }
 
+#[test]
 fn overflow_refusal_allows_a_healthy_next_sample() {
     let mut actual = OneEuroFilter::default();
     actual.filter(10.0, 0.0).expect("first sample");
@@ -125,6 +131,7 @@ fn overflow_refusal_allows_a_healthy_next_sample() {
     assert_eq!(adaptive.filter(1.0, 2.0), adaptive_control.filter(1.0, 2.0));
 }
 
+#[test]
 fn extreme_cutoff_and_interval_keep_meaningful_smoothing() {
     let mut crossing = OneEuroFilter::default();
     crossing.filter(f64::MAX, 0.0).expect("finite first sample");
@@ -150,6 +157,7 @@ fn extreme_cutoff_and_interval_keep_meaningful_smoothing() {
     assert_eq!(low.filter(1.0, 0.25), Ok(f64::from_bits(2)));
 }
 
+#[test]
 fn fixed_cutoff_matches_a_known_scalar_step() {
     let mut filter =
         OneEuroFilter::new(OneEuroTuning::try_new(1.0, 0.0, 1.0).expect("fixed cutoff"));
@@ -161,6 +169,7 @@ fn fixed_cutoff_matches_a_known_scalar_step() {
     );
 }
 
+#[test]
 fn constant_extremes_and_opposite_signs_keep_their_meaning() {
     let cutoff = 3.0 / (7.0 * std::f64::consts::TAU);
     for value in [f64::MAX, -f64::MAX] {
@@ -201,6 +210,7 @@ fn constant_extremes_and_opposite_signs_keep_their_meaning() {
     assert_eq!(direct.filter(42.0, 1.0), Ok(42.0));
 }
 
+#[test]
 fn rejected_axis_does_not_commit_another_axis_or_clock() {
     let start = Instant::now();
     let mut actual = OneEuroFilter2D::default();
@@ -225,6 +235,7 @@ fn rejected_axis_does_not_commit_another_axis_or_clock() {
     );
 }
 
+#[test]
 fn reset_admits_a_new_stroke_and_timeline() {
     let mut scalar = OneEuroFilter::default();
     scalar.filter(0.0, 0.0).expect("first sample");
@@ -242,49 +253,4 @@ fn reset_admits_a_new_stroke_and_timeline() {
         position.filter(start, Offset::new(42.0, 84.0)),
         Ok(Offset::new(42.0, 84.0))
     );
-}
-
-#[test]
-fn one_euro_admission_and_recovery() {
-    let cases: &[(&str, fn())] = &[
-        ("tuning admission", tuning_admission),
-        ("finite extremes", finite_extreme_samples_do_not_publish_nan),
-        (
-            "invalid input recovery",
-            nonfinite_samples_and_invalid_intervals_preserve_history,
-        ),
-        (
-            "duplicate scalar",
-            duplicate_scalar_sample_keeps_the_derivative,
-        ),
-        (
-            "overflow recovery",
-            overflow_refusal_allows_a_healthy_next_sample,
-        ),
-        (
-            "extreme smoothing",
-            extreme_cutoff_and_interval_keep_meaningful_smoothing,
-        ),
-        ("known step", fixed_cutoff_matches_a_known_scalar_step),
-        (
-            "stable extremes",
-            constant_extremes_and_opposite_signs_keep_their_meaning,
-        ),
-        (
-            "atomic axes",
-            rejected_axis_does_not_commit_another_axis_or_clock,
-        ),
-        ("reset", reset_admits_a_new_stroke_and_timeline),
-        (
-            "regressed timestamp",
-            regressed_timestamp_preserves_the_last_accepted_anchor,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if flui_foundation::panic::catch(*case).is_err() {
-            failures.push(*name);
-        }
-    }
-    assert!(failures.is_empty(), "failed rows: {failures:?}");
 }

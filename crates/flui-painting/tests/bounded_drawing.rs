@@ -28,6 +28,7 @@ fn red() -> Paint {
 ///
 /// Fails against a canvas that adds up the commands of a bounded drawing: the frame that made
 /// it and the one that measured it then keep other scenes.
+#[test]
 pub(crate) fn a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured() {
     let rect = |rect| Some(DamageExtent::Bounded(rect));
     let upside_down = Rect {
@@ -165,6 +166,7 @@ pub(crate) fn a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured() {
 /// is under no clip of it, and every save is closed.
 ///
 /// Fails against a scope that lets a clip through: the marker after the drawing is cut.
+#[test]
 pub(crate) fn a_bounded_drawing_is_a_scope_of_its_canvas() {
     const SMALL: Rect<f64> = Rect::from_ltrb(12.0, 22.0, 14.0, 24.0);
     let untidy: [(&str, Draw); 14] = [
@@ -294,6 +296,7 @@ fn clips_at_the_end(list: &DisplayList, name: &str) -> usize {
 ///
 /// Fails against a drawing that puts back what it began in whatever canvas is there: the
 /// recording that was swapped in is shorter than where the drawing began.
+#[test]
 pub(crate) fn a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so() {
     let anew: [(&str, Draw); 5] = [
         ("take_recording", |canvas| drop(canvas.take_recording())),
@@ -352,6 +355,7 @@ pub(crate) fn a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leave
 /// How many commands there are, whether there is one and where they lie, a painter that asks
 /// after a bounded drawing gets no answer it can go by from a measure, and one that asks before
 /// it or inside it does.
+#[test]
 pub(crate) fn a_count_after_a_bounded_drawing_is_in_doubt() {
     let asks: [(&str, Draw); 4] = [
         ("len", |canvas| {
@@ -415,6 +419,7 @@ pub(crate) fn a_count_after_a_bounded_drawing_is_in_doubt() {
 /// What others replace under a list is its textures' part alone, however wide the bound around
 /// them, and a drawing that recorded no command reaches nothing where it was made, there or
 /// appended to another list.
+#[test]
 pub(crate) fn a_bound_adds_no_volatile_part_and_no_empty_drawing() {
     let picture = Rect::from_ltrb(20.0, 25.0, 30.0, 30.0);
     let list = record(|canvas| {
@@ -458,6 +463,7 @@ const PAST: Rect<f64> = Rect::from_ltrb(20.0, 25.0, 61.0, 35.0);
 /// canvas, is refused where the drawing is made, in a build with debug assertions. The words blame
 /// the painter, not FLUI (`docs/PANIC-POLICY.md`).
 #[cfg(debug_assertions)]
+#[test]
 pub(crate) fn a_bound_its_ink_leaves_is_refused() {
     let leaving: [(&str, Draw); 14] = [
         ("a rect", |canvas| canvas.draw_rect(PAST, &red())),
@@ -529,6 +535,7 @@ pub(crate) fn a_bound_its_ink_leaves_is_refused() {
 /// Fails against a box of a line that leaves out its width across, or takes one end of it for the
 /// other.
 #[cfg(debug_assertions)]
+#[test]
 pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
     fn line(canvas: &mut Canvas, from: (f64, f64), to: (f64, f64), width: f64) {
         let at = |(x, y)| Point::new(x, y);
@@ -627,6 +634,7 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
 /// A drawing that keeps its bound is never refused for a command whose own box leaves it: ink a
 /// clip or a layer hides, ink that does not show, ink the command does not tell of, and ink under
 /// a turn. A bound that is not finite holds all.
+#[test]
 pub(crate) fn a_bound_that_holds_is_never_refused() {
     use flui_painting::paint::{BlurStyle, MaskFilter, Path, Shader, TileMode};
 
@@ -768,6 +776,7 @@ pub(crate) fn a_bound_that_holds_is_never_refused() {
 /// states nothing.
 ///
 /// Fails against a bound of the text's box: glyphs whose ink leaves it are lost out of view.
+#[test]
 pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
     use flui_foundation::TextDirection;
     use flui_painting::{FontCollection, TextContext};
@@ -834,6 +843,7 @@ pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
 }
 
 /// A painter that bounds a blurred shape asks the sigma how far the blur goes past it.
+#[test]
 pub(crate) fn a_blur_leaves_its_shape_by_the_reach_of_its_sigma() {
     use flui_painting::BlurSigma;
     use flui_painting::paint::{BlurStyle, MaskFilter};

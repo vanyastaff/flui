@@ -200,7 +200,8 @@ fn assert_no_stranded_build_work(laid: &mut LaidOut) {
     });
 }
 
-pub(crate) fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
+#[test]
+fn lifecycle_panic_containment_init_state_paints_exact_error_slot() {
     let mut laid = lay_out(
         DenseRow {
             children: healthy_children(),

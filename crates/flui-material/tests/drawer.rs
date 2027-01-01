@@ -10,8 +10,6 @@
 //! `RenderPhysicalModel` of elevation 1) and the scrim (the
 //! `RenderDecoratedBox`) among the frame's render objects.
 
-use crate::common;
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -149,18 +147,21 @@ fn assert_drawer_panel_width(t: &mut Tester, expected: f64, viewport: f64) {
     assert!(rect.left() + expected <= viewport + 1e-9);
 }
 
-pub fn drawer_settling_uses_the_captured_fling_profile() {
+#[test]
+fn drawer_settling_uses_the_captured_fling_profile() {
     drawer_settling_uses_profile(false);
 }
 
-pub fn open_drawer_settling_uses_the_captured_fling_profile() {
+#[test]
+fn open_drawer_settling_uses_the_captured_fling_profile() {
     drawer_settling_uses_profile(true);
 }
 
 /// A drawer released mid-drag keeps the finger's speed: on the frame that
 /// delivers the release the panel shows exactly the finger's travel, and it
 /// then moves at the speed the finger had.
-pub fn a_drawer_release_keeps_finger_speed() {
+#[test]
+fn a_drawer_release_keeps_finger_speed() {
     use flui_sdk::foundation::TextDirection::{Ltr, Rtl};
     use flui_sdk::widgets::{ColoredBox, Directionality};
     let color = Color::rgb(17, 83, 149);
@@ -239,7 +240,8 @@ pub fn a_drawer_release_keeps_finger_speed() {
 /// panel still paints reaches the scrim, which closes the incoming drawer.
 /// The end drawer opens by a button in the start panel, which opens it over
 /// the closing start drawer as the handle does.
-pub fn incoming_end_drawer_scrim_covers_the_outgoing_start_panel() {
+#[test]
+fn incoming_end_drawer_scrim_covers_the_outgoing_start_panel() {
     use flui_sdk::widgets::{ColoredBox, Semantics};
 
     let slot = Rc::new(RefCell::new(None));
@@ -447,7 +449,8 @@ fn open(t: &mut Tester, end: bool) {
 /// -        scrim_detector = scrim_detector.on_tap(move |_ctx| close_core.close());
 /// +        let _ = close_core;
 /// ```
-pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
+#[test]
+fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
         slot: Rc::clone(&handle_slot),
@@ -520,7 +523,8 @@ pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
 /// -                                details.fling_velocity().pixels_per_second.dx
 /// +                                0.0
 /// ```
-pub fn a_fast_release_below_halfway_flings_the_drawer_open_rather_than_snapping_shut() {
+#[test]
+fn a_fast_release_below_halfway_flings_the_drawer_open_rather_than_snapping_shut() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
         slot: Rc::clone(&handle_slot),
@@ -559,11 +563,13 @@ pub fn a_fast_release_below_halfway_flings_the_drawer_open_rather_than_snapping_
     t.finish();
 }
 
-pub fn cancelled_fast_edge_drag_settles_closed_below_halfway() {
+#[test]
+fn cancelled_fast_edge_drag_settles_closed_below_halfway() {
     cancelled_fast_drag_settles_by_position(false);
 }
 
-pub fn cancelled_fast_panel_drag_settles_open_above_halfway() {
+#[test]
+fn cancelled_fast_panel_drag_settles_open_above_halfway() {
     cancelled_fast_drag_settles_by_position(true);
 }
 
@@ -669,19 +675,23 @@ fn constrained_drawer_drag(end: bool, viewport: u32, configured: f64, travel: f6
     t.finish();
 }
 
-pub fn narrow_start_drawer_cancel_uses_its_actual_panel_extent() {
+#[test]
+fn narrow_start_drawer_cancel_uses_its_actual_panel_extent() {
     constrained_drawer_drag(false, 100, 304.0, 95.0);
 }
 
-pub fn narrow_end_drawer_cancel_uses_its_actual_panel_extent() {
+#[test]
+fn narrow_end_drawer_cancel_uses_its_actual_panel_extent() {
     constrained_drawer_drag(true, 100, 304.0, 95.0);
 }
 
-pub fn smaller_configured_drawer_keeps_its_declared_panel_extent() {
+#[test]
+fn smaller_configured_drawer_keeps_its_declared_panel_extent() {
     constrained_drawer_drag(false, 100, 50.0, 95.0);
 }
 
-pub fn ordinary_drawer_keeps_its_configured_extent_in_a_wider_viewport() {
+#[test]
+fn ordinary_drawer_keeps_its_configured_extent_in_a_wider_viewport() {
     constrained_drawer_drag(false, 400, 304.0, 250.0);
 }
 
@@ -698,7 +708,8 @@ fn resizable_drawer_tree(width: f64, slot: Rc<RefCell<Option<DrawerHandle>>>) ->
     )
 }
 
-pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
+#[test]
+fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
     let slot = Rc::new(RefCell::new(None));
     let mut t = mount(resizable_drawer_tree(400.0, Rc::clone(&slot)), 400, 800);
     let handle = slot.borrow().clone().expect("mounted drawer handle");
@@ -723,7 +734,8 @@ pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
 
 /// An open drawer closes without the swipe by the button its scrim is, and that button says nothing of a gesture inside
 /// the panel: a card dragged there has no other way. A drawer whose scrim does not close it leaves the swipe the one way.
-pub fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
+#[test]
+fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
     use flui_protocol::audit::AuditRule;
     use flui_sdk::widgets::{DragSlot, GestureDetector, Text};
 
@@ -794,7 +806,8 @@ pub fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
 /// the right safe-area inset, its panel rounds the corners facing the interior
 /// (the left ones), and a direction flip while it is open moves the panel to
 /// the other side at the same progress, rounding the other corners.
-pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction() {
+#[test]
+fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction() {
     use flui_sdk::foundation::TextDirection::{self, Ltr, Rtl};
     use flui_sdk::geometry::{EdgeInsets, Point, RRect};
     use flui_sdk::widgets::Directionality;
@@ -976,7 +989,8 @@ pub fn a_drawer_mirrors_its_strip_inset_and_corners_with_the_reading_direction()
 /// A direction flip in the middle of a drag keeps the drawer's progress and
 /// moves it to the other side, and the contact's next move is signed by the
 /// new side: toward the interior from the left now opens it further.
-pub fn a_direction_flip_mid_drag_keeps_progress_and_signs_the_next_move_by_the_new_side() {
+#[test]
+fn a_direction_flip_mid_drag_keeps_progress_and_signs_the_next_move_by_the_new_side() {
     use flui_sdk::foundation::TextDirection::{self, Ltr, Rtl};
     use flui_sdk::widgets::{ColoredBox, Directionality};
 
@@ -1025,7 +1039,8 @@ pub fn a_direction_flip_mid_drag_keeps_progress_and_signs_the_next_move_by_the_n
 /// A drawer removed from the scaffold while open takes its open state with
 /// it: the handle reports no open drawer, and a drawer configured again
 /// starts closed, with no scrim over the body.
-pub fn a_drawer_removed_while_open_comes_back_closed() {
+#[test]
+fn a_drawer_removed_while_open_comes_back_closed() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
         slot: Rc::clone(&handle_slot),
@@ -1065,7 +1080,8 @@ pub fn a_drawer_removed_while_open_comes_back_closed() {
 /// A drawer opened by its handle and then dragged past halfway toward closed
 /// reports itself closed the moment it crosses, and never reports open a
 /// second time on the way.
-pub fn dragging_an_opened_drawer_past_halfway_reports_it_closed() {
+#[test]
+fn dragging_an_opened_drawer_past_halfway_reports_it_closed() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let reports: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
     let probe = HandleProbe {
@@ -1106,7 +1122,8 @@ pub fn dragging_an_opened_drawer_past_halfway_reports_it_closed() {
 
 /// A negative, NaN or infinite width or elevation still lays the panel out
 /// at a finite width inside the space it is offered, and casts no shadow.
-pub fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
+#[test]
+fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
     use flui_sdk::geometry::Size;
     use flui_testing::fixture::Constrain;
 
@@ -1207,49 +1224,58 @@ fn running(t: &mut Tester) -> bool {
 /// settles it by its release, cancellation or drag.
 ///
 /// The unmount then releases the drawer's registration with the window's frame clock.
-pub fn grabbing_a_closing_drawer_preserves_its_panel() {
+mod grabbing_a_closing_drawer_preserves_its_panel {
+    use super::*;
+
+    #[test]
     fn cancel_start() {
         grabbing_closing_drawer(false, InterruptedContact::Cancel, 32, true);
     }
+
+    #[test]
     fn release_start() {
         grabbing_closing_drawer(false, InterruptedContact::Release, 32, true);
     }
+
+    #[test]
     fn cancel_end() {
         grabbing_closing_drawer(true, InterruptedContact::Cancel, 32, true);
     }
+
+    #[test]
     fn release_end() {
         grabbing_closing_drawer(true, InterruptedContact::Release, 32, true);
     }
+
+    #[test]
     fn close_start() {
         grabbing_closing_drawer(false, InterruptedContact::DragClosed, 32, true);
     }
+
+    #[test]
     fn close_end() {
         grabbing_closing_drawer(true, InterruptedContact::DragClosed, 32, true);
     }
+
+    #[test]
     fn cancel_start_below_half() {
         grabbing_closing_drawer(false, InterruptedContact::Cancel, 128, false);
     }
+
+    #[test]
     fn release_start_below_half() {
         grabbing_closing_drawer(false, InterruptedContact::Release, 128, false);
     }
+
+    #[test]
     fn cancel_end_below_half() {
         grabbing_closing_drawer(true, InterruptedContact::Cancel, 128, false);
     }
+
+    #[test]
     fn release_end_below_half() {
         grabbing_closing_drawer(true, InterruptedContact::Release, 128, false);
     }
-    common::run_cases(&[
-        ("cancel_start", cancel_start),
-        ("release_start", release_start),
-        ("cancel_end", cancel_end),
-        ("release_end", release_end),
-        ("close_start", close_start),
-        ("close_end", close_end),
-        ("cancel_start_below_half", cancel_start_below_half),
-        ("release_start_below_half", release_start_below_half),
-        ("cancel_end_below_half", cancel_end_below_half),
-        ("release_end_below_half", release_end_below_half),
-    ]);
 }
 
 enum InterruptedContact {
@@ -1378,7 +1404,8 @@ fn grabbing_closing_drawer(
 /// scrim by one value without rebuilding: no frame that delivers a move, and
 /// no frame of the settle, builds an element, and a tap on the visible panel
 /// or the scrim lands where each is painted.
-pub fn drawer_slides_without_rebuilding_per_frame() {
+#[test]
+fn drawer_slides_without_rebuilding_per_frame() {
     let built = |t: &mut Tester, step: &dyn Fn(&mut Tester)| {
         let measured = t.measure(|t| step(t));
         measured
@@ -1503,7 +1530,8 @@ pub fn drawer_slides_without_rebuilding_per_frame() {
 
 /// An open drawer has the focus as a dialog does: Tab goes round its controls and past none of the
 /// page it covers, Escape closes it, and the focus is back on the button that opened it.
-pub fn an_open_drawer_has_the_focus_until_it_closes() {
+#[test]
+fn an_open_drawer_has_the_focus_until_it_closes() {
     const ITEMS: [&str; 2] = ["Inbox", "Sent"];
     let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let panel = || {
@@ -1555,7 +1583,8 @@ pub fn an_open_drawer_has_the_focus_until_it_closes() {
 
 /// A panel a finger brought out gives the focus to the field that asks for it, once it is let go.
 /// A drawer whose opener is gone gives the focus to the page as it closes.
-pub fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
+#[test]
+fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
     let field = InputDecoration {
         label_text: Some("Search".to_string()),
         ..InputDecoration::default()
@@ -1603,7 +1632,8 @@ pub fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
 }
 
 /// A listener that panics as the focus leaves a drawer that closes leaves no panel Tab goes into.
-pub fn a_closed_drawer_takes_no_focus_after_a_listener_that_panics() {
+#[test]
+fn a_closed_drawer_takes_no_focus_after_a_listener_that_panics() {
     let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
         slot: Rc::clone(&slot),

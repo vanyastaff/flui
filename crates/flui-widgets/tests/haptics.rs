@@ -115,6 +115,7 @@ fn suppressed(outcomes: [HapticOutcome; 4]) -> bool {
     outcomes == [HapticOutcome::Suppressed; 4]
 }
 
+#[test]
 fn the_user_preference_suppresses_both_tiers() {
     let (view, slot) = probe();
     let harness = mount(view);
@@ -132,6 +133,7 @@ fn the_user_preference_suppresses_both_tiers() {
     assert!(plays(round(&handle)));
 }
 
+#[test]
 fn a_switched_off_subtree_suppresses_both_tiers() {
     let (outside, outside_slot) = probe();
     let (inside, inside_slot) = probe();
@@ -159,6 +161,7 @@ fn a_switched_off_subtree_suppresses_both_tiers() {
     drop(harness);
 }
 
+#[test]
 fn turning_the_switch_back_on_reaches_the_mounted_element() {
     let (view, slot) = probe();
     let mut harness = mount(HapticsMode::new(view.clone()).enabled(false));
@@ -167,27 +170,6 @@ fn turning_the_switch_back_on_reaches_the_mounted_element() {
     assert!(
         plays(round(&handle(&slot))),
         "did_change_dependencies re-acquired an enabled handle"
-    );
-}
-
-#[test]
-fn haptics_preference_and_subtree_switch_suppress_both_tiers() {
-    crate::common::cases::run_cases(
-        "haptics preference and subtree switch",
-        &[
-            (
-                "the_user_preference_suppresses_both_tiers",
-                the_user_preference_suppresses_both_tiers,
-            ),
-            (
-                "a_switched_off_subtree_suppresses_both_tiers",
-                a_switched_off_subtree_suppresses_both_tiers,
-            ),
-            (
-                "turning_the_switch_back_on_reaches_the_mounted_element",
-                turning_the_switch_back_on_reaches_the_mounted_element,
-            ),
-        ],
     );
 }
 
@@ -212,6 +194,7 @@ fn frame_request(handle: &HapticsHandle) -> HapticTicket {
     }
 }
 
+#[test]
 fn a_presented_frame_plays_the_queued_request() {
     let (view, slot) = probe();
     let mut harness = mount(view);
@@ -237,6 +220,7 @@ fn a_presented_frame_plays_the_queued_request() {
     assert_eq!(*delivered.borrow(), [(ticket, HapticOutcome::Submitted)]);
 }
 
+#[test]
 fn a_frame_never_presented_suppresses_the_request() {
     let (view, slot) = probe();
     let mut harness = mount(view);
@@ -250,6 +234,7 @@ fn a_frame_never_presented_suppresses_the_request() {
     assert_eq!(harness.window().haptic_actuator().calls(), []);
 }
 
+#[test]
 fn hiding_the_window_drains_the_queue() {
     let (view, slot) = probe();
     let mut harness = mount(view);
@@ -271,6 +256,7 @@ fn hiding_the_window_drains_the_queue() {
     assert_eq!(harness.window().haptic_actuator().calls(), []);
 }
 
+#[test]
 fn a_request_in_dispatch_carries_its_sequence() {
     let slot = Slot::default();
     let tapped = Rc::clone(&slot);
@@ -304,31 +290,6 @@ fn a_request_in_dispatch_carries_its_sequence() {
     assert!(
         calls[1].request.sequence.is_some(),
         "the tap's handler ran inside its contact's sequence"
-    );
-}
-
-#[test]
-fn frame_presented_widget_haptics_follow_the_presentation() {
-    crate::common::cases::run_cases(
-        "frame-presented widget haptics",
-        &[
-            (
-                "a_presented_frame_plays_the_queued_request",
-                a_presented_frame_plays_the_queued_request,
-            ),
-            (
-                "a_frame_never_presented_suppresses_the_request",
-                a_frame_never_presented_suppresses_the_request,
-            ),
-            (
-                "hiding_the_window_drains_the_queue",
-                hiding_the_window_drains_the_queue,
-            ),
-            (
-                "a_request_in_dispatch_carries_its_sequence",
-                a_request_in_dispatch_carries_its_sequence,
-            ),
-        ],
     );
 }
 

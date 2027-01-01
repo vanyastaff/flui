@@ -29,15 +29,6 @@ use static_assertions::{assert_impl_all, assert_not_impl_any};
 assert_not_impl_any!(GestureBinding: Send, Sync);
 assert_impl_all!(InputSurface: Copy, Send, Sync);
 
-fn run_rows(rows: &[(&str, fn())]) {
-    for &(name, row) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(row) {
-            eprintln!("row `{name}` failed");
-            payload.raise();
-        }
-    }
-}
-
 fn pointer(id: u64) -> PointerId {
     PointerId::try_from(id).expect("nonzero pointer id")
 }
@@ -70,35 +61,6 @@ fn count_router_moves(binding: &GestureBinding) -> Rc<Cell<usize>> {
 }
 
 #[test]
-fn binding_services_are_keyed_by_surface() {
-    run_rows(&[
-        (
-            "hover_moves_on_two_surfaces_coalesce_apart",
-            hover_moves_on_two_surfaces_coalesce_apart,
-        ),
-        (
-            "hover_position_is_kept_per_surface",
-            hover_position_is_kept_per_surface,
-        ),
-        (
-            "a_wheel_latch_stays_on_its_surface",
-            a_wheel_latch_stays_on_its_surface,
-        ),
-        (
-            "a_contact_stays_with_the_surface_that_admitted_it",
-            a_contact_stays_with_the_surface_that_admitted_it,
-        ),
-        (
-            "embedded_surfaces_are_distinct",
-            embedded_surfaces_are_distinct,
-        ),
-        (
-            "withdrawing_a_surface_ends_what_it_has_open",
-            withdrawing_a_surface_ends_what_it_has_open,
-        ),
-    ]);
-}
-
 fn hover_moves_on_two_surfaces_coalesce_apart() {
     let binding = GestureBinding::new();
     let embedded = binding.embed_surface().expect("surface");
@@ -120,6 +82,7 @@ fn hover_moves_on_two_surfaces_coalesce_apart() {
     );
 }
 
+#[test]
 fn hover_position_is_kept_per_surface() {
     let binding = GestureBinding::new();
     let embedded = binding.embed_surface().expect("surface");
@@ -141,6 +104,7 @@ fn hover_position_is_kept_per_surface() {
     );
 }
 
+#[test]
 fn a_wheel_latch_stays_on_its_surface() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -176,6 +140,7 @@ fn a_wheel_latch_stays_on_its_surface() {
     );
 }
 
+#[test]
 fn a_contact_stays_with_the_surface_that_admitted_it() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -218,6 +183,7 @@ fn a_contact_stays_with_the_surface_that_admitted_it() {
     assert_eq!(binding.active_pointer_count(), 0);
 }
 
+#[test]
 fn embedded_surfaces_are_distinct() {
     let binding = GestureBinding::new();
     let first = binding.embed_surface().expect("first surface");
@@ -229,6 +195,7 @@ fn embedded_surfaces_are_distinct() {
 /// Withdrawing an embedded surface cancels its contacts and refuses their
 /// tail, and ends its wheel latch, so the next packet is routed afresh; the
 /// window's contact goes on.
+#[test]
 fn withdrawing_a_surface_ends_what_it_has_open() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -395,31 +362,6 @@ fn closing_binding_then(
 }
 
 #[test]
-fn a_closed_binding_drains_services_after_dispatch() {
-    run_rows(&[
-        (
-            "a_close_from_a_callback_retires_after_the_dispatch",
-            a_close_from_a_callback_retires_after_the_dispatch,
-        ),
-        (
-            "a_close_from_a_contactless_dispatch_retires_after_it",
-            a_close_from_a_contactless_dispatch_retires_after_it,
-        ),
-        (
-            "a_drain_callback_that_dispatches_is_refused",
-            a_drain_callback_that_dispatches_is_refused,
-        ),
-        (
-            "a_drain_callback_that_closes_again_settles_once",
-            a_drain_callback_that_closes_again_settles_once,
-        ),
-        (
-            "a_callback_that_closes_then_panics_retires_preserving_its_failure",
-            a_callback_that_closes_then_panics_retires_preserving_its_failure,
-        ),
-    ]);
-}
-
 fn a_callback_that_closes_then_panics_retires_preserving_its_failure() {
     let fixture = closing_binding_then(
         || std::panic::panic_any("closer failed"),
@@ -446,6 +388,7 @@ fn a_callback_that_closes_then_panics_retires_preserving_its_failure() {
     );
 }
 
+#[test]
 fn a_close_from_a_callback_retires_after_the_dispatch() {
     let fixture = closing_binding(|_| {});
     fixture.press();
@@ -459,6 +402,7 @@ fn a_close_from_a_callback_retires_after_the_dispatch() {
     assert!(binding.arena().is_empty());
 }
 
+#[test]
 fn a_close_from_a_contactless_dispatch_retires_after_it() {
     let fixture = closing_binding(|_| {});
     let binding = &fixture.binding;
@@ -477,6 +421,7 @@ fn a_close_from_a_contactless_dispatch_retires_after_it() {
     );
 }
 
+#[test]
 fn a_drain_callback_that_dispatches_is_refused() {
     let fixture = closing_binding(|binding| {
         let binding = binding.upgrade().expect("binding");
@@ -491,6 +436,7 @@ fn a_drain_callback_that_dispatches_is_refused() {
     assert_eq!(fixture.binding.active_pointer_count(), 0);
 }
 
+#[test]
 fn a_drain_callback_that_closes_again_settles_once() {
     let fixture = closing_binding(|binding| {
         let binding = binding.upgrade().expect("binding");
@@ -579,19 +525,6 @@ fn touch_up(id: u64, x: f64) -> PointerEvent {
 /// The rest of a claimed contact's route hears one `Cancel(Claimed)` after
 /// the claiming packet reached it, whatever the winner's callback dispatches.
 #[test]
-fn a_nested_dispatch_settles_each_claim_once_its_packet_is_delivered() {
-    run_rows(&[
-        (
-            "a_nested_dispatch_leaves_the_outer_claim_to_the_outer_dispatch",
-            a_nested_dispatch_leaves_the_outer_claim_to_the_outer_dispatch,
-        ),
-        (
-            "a_contact_claimed_and_ended_in_a_nested_dispatch_cancels_its_rival",
-            a_contact_claimed_and_ended_in_a_nested_dispatch_cancels_its_rival,
-        ),
-    ]);
-}
-
 fn a_nested_dispatch_leaves_the_outer_claim_to_the_outer_dispatch() {
     let lane = InteractionLane::try_new().expect("lane");
     let binding = Rc::new(GestureBinding::new());
@@ -620,6 +553,7 @@ fn a_nested_dispatch_leaves_the_outer_claim_to_the_outer_dispatch() {
     );
 }
 
+#[test]
 fn a_contact_claimed_and_ended_in_a_nested_dispatch_cancels_its_rival() {
     let lane = InteractionLane::try_new().expect("lane");
     let binding = Rc::new(GestureBinding::new());

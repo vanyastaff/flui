@@ -49,6 +49,7 @@ fn text_ctx() -> flui_painting::TextContext {
 /// not a re-shape: cut to the lines the measurement kept, an ellipsis
 /// standing for the rest of its text, and no glyph of the last line inks past the width it was
 /// measured at.
+#[test]
 pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
     use flui_foundation::geometry::Offset;
     use flui_painting::styling::Color;
@@ -134,6 +135,7 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
 /// placed glyphs with their colours, the size, the span descriptions and the
 /// command's colour. It then lays out again under the same
 /// constraints and must keep the recoloured paragraph.
+#[test]
 pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     use flui_foundation::geometry::Offset;
     use flui_painting::glyphs::{FontRasterizer, PlacedGlyph};
@@ -387,6 +389,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
 /// stops this test compiling until it has a row. A new field of a style, whose fields are
 /// private, does not compile until `layout_affecting_eq` and `SpanPaint::of` name it, and gets
 /// its row here.
+#[test]
 pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds() {
     use std::sync::Arc;
 

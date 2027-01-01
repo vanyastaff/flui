@@ -17,10 +17,6 @@
 //!   `flui.tree.reconcile` trace stream reports the real parent id.
 
 #![cfg(feature = "testing")]
-#![expect(
-    clippy::unwrap_used,
-    reason = "a panic is the failure report in a test scenario"
-)]
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
@@ -200,8 +196,9 @@ fn direct_children_in_slot_order(tree: &ElementTree, parent: ElementId) -> Vec<E
     children.into_iter().map(|(_, id)| id).collect()
 }
 
+#[test]
 #[serial]
-pub(crate) fn active_global_key_move_through_build_scope_updates_render_parent_links() {
+fn active_global_key_move_through_build_scope_updates_render_parent_links() {
     let pipeline_owner = PipelineCell::new(PipelineOwner::new(
         flui_rendering::TextContextHandle::standalone(),
     ));
@@ -406,8 +403,9 @@ fn expected_destination_mounts() -> Vec<(ReconcileEventKind, u64, String)> {
         .collect()
 }
 
+#[test]
 #[serial]
-pub(crate) fn a_failed_first_build_emits_the_child_and_then_its_substitute() {
+fn a_failed_first_build_emits_the_child_and_then_its_substitute() {
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
     let pipeline = PipelineCell::new(PipelineOwner::new(
@@ -445,7 +443,8 @@ pub(crate) fn a_failed_first_build_emits_the_child_and_then_its_substitute() {
     assert_eq!(emitted, expected);
 }
 
-pub(crate) fn object_keys_follow_retained_allocations_through_reorder() {
+#[test]
+fn object_keys_follow_retained_allocations_through_reorder() {
     let pipeline = PipelineCell::new(PipelineOwner::new(
         flui_rendering::TextContextHandle::standalone(),
     ));
@@ -534,8 +533,9 @@ fn counted_rows(ids: impl IntoIterator<Item = u32>) -> MultiBox {
 /// index the old children and to look each new one up, and no more: no
 /// subscriber listens for the reconcile's events, so none is built, and a
 /// candidate is matched by `key_eq` alone. A mount hashes nothing.
+#[test]
 #[serial]
-pub(crate) fn a_keyed_filter_hashes_each_key_once_for_its_index() {
+fn a_keyed_filter_hashes_each_key_once_for_its_index() {
     // The binary installs a global subscriber for its captures: this case runs
     // under none, with the callsite cache made to ask the thread's dispatcher.
     flui_testing::log_capture::disarm_interest_cache();
@@ -620,8 +620,9 @@ fn dropped_children(
 /// the type it had, which the tree no longer holds when the event goes out:
 /// a child no view claims, and one whose update panicked on its way to
 /// another slot.
+#[test]
 #[serial]
-pub(crate) fn a_dropped_child_is_named_by_what_it_was() {
+fn a_dropped_child_is_named_by_what_it_was() {
     let named = |slot: u64, key: u32, view_type: TypeId| {
         let key = ValueKey::new(key).key_hash();
         (slot, Some(key), format!("{view_type:?}"))

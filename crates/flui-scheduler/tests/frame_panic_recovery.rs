@@ -127,6 +127,7 @@ impl Future for CountedThenReady {
     }
 }
 
+#[test]
 fn async_future_poll_panic_closes_the_frame() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -203,6 +204,7 @@ fn async_future_poll_panic_closes_the_frame() {
 
 /// A task that panics alone leaves nothing ready: the abort requests no frame
 /// for its own failure, so a deterministic panic does not loop.
+#[test]
 fn a_lone_panicking_task_requests_no_frame_after_the_abort() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -224,6 +226,7 @@ fn a_lone_panicking_task_requests_no_frame_after_the_abort() {
 
 // ── Post-frame callbacks are not starved by recovery ───────────────────
 
+#[test]
 fn post_frame_callbacks_run_in_the_clean_frame_after_a_panic() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -258,6 +261,7 @@ fn post_frame_callbacks_run_in_the_clean_frame_after_a_panic() {
 /// this callback ran, and only the callback itself failed. The completion
 /// future must resolve `Completed`, never `Aborted`, even though the panic
 /// still propagates to the caller.
+#[test]
 fn a_post_frame_callback_panic_still_resolves_completed_not_aborted() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -303,6 +307,7 @@ fn a_post_frame_callback_panic_still_resolves_completed_not_aborted() {
 /// reaching `resume_unwind(payload)`, so the caller observes the waker's
 /// panic instead of the pipeline's -- the ORIGINAL failure this frame was
 /// actually reporting is lost.
+#[test]
 fn the_original_pipeline_panic_survives_a_panicking_completion_waker_during_abort() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -334,6 +339,7 @@ fn the_original_pipeline_panic_survives_a_panicking_completion_waker_during_abor
 
 /// The post-frame callbacks queued behind a failing one were accepted for a
 /// frame: the frame that failed requests the one that runs them.
+#[test]
 fn a_post_frame_panic_requests_the_frame_for_the_callbacks_behind_it() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -360,38 +366,4 @@ fn a_post_frame_panic_requests_the_frame_for_the_callbacks_behind_it() {
         .drive_frame(Instant::now(), || {}, || {})
         .expect("live owner frame");
     assert_eq!(tail_ran.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn frame_panic_recovery_matrix() {
-    crate::run_table(
-        "frame_panic_recovery_matrix",
-        &[
-            (
-                "async_future_poll_panic_closes_the_frame",
-                async_future_poll_panic_closes_the_frame as fn(),
-            ),
-            (
-                "a_lone_panicking_task_requests_no_frame_after_the_abort",
-                a_lone_panicking_task_requests_no_frame_after_the_abort as fn(),
-            ),
-            (
-                "post_frame_callbacks_run_in_the_clean_frame_after_a_panic",
-                post_frame_callbacks_run_in_the_clean_frame_after_a_panic as fn(),
-            ),
-            (
-                "a_post_frame_callback_panic_still_resolves_completed_not_aborted",
-                a_post_frame_callback_panic_still_resolves_completed_not_aborted as fn(),
-            ),
-            (
-                "the_original_pipeline_panic_survives_a_panicking_completion_waker_during_abort",
-                the_original_pipeline_panic_survives_a_panicking_completion_waker_during_abort
-                    as fn(),
-            ),
-            (
-                "a_post_frame_panic_requests_the_frame_for_the_callbacks_behind_it",
-                a_post_frame_panic_requests_the_frame_for_the_callbacks_behind_it as fn(),
-            ),
-        ],
-    );
 }

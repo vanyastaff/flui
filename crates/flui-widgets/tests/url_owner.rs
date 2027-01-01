@@ -616,20 +616,29 @@ fn not_a_location(url: &str) {
     );
 }
 
+#[test]
 fn three_slashes_open_the_whole_path() {
     opened("myapp:///note/3", "myapp", None, "/note/3");
 }
+
+#[test]
 fn the_authority_is_not_part_of_the_path() {
     opened("myapp://note/3", "myapp", Some("note"), "/3");
 }
+
+#[test]
 fn a_scheme_without_authority_opens_its_path() {
     opened("myapp:/note/3", "myapp", None, "/note/3");
     opened("myapp:note/3", "myapp", None, "/note/3");
 }
+
+#[test]
 fn an_empty_path_opens_the_root() {
     opened("https://example.com", "https", Some("example.com"), "/");
     opened("myapp:", "myapp", None, "/");
 }
+
+#[test]
 fn scheme_and_host_compare_in_lower_case() {
     opened(
         "HTTPS://user:pw@Example.COM.:443/a",
@@ -639,6 +648,8 @@ fn scheme_and_host_compare_in_lower_case() {
     );
     opened("https://[::1]:8080/x", "https", Some("[::1]"), "/x");
 }
+
+#[test]
 fn escapes_and_query_reach_the_location() {
     opened(
         "myapp:///tag/a%2fb?q=a+b#top",
@@ -648,6 +659,8 @@ fn escapes_and_query_reach_the_location() {
     );
     opened("myapp:///s?next=/a#x?y", "myapp", None, "/s?next=/a");
 }
+
+#[test]
 fn text_without_a_scheme_is_refused() {
     malformed_url("/note/3");
     malformed_url(":note");
@@ -655,11 +668,15 @@ fn text_without_a_scheme_is_refused() {
     malformed_url("3app:///x");
     malformed_url("my_app:///x");
 }
+
+#[test]
 fn a_path_that_is_no_location_is_refused() {
     not_a_location("myapp:///a//b");
     not_a_location("myapp:///a%");
     not_a_location("myapp:///a?q=%FF");
 }
+
+#[test]
 fn a_url_over_the_bound_is_refused_unread() {
     let prefix = "myapp:///";
     let fits = format!("{prefix}{}", "a".repeat(OpenedUrl::MAX_LEN - prefix.len()));
@@ -672,6 +689,8 @@ fn a_url_over_the_bound_is_refused_unread() {
         })
     );
 }
+
+#[test]
 fn the_port_is_read_and_checked() {
     let port = |url: &str| OpenedUrl::parse(url).expect("a URL").port();
     assert_eq!(port("https://example.com:8443/a"), Some(8443));
@@ -686,6 +705,7 @@ fn the_port_is_read_and_checked() {
     malformed_url("https://example.com:80a/");
     malformed_url("https://example.com:65536/");
 }
+#[test]
 fn an_origin_is_scheme_host_and_port() {
     let url = |text: &str| OpenedUrl::parse(text).expect("a URL");
     let page = url("https://app.example.com");
@@ -715,6 +735,7 @@ fn an_origin_is_scheme_host_and_port() {
         "no host, no origin"
     );
 }
+#[test]
 fn declarations_admit_by_scheme_and_by_domain() {
     let declared = OpenDeclarations::new()
         .url_schemes(&["myapp", "https"])
@@ -752,27 +773,6 @@ fn declarations_admit_by_scheme_and_by_domain() {
             scheme: "myapp".to_owned()
         }),
         "an application that declares nothing opens nothing"
-    );
-}
-
-#[test]
-fn opened_urls_split_into_scheme_host_and_route_location() {
-    crate::common::cases::run_cases(
-        "opened URL",
-        &[
-            ("three slashes", three_slashes_open_the_whole_path),
-            ("authority", the_authority_is_not_part_of_the_path),
-            ("no authority", a_scheme_without_authority_opens_its_path),
-            ("empty path", an_empty_path_opens_the_root),
-            ("lower case", scheme_and_host_compare_in_lower_case),
-            ("escapes and query", escapes_and_query_reach_the_location),
-            ("no scheme", text_without_a_scheme_is_refused),
-            ("no location", a_path_that_is_no_location_is_refused),
-            ("length bound", a_url_over_the_bound_is_refused_unread),
-            ("port", the_port_is_read_and_checked),
-            ("origin", an_origin_is_scheme_host_and_port),
-            ("declarations", declarations_admit_by_scheme_and_by_domain),
-        ],
     );
 }
 

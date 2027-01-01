@@ -65,7 +65,8 @@ fn start_one_window(application: Application) -> HeadlessRunHandle {
 
 /// Closing the last window, as the user does, ends the loop: the run returns
 /// `Ok`, exits with code 0 and tears down every step in order.
-pub(crate) fn closing_the_last_window_returns_ok() {
+#[test]
+fn closing_the_last_window_returns_ok() {
     let handle = Rc::new(RefCell::new(None));
     let run = start_one_window(one_window_app(Rc::clone(&handle)));
     let windows = run.open_windows();
@@ -85,7 +86,8 @@ pub(crate) fn closing_the_last_window_returns_ok() {
 
 /// A quit the program asks for, which no window refuses, ends the loop as a
 /// closed last window does.
-pub(crate) fn a_program_quit_returns_ok() {
+#[test]
+fn a_program_quit_returns_ok() {
     let handle = Rc::new(RefCell::new(None));
     let run = start_one_window(one_window_app(Rc::clone(&handle)));
     let handle = handle.take().expect("on_ready ran during start");
@@ -102,7 +104,8 @@ pub(crate) fn a_program_quit_returns_ok() {
 }
 
 /// A run joined while its loop still runs is torn down all the same.
-pub(crate) fn joining_a_running_loop_tears_it_down() {
+#[test]
+fn joining_a_running_loop_tears_it_down() {
     let handle = Rc::new(RefCell::new(None));
     let run = start_one_window(one_window_app(Rc::clone(&handle)));
     assert!(run.is_running());
@@ -115,7 +118,8 @@ pub(crate) fn joining_a_running_loop_tears_it_down() {
 /// A session end the application has no reason to hold up proceeds, and
 /// the loop is asked to quit (ADR-0260 §6) and torn down as after any other
 /// end.
-pub(crate) fn a_session_end_with_nothing_to_save_proceeds() {
+#[test]
+fn a_session_end_with_nothing_to_save_proceeds() {
     let handle = Rc::new(RefCell::new(None));
     let run = start_one_window(one_window_app(Rc::clone(&handle)));
     assert_eq!(
@@ -137,7 +141,8 @@ const HUNG: Duration = Duration::from_secs(30);
 /// returns cost the exit no more than its budget: the services and the
 /// pools share one deadline, six seconds from the flush (ADR-0258 §7),
 /// instead of five seconds each.
-pub(crate) fn a_hung_service_and_compute_job_end_within_the_exit_budget() {
+#[test]
+fn a_hung_service_and_compute_job_end_within_the_exit_budget() {
     let hung = ServiceDefinition::new("hung", ServiceLifetime::StopsWithLastWindow, |context| {
         let job = context
             .spawner()
@@ -213,7 +218,8 @@ fn watched_application() -> (
 /// Fails against a runner that never feeds the services' lifecycle (the
 /// watch stays `Detached`), and against one that never closes it at the
 /// loop's end (the service waits past its join and never returns).
-pub(crate) fn a_service_watches_the_application_pause_and_resume() {
+#[test]
+fn a_service_watches_the_application_pause_and_resume() {
     use flui_platform::WindowExecutionState::{Running, Suspended};
     use flui_scheduler::AppLifecycleState::{Detached, Paused, Resumed};
 
@@ -265,124 +271,6 @@ pub(crate) fn a_service_watches_the_application_pause_and_resume() {
     run.join().expect("the second run returns Ok");
 }
 
-#[test]
-fn runner_teardown() {
-    crate::run_table(
-        "runner_teardown",
-        &[
-            (
-                "closing_the_last_window_returns_ok",
-                closing_the_last_window_returns_ok,
-            ),
-            ("a_program_quit_returns_ok", a_program_quit_returns_ok),
-            (
-                "joining_a_running_loop_tears_it_down",
-                joining_a_running_loop_tears_it_down,
-            ),
-            (
-                "a_session_end_with_nothing_to_save_proceeds",
-                a_session_end_with_nothing_to_save_proceeds,
-            ),
-            (
-                "a_service_watches_the_application_pause_and_resume",
-                a_service_watches_the_application_pause_and_resume,
-            ),
-            (
-                "teardown_panic_flushes_the_registry_before_resuming",
-                teardown_panic_flushes_the_registry_before_resuming,
-            ),
-            (
-                "closing_during_composition_commits_before_detached",
-                closing_during_composition_commits_before_detached,
-            ),
-            (
-                "a_session_end_query_asks_each_window_guard",
-                a_session_end_query_asks_each_window_guard,
-            ),
-            (
-                "a_cancelled_logoff_withdraws_only_the_session_entry",
-                a_cancelled_logoff_withdraws_only_the_session_entry,
-            ),
-            (
-                "a_session_end_with_a_checked_out_runtime_calls_no_user_code",
-                a_session_end_with_a_checked_out_runtime_calls_no_user_code,
-            ),
-            (
-                "a_session_end_asks_the_handler_before_the_guard",
-                a_session_end_asks_the_handler_before_the_guard,
-            ),
-            (
-                "a_refused_session_end_is_released_when_its_window_closes",
-                a_refused_session_end_is_released_when_its_window_closes,
-            ),
-            (
-                "a_refused_session_end_is_released_when_an_earlier_close_carries_out",
-                a_refused_session_end_is_released_when_an_earlier_close_carries_out,
-            ),
-            (
-                "session_end_commits_composition_before_the_flush",
-                session_end_commits_composition_before_the_flush,
-            ),
-            (
-                "a_notify_only_session_end_leaves_the_application_running",
-                a_notify_only_session_end_leaves_the_application_running,
-            ),
-            (
-                "a_repeated_session_end_query_does_not_release_the_session",
-                a_repeated_session_end_query_does_not_release_the_session,
-            ),
-            (
-                "a_refused_session_end_is_released_by_an_explicit_close",
-                a_refused_session_end_is_released_by_an_explicit_close,
-            ),
-            (
-                "a_window_closed_during_the_query_does_not_hold_the_session",
-                a_window_closed_during_the_query_does_not_hold_the_session,
-            ),
-            (
-                "a_notice_subscriber_panic_never_leaves_the_handler",
-                a_notice_subscriber_panic_never_leaves_the_handler,
-            ),
-            (
-                "dispose_panic_on_last_window_close_resumes_after_flush",
-                dispose_panic_on_last_window_close_resumes_after_flush,
-            ),
-            (
-                "capture_drop_panic_keeps_the_first_failure_and_still_flushes",
-                capture_drop_panic_keeps_the_first_failure_and_still_flushes,
-            ),
-            (
-                "a_panicking_tap_handler_reports_once_and_the_next_tap_works",
-                a_panicking_tap_handler_reports_once_and_the_next_tap_works,
-            ),
-            (
-                "a_panicking_post_frame_callback_reports_once_and_the_next_frame_builds",
-                a_panicking_post_frame_callback_reports_once_and_the_next_frame_builds,
-            ),
-            (
-                "a_session_end_handler_panic_refuses",
-                a_session_end_handler_panic_refuses,
-            ),
-            (
-                "session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code",
-                session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code,
-            ),
-            (
-                "session_end_during_a_write_writes_the_latest_registry_bytes",
-                session_end_during_a_write_writes_the_latest_registry_bytes,
-            ),
-            (
-                "session_end_never_blocks_for_work_in_progress",
-                session_end_never_blocks_for_work_in_progress,
-            ),
-            (
-                "a_blocked_store_keeps_frames_and_input_live",
-                a_blocked_store_keeps_frames_and_input_live,
-            ),
-        ],
-    );
-}
-
 /// Panics when dropped, as an application value whose destructor fails.
 struct PanicsOnDrop(&'static str);
 
@@ -396,7 +284,8 @@ impl Drop for PanicsOnDrop {
 /// the flush registry, stops the services and pools, and only then resumes
 /// the panic, which ends the process with 101 and the panic's text
 /// (ADR-0258 §2, §3).
-pub(crate) fn teardown_panic_flushes_the_registry_before_resuming() {
+#[test]
+fn teardown_panic_flushes_the_registry_before_resuming() {
     let capture = PanicsOnDrop("the factory's capture failed to drop");
     let application = Application::new();
     let run = HeadlessRun::start_resident(application, move |_| -> flui_widgets::Text {
@@ -609,7 +498,8 @@ impl flui_view::View for ComposingField {
 ///                      self.contain_lifecycle_step(&mut first_panic, || {
 /// -                        presentation.text_input().complete_composition();
 /// ```
-pub(crate) fn closing_during_composition_commits_before_detached() {
+#[test]
+fn closing_during_composition_commits_before_detached() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming, TextStore,
         utf16::{Utf16Offset, Utf16Range},
@@ -791,7 +681,8 @@ fn pending_reason(shared: &RefCell<Guarded>) -> Option<flui_view::CloseReason> {
 /// /crates/flui-runtime/src/owner_turn/session_end.rs
 /// -        self.refuse(host, &request);
 /// ```
-pub(crate) fn a_session_end_query_asks_each_window_guard() {
+#[test]
+fn a_session_end_query_asks_each_window_guard() {
     for (hold_on, answer, recorded) in [
         (HoldOn::Nothing, SessionEndAnswer::Proceed, None),
         (HoldOn::Work, SessionEndAnswer::Proceed, None),
@@ -818,7 +709,8 @@ pub(crate) fn a_session_end_query_asks_each_window_guard() {
 /// A cancelled log-off withdraws the session-end close the query recorded,
 /// and nothing else: a close the user asked for earlier stays pending
 /// (ADR-0260 §2).
-pub(crate) fn a_cancelled_logoff_withdraws_only_the_session_entry() {
+#[test]
+fn a_cancelled_logoff_withdraws_only_the_session_entry() {
     let (run, _events, shared) = guarded_run(HoldOn::Decision);
     let windows = run.open_windows();
     assert!(!windows[0].simulate_close(), "the decision hold keeps it");
@@ -861,7 +753,8 @@ pub(crate) fn a_cancelled_logoff_withdraws_only_the_session_entry() {
 /// -                    .is_ok_and(|status| !status.checked_out)
 /// +                    .is_ok()
 /// ```
-pub(crate) fn a_session_end_with_a_checked_out_runtime_calls_no_user_code() {
+#[test]
+fn a_session_end_with_a_checked_out_runtime_calls_no_user_code() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     let inside = Rc::new(RefCell::new(None));
     let answered = Rc::clone(&inside);
@@ -902,7 +795,8 @@ pub(crate) fn a_session_end_with_a_checked_out_runtime_calls_no_user_code() {
 /// -        if reason != CloseReason::SessionEnd && refused_by_guard(&guard) {
 /// +        if refused_by_guard(&guard) {
 /// ```
-pub(crate) fn a_session_end_asks_the_handler_before_the_guard() {
+#[test]
+fn a_session_end_asks_the_handler_before_the_guard() {
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&asked);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
@@ -936,7 +830,8 @@ pub(crate) fn a_session_end_asks_the_handler_before_the_guard() {
 /// -                Ok(block) => self.book.borrow_mut().refusals.push((address, block)),
 /// +                Ok(block) => drop(block),
 /// ```
-pub(crate) fn a_refused_session_end_is_released_when_its_window_closes() {
+#[test]
+fn a_refused_session_end_is_released_when_its_window_closes() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     assert_eq!(
         run.end_session(SessionEndPhase::Query),
@@ -975,7 +870,8 @@ pub(crate) fn a_refused_session_end_is_released_when_its_window_closes() {
 ///
 /// The guard's settlement and the window's own close each release the refusal, whichever record
 /// was carried out.
-pub(crate) fn a_refused_session_end_is_released_when_an_earlier_close_carries_out() {
+#[test]
+fn a_refused_session_end_is_released_when_an_earlier_close_carries_out() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     let windows = run.open_windows();
     assert!(
@@ -1012,7 +908,8 @@ pub(crate) fn a_refused_session_end_is_released_when_an_earlier_close_carries_ou
 /// -        super::owner_dispatch::deliver_session_end_close(may_start);
 /// +        let _ = may_start;
 /// ```
-pub(crate) fn session_end_commits_composition_before_the_flush() {
+#[test]
+fn session_end_commits_composition_before_the_flush() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming, TextStore,
         utf16::{Utf16Offset, Utf16Range},
@@ -1079,7 +976,8 @@ pub(crate) fn session_end_commits_composition_before_the_flush() {
 /// -    );
 /// +    let ends_application = true;
 /// ```
-pub(crate) fn a_notify_only_session_end_leaves_the_application_running() {
+#[test]
+fn a_notify_only_session_end_leaves_the_application_running() {
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let field = ComposingField {
         store: flui_interaction::testing::InMemoryTextStore::new("ab"),
@@ -1133,7 +1031,8 @@ const SPENT_MARGIN: Duration = Duration::from_millis(2_500);
 /// -        caught.contain(|| host.close_for_session_end(&margin_left));
 /// +        caught.contain(|| host.close_for_session_end(&|| true));
 /// ```
-pub(crate) fn session_end_skips_detached_once_the_notice_spent_the_margin() {
+#[test]
+fn session_end_skips_detached_once_the_notice_spent_the_margin() {
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let platform = flui_native::testing::HeadlessPlatform::new().with_text_store_host(|| {
         flui_testing::text_store_host::RecordingTextStoreHost::new()
@@ -1173,7 +1072,8 @@ pub(crate) fn session_end_skips_detached_once_the_notice_spent_the_margin() {
 /// -            if live.get() {
 /// +            if true || live.get() {
 /// ```
-pub(crate) fn a_repeated_session_end_query_does_not_release_the_session() {
+#[test]
+fn a_repeated_session_end_query_does_not_release_the_session() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     for _ in 0..2 {
         assert_eq!(
@@ -1297,7 +1197,8 @@ impl flui_view::View for SlowDetached {
 /// +        let once = margin_left();
 /// +        caught.contain(|| host.close_for_session_end(&|| once));
 /// ```
-pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
+#[test]
+fn a_slow_observer_stops_the_session_end_delivery() {
     for slow_on in [SlowOn::SessionEnded, SlowOn::Detached] {
         let platform = flui_native::testing::HeadlessPlatform::new();
         let windows: [Rc<std::cell::Cell<Option<bool>>>; 2] = Default::default();
@@ -1351,7 +1252,8 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// src/app/runner/owner_dispatch.rs
 /// -    super::host::release_session_end_refusal(dispatcher.address);
 /// ```
-pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
+#[test]
+fn a_refused_session_end_is_released_by_an_explicit_close() {
     let refused = std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
@@ -1381,7 +1283,8 @@ pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
 
 /// A close handler that panics on a session end refuses it, and the answer
 /// is still given (ADR-0260 §1).
-pub(crate) fn a_session_end_handler_panic_refuses() {
+#[test]
+fn a_session_end_handler_panic_refuses() {
     let handler = flui_app::CloseRequestHandler::new(|_| panic!("the handler failed"));
     let (run, _events, _shared) = guarded_run_with(
         HoldOn::Nothing,
@@ -1415,7 +1318,8 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 ///          if let Some(payload) = caught.into_payload() {
 ///              report_contained(host, SessionEndStep::Query, payload);
 /// ```
-pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
+#[test]
+fn a_window_closed_during_the_query_does_not_hold_the_session() {
     let refused = std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
@@ -1532,7 +1436,8 @@ impl flui_view::View for TornDown {
 /// -        super::owner_dispatch::end_session_teardown(tear_down);
 /// +        super::owner_dispatch::end_session_teardown(false && tear_down);
 /// ```
-pub(crate) fn session_end_tears_down_only_with_time_left() {
+#[test]
+fn session_end_tears_down_only_with_time_left() {
     for (notice_delay, inline) in [(Duration::ZERO, true), (SPENT_MARGIN, false)] {
         let platform = flui_native::testing::HeadlessPlatform::new();
         let dropped = Rc::new(std::cell::Cell::new(None));
@@ -1632,7 +1537,8 @@ enum NoticeCase {
 /// Characterization: the runtime's per-operation containment (ADR-0258 §1)
 /// catches the subscriber before the handler's own catch does, so removing
 /// either one alone keeps the row green.
-pub(crate) fn a_notice_subscriber_panic_never_leaves_the_handler() {
+#[test]
+fn a_notice_subscriber_panic_never_leaves_the_handler() {
     for case in [
         NoticeCase::SessionQuery,
         NoticeCase::SessionEnding,
@@ -1768,7 +1674,8 @@ fn close_the_last_window_of(
 /// (the window's close, its presentation's close) disposes the other states
 /// all the same, runs the whole exit and only then resumes the panic: 101
 /// with the panic's text, no abort.
-pub(crate) fn dispose_panic_on_last_window_close_resumes_after_flush() {
+#[test]
+fn dispose_panic_on_last_window_close_resumes_after_flush() {
     let disposed = Rc::new(std::cell::Cell::new(0));
     let note = |dispose_panic| FailingNote {
         dispose_panic,
@@ -1795,7 +1702,8 @@ pub(crate) fn dispose_panic_on_last_window_close_resumes_after_flush() {
 /// is the exit's failure; what the tree still owns is not disposed, so a
 /// later `dispose` that would panic never runs;
 /// the services, the pools and the loop's return still follow.
-pub(crate) fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
+#[test]
+fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
     let disposed = Rc::new(std::cell::Cell::new(0));
     let report = close_the_last_window_of(
         FailingNote {
@@ -1864,7 +1772,8 @@ fn tap(
 /// R9: an application's tap handler that panics is contained at its own
 /// boundary: one report with the panic's text, the window stays, and the
 /// next tap reaches the handler.
-pub(crate) fn a_panicking_tap_handler_reports_once_and_the_next_tap_works() {
+#[test]
+fn a_panicking_tap_handler_reports_once_and_the_next_tap_works() {
     let panics = CallbackPanics::default();
     let taps = Rc::new(std::cell::Cell::new(0_u32));
     let counted = Rc::clone(&taps);
@@ -1948,7 +1857,8 @@ impl flui_view::View for PostFramePanics {
 /// R9: a post-frame callback that panics is contained at its own boundary:
 /// one report with the panic's text, and the next frame still runs the
 /// callbacks scheduled for it.
-pub(crate) fn a_panicking_post_frame_callback_reports_once_and_the_next_frame_builds() {
+#[test]
+fn a_panicking_post_frame_callback_reports_once_and_the_next_frame_builds() {
     let panics = CallbackPanics::default();
     let handle = Rc::new(RefCell::new(None));
     let view = PostFramePanics {
@@ -2024,6 +1934,13 @@ impl flui_view::View for BuildFails {
     }
 }
 
+// The exit code of each path of the user-panic table (ADR-0258 §3). A panic
+// in a handler, a post-frame callback, a `build` or a close-request handler
+// is contained, so the application later exits 0; one in a `dispose` or a
+// destructor on the way out exits 101 after the flush. No row expects an abort. A destructor that blocks
+// past the watchdog (124) runs in a child process: `runner_exit_codes`.
+
+#[test]
 fn exit_code_of_an_ordinary_close() {
     let report = close_after(
         HeadlessRun::start(
@@ -2039,6 +1956,7 @@ fn fail_the_tap() {
     panic!("the tap handler failed");
 }
 
+#[test]
 fn exit_code_after_a_tap_handler_panic() {
     let panics = CallbackPanics::default();
     let root = flui_widgets::GestureDetector::new()
@@ -2057,6 +1975,7 @@ fn exit_code_after_a_tap_handler_panic() {
     assert_eq!(report.code(), 0, "the contained panic left the exit alone");
 }
 
+#[test]
 fn exit_code_after_a_post_frame_panic() {
     let panics = CallbackPanics::default();
     let view = PostFramePanics {
@@ -2073,6 +1992,7 @@ fn exit_code_after_a_post_frame_panic() {
     assert_eq!(report.code(), 0, "the contained panic left the exit alone");
 }
 
+#[test]
 fn exit_code_after_a_build_panic() {
     let builds = Rc::new(std::cell::Cell::new(0));
     let view = BuildFails {
@@ -2093,6 +2013,7 @@ fn exit_code_after_a_build_panic() {
     );
 }
 
+#[test]
 fn exit_code_after_a_close_handler_panic() {
     let panicked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handler = flui_app::CloseRequestHandler::new(move |_| {
@@ -2118,6 +2039,7 @@ fn exit_code_after_a_close_handler_panic() {
     assert_eq!(report.code(), 0, "the contained panic left the exit alone");
 }
 
+#[test]
 fn exit_code_after_a_dispose_panic_on_the_last_close() {
     let report = close_after(
         HeadlessRun::start(
@@ -2133,6 +2055,7 @@ fn exit_code_after_a_dispose_panic_on_the_last_close() {
     assert_eq!(report.code(), flui_app::testing::EXIT_CODE_PANIC);
 }
 
+#[test]
 fn exit_code_after_a_destructor_panic_at_loop_exit() {
     let capture = PanicsOnDrop("the capture failed to drop");
     let application = Application::new()
@@ -2153,36 +2076,6 @@ fn exit_code_after_a_destructor_panic_at_loop_exit() {
         |_, _| {},
     );
     assert_eq!(report.code(), flui_app::testing::EXIT_CODE_PANIC);
-}
-
-/// The exit code of each path of the user-panic table (ADR-0258 §3). A panic
-/// in a handler, a post-frame callback, a `build` or a close-request handler
-/// is contained, so the application later exits 0; one in a `dispose` or a
-/// destructor on the way out exits 101 after the flush. No row expects an abort. A destructor that blocks
-/// past the watchdog (124) runs in a child process: `runner_exit_codes`.
-#[test]
-fn user_panic_exit_code_matrix() {
-    crate::run_table(
-        "user_panic_exit_code_matrix",
-        &[
-            ("ordinary close", exit_code_of_an_ordinary_close),
-            ("tap handler", exit_code_after_a_tap_handler_panic),
-            ("post-frame callback", exit_code_after_a_post_frame_panic),
-            ("build", exit_code_after_a_build_panic),
-            (
-                "close-request handler",
-                exit_code_after_a_close_handler_panic,
-            ),
-            (
-                "dispose on the last close",
-                exit_code_after_a_dispose_panic_on_the_last_close,
-            ),
-            (
-                "destructor at loop exit",
-                exit_code_after_a_destructor_panic_at_loop_exit,
-            ),
-        ],
-    );
 }
 
 /// The document the session-end rows store: one line of text.
@@ -2437,7 +2330,8 @@ const IO_BUSY: Duration = Duration::from_millis(200);
 /// -    let unfinished = caught.contain(|| host.flush(deadline)).flatten();
 /// +    let unfinished = caught.contain(|| None).flatten();
 /// ```
-pub(crate) fn session_end_flushes_the_registry_within_the_framework_budget() {
+#[test]
+fn session_end_flushes_the_registry_within_the_framework_budget() {
     let note = NoteRun::start();
     note.notes()
         .set(Note("written at the session end".to_owned()))
@@ -2513,7 +2407,8 @@ fn turn_until_released(note: &NoteRun, releases: usize, within: Duration) -> boo
 /// +            let _ = (writes, window);
 /// +            SessionEndAnswer::Proceed
 /// ```
-pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
+#[test]
+fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
     // Stored inline: nothing to hold.
     let note = NoteRun::start_on(phone(Duration::from_secs(4)));
     note.notes()
@@ -2635,8 +2530,8 @@ pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
 /// +        .then(|| caught.contain(|| host.flush(deadline)).flatten())
 /// +        .flatten();
 /// ```
-pub(crate) fn session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code()
-{
+#[test]
+fn session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code() {
     let note = NoteRun::start();
     note.notes()
         .set(Note("written while checked out".to_owned()))
@@ -2722,7 +2617,8 @@ fn holds(stored: Option<Vec<u8>>, text: &str) -> bool {
 /// -                if self.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
 /// +                if true {
 /// ```
-pub(crate) fn session_end_during_a_write_writes_the_latest_registry_bytes() {
+#[test]
+fn session_end_during_a_write_writes_the_latest_registry_bytes() {
     let note = NoteRun::start();
     let notes = note.notes();
     notes
@@ -2752,7 +2648,8 @@ pub(crate) fn session_end_during_a_write_writes_the_latest_registry_bytes() {
 /// -                SaveStatus::Saving => Some(HoldKind::Work),
 /// +                SaveStatus::Saving => Some(HoldKind::Decision),
 /// ```
-pub(crate) fn session_end_never_blocks_for_work_in_progress() {
+#[test]
+fn session_end_never_blocks_for_work_in_progress() {
     let note = NoteRun::start();
     note.notes()
         .set(Note("in progress".to_owned()))
@@ -2787,7 +2684,8 @@ pub(crate) fn session_end_never_blocks_for_work_in_progress() {
 /// +                let late = deadline + std::time::Duration::from_secs(10);
 /// +                if self.write_ended.wait_until(&mut slots, late) == WaitEnd::TimedOut {
 /// ```
-pub(crate) fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok() {
+#[test]
+fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok() {
     let note = NoteRun::start();
     let notes = note.notes();
     notes
@@ -2841,7 +2739,8 @@ pub(crate) fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok() {
 ///
 /// A write made on the owner thread, blocking until the IO pool runs, would never let the first
 /// owner turn after `set` return.
-pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
+#[test]
+fn a_blocked_store_keeps_frames_and_input_live() {
     let note = NoteRun::start();
     let notes = note.notes();
     let window = note
@@ -2897,83 +2796,4 @@ pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
     note.run.run_owner_turn();
     let report = note.run.join().expect("the run returns Ok");
     assert_eq!(report.code(), 0);
-}
-
-// Each of these waits a real exit or session-end budget (2 to 12 s), so it stands alone to run beside the table.
-
-#[test]
-fn a_hung_service_and_compute_job_end_within_the_exit_budget_alone() {
-    crate::run_table(
-        "a_hung_service_and_compute_job_end_within_the_exit_budget",
-        &[(
-            "a_hung_service_and_compute_job_end_within_the_exit_budget",
-            a_hung_service_and_compute_job_end_within_the_exit_budget,
-        )],
-    );
-}
-
-#[test]
-fn session_end_skips_detached_once_the_notice_spent_the_margin_alone() {
-    crate::run_table(
-        "session_end_skips_detached_once_the_notice_spent_the_margin",
-        &[(
-            "session_end_skips_detached_once_the_notice_spent_the_margin",
-            session_end_skips_detached_once_the_notice_spent_the_margin,
-        )],
-    );
-}
-
-#[test]
-fn a_slow_observer_stops_the_session_end_delivery_alone() {
-    crate::run_table(
-        "a_slow_observer_stops_the_session_end_delivery",
-        &[(
-            "a_slow_observer_stops_the_session_end_delivery",
-            a_slow_observer_stops_the_session_end_delivery,
-        )],
-    );
-}
-
-#[test]
-fn session_end_tears_down_only_with_time_left_alone() {
-    crate::run_table(
-        "session_end_tears_down_only_with_time_left",
-        &[(
-            "session_end_tears_down_only_with_time_left",
-            session_end_tears_down_only_with_time_left,
-        )],
-    );
-}
-
-#[test]
-fn session_end_flushes_the_registry_within_the_framework_budget_alone() {
-    crate::run_table(
-        "session_end_flushes_the_registry_within_the_framework_budget",
-        &[(
-            "session_end_flushes_the_registry_within_the_framework_budget",
-            session_end_flushes_the_registry_within_the_framework_budget,
-        )],
-    );
-}
-
-#[test]
-fn a_phone_holds_its_background_until_what_is_unstored_is_stored_alone() {
-    crate::run_table(
-        "a_phone_holds_its_background_until_what_is_unstored_is_stored",
-        &[(
-            "a_phone_holds_its_background_until_what_is_unstored_is_stored",
-            a_phone_holds_its_background_until_what_is_unstored_is_stored,
-        )],
-    );
-}
-
-#[test]
-fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok_alone() {
-    crate::run_table(
-        "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
-        &[(
-            "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
-            a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
-        )],
-    );
 }

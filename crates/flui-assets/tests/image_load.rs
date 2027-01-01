@@ -75,6 +75,7 @@ fn assert_fixture(image: &DecodedImage) {
 }
 
 /// The file is read on the IO lane and decoded on the compute lane.
+#[test]
 fn loads_on_the_given_lanes() {
     let lanes = QueuedLanes::new();
     let registry = registry();
@@ -86,6 +87,7 @@ fn loads_on_the_given_lanes() {
 }
 
 /// With no lanes the load runs inside the request, where it is polled.
+#[test]
 fn without_lanes_the_load_runs_where_it_is_polled() {
     let image = block_on(registry().load(
         &fixture_source(),
@@ -106,6 +108,7 @@ fn without_lanes_the_load_runs_where_it_is_polled() {
 /// -                Err(SpawnError::Saturated | SpawnError::Unavailable) => {
 /// +                Err(SpawnError::Unavailable) => {
 /// ```
+#[test]
 fn saturated_lanes_leave_the_load_to_the_request() {
     let lanes = QueuedLanes::new();
     lanes.refuse(SpawnError::Saturated);
@@ -137,6 +140,7 @@ fn saturated_lanes_leave_the_load_to_the_request() {
 /// +                Err(SpawnError::Saturated) => break,
 ///                  Err(SpawnError::Saturated) => match lanes.room(Lane::Compute).await {
 /// ```
+#[test]
 fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
@@ -172,6 +176,7 @@ fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
 /// -                    Err(SpawnError::ShuttingDown) => return None,
 /// +                    Err(SpawnError::ShuttingDown) => std::future::pending().await,
 /// ```
+#[test]
 fn a_lane_shutting_down_ends_the_wait_for_room() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
@@ -209,6 +214,7 @@ fn poll_until<F: std::future::Future + Unpin>(load: &mut F, done: impl Fn() -> b
 }
 
 /// A missing file resolves to a typed error, and the next load succeeds.
+#[test]
 fn a_missing_file_is_an_error_and_the_next_load_succeeds() {
     let registry = registry();
     let result = load(&registry, fixtures(), "does-not-exist.png");
@@ -228,6 +234,7 @@ fn a_missing_file_is_an_error_and_the_next_load_succeeds() {
 /// -                    if pending.subscribers == 0 {
 /// +                    if true {
 /// ```
+#[test]
 fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
     for drop_lead in [false, true] {
         let lanes = QueuedLanes::new();
@@ -259,6 +266,7 @@ fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
 /// +                    return Poll::Ready(self.answer(Err(closed)));
 /// +                }
 /// ```
+#[test]
 fn a_load_whose_request_left_is_taken_over() {
     let registry = registry();
     let lead = registry.load(
@@ -288,6 +296,7 @@ fn a_load_whose_request_left_is_taken_over() {
 /// +                    return Poll::Ready(self.answer(Err(closed)));
 /// +                }
 /// ```
+#[test]
 fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -341,6 +350,7 @@ fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
 /// -        }
 ///          let slot = self.decodes.acquire(ticket.order, &ticket.rank).await?;
 /// ```
+#[test]
 fn a_cancelled_load_never_reaches_the_decoder() {
     let lanes = QueuedLanes::new();
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
@@ -380,6 +390,7 @@ fn a_cancelled_load_never_reaches_the_decoder() {
 /// +                    return rx.await.unwrap_or(Some(Err(dropped)));
 /// +                }
 /// ```
+#[test]
 fn a_decode_its_lanes_drop_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -414,6 +425,7 @@ fn a_decode_its_lanes_drop_is_taken_over_on_other_lanes() {
 /// -                Err(SpawnError::ShuttingDown) => return None,
 /// +                Err(SpawnError::ShuttingDown) => break,
 /// ```
+#[test]
 fn a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -447,6 +459,7 @@ fn a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes() {
 /// -        if load.services.lanes.is_some() {
 /// +        if true {
 /// ```
+#[test]
 fn loads_held_unpolled_leave_the_load_to_the_awaited_one() {
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
     let held: Vec<_> = (0..8)
@@ -491,6 +504,7 @@ fn loads_held_unpolled_leave_the_load_to_the_awaited_one() {
 /// -            AssetLoadError::NotAFile { .. } => Self::NotAFile,
 /// +            AssetLoadError::NotAFile { .. } => Self::Io(Arc::new(std::io::ErrorKind::Other.into())),
 /// ```
+#[test]
 fn a_path_that_is_not_a_regular_file_is_refused() {
     let refused = block_on(registry().load(
         &ImageSource::asset(
@@ -520,6 +534,7 @@ fn a_path_that_is_not_a_regular_file_is_refused() {
 /// +                    FIRST.get_or_init(|| bundle.authority()).clone()
 /// +                },
 /// ```
+#[test]
 fn two_bundles_never_share_an_image_under_one_key() {
     let mut wide = Vec::new();
     image::RgbaImage::new(2, 3)
@@ -571,6 +586,7 @@ fn two_bundles_never_share_an_image_under_one_key() {
 /// An asset over the 256 MiB encoded-image cap fails with `TooLarge`: the
 /// cache asks the bundle for at most that many bytes, and the bundle refuses
 /// before it buffers. `set_len` makes the file without writing its bytes.
+#[test]
 fn an_oversized_file_is_refused_before_it_is_read() {
     let files = FixtureCopies::new("oversized");
     let path = files.directory.join("huge.png");
@@ -637,6 +653,7 @@ fn is_kept(registry: &flui_assets::ImageCache, bundle: &AssetBundle, name: &str)
         .is_some()
 }
 
+#[test]
 fn budget_evicts_the_least_recently_used_image() {
     let files = FixtureCopies::new("budget");
     let registry = budgeted(2 * FIXTURE_BYTES);
@@ -651,6 +668,7 @@ fn budget_evicts_the_least_recently_used_image() {
     assert!(is_kept(&registry, &files.bundle, &b) && is_kept(&registry, &files.bundle, &c));
 }
 
+#[test]
 fn an_image_over_the_budget_is_returned_but_not_kept() {
     let files = FixtureCopies::new("over-budget");
     let registry = budgeted(FIXTURE_BYTES - 1);
@@ -684,104 +702,14 @@ fn trims_by_pressure_level(level: MemoryPressureLevel, older_kept: bool, newer_k
     assert_eq!((reloaded.pixels.width(), reloaded.pixels.height()), (4, 2));
 }
 
+#[test]
 fn moderate_pressure_trims_to_half_the_budget() {
     trims_by_pressure_level(MemoryPressureLevel::Moderate, false, true);
 }
 
+#[test]
 fn critical_pressure_drops_every_image() {
     trims_by_pressure_level(MemoryPressureLevel::Critical, false, false);
-}
-
-/// A registry keeps decoded images within its byte budget, least recently used
-/// first, and gives them back under memory pressure by level.
-#[test]
-fn decoded_images_stay_within_their_byte_budget_and_give_back_under_pressure() {
-    crate::cases::run_cases(&[
-        (
-            "budget evicts the least recent",
-            budget_evicts_the_least_recently_used_image,
-        ),
-        (
-            "an image over the budget",
-            an_image_over_the_budget_is_returned_but_not_kept,
-        ),
-        (
-            "moderate pressure",
-            moderate_pressure_trims_to_half_the_budget,
-        ),
-        ("critical pressure", critical_pressure_drops_every_image),
-    ]);
-}
-
-/// A load runs on the lanes it is given, or where it is polled without
-/// them, is shared by every request for its source, is handed over when it
-/// is dropped unfinished, and never decodes once cancelled.
-#[test]
-fn image_loads_run_on_their_lanes_and_survive_the_requests_that_leave() {
-    crate::cases::run_cases(&[
-        ("on the given lanes", loads_on_the_given_lanes),
-        ("a bundle that panics", a_bundle_that_panics),
-        (
-            "without lanes",
-            without_lanes_the_load_runs_where_it_is_polled,
-        ),
-        (
-            "saturated lanes",
-            saturated_lanes_leave_the_load_to_the_request,
-        ),
-        (
-            "a full compute lane is waited for off the IO lane",
-            a_full_compute_lane_is_waited_for_off_the_io_lane,
-        ),
-        (
-            "a lane shutting down ends the wait for room",
-            a_lane_shutting_down_ends_the_wait_for_room,
-        ),
-        (
-            "missing file recovery",
-            a_missing_file_is_an_error_and_the_next_load_succeeds,
-        ),
-        (
-            "oversized file",
-            an_oversized_file_is_refused_before_it_is_read,
-        ),
-        (
-            "a request leaves",
-            a_request_that_leaves_does_not_cancel_the_load_for_the_rest,
-        ),
-        (
-            "the running request leaves",
-            a_load_whose_request_left_is_taken_over,
-        ),
-        (
-            "lanes shut down",
-            a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes,
-        ),
-        (
-            "cancelled before the read",
-            a_cancelled_load_never_reaches_the_decoder,
-        ),
-        (
-            "compute lane retires first",
-            a_decode_its_lanes_drop_is_taken_over_on_other_lanes,
-        ),
-        (
-            "compute lane refuses while shutting down",
-            a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes,
-        ),
-        (
-            "unpolled loads hold nothing",
-            loads_held_unpolled_leave_the_load_to_the_awaited_one,
-        ),
-        (
-            "not a regular file",
-            a_path_that_is_not_a_regular_file_is_refused,
-        ),
-        (
-            "two bundles under one key",
-            two_bundles_never_share_an_image_under_one_key,
-        ),
-    ]);
 }
 
 /// A source whose `load` itself panics, before it returns a future,
@@ -813,6 +741,7 @@ impl flui_platform::assets::AssetSource for PanickingAssets {
 /// +            Box::pin(async move {
 /// +                read.await
 /// ```
+#[test]
 fn a_bundle_that_panics() {
     let source = Arc::new(PanickingAssets {
         loads: std::sync::atomic::AtomicUsize::new(0),

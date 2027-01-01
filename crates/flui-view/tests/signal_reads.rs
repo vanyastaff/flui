@@ -198,7 +198,8 @@ impl View for ReaderRow {
     }
 }
 
-pub(crate) fn changing_read_sets_preserves_peer_rebuild_order() {
+#[test]
+fn changing_read_sets_preserves_peer_rebuild_order() {
     let (mut laid, graph, writer) = runtime();
     let signals = Rc::new((0..9).map(|_| graph.signal(0u32)).collect::<Vec<_>>());
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -296,7 +297,8 @@ impl Drop for ReleaseProbe {
     }
 }
 
-pub(crate) fn explicit_release_allows_destructor_reentry_and_slot_reuse() {
+#[test]
+fn explicit_release_allows_destructor_reentry_and_slot_reuse() {
     let owner = flui_view::__runtime::BuildOwner::new();
     let graph = owner.signal_graph().clone();
     let writer = owner.writer_source();
@@ -329,7 +331,8 @@ pub(crate) fn explicit_release_allows_destructor_reentry_and_slot_reuse() {
     );
 }
 
-pub(crate) fn owner_release_commits_the_batch_before_the_first_destructor_failure() {
+#[test]
+fn owner_release_commits_the_batch_before_the_first_destructor_failure() {
     struct Tail(Rc<Cell<usize>>);
     impl Drop for Tail {
         fn drop(&mut self) {
@@ -387,7 +390,8 @@ pub(crate) fn owner_release_commits_the_batch_before_the_first_destructor_failur
     assert_eq!(next.peek(&graph, |value| *value), Ok(11));
 }
 
-pub(crate) fn owner_release_refuses_signals_its_destructors_reintroduce() {
+#[test]
+fn owner_release_refuses_signals_its_destructors_reintroduce() {
     struct Late(Rc<Cell<usize>>);
     impl Drop for Late {
         fn drop(&mut self) {
@@ -529,7 +533,8 @@ impl Drop for Recreate {
     }
 }
 
-pub(crate) fn owner_release_bounds_a_destructor_that_always_recreates_itself() {
+#[test]
+fn owner_release_bounds_a_destructor_that_always_recreates_itself() {
     let mut owners = Owners::fresh();
     let graph = owners.build_owner.signal_graph().clone();
     let drops = Rc::new(Cell::new(0));
@@ -576,7 +581,8 @@ pub(crate) fn owner_release_bounds_a_destructor_that_always_recreates_itself() {
     assert_eq!(graph.live_slot_count(), 0);
 }
 
-pub(crate) fn a_panicking_refusal_diagnostic_cannot_unwind_into_a_retained_value() {
+#[test]
+fn a_panicking_refusal_diagnostic_cannot_unwind_into_a_retained_value() {
     use tracing_subscriber::{Layer, layer::Context, prelude::*};
 
     /// Whether an event's message reports a nested refusal.
@@ -649,7 +655,8 @@ pub(crate) fn a_panicking_refusal_diagnostic_cannot_unwind_into_a_retained_value
     );
 }
 
-pub(crate) fn a_read_in_build_subscribes_through_the_production_context() {
+#[test]
+fn a_read_in_build_subscribes_through_the_production_context() {
     let (mut laid, graph, writer) = runtime();
     let sig = graph.signal(1u32);
     let reader_builds = Rc::new(Cell::new(0));
@@ -699,7 +706,8 @@ pub(crate) fn a_read_in_build_subscribes_through_the_production_context() {
     );
 }
 
-pub(crate) fn a_partially_committed_panicking_update_rebuilds_its_mounted_reader() {
+#[test]
+fn a_partially_committed_panicking_update_rebuilds_its_mounted_reader() {
     let (mut laid, graph, writer) = runtime();
     let signal = graph.signal(1u32);
     let builds = Rc::new(Cell::new(0));
@@ -745,31 +753,38 @@ fn released_loan_child(case: &str) {
         .run(|| released_loan_case(case));
 }
 
-pub(crate) fn released_update_destroys_its_value_before_resuming_failure() {
+#[test]
+fn released_update_destroys_its_value_before_resuming_failure() {
     released_loan_child("update aggregate");
 }
 
-pub(crate) fn released_read_destroys_its_value_before_resuming_failure() {
+#[test]
+fn released_read_destroys_its_value_before_resuming_failure() {
     released_loan_child("read aggregate");
 }
 
-pub(crate) fn released_update_runs_nested_release_obligations() {
+#[test]
+fn released_update_runs_nested_release_obligations() {
     released_loan_child("update nested");
 }
 
-pub(crate) fn released_read_runs_nested_release_obligations() {
+#[test]
+fn released_read_runs_nested_release_obligations() {
     released_loan_child("read nested");
 }
 
-pub(crate) fn released_update_reports_ordinary_retirement_failure() {
+#[test]
+fn released_update_reports_ordinary_retirement_failure() {
     released_loan_child("update retirement");
 }
 
-pub(crate) fn released_read_reports_ordinary_retirement_failure() {
+#[test]
+fn released_read_reports_ordinary_retirement_failure() {
     released_loan_child("read retirement");
 }
 
-pub(crate) fn release_during_unwind_preserves_the_primary_failure() {
+#[test]
+fn release_during_unwind_preserves_the_primary_failure() {
     released_loan_child("release during unwind");
 }
 
@@ -1009,7 +1024,8 @@ impl HookReaderState {
     }
 }
 
-pub(crate) fn a_signal_read_in_a_lifecycle_hook_subscribes_nothing() {
+#[test]
+fn a_signal_read_in_a_lifecycle_hook_subscribes_nothing() {
     for write_in_init in [false, true] {
         let (mut laid, graph, writer) = runtime();
         let sig = graph.signal(1u32);
@@ -1112,7 +1128,8 @@ fn reader_row(
         .collect()
 }
 
-pub(crate) fn a_write_nobody_reads_asks_for_no_frame() {
+#[test]
+fn a_write_nobody_reads_asks_for_no_frame() {
     let (mut laid, graph, writer) = runtime();
     let sig = graph.signal(0u32);
     laid.pump_for(FRAME);
@@ -1133,7 +1150,8 @@ pub(crate) fn a_write_nobody_reads_asks_for_no_frame() {
     });
 }
 
-pub(crate) fn a_write_after_the_last_reader_left_asks_for_no_frame() {
+#[test]
+fn a_write_after_the_last_reader_left_asks_for_no_frame() {
     let (mut laid, graph, writer) = runtime();
     let signals = Rc::new(vec![graph.signal(0u32)]);
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -1165,7 +1183,8 @@ pub(crate) fn a_write_after_the_last_reader_left_asks_for_no_frame() {
 
 /// A mark is build work before any id shows it: the frame gate counts it, the drain does not
 /// return early over it, and the reader's pending reason names it.
-pub(crate) fn a_pending_mark_is_pending_build_work() {
+#[test]
+fn a_pending_mark_is_pending_build_work() {
     let (mut laid, graph, writer) = runtime();
     let signals = Rc::new(vec![graph.signal(0u32)]);
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -1225,7 +1244,8 @@ impl ViewState<HandledPeer> for HandledPeerState {
 
 /// Readers woken by a signal stand ahead of the inbox ids the same absorb takes, though the id
 /// landed before the write.
-pub(crate) fn a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb() {
+#[test]
+fn a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb() {
     let (mut laid, graph, writer) = runtime();
     let signals = Rc::new(vec![graph.signal(0u32)]);
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -1253,7 +1273,8 @@ pub(crate) fn a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb() {
 }
 
 /// The readers of two sources build in the order the sources were first marked.
-pub(crate) fn the_readers_of_two_sources_build_in_the_order_the_sources_were_marked() {
+#[test]
+fn the_readers_of_two_sources_build_in_the_order_the_sources_were_marked() {
     let (mut laid, graph, writer) = runtime();
     let order = Rc::new(RefCell::new(Vec::new()));
     let readers = reader_row(&graph, &Rc::new(Vec::new()), 3, &order);
@@ -1277,7 +1298,8 @@ pub(crate) fn the_readers_of_two_sources_build_in_the_order_the_sources_were_mar
 
 /// A frame request that panics leaves the mark pending and the wake owed: the next frame builds
 /// the reader.
-pub(crate) fn a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame() {
+#[test]
+fn a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame() {
     let (mut laid, graph, writer) = runtime();
     let signals = Rc::new(vec![graph.signal(0u32)]);
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -1363,7 +1385,8 @@ fn error_view_that_writes(_error: &flui_view::FrameworkError) -> BoxedView {
 /// A write made after a read and before the next pop finds the read's edge on its source: from
 /// the tree observer after the reader's build, and from the error view of a build that read and
 /// then panicked. The next fan-out wakes the reader, which builds again in the same frame.
-pub(crate) fn a_write_between_a_read_and_the_next_pop_wakes_the_reader() {
+#[test]
+fn a_write_between_a_read_and_the_next_pop_wakes_the_reader() {
     let (mut laid, graph, writer) = runtime();
     let signal = graph.signal(0u32);
     let reader = ReadsThenFails {
@@ -1477,7 +1500,8 @@ fn builds_of(readers: &[&ReadsWith]) -> Vec<u32> {
 
 /// A write of one field builds the readers of that field and of the whole value, and not the
 /// readers of another field of the same model.
-pub(crate) fn a_field_write_wakes_the_readers_of_that_field_alone() {
+#[test]
+fn a_field_write_wakes_the_readers_of_that_field_alone() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form::default());
     let of_name = ReadsWith::new(move |ctx| {
@@ -1530,7 +1554,8 @@ pub(crate) fn a_field_write_wakes_the_readers_of_that_field_alone() {
 
 /// `Model::read` depends on the fields its closure asked for: `&&` that stops at its left side
 /// names that side alone, and a write to a field it did not ask for builds nothing.
-pub(crate) fn a_model_read_depends_on_the_fields_it_asked_for() {
+#[test]
+fn a_model_read_depends_on_the_fields_it_asked_for() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form::default());
     let ready = Rc::new(Cell::new(None));
@@ -1580,7 +1605,8 @@ pub(crate) fn a_model_read_depends_on_the_fields_it_asked_for() {
 
 /// A read inside a read of one model succeeds, in a build and outside one; a write inside a read
 /// of the same model is refused as reentrant and changes nothing.
-pub(crate) fn a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused() {
+#[test]
+fn a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form {
         name: "Ada".to_owned(),
@@ -1618,7 +1644,8 @@ pub(crate) fn a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_i
 
 /// A `ModelWriteExt::update` that panics keeps what it changed and marks the fields it borrowed
 /// before the panic, and no other.
-pub(crate) fn a_tracked_update_that_panics_marks_the_fields_it_borrowed() {
+#[test]
+fn a_tracked_update_that_panics_marks_the_fields_it_borrowed() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form::default());
     let of_name = ReadsWith::new(move |ctx| {
@@ -1699,7 +1726,8 @@ impl ViewState<GreetingPage> for GreetingPageState {
 /// A field and a read signal compare by the slot and the fields they name: the same field made
 /// twice is equal, another field of the model and the same field of another model are not, and
 /// a widget given the same field again is not built.
-pub(crate) fn a_field_and_a_read_signal_compare_by_slot_and_field() {
+#[test]
+fn a_field_and_a_read_signal_compare_by_slot_and_field() {
     use flui_view::{ReadSignal, ViewValue as _};
 
     let (mut laid, graph, writer) = runtime();
@@ -1757,7 +1785,8 @@ struct Session {
 
 /// A field marked `uncompared` counts as changed in every comparison, and the compared field
 /// beside it only when it changed.
-pub(crate) fn an_uncompared_field_counts_as_changed_in_every_comparison() {
+#[test]
+fn an_uncompared_field_counts_as_changed_in_every_comparison() {
     let session = Session {
         count: 1,
         handle: Opaque,
@@ -1810,7 +1839,8 @@ impl Secret for flui_view::Model<visibility::Account> {
 
 /// A field less visible than its struct has its constant and no method of `<Type>Fields`, whose
 /// methods are as visible as the trait.
-pub(crate) fn a_field_less_visible_than_its_struct_has_its_constant_alone() {
+#[test]
+fn a_field_less_visible_than_its_struct_has_its_constant_alone() {
     use visibility::AccountFields as _;
 
     let (_laid, graph, _writer) = runtime();
@@ -1867,7 +1897,8 @@ struct Clashing {
     clippy::implicit_clone,
     reason = "each method is called by its own meaning"
 )]
-pub(crate) fn a_field_named_as_a_method_of_its_model_has_its_constant_alone() {
+#[test]
+fn a_field_named_as_a_method_of_its_model_has_its_constant_alone() {
     use std::borrow::{Borrow as _, BorrowMut as _};
     use std::hash::{Hash as _, Hasher as _};
 
@@ -1958,7 +1989,8 @@ pub(crate) fn a_field_named_as_a_method_of_its_model_has_its_constant_alone() {
 
 /// A write of a field no read names, while another field of the model is read, stores its
 /// value and does nothing else: no frame, the build premise unmoved, no pending build work.
-pub(crate) fn a_field_write_no_reader_names_asks_for_no_frame() {
+#[test]
+fn a_field_write_no_reader_names_asks_for_no_frame() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form::default());
     let of_name = ReadsWith::new(move |ctx| {
@@ -1991,7 +2023,8 @@ pub(crate) fn a_field_write_no_reader_names_asks_for_no_frame() {
 /// The fields a source counts as read are exact only after a fan-out: the first write to a field
 /// whose last reader left, while another field is still read, asks for one frame in which nobody
 /// builds, and the next asks for none.
-pub(crate) fn a_field_whose_last_reader_left_costs_one_frame_and_then_none() {
+#[test]
+fn a_field_whose_last_reader_left_costs_one_frame_and_then_none() {
     let (mut laid, graph, writer) = runtime();
     let form = graph.model(Form::default());
     let stop = graph.signal(false);

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-10)
 - **Date:** 2026-10-10
+- **Revised:** 2027-01-01: Verification names `tests/owner_callbacks.rs`, `tests/owner_background.rs` and `tests/owner_retirement_custody.rs` directly.
 - **Supersedes:** ADR-0136's scheduler frame-entry API and ADR-0083's raw background execution sequence; ADR-0175's statement that scheduler frame entry points accept an owner argument.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where cleanup retains the produced frame result, refused envelopes and wakers after a
@@ -102,11 +103,11 @@ recovery behavior.
 
 ## Verification
 
-`owner_callback_contract` observes nested frame/background refusal, permanent
+`crates/flui-scheduler/tests/owner_callbacks.rs` observes nested frame/background refusal, permanent
 retirement, produced-result custody and live completion-envelope custody after
 a nested caught failure. `admitted_frame_preparation_contract` and
-`owner_background_turn_contract` cover admitted preparation and wake recovery.
-`owner_retirement_custody_contract` covers finished and cancelled futures,
+`crates/flui-scheduler/tests/owner_background.rs` cover admitted preparation and wake recovery.
+`crates/flui-scheduler/tests/owner_retirement_custody.rs` covers finished and cancelled futures,
 callback and lifecycle-listener removal, hook replacement, eager completion,
 and nested frame/background refusal from transient callbacks, task polls and
 post-frame callbacks. The runtime

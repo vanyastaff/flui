@@ -54,6 +54,7 @@ fn frame(scene: &mut SceneHost, owner: &mut PipelineOwner) -> Option<LayerTree> 
 // 2. Animated opacity: layer alpha follows; alpha==0 skips the subtree
 // ============================================================================
 
+#[test]
 pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let fade = owner.insert(Box::new(Mounted::new(RenderOpacity::new(1.0))) as BoxedRenderObject);

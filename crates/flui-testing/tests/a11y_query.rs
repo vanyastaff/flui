@@ -35,7 +35,8 @@ fn button_with(label: &str, selected: Option<bool>) -> LaidOut {
 
 /// **The acceptance test.** A button in the tree is findable by role, with its
 /// label, through the same translation a screen reader receives.
-pub(crate) fn a_button_in_the_render_tree_is_findable_by_role() {
+#[test]
+fn a_button_in_the_render_tree_is_findable_by_role() {
     let mut laid = button_with("Submit", None);
     laid.pump_for(Duration::from_millis(16));
 
@@ -52,7 +53,8 @@ pub(crate) fn a_button_in_the_render_tree_is_findable_by_role() {
 /// A frame fails a test that leaves out an attribute its role does not
 /// support: a button carries no `selected`. A subscriber that disables
 /// semantics while it handles the warning does not hide the finding.
-pub(crate) fn a_headless_frame_fails_on_an_attribute_its_role_does_not_support() {
+#[test]
+fn a_headless_frame_fails_on_an_attribute_its_role_does_not_support() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
         static PIPELINE: std::cell::RefCell<Option<PipelineCell>> =
@@ -107,7 +109,8 @@ pub(crate) fn a_headless_frame_fails_on_an_attribute_its_role_does_not_support()
 
 /// Selectors refuse duplicates and preserve every matching subject in reading
 /// order, even when the payload's emission order differs from the tree.
-pub(crate) fn unique_queries_preserve_subjects_and_complete_failure_diagnostics() {
+#[test]
+fn unique_queries_preserve_subjects_and_complete_failure_diagnostics() {
     use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
 
     let root_id = NodeId(1);

@@ -143,6 +143,7 @@ fn mount_root_with_pipeline(
 /// Drives mount → first builds → keyed reorder → shrink (eager unmounts) →
 /// clear, asserting exact counts at each step. Fails when any emission site is missing: a
 /// specific assertion names it.
+#[test]
 fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
     let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
@@ -240,6 +241,7 @@ fn inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly() {
 
 /// A build is counted under each cause it carries, the last cause
 /// `RebuildReason` declares included.
+#[test]
 fn every_rebuild_cause_is_counted() {
     let counters = InspectorCounters::new();
     let mut owner = BuildOwner::new();
@@ -268,6 +270,7 @@ fn every_rebuild_cause_is_counted() {
 
 /// A panicking observer is detached and the frame survives; `detached()`
 /// is NOT called on the panicking observer.
+#[test]
 fn panicking_observer_is_detached_and_the_tree_survives() {
     struct PanicOnMount;
     impl TreeObserver for PanicOnMount {
@@ -293,41 +296,4 @@ fn panicking_observer_is_detached_and_the_tree_survives() {
     owner.schedule_build_for(root_id, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(tree.len(), 2, "root + one child built normally");
-}
-
-/// The tree-observation contract as one table: exact counts through mount,
-/// reorder, shrink and detach, every rebuild cause counted, then a panicking
-/// observer being contained.
-#[test]
-fn tree_observation_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "inspector counts mounts, moves, rebuilds and unmounts exactly",
-            inspector_counts_mounts_moves_rebuilds_and_unmounts_exactly,
-        ),
-        (
-            "every rebuild cause is counted",
-            every_rebuild_cause_is_counted,
-        ),
-        (
-            "a panicking observer is detached and the tree survives",
-            panicking_observer_is_detached_and_the_tree_survives,
-        ),
-    ];
-    for (name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_default();
-            panic!("case `{name}` failed: {message}");
-        }
-    }
 }

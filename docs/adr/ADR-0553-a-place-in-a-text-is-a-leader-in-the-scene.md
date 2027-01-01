@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-layer/tests/follower.rs` directly.
 - **Related:** [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)
   (how a follower takes its leader's transform and clips, which §4 extends by the part of the leader),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §3 (the
@@ -238,7 +239,7 @@ Each row is a test the change that builds the section brings.
 | §2, a field's text | the controller's own caret anchored while an input method composes, and a range in an obscured field, stand where the field draws them |
 | §3, ends and fragments | a wrapped range; an Arabic range with a number; a Latin range with a Hebrew tail; a `Caret` in Arabic text; for each the drawn glyphs against the parts, and a marker at `End` that covers none of them |
 | §4, no build | `Frame::report` of a scroll: no element is built; a new alignment, a scale and a scroll each move the follower in their own frame |
-| §4, turned, scaled and clipped texts | rows of `flui-layer`'s `follower_resolution` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
+| §4, turned, scaled and clipped texts | `crates/flui-layer/tests/follower.rs` for each `LeaderPart`, on a leader with parts and on one without, the oracle and the `Hide` test included |
 | §5, delivery | an observer mounted after its text hears once; `None` on a cut range; another anchor; the same rectangle with other fragments; a `Caret` |
 | §5, convergence | a scenario whose callback writes the place to a signal settles; a frame that moves nothing calls nothing; one whose callback moves its own text is reported with the line of its anchor |
 | §5, a callback that panics | with two observers of one anchor and one of another, the panic leaves the frame once, the others hear in the next frame, and the next move is told to all three |

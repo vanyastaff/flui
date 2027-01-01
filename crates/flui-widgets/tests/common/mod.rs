@@ -11,11 +11,6 @@ pub use flui_testing::widgets::*;
     dead_code,
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
-pub mod cases;
-#[allow(
-    dead_code,
-    reason = "each integration-test binary includes this module and uses a different subset of it"
-)]
 pub mod paragraphs;
 
 /// Runs a held accessibility action where the test stands: in a callback the action re-enters,

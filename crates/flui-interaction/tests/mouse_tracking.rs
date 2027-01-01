@@ -112,6 +112,7 @@ fn take(log: &Log) -> Vec<String> {
     std::mem::take(&mut *log.borrow_mut())
 }
 
+#[test]
 fn shared_region_exits_once_per_device() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -158,6 +159,7 @@ fn shared_region_exits_once_per_device() {
 
 /// Two surfaces whose trees reuse one render id hold separate regions: each
 /// device's exit reaches the region it entered on its own surface.
+#[test]
 fn surfaces_keep_their_regions_apart_under_one_render_id() {
     use flui_interaction::{binding::GestureBinding, ids::InputSurface};
     let lane = InteractionLane::try_new().expect("lane");
@@ -328,22 +330,27 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
     );
 }
 
+#[test]
 fn pen_leave_exits_its_hover() {
     departure_exits_once_and_releases_the_region(Departure::PenLeave);
 }
 
+#[test]
 fn fallback_source_leave_exits_its_hover() {
     departure_exits_once_and_releases_the_region(Departure::FallbackLeave);
 }
 
+#[test]
 fn removed_device_exits_its_hover() {
     departure_exits_once_and_releases_the_region(Departure::DeviceRemoved);
 }
 
+#[test]
 fn window_leave_releases_the_regions_it_exits() {
     departure_exits_once_and_releases_the_region(Departure::WindowLeft);
 }
 
+#[test]
 fn stationary_device_follows_layout_without_duplicates() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -393,6 +400,7 @@ fn stationary_device_follows_layout_without_duplicates() {
 /// A still device on an embedded surface follows layout on that surface: the
 /// refresh probes it in its own surface's tree, apart from the window's
 /// device at the same position.
+#[test]
 fn stationary_device_on_an_embedded_surface_follows_layout() {
     use flui_interaction::{binding::GestureBinding, ids::InputSurface};
     let lane = InteractionLane::try_new().expect("lane");
@@ -486,6 +494,7 @@ fn hovering_window_and_surface(
 /// A withdrawn surface's sources exit what they hovered there and are
 /// forgotten: the refresh after a frame probes none of them, even where its
 /// tree has a region under their last position. The window's device stays.
+#[test]
 fn a_withdrawn_surface_exits_and_forgets_its_sources() {
     use flui_interaction::{binding::GestureBinding, ids::InputSurface};
     let lane = InteractionLane::try_new().expect("lane");
@@ -520,6 +529,7 @@ fn a_withdrawn_surface_exits_and_forgets_its_sources() {
 /// A mouse that crosses from the window onto a popup past its edge hovers the popup before the
 /// window hears it left: the popup's region stays hovered until the
 /// popup reports a leave.
+#[test]
 fn a_window_leave_keeps_the_hover_of_a_popup() {
     use flui_foundation::{IdMint, PopupId};
     use flui_interaction::{binding::GestureBinding, ids::InputSurface};
@@ -560,6 +570,7 @@ fn a_window_leave_keeps_the_hover_of_a_popup() {
 /// An embedded surface's device swept by a window leave is not probed at its
 /// stale position by the next refresh, so a region a frame moves under that
 /// position is not entered.
+#[test]
 fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
     use flui_interaction::binding::GestureBinding;
     let lane = InteractionLane::try_new().expect("lane");
@@ -608,6 +619,7 @@ fn panicking_exit(
         .expect("register region")
 }
 
+#[test]
 fn refresh_callback_panic_reaches_every_device() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -659,6 +671,7 @@ fn refresh_callback_panic_reaches_every_device() {
     assert_eq!(enters.get(), 4, "the next refresh works for both devices");
 }
 
+#[test]
 fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -709,6 +722,7 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
     );
 }
 
+#[test]
 fn refresh_preserves_the_first_failure_in_device_delivery_order() {
     for callback_first in [false, true] {
         let lane = InteractionLane::try_new().expect("lane");
@@ -791,6 +805,7 @@ impl Drop for ReentersTracker {
     }
 }
 
+#[test]
 fn region_destructor_may_reenter_the_tracker() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -831,6 +846,7 @@ fn region_destructor_may_reenter_the_tracker() {
     assert!(reentered.get(), "the released callbacks were destroyed");
 }
 
+#[test]
 fn region_retirement_preserves_first_failure_and_recovers() {
     child::of_this_test().each(&["single", "competing"], |case| {
         assert_region_retirement_recovery(case == "competing");
@@ -954,17 +970,20 @@ fn cursor_path(cursors: &[Option<CursorIcon>]) -> HitTestResult {
     result
 }
 
+#[test]
 fn explicit_arrow_overrides_an_ancestor_cursor() {
     let resolved =
         cursor_path(&[Some(CursorIcon::Default), Some(CursorIcon::Text)]).resolve_cursor();
     assert_eq!(resolved, Cursor::Icon(CursorIcon::Default));
 }
 
+#[test]
 fn deferring_child_shows_the_ancestor_cursor() {
     let resolved = cursor_path(&[None, Some(CursorIcon::Text)]).resolve_cursor();
     assert_eq!(resolved, Cursor::Icon(CursorIcon::Text));
 }
 
+#[test]
 fn path_without_requests_shows_the_arrow() {
     assert_eq!(
         cursor_path(&[None, None]).resolve_cursor(),
@@ -974,6 +993,7 @@ fn path_without_requests_shows_the_arrow() {
 
 /// A target that hides the cursor, or shows an image, wins over an ancestor's
 /// icon as an icon does, and a deferring target lets either through.
+#[test]
 fn hidden_and_image_cursors_resolve_as_icons_do() {
     let image = flui_platform::CursorImage::try_new(1, 1, (0, 0), vec![0, 0, 0, 255])
         .expect("a one-pixel image");
@@ -986,6 +1006,7 @@ fn hidden_and_image_cursors_resolve_as_icons_do() {
     }
 }
 
+#[test]
 fn tracker_reports_the_explicit_arrow() {
     let tracker = MouseTracker::new();
     let changes = Rc::new(RefCell::new(Vec::new()));
@@ -1024,6 +1045,7 @@ enum CursorReentryCase {
     Close,
 }
 
+#[test]
 fn latest_cursor_publication_survives_reentry_replacement_and_failure() {
     for case in [
         CursorReentryCase::Arrow,
@@ -1266,6 +1288,7 @@ fn latest_cursor_publication_survives_reentry_replacement_and_failure() {
     }
 }
 
+#[test]
 fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
     let tracker = MouseTracker::new();
     let observed = Rc::new(RefCell::new(Vec::new()));
@@ -1567,40 +1590,49 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
     });
 }
 
+#[test]
 fn ambient_batch_orders_region_debt_before_probe_reentry() {
     ambient_batch_delivers_accepted_regions_before_later_probe_reentry(false, false);
 }
 
+#[test]
 fn ambient_batch_exit_failure_preserves_sibling_delivery() {
     ambient_batch_delivers_accepted_regions_before_later_probe_reentry(true, false);
 }
 
+#[test]
 fn ambient_batch_probe_failure_preserves_newer_hover() {
     ambient_batch_delivers_accepted_regions_before_later_probe_reentry(false, true);
 }
 
+#[test]
 fn ambient_batch_competing_failures_preserve_notification_authority() {
     ambient_batch_delivers_accepted_regions_before_later_probe_reentry(true, true);
 }
 
+#[test]
 fn ambient_probe_preserves_reentrant_motion() {
     ambient_probe_cannot_replace_reentrant_physical_observation(true, 0);
 }
 
+#[test]
 fn ambient_probe_preserves_same_position_reentry() {
     ambient_probe_cannot_replace_reentrant_physical_observation(false, 0);
 }
 
+#[test]
 fn ambient_probe_preserves_removed_and_readmitted_source() {
     ambient_probe_cannot_replace_reentrant_physical_observation(false, 1);
 }
 
+#[test]
 fn ambient_probe_preserves_left_and_readmitted_source() {
     ambient_probe_cannot_replace_reentrant_physical_observation(false, 2);
 }
 
 /// A refresh made inside the hit test of another one reads newer trees, so what it found stands
 /// and the outer answer is dropped.
+#[test]
 fn a_refresh_inside_the_probe_of_another_stands() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -1622,6 +1654,7 @@ fn a_refresh_inside_the_probe_of_another_stands() {
     assert_eq!(take(&log), ["enter fresh 2"]);
 }
 
+#[test]
 fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
     let tracker = MouseTracker::new();
     let failed = Rc::new(Cell::new(false));
@@ -1730,6 +1763,7 @@ fn pointer_events_seen_locally(events: &[PointerEvent]) -> Vec<PointerEvent> {
     seen.take()
 }
 
+#[test]
 fn move_samples_are_localized() {
     let mut event = hover(MOUSE, PointerKind::Mouse, Offset::new(80.0, 70.0), 3);
     if let PointerEvent::Move(update) = &mut event {
@@ -1779,6 +1813,7 @@ fn move_samples_are_localized() {
     );
 }
 
+#[test]
 fn scroll_delta_is_localized_as_a_vector() {
     let pixels = PointerEvent::Scroll(ScrollEvent::new(
         PointerSource::new(
@@ -1819,6 +1854,7 @@ fn scroll_delta_is_localized_as_a_vector() {
     assert_close((lines.delta.x(), lines.delta.y()), (4.0, 0.0), "line delta");
 }
 
+#[test]
 fn scroll_target_delta_is_localized_as_a_vector() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -1865,6 +1901,7 @@ fn scroll_target_delta_is_localized_as_a_vector() {
     assert_eq!(local.pointer.kind, PointerKind::Mouse);
 }
 
+#[test]
 fn perspective_vectors_follow_the_current_focal_and_preserve_counts() {
     use flui_foundation::geometry::Point;
     use flui_platform::{
@@ -2018,211 +2055,6 @@ fn perspective_vectors_follow_the_current_focal_and_preserve_counts() {
     }
 }
 
-/// Runs every row, then fails naming the rows that failed.
-fn run_rows(table: &str, rows: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for &(name, case) in rows {
-        if let Err(payload) = flui_foundation::panic::catch(|| child::part(name, case)) {
-            drop(payload);
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "{table} cases failed: {failures:?}");
-}
-
-#[test]
-fn mouse_tracking_ordering_and_cursor_deferral() {
-    run_rows(
-        "mouse tracking",
-        &[
-            (
-                "ambient batch orders accepted region debt",
-                ambient_batch_orders_region_debt_before_probe_reentry,
-            ),
-            (
-                "ambient batch exit failure keeps sibling delivery",
-                ambient_batch_exit_failure_preserves_sibling_delivery,
-            ),
-            (
-                "ambient batch probe failure keeps newer hover",
-                ambient_batch_probe_failure_preserves_newer_hover,
-            ),
-            (
-                "ambient batch competing failure authority",
-                ambient_batch_competing_failures_preserve_notification_authority,
-            ),
-            (
-                "ambient probe reentrant motion",
-                ambient_probe_preserves_reentrant_motion,
-            ),
-            (
-                "ambient probe same-position reentry",
-                ambient_probe_preserves_same_position_reentry,
-            ),
-            (
-                "ambient probe removed source readmission",
-                ambient_probe_preserves_removed_and_readmitted_source,
-            ),
-            (
-                "ambient probe window-left readmission",
-                ambient_probe_preserves_left_and_readmitted_source,
-            ),
-            (
-                "a refresh inside the probe of another stands",
-                a_refresh_inside_the_probe_of_another_stands,
-            ),
-            (
-                "ambient refresh preserves latest physical cursor owner",
-                ambient_refresh_preserves_the_latest_physical_cursor_owner,
-            ),
-            (
-                "removed cursor owner publication failure and recovery",
-                removed_cursor_owner_failure_keeps_default_publication_deliverable,
-            ),
-            (
-                "latest cursor observation, replacement and failure recovery",
-                latest_cursor_publication_survives_reentry_replacement_and_failure,
-            ),
-            (
-                "stationary device follows layout",
-                stationary_device_follows_layout_without_duplicates,
-            ),
-            (
-                "stationary device on an embedded surface follows layout",
-                stationary_device_on_an_embedded_surface_follows_layout,
-            ),
-            (
-                "a withdrawn surface exits and forgets its sources",
-                a_withdrawn_surface_exits_and_forgets_its_sources,
-            ),
-            (
-                "an embedded device swept by a window leave is not reprobed",
-                an_embedded_device_swept_by_a_window_leave_is_not_reprobed,
-            ),
-            (
-                "a window leave keeps the hover of a popup",
-                a_window_leave_keeps_the_hover_of_a_popup,
-            ),
-            (
-                "deferring cursor",
-                deferring_child_shows_the_ancestor_cursor,
-            ),
-            ("no cursor request", path_without_requests_shows_the_arrow),
-            (
-                "hidden and image cursors",
-                hidden_and_image_cursors_resolve_as_icons_do,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn shared_region_exit_per_device() {
-    run_rows(
-        "shared region",
-        &[
-            (
-                "shared region exits once per device",
-                shared_region_exits_once_per_device,
-            ),
-            (
-                "surfaces keep their regions apart under one render id",
-                surfaces_keep_their_regions_apart_under_one_render_id,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn hover_ends_when_its_source_leaves() {
-    run_rows(
-        "hover departure",
-        &[
-            ("pen leave", pen_leave_exits_its_hover),
-            (
-                "fallback source leave",
-                fallback_source_leave_exits_its_hover,
-            ),
-            ("device removal", removed_device_exits_its_hover),
-            ("window leave", window_leave_releases_the_regions_it_exits),
-        ],
-    );
-}
-
-#[test]
-fn ambient_refresh_contains_each_device() {
-    run_rows(
-        "ambient refresh",
-        &[
-            (
-                "refresh callback panic",
-                refresh_callback_panic_reaches_every_device,
-            ),
-            (
-                "refresh hit-test panic",
-                refresh_hit_test_panic_keeps_the_device_for_the_next_refresh,
-            ),
-            (
-                "probe and callback compete",
-                refresh_preserves_the_first_failure_in_device_delivery_order,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn released_region_destructor_reenters_tracker() {
-    run_rows(
-        "region release",
-        &[
-            (
-                "region destructor reenters",
-                region_destructor_may_reenter_the_tracker,
-            ),
-            (
-                "capture failure and recovery",
-                region_retirement_preserves_first_failure_and_recovers,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn explicit_arrow_cursor_wins() {
-    run_rows(
-        "explicit arrow",
-        &[
-            (
-                "explicit arrow cursor",
-                explicit_arrow_overrides_an_ancestor_cursor,
-            ),
-            ("tracker explicit arrow", tracker_reports_the_explicit_arrow),
-        ],
-    );
-}
-
-#[test]
-fn transformed_entry_receives_local_samples_and_deltas() {
-    run_rows(
-        "localization",
-        &[
-            ("move samples localized", move_samples_are_localized),
-            (
-                "perspective vectors and symbolic counts",
-                perspective_vectors_follow_the_current_focal_and_preserve_counts,
-            ),
-            (
-                "scroll delta localized",
-                scroll_delta_is_localized_as_a_vector,
-            ),
-            (
-                "scroll target delta localized",
-                scroll_target_delta_is_localized_as_a_vector,
-            ),
-        ],
-    );
-}
-
 /// Probes counted, answering `answer`: the refresh's hit test.
 fn counting_probe(
     probes: &Cell<u32>,
@@ -2237,6 +2069,7 @@ fn counting_probe(
 /// A refresh told the revision it last ran under, with no source moved since,
 /// hit-tests nobody and changes no hover; another revision, or none, probes
 /// every device again.
+#[test]
 fn a_refresh_under_its_last_revision_probes_nobody() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2279,6 +2112,7 @@ fn a_refresh_under_its_last_revision_probes_nobody() {
 
 /// A move between two refreshes under one revision makes the second probe: the
 /// move's own hit test may have read a tree the frame no longer held.
+#[test]
 fn a_move_since_the_last_refresh_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2309,6 +2143,7 @@ fn a_move_since_the_last_refresh_is_probed_again() {
 
 /// A refresh whose hit test failed is run again under the same revision, so
 /// the failed device's hover is retried.
+#[test]
 fn a_failed_refresh_is_run_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2335,6 +2170,7 @@ fn a_failed_refresh_is_run_again() {
 
 /// Registering or dropping an annotation makes the next refresh probe: a
 /// dropped region still on the path is entered again under the same revision.
+#[test]
 fn an_annotation_change_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2362,6 +2198,7 @@ fn an_annotation_change_is_probed_again() {
 
 /// A refresh its caller forgets (its hit tests answered only in part) is run
 /// again under the same revision, and the one after it holds.
+#[test]
 fn a_forgotten_refresh_is_run_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2388,6 +2225,7 @@ fn a_forgotten_refresh_is_run_again() {
 
 /// A region registered between two refreshes under one revision makes the
 /// second refresh probe, though the revision is the same.
+#[test]
 fn a_registered_annotation_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -2422,6 +2260,7 @@ fn a_registered_annotation_is_probed_again() {
 /// +            let _ = cursor_owed;
 /// +            if revision.is_some() && inner.refreshed_at == revision {
 /// ```
+#[test]
 fn an_owed_cursor_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let tracker = MouseTracker::new();
@@ -2476,6 +2315,7 @@ fn an_owed_cursor_is_probed_again() {
 /// -                && inner.cursor_owner.physical_source().is_some();
 /// +                && inner.cursor_change_callback.is_some();
 /// ```
+#[test]
 fn a_removed_owners_cursor_is_paid_without_a_probe() {
     let lane = InteractionLane::try_new().expect("lane");
     let tracker = MouseTracker::new();
@@ -2511,39 +2351,4 @@ fn a_removed_owners_cursor_is_paid_without_a_probe() {
     lane.enter(|| tracker.refresh_devices(revision, counting_probe(&probes, text.clone())));
     assert_eq!(probes.get(), 2, "the owed arrow needs no probe");
     assert_eq!(*shown.borrow(), [CursorIcon::Default]);
-}
-
-#[test]
-fn a_refresh_holds_while_its_revision_does() {
-    run_rows(
-        "refresh revision",
-        &[
-            (
-                "an unchanged revision probes nobody",
-                a_refresh_under_its_last_revision_probes_nobody,
-            ),
-            (
-                "a move since the last refresh is probed",
-                a_move_since_the_last_refresh_is_probed_again,
-            ),
-            ("a failed refresh runs again", a_failed_refresh_is_run_again),
-            (
-                "an annotation change is probed",
-                an_annotation_change_is_probed_again,
-            ),
-            (
-                "a forgotten refresh runs again",
-                a_forgotten_refresh_is_run_again,
-            ),
-            (
-                "a registered annotation is probed",
-                a_registered_annotation_is_probed_again,
-            ),
-            ("an owed cursor is probed", an_owed_cursor_is_probed_again),
-            (
-                "a removed owner's cursor is paid without a probe",
-                a_removed_owners_cursor_is_paid_without_a_probe,
-            ),
-        ],
-    );
 }

@@ -153,6 +153,7 @@ fn down(pointer: PointerId) -> PointerEvent {
     .expect("valid fixture sample")
 }
 
+#[test]
 fn second_pointer_does_not_replace_the_primary_contact() {
     let owner = Extension::new(GestureArena::new(), "owner", Log::default());
     let first = down(pointer(71));
@@ -182,6 +183,7 @@ fn second_pointer_does_not_replace_the_primary_contact() {
     assert!(!owner.contact.is_current(id));
 }
 
+#[test]
 fn cancellation_finishes_every_owner_before_first_panic_resumes() {
     for failures in [[true, false], [true, true], [false, true]] {
         let log = Log::default();
@@ -225,6 +227,7 @@ fn cancellation_finishes_every_owner_before_first_panic_resumes() {
     }
 }
 
+#[test]
 fn recognizer_set_preserves_first_failure_and_recovers() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -266,6 +269,7 @@ fn recognizer_set_preserves_first_failure_and_recovers() {
     );
 }
 
+#[test]
 fn predicates_only_gate_admission_and_sets_do_not_own_recognizers() {
     let log = Log::default();
     let owner = Extension::new(GestureArena::new(), "owner", log.clone());
@@ -327,6 +331,7 @@ impl GestureRecognizer for RefusesEveryDown {
 /// does not ask its own `takes_down` is still offered only a Down it takes.
 ///
 /// Fails with the set handing every admitted Down to `add_pointer`.
+#[test]
 fn a_set_offers_a_recognizer_only_a_down_it_takes() {
     let recognizer = Rc::new(RefusesEveryDown::default());
     let mut set = RecognizerSet::default();
@@ -340,6 +345,7 @@ fn a_set_offers_a_recognizer_only_a_down_it_takes() {
     );
 }
 
+#[test]
 fn contact_drop_defers_rival_notifications_and_closed_arena_refuses_admission() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -374,6 +380,7 @@ fn contact_drop_defers_rival_notifications_and_closed_arena_refuses_admission() 
     ));
 }
 
+#[test]
 fn deadlines_refuse_overflow_and_survive_arena_resolution() {
     let arena = GestureArena::new();
     let owner = Extension::new(arena.clone(), "owner", Log::default());
@@ -398,6 +405,7 @@ fn deadlines_refuse_overflow_and_survive_arena_resolution() {
     assert!(arena.next_deadline().is_none());
 }
 
+#[test]
 fn stale_contact_drop_cannot_withdraw_a_reused_pointer() {
     let log = Log::default();
     let arena = GestureArena::new();
@@ -422,6 +430,7 @@ fn stale_contact_drop_cannot_withdraw_a_reused_pointer() {
     assert_eq!(*log.borrow(), ["accepted"]);
 }
 
+#[test]
 fn invalid_admission_remains_idle_and_settings_are_frozen() {
     let owner = Extension::new(GestureArena::new(), "owner", Log::default());
     let up = make_up_event_for_id(pointer(80), Offset::ZERO, PointerKind::Mouse)
@@ -484,6 +493,7 @@ fn invalid_admission_remains_idle_and_settings_are_frozen() {
     );
 }
 
+#[test]
 fn clock_reentry_cannot_arm_a_replacement_contact() {
     let clock = Rc::new(ReentrantClock {
         now: web_time::Instant::now(),
@@ -513,6 +523,7 @@ fn clock_reentry_cannot_arm_a_replacement_contact() {
     assert!(owner.contact.arm_deadline(Duration::from_secs(1)).is_some());
 }
 
+#[test]
 fn scale_clock_can_cancel_admission_and_preserve_reentrant_replacements() {
     #[derive(Debug)]
     struct ScaleClock {
@@ -619,6 +630,7 @@ fn scale_clock_can_cancel_admission_and_preserve_reentrant_replacements() {
     }
 }
 
+#[test]
 fn diagnostic_panic_cannot_replace_first_delivery_failure_or_skip_a_peer() {
     struct DiagnosticPanic(Arc<AtomicUsize>);
     impl tracing::Subscriber for DiagnosticPanic {
@@ -681,6 +693,7 @@ fn diagnostic_panic_cannot_replace_first_delivery_failure_or_skip_a_peer() {
     assert!(third.contact.current().is_none());
 }
 
+#[test]
 fn double_tap_drop_releases_a_pending_sweep_without_inline_notifications() {
     held_recognizer_drop_releases_pending_sweep(
         |arena| DoubleTapGestureRecognizer::builder(arena).build(),
@@ -688,6 +701,7 @@ fn double_tap_drop_releases_a_pending_sweep_without_inline_notifications() {
     );
 }
 
+#[test]
 fn multi_tap_drop_releases_a_pending_sweep_without_inline_notifications() {
     held_recognizer_drop_releases_pending_sweep(
         |arena| {
@@ -747,80 +761,4 @@ fn held_recognizer_drop_releases_pending_sweep(
     );
     assert_eq!(*second_log.borrow(), ["rejected"]);
     assert!(arena.is_empty());
-}
-
-#[test]
-fn public_recognizer_extension_contracts() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "second_pointer_does_not_replace_the_primary_contact",
-            second_pointer_does_not_replace_the_primary_contact,
-        ),
-        (
-            "cancel_all_cancels_every_recognizer_before_resuming_the_first_panic",
-            cancellation_finishes_every_owner_before_first_panic_resumes,
-        ),
-        (
-            "two_recognizers_panicking_on_one_pointer_keep_the_first_payload",
-            recognizer_set_preserves_first_failure_and_recovers,
-        ),
-        (
-            "listener_admits_by_predicate_and_forwards_terminal_events",
-            predicates_only_gate_admission_and_sets_do_not_own_recognizers,
-        ),
-        (
-            "a_set_offers_a_recognizer_only_a_down_it_takes",
-            a_set_offers_a_recognizer_only_a_down_it_takes,
-        ),
-        (
-            "contact_drop_defers_rival_notifications_and_closed_arena_refuses_admission",
-            contact_drop_defers_rival_notifications_and_closed_arena_refuses_admission,
-        ),
-        (
-            "deadlines_refuse_overflow_and_survive_arena_resolution",
-            deadlines_refuse_overflow_and_survive_arena_resolution,
-        ),
-        (
-            "stale_contact_drop_cannot_withdraw_a_reused_pointer",
-            stale_contact_drop_cannot_withdraw_a_reused_pointer,
-        ),
-        (
-            "invalid_admission_remains_idle_and_settings_are_frozen",
-            invalid_admission_remains_idle_and_settings_are_frozen,
-        ),
-        (
-            "clock_reentry_cannot_arm_a_replacement_contact",
-            clock_reentry_cannot_arm_a_replacement_contact,
-        ),
-        (
-            "scale_clock_can_cancel_admission_and_preserve_reentrant_replacements",
-            scale_clock_can_cancel_admission_and_preserve_reentrant_replacements,
-        ),
-        (
-            "diagnostic_panic_cannot_replace_first_delivery_failure_or_skip_a_peer",
-            diagnostic_panic_cannot_replace_first_delivery_failure_or_skip_a_peer,
-        ),
-        (
-            "double_tap_drop_releases_a_pending_sweep_without_inline_notifications",
-            double_tap_drop_releases_a_pending_sweep_without_inline_notifications,
-        ),
-        (
-            "multi_tap_drop_releases_a_pending_sweep_without_inline_notifications",
-            multi_tap_drop_releases_a_pending_sweep_without_inline_notifications,
-        ),
-    ];
-    let mut first = None;
-    for &(name, case) in cases {
-        if let Err(payload) = flui_foundation::panic::catch(case) {
-            eprintln!("public recognizer contract failed: {name}");
-            if first.is_none() {
-                first = Some(payload);
-            } else {
-                drop(payload);
-            }
-        }
-    }
-    if let Some(payload) = first {
-        payload.raise();
-    }
 }

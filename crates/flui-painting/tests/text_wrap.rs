@@ -64,6 +64,7 @@ fn texts() -> [(&'static str, TextSpan); 6] {
 
 /// As many lines as in the box, none of which is as long as it could be: one pixel less and there
 /// would be a line more.
+#[test]
 pub(crate) fn balanced_lines_are_as_many_and_as_short_as_they_can_be() {
     let mut evened = 0;
     for (name, text) in texts() {
@@ -94,6 +95,7 @@ pub(crate) fn balanced_lines_are_as_many_and_as_short_as_they_can_be() {
 
 /// The lines are the same ones in every box that has as many of them, and in the one the
 /// paragraph says it needs.
+#[test]
 pub(crate) fn balanced_lines_stay_while_the_box_has_as_many() {
     for (name, text) in texts() {
         let of = |width| wrapped(text.clone(), TextWrap::Balance, width);
@@ -128,6 +130,7 @@ pub(crate) fn balanced_lines_stay_while_the_box_has_as_many() {
 
 /// A text that does not fit has no room to give up, one of more than ten lines is no heading, and
 /// a word wider than its box is cut in it.
+#[test]
 pub(crate) fn some_lines_are_not_balanced() {
     // One collection, whose faces both texts are drawn in.
     let fonts = fonts();
@@ -202,6 +205,7 @@ fn move_to(painter: &mut TextPainter, ctx: &mut TextContext, width: f64, height:
 
 /// Balanced lines are no higher than the others, and an ellipsis hides nothing that it would not:
 /// two large words are left on one line where each would make its own as high.
+#[test]
 pub(crate) fn balanced_lines_are_no_higher() {
     let fonts = fonts();
     for overflow in [TextOverflow::Visible, TextOverflow::Ellipsis] {
@@ -223,6 +227,7 @@ pub(crate) fn balanced_lines_are_no_higher() {
 
 /// Balanced lines that are lower than the ones that tell whether the text fits a box are laid out
 /// again for a lower box, as a text that was in no other is.
+#[test]
 pub(crate) fn a_lower_box_balances_as_a_fresh_layout_does() {
     let fonts = fonts();
     let of = || {
@@ -251,6 +256,7 @@ pub(crate) fn a_lower_box_balances_as_a_fresh_layout_does() {
 }
 
 /// Lines an ellipsis would cut, but which fit, are balanced as others are.
+#[test]
 pub(crate) fn a_text_an_ellipsis_leaves_whole_is_balanced() {
     for width in [150.0, 200.0, 250.0] {
         let text = || painter(TextSpan::new(HEADING)).with_wrap(TextWrap::Balance);
@@ -268,6 +274,7 @@ pub(crate) fn a_text_an_ellipsis_leaves_whole_is_balanced() {
 }
 
 /// The box places balanced lines, not the narrower one they are broken in.
+#[test]
 pub(crate) fn balanced_lines_are_aligned_in_their_box() {
     let mut text = painter(TextSpan::new(HEADING))
         .with_wrap(TextWrap::Balance)
@@ -289,6 +296,7 @@ pub(crate) fn balanced_lines_are_aligned_in_their_box() {
 }
 
 /// A dragged heading is shaped once and, past the first two widths, broken by sums alone.
+#[test]
 pub(crate) fn a_dragged_heading_is_balanced_by_sums() {
     let mut ctx = TextContext::new(&fonts());
     let mut text = painter(TextSpan::new(HEADING)).with_wrap(TextWrap::Balance);
@@ -308,6 +316,7 @@ pub(crate) fn a_dragged_heading_is_balanced_by_sums() {
 
 /// A balanced text dragged through boxes has the lines a fresh one has, placed where it has them:
 /// also a text Parley breaks at some of the widths and sums tell at the others.
+#[test]
 pub(crate) fn a_dragged_balanced_text_is_what_a_fresh_one_is() {
     let fonts = fonts();
     let parted = ("large words", large_words("A ", "Large words", " it"));

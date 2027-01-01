@@ -221,8 +221,8 @@ destruction until its pins retire; logical authority is already gone by then.
 contained, and local registry callbacks and other raw build-owner fields are
 outside this boundary.
 
-**Pinned by:** the `owner_key_retirement` and `owner_key_lookup_reentry` rows of
-`lifecycle_panic_containment_matrix`, `rollback_invokes_no_key_callbacks`,
+**Pinned by:** `tests/support/owner_key_retirement.rs` and
+`tests/support/owner_key_lookup_reentry.rs`, `rollback_invokes_no_key_callbacks`,
 `scope_clone_read_reentry`, `scope_clone_competing_owner_reentry`,
 `local_clone_competing_owner_reentry` and
 `key_collision_same_owner_and_stale_release`.
@@ -643,7 +643,10 @@ than in `flui-widgets` so the context that hands out the capability applies it:
 acquiring the handle depends on the enclosing mode, nested modes compose as an
 AND, and a mode change re-runs `did_change_dependencies`, where the widget
 re-acquires it. A widget cannot reach an unswitched handle under a disabled
-mode. **Tests:** `haptics_preference_and_subtree_switch_suppress_both_tiers`.
+mode. **Tests:** `the_user_preference_suppresses_both_tiers`,
+`a_switched_off_subtree_suppresses_both_tiers` and
+`turning_the_switch_back_on_reaches_the_mounted_element` in
+`crates/flui-widgets/tests/haptics.rs`.
 
 ### Drag and drop is a lifecycle capability
 
@@ -951,8 +954,8 @@ updater/wake/telemetry panics,
 Its `released_update_destroys_its_value_before_resuming_failure`,
 `released_read_destroys_its_value_before_resuming_failure`,
 `released_update_runs_nested_release_obligations` and
-`released_read_runs_nested_release_obligations` rows join
-`signal_read_and_write_matrix` and run in child processes. They pin the primary
+`released_read_runs_nested_release_obligations` tests
+run in child processes. They pin the primary
 payload, released-slot behavior, exact destruction and the next live update.
 The companion `released_update_reports_ordinary_retirement_failure` and
 `released_read_reports_ordinary_retirement_failure` rows preserve normal released
@@ -1323,7 +1326,7 @@ views and elements on the owner thread and carries no thread bound (ADR-0323 §4
 
 The public constructor doctest distinguishes shared and separate allocations.
 `object_keys_follow_retained_allocations_through_reorder` in
-`dense_and_production_reconcile_matrix` checks that real keyed reconciliation
+`tests/production_reconcile_emits.rs` checks that real keyed reconciliation
 moves the original elements for equal-valued separate objects and keeps the
 source allocation alive after its original owner is dropped.
 
@@ -1345,7 +1348,7 @@ panicking capture destructors inside one aggregate. It neither changes the
 observer's non-reentrancy rule nor covers `replay_mounts`, whose install
 failure policy remains ADR-0040's.
 
-The public `lifecycle_panic_containment_matrix` includes isolated observer
+`tests/support/observer_recovery.rs` includes isolated observer
 children for payloads, final capture envelopes, a competing payload and a
 hostile scoped tracing subscriber. Each child verifies that the real tree
 mount completes, the failed observer is disarmed and destroyed, and a healthy
@@ -1369,8 +1372,8 @@ the containing replacement succeeds. This does not make recovery factory code
 or simultaneous panicking destructors inside one user-owned aggregate
 recoverable.
 
-Six isolated rows in `lifecycle_panic_containment_matrix`, defined in
-`tests/support/build_payload_recovery.rs`, exercise original payloads,
+Six isolated tests in
+`tests/support/build_payload_recovery.rs` exercise original payloads,
 subscriber failure alone and in competition, recovery-view capture ownership,
 factory failure priority and staged init-state attribution. Each child checks
 actual ErrorView or configured-view substitution where recovery commits, the
@@ -1414,7 +1417,7 @@ Rust destruction semantics. A destructor that panics while the thread is
 already unwinding aborts, as in std. Live callbacks that panic without
 cancelling remain registered, as before.
 
-The public `lifecycle_panic_containment_matrix` exercises self-cancellation,
+`tests/support/lifecycle_recovery.rs` exercises self-cancellation,
 competing payloads, terminal cleanup, first retirement failure, and
 subscription/source Drop during independent unwind in bounded children.
 Healthy FIFO delivery, exact destruction counts and the next source operation
@@ -1440,7 +1443,7 @@ subscription can publish again. This does not promise continued polling of the
 failed producer, arbitrary user-builder containment, or recovery from two
 panicking fields within the first ordinary retired aggregate.
 
-The public `lifecycle_panic_containment_matrix` includes FutureBuilder and
+`tests/support/async_snapshot_recovery.rs` includes FutureBuilder and
 StreamBuilder children for old retirement alone, competing old/new values, and
 old retirement plus a failed rebuild wake. Each observes the committed incoming
 value on a real build without test-induced dirtiness, then changes the key and
@@ -1505,9 +1508,9 @@ operation proceed.
 **Limits:** a destructor that panics while the thread is already unwinding
 aborts, as in std (ADR-0281).
 
-**Pinned by:** the `static_children_retirement`, `child_payload_recovery` and
-`lifecycle_hook_payload_retirement` rows of
-`lifecycle_panic_containment_matrix`.
+**Pinned by:** `tests/support/static_children_retirement.rs`,
+`tests/support/child_payload_recovery.rs` and
+`tests/support/lifecycle_hook_payload_retirement.rs`.
 
 ### Close guard and flush registry settle on the owner's turn
 
@@ -1537,10 +1540,11 @@ claimed again. `BuildOwner::drop` ends an installed tree observer's stream with
 `detached()` once, outside any borrow of the owner, and skips it while the
 thread unwinds.
 
-**Pinned by:** `close_guard_matrix`, `flush_registry_matrix` (in-crate),
+**Pinned by:** `tests/lifecycle_tests.rs` (`releasing_the_last_hold_queues_one_close`
+and its close-guard siblings), `flush_registry_matrix` (in-crate),
 `lifecycle_subscription_matrix` (in-crate) and
 `dropping_an_owner_with_an_observer_detaches_it_once` in
-`element_lifecycle_and_dependency_matrix`.
+`tests/build_owner_tests.rs`.
 
 ### A window opened through `Windows` is owned by its `OpenWindow`
 

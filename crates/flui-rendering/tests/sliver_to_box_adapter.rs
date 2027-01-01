@@ -107,6 +107,7 @@ impl RenderBox for SliverHost {
     }
 }
 
+#[test]
 pub(crate) fn sliver_to_box_adapter_lays_out_box_child_and_commits_geometry() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root_id = owner.insert(Box::new(SliverHost {

@@ -135,7 +135,8 @@ fn centred() -> Matrix4 {
 /// shows, the reach the renderer's kernels have under the map above it less what a blur off the device's
 /// axes reads past five sigma, which weighs under a level, though the bound it stores
 /// knows no map above it; and steps over it past what that bound says there.
-pub(crate) fn a_stored_bound_covers_a_blur_under_any_map_above_it() {
+#[test]
+fn a_stored_bound_covers_a_blur_under_any_map_above_it() {
     let blur = ImageFilter::blur_directional(FilterLength::new(6.0), FilterLength::new(2.0));
     let magnifier = ImageFilter::try_magnify(BOX.center(), 1.5).expect("a finite magnifier");
     for (filter_of, filter, blurred) in [
@@ -221,7 +222,8 @@ fn along(rect: Rect<f64>) -> [Rect<f64>; 4] {
 /// A program draws over the device box around its input (ADR-0467 §2), which under a turn holds
 /// pixels the box of its input does not: a clip in the content that misses the input keeps what the
 /// program draws in it.
-pub(crate) fn a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn() {
+#[test]
+fn a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_turn() {
     let program = FragmentProgram::try_new(
         "still",
         "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }",
@@ -253,7 +255,8 @@ pub(crate) fn a_clip_that_misses_a_programs_input_keeps_what_it_draws_under_a_tu
 
 /// A blur whose tile mode is not `Decal` draws everywhere its clips allow, and so does an effect that
 /// colours transparent pixels: the damage of a move, and of a repaint, is the clip at each placement.
-pub(crate) fn a_tiled_blurs_footprint_is_what_its_clips_allow() {
+#[test]
+fn a_tiled_blurs_footprint_is_what_its_clips_allow() {
     let shut = Rect::from_ltrb(50.0, 60.0, 250.0, 300.0);
     for effect in filling() {
         let effects = [clip(shut), effect.clone()];
@@ -314,7 +317,8 @@ fn a_repaint_beside_stays_its_own(effects: &[Effect]) {
 }
 
 /// One tinted icon does not make every partial frame of the window a full one.
-pub(crate) fn damage_beside_a_clipped_tint_stays_partial() {
+#[test]
+fn damage_beside_a_clipped_tint_stays_partial() {
     a_repaint_beside_stays_its_own(&filling()[..3]);
     // Nor does one under no clip: outside the damage a tint writes nothing. Nor over some of what a
     // tint takes, since each pixel it draws comes from its own.
@@ -331,13 +335,15 @@ pub(crate) fn damage_beside_a_clipped_tint_stays_partial() {
 }
 
 /// Nor does a blur that smears or tiles its input across its clip.
-pub(crate) fn damage_beside_a_clipped_tiled_blur_stays_partial() {
+#[test]
+fn damage_beside_a_clipped_tiled_blur_stays_partial() {
     a_repaint_beside_stays_its_own(&filling()[3..]);
 }
 
 /// Each pixel a tiled blur draws may read any of its input, so damage that meets its clip takes the
 /// whole of it; under no clip that is the surface.
-pub(crate) fn damage_that_meets_a_tiled_blur_takes_its_clips() {
+#[test]
+fn damage_that_meets_a_tiled_blur_takes_its_clips() {
     let shut = Rect::from_ltrb(50.0, 60.0, 250.0, 300.0);
     let across = Rect::from_ltrb(240.0, 290.0, 270.0, 310.0);
     let bounded = image(ImageFilter::blur(FilterLength::new(4.0)));
@@ -375,7 +381,8 @@ pub(crate) fn damage_that_meets_a_tiled_blur_takes_its_clips() {
 
 /// A mask multiplies its content inside its clip, so a repaint of the content damages what the
 /// content draws there and one of the mask the clip: neither takes a pixel past the box.
-pub(crate) fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
+#[test]
+fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
     let within = Rect::from_ltrb(50.0, 60.0, 250.0, 300.0);
     // Past the box on the left.
     let content = Rect::from_ltrb(20.0, 100.0, 90.0, 140.0);
@@ -427,7 +434,8 @@ pub(crate) fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
 
 /// A chunk that changes under a filter that leaves every pixel as it was damages its own place, as
 /// under no filter; under a blur, which draws a group, all of the group's content.
-pub(crate) fn a_filter_that_changes_nothing_widens_no_damage() {
+#[test]
+fn a_filter_that_changes_nothing_widens_no_damage() {
     let far = Rect::from_ltrb(500.0, 400.0, 540.0, 420.0);
     let show = |owner: &mut SceneOwner, filter: &ImageFilter, still: ContentVersion, rect| {
         let mut writer = owner.writer();

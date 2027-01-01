@@ -11,8 +11,6 @@ use flui_animation::{
 };
 use proptest::prelude::*;
 
-use crate::run_table;
-
 const fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
@@ -308,6 +306,7 @@ fn settle_simulation(source: impl flui_animation::Simulation + 'static, expected
     assert!(!registry.has_running());
 }
 
+#[test]
 fn reduced_friction_reaches_its_analytic_rest() {
     use flui_animation::{FrictionSimulation, Tolerance};
     settle_simulation(
@@ -316,6 +315,7 @@ fn reduced_friction_reaches_its_analytic_rest() {
     );
 }
 
+#[test]
 fn reduced_spring_reaches_its_exact_endpoint() {
     use flui_animation::{SpringDescription, SpringSimulation, Tolerance};
     settle_simulation(
@@ -331,6 +331,7 @@ fn reduced_spring_reaches_its_exact_endpoint() {
     );
 }
 
+#[test]
 fn reduced_simulation_uses_the_first_finished_grid_sample() {
     settle_simulation(
         GridSimulation {
@@ -341,6 +342,7 @@ fn reduced_simulation_uses_the_first_finished_grid_sample() {
     );
 }
 
+#[test]
 fn reduced_simulation_uses_the_last_finite_grid_sample() {
     settle_simulation(
         GridSimulation {
@@ -358,6 +360,7 @@ fn reduced_simulation_uses_the_last_finite_grid_sample() {
     );
 }
 
+#[test]
 fn reduced_non_finite_simulation_keeps_the_published_value() {
     settle_simulation(
         GridSimulation {
@@ -368,6 +371,7 @@ fn reduced_non_finite_simulation_keeps_the_published_value() {
     );
 }
 
+#[test]
 fn fling_settlement_reaches_its_declared_bound() {
     use flui_animation::SpringDescription;
     use flui_animation::{AnimationStatus, MotionOverride};
@@ -429,36 +433,6 @@ fn fling_settlement_reaches_its_declared_bound() {
             assert!(!registry.has_running());
         }
     }
-}
-
-#[test]
-fn simulation_settle_grid() {
-    run_table(&[
-        (
-            "friction analytic rest",
-            reduced_friction_reaches_its_analytic_rest,
-        ),
-        (
-            "spring exact endpoint",
-            reduced_spring_reaches_its_exact_endpoint,
-        ),
-        (
-            "first finished sample",
-            reduced_simulation_uses_the_first_finished_grid_sample,
-        ),
-        (
-            "last finite sample",
-            reduced_simulation_uses_the_last_finite_grid_sample,
-        ),
-        (
-            "no finite sample",
-            reduced_non_finite_simulation_keeps_the_published_value,
-        ),
-        (
-            "fling declared endpoint",
-            fling_settlement_reaches_its_declared_bound,
-        ),
-    ]);
 }
 
 #[test]
@@ -1198,18 +1172,22 @@ fn rebase_from_normal(to: f64, expected_at_600: Duration) {
     assert_eq!(now_after(&mut clock, ms(600)), expected_at_600);
 }
 
+#[test]
 fn one_to_five() {
     rebase_from_normal(5.0, ms(1_000));
 }
 
+#[test]
 fn one_to_a_tenth() {
     rebase_from_normal(0.1, ms(510));
 }
 
+#[test]
 fn one_to_paused() {
     rebase_from_normal(0.0, ms(500));
 }
 
+#[test]
 fn paused_to_one() {
     let mut clock = MotionClock::new();
     clock.set_rate(PlaybackRate::PAUSED);
@@ -1218,6 +1196,7 @@ fn paused_to_one() {
     assert_eq!(now_after(&mut clock, ms(10_016)), ms(16));
 }
 
+#[test]
 fn change_before_the_first_frame() {
     let mut clock = MotionClock::new();
     clock.set_rate(rate(2.0));
@@ -1225,19 +1204,6 @@ fn change_before_the_first_frame() {
 }
 
 #[test]
-fn rate_change_rebases_without_a_jump() {
-    run_table(&[
-        ("one_to_five", one_to_five),
-        ("one_to_a_tenth", one_to_a_tenth),
-        ("one_to_paused", one_to_paused),
-        ("paused_to_one", paused_to_one),
-        (
-            "change_before_the_first_frame",
-            change_before_the_first_frame,
-        ),
-    ]);
-}
-
 fn paused_clock_steps_exactly() {
     let mut clock = MotionClock::new();
     assert_eq!(now_after(&mut clock, ms(40)), ms(40));
@@ -1248,6 +1214,7 @@ fn paused_clock_steps_exactly() {
     assert_eq!(now_after(&mut clock, ms(5_000)), ms(56));
 }
 
+#[test]
 fn step_is_exact_at_any_rate() {
     let mut clock = MotionClock::new();
     clock.set_rate(rate(3.0));
@@ -1256,19 +1223,11 @@ fn step_is_exact_at_any_rate() {
     assert_eq!(now_after(&mut clock, ms(20)), ms(76));
 }
 
+#[test]
 fn step_saturates() {
     let mut clock = MotionClock::new();
     clock.step(Duration::MAX);
     assert_eq!(clock.step(ms(1)).as_duration(), Duration::MAX);
-}
-
-#[test]
-fn stepping_moves_time_by_exactly_the_step() {
-    run_table(&[
-        ("paused_clock_steps_exactly", paused_clock_steps_exactly),
-        ("step_is_exact_at_any_rate", step_is_exact_at_any_rate),
-        ("step_saturates", step_saturates),
-    ]);
 }
 
 #[test]
@@ -1293,6 +1252,7 @@ fn invalid_rates_are_refused_and_leave_state_unchanged() {
     assert!(rate(-0.0).get().is_sign_positive());
 }
 
+#[test]
 fn back_by_one_nanosecond() {
     let mut clock = MotionClock::new();
     let at = now_after(&mut clock, ms(100));
@@ -1300,6 +1260,7 @@ fn back_by_one_nanosecond() {
     assert_eq!(now_after(&mut clock, ms(116)), ms(116));
 }
 
+#[test]
 fn back_by_ten_seconds() {
     let mut clock = MotionClock::new();
     assert_eq!(now_after(&mut clock, ms(20_000)), ms(20_000));
@@ -1308,18 +1269,21 @@ fn back_by_ten_seconds() {
     assert_eq!(now_after(&mut clock, ms(20_016)), ms(20_016));
 }
 
+#[test]
 fn back_to_zero() {
     let mut clock = MotionClock::new();
     assert_eq!(now_after(&mut clock, ms(300)), ms(300));
     assert_eq!(now_after(&mut clock, Duration::ZERO), ms(300));
 }
 
+#[test]
 fn repeated_raw_time_is_the_same_tick() {
     let mut clock = MotionClock::new();
     let first = clock.frame(ms(48));
     assert_eq!(clock.frame(ms(48)), first);
 }
 
+#[test]
 fn stale_manual_sample_holds_the_run() {
     let controller = AnimationController::builder(Duration::from_secs(1)).build();
     let _run = controller.forward().expect("live manual controller");
@@ -1336,15 +1300,6 @@ fn stale_manual_sample_holds_the_run() {
 }
 
 #[test]
-fn controller_rate_preserves_elapsed_and_paused_delivery() {
-    run_table(&[
-        ("tween", controller_rate_tween),
-        ("curve", controller_rate_curve),
-        ("repeat", controller_rate_repeat),
-        ("spring", controller_rate_spring),
-    ]);
-}
-
 fn controller_rate_tween() {
     let controller = AnimationController::builder(Duration::from_secs(1)).build();
     let _run = controller.forward().expect("live controller");
@@ -1378,14 +1333,17 @@ fn controller_rate_tween() {
     assert_eq!(controller.velocity(), -2.0);
 }
 
+#[test]
 fn controller_rate_curve() {
     rate_change_mid_run_keeps_value_continuous("curve");
 }
 
+#[test]
 fn controller_rate_repeat() {
     rate_change_mid_run_keeps_value_continuous("repeat");
 }
 
+#[test]
 fn controller_rate_spring() {
     rate_change_mid_run_keeps_value_continuous("spring");
 }
@@ -1462,26 +1420,6 @@ fn rate_change_mid_run_keeps_value_continuous(kind: &str) {
 }
 
 #[test]
-fn backwards_raw_time_holds_the_timeline() {
-    run_table(&[
-        ("back_by_one_nanosecond", back_by_one_nanosecond),
-        ("back_by_ten_seconds", back_by_ten_seconds),
-        ("back_to_zero", back_to_zero),
-        (
-            "stale_manual_sample_holds_the_run",
-            stale_manual_sample_holds_the_run,
-        ),
-        (
-            "repeated_raw_time_is_the_same_tick",
-            repeated_raw_time_is_the_same_tick,
-        ),
-        (
-            "panic_in_listener_keeps_the_clock_monotone",
-            panic_in_listener_keeps_the_clock_monotone,
-        ),
-    ]);
-}
-
 fn a_million_second_gap() {
     let mut clock = MotionClock::new();
     let gap = Duration::from_secs(1_000_000);
@@ -1489,6 +1427,7 @@ fn a_million_second_gap() {
     finite_run_completes_once_after_gap(gap, PlaybackRate::NORMAL);
 }
 
+#[test]
 fn the_largest_raw_time() {
     let mut clock = MotionClock::new();
     clock.set_rate(rate(2.0));
@@ -1496,6 +1435,7 @@ fn the_largest_raw_time() {
     finite_run_completes_once_after_gap(Duration::MAX, rate(2.0));
 }
 
+#[test]
 fn an_enormous_rate() {
     let mut clock = MotionClock::new();
     clock.set_rate(rate(1e300));
@@ -1560,6 +1500,7 @@ fn finite_run_completes_once_after_gap(gap: Duration, playback: PlaybackRate) {
     assert!(!registry.has_running());
 }
 
+#[test]
 fn panic_in_listener_keeps_the_clock_monotone() {
     use flui_foundation::Listenable;
     use std::{cell::Cell, rc::Rc};
@@ -1612,15 +1553,6 @@ fn panic_in_listener_keeps_the_clock_monotone() {
     assert_eq!(healthy.controller().value(), 0.5);
     assert_eq!(deliveries.get(), held_deliveries + 1);
     assert!(healthy_run.is_pending());
-}
-
-#[test]
-fn huge_frame_gaps_saturate() {
-    run_table(&[
-        ("a_million_second_gap", a_million_second_gap),
-        ("the_largest_raw_time", the_largest_raw_time),
-        ("an_enormous_rate", an_enormous_rate),
-    ]);
 }
 
 /// Rates as exact fractions `numerator / denominator`, so the reference

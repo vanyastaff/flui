@@ -146,6 +146,7 @@ fn pixels(image: &DecodedImage) -> (u32, u32) {
 /// -            .map_or((1, 1), |(_, decoded)| decoded);
 /// +            .map_or((2, 2), |(_, decoded)| decoded);
 /// ```
+#[test]
 fn a_request_keeps_the_size_it_answers() {
     for (request, kept) in [
         (
@@ -182,6 +183,7 @@ fn a_request_keeps_the_size_it_answers() {
 /// -                size = (size.0.max(width), size.1.max(height));
 /// +                size = if sized_by_one { size } else { (width, height) };
 /// ```
+#[test]
 fn joined_requests_decode_once_at_their_largest() {
     let fixture = Fixture::new();
     let mut wide = fixture.load(&sized(200, 50));
@@ -206,6 +208,7 @@ fn joined_requests_decode_once_at_their_largest() {
 /// -                        if entry.decoded.covers(size) {
 /// +                        if false {
 /// ```
+#[test]
 fn a_covered_request_loads_nothing() {
     let fixture = Fixture::new();
     fixture.settle(&sized(200, 150));
@@ -225,6 +228,7 @@ fn a_covered_request_loads_nothing() {
 /// -                            encoded: entry.encoded.clone(),
 /// +                            encoded: None,
 /// ```
+#[test]
 fn an_upgrade_decodes_from_the_kept_bytes() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -258,6 +262,7 @@ fn an_upgrade_decodes_from_the_kept_bytes() {
 /// -                            floor: Some((source_size, pixel_size(&entry.decoded))),
 /// +                            floor: None,
 /// ```
+#[test]
 fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
     let fixture = Fixture::new();
     fixture.settle(&sized(200, 50));
@@ -285,6 +290,7 @@ fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
 /// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
 /// +            encoded: (keeps_bytes && !in_memory).then_some(encoded),
 /// ```
+#[test]
 fn a_decode_of_the_whole_source_keeps_no_bytes() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = usize::try_from(SOURCE.0 * SOURCE.1 * 4).expect("BUG: fits a usize");
@@ -320,6 +326,7 @@ fn a_decode_of_the_whole_source_keeps_no_bytes() {
 /// -        state.trim_to(self.budget - size, retired);
 /// +        state.trim_to(self.budget.saturating_sub(size), retired);
 /// ```
+#[test]
 fn a_decode_over_the_budget_evicts_nothing() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let small = 100 * 75 * 4 + encoded;
@@ -346,6 +353,7 @@ fn a_decode_over_the_budget_evicts_nothing() {
 /// +                state.drop_encoded(&mut encoded);
 /// +            }
 /// ```
+#[test]
 fn an_upgrade_after_pressure_reads_again() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -372,6 +380,7 @@ fn an_upgrade_after_pressure_reads_again() {
 /// src/image_cache/loads.rs
 /// -                (None, _) if readmit => Some(Delivery::Readmit),
 /// ```
+#[test]
 fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -434,6 +443,7 @@ fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
 /// -                (None, _) if readmit => Some(Delivery::Readmit),
 /// +                (None, _) if readmit => None,
 /// ```
+#[test]
 fn a_request_late_for_every_upgrade_is_still_served() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -481,6 +491,7 @@ fn a_request_late_for_every_upgrade_is_still_served() {
 /// -                    Some((source_size, size)) if source_size == entry.decoded.source_size => {
 /// +                    Some((source_size, size)) => {
 /// ```
+#[test]
 fn a_request_asked_against_a_replaced_entry_is_asked_again() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -523,6 +534,7 @@ fn a_request_asked_against_a_replaced_entry_is_asked_again() {
 /// -            let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
 /// +            let keeps_bytes = true;
 /// ```
+#[test]
 fn pressure_during_an_upgrade_keeps_its_bytes_out() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -546,6 +558,7 @@ fn pressure_during_an_upgrade_keeps_its_bytes_out() {
 /// src/image_cache/loads.rs
 /// -                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
 /// ```
+#[test]
 fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
@@ -588,6 +601,7 @@ fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
 /// -                    let left = pending.take_waiter(waiter);
 /// +                    let left: Option<Waiter> = None;
 /// ```
+#[test]
 fn a_request_that_left_does_not_size_the_decode() {
     for large_leads in [false, true] {
         let fixture = Fixture::new();
@@ -641,6 +655,7 @@ fn panic_message(load: &mut ImageLoad) -> String {
 /// +        sized_by_one &= failed.is_empty();
 ///          if !failed.is_empty() {
 /// ```
+#[test]
 fn a_panicking_request_fails_only_its_own_load() {
     let fixture = Fixture::new();
     let mut sound = fixture.load(&sized(100, 75));
@@ -687,6 +702,7 @@ impl std::task::Wake for DropsOnWake {
 /// -            first.contain(move || drop(request));
 /// +            drop(request);
 /// ```
+#[test]
 fn a_request_whose_drop_panics_costs_the_rest_no_outcome() {
     let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(0));
     let drops_on_wake = Arc::new(DropsOnWake(CrossThreadMutex::new(None)));
@@ -747,6 +763,7 @@ impl std::task::Wake for PanicsOnWake {
 /// -            left.retire(&mut first);
 /// +            drop(left);
 /// ```
+#[test]
 fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
     let fixture = Fixture::new();
     let mut staying = fixture.load(&sized(100, 75));
@@ -785,6 +802,7 @@ fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
 /// -        first.retire(std::mem::replace(&mut self.state, LoadState::Unadmitted));
 /// +        drop(std::mem::replace(&mut self.state, LoadState::Unadmitted));
 /// ```
+#[test]
 fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
     let fixture = Fixture::new();
     let mut staying = fixture.load(&sized(100, 75));
@@ -827,6 +845,7 @@ fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
 /// -            drop_contained(request);
 /// +            drop(request);
 /// ```
+#[test]
 fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
     let fixture = Fixture::new();
     let departing: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
@@ -867,6 +886,7 @@ fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
 /// -                (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
 /// +                (Some(_), answer) => answer.clone().map(Delivery::Settled),
 /// ```
+#[test]
 fn every_request_panicking_fails_each_with_its_own() {
     let fixture = Fixture::new();
     let mut first = fixture.load(&panicking("the first request panics"));
@@ -889,6 +909,7 @@ fn every_request_panicking_fails_each_with_its_own() {
 /// -                    Some(Err(_)) => sizing == Sizing::EveryRequestPanicked,
 /// +                    Some(Err(_)) => false,
 /// ```
+#[test]
 fn a_late_request_is_not_failed_by_the_panics_before_it() {
     let fixture = Arc::new(Fixture::new());
     let late: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
@@ -922,6 +943,7 @@ fn a_late_request_is_not_failed_by_the_panics_before_it() {
 /// +            let _ = images.decode_size(&key, &ticket, (1, 1), floor);
 ///              let decoded = caught.contain(|| {
 /// ```
+#[test]
 fn a_decode_error_reaches_every_joined_request_from_one_read() {
     let fixture = Fixture::new();
     *fixture.assets.bytes.lock() = b"not an image".to_vec();
@@ -962,6 +984,7 @@ fn a_decode_error_reaches_every_joined_request_from_one_read() {
 /// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
 /// +            encoded: (keeps_bytes && below_source).then_some(encoded),
 /// ```
+#[test]
 fn a_source_in_memory_is_charged_its_bytes_once() {
     let bytes = png(SOURCE.0, SOURCE.1);
     let (small, large) = (100 * 75 * 4, 200 * 150 * 4);
@@ -1008,6 +1031,7 @@ fn a_source_in_memory_is_charged_its_bytes_once() {
 /// +            }
 ///              let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
 /// ```
+#[test]
 fn a_failed_upgrade_keeps_the_entry() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -1036,6 +1060,7 @@ fn a_failed_upgrade_keeps_the_entry() {
 /// -        if let Some(entry) = state.entries.get(key)
 /// +        if let Some(entry) = state.entries.get(key).filter(|_| false)
 /// ```
+#[test]
 fn an_upgrade_of_another_source_size_keeps_the_entry() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -1064,6 +1089,7 @@ fn an_upgrade_of_another_source_size_keeps_the_entry() {
 /// src/image_cache/loads.rs
 /// -        .saturating_add(kept)
 /// ```
+#[test]
 fn the_budget_counts_the_kept_bytes() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
@@ -1106,6 +1132,7 @@ fn the_budget_counts_the_kept_bytes() {
 /// -            .is_none_or(|total| total > self.budget)
 /// +            .is_none_or(|_| size > self.budget)
 /// ```
+#[test]
 fn kept_bytes_never_evict_another_entry() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let (full, reduced) = (400 * 300 * 4, 100 * 75 * 4);
@@ -1133,6 +1160,7 @@ fn kept_bytes_never_evict_another_entry() {
 /// -        let size = FirstPanic::new().contain(|| request.decode_size(kept.source_size))?;
 /// +        let size = request.decode_size(kept.source_size);
 /// ```
+#[test]
 fn a_request_panicking_against_the_entry_is_contained() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -1157,6 +1185,7 @@ fn a_request_panicking_against_the_entry_is_contained() {
 /// -                            state.entries.promote(&source.key);
 ///                              return Admission::Cached(kept);
 /// ```
+#[test]
 fn a_hit_moves_only_the_entry_it_serves() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let entry_bytes = 100 * 75 * 4 + encoded;
@@ -1193,122 +1222,4 @@ fn a_hit_moves_only_the_entry_it_serves() {
         assert_eq!(fixture.keeps(&first), covered, "{case}");
         assert!(fixture.keeps(&third), "{case}");
     }
-}
-
-/// Every request for a source shares its one entry and its one load, which
-/// decodes at the size the requests need.
-#[test]
-fn image_requests_share_one_entry_per_source() {
-    crate::cases::run_cases(&[
-        (
-            "a request keeps the size it answers",
-            a_request_keeps_the_size_it_answers,
-        ),
-        (
-            "joined requests decode once at their largest",
-            joined_requests_decode_once_at_their_largest,
-        ),
-        ("a covered request", a_covered_request_loads_nothing),
-        (
-            "an upgrade decodes from the kept bytes",
-            an_upgrade_decodes_from_the_kept_bytes,
-        ),
-        (
-            "an upgrade after pressure",
-            an_upgrade_after_pressure_reads_again,
-        ),
-        (
-            "one upgrade in flight",
-            one_upgrade_in_flight_and_the_late_request_upgrades_after_it,
-        ),
-        (
-            "an upgrade of another source size",
-            an_upgrade_of_another_source_size_keeps_the_entry,
-        ),
-        (
-            "the budget counts the kept bytes",
-            the_budget_counts_the_kept_bytes,
-        ),
-        (
-            "kept bytes and another entry",
-            kept_bytes_never_evict_another_entry,
-        ),
-        (
-            "a request panicking against the entry",
-            a_request_panicking_against_the_entry_is_contained,
-        ),
-        (
-            "a hit and the eviction order",
-            a_hit_moves_only_the_entry_it_serves,
-        ),
-        (
-            "pressure during an upgrade",
-            pressure_during_an_upgrade_keeps_its_bytes_out,
-        ),
-        (
-            "pressure drops every entry's bytes",
-            pressure_drops_the_bytes_of_every_entry_from_the_total,
-        ),
-        (
-            "a request that left",
-            a_request_that_left_does_not_size_the_decode,
-        ),
-        (
-            "a panicking request",
-            a_panicking_request_fails_only_its_own_load,
-        ),
-        (
-            "every request panicking",
-            every_request_panicking_fails_each_with_its_own,
-        ),
-        (
-            "a late request after the panics",
-            a_late_request_is_not_failed_by_the_panics_before_it,
-        ),
-        (
-            "a decode error and the requests joined to it",
-            a_decode_error_reaches_every_joined_request_from_one_read,
-        ),
-        (
-            "a source in memory",
-            a_source_in_memory_is_charged_its_bytes_once,
-        ),
-        ("a failed upgrade", a_failed_upgrade_keeps_the_entry),
-        (
-            "an upgrade on one axis",
-            an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis,
-        ),
-        (
-            "a decode of the whole source",
-            a_decode_of_the_whole_source_keeps_no_bytes,
-        ),
-        (
-            "a decode over the budget",
-            a_decode_over_the_budget_evicts_nothing,
-        ),
-        (
-            "a request late for every upgrade",
-            a_request_late_for_every_upgrade_is_still_served,
-        ),
-        (
-            "a request asked against a replaced entry",
-            a_request_asked_against_a_replaced_entry_is_asked_again,
-        ),
-        (
-            "a request whose drop panics",
-            a_request_whose_drop_panics_costs_the_rest_no_outcome,
-        ),
-        (
-            "a subscriber whose waker panics as it leaves",
-            a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing,
-        ),
-        (
-            "a leaving subscriber's request after its waker",
-            a_leaving_subscriber_drops_its_request_after_its_wakers_panic,
-        ),
-        (
-            "a departed request dropped in the decode",
-            a_departed_requests_drop_in_the_decode_fails_no_waiter,
-        ),
-    ]);
 }

@@ -84,12 +84,13 @@ fn picture() -> flui_painting::DisplayList {
     canvas.finish()
 }
 
-// scene_apply_contract
+// Patch application (`SceneOwner::apply`)
 
 /// A writer's patch is empty until an op is buffered, and empty again once it is applied; a
 /// minted id is not an op. Fails if a patch that holds no op reads as one to apply, or one that
 /// holds an op as empty.
-pub(crate) fn a_patch_is_empty_until_an_op_is_buffered() {
+#[test]
+fn a_patch_is_empty_until_an_op_is_buffered() {
     let (mut owner, leaves) = owner_with_leaves(1);
     let mut writer = owner.writer();
     assert!(writer.is_empty(), "a new patch holds no op");
@@ -105,7 +106,8 @@ pub(crate) fn a_patch_is_empty_until_an_op_is_buffered() {
 }
 
 /// A corner that is not finite is no place on a surface, and leaves the one before it.
-pub(crate) fn a_popup_view_keeps_a_finite_corner() {
+#[test]
+fn a_popup_view_keeps_a_finite_corner() {
     let popup = flui_foundation::IdMint::new().next().expect("an id");
     let view = PopupView::new(popup, DevicePixelRatio::ONE).corner(Point::new(4.0, 2.0));
     for (x, y) in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
@@ -117,7 +119,8 @@ pub(crate) fn a_popup_view_keeps_a_finite_corner() {
 /// A version finds the page of a popup under its root, the later of two that name one popup, and
 /// none once nothing shows it. Fails if a patch leaves a replaced content's popups in the index,
 /// takes out another node's, or a node the root does not reach counts.
-pub(crate) fn a_version_finds_the_page_of_a_popup() {
+#[test]
+fn a_version_finds_the_page_of_a_popup() {
     let ids = flui_foundation::IdMint::new();
     let id = || ids.next().expect("a fresh mint issues");
     let (menu, submenu): (flui_foundation::PopupId, _) = (id(), id());
@@ -170,7 +173,8 @@ pub(crate) fn a_version_finds_the_page_of_a_popup() {
 /// the whole frame, later patches and a renewal carry it, and a refused patch
 /// drops it. Fails if the background is compared after the fact, so an equal
 /// one still publishes, or if a patch that sets none resets it.
-pub(crate) fn a_background_change_is_a_patch_and_damages_the_whole_frame() {
+#[test]
+fn a_background_change_is_a_patch_and_damages_the_whole_frame() {
     use flui_layer::SceneBackground;
     use flui_painting::styling::OpaqueColor;
 
@@ -247,7 +251,8 @@ pub(crate) fn a_background_change_is_a_patch_and_damages_the_whole_frame() {
 
 /// A slot that names the node it sits in, or an ancestor of it, is refused:
 /// the scene stays a tree.
-pub(crate) fn a_slot_naming_its_own_ancestor_is_refused() {
+#[test]
+fn a_slot_naming_its_own_ancestor_is_refused() {
     let (mut owner, leaves) = owner_with_leaves(1);
     let a = leaves[0];
     let mut writer = owner.writer();
@@ -280,7 +285,8 @@ pub(crate) fn a_slot_naming_its_own_ancestor_is_refused() {
 
 /// An id whose node was retired, or whose patch was never applied, names
 /// nothing again.
-pub(crate) fn a_stale_generation_is_refused() {
+#[test]
+fn a_stale_generation_is_refused() {
     let (mut owner, leaves) = owner_with_leaves(2);
     let root = owner.current().root();
     let gone = leaves[1];
@@ -323,7 +329,8 @@ pub(crate) fn a_stale_generation_is_refused() {
 }
 
 /// A node named by two slots, in one content or in two, is refused.
-pub(crate) fn a_node_named_by_two_slots_is_refused() {
+#[test]
+fn a_node_named_by_two_slots_is_refused() {
     let (mut owner, leaves) = owner_with_leaves(2);
     let (a, b) = (leaves[0], leaves[1]);
     let before = owner.current().clone();
@@ -368,7 +375,8 @@ pub(crate) fn a_node_named_by_two_slots_is_refused() {
 /// A refused patch changes nothing: the operations before the refused one
 /// are not applied, the publication is the one before, and the next patch
 /// applies against the old version.
-pub(crate) fn a_refused_patch_leaves_the_version_and_log_unchanged() {
+#[test]
+fn a_refused_patch_leaves_the_version_and_log_unchanged() {
     let (mut owner, leaves) = owner_with_leaves(3);
     let before = owner.current().clone();
     let published = owner.publication();
@@ -421,7 +429,8 @@ pub(crate) fn a_refused_patch_leaves_the_version_and_log_unchanged() {
 }
 
 /// An id minted but never published names no node yet.
-pub(crate) fn an_id_never_published_is_unknown() {
+#[test]
+fn an_id_never_published_is_unknown() {
     let (mut owner, _) = owner_with_leaves(1);
     let mut writer = owner.writer();
     let minted = writer.mint_node();
@@ -437,7 +446,8 @@ pub(crate) fn an_id_never_published_is_unknown() {
 
 /// An id of another live owner is refused before its slot and generation
 /// are read, though both roots sit at slot 0 with the first generation.
-pub(crate) fn a_node_of_another_owner_is_refused() {
+#[test]
+fn a_node_of_another_owner_is_refused() {
     let (mut owner, leaves) = owner_with_leaves(1);
     let (other, other_leaves) = owner_with_leaves(1);
     let root = owner.current().root();
@@ -471,7 +481,8 @@ pub(crate) fn a_node_of_another_owner_is_refused() {
 }
 
 /// The root cannot be retired, and a placement is finite by construction.
-pub(crate) fn the_root_stays_and_placements_are_finite() {
+#[test]
+fn the_root_stays_and_placements_are_finite() {
     let (mut owner, _) = owner_with_leaves(1);
     let root = owner.current().root();
     assert_eq!(
@@ -482,11 +493,12 @@ pub(crate) fn the_root_stays_and_placements_are_finite() {
     assert!(Placement::try_new(Offset::new(0.0, f64::INFINITY)).is_err());
 }
 
-// content_version_contract
+// Content versions and lineage renewal
 
 /// A replaced owner starts its sequence again under a new lineage, so its
 /// content versions never equal the old owner's.
-pub(crate) fn a_replaced_owner_never_reports_unchanged() {
+#[test]
+fn a_replaced_owner_never_reports_unchanged() {
     let mut first = SceneOwner::new();
     let old = first.writer().next_content_version().expect("fresh");
     let mut second = SceneOwner::new();
@@ -503,7 +515,8 @@ pub(crate) fn a_replaced_owner_never_reports_unchanged() {
 
 /// A spent sequence refuses with `VersionsExhausted`, never wraps, and
 /// renewing the lineage starts over with a full publication.
-pub(crate) fn an_exhausted_mint_renews_the_lineage_and_publishes_full() {
+#[test]
+fn an_exhausted_mint_renews_the_lineage_and_publishes_full() {
     let mut owner = SceneOwner::with_sequence_after(u64::MAX - 1);
     let root = owner.current().root();
     assert_eq!(owner.current().id().seq().get(), u64::MAX);
@@ -557,7 +570,8 @@ pub(crate) fn an_exhausted_mint_renews_the_lineage_and_publishes_full() {
 /// A renewal runs the version sequence on, so a version the renewed owner
 /// publishes is numbered after every one before it: a sequence number kept
 /// from the old lineage names no version of the new one.
-pub(crate) fn a_renewed_owner_numbers_its_scenes_apart() {
+#[test]
+fn a_renewed_owner_numbers_its_scenes_apart() {
     let mut owner = SceneOwner::new();
     let root = owner.current().root();
     let mut writer = owner.writer();
@@ -580,7 +594,8 @@ pub(crate) fn a_renewed_owner_numbers_its_scenes_apart() {
 // scene_indexes
 
 /// Links, texture users and filtered nodes follow every publish and retire.
-pub(crate) fn the_indexes_follow_publish_and_retire() {
+#[test]
+fn the_indexes_follow_publish_and_retire() {
     let link = LayerLink::new();
     let texture = TextureId::new(7);
     let mut canvas = Canvas::new();
@@ -664,7 +679,8 @@ pub(crate) fn the_indexes_follow_publish_and_retire() {
 
 /// A version flattens to the layer tree it paints, unattached nodes left
 /// out.
-pub(crate) fn a_version_flattens_to_the_tree_it_paints() {
+#[test]
+fn a_version_flattens_to_the_tree_it_paints() {
     let (mut owner, leaves) = owner_with_leaves(2);
     let (a, b) = (leaves[0], leaves[1]);
     let root = owner.current().root();
@@ -706,12 +722,13 @@ pub(crate) fn a_version_flattens_to_the_tree_it_paints() {
 }
 
 /// A version crosses to the raster thread by its auto traits.
-pub(crate) fn a_version_is_send_and_sync() {
+#[test]
+fn a_version_is_send_and_sync() {
     fn shareable<T: Send + Sync>() {}
     shareable::<SceneVersion>();
 }
 
-// scene_table_cost
+// Path-copying table cost
 
 /// The fewest levels that index `slots` slots: leaves of eight under
 /// branches of 16.
@@ -748,7 +765,8 @@ fn places(leaves: &[SceneNodeId], k: usize, stride: usize) -> Vec<SceneOp> {
 /// An apply of `k` operations copies at most `k` paths of the table's height;
 /// at one height the copies of the same operations do not depend on how many
 /// nodes the scene holds, and operations in one leaf share one path.
-pub(crate) fn an_apply_copies_the_patch_not_the_scene() {
+#[test]
+fn an_apply_copies_the_patch_not_the_scene() {
     const K: usize = 8;
     let mut same_slots = Vec::new();
     for n in [100usize, 2_500, 30_000, 100_000] {
@@ -783,7 +801,8 @@ pub(crate) fn an_apply_copies_the_patch_not_the_scene() {
 /// A parent republished with the slots it had, plus one, copies the same
 /// table nodes whether it names 40 children or 120: both tables are two
 /// levels high, and a child named before and after is not written.
-pub(crate) fn a_republished_parent_costs_its_change_not_its_slots() {
+#[test]
+fn a_republished_parent_costs_its_change_not_its_slots() {
     let mut copies = Vec::new();
     for n in [40usize, 120] {
         let (mut owner, leaves) = owner_with_leaves(n);
@@ -837,7 +856,8 @@ fn linked(owner: &mut SceneOwner, link: LayerLink, texture: TextureId) -> Arc<Bo
 
 /// A republish whose link and texture entries are the old ones writes none
 /// of the indexes: it copies what a republish of plain content copies.
-pub(crate) fn a_repaint_with_the_same_links_leaves_the_indexes() {
+#[test]
+fn a_repaint_with_the_same_links_leaves_the_indexes() {
     let link = LayerLink::new();
     let texture = TextureId::new(9);
     let (mut owner, leaves) = owner_with_leaves(2);
@@ -887,7 +907,8 @@ fn shared_users(
 /// A content with many entries on one texture and one link unshares each
 /// bucket once and extends it in place: its apply copies the table nodes an
 /// apply with one entry copies.
-pub(crate) fn entries_sharing_a_bucket_copy_it_once() {
+#[test]
+fn entries_sharing_a_bucket_copy_it_once() {
     let mut copies = Vec::new();
     for n in [1u32, 64] {
         let link = LayerLink::new();
@@ -905,7 +926,8 @@ pub(crate) fn entries_sharing_a_bucket_copy_it_once() {
 }
 /// A new boundary inserted above a subtree of `n` nodes rewrites `n` depths
 /// and its own.
-pub(crate) fn wrapping_a_subtree_rewrites_its_depths() {
+#[test]
+fn wrapping_a_subtree_rewrites_its_depths() {
     for n in [10usize, 100] {
         let (mut owner, leaves) = owner_with_leaves(1);
         let top = leaves[0];
@@ -937,7 +959,8 @@ pub(crate) fn wrapping_a_subtree_rewrites_its_depths() {
 /// A content truncated to a mark is the content built without what followed the mark: the
 /// entries and the effect layers added since are gone, and what is added next sits under the
 /// effect that was open at the mark.
-pub(crate) fn a_content_truncated_to_a_mark_drops_what_followed_it() {
+#[test]
+fn a_content_truncated_to_a_mark_drops_what_followed_it() {
     let (_owner, leaves) = owner_with_leaves(3);
     let leader = || Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0)));
     let mut content = BoundaryContent::builder();
@@ -995,7 +1018,8 @@ pub(crate) fn a_content_is_not_truncated_to_a_mark_of_another_content() {
 /// nothing carries the count on, and a retired node is one the version no
 /// longer finds: the count tells a cache keyed by node to look, and the
 /// version's nodes tell it which to drop.
-pub(crate) fn a_version_counts_every_retirement_of_its_lineage() {
+#[test]
+fn a_version_counts_every_retirement_of_its_lineage() {
     const LEAVES: usize = 6;
     let (mut owner, leaves) = owner_with_leaves(LEAVES);
     let root = owner.current().root();

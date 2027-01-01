@@ -48,6 +48,7 @@ macro_rules! converter {
 
 converter!(FromAMacro { u: f64, v: f64 });
 
+#[test]
 fn a_type_from_a_macro_round_trips_and_lerps() {
     let a = FromAMacro { u: 1.0, v: 2.0 };
     assert_eq!(a.to_vector(), [1.0, 2.0]);
@@ -55,6 +56,7 @@ fn a_type_from_a_macro_round_trips_and_lerps() {
     assert_eq!((mid.u, mid.v), (2.0, 3.0));
 }
 
+#[test]
 fn nested_fields_keep_their_interpolation_contracts() {
     let begin = NestedAppearance(
         Appearance {
@@ -87,6 +89,7 @@ fn nested_fields_keep_their_interpolation_contracts() {
     assert_eq!(rebuilt.1, 0.75);
 }
 
+#[test]
 fn nested_values_retarget_on_one_registered_motion() {
     use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SharedCurve};
     use std::time::Duration;
@@ -159,6 +162,7 @@ fn nested_values_retarget_on_one_registered_motion() {
     assert_eq!(settled.1, 2.0);
 }
 
+#[test]
 fn nested_springs_keep_each_fields_rest_units() {
     use flui_animation::{AnimatedValue, MotionClock, MotionSpec, SpringDescription};
     use std::time::Duration;
@@ -211,6 +215,7 @@ fn nested_springs_keep_each_fields_rest_units() {
     panic!("nested geometry must settle in the observed interval");
 }
 
+#[test]
 fn named_struct_round_trips_through_vector() {
     let t = Translation {
         x: 1.0,
@@ -223,6 +228,7 @@ fn named_struct_round_trips_through_vector() {
     assert_eq!((back.x, back.y, back.z), (4.0, 5.0, 6.0));
 }
 
+#[test]
 fn derived_lerp_is_componentwise() {
     let a = Translation {
         x: 0.0,
@@ -240,6 +246,7 @@ fn derived_lerp_is_componentwise() {
     assert_eq!((past.0, past.1), (1.5, 4.0), "extrapolates past 1");
 }
 
+#[test]
 fn derived_type_is_a_keyframe_value() {
     let ms = std::time::Duration::from_millis;
     let track = Keyframes::builder(Pair(0.0, 0.0), ms(100))
@@ -268,6 +275,7 @@ struct Span<T> {
     end: T,
 }
 
+#[test]
 fn a_value_with_its_own_interpolation_derives_only_its_vector() {
     assert_eq!(Step(1.0).to_vector(), [1.0]);
     assert_eq!(Step::from_vector([3.0]), Step(3.0));
@@ -279,6 +287,7 @@ fn a_value_with_its_own_interpolation_derives_only_its_vector() {
     assert_eq!(Step(1.0).lerp_to(&Step(3.0), 1.0), Step(3.0));
 }
 
+#[test]
 fn a_generic_struct_derives_lerp_over_its_fields() {
     let from = Span {
         start: Offset::new(0.0, 0.0),
@@ -297,39 +306,6 @@ fn a_generic_struct_derives_lerp_over_its_fields() {
     );
 }
 #[test]
-fn motion_value_derive_contract() {
-    crate::run_table(&[
-        (
-            "nested spring rest units",
-            nested_springs_keep_each_fields_rest_units,
-        ),
-        ("finite extreme lerp", derived_extreme_lerp),
-        ("vector round trip", named_struct_round_trips_through_vector),
-        ("componentwise lerp", derived_lerp_is_componentwise),
-        ("keyframe value", derived_type_is_a_keyframe_value),
-        (
-            "its own interpolation",
-            a_value_with_its_own_interpolation_derives_only_its_vector,
-        ),
-        (
-            "generic lerp",
-            a_generic_struct_derives_lerp_over_its_fields,
-        ),
-        (
-            "a type from a macro",
-            a_type_from_a_macro_round_trips_and_lerps,
-        ),
-        (
-            "nested interpolation",
-            nested_fields_keep_their_interpolation_contracts,
-        ),
-        (
-            "nested registered motion",
-            nested_values_retarget_on_one_registered_motion,
-        ),
-    ]);
-}
-
 fn derived_extreme_lerp() {
     use flui_foundation::geometry::MaybeLerp;
     let a = Translation {

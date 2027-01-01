@@ -19,6 +19,7 @@ fn rounds(begin: i32, end: i32, t: f64, expected: [(Rounding, i32); 4]) {
 }
 
 /// The full range reaches both endpoints exactly; its midpoint is −0.5.
+#[test]
 fn ascending_extreme_integer_endpoints() {
     rounds(
         i32::MIN,
@@ -50,6 +51,7 @@ fn ascending_extreme_integer_endpoints() {
     );
 }
 
+#[test]
 fn descending_extreme_integer_endpoints() {
     rounds(
         i32::MAX,
@@ -83,6 +85,7 @@ fn descending_extreme_integer_endpoints() {
 
 /// Fractions that are not halves tell every mode apart; outside `[0, 1]`
 /// progress clamps to the endpoints.
+#[test]
 fn ordinary_integer_rounding_and_clamping() {
     // −2 → 3 at 0.46 is 0.3, at 0.26 is −0.7.
     rounds(
@@ -105,6 +108,7 @@ fn ordinary_integer_rounding_and_clamping() {
 }
 
 /// CSS Values 4 §5.2.1 rounds an interpolated integer's half toward +∞.
+#[test]
 fn nearest_rounds_halves_toward_positive_infinity() {
     rounds(
         -5,
@@ -122,6 +126,7 @@ fn nearest_rounds_halves_toward_positive_infinity() {
 
 /// The largest value below one half is not a half: adding 0.5 to it would
 /// round up to 1.0 in `f64`.
+#[test]
 fn nearest_keeps_values_just_below_a_half() {
     let below_half = 0.5 - f64::EPSILON / 4.0;
     rounds(
@@ -132,6 +137,7 @@ fn nearest_keeps_values_just_below_a_half() {
     );
 }
 
+#[test]
 fn nan_progress_preserves_the_begin_endpoint() {
     for rounding in MODES {
         for (begin, end) in [(7, -3), (-9, 4)] {
@@ -139,36 +145,6 @@ fn nan_progress_preserves_the_begin_endpoint() {
             assert_eq!(tween.transform(f64::NAN), begin);
         }
     }
-}
-
-#[test]
-fn integer_tweens_interpolate_across_the_full_range() {
-    crate::run_table(&[
-        (
-            "ascending extreme integer endpoints",
-            ascending_extreme_integer_endpoints,
-        ),
-        (
-            "descending extreme integer endpoints",
-            descending_extreme_integer_endpoints,
-        ),
-        (
-            "ordinary integer rounding and clamping",
-            ordinary_integer_rounding_and_clamping,
-        ),
-        (
-            "nearest rounds halves toward positive infinity",
-            nearest_rounds_halves_toward_positive_infinity,
-        ),
-        (
-            "nearest keeps values just below a half",
-            nearest_keeps_values_just_below_a_half,
-        ),
-        (
-            "NaN progress preserves the begin endpoint",
-            nan_progress_preserves_the_begin_endpoint,
-        ),
-    ]);
 }
 
 /// A rounding round-trips by name; a payload written before `rounding`

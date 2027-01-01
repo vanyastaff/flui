@@ -5,7 +5,8 @@
   for the form of the declaration only (an associated constant)
 - **Date:** 2026-12-12
 - **Revised:** 2026-12-30: a child the layout leaves out does not end the lending (§2), and the runs of a
-  wrap, a table and a grid are read off the rects (§6)
+  wrap, a table and a grid are read off the rects (§6);
+  2027-01-01: Confirmation names `crates/flui-rendering/tests/hit_test_pipeline.rs` directly
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the placement stamp a
   lent rect is read under), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)
   (a hit-test visit runs contained), [ADR-0113](ADR-0113-finite-inverse-hit-admission.md) (what a
@@ -136,7 +137,7 @@ it every child is tested.
 
 - `hit_test_pipeline::a_node_that_stays_in_its_size_is_not_hit_outside_it` and
   `hit_test_pipeline::a_declaring_node_with_a_hit_transform_is_a_debug_assertion`
-  (`crates/flui-rendering/tests/hit_test_pipeline.rs`, `hit_test_matrix`) pin §1.
+  (`crates/flui-rendering/tests/hit_test_pipeline.rs`) pin §1.
 - `hit_test_pipeline::a_hit_test_counts_the_nodes_it_enters` pins the counts of §4 and the scan
   when one child does not declare.
 - `flex_hit::harness_flex_hit_search_matches_the_linear_scan`

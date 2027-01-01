@@ -2,7 +2,6 @@
 //! that writes process-global state keeps its own `[[test]]` target instead (see
 //! `Cargo.toml`).
 
-mod cases;
 mod image_load;
 mod ktx2_sources;
 #[allow(

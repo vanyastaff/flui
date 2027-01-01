@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 
 use proptest::prelude::*;
 
+#[test]
 pub(crate) fn normalized_admission_and_hashing_are_canonical() {
     use flui_foundation::geometry::ApproxEq;
     for channel in 0..255 {
@@ -63,6 +64,7 @@ pub(crate) fn normalized_admission_and_hashing_are_canonical() {
 /// finite, bounded and free of negative zero, equal colours hash alike, and every
 /// reader defined only in `0.0..=1.0` reads it clipped, while the operations that are
 /// defined beyond that range keep it.
+#[test]
 pub(crate) fn color_extended_range_is_finite_and_hashable() {
     use flui_painting::styling::{HslColor, HsvColor};
     use std::hash::BuildHasher as _;
@@ -184,6 +186,7 @@ pub(crate) fn color_extended_range_is_finite_and_hashable() {
 }
 
 #[cfg(feature = "serde")]
+#[test]
 pub(crate) fn color_wire_validates_normalized_units_before_narrowing() {
     let color = Color::from_rgba_f32_array([0.125, 0.25, 0.5, 0.0025]);
     let encoded = serde_json::to_value(color).expect("finite Color serializes");
@@ -220,6 +223,7 @@ pub(crate) fn color_wire_validates_normalized_units_before_narrowing() {
 }
 
 /// Authoring, modulation, blending and Oklab publication retain fractional alpha.
+#[test]
 pub(crate) fn fractional_channels_survive_color_operations() {
     let subnormal = Color::from_rgba_f32_array([0.5, 0.25, 0.75, f32::from_bits(1)]);
     assert_eq!(subnormal.blend(Color::BLACK, BlendMode::Src), subnormal);
@@ -278,6 +282,7 @@ fn arb_motion_color() -> impl Strategy<Value = Color> {
 /// The motion alpha's floor is a whole number of `ulp(1.0)` steps, so the
 /// sampler's last interval starts on it and no draw is clamped; a seeded run
 /// of the strategy stays inside its range.
+#[test]
 pub(crate) fn motion_alpha_floor_sits_on_the_samplers_grid() {
     use proptest::strategy::ValueTree as _;
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
@@ -314,6 +319,7 @@ const MIRRORS: [(BlendMode, BlendMode); 7] = [
 /// 8-digit branches), and swapping source and destination turns each
 /// Porter-Duff operator into its mirror (`Xor`, `Plus` and `Clear` are their
 /// own).
+#[test]
 pub(crate) fn hex_roundtrips_and_porter_duff_modes_mirror() {
     proptest!(|(s in arb_color(), d in arb_color())| {
         let parsed = Color::from_hex(&s.to_hex()).expect("to_hex output must parse");
@@ -326,6 +332,7 @@ pub(crate) fn hex_roundtrips_and_porter_duff_modes_mirror() {
 
 /// A float channel rounds to the nearest of the 256 steps, as the GPU's
 /// float-to-unorm8 conversion does; truncating would land up to one step low.
+#[test]
 pub(crate) fn channels_round_to_the_nearest_step() {
     const PACKED: u32 = Color::rgba(255, 0, 0, 128).to_argb();
     assert_eq!(PACKED, 0x80FF_0000);
@@ -339,6 +346,7 @@ pub(crate) fn channels_round_to_the_nearest_step() {
 /// luminance Y, so the black-to-white midpoint L = 0.5 has Y = 0.125, which the
 /// sRGB transfer function encodes as 0.3886 — channel 99 (a gamma-sRGB lerp
 /// gives 128).
+#[test]
 pub(crate) fn black_to_white_midpoint_is_oklab_mid_grey() {
     let grey = Color::rgb(99, 99, 99);
     let expected = 1.055 * 0.125_f64.powf(1.0 / 2.4) - 0.055;
@@ -356,6 +364,7 @@ pub(crate) fn black_to_white_midpoint_is_oklab_mid_grey() {
 /// The lerp is premultiplied: fading to transparent black keeps the hue
 /// instead of darkening on the way (Oklab with straight alpha mixes in black's
 /// lightness and lands on a dark red).
+#[test]
 pub(crate) fn lerp_to_transparent_keeps_the_hue() {
     let half = Color::lerp(Color::rgb(255, 0, 0), Color::TRANSPARENT, 0.5);
     assert_eq!(half.to_rgba8(), [255, 0, 0, 128]);
@@ -379,6 +388,7 @@ fn linear(c: f64) -> f64 {
     }
 }
 
+#[test]
 pub(crate) fn contrast_selection_uses_linear_relative_luminance() {
     assert_eq!(
         Color::rgb(127, 127, 127).contrasting_text_color(),
@@ -463,6 +473,7 @@ fn srgb(lab: [f64; 3]) -> [f64; 3] {
 /// stays near `2e-6` of linear light, and the sRGB toe's slope of 12.92 would turn
 /// that into `2.6e-5` of an encoded dark channel. The tolerance is far below the
 /// smallest byte step, `3e-4` of linear light.
+#[test]
 pub(crate) fn lerp_matches_the_exact_oklab_evaluation() {
     // A dark channel beside two bright ones, near the end of the mix: the input
     // that put an encoded channel `2.24e-5` off.
@@ -506,6 +517,7 @@ fn lerp_against_exact_oklab(a: Color, b: Color, t: f64) -> Result<(), String> {
 /// A fade to transparent keeps the opaque end's colour however little alpha is left:
 /// the result is finite, its alpha is the straight mix, and its channels stay on the
 /// source colour; once the alpha vanishes it is fully transparent.
+#[test]
 pub(crate) fn lerp_to_transparent_keeps_the_hue_at_vanishing_alpha() {
     let faint = Color::from_rgba_f32_array([0.145_098_05, 0.074_509_81, 0.701_960_8, 1.0 / 255.0]);
     for source in [faint, Color::from_rgba_f32_array([0.9, 0.2, 0.4, 0.0001])] {
@@ -531,6 +543,7 @@ pub(crate) fn lerp_to_transparent_keeps_the_hue_at_vanishing_alpha() {
 
 /// `t = 0` and `t = 1` return the endpoints exactly, through both the clamping
 /// `Color::lerp` and the extrapolating `Lerp` impl.
+#[test]
 pub(crate) fn lerp_endpoints_are_exact() {
     proptest!(|(a in arb_motion_color(), b in arb_motion_color())| {
         prop_assert_eq!(Color::lerp(a, b, 0.0), a);
@@ -541,6 +554,7 @@ pub(crate) fn lerp_endpoints_are_exact() {
 }
 
 /// Overshoot extrapolates and saturates the channels; a NaN `t` keeps `begin`.
+#[test]
 pub(crate) fn lerp_outside_the_segment_saturates_and_nan_keeps_begin() {
     let (opaque, clear) = (Color::rgba(255, 0, 0, 255), Color::rgba(0, 0, 255, 0));
     for color in [
@@ -621,6 +635,7 @@ pub(crate) fn lerp_outside_the_segment_saturates_and_nan_keeps_begin() {
     assert_eq!(opaque.lerp_to(&clear, f64::NAN), opaque);
 }
 
+#[test]
 pub(crate) fn a_colour_describes_itself_by_its_exact_channels() {
     use flui_foundation::inspect::{Rgba, ToValue, Value};
     let colour = Color::rgba(255, 128, 0, 128);
@@ -639,6 +654,7 @@ pub(crate) fn a_colour_describes_itself_by_its_exact_channels() {
 }
 
 /// Only hexadecimal digits after at most one `#` make a colour; the length is told first.
+#[test]
 pub(crate) fn from_hex_takes_digits_alone() {
     use flui_painting::styling::ParseColorError::{InvalidHex, InvalidLength};
     for (text, error) in [

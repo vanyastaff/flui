@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
+- **Revised:** 2027-01-01: Decision and Verification name `tests/contracts/ownership.rs` and `tests/owner_callbacks.rs` directly.
 - **Superseded-by:** [ADR-0182](ADR-0182-complete-owner-execution.md) for scheduler execution authority and complete-turn entry points; [ADR-0191](ADR-0191-single-parent-animation-registries.md) for shared descendant topology.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where an earlier cancellation failure retains the outgoing registry, and where an incoming
@@ -82,7 +83,7 @@ installed its new clock binding and finished settlement or frame demand. Clock
 delivery and outgoing registry retirement borrow one first-failure context;
 an outgoing capture cannot interrupt installation of the accepted binding.
 After a delivery failure, opaque outgoing ownership follows ADR-0178's retention
-policy. `driven_controller_owns_its_seat_and_run` covers outgoing retirement,
+policy. The ownership tests in `crates/flui-animation/tests/contracts/ownership.rs` cover outgoing retirement,
 competing delivery failures, healthy settlement tails and subsequent runs.
 
 An owner with several controllers stages their migrations through `VsyncUpdate`.
@@ -114,7 +115,7 @@ independent of owner-local scheduling and animation state.
 
 ## Verification and limits
 
-`owner_callback_contract` exercises `Rc` captures through frame, microtask,
+`crates/flui-scheduler/tests/owner_callbacks.rs` exercises `Rc` captures through frame, microtask,
 priority, persistent and post-frame delivery, including
 registration reentry. Its owner-generation row checks construction transfer,
 capture retirement on the owner and refusal by stale handles.
@@ -128,8 +129,8 @@ registry replacement and unmount through their actual lifecycle paths.
 `stopping_the_realm_mid_animation_cancels_every_run` checks mounted runtime
 shutdown, refusal by every closing kernel inside the first cancellation,
 competing cancellation failures, incoming unwind and addressed sibling progress.
-`closing_a_registry_withdraws_kernels_before_delivery`, a row of
-`driven_controller_owns_its_seat_and_run`, checks nested registry closure,
+`closing_a_registry_withdraws_kernels_before_delivery` in
+`crates/flui-animation/tests/contracts/ownership.rs` checks nested registry closure,
 saved handles, retirement reentry, receipt drop and failure custody.
 
 This decision does not adopt the rest of ADR-0136's draft thread-boundary

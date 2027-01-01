@@ -83,6 +83,7 @@ fn area_reference(src: &[u8], side: u32) -> Vec<u8> {
 /// A 136 ppem strike drawn at 16 px (8.5 times smaller) and at 20 px (6.8
 /// times) matches the area-filter reference within 2 of 255 on every
 /// channel of every pixel.
+#[test]
 pub(crate) fn a_strike_drawn_smaller_averages_the_texels_each_pixel_covers() {
     let strike = striped();
     let face = FaceKey {
@@ -193,6 +194,7 @@ fn tent_reference(src: &[u8], side: u32) -> Vec<u8> {
 /// A 10 ppem strike drawn at 13 px and at 24 px matches a bilinear
 /// reference within 2 of 255 on every channel of every pixel: each pixel
 /// weighs the two texels around its centre on each axis.
+#[test]
 pub(crate) fn a_strike_drawn_larger_interpolates_between_its_texels() {
     let strike = scattered();
     let face = FaceKey {

@@ -14,7 +14,7 @@
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (recordings mirror every
   preference field), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
   (the font fallback follows the first preferred locale)
-- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand)
+- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand); 2027-01-01 (Confirmation names `tests/parts.rs` and `tests/contracts/owner_metrics.rs` directly)
 
 ## Context and problem statement
 
@@ -136,9 +136,9 @@ to. A field a host does not answer stays empty.
   they are.
 - `regional_values_read_back_their_unicode_names` (same table) covers every variant's name read
   back, and the refusals.
-- `preferences_round_trip_through_their_parts` (flui-platform, `parts_table`) carries every
+- `preferences_round_trip_through_their_parts` (`crates/flui-platform/tests/parts.rs`) carries every
   regional field through the parts.
-- `regional_formats_reach_media_query` (flui-runtime, `owner_metrics_contract`) checks that the
+- `regional_formats_reach_media_query` (`crates/flui-runtime/tests/contracts/owner_metrics.rs`) checks that the
   formats reach `MediaQuery::regional_formats_of`, and that another preference does not rebuild
   their reader.
 - `every_vocabulary_variant_round_trips_through_the_recording_dto` and

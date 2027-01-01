@@ -39,20 +39,9 @@ fn failure(answered: &Result<DecodedImage, ImageLoadError>) -> &ImageLoadErrorKi
     }
 }
 
-#[test]
-fn network_loads_fetch_with_the_callers_client_and_recover_after_errors() {
-    crate::cases::run_cases(&[
-        ("decode error, then recovery", decode_error_then_recovery),
-        ("no lanes, no runtime", no_lanes),
-        ("error status", error_status),
-        ("failed request", failed_request),
-        ("a client that panics", a_client_that_panics),
-        ("handed over to the next client", handed_over),
-    ]);
-}
-
 /// A failed decode is not kept, so the same URL is fetched again; each
 /// request carries the cache's body limit.
+#[test]
 fn decode_error_then_recovery() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::ok(b"invalid image".to_vec()));
@@ -121,6 +110,7 @@ fn a_picture_may_come_from_what_the_host_keeps_unless_it_says_no() {
 /// +    }
 ///      let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
 /// ```
+#[test]
 fn no_lanes() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
@@ -134,6 +124,7 @@ fn no_lanes() {
     assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
 }
 
+#[test]
 fn error_status() {
     let http = ScriptedHttp::new();
     http.respond(
@@ -158,6 +149,7 @@ fn error_status() {
     );
 }
 
+#[test]
 fn failed_request() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::Fail(HttpError::Timeout));
@@ -208,6 +200,7 @@ impl HttpClient for PanickingHttp {
 /// -            None => Box::pin(contained(fetch(&completion.source))),
 /// +            None => fetch(&completion.source),
 /// ```
+#[test]
 fn a_client_that_panics() {
     let client = Arc::new(PanickingHttp {
         sends: AtomicUsize::new(0),
@@ -239,6 +232,7 @@ fn a_client_that_panics() {
 
 /// The lead's lanes shut down under its held request; the request that
 /// subscribed to that load on other lanes takes it over and fetches again.
+#[test]
 fn handed_over() {
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
@@ -608,40 +602,6 @@ fn nth_url(n: usize) -> String {
 /// One decode thread grants four load slots.
 const LOAD_SLOTS: usize = 4;
 
-#[test]
-fn a_load_waiting_for_its_load_slot_holds_no_place_on_the_io_lane() {
-    crate::cases::run_cases(&[
-        (
-            "spawned once its slot is freed",
-            spawned_once_its_slot_is_freed,
-        ),
-        (
-            "lanes with no room hand the run to the lead",
-            no_room_leads_here,
-        ),
-        (
-            "a panicking waker leaves the rest told",
-            a_panicking_waker_leaves_the_rest_told,
-        ),
-        (
-            "a panicking waker keeps its outcome",
-            a_panicking_waker_keeps_its_outcome,
-        ),
-        (
-            "lanes shutting down refuse the lead only",
-            shutting_down_refuses_the_lead,
-        ),
-        (
-            "a long queue is refused in turn",
-            shutting_down_refuses_a_long_queue_in_turn,
-        ),
-        (
-            "a refusal and a newer load of the source",
-            a_refusal_reaches_no_newer_load_of_the_source,
-        ),
-    ]);
-}
-
 /// A registry with one decode thread, and `count` held loads on `lanes`.
 fn held_loads(
     http: &ScriptedHttp,
@@ -667,6 +627,7 @@ fn held_loads(
 
 /// Six cold loads take four slots: the two queued ones are not on the IO
 /// lane until a slot is freed for them, each in its turn.
+#[test]
 fn spawned_once_its_slot_is_freed() {
     let http = ScriptedHttp::new();
     let lanes = QueuedLanes::new();
@@ -705,6 +666,7 @@ fn spawned_once_its_slot_is_freed() {
 /// The lanes take no more work when a slot comes free: the run is parked,
 /// and the subscriber polled first drives it where it is polled, even when
 /// the lead that queued it is never polled again.
+#[test]
 fn no_room_leads_here() {
     let http = ScriptedHttp::new();
     let lanes = QueuedLanes::new();
@@ -781,6 +743,7 @@ fn panics_on_first_wake() -> std::task::Waker {
 /// The run is parked with no room on the lanes, and the waker of a
 /// subscriber told before the last panics: the last is still told, claims
 /// the run and drives it, and the panic is raised once every one is told.
+#[test]
 fn a_panicking_waker_leaves_the_rest_told() {
     let http = ScriptedHttp::new();
     let lanes = QueuedLanes::new();
@@ -828,6 +791,7 @@ fn a_panicking_waker_leaves_the_rest_told() {
 
 /// A load settles while a subscriber's waker panics on its first wake: that
 /// subscriber still hears the outcome rather than taking the load over.
+#[test]
 fn a_panicking_waker_keeps_its_outcome() {
     let http = ScriptedHttp::new();
     let lanes = QueuedLanes::new();
@@ -878,6 +842,7 @@ fn a_panicking_waker_keeps_its_outcome() {
 /// -                    pending.take_waiter(lead)
 /// +                    Some(pending.take_waiter(lead).expect("the lead waits"))
 /// ```
+#[test]
 fn shutting_down_refuses_the_lead() {
     for lead_leaves in [false, true] {
         let http = ScriptedHttp::new();
@@ -942,6 +907,7 @@ fn shutting_down_refuses_the_lead() {
 /// +                Some(pending) => {
 ///                      let lead = pending.lead;
 /// ```
+#[test]
 fn a_refusal_reaches_no_newer_load_of_the_source() {
     let http = ScriptedHttp::new();
     let busy = QueuedLanes::new();
@@ -995,6 +961,7 @@ fn a_refusal_reaches_no_newer_load_of_the_source() {
 /// another as the slot passes along the queue, not each from inside the
 /// last one's refusal: on a thread with a small stack, a long queue drains
 /// without overflowing it.
+#[test]
 fn shutting_down_refuses_a_long_queue_in_turn() {
     const QUEUED: usize = 2_000;
     std::thread::Builder::new()
