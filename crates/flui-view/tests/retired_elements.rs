@@ -97,12 +97,12 @@ impl ViewState<Root> for RootState {
     }
 }
 
-struct Shown {
+struct MountedRoot {
     binding: WidgetsBinding,
     root: Root,
 }
 
-impl Shown {
+impl MountedRoot {
     fn new(content: BoxedView) -> Self {
         let binding = WidgetsBinding::new();
         binding.set_pipeline_owner(PipelineCell::new(PipelineOwner::new(
@@ -146,7 +146,7 @@ impl Shown {
 #[test]
 fn a_kept_back_child_is_freed_after_its_parent_and_before_an_older_frame() {
     let log = Log::default();
-    let shown = Shown::new(Row::new(&log, "older", Leaf.boxed()).boxed());
+    let shown = MountedRoot::new(Row::new(&log, "older", Leaf.boxed()).boxed());
     let kept = Keyed {
         key: GlobalKey::new(),
         _held: Rc::new(Dropped(Rc::clone(&log), "kept back")),
@@ -174,7 +174,7 @@ fn a_kept_back_child_is_freed_after_its_parent_and_before_an_older_frame() {
 fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
     let log = Log::default();
     let under = Row::new(&log, "child", Leaf.boxed()).boxed();
-    let shown = Shown::new(Row::new(&log, "panics", under).boxed());
+    let shown = MountedRoot::new(Row::new(&log, "panics", under).boxed());
     shown.show(Leaf.boxed());
 
     let mut told = Vec::new();
@@ -197,7 +197,7 @@ fn a_destructor_that_panics_is_told_and_the_rest_is_freed() {
 /// The root takes its render objects out of the tree when it is detached.
 #[test]
 fn a_detached_root_leaves_no_render_object() {
-    let shown = Shown::new(Leaf.boxed());
+    let shown = MountedRoot::new(Leaf.boxed());
     let pipeline = shown.binding.pipeline_owner().expect("the binding has one");
     assert!(pipeline.with(|owner| owner.root_id().is_some()));
     shown.binding.detach_root_widget();

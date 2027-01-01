@@ -581,7 +581,7 @@ fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
                     if wide.get() {
                         child.clone()
                     } else {
-                        Kept {
+                        KeyedChild {
                             key: key.clone(),
                             child: Row::new(vec![child.clone()]).boxed(),
                         }
@@ -608,13 +608,13 @@ fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
 
 /// Its child, under a global key.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct KeyedChild {
     #[view(key)]
     key: flui_view::GlobalKey<()>,
     child: BoxedView,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for KeyedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }

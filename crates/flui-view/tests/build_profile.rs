@@ -181,11 +181,11 @@ impl StatelessView for Choice {
 
 /// A child the page hands on as the allocation it got.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct SharedChild {
     on_tap: Rc<dyn Fn()>,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for SharedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         (self.on_tap)();
         Leaf
@@ -275,7 +275,7 @@ impl Window {
             binding: binding(),
             page: Page {
                 handle: Rc::default(),
-                kept: Kept {
+                kept: SharedChild {
                     on_tap: Rc::new(|| ()),
                 }
                 .boxed(),

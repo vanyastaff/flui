@@ -1665,7 +1665,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     }
     /// What the wake made of the window's frame.
     #[derive(Debug, PartialEq)]
-    struct Seen {
+    struct WakeEffects {
         asked: Vec<(f64, f64)>,
         lent: usize,
         /// Widget frames the slot rendered.
@@ -1691,7 +1691,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answer: Answer::Draws,
                 shown: true,
             },
-            Seen {
+            WakeEffects {
                 asked: vec![size],
                 lent: 1,
                 rendered: 0,
@@ -1708,7 +1708,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answer: Answer::DrawsNothing,
                 shown: true,
             },
-            Seen {
+            WakeEffects {
                 asked: vec![size],
                 lent: 0,
                 rendered: 1,
@@ -1725,7 +1725,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answer: Answer::Panics,
                 shown: true,
             },
-            Seen {
+            WakeEffects {
                 asked: vec![size],
                 lent: 0,
                 rendered: 1,
@@ -1742,7 +1742,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answer: Answer::Draws,
                 shown: false,
             },
-            Seen {
+            WakeEffects {
                 asked: vec![],
                 lent: 0,
                 rendered: 0,
@@ -1759,7 +1759,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answer: Answer::NotInstalled,
                 shown: true,
             },
-            Seen {
+            WakeEffects {
                 asked: vec![],
                 lent: 0,
                 rendered: 1,
@@ -1858,7 +1858,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             })),
         )
         .expect("the runtime answers");
-        let seen = Seen {
+        let seen = WakeEffects {
             asked: asked.lock().clone(),
             lent: slots
                 .calls()

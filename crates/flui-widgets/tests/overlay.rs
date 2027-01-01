@@ -227,7 +227,7 @@ pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
         let (wrapped, key) = (Rc::clone(&wrapped), GlobalKey::<()>::new());
         AnimatedBuilder::new(Rc::clone(&toggle) as Rc<dyn Listenable>, move || {
             if wrapped.get() {
-                Kept {
+                KeyedChild {
                     key: key.clone(),
                     child: overlay.clone().boxed(),
                 }
@@ -260,13 +260,13 @@ pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
 
 /// Its child, under a global key.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct KeyedChild {
     #[view(key)]
     key: GlobalKey<()>,
     child: BoxedView,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for KeyedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }

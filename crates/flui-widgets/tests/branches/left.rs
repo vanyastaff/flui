@@ -35,14 +35,14 @@ enum Section {
 
 /// The router, and the scopes that heard their page leave.
 #[derive(Default)]
-struct Left {
+struct LeaveLog {
     router: RefCell<Option<RouterHandle<Site>>>,
     heard: RefCell<Vec<String>>,
     /// Run once by the next scope that hears, after it is recorded.
     does: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
-impl Left {
+impl LeaveLog {
     fn hears(self: &Rc<Self>, name: String, child: impl IntoView) -> BoxedView {
         let left = Rc::clone(self);
         PopScope::new(child)
@@ -102,13 +102,13 @@ impl Left {
 /// and a guard that refuses `/tabs/user/3` once `closed` says so.
 struct Opened {
     t: Tester,
-    left: Rc<Left>,
+    left: Rc<LeaveLog>,
     closed: Rc<Cell<bool>>,
 }
 
 impl Opened {
     fn new(keeps: bool) -> Self {
-        let left = Rc::new(Left::default());
+        let left = Rc::new(LeaveLog::default());
         let closed = Rc::new(Cell::new(false));
         let (built, shut) = (Rc::clone(&left), Rc::clone(&closed));
         let router = Router::new(Site::Home, move |route: &Site, ctx: &dyn BuildContext| {

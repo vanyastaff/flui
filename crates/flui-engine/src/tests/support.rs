@@ -647,11 +647,11 @@ impl tracing::Subscriber for PanicAtEvent {
         use std::sync::atomic::Ordering::Relaxed;
 
         #[derive(Default)]
-        struct Read {
+        struct EventVisitor {
             message: String,
             name: String,
         }
-        impl tracing::field::Visit for Read {
+        impl tracing::field::Visit for EventVisitor {
             fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
                 if field.name() == "event" {
                     value.clone_into(&mut self.name);
@@ -664,7 +664,7 @@ impl tracing::Subscriber for PanicAtEvent {
                 }
             }
         }
-        let mut read = Read::default();
+        let mut read = EventVisitor::default();
         event.record(&mut read);
         for (name, count) in &self.counted {
             if *name == read.name {

@@ -1853,7 +1853,7 @@ pub(crate) fn popup_routes_are_admitted_and_leave_the_location_alone() {
 
 /// What a [`BuildProbe`] saw in its last `build`.
 #[derive(Clone, Default)]
-struct Seen {
+struct ProbeLog {
     router: Rc<RefCell<Option<Acquired>>>,
     page: Rc<RefCell<Option<PageHandle>>>,
     /// Whether the probe has built at all.
@@ -1866,7 +1866,7 @@ struct Seen {
 /// navigate there, then builds `child`.
 #[derive(Clone, StatelessView)]
 struct BuildProbe {
-    seen: Seen,
+    seen: ProbeLog,
     edit_in_build: bool,
     child: Rc<dyn Fn() -> BoxedView>,
 }
@@ -1894,7 +1894,7 @@ impl StatelessView for BuildProbe {
     }
 }
 
-fn build_probe(seen: &Seen, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
+fn build_probe(seen: &ProbeLog, child: impl Fn() -> BoxedView + 'static) -> BoxedView {
     BuildProbe {
         seen: seen.clone(),
         edit_in_build: false,
@@ -1908,7 +1908,11 @@ fn build_probe(seen: &Seen, child: impl Fn() -> BoxedView + 'static) -> BoxedVie
 /// and outside every Router the answer is `NoRouter` and no page.
 #[test]
 pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
-    let (outer, inner, outside) = (Seen::default(), Seen::default(), Seen::default());
+    let (outer, inner, outside) = (
+        ProbeLog::default(),
+        ProbeLog::default(),
+        ProbeLog::default(),
+    );
     let inner_pages = {
         let inner = inner.clone();
         move |route: &AppRoute, _ctx: &dyn BuildContext| {
@@ -1928,14 +1932,14 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
     let mut t = mount(Router::new(AppRoute::Home, outer_pages));
     settle(&mut t);
 
-    let resolved = |seen: &Seen| {
+    let resolved = |seen: &ProbeLog| {
         seen.router
             .borrow()
             .clone()
             .expect("built")
             .expect("a Router<AppRoute> is above")
     };
-    let page = |seen: &Seen| {
+    let page = |seen: &ProbeLog| {
         assert!(seen.built.get(), "built");
         seen.page.borrow().clone()
     };
@@ -1967,7 +1971,7 @@ pub(crate) fn router_of_resolves_the_nearest_router_from_build() {
 /// nothing: `build` describes the tree (ADR-0330 §3).
 #[test]
 pub(crate) fn a_mutation_from_build_is_refused() {
-    let seen = Seen::default();
+    let seen = ProbeLog::default();
     let pages = {
         let seen = seen.clone();
         move |route: &AppRoute, _ctx: &dyn BuildContext| {

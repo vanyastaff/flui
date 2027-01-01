@@ -31,7 +31,7 @@ use flui_widgets::{
 };
 
 use crate::common::{in_window, loosely, viewer_alternatives};
-use crate::nested_scroll::{ALL_DEVICES, Device, Probe, Seen, at, line, seq, show};
+use crate::nested_scroll::{ALL_DEVICES, Device, Probe, ScrollEvent, at, line, seq, show};
 
 const PAGE: f64 = 300.0;
 
@@ -377,7 +377,8 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
             "{device:?}: user steps, then the run's: {causes:?}"
         );
         assert!(
-            seen.iter().any(|seen| matches!(seen, Seen::Released(_))),
+            seen.iter()
+                .any(|seen| matches!(seen, ScrollEvent::Released(_))),
             "{device:?}: the release is announced"
         );
         assert_eq!(
@@ -435,7 +436,7 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
         let releases = |probe: &Probe| {
             let seen = probe.seen();
             seen.iter()
-                .filter(|seen| matches!(seen, Seen::Released(_)))
+                .filter(|seen| matches!(seen, ScrollEvent::Released(_)))
                 .count()
         };
         assert_eq!(between.started(), [sequence], "{device:?}: one start");
@@ -475,7 +476,7 @@ pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
     for device in ALL_DEVICES {
         let (transform, near, far) = (TransformationController::new(), Probe::new(), Probe::new());
         near.set_observe(|seen| {
-            if matches!(seen, Seen::Released(_)) {
+            if matches!(seen, ScrollEvent::Released(_)) {
                 panic!("a participant fails at the release");
             }
         });

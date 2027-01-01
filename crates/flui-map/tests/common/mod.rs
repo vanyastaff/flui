@@ -130,7 +130,7 @@ pub struct World {
 
 /// One picture on the screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Seen {
+pub struct TilePicture {
     pub tile: Tile,
     /// Where it lies in the window, whether or not it is turned.
     pub place: Rect,
@@ -284,7 +284,7 @@ impl World {
     }
 
     /// The pictures of the last frame, those on top last.
-    pub fn seen(&mut self) -> Vec<Seen> {
+    pub fn seen(&mut self) -> Vec<TilePicture> {
         let commands = self.t.frame().shown_commands();
         (commands.iter())
             .filter_map(|shown| {
@@ -299,7 +299,7 @@ impl World {
                 let region = shown.command.payload(*region);
                 let pixels = image.srgb8_pixels().expect("pixels");
                 let (wide, high) = (f64::from(image.width()), f64::from(image.height()));
-                Some(Seen {
+                Some(TilePicture {
                     tile: (pixels[0] / 8, pixels[1] / 8, pixels[2] / 8),
                     place: shown.command.transform.transform_rect(&region.dst),
                     part: Rect::from_ltrb(

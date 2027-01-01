@@ -291,24 +291,24 @@ fn a_replaced_text_leaves_its_anchor_no_frame_without_a_place() {
 
 /// A text held by a global key, and moved to another parent by it.
 #[derive(Clone, StatefulView)]
-struct Kept {
+struct KeyedText {
     #[view(key)]
-    key: GlobalKey<KeptState>,
+    key: GlobalKey<KeyedTextState>,
     text: Text,
 }
 
-struct KeptState;
+struct KeyedTextState;
 
-impl StatefulView for Kept {
-    type State = KeptState;
+impl StatefulView for KeyedText {
+    type State = KeyedTextState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
-        KeptState
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeyedTextState {
+        KeyedTextState
     }
 }
 
-impl ViewState<Kept> for KeptState {
-    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<KeyedText> for KeyedTextState {
+    fn build(&self, view: &KeyedText, _ctx: &dyn BuildContext) -> impl IntoView {
         view.text.clone()
     }
 }
@@ -318,9 +318,9 @@ impl ViewState<Kept> for KeptState {
 fn a_reparented_text_leaves_its_anchor_no_frame_without_a_place() {
     let word = TextAnchor::new();
     let reports = Reports::default();
-    let key = GlobalKey::<KeptState>::new();
+    let key = GlobalKey::<KeyedTextState>::new();
     let view = |second: bool| {
-        let kept = Kept {
+        let kept = KeyedText {
             key: key.clone(),
             text: Text::new(WORDS).anchor(&word, BETA),
         };

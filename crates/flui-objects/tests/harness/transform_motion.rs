@@ -726,7 +726,7 @@ fn harness_an_animated_transforms_track_follows_its_node() {
 #[test]
 fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
     let place = Rc::new(Cell::new(0.25));
-    let source = Placed {
+    let source = ManualSlide {
         changed: ChangeNotifier::new(),
         across: Rc::clone(&place),
     };
@@ -770,12 +770,12 @@ fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
 
 /// A slide that is under way all the time, at the fraction the test sets.
 #[derive(Debug, Clone)]
-struct Placed {
+struct ManualSlide {
     changed: ChangeNotifier,
     across: Rc<Cell<f64>>,
 }
 
-impl Listenable for Placed {
+impl Listenable for ManualSlide {
     fn listen(&self, listener: ListenerCallback) -> Subscription {
         self.changed.listen(listener)
     }
@@ -784,7 +784,7 @@ impl Listenable for Placed {
     }
 }
 
-impl Animation<TranslationFraction> for Placed {
+impl Animation<TranslationFraction> for ManualSlide {
     fn value(&self) -> TranslationFraction {
         TranslationFraction::new(self.across.get(), 0.0)
     }
@@ -907,7 +907,7 @@ fn harness_a_drawn_track_rests_where_its_picture_does() {
 #[test]
 fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
     let place = Rc::new(Cell::new(0.25));
-    let source = Placed {
+    let source = ManualSlide {
         changed: ChangeNotifier::new(),
         across: Rc::clone(&place),
     };

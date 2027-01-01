@@ -24,7 +24,7 @@ use flui_widgets::{
     ViewportFraction,
 };
 
-use crate::nested_scroll::{DEVICES, Device, Probe, Seen, at, remainder_preset, seq, show};
+use crate::nested_scroll::{DEVICES, Device, Probe, ScrollEvent, at, remainder_preset, seq, show};
 use flui_protocol::wire::ActionName;
 use flui_testing::scenario::{Tester, find};
 
@@ -534,7 +534,7 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
                 .probe
                 .seen()
                 .iter()
-                .any(|seen| matches!(seen, Seen::Fling(_))),
+                .any(|seen| matches!(seen, ScrollEvent::Fling(_))),
             "{device:?}: the header took the residual before anything above it"
         );
         assert_eq!(

@@ -65,7 +65,7 @@ impl Drop for PrivateBus {
 
 /// What the stand-in manager hands out and keeps.
 #[derive(Default)]
-struct Held {
+struct InhibitorLocks {
     /// How many inhibitors were asked for.
     taken: AtomicUsize,
     /// The stand-in's end of each inhibitor's socket.
@@ -78,7 +78,7 @@ struct Held {
     hint_reads: AtomicUsize,
 }
 
-impl Held {
+impl InhibitorLocks {
     /// Whether the adapter closed its end of the `index`th inhibitor.
     fn released(&self, index: usize) -> bool {
         let ends = self.ends.lock();
@@ -91,7 +91,7 @@ impl Held {
     }
 }
 
-struct Manager(Arc<Held>, &'static str);
+struct Manager(Arc<InhibitorLocks>, &'static str);
 
 #[interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
@@ -121,7 +121,7 @@ impl Manager {
     async fn prepare_for_shutdown(emitter: &SignalEmitter<'_>, start: bool) -> zbus::Result<()>;
 }
 
-struct Session(Arc<Held>, bool);
+struct Session(Arc<InhibitorLocks>, bool);
 
 #[interface(name = "org.freedesktop.login1.Session")]
 impl Session {
@@ -166,7 +166,7 @@ async fn next_delivery(inbox: &Inbox) -> Delivery {
 }
 
 struct Harness {
-    held: Arc<Held>,
+    held: Arc<InhibitorLocks>,
     server: zbus::Connection,
     inbox: Arc<Inbox>,
     adapter: tokio::task::JoinHandle<zbus::Result<()>>,
@@ -184,7 +184,7 @@ impl Harness {
         session_delay: Duration,
     ) -> Option<Self> {
         let bus = Capability::DbusDaemon.offered(PrivateBus::start())?;
-        let held = Arc::new(Held::default());
+        let held = Arc::new(InhibitorLocks::default());
         *held.session_delay.lock() = session_delay;
         let server = zbus::connection::Builder::address(bus.address.as_str())
             .name(DESTINATION)

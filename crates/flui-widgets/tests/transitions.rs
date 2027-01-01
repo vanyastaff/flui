@@ -781,15 +781,15 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
     #[derive(Clone, Debug)]
     struct Failing {
         of: AnimationController,
-        fails: std::rc::Rc<std::cell::Cell<Option<Asked>>>,
+        fails: std::rc::Rc<std::cell::Cell<Option<PanicPoint>>>,
     }
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Asked {
+    enum PanicPoint {
         Value,
         Running,
     }
     impl Failing {
-        fn asked(&self, what: Asked) {
+        fn asked(&self, what: PanicPoint) {
             assert!(self.fails.get() != Some(what), "{what:?} fails");
         }
     }
@@ -809,14 +809,14 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
     }
     impl Animation<f64> for Failing {
         fn value(&self) -> f64 {
-            self.asked(Asked::Value);
+            self.asked(PanicPoint::Value);
             self.of.value()
         }
         fn status(&self) -> flui_animation::AnimationStatus {
             self.of.status()
         }
         fn is_animating(&self) -> bool {
-            self.asked(Asked::Running);
+            self.asked(PanicPoint::Running);
             self.of.is_animating()
         }
         fn listen_status_with_recovery(
@@ -835,7 +835,7 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
         fails: std::rc::Rc::clone(&fails),
     });
     let mut t = Tester::mount(loosely(ScaleTransition::new(animation).child(child_box())));
-    for (asked, value) in [(Asked::Value, 0.25), (Asked::Running, 1.0)] {
+    for (asked, value) in [(PanicPoint::Value, 0.25), (PanicPoint::Running, 1.0)] {
         let before = matrix(&mut t, 0);
         fails.set(Some(asked));
         c.set_value(value).expect("no build is running");

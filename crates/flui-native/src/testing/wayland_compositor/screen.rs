@@ -36,8 +36,8 @@ impl Refreshes {
 /// A buffer of the toplevel that the screen showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Shown {
-    /// Its number among those the toplevel committed ([`Heard::frames`](super::Heard::frames)),
+pub struct DisplayedBuffer {
+    /// Its number among those the toplevel committed ([`ClientActivity::frames`](super::ClientActivity::frames)),
     /// from 1.
     pub frame: u32,
     /// The refresh that showed it first.
@@ -111,7 +111,7 @@ impl Screen {
 
     /// Do what is due by `now`: `time` stamps the callbacks, and `shown` hears of each buffer
     /// once.
-    pub(super) fn turn(&mut self, now: Instant, time: u32, mut shown: impl FnMut(Shown)) {
+    pub(super) fn turn(&mut self, now: Instant, time: u32, mut shown: impl FnMut(DisplayedBuffer)) {
         while self.next() <= now {
             if let Some((at, _)) = self.taken.front()
                 && *at <= self.takes_at
@@ -134,7 +134,7 @@ impl Screen {
         }
     }
 
-    fn shows(&mut self, commit: Commit, at: Instant, shown: &mut impl FnMut(Shown)) {
+    fn shows(&mut self, commit: Commit, at: Instant, shown: &mut impl FnMut(DisplayedBuffer)) {
         let stamp = self.started + at.saturating_duration_since(self.epoch);
         let seconds = stamp.as_secs();
         let refresh = u32::try_from(self.refreshes.every.as_nanos()).unwrap_or_default();
@@ -151,7 +151,7 @@ impl Screen {
         }
         if commit.frame > self.showing {
             self.showing = commit.frame;
-            shown(Shown {
+            shown(DisplayedBuffer {
                 frame: commit.frame,
                 at,
             });

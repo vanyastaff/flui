@@ -1766,14 +1766,14 @@ fn a_source_that_lists_a_node_again_shows_its_children_once() {
 
 /// What a [`Counted`] node's `Drop` asked of the tree's controller while armed.
 #[derive(Default)]
-struct Asked {
+struct DropProbe {
     controller: RefCell<Option<TreeSliverController<Counted>>>,
     armed: Cell<bool>,
     answers: Cell<usize>,
     busy: Cell<usize>,
 }
 
-impl Asked {
+impl DropProbe {
     /// Arms the nodes for `run`, and returns how many answered and how many of those `Busy`.
     fn during(&self, run: impl FnOnce()) -> (usize, usize) {
         self.answers.set(0);
@@ -1790,7 +1790,7 @@ impl Asked {
 #[derive(Clone)]
 struct Counted {
     number: u32,
-    asked: Rc<Asked>,
+    asked: Rc<DropProbe>,
 }
 
 impl fmt::Debug for Counted {
@@ -1833,7 +1833,7 @@ impl Drop for Counted {
 /// expanded.
 struct Chain {
     length: Option<u32>,
-    asked: Rc<Asked>,
+    asked: Rc<DropProbe>,
 }
 
 impl Chain {
@@ -1887,7 +1887,7 @@ fn chain(
 /// not reach are dropped after, when the controller answers.
 #[test]
 fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_its_rows() {
-    let asked = Rc::new(Asked::default());
+    let asked = Rc::new(DropProbe::default());
     let source = Rc::new(Chain {
         length: None,
         asked: Rc::clone(&asked),
@@ -1921,7 +1921,7 @@ fn an_expansion_stops_at_the_limit_of_rows_and_drops_no_node_while_it_changes_it
 /// `Detached` wherever it runs: this half pins the release, not where it runs.
 #[test]
 fn a_restart_and_a_dispose_drop_no_node_while_the_tree_changes_its_rows() {
-    let asked = Rc::new(Asked::default());
+    let asked = Rc::new(DropProbe::default());
     let source = |length| {
         Rc::new(Chain {
             length: Some(length),

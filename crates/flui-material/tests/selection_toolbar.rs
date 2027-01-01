@@ -30,7 +30,7 @@ use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 /// What the toolbar drew: its card and the colours of its labels.
 #[derive(Debug)]
-struct Drawn {
+struct ToolbarShapes {
     card: Vec<(Rect, SurfaceOutline, f64, Color)>,
     labels: Vec<Color>,
     /// Each button's padding beside its label, start and end, left first.
@@ -68,7 +68,11 @@ fn long_press_middle(t: &mut Tester) {
 
 /// The toolbar a long press on a word shows on `platform` under `theme`, in an
 /// app laid out in `direction`.
-fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPlatform) -> Drawn {
+fn toolbar_under(
+    theme: ThemeData,
+    direction: TextDirection,
+    platform: TargetPlatform,
+) -> ToolbarShapes {
     let mut t = Tester::mount_in(
         MaterialApp::new(Center::new().child(SelectionArea::new(Text::new("alpha beta gamma"))))
             .theme(theme)
@@ -138,7 +142,7 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
         .map(|(_, start, end)| (start, end))
         .collect::<Vec<(f64, f64)>>();
     t.finish();
-    Drawn {
+    ToolbarShapes {
         card,
         labels,
         paddings,

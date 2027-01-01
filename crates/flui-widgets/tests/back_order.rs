@@ -66,7 +66,7 @@ type Captured<R> = Rc<RefCell<Option<RouterHandle<R>>>>;
 
 /// What the pages of the application saw, and how they are built.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     router: Captured<AppRoute>,
     /// The innermost page built last.
     page: RefCell<Option<PageHandle>>,
@@ -78,7 +78,7 @@ struct Seen {
     refuses: bool,
 }
 
-impl Seen {
+impl PageLog {
     /// The paths on the stack, then the depth of each inner Router.
     fn state(&self) -> String {
         let router = self.router.borrow();
@@ -118,7 +118,7 @@ fn steps(captured: &Captured<StepRoute>) -> BoxedView {
     SizedBox::new(100.0, 100.0).child(router).boxed()
 }
 
-fn panes(seen: &Rc<Seen>) -> BoxedView {
+fn panes(seen: &Rc<PageLog>) -> BoxedView {
     let seen = Rc::clone(seen);
     Outlet::new(move |_: &PaneRoute, ctx: &dyn BuildContext| {
         *seen.page.borrow_mut() = PageHandle::of(ctx);
@@ -127,7 +127,7 @@ fn panes(seen: &Rc<Seen>) -> BoxedView {
     .boxed()
 }
 
-fn application(seen: &Rc<Seen>, stack: &[&str]) -> WidgetsApp {
+fn application(seen: &Rc<PageLog>, stack: &[&str]) -> WidgetsApp {
     let seen = Rc::clone(seen);
     let stack = stack.iter().map(|it| at(it)).collect();
     let page = move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -183,16 +183,16 @@ struct Case {
     name: &'static str,
     stack: &'static [&'static str],
     /// What is done before the first Back.
-    then: fn(&Seen),
-    seen: fn() -> Seen,
+    then: fn(&PageLog),
+    seen: fn() -> PageLog,
     /// The state after each Back in turn.
     leaves: &'static [&'static str],
 }
 
-fn with_steps(count: usize) -> Seen {
-    Seen {
+fn with_steps(count: usize) -> PageLog {
+    PageLog {
         steps: (0..count).map(|_| Captured::default()).collect(),
-        ..Seen::default()
+        ..PageLog::default()
     }
 }
 
@@ -201,7 +201,7 @@ const CASES: [Case; 8] = [
         name: "two levels",
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
-        seen: Seen::default,
+        seen: PageLog::default,
         leaves: &["/ /settings []", "/ []"],
     },
     Case {
@@ -213,7 +213,7 @@ const CASES: [Case; 8] = [
                 router.push(at(location)).expect("a push");
             }
         },
-        seen: Seen::default,
+        seen: PageLog::default,
         leaves: &["/ /tabs/search []", "/ []"],
     },
     Case {
@@ -224,16 +224,16 @@ const CASES: [Case; 8] = [
             let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(10.0, 10.0).boxed());
             drop(page.push_popup(popup).expect("a popup"));
         },
-        seen: Seen::default,
+        seen: PageLog::default,
         leaves: &["/ /settings /settings/more []", "/ /settings []", "/ []"],
     },
     Case {
         name: "a shell that refuses",
         stack: &["/", "/settings", "/settings/more"],
         then: |_| {},
-        seen: || Seen {
+        seen: || PageLog {
             refuses: true,
-            ..Seen::default()
+            ..PageLog::default()
         },
         leaves: &["/ /settings []", "/ /settings []"],
     },
@@ -264,7 +264,7 @@ const CASES: [Case; 8] = [
         name: "a hidden Router",
         stack: &["/", "/flow"],
         then: |_| {},
-        seen: || Seen {
+        seen: || PageLog {
             hidden: true,
             ..with_steps(1)
         },
@@ -357,13 +357,13 @@ fn handles_back_while_a_sibling_local_router_can_pop() {
 
 /// Its child, under a global key.
 #[derive(Clone, StatelessView)]
-struct Kept {
+struct KeyedChild {
     #[view(key)]
     key: flui_view::GlobalKey<()>,
     child: BoxedView,
 }
 
-impl StatelessView for Kept {
+impl StatelessView for KeyedChild {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }
@@ -388,7 +388,7 @@ fn a_router_moved_out_of_a_page_takes_no_back_until_it_returns() {
             AnimatedBuilder::new(toggle, move || {
                 if outside.get() == here {
                     let (key, child) = (key.clone(), steps(&captured));
-                    Kept { key, child }.boxed()
+                    KeyedChild { key, child }.boxed()
                 } else {
                     SizedBox::new(10.0, 10.0).boxed()
                 }

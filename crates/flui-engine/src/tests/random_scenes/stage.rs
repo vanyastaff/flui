@@ -71,11 +71,11 @@ pub(super) struct Stage {
     contents: Contents,
     /// The commands of each ink shown, beside the description they were recorded from.
     chunks: BTreeMap<usize, (String, Arc<Chunk>)>,
-    nodes: BTreeMap<usize, Shown>,
+    nodes: BTreeMap<usize, PublishedNode>,
 }
 
 /// A node of the scene as it was published last.
-struct Shown {
+struct PublishedNode {
     node: SceneNodeId,
     content: String,
     at: (f64, f64),
@@ -87,7 +87,7 @@ const ROOT: usize = 0;
 impl Stage {
     pub(super) fn new(renderer: &HeadlessRenderer, contents: &Contents) -> Self {
         let owner = SceneOwner::new();
-        let root = Shown {
+        let root = PublishedNode {
             node: owner.current().root(),
             content: String::new(),
             at: (0.0, 0.0),
@@ -148,7 +148,7 @@ struct Publisher<'a, 'owner> {
     writer: &'a mut SceneWriter<'owner>,
     contents: &'a Contents,
     chunks: &'a mut BTreeMap<usize, (String, Arc<Chunk>)>,
-    nodes: &'a mut BTreeMap<usize, Shown>,
+    nodes: &'a mut BTreeMap<usize, PublishedNode>,
     seen: &'a mut BTreeSet<usize>,
 }
 
@@ -208,7 +208,7 @@ impl Publisher<'_, '_> {
                 Kind::Node { at, items } => {
                     write!(told, "{};", item.id).expect("a string takes it");
                     let writer = &mut *self.writer;
-                    let shown = self.nodes.entry(item.id).or_insert_with(|| Shown {
+                    let shown = self.nodes.entry(item.id).or_insert_with(|| PublishedNode {
                         node: writer.mint_node(),
                         content: "not published".to_owned(),
                         at: (f64::NAN, f64::NAN),

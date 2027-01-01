@@ -36,11 +36,11 @@ struct Ink {
     /// What it answers when asked whether it draws something else.
     differs: bool,
     /// The question that panics.
-    fails: Option<Asked>,
+    fails: Option<DrawingQuestion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked {
+enum DrawingQuestion {
     Comparison,
     Listenable,
     Settled,
@@ -57,14 +57,14 @@ impl Ink {
         }
     }
 
-    fn failing(self, asked: Asked) -> Self {
+    fn failing(self, asked: DrawingQuestion) -> Self {
         Self {
             fails: Some(asked),
             ..self
         }
     }
 
-    fn asked(&self, what: Asked) {
+    fn asked(&self, what: DrawingQuestion) {
         assert!(self.fails != Some(what), "the painter fails: {what:?}");
     }
 }
@@ -81,7 +81,7 @@ impl CustomPainter for Ink {
     }
 
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
-        self.asked(Asked::Comparison);
+        self.asked(DrawingQuestion::Comparison);
         self.differs
     }
 
@@ -90,12 +90,12 @@ impl CustomPainter for Ink {
     }
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        self.asked(Asked::Listenable);
+        self.asked(DrawingQuestion::Listenable);
         Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
     }
 
     fn motion_settled(&self, _at: TrackTime) {
-        self.asked(Asked::Settled);
+        self.asked(DrawingQuestion::Settled);
     }
 }
 
@@ -231,14 +231,14 @@ fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter() {
         assert!(outcome.is_err(), "the panic is the caller's");
     };
 
-    let refused = Ink::new(Color::GREEN).failing(Asked::Comparison);
+    let refused = Ink::new(Color::GREEN).failing(DrawingQuestion::Comparison);
     fail(&mut run, &refused);
     assert_eq!((shown.source.len(), refused.source.len()), (1, 0));
     shown.source.notify_listeners();
     assert!(run.pump().painted);
     assert_eq!(fills(&run), [INK, CHILD]);
 
-    let deaf = Ink::new(Color::GREEN).failing(Asked::Listenable);
+    let deaf = Ink::new(Color::GREEN).failing(DrawingQuestion::Listenable);
     fail(&mut run, &deaf);
     assert_eq!((shown.source.len(), deaf.source.len()), (0, 0));
     assert!(run.pump().painted, "the mark outlives the unwind");
@@ -269,7 +269,7 @@ fn harness_interactive_draws_a_track_until_it_rests() {
     let end = start.saturating_add(whole);
     let tints = |run: &FrameRun| tints_at(run.layer_tree().expect("a painted frame"), start).len();
 
-    for fails in [None, Some(Asked::Settled)] {
+    for fails in [None, Some(DrawingQuestion::Settled)] {
         let ink = Ink {
             track: Some(dims.clone()),
             fails,

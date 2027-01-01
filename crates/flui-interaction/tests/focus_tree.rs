@@ -529,9 +529,9 @@ fn orphan_marker_restores_enclosing_scope_history_when_scope_detached() {
 }
 
 /// Runs the closure for either question, an arrow's for the rectangle and Tab's for the place.
-struct Placed<F>(F);
+struct HookedPolicy<F>(F);
 
-impl<F: Fn() -> Option<Rect<f64>>> FocusPosition for Placed<F> {
+impl<F: Fn() -> Option<Rect<f64>>> FocusPosition for HookedPolicy<F> {
     fn rect(&self) -> Option<Rect<f64>> {
         (self.0)()
     }
@@ -554,7 +554,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
 
         let should_panic = Rc::new(Cell::new(false));
         let panic_cb = Rc::clone(&should_panic);
-        let _position = node_a.register_position(Rc::new(Placed(move || {
+        let _position = node_a.register_position(Rc::new(HookedPolicy(move || {
             assert!(!panic_cb.get(), "position-panic");
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
         })));
@@ -686,7 +686,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let node_b = FocusNode::with_debug_label("node_b");
         let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
         let att_b = manager.root_scope().attach_node(&node_b).expect("b");
-        let _rect = node_a.register_position(Rc::new(Placed(|| panic!("order-first"))));
+        let _rect = node_a.register_position(Rc::new(HookedPolicy(|| panic!("order-first"))));
         let _sub = manager.listen(|prev, next| {
             assert!(!(prev.is_some() && next.is_none()), "fallback-second");
         });
@@ -758,7 +758,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let att_g = manager.root_scope().attach_node(&gone).expect("g");
         let rect_calls = Rc::new(Cell::new(0_u32));
         let rect_cb = Rc::clone(&rect_calls);
-        let _rect = sibling.register_position(Rc::new(Placed(move || {
+        let _rect = sibling.register_position(Rc::new(HookedPolicy(move || {
             rect_cb.set(rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
         })));
@@ -793,7 +793,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let _att_s = manager.root_scope().attach_node(&sibling).expect("s");
         let att_g = manager.root_scope().attach_node(&gone).expect("g");
         let mgr_cb = Rc::clone(&manager);
-        let _rect = sibling.register_position(Rc::new(Placed(move || {
+        let _rect = sibling.register_position(Rc::new(HookedPolicy(move || {
             withdraw_focus(&mgr_cb);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
         })));
@@ -1281,7 +1281,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             .expect("other");
         let other_rect_calls = Rc::new(Cell::new(0_u32));
         let other_rect_cb = Rc::clone(&other_rect_calls);
-        let _reg = other_node.register_position(Rc::new(Placed(move || {
+        let _reg = other_node.register_position(Rc::new(HookedPolicy(move || {
             other_rect_cb.set(other_rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
         })));
@@ -1309,7 +1309,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
         // Withdrawn manager returns false without running positions on attached children.
         let b1_rect_calls = Rc::new(Cell::new(0_u32));
         let b1_rect_cb = Rc::clone(&b1_rect_calls);
-        let _reg_b1 = b1.register_position(Rc::new(Placed(move || {
+        let _reg_b1 = b1.register_position(Rc::new(HookedPolicy(move || {
             b1_rect_cb.set(b1_rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 20.0, 10.0, 10.0))
         })));
@@ -1404,7 +1404,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
 
         let rect_calls = Rc::new(Cell::new(0_u32));
         let rect_cb = Rc::clone(&rect_calls);
-        let _rect = c.register_position(Rc::new(Placed(move || {
+        let _rect = c.register_position(Rc::new(HookedPolicy(move || {
             rect_cb.set(rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
         })));
@@ -1446,7 +1446,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             let _att_keep = manager.root_scope().attach_node(&keep).expect("keep");
             let rect_calls = Rc::new(Cell::new(0_u32));
             let rect_cb = Rc::clone(&rect_calls);
-            let _rect = keep.register_position(Rc::new(Placed(move || {
+            let _rect = keep.register_position(Rc::new(HookedPolicy(move || {
                 rect_cb.set(rect_cb.get() + 1);
                 Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
             })));

@@ -823,7 +823,7 @@ fn serve(
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
     let mut admitted: Option<ClientRole> = None;
-    let mut held = Held::default();
+    let mut held = WithheldReply::default();
     let greeted = match hello {
         ServerLine::Hello { hello } => Some(hello.epoch),
         _ => None,
@@ -966,9 +966,9 @@ fn queued(id: &RequestId) -> ServerLine<Value> {
 
 /// The request a stand-in holds until its client withdraws it, and the error it then answers.
 #[derive(Default)]
-struct Held(Option<(RequestId, ErrorObject)>);
+struct WithheldReply(Option<(RequestId, ErrorObject)>);
 
-impl Held {
+impl WithheldReply {
     fn hold(&mut self, id: RequestId, error: ErrorObject) {
         self.0 = Some((id, error));
     }

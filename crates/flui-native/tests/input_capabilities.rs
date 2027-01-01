@@ -28,7 +28,7 @@ const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
 
 /// What a handler heard, in a comparable shape.
 #[derive(Debug, Clone, PartialEq)]
-enum Seen {
+enum HandlerEvent {
     Capabilities(PointerKindSet),
     Added,
     Removed,
@@ -37,14 +37,16 @@ enum Seen {
     Key,
 }
 
-fn seen(input: &PlatformInput) -> Seen {
+fn seen(input: &PlatformInput) -> HandlerEvent {
     match input {
-        PlatformInput::Capabilities(capabilities) => Seen::Capabilities(capabilities.present()),
-        PlatformInput::Pointer(PointerEvent::DeviceAdded(_)) => Seen::Added,
-        PlatformInput::Pointer(PointerEvent::DeviceRemoved(_)) => Seen::Removed,
-        PlatformInput::Pointer(PointerEvent::Down(_)) => Seen::Down,
-        PlatformInput::Ime(_) => Seen::Ime,
-        PlatformInput::Keyboard(_) => Seen::Key,
+        PlatformInput::Capabilities(capabilities) => {
+            HandlerEvent::Capabilities(capabilities.present())
+        }
+        PlatformInput::Pointer(PointerEvent::DeviceAdded(_)) => HandlerEvent::Added,
+        PlatformInput::Pointer(PointerEvent::DeviceRemoved(_)) => HandlerEvent::Removed,
+        PlatformInput::Pointer(PointerEvent::Down(_)) => HandlerEvent::Down,
+        PlatformInput::Ime(_) => HandlerEvent::Ime,
+        PlatformInput::Keyboard(_) => HandlerEvent::Key,
         other => panic!("unexpected input {other:?}"),
     }
 }
@@ -92,7 +94,7 @@ fn mock(window: &Rc<dyn HostWindow>) -> &HeadlessHostWindow {
 }
 
 /// Every input `handler` heard, in a comparable shape.
-fn heard(handler: &RecordingWindowHandler) -> Vec<Seen> {
+fn heard(handler: &RecordingWindowHandler) -> Vec<HandlerEvent> {
     handler.inputs().iter().map(seen).collect()
 }
 
@@ -135,14 +137,17 @@ fn the_first_event_after_open_reaches_the_handler() {
     let window = session.open(&handler);
     assert_eq!(
         heard(&handler),
-        [Seen::Capabilities(PointerKindSet::empty())],
+        [HandlerEvent::Capabilities(PointerKindSet::empty())],
         "the snapshot arrived with the open"
     );
     let answer = mock(&window).inject_event(ime());
     assert!(!answer.is_deferred(), "the input was delivered, not held");
     assert_eq!(
         heard(&handler),
-        [Seen::Capabilities(PointerKindSet::empty()), Seen::Ime]
+        [
+            HandlerEvent::Capabilities(PointerKindSet::empty()),
+            HandlerEvent::Ime
+        ]
     );
 }
 
@@ -169,12 +174,12 @@ fn input_capabilities_report_implemented_and_present_separately() {
     assert_eq!(
         heard(&handler),
         [
-            Seen::Capabilities(PointerKindSet::empty()),
-            Seen::Added,
-            Seen::Capabilities(PointerKindSet::PEN),
-            Seen::Down,
-            Seen::Removed,
-            Seen::Capabilities(PointerKindSet::empty()),
+            HandlerEvent::Capabilities(PointerKindSet::empty()),
+            HandlerEvent::Added,
+            HandlerEvent::Capabilities(PointerKindSet::PEN),
+            HandlerEvent::Down,
+            HandlerEvent::Removed,
+            HandlerEvent::Capabilities(PointerKindSet::empty()),
         ]
     );
 }
@@ -192,11 +197,11 @@ fn capability_change_is_ordered_with_input() {
     assert_eq!(
         heard(&handler),
         [
-            Seen::Capabilities(PointerKindSet::empty()),
-            Seen::Ime,
-            Seen::Added,
-            Seen::Capabilities(PointerKindSet::PEN),
-            Seen::Down,
+            HandlerEvent::Capabilities(PointerKindSet::empty()),
+            HandlerEvent::Ime,
+            HandlerEvent::Added,
+            HandlerEvent::Capabilities(PointerKindSet::PEN),
+            HandlerEvent::Down,
         ]
     );
 }
@@ -213,7 +218,10 @@ fn devices_attached_before_the_window_opens_are_in_the_initial_snapshot() {
     let session = session(platform);
     let handler = RecordingWindowHandler::new();
     let _window = session.open(&handler);
-    assert_eq!(heard(&handler), [Seen::Capabilities(PointerKindSet::TOUCH)]);
+    assert_eq!(
+        heard(&handler),
+        [HandlerEvent::Capabilities(PointerKindSet::TOUCH)]
+    );
 }
 
 /// The availability a backend states is what the snapshot carries.
@@ -258,7 +266,7 @@ fn a_panic_on_the_snapshot_is_resumed() {
     );
     assert_eq!(
         heard(&handler),
-        [Seen::Capabilities(PointerKindSet::empty())]
+        [HandlerEvent::Capabilities(PointerKindSet::empty())]
     );
 }
 
@@ -278,7 +286,7 @@ fn a_native_event_during_a_callback_is_queued_not_dropped() {
     handler.react_to_input(move |input| {
         let kind = seen(&input);
         sink.lock().push(format!("enter {kind:?}"));
-        if kind == Seen::Down
+        if kind == HandlerEvent::Down
             && let Some(window) = reentry.upgrade()
         {
             *answer.lock() = Some(mock(&window).inject_event(ime()));
@@ -314,7 +322,7 @@ fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
     handler.react_to_input(move |input| {
         let kind = seen(&input);
         sink.lock().push(kind.clone());
-        if kind == Seen::Down
+        if kind == HandlerEvent::Down
             && let Some(window) = reentry.upgrade()
         {
             *answered.lock() = Some(mock(&window).inject_event(key_at(20)));
@@ -330,7 +338,7 @@ fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
     );
     assert_eq!(
         *log.lock(),
-        [Seen::Down, Seen::Key],
+        [HandlerEvent::Down, HandlerEvent::Key],
         "the key is delivered once, after the method"
     );
 }
@@ -367,11 +375,11 @@ fn input_raised_from_input_is_delivered_after_it() {
     assert_eq!(
         heard(&handler),
         [
-            Seen::Capabilities(PointerKindSet::empty()),
-            Seen::Ime,
-            Seen::Ime,
-            Seen::Ime,
-            Seen::Ime,
+            HandlerEvent::Capabilities(PointerKindSet::empty()),
+            HandlerEvent::Ime,
+            HandlerEvent::Ime,
+            HandlerEvent::Ime,
+            HandlerEvent::Ime,
         ]
     );
 }

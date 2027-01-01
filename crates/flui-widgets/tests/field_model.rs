@@ -199,17 +199,17 @@ impl Doc {
     }
 
     /// What a session of the store reads.
-    fn seen(session: &dyn TextStoreRead) -> Seen {
+    fn seen(session: &dyn TextStoreRead) -> FieldSnapshot {
         let whole = Utf16Range::try_new(Utf16Offset::new(0), session.document_len());
-        Seen {
+        FieldSnapshot {
             text: session.text(whole.expect("ordered")),
             selection: session.selection(),
             composed: session.composition().map(|it| it.range),
         }
     }
 
-    fn shown(&self) -> Seen {
-        Seen {
+    fn shown(&self) -> FieldSnapshot {
+        FieldSnapshot {
             text: Ok(self.string()),
             selection: Selection {
                 anchor: self.units(self.anchor),
@@ -221,7 +221,7 @@ impl Doc {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen {
+struct FieldSnapshot {
     text: Result<String, TextStoreError>,
     selection: Selection,
     composed: Option<Utf16Range>,
@@ -230,12 +230,12 @@ struct Seen {
 /// The input method's own copy of the document.
 struct InputMethod {
     store: Weak<dyn TextStore>,
-    copy: RefCell<Seen>,
+    copy: RefCell<FieldSnapshot>,
     told: Cell<usize>,
 }
 
 impl InputMethod {
-    fn read(&self) -> Seen {
+    fn read(&self) -> FieldSnapshot {
         let store = self.store.upgrade().expect("the store tells its observer");
         store
             .read_now(Doc::seen)

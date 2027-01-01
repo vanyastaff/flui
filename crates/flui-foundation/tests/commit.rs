@@ -276,12 +276,12 @@ fn an_obligation_is_owed_until_discharged() {
 }
 
 /// Which request an answer belongs to.
-struct Read;
+struct ReadRequest;
 
 /// An answer is accepted only for the current ticket, once.
 #[test]
 fn a_ticket_matches_one_answer_to_its_request() {
-    let source = TicketSource::<Read>::new();
+    let source = TicketSource::<ReadRequest>::new();
     let older = source.issue().expect("a fresh source issues");
     let newer = source.issue().expect("a fresh source issues");
     assert!(newer > older, "a later ticket orders after an earlier one");
@@ -305,7 +305,7 @@ fn a_ticket_matches_one_answer_to_its_request() {
 /// An exhausted source refuses permanently and keeps the current ticket.
 #[test]
 fn an_exhausted_ticket_source_refuses() {
-    let source = TicketSource::<Read>::starting_after(u64::MAX - 1);
+    let source = TicketSource::<ReadRequest>::starting_after(u64::MAX - 1);
     let last = source.issue().expect("the last ticket is issued");
     assert_eq!(source.issue(), Err(IdExhausted));
     assert_eq!(source.issue(), Err(IdExhausted), "the refusal is permanent");

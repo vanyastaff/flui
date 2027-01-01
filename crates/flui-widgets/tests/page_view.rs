@@ -207,7 +207,7 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
 
     use flui_widgets::{NestedScroll, ScrollCause, ScrollEndReason};
 
-    use crate::nested_scroll::{Probe, Seen};
+    use crate::nested_scroll::{Probe, ScrollEvent};
 
     for device in [PointerDevice::Touch, PointerDevice::Pen] {
         let controller = PageController::new();
@@ -219,7 +219,7 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
         {
             let (released_at, controller) = (Rc::clone(&released_at), controller.clone());
             probe.set_observe(move |seen| {
-                if matches!(seen, Seen::Released(_)) {
+                if matches!(seen, ScrollEvent::Released(_)) {
                     released_at.set(controller.position().extents_snapshot().pixels);
                 }
             });
@@ -253,12 +253,12 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
         let seen = probe.seen();
         let lift = seen
             .iter()
-            .position(|seen| matches!(seen, Seen::Released(_)))
+            .position(|seen| matches!(seen, ScrollEvent::Released(_)))
             .expect("the contact was released");
         let settle_steps: Vec<_> = seen[lift..]
             .iter()
             .filter_map(|seen| match seen {
-                Seen::Pre(step) => Some(*step),
+                ScrollEvent::Pre(step) => Some(*step),
                 _ => None,
             })
             .collect();

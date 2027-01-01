@@ -231,7 +231,7 @@ pub(crate) fn raw_button_activates_from_the_keyboard() {
 
 /// The same button made two ways, so one test body compares them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Made {
+enum ButtonKind {
     /// [`RawButton`].
     Raw,
     /// The public wrappers a button is composed from by hand.
@@ -325,16 +325,16 @@ impl StatelessView for WrapperButton {
 }
 
 /// A button over `child`, made as `made` says; `on_pressed` absent disables it.
-fn button(made: Made, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
+fn button(made: ButtonKind, on_pressed: Option<OnPress>, child: impl IntoView) -> BoxedView {
     match made {
-        Made::Raw => {
+        ButtonKind::Raw => {
             let button = RawButton::new(child);
             match on_pressed {
                 Some(on_pressed) => button.on_pressed(move |ctx| on_pressed(ctx)).boxed(),
                 None => button.boxed(),
             }
         }
-        Made::Wrappers => WrapperButton {
+        ButtonKind::Wrappers => WrapperButton {
             on_pressed,
             child: child.into_view().boxed(),
         }
@@ -367,7 +367,7 @@ fn logging(log: &PressLog, name: &'static str) -> OnPress {
 pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: Made| {
+            let tree = |made: ButtonKind| {
                 let log = PressLog::default();
                 let on_pressed = enabled.then(|| logging(&log, "press"));
                 let mut app = loosely(
@@ -396,7 +396,7 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
                 app.finish();
                 outcome
             };
-            let (raw, wrappers) = (tree(Made::Raw), tree(Made::Wrappers));
+            let (raw, wrappers) = (tree(ButtonKind::Raw), tree(ButtonKind::Wrappers));
             assert!(
                 raw.contains("Button"),
                 "the tree describes a button:\n{raw}"
@@ -449,7 +449,7 @@ fn contact(app: &mut Tester, contact: Contact, x: f64, y: f64) {
 
 /// A button at the top of a vertical scrollable, over content taller than
 /// the viewport.
-fn scrollable_scene(made: Made, log: &PressLog) -> flui_widgets::SizedBox {
+fn scrollable_scene(made: ButtonKind, log: &PressLog) -> flui_widgets::SizedBox {
     use flui_widgets::{SingleChildScrollView, SizedBox};
 
     SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(Column::new((
@@ -482,7 +482,7 @@ fn outcome(app: &mut Tester, log: &PressLog) -> (Vec<&'static str>, String) {
 #[test]
 pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
-        let run = |made: Made| {
+        let run = |made: ButtonKind| {
             let log = PressLog::default();
             let mut app = loosely(scrollable_scene(made, &log), 400.0);
             let before = outcome(&mut app, &log).1;
@@ -492,7 +492,7 @@ pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
             app.finish();
             outcome
         };
-        let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
+        let (raw, wrappers) = (run(ButtonKind::Raw), run(ButtonKind::Wrappers));
         assert_eq!(raw, wrappers, "{made_contact:?}");
         match made_contact {
             Contact::Tap => assert_eq!(raw, (vec!["press"], false)),
@@ -519,7 +519,7 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
 
     for made_contact in CONTACTS {
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let run = |made: Made| {
+            let run = |made: ButtonKind| {
                 let log = PressLog::default();
                 let inner = button(
                     made,
@@ -538,7 +538,7 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
                 app.finish();
                 outcome
             };
-            let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
+            let (raw, wrappers) = (run(ButtonKind::Raw), run(ButtonKind::Wrappers));
             assert_eq!(raw, wrappers, "{made_contact:?} over the {place} button");
             if matches!(made_contact, Contact::Tap) {
                 assert_eq!(raw, [place], "a tap presses the button under it");
@@ -582,7 +582,7 @@ impl ViewState<Switched> for SwitchedState {
     fn build(&self, view: &Switched, ctx: &dyn BuildContext) -> impl IntoView {
         let on_pressed = self.enabled.get(ctx).then(|| logging(&view.log, "press"));
         Actions::new(button(
-            Made::Raw,
+            ButtonKind::Raw,
             on_pressed,
             flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
         ))
@@ -720,7 +720,7 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
         crate::gesture_settings::SettingsScope::new(
             settings,
             button(
-                Made::Raw,
+                ButtonKind::Raw,
                 Some(logging(&view.log, "press")),
                 flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
             ),
@@ -826,7 +826,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
         };
         Shortcuts::new(
             Actions::new(button(
-                Made::Raw,
+                ButtonKind::Raw,
                 Some(logging(&view.log, "press")),
                 flui_widgets::SizedBox::new(120.0, 60.0).child(Text::new("Press")),
             ))

@@ -12,7 +12,7 @@
 //!
 //! It runs on a thread of its own. A test connects the host to
 //! [`ScriptedCompositor::socket`] (`WaylandPlatform::try_new_at`), plays it
-//! [`Step`]s, and reads back what the host asked of it ([`Heard`]). Steps are
+//! [`Step`]s, and reads back what the host asked of it ([`ClientActivity`]). Steps are
 //! carried out in the order played, at the compositor's next turn, which comes
 //! as soon as they are played.
 //!
@@ -133,7 +133,7 @@ mod text_input;
 pub use popup::{AskedPlace, AskedPopup, Ended};
 use popup::{Place, Popup, Region};
 use screen::{Commit, Screen};
-pub use screen::{Refreshes, Shown};
+pub use screen::{DisplayedBuffer, Refreshes};
 
 /// A state a toplevel configure names (`xdg_toplevel.state`). The kit's own
 /// type, so a test names no type of the Wayland protocol crate (ADR-0089).
@@ -356,7 +356,7 @@ impl Offer {
 
     /// Show the toplevel on a screen that refreshes, and offer `wp_presentation`, which says
     /// when: a commit's frame callback is answered as the screen takes it, a commit that
-    /// another replaced before that is never seen, and [`Heard::shown`] lists those that were.
+    /// another replaced before that is never seen, and [`ClientActivity::shown`] lists those that were.
     /// Without it every callback is answered at once.
     #[must_use]
     pub fn refreshes(mut self, refreshes: Refreshes) -> Self {
@@ -372,7 +372,7 @@ impl Offer {
     }
 
     /// Offer `zxdg_exporter_v2` (`xdg-foreign`): each export is handed the
-    /// handle `flui-export-<n>`, counting from 1, and [`Heard::exported`]
+    /// handle `flui-export-<n>`, counting from 1, and [`ClientActivity::exported`]
     /// lists those still alive.
     #[must_use]
     pub fn exporter(mut self) -> Self {
@@ -389,7 +389,7 @@ impl Offer {
     }
 
     /// Offer `xdg_activation_v1`: every token is granted, and
-    /// [`Heard::activations`] says what each one handed back named.
+    /// [`ClientActivity::activations`] says what each one handed back named.
     #[must_use]
     pub fn activation(mut self) -> Self {
         self.activation = true;
@@ -398,7 +398,7 @@ impl Offer {
 
     /// Offer `xdg_toplevel_icon_manager_v1`, which prefers icons of these
     /// `sizes`, in logical pixels, or none in particular;
-    /// [`Heard::icon`] is what a toplevel shows.
+    /// [`ClientActivity::icon`] is what a toplevel shows.
     #[must_use]
     pub fn toplevel_icons(mut self, sizes: impl IntoIterator<Item = i32>) -> Self {
         self.icon_sizes = Some(sizes.into_iter().collect());
@@ -412,21 +412,21 @@ impl Offer {
         self
     }
 
-    /// Offer `zwp_text_input_manager_v3`: [`Heard::carets`] is where its client's carets are.
+    /// Offer `zwp_text_input_manager_v3`: [`ClientActivity::carets`] is where its client's carets are.
     #[must_use]
     pub fn text_input(mut self) -> Self {
         self.text_input = true;
         self
     }
 
-    /// Offer `xdg_system_bell_v1`: [`Heard::bells`] counts its rings.
+    /// Offer `xdg_system_bell_v1`: [`ClientActivity::bells`] counts its rings.
     #[must_use]
     pub fn bell(mut self) -> Self {
         self.bell = true;
         self
     }
 
-    /// Offer `zwp_idle_inhibit_manager_v1`: [`Heard::inhibitors`] counts what
+    /// Offer `zwp_idle_inhibit_manager_v1`: [`ClientActivity::inhibitors`] counts what
     /// keeps the toplevel's output from idling.
     #[must_use]
     pub fn idle_inhibit(mut self) -> Self {
@@ -776,7 +776,7 @@ pub struct AskedToplevel {
 /// What the compositor heard from its client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Heard {
+pub struct ClientActivity {
     /// How many connections are open now: the host's own, and its display
     /// source's while that one is open (a first read of the outputs closes
     /// again once it has them).
@@ -852,17 +852,17 @@ pub struct Heard {
     pub carets: Vec<(i32, i32)>,
     /// The toplevel's buffers a screen that refreshes showed, in order
     /// ([`Offer::refreshes`]).
-    pub shown: Vec<Shown>,
+    pub shown: Vec<DisplayedBuffer>,
 }
 
 /// What the test thread and the compositor's thread share.
 #[derive(Debug, Default)]
 struct Shared {
-    heard: CrossThreadMutex<Heard>,
+    heard: CrossThreadMutex<ClientActivity>,
 }
 
 impl Shared {
-    fn note(&self, change: impl FnOnce(&mut Heard)) {
+    fn note(&self, change: impl FnOnce(&mut ClientActivity)) {
         change(&mut self.heard.lock());
     }
 }
@@ -937,7 +937,7 @@ impl ScriptedCompositor {
 
     /// What the compositor has heard so far.
     #[must_use]
-    pub fn heard(&self) -> Heard {
+    pub fn heard(&self) -> ClientActivity {
         self.shared.heard.lock().clone()
     }
 

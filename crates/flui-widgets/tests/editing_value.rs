@@ -205,9 +205,9 @@ struct Field {
     platform: Rc<RefCell<Vec<TextChange>>>,
 }
 
-struct Heard(Rc<RefCell<Vec<TextChange>>>);
+struct ChangeLog(Rc<RefCell<Vec<TextChange>>>);
 
-impl TextStoreObserver for Heard {
+impl TextStoreObserver for ChangeLog {
     fn text_changed(&self, change: TextChange) {
         self.0.borrow_mut().push(change);
     }
@@ -245,7 +245,7 @@ impl Field {
             changed,
             platform: Rc::default(),
         };
-        let observer = Heard(Rc::clone(&field.platform));
+        let observer = ChangeLog(Rc::clone(&field.platform));
         field.store().set_observer(Some(Rc::new(observer)));
         field
     }

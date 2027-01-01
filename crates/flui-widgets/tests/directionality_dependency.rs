@@ -578,15 +578,15 @@ fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
 /// A view that is equal to every other of its type, so that a rebuild above it stops at it and
 /// what is under it changes by its own dependencies alone.
 #[derive(Clone, StatelessView)]
-struct Held(BoxedView);
+struct RebuildBarrier(BoxedView);
 
-impl PartialEq for Held {
+impl PartialEq for RebuildBarrier {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
-impl StatelessView for Held {
+impl StatelessView for RebuildBarrier {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.0.clone()
     }
@@ -650,7 +650,10 @@ fn an_image_and_a_container_align_by_the_direction() {
         // A mounted one moves with the direction by itself, under a view no rebuild passes.
         let page = |direction| {
             let page = Constrain::tight(Size::new(100.0, 40.0));
-            page.child(Directionality::new(direction, Held(aligned(start()))))
+            page.child(Directionality::new(
+                direction,
+                RebuildBarrier(aligned(start())),
+            ))
         };
         let mut t = Tester::mount(page(TextDirection::Ltr));
         t.pump();

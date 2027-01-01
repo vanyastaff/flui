@@ -161,7 +161,7 @@ mod tests {
 
     /// What a window is told of its frames, in milliseconds.
     #[derive(Clone, Copy, Debug)]
-    enum Told {
+    enum FrameReading {
         /// A frame starts that was to at this time.
         Starts(u64),
         /// One starts whose time is not to be learned from, or a frame of an application
@@ -175,7 +175,7 @@ mod tests {
         /// The time the GPU took for it.
         Gpu(u64, u64),
     }
-    use Told::{Drawn, Gpu, HeldBack, Presents, Starts, StartsUnmeasured};
+    use FrameReading::{Drawn, Gpu, HeldBack, Presents, Starts, StartsUnmeasured};
 
     fn frame(epoch: u64) -> FrameStamp {
         let address = PresentationAddress {
@@ -197,7 +197,7 @@ mod tests {
     }
 
     /// The frames that `told` measures, as the number of the start and milliseconds.
-    fn measured(told: &[Told]) -> Vec<(u32, u64)> {
+    fn measured(told: &[FrameReading]) -> Vec<(u32, u64)> {
         let (mut times, origin) = (FrameTimes::default(), Instant::now());
         let at = |ms| origin + Duration::from_millis(ms);
         let mut started = 0;
@@ -257,7 +257,7 @@ mod tests {
     /// ```
     #[test]
     fn a_frame_takes_until_the_gpu_is_done_with_it() {
-        type Row<'a> = (&'a str, &'a [Told], &'a [(u32, u64)]);
+        type Row<'a> = (&'a str, &'a [FrameReading], &'a [(u32, u64)]);
         let rows: [Row<'_>; 11] = [
             (
                 "one",

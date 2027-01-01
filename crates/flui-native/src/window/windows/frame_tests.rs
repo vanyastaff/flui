@@ -53,9 +53,9 @@ const PROMPT: Duration = Duration::from_millis(500);
 
 /// How many frames a window drew, read from any thread.
 #[derive(Clone, Default)]
-struct Drawn(Arc<AtomicUsize>);
+struct FrameCounter(Arc<AtomicUsize>);
 
-impl Drawn {
+impl FrameCounter {
     fn count(&self) -> usize {
         self.0.load(Ordering::SeqCst)
     }
@@ -95,7 +95,7 @@ fn keep_on_top(window: &dyn HostWindow) {
 fn open(
     owner: &OwnerPlatform,
     title: &str,
-    drawn: &Drawn,
+    drawn: &FrameCounter,
     on_frame: impl Fn() + 'static,
 ) -> Rc<dyn HostWindow> {
     let handler = RecordingWindowHandler::new();
@@ -117,7 +117,7 @@ fn open(
 /// then do `after`. It asked for its first.
 fn open_presenting(
     owner: &OwnerPlatform,
-    drawn: &Drawn,
+    drawn: &FrameCounter,
     chain: &StandInChain,
     after: impl Fn(&dyn RedrawRequester) + 'static,
 ) -> Rc<dyn HostWindow> {
@@ -132,7 +132,7 @@ fn open_presenting(
 /// It asked for its first.
 fn open_drawing(
     owner: &OwnerPlatform,
-    drawn: &Drawn,
+    drawn: &FrameCounter,
     told: NewSwapChain,
     frame: impl Fn(&dyn SurfaceTarget, &dyn RedrawRequester) + 'static,
 ) -> Rc<dyn HostWindow> {
@@ -157,7 +157,11 @@ fn open_drawing(
 }
 
 /// A window that animates: each frame asks for the next one.
-fn open_animated(owner: &OwnerPlatform, drawn: &Drawn, chain: &StandInChain) -> Rc<dyn HostWindow> {
+fn open_animated(
+    owner: &OwnerPlatform,
+    drawn: &FrameCounter,
+    chain: &StandInChain,
+) -> Rc<dyn HostWindow> {
     open_presenting(owner, drawn, chain, RedrawRequester::request_redraw)
 }
 
@@ -206,7 +210,7 @@ fn run<T: Send + 'static>(
 /// ```
 #[test]
 fn a_frame_on_its_way_to_a_present_keeps_its_room() {
-    let (drawn, sent) = (Drawn::default(), Drawn::default());
+    let (drawn, sent) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     run(
         {
@@ -259,7 +263,7 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 /// ```
 #[test]
 fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
-    let (drawn, presented) = (Drawn::default(), Drawn::default());
+    let (drawn, presented) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     run(
         {
@@ -329,7 +333,7 @@ fn a_window_starts_its_frames_as_late_as_what_they_take_allows() {
 fn a_window_is_gone_with_its_loop() {
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
-    let drawn = Drawn::default();
+    let drawn = FrameCounter::default();
     let handle = Arc::new(AtomicUsize::new(0));
     run(
         {
@@ -355,7 +359,7 @@ fn a_window_is_gone_with_its_loop() {
 /// before taught it, and the refresh period of its display: a window without work of its own,
 /// whose GPU takes half a refresh for each frame where it is `timed`.
 fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
-    let (drawn, presented) = (Drawn::default(), Drawn::default());
+    let (drawn, presented) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
     // When the last frame began, which the window's thread says itself: this one may wake late.
     let begun = Arc::new(CrossThreadMutex::new(Instant::now()));
@@ -440,7 +444,7 @@ fn a_chains_own_statistics_tell_when_a_refresh_began() {
 
     run(
         |_, owner| {
-            let window = open(owner, "shown", &Drawn::default(), || {});
+            let window = open(owner, "shown", &FrameCounter::default(), || {});
             let (target, hwnd) = (window.surface_target(), hwnd_of(window.as_ref()));
             let told = || {
                 super::proc::with_window_context(hwnd, "a refresh", |context| {
@@ -492,7 +496,7 @@ fn a_chains_own_statistics_tell_when_a_refresh_began() {
 /// ```
 #[test]
 fn the_loop_holds_a_paint_back_for_its_swap_chain() {
-    let (drawn, others) = (Drawn::default(), Drawn::default());
+    let (drawn, others) = (FrameCounter::default(), FrameCounter::default());
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         {
@@ -554,7 +558,7 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
         "a request to close, sent",
         "the query of a deadline",
     ];
-    let (drawn, nested) = (Drawn::default(), Drawn::default());
+    let (drawn, nested) = (FrameCounter::default(), FrameCounter::default());
     let asked = Arc::new(AtomicUsize::new(0));
     let chain = StandInChain::new(FrameLatency::Low);
     // Counts the loop as it starts, and again once it drew the window.
@@ -689,7 +693,7 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
         unsafe { CallNextHookEx(None, code, removed, message) }
     }
 
-    let drawn = Drawn::default();
+    let drawn = FrameCounter::default();
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         move |_, owner| {
@@ -752,7 +756,10 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
 #[test]
 fn a_full_chain_leaves_another_loop_its_input() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let (drawn, chain) = (
+        FrameCounter::default(),
+        StandInChain::new(FrameLatency::Low),
+    );
     let handler = RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
@@ -811,7 +818,10 @@ fn a_full_chain_leaves_another_loop_its_input() {
 fn what_ends_without_a_present_ends_the_wait_for_its_room() {
     const FRAMES: usize = 10;
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let (drawn, chain) = (
+        FrameCounter::default(),
+        StandInChain::new(FrameLatency::Low),
+    );
     let handler = RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
@@ -874,7 +884,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
 #[test]
 fn a_deadline_is_met_after_the_present_before_it_left() {
     const LATER: Duration = Duration::from_millis(150);
-    let drawn = Drawn::default();
+    let drawn = FrameCounter::default();
     let chain = StandInChain::new(FrameLatency::Low);
     run(
         {
@@ -918,7 +928,7 @@ fn a_deadline_is_met_after_the_present_before_it_left() {
 /// ```
 #[test]
 fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
-    let drawn = Drawn::default();
+    let drawn = FrameCounter::default();
     let asked = Arc::new(AtomicUsize::new(0));
     let chain = StandInChain::new(FrameLatency::Low);
     run(
@@ -963,7 +973,10 @@ fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
 #[test]
 fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let (drawn, chain) = (
+        FrameCounter::default(),
+        StandInChain::new(FrameLatency::Low),
+    );
     let handler = RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
@@ -1458,7 +1471,7 @@ const SLICE: Duration = Duration::from_millis(50);
 struct ResizedWindow {
     shown: Rc<dyn HostWindow>,
     handler: Rc<RecordingWindowHandler>,
-    drawn: Drawn,
+    drawn: FrameCounter,
     chain: StandInChain,
     platform: WindowsPlatform,
 }
@@ -1466,7 +1479,10 @@ struct ResizedWindow {
 impl ResizedWindow {
     fn open() -> Self {
         let platform = WindowsPlatform::try_new().expect("native platform");
-        let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Balanced));
+        let (drawn, chain) = (
+            FrameCounter::default(),
+            StandInChain::new(FrameLatency::Balanced),
+        );
         let handler = RecordingWindowHandler::new();
         let shown = platform
             .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
@@ -1584,7 +1600,10 @@ impl ResizedWindow {
 #[test]
 fn a_minimized_window_waits_for_no_room() {
     let platform = WindowsPlatform::try_new().expect("native platform");
-    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let (drawn, chain) = (
+        FrameCounter::default(),
+        StandInChain::new(FrameLatency::Low),
+    );
     let handler = RecordingWindowHandler::new();
     let window = platform
         .open_window(WindowOptions::default(), Rc::clone(&handler) as _)

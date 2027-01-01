@@ -419,9 +419,9 @@ mod tests {
 
     /// A clipboard that holds a text, and panics when a write says so.
     #[derive(Default)]
-    struct Held(Option<Arc<str>>);
+    struct TextClipboard(Option<Arc<str>>);
 
-    impl ServedClipboard for Held {
+    impl ServedClipboard for TextClipboard {
         fn read_text(&mut self) -> ClipboardRead {
             Ok(self.0.clone())
         }
@@ -443,7 +443,11 @@ mod tests {
     }
 
     /// Serve what is in the queue as of `now`, as a clipboard's thread does.
-    fn serve(requests: &Receiver<QueuedRequest>, clipboard: &mut Held, now: Instant) -> usize {
+    fn serve(
+        requests: &Receiver<QueuedRequest>,
+        clipboard: &mut TextClipboard,
+        now: Instant,
+    ) -> usize {
         let served = Cell::new(0);
         while let Ok(request) = requests.try_recv() {
             let Some(((), turn)) = request.take_turn(now) else {
@@ -530,7 +534,7 @@ mod tests {
     fn a_full_queue_refuses_until_it_moves() {
         let owner = SettlingOwner::new();
         let (requests, taken) = Requests::new();
-        let mut clipboard = Held::default();
+        let mut clipboard = TextClipboard::default();
         let ask = |text: String| {
             let (mut written, answer) = owner.pending::<ClipboardWritten>();
             let queued = requests.submit((), Task::write(ClipboardWrite::text(text), answer));
@@ -558,7 +562,7 @@ mod tests {
     fn a_request_waits_for_its_turn_up_to_a_bound() {
         let owner = SettlingOwner::new();
         let (requests, taken) = Requests::new();
-        let mut clipboard = Held::default();
+        let mut clipboard = TextClipboard::default();
         let accepted = Instant::now();
         for (waited, answered) in [
             (LONGEST_QUEUED, Ok(())),
@@ -587,7 +591,7 @@ mod tests {
     fn a_request_whose_work_panics_is_answered_and_the_next_is_served() {
         let owner = SettlingOwner::new();
         let (requests, taken) = Requests::new();
-        let mut clipboard = Held::default();
+        let mut clipboard = TextClipboard::default();
         for (text, answered) in [
             ("panic", Err(ClipboardError::Unavailable)),
             ("next", Ok(())),

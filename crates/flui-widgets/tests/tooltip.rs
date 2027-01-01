@@ -30,18 +30,18 @@ const NONE: [&str; 0] = [];
 
 /// The tips that stand.
 #[derive(Clone, Default)]
-struct Shown(Rc<RefCell<Vec<Tip>>>);
+struct OpenTips(Rc<RefCell<Vec<Tip>>>);
 
 /// A tip 100 by 30 that is written down while it stands.
 #[derive(Clone, StatefulView)]
 struct Probe {
     message: String,
-    shown: Shown,
+    shown: OpenTips,
 }
 
 struct ProbeState {
     message: String,
-    shown: Shown,
+    shown: OpenTips,
     rect: Rc<Cell<Option<Rect>>>,
 }
 
@@ -80,7 +80,7 @@ impl ViewState<Probe> for ProbeState {
     }
 }
 
-impl Shown {
+impl OpenTips {
     fn tip(&self, message: &str, child: impl IntoView) -> RawTooltip {
         let shown = self.clone();
         RawTooltip::new(message, child).look(move |message, _ctx| Probe {
@@ -112,7 +112,7 @@ fn button() -> BoxedView {
 
 struct Scene {
     t: Tester,
-    shown: Shown,
+    shown: OpenTips,
     mouse: HeldPointer,
 }
 
@@ -128,8 +128,8 @@ fn ms(ms: u64) -> Duration {
 
 impl Scene {
     /// `content` in a window of 400 by 300.
-    fn new<V: IntoView>(content: impl FnOnce(&Shown) -> V) -> Self {
-        let shown = Shown::default();
+    fn new<V: IntoView>(content: impl FnOnce(&OpenTips) -> V) -> Self {
+        let shown = OpenTips::default();
         let app = WidgetsApp::new(content(&shown));
         let window = TestWindow::new(WindowSpec::new(400, 300));
         let mut scene = Self {
@@ -426,7 +426,7 @@ fn the_tip_of_the_inner_view_shows() {
 /// ```
 #[test]
 fn a_silent_inner_tip_leaves_the_pointer_to_the_one_around() {
-    let app = |shown: &Shown, inner: &str| {
+    let app = |shown: &OpenTips, inner: &str| {
         let row = Row::new((SizedBox::new(100.0, 40.0), shown.tip(inner, button())));
         let around = shown.tip("Letter from Anna", row);
         WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(around))
@@ -534,7 +534,7 @@ fn lay(content: impl IntoView) -> Tester {
 /// ```
 #[test]
 fn a_tip_names_an_icon() {
-    let shown = Shown::default();
+    let shown = OpenTips::default();
     let mut t = lay(Column::new((
         shown.tip("Cut", button()),
         shown.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
@@ -702,7 +702,7 @@ fn a_tip_says_what_it_says_now() {
 /// ```
 #[test]
 fn a_tip_that_gave_way_does_not_come_back() {
-    let shown = Shown::default();
+    let shown = OpenTips::default();
     let app = || {
         WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(Row::new((
             shown.tip("Cut", button()),

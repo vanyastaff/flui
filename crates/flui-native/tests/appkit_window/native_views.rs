@@ -41,14 +41,14 @@ impl MountedNativeView for Field {
 }
 
 /// A window and the frames it is told of.
-struct Shown {
+struct ViewWindow {
     fixture: AppKitFixture,
     ids: IdMint<NativeViewId>,
 }
 
-impl Shown {
+impl ViewWindow {
     fn open() -> Self {
-        let fixture = popups::Shown::open().0;
+        let fixture = popups::PopupWindow::open().0;
         // A window follows its views in turns of its owner.
         appkit::serve_turns(&fixture.platform);
         Self {
@@ -152,7 +152,7 @@ impl Shown {
 
 /// Where `field` is, from the top left of FLUI's view: its corner and its size.
 #[track_caller]
-fn assert_stands(shown: &Shown, field: &NSTextField, corner: Point<f64>, size: Size<f64>) {
+fn assert_stands(shown: &ViewWindow, field: &NSTextField, corner: Point<f64>, size: Size<f64>) {
     let page = ns_view_of(&*shown.fixture.window);
     let on_page = field.convertRect_toView(field.bounds(), Some(&page));
     let height = page.bounds().size.height;
@@ -185,7 +185,7 @@ fn red_behind(field: &NSTextField) -> f64 {
 }
 
 pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     assert!(
         shown
             .fixture
@@ -283,7 +283,7 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
 pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
     use NativeViewEvent::{Focused, Leaves, Unfocused};
 
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let page = ns_view_of(&*shown.fixture.window);
     let window = &shown.fixture.ns_window;
     let has_the_page = || {
@@ -358,7 +358,7 @@ pub(super) fn the_keyboard_goes_to_a_view_and_comes_back() {
 /// last. The fields name no order of their own.
 pub(super) fn tab_goes_through_the_fields_of_a_view() {
     use NativeViewEvent::{Focused, Leaves};
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let window = &shown.fixture.ns_window;
     let (view, first) = shown.mount();
     // SAFETY: a plain query of a live view.
@@ -404,7 +404,7 @@ pub(super) fn tab_goes_through_the_fields_of_a_view() {
     reason = "messages of AppKit's accessibility with no safe wrapper"
 )]
 pub(super) fn a_view_is_shown_to_assistive_technologies_or_not() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, field) = shown.mount();
     let whole = Rect::from_ltrb(40.0, 30.0, 160.0, 70.0);
     shown.frame(&[(view, Matrix4::translation(40.0, 30.0, 0.0), whole)]);
@@ -445,7 +445,7 @@ pub(super) fn a_view_shows_its_own_cursor() {
     use flui_platform::CursorIcon;
     use objc2_app_kit::{NSCursor, NSEventType};
 
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, _field) = shown.mount();
     let page = ns_view_of(&*shown.fixture.window);
     let window = &shown.fixture.ns_window;
@@ -476,7 +476,7 @@ pub(super) fn a_view_shows_its_own_cursor() {
 
     // The mouse goes from a menu to the view, which hears of it before the menu does.
     goes_in();
-    let shown = popups::Shown(shown.fixture);
+    let shown = popups::PopupWindow(shown.fixture);
     let menu = popups::view_of(&shown.show(7));
     let panel = popups::panel_of(&menu);
     NSCursor::crosshairCursor().set();

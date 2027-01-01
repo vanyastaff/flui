@@ -172,7 +172,7 @@ fn at(location: &str) -> AppRoute {
 
 /// What the pages and the guard saw.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
     library: RefCell<Option<RouterHandle<LibraryRoute>>>,
@@ -226,7 +226,7 @@ struct Seen {
     causes: RefCell<Vec<(String, NavigationCause)>>,
 }
 
-impl Seen {
+impl PageLog {
     fn rebuild(&self) -> Rc<ValueNotifier<u32>> {
         let rebuild = self.rebuild.get_or_init(|| Rc::new(ValueNotifier::new(0)));
         Rc::clone(rebuild)
@@ -238,7 +238,7 @@ impl Seen {
 #[view(always_rebuild)]
 struct Mounted {
     name: String,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
 }
 
 /// What a page reads of itself and of what is around it.
@@ -251,7 +251,7 @@ struct Answers {
 
 struct MountedState {
     name: String,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
 }
 
 impl StatefulView for Mounted {
@@ -291,7 +291,7 @@ impl ViewState<Mounted> for MountedState {
     }
 }
 
-fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
+fn pages(seen: &Rc<PageLog>, branch: impl Into<String>) -> BoxedView {
     let branch = branch.into();
     let vetoed = seen.vetoes.borrow().contains(&branch.as_str());
     let (heard, told) = (branch.clone(), Rc::clone(seen));
@@ -345,7 +345,7 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
 
 /// What shows the branches of a run: `Branches`, or an `Outlet`.
 fn branches<C: flui_widgets::__derive::BranchedRoute>(
-    seen: &Rc<Seen>,
+    seen: &Rc<PageLog>,
     page: impl Fn(&C, &dyn BuildContext) -> BoxedView + 'static,
 ) -> BoxedView {
     if seen.keeps.get() {
@@ -355,7 +355,7 @@ fn branches<C: flui_widgets::__derive::BranchedRoute>(
     }
 }
 
-fn sections(seen: &Rc<Seen>, under: &str) -> BoxedView {
+fn sections(seen: &Rc<PageLog>, under: &str) -> BoxedView {
     let under = under.to_owned();
     let inner = Rc::clone(seen);
     branches(
@@ -367,7 +367,7 @@ fn sections(seen: &Rc<Seen>, under: &str) -> BoxedView {
     )
 }
 
-fn tabs(seen: &Rc<Seen>) -> BoxedView {
+fn tabs(seen: &Rc<PageLog>) -> BoxedView {
     let inner = Rc::clone(seen);
     branches(seen, move |route: &TabRoute, ctx: &dyn BuildContext| {
         let seen = &inner;
@@ -403,7 +403,7 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
 
 struct App {
     t: Tester,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
 }
 
 impl App {
@@ -414,12 +414,12 @@ impl App {
 
     /// [`open`](Self::open) with what `restore` holds.
     fn restoring(restore: Restore<AppRoute>) -> Self {
-        Self::opening(restore, Seen::default())
+        Self::opening(restore, PageLog::default())
     }
 
     /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
     /// from the start.
-    fn opening(restore: Restore<AppRoute>, seen: Seen) -> Self {
+    fn opening(restore: Restore<AppRoute>, seen: PageLog) -> Self {
         let seen = Rc::new(seen);
         seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));

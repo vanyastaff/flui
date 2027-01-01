@@ -26,26 +26,26 @@ use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
 }
@@ -196,7 +196,7 @@ fn skipped_because(log: &CapturedLog) -> Option<String> {
 #[test]
 fn a_read_leaves_the_frame_number_unchanged() {
     let number = SharedSignal::new(10);
-    let mut t = Tester::mount(Shown {
+    let mut t = Tester::mount(NumberText {
         number: number.clone(),
     });
     number.set(12);

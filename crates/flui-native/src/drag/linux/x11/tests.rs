@@ -2010,9 +2010,9 @@ impl Foreign {
 }
 
 /// A button held through XTest, let go as it drops.
-struct Held<'a>(&'a RustConnection);
+struct HeldButton<'a>(&'a RustConnection);
 
-impl<'a> Held<'a> {
+impl<'a> HeldButton<'a> {
     /// Button 1 held with the pointer away from every window.
     fn press(connection: &'a RustConnection) -> Self {
         Self::press_at(connection, (1, 1))
@@ -2037,7 +2037,7 @@ impl<'a> Held<'a> {
     }
 }
 
-impl Drop for Held<'_> {
+impl Drop for HeldButton<'_> {
     fn drop(&mut self) {
         use x11rb::protocol::xtest::ConnectionExt as _;
         drop(
@@ -2174,7 +2174,7 @@ fn a_session_drops_on_a_target_that_accepts() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     target.start(request(&ended)).expect("the session starts");
 
@@ -2272,7 +2272,7 @@ fn a_session_released_over_a_refusing_target_is_cancelled() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     target.start(request(&ended)).expect("the session starts");
     assert!(
@@ -2318,7 +2318,7 @@ fn a_session_released_where_its_target_went_is_cancelled_at_once() {
     };
     let other = Source::new();
     let foreign = Foreign::open(&other);
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
     let connection = &other.connection;
@@ -2373,7 +2373,7 @@ fn a_session_takes_its_windows_press() {
         return;
     };
     let other = Source::new();
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     assert_eq!(target.drag.pointers_taken(), Vec::<xproto::Window>::new());
     target
         .start(request(&Rc::new(Cell::new(None))))
@@ -2396,7 +2396,7 @@ fn a_session_drops_at_its_own_buttons_release() {
     };
     let other = Source::new();
     let foreign = Foreign::open(&other);
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
 
@@ -2420,7 +2420,7 @@ fn a_release_waits_for_the_answer_where_it_let_go() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     target.start(request(&ended)).expect("the session starts");
 
@@ -2460,7 +2460,7 @@ fn a_finish_with_an_action_not_allowed_is_cancelled() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
     target.release(101);
@@ -2500,7 +2500,7 @@ fn a_session_whose_selection_is_taken_ends_and_keeps_off_it() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
 
@@ -2533,7 +2533,7 @@ fn a_session_the_selection_refuses_does_not_start() {
     };
     // The other client takes the selection at the server's time now.
     let other = Source::new();
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     // The last time the transfer heard is older than that.
     let press = xinput::ButtonPressEvent {
         event: target.xid,
@@ -2578,7 +2578,7 @@ fn an_end_hook_hears_the_end_though_the_provider_fails_as_it_drops() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     let capture = FailsOnDrop;
     let failing = request_serving(
@@ -2613,7 +2613,7 @@ fn a_session_enters_an_older_target_in_its_version() {
     };
     let other = Source::new();
     let _foreign = Foreign::open_speaking(&other, 4);
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     target
         .start(request(&Rc::new(Cell::new(None))))
         .expect("the session starts");
@@ -2633,7 +2633,7 @@ fn a_session_started_over_a_target_enters_it_at_once() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press_at(&other.connection, (450, 350));
+    let _held = HeldButton::press_at(&other.connection, (450, 350));
     let ended = Rc::new(Cell::new(None));
     target.start(request(&ended)).expect("the session starts");
     heard_by(&other, &target, atoms.enter);
@@ -2663,7 +2663,7 @@ fn a_session_whose_window_unmaps_ends_cancelled() {
     };
     let other = Source::new();
     let foreign = Foreign::open(&other);
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
     let unmap = xproto::UnmapNotifyEvent {
@@ -2693,7 +2693,7 @@ fn a_closed_windows_drag_source_starts_no_session() {
         return;
     };
     let other = Source::new();
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let source = Rc::clone(&target.drag).drag_source(WindowRef {
         xid: target.xid,
         id: WindowId::try_from_raw(1).expect("a nonzero window id"),
@@ -2726,7 +2726,7 @@ fn a_session_without_the_keyboard_ends_as_its_window_loses_the_focus() {
     };
     let other = Source::new();
     let foreign = Foreign::open(&other);
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&ended));
     let focus = |mode| xproto::FocusOutEvent {
@@ -2764,7 +2764,7 @@ fn a_status_for_an_earlier_visit_does_not_decide_the_drop() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     target.start(request(&ended)).expect("the session starts");
     target.pointer_to((450, 350), 100);
@@ -2801,7 +2801,7 @@ fn a_late_finish_does_not_end_the_next_session() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let first = Rc::new(Cell::new(None));
     accepted(&target, &other, &foreign, request(&first));
     target.release(101);
@@ -3023,7 +3023,7 @@ fn a_payload_past_one_property_is_written_incrementally() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     let text = long_text(2 * MAX_CHUNK + 7);
     dropped(&target, &other, &foreign, &ended, text.clone());
@@ -3073,7 +3073,7 @@ fn a_stalled_incr_requestor_is_let_go_and_the_drop_goes_on() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     let text = long_text(MAX_CHUNK + 1);
     dropped(&target, &other, &foreign, &ended, text.clone());
@@ -3158,7 +3158,7 @@ fn only_the_dropped_on_client_reads_the_session_data() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     accepted(
         &target,
         &other,
@@ -3331,7 +3331,7 @@ fn a_conversion_into_an_incr_answers_property_replaces_it() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     dropped(&target, &other, &foreign, &ended, long_text(MAX_CHUNK + 1));
     let window = listening_window(&other.connection);
@@ -3432,7 +3432,7 @@ fn an_incr_diagnostic_is_emitted_with_the_session_in_its_cell() {
     let other = Source::new();
     let foreign = Foreign::open(&other);
     let atoms = &other.atoms;
-    let _held = Held::press(&other.connection);
+    let _held = HeldButton::press(&other.connection);
     let ended = Rc::new(Cell::new(None));
     dropped(&target, &other, &foreign, &ended, long_text(MAX_CHUNK + 1));
     let stalled = listening_window(&other.connection);

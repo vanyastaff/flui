@@ -256,7 +256,7 @@ fn a_window_that_closed_answers_gone() {
 
 /// The question a render object panics at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
+enum PanicPoint {
     /// What it is.
     Kind,
     /// Where its own drawing is placed.
@@ -267,7 +267,7 @@ enum Asked {
 /// `question` while the returned flag is set, and the agent's window onto it.
 fn runtime_with_a_panicking_render_object(
     wake: Arc<dyn Fn() + Send + Sync>,
-    question: Asked,
+    question: PanicPoint,
 ) -> (UiRuntime, LeasedWindow, Arc<AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -281,9 +281,9 @@ fn runtime_with_a_panicking_render_object(
     use flui_widgets::{Stack, Text};
 
     #[derive(Debug)]
-    struct PanicsWhenAskedBox(Arc<AtomicBool>, Asked);
+    struct PanicsWhenAskedBox(Arc<AtomicBool>, PanicPoint);
     impl PanicsWhenAskedBox {
-        fn asked(&self, question: Asked) {
+        fn asked(&self, question: PanicPoint) {
             assert!(
                 self.1 != question || !self.0.load(Ordering::SeqCst),
                 "a render object that cannot answer {question:?}"
@@ -292,7 +292,7 @@ fn runtime_with_a_panicking_render_object(
     }
     impl flui_foundation::inspect::Inspect for PanicsWhenAskedBox {
         fn kind(&self) -> &'static str {
-            self.asked(Asked::Kind);
+            self.asked(PanicPoint::Kind);
             "PanicsWhenAskedBox"
         }
 
@@ -309,13 +309,13 @@ fn runtime_with_a_panicking_render_object(
         }
         fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
         fn drawn_transform(&self, _size: Size) -> Option<flui_foundation::geometry::Matrix4> {
-            self.asked(Asked::DrawnTransform);
+            self.asked(PanicPoint::DrawnTransform);
             None
         }
     }
 
     #[derive(Clone)]
-    struct PanicsWhenAsked(Arc<AtomicBool>, Asked);
+    struct PanicsWhenAsked(Arc<AtomicBool>, PanicPoint);
     impl RenderView for PanicsWhenAsked {
         type Protocol = flui_rendering::protocol::BoxProtocol;
         type RenderObject = PanicsWhenAskedBox;
@@ -368,7 +368,7 @@ fn runtime_with_a_panicking_render_object(
 #[test]
 fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
     let (ui_runtime, window, panics) =
-        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::Kind);
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), PanicPoint::Kind);
 
     panics.store(true, Ordering::SeqCst);
     let mut reply = ask(
@@ -415,7 +415,7 @@ fn placed(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Vec<String> {
 #[test]
 fn a_render_object_that_panics_when_placed_leaves_the_tree_without_places() {
     let (ui_runtime, window, panics) =
-        runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::DrawnTransform);
+        runtime_with_a_panicking_render_object(Arc::new(|| {}), PanicPoint::DrawnTransform);
     let healthy = placed(&ui_runtime, &window);
     assert!(
         healthy.iter().any(|kind| kind == "PanicsWhenAskedBox"),
@@ -461,7 +461,7 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
             assert!(!failing.load(Ordering::SeqCst), "wake probe");
         });
         let (ui_runtime, window, panics) =
-            runtime_with_a_panicking_render_object(wake, Asked::Kind);
+            runtime_with_a_panicking_render_object(wake, PanicPoint::Kind);
         panics.store(true, Ordering::SeqCst);
         let mut reply = ask(
             &window,

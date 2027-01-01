@@ -21,7 +21,7 @@ use flui_widgets::{
     SizedBox, Text, TickerMode, ZoomIntent,
 };
 
-use crate::nested_scroll::{Probe, Seen};
+use crate::nested_scroll::{Probe, ScrollEvent};
 
 /// A strip that slides sideways between 0 and `end`, and has one size.
 #[derive(Debug, Clone, PartialEq)]
@@ -829,7 +829,7 @@ pub(crate) fn the_end_of_a_fling_is_answered_with_a_newer_way() {
     assert!(controller.is_moving());
     let home = controller.clone();
     probe.set_observe(move |seen| {
-        if matches!(seen, Seen::Ended(..)) {
+        if matches!(seen, ScrollEvent::Ended(..)) {
             home.go(to(50.0));
         }
     });

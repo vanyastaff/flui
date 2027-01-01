@@ -58,7 +58,7 @@ fn chapter(number: u32) -> AppRoute {
 /// What the `Outlet` of the next shell build is given, and what its
 /// transitions were called with.
 #[derive(Default)]
-struct Seen {
+struct OutletLog {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     /// The transitions' generation, when the `Outlet` has any.
     generation: Cell<Option<u32>>,
@@ -68,7 +68,7 @@ struct Seen {
     calls: RefCell<Vec<(u32, RouteAnimation)>>,
 }
 
-impl Seen {
+impl OutletLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.router.borrow().clone().expect("the shell was built")
     }
@@ -86,7 +86,7 @@ impl Seen {
 }
 
 /// The app under test, opened on the first chapter, and what rebuilds it.
-fn app(seen: &Rc<Seen>) -> (BoxedView, Rc<ValueNotifier<u32>>) {
+fn app(seen: &Rc<OutletLog>) -> (BoxedView, Rc<ValueNotifier<u32>>) {
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let seen = Rc::clone(seen);
     let view = ValueListenableBuilder::new(
@@ -131,7 +131,7 @@ fn pass(t: &mut Tester, by: Duration) {
 
 #[test]
 fn a_page_enters_under_its_outlets_transitions_and_duration() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(OutletLog::default());
     seen.generation.set(Some(1));
     seen.duration.set(Some(Duration::from_secs(4)));
     let (app, rebuild) = app(&seen);
@@ -182,7 +182,7 @@ impl PageTransitionBuilder for Counted {
 
 #[test]
 fn a_page_of_an_outlet_with_no_transitions_adopts_the_ambient_ones() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(OutletLog::default());
     let (app, _rebuild) = app(&seen);
     let wrapped = Rc::new(Cell::new(0));
     let mut t =
@@ -199,7 +199,7 @@ fn a_page_of_an_outlet_with_no_transitions_adopts_the_ambient_ones() {
 
 #[test]
 fn a_page_announces_the_label_of_its_child_value() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(OutletLog::default());
     let (app, _rebuild) = app(&seen);
     let mut t = Tester::mount(app);
     assert_eq!(seen.router().push(chapter(2)), Ok(()));

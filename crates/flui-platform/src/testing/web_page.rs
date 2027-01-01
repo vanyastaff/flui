@@ -148,7 +148,7 @@ impl WebPageEngine for ScriptedEngine {
         } else if !self.shared.is_slow.get() {
             page.0.end.made();
         }
-        Box::new(Made(page))
+        Box::new(PageHandle(page))
     }
 }
 
@@ -293,9 +293,9 @@ impl ScriptedPage {
 }
 
 /// The page the engine's end is handed.
-struct Made(ScriptedPage);
+struct PageHandle(ScriptedPage);
 
-impl EnginePage for Made {
+impl EnginePage for PageHandle {
     fn go(&self, to: &PageTarget) {
         self.0.called(PageCall::Go(to.clone()));
         match to {
@@ -359,7 +359,7 @@ impl EnginePage for Made {
     }
 }
 
-impl Drop for Made {
+impl Drop for PageHandle {
     fn drop(&mut self) {
         self.0.0.calls.borrow_mut().push(PageCall::Dropped);
     }

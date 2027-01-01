@@ -301,7 +301,7 @@ mod tests {
 
     /// A window whose compositor takes what a refresh shows so long before it, and says so at
     /// once.
-    struct Shown {
+    struct SimulatedWindow {
         commits: Commits,
         taken_before: Duration,
         period: Option<Duration>,
@@ -312,7 +312,7 @@ mod tests {
         now: Instant,
     }
 
-    impl Shown {
+    impl SimulatedWindow {
         /// One that drew so many `frames`, each in `work`.
         fn after(
             frames: u32,
@@ -710,7 +710,7 @@ mod tests {
     /// compositor took the one before.
     #[test]
     fn a_frame_starts_at_once_for_a_display_of_a_variable_rate() {
-        let mut window = Shown::after(200, ms(3), ms(2), None);
+        let mut window = SimulatedWindow::after(200, ms(3), ms(2), None);
         assert_eq!(window.starts(), window.now);
     }
 
@@ -732,7 +732,7 @@ mod tests {
     /// ```
     #[test]
     fn a_tick_leaves_the_refresh_to_a_frame_that_waits() {
-        let mut window = Shown::after(200, ms(3), ms(2), Some(REFRESH));
+        let mut window = SimulatedWindow::after(200, ms(3), ms(2), Some(REFRESH));
         assert!(!window.ticks(), "its last is not seen");
         let (commits, taken) = (&mut window.commits, window.now);
         let hold = commits.hold(true, Some(taken), taken);
@@ -774,7 +774,7 @@ mod tests {
             (16, 10, 1, true),
             (3, 10, 1, false),
         ] {
-            let mut window = Shown::after(1, ms(work), ms(taken_before), Some(REFRESH));
+            let mut window = SimulatedWindow::after(1, ms(work), ms(taken_before), Some(REFRESH));
             // The frames after a rest say how long another one after a rest takes.
             for _ in 0..8 {
                 window.now += REFRESH * 5;
@@ -799,7 +799,7 @@ mod tests {
     /// ```
     #[test]
     fn a_tick_is_seen_while_a_frame_waits() {
-        let mut window = Shown::after(1, ms(16), ms(2), Some(REFRESH));
+        let mut window = SimulatedWindow::after(1, ms(16), ms(2), Some(REFRESH));
         for _ in 0..8 {
             window.now += REFRESH * 5;
             assert!(window.ticks());
@@ -830,7 +830,7 @@ mod tests {
     /// ```
     #[test]
     fn a_callback_heard_after_its_refresh_makes_no_frame_late() {
-        let mut window = Shown::after(100, ms(3), ms(2), Some(REFRESH));
+        let mut window = SimulatedWindow::after(100, ms(3), ms(2), Some(REFRESH));
         let usual = window.draws(ms(3));
         for _ in 0..4 {
             // How long a frame took is told as the second one after it starts.
@@ -862,7 +862,7 @@ mod tests {
     fn a_frame_starts_with_the_pace_of_a_machine_that_saves_energy() {
         let period = REFRESH / 2;
         for saves in [false, true] {
-            let mut window = Shown::after(1, ms(1), ms(2), Some(period));
+            let mut window = SimulatedWindow::after(1, ms(1), ms(2), Some(period));
             let seen = window.seen;
             window.hears(seen);
             let begun = window.commits.start_frame(saves, seen);
@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn ticks_teach_no_lateness() {
         let started = |ticks: bool| {
-            let mut window = Shown::after(100, ms(3), ms(2), Some(REFRESH));
+            let mut window = SimulatedWindow::after(100, ms(3), ms(2), Some(REFRESH));
             for _ in 0..40 {
                 window.draws(ms(3));
                 // The window's thread rests, and its renderer goes on or does not.

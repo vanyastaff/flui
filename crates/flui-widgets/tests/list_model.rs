@@ -72,29 +72,29 @@ type Lives = Rc<RefCell<BTreeMap<u16, u8>>>;
 
 /// A row that remembers which of its lives it is in.
 #[derive(Clone, StatefulView)]
-struct Told {
+struct LivedRow {
     row: Row,
     #[view(key)]
     key: ValueKey<u16>,
     lives: Lives,
 }
 
-struct ToldState {
+struct LivedRowState {
     life: u8,
 }
 
-impl StatefulView for Told {
-    type State = ToldState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ToldState {
+impl StatefulView for LivedRow {
+    type State = LivedRowState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> LivedRowState {
         let mut lives = self.lives.borrow_mut();
         let life = lives.entry(self.row.name).or_default();
         *life = life.wrapping_add(1);
-        ToldState { life: *life }
+        LivedRowState { life: *life }
     }
 }
 
-impl ViewState<Told> for ToldState {
-    fn build(&self, view: &Told, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<LivedRow> for LivedRowState {
+    fn build(&self, view: &LivedRow, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(WIDTH, f64::from(view.row.extent))
             .child(ColoredBox::new(color_of(view.row.name, self.life)))
     }
@@ -195,28 +195,28 @@ impl ItemExtentDelegate for Extents {
 
 /// The list over what it is given now.
 #[derive(Clone, StatefulView)]
-struct Listed {
+struct ModelList {
     given: SharedSignal<Given>,
     controller: ScrollController,
     lives: Lives,
     shape: Shape,
 }
 
-struct ListedState {
+struct ModelListState {
     given: Signal<Given>,
 }
 
-impl StatefulView for Listed {
-    type State = ListedState;
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> ListedState {
-        ListedState {
+impl StatefulView for ModelList {
+    type State = ModelListState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> ModelListState {
+        ModelListState {
             given: self.given.bind(ctx),
         }
     }
 }
 
-impl ViewState<Listed> for ListedState {
-    fn build(&self, view: &Listed, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<ModelList> for ModelListState {
+    fn build(&self, view: &ModelList, ctx: &dyn BuildContext) -> impl IntoView {
         let given = self.given.get(ctx);
         let rows = given.rows;
         let lives = Rc::clone(&view.lives);
@@ -226,7 +226,7 @@ impl ViewState<Listed> for ListedState {
             let builder = Rc::clone(&rows);
             let builder = move |index: usize| {
                 builder.get(index).map(|&row| -> BoxedView {
-                    Told {
+                    LivedRow {
                         row,
                         key: ValueKey::new(row.name),
                         lives: Rc::clone(&lives),
@@ -371,7 +371,7 @@ impl Reached {
 
 /// A row as the frame shows it.
 #[derive(Clone, Copy, Debug)]
-struct Shown {
+struct RowSnapshot {
     index: usize,
     name: u16,
     life: u8,
@@ -405,7 +405,7 @@ struct Run<'a> {
     controller: ScrollController,
     next: u16,
     shape: Shape,
-    shown: Vec<Shown>,
+    shown: Vec<RowSnapshot>,
     reached: &'a Reached,
 }
 
@@ -421,7 +421,7 @@ impl<'a> Run<'a> {
         let model = Given { rows, viewport };
         let given = SharedSignal::new(model.clone());
         let controller = ScrollController::new();
-        let view = Listed {
+        let view = ModelList {
             given: given.clone(),
             controller: controller.clone(),
             lives: Lives::default(),
@@ -507,7 +507,7 @@ impl<'a> Run<'a> {
     }
 
     /// The rows the frame shows, from the top.
-    fn read(&mut self) -> Vec<Shown> {
+    fn read(&mut self) -> Vec<RowSnapshot> {
         let viewport = f64::from(self.model.viewport);
         let boxes = self
             .tester
@@ -519,7 +519,7 @@ impl<'a> Run<'a> {
                     .expect("a row is colored")
                     .to_rgba8()
             });
-        let mut shown: Vec<Shown> = boxes
+        let mut shown: Vec<RowSnapshot> = boxes
             .into_iter()
             .filter_map(|(at, color)| {
                 let origin = at
@@ -541,7 +541,7 @@ impl<'a> Run<'a> {
                 } else {
                     origin.1
                 };
-                (top + height > NEAR && top < viewport - NEAR).then_some(Shown {
+                (top + height > NEAR && top < viewport - NEAR).then_some(RowSnapshot {
                     index,
                     name,
                     life,
@@ -561,8 +561,8 @@ impl<'a> Run<'a> {
 
     /// Takes the header that stands away from its own place out of `shown`, after holding it to
     /// where a header sticks: at the top, or as far above it as the next section pushes it.
-    fn unstick(&self, shown: &mut Vec<Shown>) -> Option<Shown> {
-        let extent = |row: &Shown| f64::from(self.model.rows[row.index].extent);
+    fn unstick(&self, shown: &mut Vec<RowSnapshot>) -> Option<RowSnapshot> {
+        let extent = |row: &RowSnapshot| f64::from(self.model.rows[row.index].extent);
         if let [header] = shown.as_mut_slice() {
             assert!(
                 header.index.is_multiple_of(SECTION),
@@ -615,9 +615,9 @@ impl<'a> Run<'a> {
         if let Some(own) = own
             && own + extent(&header) > NEAR
         {
-            shown.insert(0, Shown { top: own, ..header });
+            shown.insert(0, RowSnapshot { top: own, ..header });
         }
-        Some(Shown {
+        Some(RowSnapshot {
             stuck: true,
             ..header
         })
@@ -664,7 +664,7 @@ impl<'a> Run<'a> {
             self.reached.emptied.reach_if(!before.is_empty());
             return;
         };
-        let bottom = |row: &Shown| row.top + f64::from(self.model.rows[row.index].extent);
+        let bottom = |row: &RowSnapshot| row.top + f64::from(self.model.rows[row.index].extent);
         for pair in shown.windows(2) {
             assert_eq!(
                 pair[0].index + 1,

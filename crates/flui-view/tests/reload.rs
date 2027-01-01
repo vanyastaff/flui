@@ -113,11 +113,11 @@ impl ProxyView for Pass {
 flui_view::impl_proxy_view!(Pass);
 
 #[derive(Clone)]
-struct Placed {
+struct SitedChild {
     child: BoxedView,
 }
 
-impl ParentDataView for Placed {
+impl ParentDataView for SitedChild {
     type ParentData = BoxParentData;
 
     fn child(&self) -> &BoxedView {
@@ -133,7 +133,7 @@ impl ParentDataView for Placed {
     }
 }
 
-flui_view::impl_parent_data_view!(Placed);
+flui_view::impl_parent_data_view!(SitedChild);
 
 #[derive(Clone)]
 struct Pulse {
@@ -276,7 +276,7 @@ fn each_way_to_implement_view_adopts_its_own_element() {
         ("impl_proxy_view!", Rc::new(Pass { child: child() }), true),
         (
             "impl_parent_data_view!",
-            Rc::new(Placed { child: child() }),
+            Rc::new(SitedChild { child: child() }),
             true,
         ),
         (
@@ -913,7 +913,7 @@ fn adopt_a_parent_data_views_element(by_type: bool) {
         ),
     ));
     let root = Frame {
-        child: Placed {
+        child: SitedChild {
             child: Leaf.boxed(),
         }
         .boxed(),
@@ -966,7 +966,7 @@ fn adopt_a_parent_data_views_element(by_type: bool) {
         .with_element_tree(|tree| {
             tree.iter_nodes()
                 .map(|(_, node)| node.element())
-                .find(|element| element.view_type_name() == std::any::type_name::<Placed>())
+                .find(|element| element.view_type_name() == std::any::type_name::<SitedChild>())
                 .map(ElementBase::code_address)
         })
         .expect("the parent-data view's element");
@@ -974,9 +974,9 @@ fn adopt_a_parent_data_views_element(by_type: bool) {
     let image: Rc<dyn ImageCode> = if by_type {
         Rc::new(OneAdopter {
             behind,
-            view: std::any::type_name::<Placed>(),
+            view: std::any::type_name::<SitedChild>(),
             adopter: Adopter::new(|element| {
-                Placed {
+                SitedChild {
                     child: Leaf.boxed(),
                 }
                 .adopt_element(element)
@@ -1052,8 +1052,8 @@ fn the_images_adopter_table_names_each_concrete_view_type() {
             })
             .create_element()
         }),
-        (std::any::type_name::<Placed>(), || {
-            Rc::new(Placed {
+        (std::any::type_name::<SitedChild>(), || {
+            Rc::new(SitedChild {
                 child: Leaf.boxed(),
             })
             .create_element()

@@ -26,19 +26,19 @@ struct Root {
     focus: Rc<RefCell<Option<Rc<FocusManager>>>>,
 }
 
-struct Shown;
+struct WindowContent;
 
 impl StatefulView for Root {
-    type State = Shown;
+    type State = WindowContent;
 
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Shown {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> WindowContent {
         self.rebuild.replace(Some(ctx.rebuild_handle()));
         self.focus.replace(Some(ctx.focus_manager()));
-        Shown
+        WindowContent
     }
 }
 
-impl ViewState<Root> for Shown {
+impl ViewState<Root> for WindowContent {
     fn build(&self, view: &Root, _ctx: &dyn BuildContext) -> impl IntoView {
         view.page.borrow().clone()
     }

@@ -23,14 +23,14 @@ impl Capability for Greeting {
 
 /// What the provider saw and kept on each acquisition.
 #[derive(Default)]
-struct Seen {
+struct AcquisitionLog {
     had_window: Cell<Option<bool>>,
     poster: RefCell<Option<OwnerPoster>>,
 }
 
 /// A scope over a registry whose greeting provider records into `seen`,
 /// with a wake that counts.
-fn scope(seen: &Rc<Seen>) -> (HostCapabilities, Arc<AtomicUsize>) {
+fn scope(seen: &Rc<AcquisitionLog>) -> (HostCapabilities, Arc<AtomicUsize>) {
     let mut registrar = CapabilityRegistrar::new();
     let recorded = Rc::clone(seen);
     registrar.provide::<Greeting>(move |ctx: &ProviderContext<'_>| {

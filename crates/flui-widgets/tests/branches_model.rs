@@ -359,7 +359,7 @@ fn mismatch() -> RouterError {
 
 /// The pages mounted, by a number that grows from one to the next.
 #[derive(Default)]
-struct Seen {
+struct MountedPages {
     router: RefCell<Option<RouterHandle<Place>>>,
     pages: RefCell<BTreeMap<usize, (Place, PageHandle)>>,
     count: Cell<usize>,
@@ -367,9 +367,9 @@ struct Seen {
 
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
-struct Content(Rc<Seen>, Place);
+struct Content(Rc<MountedPages>, Place);
 
-struct ContentState(Rc<Seen>, usize);
+struct ContentState(Rc<MountedPages>, usize);
 
 impl StatefulView for Content {
     type State = ContentState;
@@ -395,7 +395,7 @@ impl ViewState<Content> for ContentState {
     }
 }
 
-fn application(seen: &Rc<Seen>, opens: Restore<Place>) -> impl View + use<> {
+fn application(seen: &Rc<MountedPages>, opens: Restore<Place>) -> impl View + use<> {
     let seen = Rc::clone(seen);
     let page = move |route: &Place, _: &dyn BuildContext| {
         if *route == Place::About {
@@ -417,7 +417,7 @@ fn application(seen: &Rc<Seen>, opens: Restore<Place>) -> impl View + use<> {
 
 struct App {
     t: Tester,
-    seen: Rc<Seen>,
+    seen: Rc<MountedPages>,
     router: RouterHandle<Place>,
     /// The page each entry was found to be on.
     known: BTreeMap<Id, usize>,
@@ -426,7 +426,7 @@ struct App {
 
 impl App {
     fn open(opens: Restore<Place>) -> Self {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(MountedPages::default());
         let mut t = Tester::mount(application(&seen, opens));
         t.pump_for(FRAME * 10);
         let router = seen.router.borrow().clone().expect("a page is shown");

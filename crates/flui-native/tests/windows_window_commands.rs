@@ -2795,13 +2795,13 @@ fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
 /// What one `state_changed` read: the snapshot's metrics with what Win32
 /// read back at that moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Heard {
+struct MetricsReading {
     published: Option<WindowMetrics>,
     reported: Option<WindowMetrics>,
 }
 
 /// Record what each of `window`'s `state_changed` reads from here on.
-fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
+fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<MetricsReading>>> {
     let heard = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&heard);
     let weak = Rc::downgrade(window);
@@ -2811,7 +2811,7 @@ fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
             return;
         };
         let hwnd = HWND(address as *mut std::ffi::c_void);
-        log.lock().push(Heard {
+        log.lock().push(MetricsReading {
             published: window.state().metrics,
             reported: win32_readback(hwnd).metrics,
         });
@@ -2825,7 +2825,7 @@ fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
 /// at once: the next snapshot is Win32's. `after` is what it reports past the
 /// last.
 fn the_snapshots_carry_each_resize(
-    heard: &[Heard],
+    heard: &[MetricsReading],
     before: WindowMetrics,
     after: Option<WindowMetrics>,
 ) {

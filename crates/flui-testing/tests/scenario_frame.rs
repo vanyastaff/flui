@@ -503,26 +503,26 @@ fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
 }
@@ -532,7 +532,7 @@ impl ViewState<Shown> for ShownState {
 #[test]
 fn a_frames_report_counts_that_frame_alone() {
     let number = SharedSignal::new(0);
-    let shown = Shown {
+    let shown = NumberText {
         number: number.clone(),
     };
     let mut t = Tester::mount_unobserved(shown, TestWindow::default());
@@ -555,12 +555,12 @@ fn a_frames_report_counts_that_frame_alone() {
     t.finish();
 }
 
-/// What one changed frame of `Shown` costs on a bare [`HeadlessHost`]: the frame's report, counted
+/// What one changed frame of `NumberText` costs on a bare [`HeadlessHost`]: the frame's report, counted
 /// inside a perf window.
 fn host_report() -> FrameReport {
     let number = SharedSignal::new(0);
     let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
-    let shown = Shown {
+    let shown = NumberText {
         number: number.clone(),
     };
     host.attach(&shown).expect("a fresh window takes a root");
@@ -588,7 +588,7 @@ fn a_tester_counts_a_frame_as_the_host_under_it_does() {
 
     let number = SharedSignal::new(0);
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),
@@ -724,7 +724,7 @@ impl ViewState<HoverRow> for HoverRowState {
     }
 }
 
-/// Moves the mouse to the middle of hover row `row`, below the [`Shown`] number at the top.
+/// Moves the mouse to the middle of hover row `row`, below the [`NumberText`] number at the top.
 fn hover_row(
     t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::UnobservedWindow>>,
     row: usize,
@@ -747,7 +747,7 @@ fn a_measured_window_reports_the_frames_and_hit_tests_of_its_steps() {
     let number = SharedSignal::new(0);
     let mut children = vec![
         SizedBox::new(f64::INFINITY, 100.0)
-            .child(Shown {
+            .child(NumberText {
                 number: number.clone(),
             })
             .into_view()
@@ -811,7 +811,7 @@ fn set_if_changed_writes_only_a_different_value() {
     assert!(!number.set_if_changed(1), "an equal seed is not written");
 
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),
@@ -839,14 +839,14 @@ fn set_if_changed_writes_only_a_different_value() {
 #[test]
 fn a_remounted_reader_keeps_the_value_the_test_set() {
     let number = SharedSignal::new(1);
-    let mut t = Tester::mount(Shown {
+    let mut t = Tester::mount(NumberText {
         number: number.clone(),
     });
     number.set(5);
     t.pump();
     t.expect(&find::text("5"), matcher::exists());
 
-    t.replace_root(Center::new().child(Shown {
+    t.replace_root(Center::new().child(NumberText {
         number: number.clone(),
     }));
     t.expect(&find::text("5"), matcher::exists());
@@ -855,7 +855,7 @@ fn a_remounted_reader_keeps_the_value_the_test_set() {
     t.expect(&find::text("7"), matcher::exists());
 
     t.replace_root(SizedBox::new(10.0, 10.0));
-    t.replace_root(Shown {
+    t.replace_root(NumberText {
         number: number.clone(),
     });
     t.expect(&find::text("7"), matcher::exists());
@@ -960,7 +960,7 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
 
     let number = SharedSignal::new(0);
     let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
-    host.attach(&Shown {
+    host.attach(&NumberText {
         number: number.clone(),
     })
     .expect("a fresh host takes a root");
@@ -984,7 +984,7 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
 
     let number = SharedSignal::new(0);
     let mut t = Tester::mount_unobserved(
-        Shown {
+        NumberText {
             number: number.clone(),
         },
         TestWindow::default(),

@@ -21,7 +21,7 @@ use flui_rendering::traits::RenderBox as _;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset as _};
 use flui_rendering::{RenderError, RenderUpdateImpact};
 
-use super::inline_children::{Asked, CHILDREN, Chip, near};
+use super::inline_children::{CHILDREN, Chip, ChipCalls, near};
 
 /// The bytes of a placeholder's character.
 const MARK: usize = PlaceholderSpan::TEXT.len();
@@ -366,7 +366,7 @@ fn harness_editable_moves_and_clips_an_inline_child_with_its_scroll() {
     let asked: Vec<_> = in_line.iter().map(Chip::asked).collect();
     let mut run = shown(field(&text, FieldLines::ONE), in_line, 100.0);
     assert_eq!([in_view(&run, "c0"), in_view(&run, "c1")], [SEEN, GONE]);
-    let painted = |asked: &[Rc<Asked>]| -> Vec<bool> {
+    let painted = |asked: &[Rc<ChipCalls>]| -> Vec<bool> {
         asked.iter().map(|asked| asked.paints.take() > 0).collect()
     };
     assert_eq!(painted(&asked), [true, false]);

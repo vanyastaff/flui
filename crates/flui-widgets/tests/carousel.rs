@@ -34,12 +34,12 @@ type Scopes = Rc<RefCell<Vec<Option<CarouselItemScope>>>>;
 
 /// Records the items' scopes and the taps they take.
 #[derive(Default)]
-struct Seen {
+struct ItemLog {
     scopes: Scopes,
     taps: Rc<RefCell<Vec<usize>>>,
 }
 
-impl Seen {
+impl ItemLog {
     /// A carousel of `count` coloured items that report to this seen.
     fn carousel(&self, count: usize) -> Carousel {
         self.scopes.borrow_mut().resize(count, None);
@@ -182,7 +182,7 @@ fn layouts_and_autoplay_are_checked_when_made() {
 #[test]
 fn extreme_weights_give_equal_shares() {
     let layout = CarouselLayout::weighted([f64::MAX, f64::MAX]).expect("finite weights");
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let t = mount(seen.carousel(4).layout(layout).item_spacing(0.0));
     assert_eq!(seen.shown(0), Some(WIDTH / 2.0));
     assert_eq!(seen.shown(1), Some(WIDTH / 2.0));
@@ -194,7 +194,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
     let controller = CarouselController::new();
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(seen.carousel(10).controller(controller.clone()));
 
     let (large, medium, small) = (
@@ -229,7 +229,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
 fn a_tap_lands_only_where_an_item_shows() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(seen.carousel(10));
     // Item 1 is laid out at the large extent about its centre, so its box reaches over the
     // leading part of where item 2 shows; only item 2 takes a tap there.
@@ -253,7 +253,7 @@ fn the_controller_tracks_one_carousel() {
     let controller = CarouselController::new();
     assert_eq!(controller.index(), None, "not taken by a carousel");
     controller.animate_to_item(2).expect("no build is running");
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(seen.carousel(10).controller(controller.clone()));
     t.pump();
     assert_eq!(
@@ -282,7 +282,7 @@ fn the_controller_tracks_one_carousel() {
 #[test]
 fn a_second_carousel_runs_on_its_own_controller() {
     let controller = CarouselController::new();
-    let (first, second) = (Seen::default(), Seen::default());
+    let (first, second) = (ItemLog::default(), ItemLog::default());
     let mut t = mount(flui_widgets::Column::new(vec![
         flui_widgets::Expanded::new(first.carousel(10).controller(controller.clone())).boxed(),
         flui_widgets::Expanded::new(second.carousel(10).controller(controller.clone())).boxed(),
@@ -311,7 +311,7 @@ fn a_swapped_in_controller_knows_the_active_item() {
             let heard = Rc::clone(&heard);
             second.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
         }
-        let seen = Seen::default();
+        let seen = ItemLog::default();
         let sized = |carousel: Carousel| Constrain::tight(Size::new(WIDTH, HEIGHT)).child(carousel);
         let mut t = if swapped_from_one {
             let mut t = Tester::mount(sized(seen.carousel(10).controller(first.clone())));
@@ -347,7 +347,7 @@ fn index_changes_are_heard_once_each() {
             }
         });
     }
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(seen.carousel(10).controller(controller.clone()));
     t.settle();
     assert_eq!(
@@ -389,7 +389,7 @@ fn single_advance_moves_one_item_from_where_the_drag_began() {
     for (start, from, to, expected) in cases {
         let controller = CarouselController::new();
         controller.jump_to_item(start).expect("no build is running");
-        let seen = Seen::default();
+        let seen = ItemLog::default();
         let mut t = mount(
             seen.carousel(10)
                 .layout(layout.clone())
@@ -416,7 +416,7 @@ fn autoplay_steps_and_wraps_until_paused() {
         let heard = Rc::clone(&heard);
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(
         seen.carousel(3)
             .layout(CarouselLayout::full_screen())
@@ -459,7 +459,7 @@ fn reduced_motion_stops_autoplay_and_moves_at_once() {
         let heard = Rc::clone(&heard);
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(
         seen.carousel(3)
             .layout(CarouselLayout::full_screen())
@@ -641,7 +641,7 @@ fn autoplay_takes_no_step_when_every_item_fits() {
 fn right_to_left_puts_the_first_item_at_the_right() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
-    let seen = Seen::default();
+    let seen = ItemLog::default();
     let mut t = mount(flui_widgets::Directionality::new(
         flui_foundation::TextDirection::Rtl,
         seen.carousel(10),

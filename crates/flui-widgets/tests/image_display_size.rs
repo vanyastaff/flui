@@ -72,13 +72,13 @@ fn window(ratio: f64) -> TestWindow {
 /// What the frame shows of its one `RenderImage`: the pixels drawn, the source size it lays out
 /// by and its box.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shown {
+struct ImageSnapshot {
     pixels: Option<(u32, u32)>,
     source: Size,
     size: Size,
 }
 
-fn shown(t: &mut Tester<Headless<ObservedWindow>>) -> Shown {
+fn shown(t: &mut Tester<Headless<ObservedWindow>>) -> ImageSnapshot {
     let images = t
         .frame()
         .read_all::<RenderImage, (Option<(u32, u32)>, Size)>(|image| {
@@ -91,7 +91,7 @@ fn shown(t: &mut Tester<Headless<ObservedWindow>>) -> Shown {
         });
     let [(geometry, (pixels, source))] =
         <[_; 1]>::try_from(images).expect("the frame shows one image");
-    Shown {
+    ImageSnapshot {
         pixels,
         source,
         size: geometry.size.expect("the image is laid out"),
@@ -114,12 +114,12 @@ fn answered_builds(t: &mut Tester<Headless<ObservedWindow>>, frames: usize) -> u
 /// The requests a provider was asked to load, each as the size it keeps of [`SOURCE`], and the
 /// image cache it was handed.
 #[derive(Debug, Default)]
-struct Asked {
+struct LoadLog {
     loads: RefCell<Vec<(u32, u32)>>,
     cache: RefCell<Option<Arc<ImageCache>>>,
 }
 
-impl Asked {
+impl LoadLog {
     fn loads(&self) -> Vec<(u32, u32)> {
         self.loads.borrow().clone()
     }
@@ -129,7 +129,7 @@ impl Asked {
 #[derive(Debug, Clone)]
 struct CountedMemory {
     inner: MemoryImage,
-    asked: Rc<Asked>,
+    asked: Rc<LoadLog>,
 }
 
 impl ImageProvider for CountedMemory {
@@ -165,7 +165,7 @@ impl ImageProvider for CountedMemory {
 struct SizedSource {
     key: &'static str,
     source: (u32, u32),
-    asked: Rc<Asked>,
+    asked: Rc<LoadLog>,
     /// The index of the first load that fails, and of every one after it.
     fails_from: Rc<Cell<usize>>,
     /// The loads that answer a size of their own in place of the one asked.
@@ -387,7 +387,7 @@ fn a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source
 
     assert_eq!(
         shown(&mut t),
-        Shown {
+        ImageSnapshot {
             pixels: Some((100, 75)),
             source: Size::new(400.0, 300.0),
             size: Size::new(50.0, 50.0),
@@ -643,7 +643,7 @@ fn shrinking_loads_nothing() {
     assert_eq!(asked.loads().len(), 1);
     assert_eq!(
         shown(&mut t),
-        Shown {
+        ImageSnapshot {
             pixels: Some((337, 253)),
             source: Size::new(400.0, 300.0),
             size: Size::new(50.0, 50.0),
@@ -824,7 +824,7 @@ fn a_gapless_source_change_shows_the_new_sources_first_answer() {
     t.settle();
     assert_eq!(
         shown(&mut t),
-        Shown {
+        ImageSnapshot {
             pixels: Some((20, 10)),
             source: Size::new(20.0, 10.0),
             size: Size::new(50.0, 50.0),
@@ -1075,7 +1075,7 @@ fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() 
     assert_eq!(asked.loads(), [(1, 1), (100, 75)]);
     assert_eq!(
         shown(&mut t),
-        Shown {
+        ImageSnapshot {
             pixels: Some((100, 75)),
             source: Size::new(400.0, 300.0),
             size: Size::new(50.0, 37.5),
@@ -1577,7 +1577,7 @@ fn a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes() {
 
 /// Mounts `image` filling 50 by 50, then 100 by 25 for several frames, and checks that `asked`
 /// saw one load for each.
-fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, asked: &Asked) {
+fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, asked: &LoadLog) {
     let mut t = Tester::mount_in(filled(50.0, 50.0, image()), window(2.0));
     t.settle();
     assert_eq!(asked.loads(), [(100, 107)], "{case}: premise");

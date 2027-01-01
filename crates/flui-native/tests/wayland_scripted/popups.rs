@@ -77,7 +77,7 @@ fn open(offer: Offer) -> Session {
 
 /// The popup of this number, once `ready`.
 fn asked(session: &Session, number: u32, ready: impl Fn(&AskedPopup) -> bool) -> AskedPopup {
-    let of = |heard: &flui_native::testing::wayland_compositor::Heard| {
+    let of = |heard: &flui_native::testing::wayland_compositor::ClientActivity| {
         let mut popups = heard.popups.iter();
         popups.find(|asked| asked.number == number).cloned()
     };

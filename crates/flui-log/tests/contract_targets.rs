@@ -11,9 +11,9 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
 #[derive(Clone, Default)]
-struct Seen(Arc<CrossThreadMutex<Vec<&'static str>>>);
+struct TargetLog(Arc<CrossThreadMutex<Vec<&'static str>>>);
 
-impl<S: tracing::Subscriber> Layer<S> for Seen {
+impl<S: tracing::Subscriber> Layer<S> for TargetLog {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
         struct Nothing;
         impl Visit for Nothing {
@@ -31,7 +31,7 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         .without_env_var()
         .targets()
         .expect("the directives parse");
-    let seen = Seen::default();
+    let seen = TargetLog::default();
     let subscriber = Registry::default().with(seen.clone().with_filter(filter));
     tracing::subscriber::with_default(subscriber, || {
         tracing::event!(target: "flui.frame", Level::TRACE, "x");

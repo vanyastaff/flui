@@ -620,7 +620,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     let follower = || EffectLayer::from(FollowerLayer::new(link));
     /// What stands under the innermost effect of a row.
     #[derive(Clone, Copy)]
-    enum Held {
+    enum InnerContent {
         /// One square, [0, 0, 10, 10].
         Square,
         /// The shadow of the square, of sigma 3.
@@ -633,50 +633,74 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
     // the rect asked about, one pixel wide, the entries stepped over from the
     // outermost effect, of the effects, the square or slot, and a square after
     // them far off to the right)
-    let rows: [(&str, Vec<EffectLayer>, Held, f64, usize); 21] = [
+    let rows: [(&str, Vec<EffectLayer>, InnerContent, f64, usize); 21] = [
         (
             "moved onto the rect",
             vec![translate(100.0)],
-            Held::Square,
+            InnerContent::Square,
             105.0,
             0,
         ),
-        ("moved off it", vec![translate(100.0)], Held::Square, 5.0, 3),
+        (
+            "moved off it",
+            vec![translate(100.0)],
+            InnerContent::Square,
+            5.0,
+            3,
+        ),
         (
             "moved off it by the inner of two",
             vec![translate(20.0), translate(100.0)],
-            Held::Square,
+            InnerContent::Square,
             25.0,
             4,
         ),
         (
             "moved onto it by two",
             vec![translate(20.0), translate(100.0)],
-            Held::Square,
+            InnerContent::Square,
             125.0,
             0,
         ),
         (
             "clipped away from it",
             vec![clip(4.0)],
-            Held::Square,
+            InnerContent::Square,
             8.0,
             3,
         ),
-        ("shown by its clip", vec![clip(4.0)], Held::Square, 2.0, 0),
+        (
+            "shown by its clip",
+            vec![clip(4.0)],
+            InnerContent::Square,
+            2.0,
+            0,
+        ),
         (
             "clipped before it is moved",
             vec![translate(100.0), clip(4.0)],
-            Held::Square,
+            InnerContent::Square,
             108.0,
             4,
         ),
-        ("blurred onto it", vec![blur()], Held::Square, 16.0, 0),
-        ("blurred short of it", vec![blur()], Held::Square, 60.0, 3),
+        (
+            "blurred onto it",
+            vec![blur()],
+            InnerContent::Square,
+            16.0,
+            0,
+        ),
+        (
+            "blurred short of it",
+            vec![blur()],
+            InnerContent::Square,
+            60.0,
+            3,
+        ),
         (
             "a blur that smears its input, far from it",
             vec![smear()],
-            Held::Square,
+            InnerContent::Square,
             60.0,
             0,
         ),
@@ -685,7 +709,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
         (
             "a dilation's whole pixel magnified onto it",
             vec![translate(0.1), magnify(8.0), dilate(0.1)],
-            Held::Square,
+            InnerContent::Square,
             101.0,
             0,
         ),
@@ -693,70 +717,70 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
         (
             "a shadow magnified onto it under a scale of the axes apart",
             vec![scale(0.5, 3.0), magnify(4.0)],
-            Held::Shadow,
+            InnerContent::Shadow,
             39.0,
             0,
         ),
         (
             "a shadow magnified short of it under a scale of the axes apart",
             vec![scale(0.5, 3.0), magnify(4.0)],
-            Held::Shadow,
+            InnerContent::Shadow,
             48.0,
             4,
         ),
         (
             "a blur that smears its input, which is nothing",
             vec![smear()],
-            Held::Nothing,
+            InnerContent::Nothing,
             60.0,
             2,
         ),
         (
             "a blur that smears its input, clipped off it",
             vec![clip(20.0), smear()],
-            Held::Square,
+            InnerContent::Square,
             60.0,
             4,
         ),
         (
             "a backdrop over it, nothing under",
             vec![backdrop()],
-            Held::Nothing,
+            InnerContent::Nothing,
             40.0,
             0,
         ),
         (
             "a backdrop beside it",
             vec![backdrop()],
-            Held::Nothing,
+            InnerContent::Nothing,
             60.0,
             2,
         ),
         (
             "nothing under it",
             vec![translate(100.0)],
-            Held::Nothing,
+            InnerContent::Nothing,
             105.0,
             2,
         ),
         (
             "a child boundary off the rect",
             vec![translate(100.0)],
-            Held::Child,
+            InnerContent::Child,
             5.0,
             0,
         ),
         (
             "a child boundary off the rect, two effects in",
             vec![translate(20.0), translate(100.0)],
-            Held::Child,
+            InnerContent::Child,
             5.0,
             0,
         ),
         (
             "a follower",
             vec![translate(20.0), follower()],
-            Held::Square,
+            InnerContent::Square,
             500.0,
             0,
         ),
@@ -775,10 +799,10 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
         }
         let mut child = None;
         match held {
-            Held::Square => {
+            InnerContent::Square => {
                 content.chunk(square());
             }
-            Held::Shadow => {
+            InnerContent::Shadow => {
                 let blur = MaskFilter::blur(BlurStyle::Normal, 3.0).expect("a sigma above zero");
                 let mut canvas = Canvas::new();
                 canvas.draw_rect(
@@ -788,7 +812,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
                 let picture = canvas.finish();
                 content.chunk(Arc::new(Chunk::new(RenderId::new(2), 0, version, picture)));
             }
-            Held::Child => {
+            InnerContent::Child => {
                 let node = writer.mint_node();
                 let mut own = BoundaryContent::builder();
                 own.chunk(square());
@@ -797,7 +821,7 @@ pub(crate) fn an_effect_is_stepped_over_with_its_scope() {
                 content.slot(node);
                 child = Some(address(root, depth));
             }
-            Held::Nothing => {}
+            InnerContent::Nothing => {}
         }
         for _ in 0..depth {
             content.pop_effect();

@@ -79,13 +79,13 @@ mod tests {
     use super::{Tile, lay_out};
 
     #[derive(Debug)]
-    struct Placed {
+    struct SheetItem {
         extent: (u32, u32),
         sheet: u32,
         at: [u32; 2],
     }
 
-    impl Tile for Placed {
+    impl Tile for SheetItem {
         fn extent(&self) -> (u32, u32) {
             self.extent
         }
@@ -95,8 +95,8 @@ mod tests {
         }
     }
 
-    fn tile_of(extent: (u32, u32)) -> Placed {
-        Placed {
+    fn tile_of(extent: (u32, u32)) -> SheetItem {
+        SheetItem {
             extent,
             sheet: 0,
             at: [0; 2],
@@ -108,7 +108,7 @@ mod tests {
         let mut tiles: Vec<_> = sizes.iter().copied().map(tile_of).collect();
         let mut sheets = Vec::new();
         lay_out(&mut tiles, max_extent, &mut Vec::new(), &mut sheets);
-        let ends = |tile: &Placed| {
+        let ends = |tile: &SheetItem| {
             let (width, height) = tile.extent;
             [tile.at[0] + width, tile.at[1] + height]
         };

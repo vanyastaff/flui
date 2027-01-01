@@ -12,13 +12,13 @@ use flui_sdk::widgets::{Center, Row, SizedBox};
 use flui_testing::scenario::{DevicePixelRatio, HeldPointer, WindowSpec, find};
 
 use crate::common::{
-    Seen, Tile, VIEW, World, address, camera, hold_all, picture, picture_of, server,
+    Tile, TilePicture, VIEW, World, address, camera, hold_all, picture, picture_of, server,
 };
 
 /// The four round the middle of the world on level 2.
 const MIDDLE: [Tile; 4] = [(2, 1, 1), (2, 1, 2), (2, 2, 1), (2, 2, 2)];
 
-fn lies_at(seen: &Seen, place: Rect) -> bool {
+fn lies_at(seen: &TilePicture, place: Rect) -> bool {
     // An opaque tile reaches a 64th of a point over its neighbours.
     let near = |a: f64, b: f64| (a - b).abs() < 0.02;
     near(seen.place.left(), place.left())

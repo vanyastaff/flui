@@ -499,7 +499,7 @@ impl DragTransport for WebTransfer {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
-        enum Found {
+        enum DroppedItem {
             Payload(TransferPayload),
             File(web_sys::File, TransferFormat),
         }
@@ -515,7 +515,7 @@ impl DragTransport for WebTransfer {
                         index: representation,
                     }));
                 }
-                Some(AnnouncedItem::Payload(payload)) => Found::Payload(payload.clone()),
+                Some(AnnouncedItem::Payload(payload)) => DroppedItem::Payload(payload.clone()),
                 Some(AnnouncedItem::File(file)) => {
                     // The format the file was announced as, image or bytes.
                     let format = offers
@@ -529,7 +529,7 @@ impl DragTransport for WebTransfer {
                         .unwrap_or_else(|| TransferFormat::Custom {
                             mime: Mime::new("application/octet-stream"),
                         });
-                    Found::File(file.clone(), format)
+                    DroppedItem::File(file.clone(), format)
                 }
                 // Before the drop the browser keeps the data from every
                 // page; a missing one was announced but not delivered.
@@ -539,10 +539,10 @@ impl DragTransport for WebTransfer {
             }
         };
         match found {
-            Found::Payload(payload) => {
+            DroppedItem::Payload(payload) => {
                 TransferRequest::ready(limits.enforce(payload.byte_len()).map(|()| payload))
             }
-            Found::File(file, format) => {
+            DroppedItem::File(file, format) => {
                 // `File.size` is a non-negative double; the cast saturates.
                 if let Err(error) = limits.enforce(file.size() as u64) {
                     return TransferRequest::ready(Err(error));

@@ -200,7 +200,7 @@ fn every_view_macro_reports_both_places() {
         site,
     };
     assert_eq!(places(&passed), expected(PASSED));
-    assert_eq!(places(&Placed { child, site }), expected(PLACED));
+    assert_eq!(places(&SitedChild { child, site }), expected(PLACED));
     assert_eq!(places(&Pulse { site }), expected(PULSE));
     assert_eq!(places(&Gauge { site }), expected(GAUGE));
     assert_eq!(places(&Sited { site }), expected(SITED));
@@ -248,12 +248,12 @@ const PASSED: u32 = line!() + 1;
 flui_view::impl_proxy_view!(Passed, site = site);
 
 #[derive(Clone)]
-struct Placed {
+struct SitedChild {
     child: BoxedView,
     site: CreationSite,
 }
 
-impl ParentDataView for Placed {
+impl ParentDataView for SitedChild {
     type ParentData = BoxParentData;
 
     fn child(&self) -> &BoxedView {
@@ -270,7 +270,7 @@ impl ParentDataView for Placed {
 }
 
 const PLACED: u32 = line!() + 1;
-flui_view::impl_parent_data_view!(Placed, site = site);
+flui_view::impl_parent_data_view!(SitedChild, site = site);
 
 #[derive(Clone)]
 struct Pulse {

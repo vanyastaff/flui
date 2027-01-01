@@ -181,7 +181,7 @@ fn photos(route: PhotoRoute) -> ItemRoute {
 
 /// What the pages under test saw, each page by the name [`name`] gives it.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     shop: RefCell<Option<RouterHandle<ShopRoute>>>,
     item: RefCell<Option<RouterHandle<ItemRoute>>>,
@@ -202,23 +202,23 @@ struct Seen {
     /// an equal one, so building the shell again does not reach the `Outlet`.
     keeps_outlet: Cell<bool>,
     /// Whether the shell of an item mounts no `Outlet`, heard by the shell.
-    no_item_outlet: Told,
+    no_item_outlet: ShellSetting,
 }
 
 /// A setting of a shell, which builds again when it is set.
-struct Told {
+struct ShellSetting {
     value: Cell<bool>,
     changed: Rc<ValueNotifier<()>>,
 }
 
-impl Told {
+impl ShellSetting {
     fn set(&self, value: bool) {
         self.value.set(value);
         self.changed.notify();
     }
 }
 
-impl Default for Told {
+impl Default for ShellSetting {
     fn default() -> Self {
         Self {
             value: Cell::new(false),
@@ -231,7 +231,7 @@ fn handle<R: Clone>(cell: &RefCell<Option<R>>) -> R {
     cell.borrow().clone().expect("the level was built")
 }
 
-impl Seen {
+impl PageLog {
     /// The page under `name` that is current, else the last one built.
     fn built(&self, name: &str) -> (PageHandle, NavigatorHandle) {
         let pages = self.pages.borrow();
@@ -282,14 +282,14 @@ impl Seen {
     }
 }
 
-/// `child` under a scope that refuses a Back while `Seen::refuses` names it.
-fn scoped(seen: &Seen, name: &str, child: BoxedView) -> BoxedView {
+/// `child` under a scope that refuses a Back while `PageLog::refuses` names it.
+fn scoped(seen: &PageLog, name: &str, child: BoxedView) -> BoxedView {
     PopScope::new(child)
         .can_pop(seen.refuses.get() != Some(name))
         .boxed()
 }
 
-fn placed<C: Routable>(seen: &Seen, outlet: Outlet<C>) -> BoxedView {
+fn placed<C: Routable>(seen: &PageLog, outlet: Outlet<C>) -> BoxedView {
     if seen.own_transitions.get() {
         outlet
             .transitions(|_ctx, _animation, _secondary, child| child)
@@ -303,7 +303,7 @@ fn square() -> BoxedView {
     SizedBox::new(10.0, 10.0).boxed()
 }
 
-fn shop_page(seen: &Rc<Seen>) -> BoxedView {
+fn shop_page(seen: &Rc<PageLog>) -> BoxedView {
     let pages = Rc::clone(seen);
     let outlet = Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
         *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
@@ -330,8 +330,8 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
     }
 }
 
-/// The shell of an item, with its `Outlet` unless `Seen::no_item_outlet`.
-fn item_shell(seen: &Rc<Seen>) -> BoxedView {
+/// The shell of an item, with its `Outlet` unless `PageLog::no_item_outlet`.
+fn item_shell(seen: &Rc<PageLog>) -> BoxedView {
     let pages = Rc::clone(seen);
     let told = Rc::clone(&seen.no_item_outlet.changed) as Rc<dyn ValueListenable<()>>;
     ValueListenableBuilder::new(told, move |_ctx, (), _child| {
@@ -361,7 +361,7 @@ impl StatelessView for Panel {
     }
 }
 
-fn item_page(seen: &Rc<Seen>) -> BoxedView {
+fn item_page(seen: &Rc<PageLog>) -> BoxedView {
     let pages = Rc::clone(seen);
     let outlet = Outlet::new(move |route: &ItemRoute, ctx: &dyn BuildContext| {
         *pages.item.borrow_mut() = Router::<ItemRoute>::of(ctx).ok();
@@ -381,7 +381,7 @@ fn item_page(seen: &Rc<Seen>) -> BoxedView {
     placed(seen, outlet)
 }
 
-fn photos_page(seen: &Rc<Seen>) -> BoxedView {
+fn photos_page(seen: &Rc<PageLog>) -> BoxedView {
     let pages = Rc::clone(seen);
     let outlet = Outlet::new(move |route: &PhotoRoute, ctx: &dyn BuildContext| {
         *pages.photos.borrow_mut() = Router::<PhotoRoute>::of(ctx).ok();
@@ -394,7 +394,7 @@ fn photos_page(seen: &Rc<Seen>) -> BoxedView {
     placed(seen, outlet)
 }
 
-fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
+fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
     Router::new(
         AppRoute::Home,
@@ -422,15 +422,15 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
 /// The app under test in its one window.
 struct App {
     t: Tester,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
 }
 
 impl App {
     fn open(stack: Vec<AppRoute>) -> Self {
-        Self::open_seen(stack, Rc::new(Seen::default()))
+        Self::open_seen(stack, Rc::new(PageLog::default()))
     }
 
-    fn open_seen(stack: Vec<AppRoute>, seen: Rc<Seen>) -> Self {
+    fn open_seen(stack: Vec<AppRoute>, seen: Rc<PageLog>) -> Self {
         let window = TestWindow::new(WindowSpec::new(200, 200));
         let t = Tester::mount_in(router(stack, &seen), window);
         let mut app = Self { t, seen };
@@ -474,7 +474,7 @@ fn deep() -> Vec<AppRoute> {
 
 #[test]
 fn a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let window = TestWindow::new(WindowSpec::new(200, 200));
     // One frame: the window has no agent, which would take a second.
     let t = Tester::mount_unobserved(router(deep(), &seen), window);
@@ -688,7 +688,7 @@ fn a_popup_of_an_inner_level_covers_the_outermost_shell() {
 
 #[test]
 fn an_inner_shell_that_mounts_no_outlet_is_reported_once_and_goes_back() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     seen.no_item_outlet.set(true);
     let (mut app, log) = log_capture::capture(|| App::open_seen(deep(), seen));
     assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
@@ -719,7 +719,7 @@ fn an_inner_shell_is_built_again_from_the_entry_that_becomes_its_runs_bottom_one
 #[test]
 fn the_back_button_of_every_shell_of_the_first_entry_follows_its_entries() {
     for keeps_outlet in [false, true] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.keeps_outlet.set(keeps_outlet);
         let mut app = App::open_seen(vec![shop(1, item(7, ItemRoute::Overview))], seen);
         let buttons = |app: &App| {
@@ -759,7 +759,7 @@ fn a_swipe_over_the_outermost_shell_asks_every_level_below_it() {
         // The shell waits for the last entry under it.
         (&two, None, &two),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.own_transitions.set(true);
         seen.refuses.set(refuses);
         let app = PageTransitions::new(router(stack.clone(), &seen))
@@ -825,7 +825,7 @@ fn a_popup_of_a_middle_level_goes_before_the_entry_below_it() {
 
 #[test]
 fn an_edit_below_a_popup_of_a_middle_level_takes_it() {
-    type Edit = fn(&Seen) -> Result<(), RouterError>;
+    type Edit = fn(&PageLog) -> Result<(), RouterError>;
     let edits: [(&str, Edit); 3] = [
         ("push", |seen| {
             handle(&seen.photos).push(PhotoRoute::Photo { id: 4 })
@@ -996,7 +996,7 @@ fn a_result_pushed_at_an_inner_level_is_delivered_by_its_pop() {
 fn a_scope_of_an_inner_shell_refuses_the_back_that_would_take_it() {
     let stack = deep()[..3].to_vec();
     for back in [App::back as Back, |app| app.seen.page("shop 1").maybe_pop()] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.refuses.set(Some("item"));
         let mut app = App::open_seen(stack.clone(), seen);
         assert!(back(&mut app), "refused, so handled");
@@ -1092,7 +1092,7 @@ fn a_popup_over_a_shell_with_no_outlet_goes_before_its_entries() {
         ("its back button", |app| app.seen.page("shop 1").maybe_pop()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.no_item_outlet.set(true);
         let mut app = App::open_seen(deep(), seen);
         let menu = menu(&mut app, "item 7");
@@ -1266,7 +1266,7 @@ fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_insid
 }
 
 /// An edit made while the shell of the item shows no `Outlet`.
-type Edit = fn(&Seen);
+type Edit = fn(&PageLog);
 
 #[test]
 fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {

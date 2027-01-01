@@ -2709,8 +2709,8 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     use flui_foundation::testing::seam::{Names, NodeDetails, Record};
     use flui_painting::paint::TextureId;
 
-    struct Shown(TextureId);
-    impl Inspect for Shown {
+    struct TextureDraw(TextureId);
+    impl Inspect for TextureDraw {
         fn kind(&self) -> &'static str {
             "Shown"
         }
@@ -2720,7 +2720,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     }
 
     let frame = |ids: [u64; 3]| {
-        let shown = ids.map(|id| Shown(TextureId::new(id)));
+        let shown = ids.map(|id| TextureDraw(TextureId::new(id)));
         let mut record = Record::new();
         for texture in &shown {
             record.node(0, texture, NodeDetails::kind().fields(Names::All));

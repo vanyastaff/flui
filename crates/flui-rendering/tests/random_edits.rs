@@ -800,14 +800,14 @@ impl Retained {
     }
 
     /// What a fresh owner shows of the model's tree.
-    fn afresh(&self) -> (Vec<Seen>, Shown) {
+    fn afresh(&self) -> (Vec<Seen>, SceneSummary) {
         let mut owner = owner();
         let mut scene = SceneHost::new();
         let spec = self.model.spec(0, &self.labels);
         let (root, _) = tree::mount(&mut owner, spec);
         owner.set_root_id(Some(root));
         let _ = scene.run_frame(&mut owner).expect("a fresh owner's frame");
-        (seen(&scene, &owner), Shown::read(&scene, &owner))
+        (seen(&scene, &owner), SceneSummary::read(&scene, &owner))
     }
 }
 
@@ -912,14 +912,14 @@ fn seen(scene: &SceneHost, owner: &PipelineOwner) -> Vec<Seen> {
 
 /// A scene, as far as a retained one that owes no frame and a fresh one have to agree.
 #[derive(Debug, PartialEq)]
-struct Shown {
+struct SceneSummary {
     layers: Vec<(usize, String)>,
     rects: Vec<(Rect<f64>, Color)>,
     scene_nodes: usize,
     records: usize,
 }
 
-impl Shown {
+impl SceneSummary {
     fn read(scene: &SceneHost, owner: &PipelineOwner) -> Self {
         Self {
             layers: scene
@@ -974,7 +974,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
                 owed += 1;
                 assert!(owed < 4, "{after}: every frame owes another");
             }
-            let shown = Shown::read(&retained.scene, &retained.owner);
+            let shown = SceneSummary::read(&retained.scene, &retained.owner);
             assert_eq!(
                 shown, fresh,
                 "{after}: the retained scene is not a fresh one of {:#?}",

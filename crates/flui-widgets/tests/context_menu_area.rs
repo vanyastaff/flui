@@ -156,7 +156,7 @@ impl Scene {
             } else {
                 pin
             };
-            let row = Shown {
+            let row = ToggledChild {
                 shown: shown.clone(),
                 child: Self::area_with(pin).boxed(),
             };
@@ -1321,27 +1321,27 @@ pub(crate) fn context_menu_area_right_to_left() {
 
 /// Shows `child` while `shown` is true.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct ToggledChild {
     shown: SharedSignal<bool>,
     child: BoxedView,
 }
 
-struct ShownState {
+struct ToggledChildState {
     shown: Signal<bool>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for ToggledChild {
+    type State = ToggledChildState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        ToggledChildState {
             shown: self.shown.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<ToggledChild> for ToggledChildState {
+    fn build(&self, view: &ToggledChild, ctx: &dyn BuildContext) -> impl IntoView {
         if self.shown.get(ctx) {
             view.child.clone()
         } else {
@@ -1350,13 +1350,13 @@ impl ViewState<Shown> for ShownState {
     }
 }
 
-impl std::fmt::Debug for Shown {
+impl std::fmt::Debug for ToggledChild {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Shown")
     }
 }
 
-impl std::fmt::Debug for ShownState {
+impl std::fmt::Debug for ToggledChildState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ShownState")
     }

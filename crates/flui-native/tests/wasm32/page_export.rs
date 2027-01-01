@@ -97,13 +97,13 @@ async fn sleep(ms: u32) {
 }
 
 /// One connection as the application heard it.
-struct Heard {
+struct ConnectionLog {
     line: PageLine,
     lines: RefCell<Vec<String>>,
     closes: Cell<usize>,
 }
 
-impl PageConnection for Heard {
+impl PageConnection for ConnectionLog {
     fn receive(&self, line: String) {
         let ping = line == "ping";
         self.lines.borrow_mut().push(line);
@@ -122,12 +122,12 @@ impl PageConnection for Heard {
 /// the next.
 #[derive(Clone, Default)]
 struct Served {
-    connections: Rc<RefCell<Vec<Rc<Heard>>>>,
+    connections: Rc<RefCell<Vec<Rc<ConnectionLog>>>>,
     refuse: Rc<Cell<bool>>,
 }
 
 impl Served {
-    fn connection(&self, index: usize) -> Rc<Heard> {
+    fn connection(&self, index: usize) -> Rc<ConnectionLog> {
         Rc::clone(&self.connections.borrow()[index])
     }
 }
@@ -137,7 +137,7 @@ impl PageExportHandler for Served {
         if self.refuse.get() {
             return Err("the application is full".to_owned());
         }
-        let heard = Rc::new(Heard {
+        let heard = Rc::new(ConnectionLog {
             line,
             lines: RefCell::new(Vec::new()),
             closes: Cell::new(0),

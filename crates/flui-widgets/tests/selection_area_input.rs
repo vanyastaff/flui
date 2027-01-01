@@ -30,7 +30,7 @@ use flui_widgets::{
     TextEditingController, WidgetsApp,
 };
 
-use crate::common::paragraphs::{Shown, paragraphs};
+use crate::common::paragraphs::{ParagraphSnapshot, paragraphs};
 use flui_testing::scenario::HeldPointer;
 
 const FIRST: &str = "Hello world";
@@ -125,7 +125,7 @@ where
     }
 
     /// The laid-out paragraphs, in tree order.
-    pub(crate) fn paragraphs(&mut self) -> Vec<Shown> {
+    pub(crate) fn paragraphs(&mut self) -> Vec<ParagraphSnapshot> {
         paragraphs(&mut self.t)
     }
 
@@ -584,7 +584,7 @@ fn selectable(t: &mut Tester) -> bool {
 
 /// The render object of the paragraph that shows [`SECOND`], and what it
 /// shows.
-fn moving_text(t: &mut Tester) -> (flui_foundation::RenderId, Shown) {
+fn moving_text(t: &mut Tester) -> (flui_foundation::RenderId, ParagraphSnapshot) {
     let index = paragraphs(t)
         .iter()
         .position(|shown| shown.text == SECOND)
@@ -768,15 +768,19 @@ pub(crate) fn a_click_targets_the_keys_which_cross_at_the_shown_end() {
     scene.t.finish();
 
     let mut scene = Scene::over(
-        Column::new((Text::new("Shown\nhidden").max_lines(1), Text::new(SECOND))).boxed(),
+        Column::new((
+            Text::new("ParagraphSnapshot\nhidden").max_lines(1),
+            Text::new(SECOND),
+        ))
+        .boxed(),
     );
     let at = scene.at(0, 0.3);
     scene.clicks(at, 2);
-    assert_eq!(scene.selected().as_deref(), Some("Shown"));
+    assert_eq!(scene.selected().as_deref(), Some("ParagraphSnapshot"));
     scene.key("Shift+ArrowRight");
-    assert_eq!(scene.selected().as_deref(), Some("Shown\n"));
+    assert_eq!(scene.selected().as_deref(), Some("ParagraphSnapshot\n"));
     scene.key("Shift+ArrowLeft");
-    assert_eq!(scene.selected().as_deref(), Some("Shown"));
+    assert_eq!(scene.selected().as_deref(), Some("ParagraphSnapshot"));
     scene
         .t
         .expect_finding(AuditRule::TextCut, "the text is cut on purpose");

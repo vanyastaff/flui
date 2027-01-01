@@ -1265,7 +1265,7 @@ fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
 
         let expected = full_frame(&mut recorded, &two, FullReason::DamageOff);
         let entered = full_frame(&mut cached, &two, FullReason::FirstFrame);
-        let made_and_kept = |drawn: &Drawn| {
+        let made_and_kept = |drawn: &FrameReadback| {
             let counters = &drawn.counters;
             (counters.chunks_recorded, counters.recording_cache_hits)
         };
@@ -2467,7 +2467,7 @@ fn a_faded_text_is_drawn_by_one_route_while_it_is_captured() {
     let version = publish_scrolled(&mut owner, &mut Vec::new(), &chunk, &places);
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     capture.keep_recorded_ir();
-    let frames: Vec<Drawn> = (0..DRAWS_TO_ADMIT + 2)
+    let frames: Vec<FrameReadback> = (0..DRAWS_TO_ADMIT + 2)
         .map(|_| full_frame(&mut capture, &version, FullReason::FirstFrame))
         .collect();
     assert!(
@@ -2482,7 +2482,7 @@ fn a_faded_text_is_drawn_by_one_route_while_it_is_captured() {
 }
 
 /// Whether a pixel of the middle rows of `frame` is drawn on.
-fn shows_ink(frame: &Drawn) -> bool {
+fn shows_ink(frame: &FrameReadback) -> bool {
     (10..110).any(|y| (0..SIDE).any(|x| px(&frame.pixels, x, y) != WHITE))
 }
 

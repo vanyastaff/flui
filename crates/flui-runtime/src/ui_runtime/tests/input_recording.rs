@@ -17,13 +17,13 @@ use crate::{HostInput, InputRecord};
 
 /// What a tap saw of one input row.
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
+enum TapEvent {
     Key(Code, InputOutcome),
     Pointer(InputOutcome),
     AssistiveFocus(Option<u64>, InputOutcome),
 }
 
-type Rows = Rc<RefCell<Vec<Seen>>>;
+type Rows = Rc<RefCell<Vec<TapEvent>>>;
 
 /// Installs a tap that notes each input row, and returns its log with the registration.
 fn tapped(ui_runtime: &UiRuntime) -> (Rows, crate::InputTapHandle) {
@@ -37,11 +37,11 @@ fn tapped(ui_runtime: &UiRuntime) -> (Rows, crate::InputTapHandle) {
             };
             let seen = match &row.input {
                 HostInput::Platform(PlatformInput::Keyboard(key)) => {
-                    Seen::Key(key.code, row.outcome)
+                    TapEvent::Key(key.code, row.outcome)
                 }
-                HostInput::Platform(PlatformInput::Pointer(_)) => Seen::Pointer(row.outcome),
+                HostInput::Platform(PlatformInput::Pointer(_)) => TapEvent::Pointer(row.outcome),
                 HostInput::AssistiveFocus(node) => {
-                    Seen::AssistiveFocus(node.map(|node| node.0), row.outcome)
+                    TapEvent::AssistiveFocus(node.map(|node| node.0), row.outcome)
                 }
                 _ => return,
             };
@@ -106,8 +106,8 @@ fn a_key_returns_its_handled_verdict_and_records_it() {
             returned,
             "returned for {code:?}, recorded: {recorded}"
         );
-        let expected: Vec<Seen> = outcome
-            .map(|outcome| Seen::Key(code, outcome))
+        let expected: Vec<TapEvent> = outcome
+            .map(|outcome| TapEvent::Key(code, outcome))
             .into_iter()
             .collect();
         let rows = tap.as_ref().map_or_default(|(rows, _)| rows.take());
@@ -133,7 +133,7 @@ fn a_recorded_dispatch_that_panicked_is_recorded_then_raised() {
     );
     assert_eq!(
         *rows.borrow(),
-        [Seen::Key(Code::KeyP, InputOutcome::Handled)],
+        [TapEvent::Key(Code::KeyP, InputOutcome::Handled)],
         "the failed dispatch is recorded once"
     );
     assert!(
@@ -178,7 +178,7 @@ fn a_held_press_is_recorded_when_the_commit_replays_it() {
     );
     assert_eq!(
         *rows.borrow(),
-        [Seen::Pointer(InputOutcome::Handled)],
+        [TapEvent::Pointer(InputOutcome::Handled)],
         "the replayed press is recorded"
     );
 }
@@ -196,7 +196,7 @@ fn an_assistive_focus_move_is_recorded_for_a_hosted_presentation_only() {
     assert!(ui_runtime.enter(|ui_runtime| ui_runtime.dispatch_assistive_focus(id, None)));
     assert_eq!(
         rows.take(),
-        [Seen::AssistiveFocus(None, InputOutcome::Handled)]
+        [TapEvent::AssistiveFocus(None, InputOutcome::Handled)]
     );
     assert!(
         !ui_runtime.enter(|ui_runtime| ui_runtime.dispatch_assistive_focus(gone, None)),

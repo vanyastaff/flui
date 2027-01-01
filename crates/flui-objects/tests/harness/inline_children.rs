@@ -37,7 +37,7 @@ pub(super) const CHILDREN: [&str; 3] = ["c0", "c1", "c2"];
 
 /// What a frame asked of a [`Chip`].
 #[derive(Debug, Default)]
-pub(super) struct Asked {
+pub(super) struct ChipCalls {
     pub(super) layouts: Cell<usize>,
     pub(super) baselines: Cell<usize>,
     pub(super) paints: Cell<usize>,
@@ -57,7 +57,7 @@ pub(super) struct Chip {
     pub(super) refuses_dry: bool,
     /// Its layout panics.
     pub(super) panics: Rc<Cell<bool>>,
-    pub(super) asked: Rc<Asked>,
+    pub(super) asked: Rc<ChipCalls>,
     pub(super) color: Color,
     pub(super) label: &'static str,
 }
@@ -81,7 +81,7 @@ impl Chip {
         self
     }
 
-    pub(super) fn asked(&self) -> Rc<Asked> {
+    pub(super) fn asked(&self) -> Rc<ChipCalls> {
         Rc::clone(&self.asked)
     }
 }
@@ -354,7 +354,7 @@ fn harness_paragraph_aligns_an_inline_child_to_the_baseline() {
 #[test]
 fn harness_paragraph_lays_each_inline_child_out_once() {
     let chips = vec![Chip::new(20.0, 10.0), Chip::new(30.0, 10.0)];
-    let asked: Vec<Rc<Asked>> = chips.iter().map(Chip::asked).collect();
+    let asked: Vec<Rc<ChipCalls>> = chips.iter().map(Chip::asked).collect();
     let layouts = || -> Vec<usize> { asked.iter().map(|asked| asked.layouts.get()).collect() };
     let text = paragraph(vec![words("a "), widget(), words(" b "), widget()]);
     let mut run = shown(text, chips, 1000.0);

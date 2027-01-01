@@ -34,7 +34,7 @@ use flui_widgets::{
     SelectionInput, SizedBox, Text, WidgetsApp,
 };
 
-use crate::common::paragraphs::{Shown, paragraphs};
+use crate::common::paragraphs::{ParagraphSnapshot, paragraphs};
 use crate::selection_area_input::Moving;
 use flui_testing::scenario::HeldPointer;
 
@@ -103,7 +103,7 @@ impl Scene {
     }
 
     /// The text's paragraph, the first of the window.
-    fn paragraph(&mut self) -> Shown {
+    fn paragraph(&mut self) -> ParagraphSnapshot {
         paragraphs(&mut self.t).remove(0)
     }
 
@@ -650,7 +650,7 @@ pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() 
     scene.t.finish();
 }
 
-/// Shown handles rebuild when the area is given other handles.
+/// ParagraphSnapshot handles rebuild when the area is given other handles.
 ///
 /// Red-check: store the new look without rebuilding the shown handles (the
 /// second handles never build).
@@ -748,7 +748,7 @@ pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
     scene.t.finish();
 }
 
-/// Shown handles are built again when the direction the area reads in
+/// ParagraphSnapshot handles are built again when the direction the area reads in
 /// changes, though the handles stay the same: an end whose grapheme paints
 /// no box takes that direction. A word's ends keep the direction of its run.
 ///
@@ -788,7 +788,7 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     scene.t.finish();
 }
 
-/// Shown handles are built again when the runs their ends sit in change
+/// ParagraphSnapshot handles are built again when the runs their ends sit in change
 /// direction in a relayout no build of theirs caused: the text under a
 /// selection that stays turns its selected bytes right-to-left.
 ///
@@ -967,7 +967,7 @@ pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
     scene.t.finish();
 }
 
-/// Shown handles follow a text laid out anew by a style it inherits,
+/// ParagraphSnapshot handles follow a text laid out anew by a style it inherits,
 /// with the same handles.
 ///
 /// Red-check: leave the check after the frame to the handles' own builds (the

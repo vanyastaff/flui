@@ -231,12 +231,12 @@ fn fields(name: &'static str) -> NativeViewSource {
 }
 
 /// A window and the frames it is told of.
-struct Shown {
+struct ViewWindow {
     canvas: HostedCanvas,
     ids: RefCell<flui_foundation::IdMint<NativeViewId>>,
 }
 
-impl Shown {
+impl ViewWindow {
     fn on(place: fn()) -> Self {
         Self {
             canvas: HostedCanvas::open_on(place),
@@ -342,7 +342,7 @@ const PAGE: Size<f64> = Size::new(100.0, 80.0);
 /// goes from the page once a frame without it is on the screen.
 #[wasm_bindgen_test]
 async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     assert_eq!(
         stage_elements(),
         0,
@@ -392,7 +392,7 @@ async fn a_view_stands_where_the_frame_on_the_screen_has_it() {
 /// hears it as it hears one on the canvas.
 #[wasm_bindgen_test]
 async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
-    let shown = Shown::on(page_canvas);
+    let shown = ViewWindow::on(page_canvas);
     let map = shown.mount("map", PAGE).await;
     shown.frame(&[(
         map,
@@ -457,7 +457,7 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
 /// Two views change places with no page loaded anew, as a move in the document would have it.
 #[wasm_bindgen_test]
 async fn views_stand_over_each_other_as_the_frame_paints_them() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let (map, film) = (
         shown.mount("map", PAGE).await,
         shown.mount("film", PAGE).await,
@@ -486,7 +486,7 @@ async fn a_page_that_lays_its_canvas_out_anew_has_the_views_with_it() {
         page_canvas();
         move_the_page_around();
     }
-    let shown = Shown::on(held_canvas);
+    let shown = ViewWindow::on(held_canvas);
     let before = canvas_attributes();
     let map = shown.mount("map", PAGE).await;
     let place = (
@@ -524,7 +524,7 @@ async fn a_page_that_lays_its_canvas_out_anew_has_the_views_with_it() {
 /// the page is back, and then lies over the views as in any page.
 #[wasm_bindgen_test]
 async fn a_view_that_comes_while_the_canvas_fills_the_screen_lies_under_it_after() {
-    let shown = Shown::on(page_canvas);
+    let shown = ViewWindow::on(page_canvas);
     lay_the_canvas_over_the_screen(true);
     fill_the_screen(true);
     shown.mount("map", PAGE).await;
@@ -540,7 +540,7 @@ async fn a_view_that_comes_while_the_canvas_fills_the_screen_lies_under_it_after
 /// pointer stays for the release, and goes with it.
 #[wasm_bindgen_test]
 async fn a_press_under_way_outlives_the_last_view() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
     shown.canvas.handler.take_calls();
@@ -564,7 +564,7 @@ async fn a_press_under_way_outlives_the_last_view() {
 /// the pane in the page.
 #[wasm_bindgen_test]
 async fn a_press_that_ended_unheard_keeps_no_pane() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
     press_on(60.0, 50.0);
@@ -581,7 +581,7 @@ async fn a_press_that_ended_unheard_keeps_no_pane() {
 #[wasm_bindgen_test]
 async fn a_tap_on_the_pane_focuses_the_editor_in_its_handler() {
     let _hidden = super::EditContextHidden::hide();
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let _map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
     super::blur_all();
@@ -592,7 +592,7 @@ async fn a_tap_on_the_pane_focuses_the_editor_in_its_handler() {
 /// A canvas that grows has the pane over all of it before the next frame.
 #[wasm_bindgen_test]
 async fn the_pane_grows_with_the_canvas() {
-    let shown = Shown::on(page_canvas);
+    let shown = ViewWindow::on(page_canvas);
     let _map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
     assert_ne!(pressed(60.0, 230.0), "flui-pointer");
@@ -604,7 +604,7 @@ async fn the_pane_grows_with_the_canvas() {
 /// it into sight, not the browser, which would take the view off its hole.
 #[wasm_bindgen_test]
 async fn a_field_below_the_cut_keeps_the_view_on_its_hole() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let form = shown.mount_of("form", fields("form"), PAGE).await;
     shown.frame(&[(
         form,
@@ -621,7 +621,7 @@ async fn a_field_below_the_cut_keeps_the_view_on_its_hole() {
 /// of, and the window is told of each.
 #[wasm_bindgen_test]
 async fn the_focus_goes_from_one_view_to_another() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let (form, search) = (
         shown.mount_of("form", fields("form"), PAGE).await,
         shown.mount_of("search", fields("search"), PAGE).await,
@@ -652,7 +652,7 @@ async fn the_focus_goes_from_one_view_to_another() {
 /// A canvas of the page's own that fills the screen is all the browser shows: no view is placed.
 #[wasm_bindgen_test]
 async fn a_page_canvas_alone_on_the_screen_covers_the_views() {
-    let shown = Shown::on(page_canvas);
+    let shown = ViewWindow::on(page_canvas);
     shown.mount("map", PAGE).await;
     let is_covered = || {
         let target = shown.canvas.window.surface_target();
@@ -674,7 +674,7 @@ async fn a_page_canvas_alone_on_the_screen_covers_the_views() {
 /// canvas by a press on the window.
 #[wasm_bindgen_test]
 async fn the_focus_goes_into_a_view_and_comes_back() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let map = shown.mount("map", PAGE).await;
     shown.frame(&[(
         map,
@@ -709,7 +709,7 @@ async fn the_focus_goes_into_a_view_and_comes_back() {
 /// takes the focus back by its own word. Around a view without the focus Tab finds nothing.
 #[wasm_bindgen_test]
 async fn the_focus_leaves_a_view_for_the_window() {
-    let shown = Shown::on(fresh_canvas);
+    let shown = ViewWindow::on(fresh_canvas);
     let views = [
         shown.mount("map", PAGE).await,
         shown.mount("film", PAGE).await,

@@ -780,7 +780,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     }
 
     #[derive(Default)]
-    struct Seen {
+    struct SessionProbe {
         memo: Option<Persisted<Memo>>,
         session_ended: usize,
         notices: Option<HostNoticeSubscription>,
@@ -788,7 +788,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
 
     #[derive(Clone, StatefulView)]
     struct MemoApp {
-        seen: Rc<RefCell<Seen>>,
+        seen: Rc<RefCell<SessionProbe>>,
     }
 
     struct MemoState(MemoApp);
@@ -843,7 +843,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
         }),
     );
 
-    let seen = Rc::new(RefCell::new(Seen::default()));
+    let seen = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t = Tester::mount_in(
         MemoApp {
             seen: Rc::clone(&seen),
@@ -874,7 +874,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     drop(held);
 
     // Relaunch over the returned storage: committed write survives, uncommitted does not.
-    let seen2 = Rc::new(RefCell::new(Seen::default()));
+    let seen2 = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t2 = Tester::mount_in(
         MemoApp {
             seen: Rc::clone(&seen2),
@@ -889,7 +889,7 @@ fn kill_skips_close_listeners_cancels_uncommitted_writes_and_returns_storage() {
     t2.finish();
 
     // Fresh storage does not restore the previous session.
-    let seen3 = Rc::new(RefCell::new(Seen::default()));
+    let seen3 = Rc::new(RefCell::new(SessionProbe::default()));
     let mut t3 = Tester::mount_in(
         MemoApp {
             seen: Rc::clone(&seen3),
