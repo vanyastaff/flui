@@ -76,7 +76,7 @@ impl PresentationState {
     }
 
     /// Whether a running animation asks this presentation for the next frame, rather than for one at a
-    /// later time of its own, until which the window shows it by itself (ADR-0640).
+    /// later time of its own, until which the window shows it by itself (ADR-0641).
     pub(crate) fn animation_asks_next_frame(&self) -> bool {
         !self.motion_is_paused()
             && match self.vsync_driver.vsync().next_tick() {

@@ -7,7 +7,7 @@ use super::AnimationController;
 use crate::NextTick;
 
 /// Tells when a run wants its next tick, where that is later than the next frame: whoever has the
-/// window show the run by itself for a while knows (ADR-0640).
+/// window show the run by itself for a while knows (ADR-0641).
 pub trait TickDemand {
     /// The time of the next tick the run wants, since the epoch of the presentation's clock
     /// ([`ScreenTime`](crate::ScreenTime)); `None` for the next frame.

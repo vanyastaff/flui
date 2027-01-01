@@ -744,7 +744,7 @@ impl UiRuntime {
     /// [`next_wake`](Self::next_wake) reads, so a wake is never brought by such a
     /// deadline this answer leaves out), a haptic delivery, a dropped frame
     /// whose backoff is over (a seen window's), the tick of a motion that the window showed by itself
-    /// until now (ADR-0640), or a frame-rate hold that ran
+    /// until now (ADR-0641), or a frame-rate hold that ran
     /// out. A runner serves it on the wake its deadline brings, never behind a
     /// pacing deferral (ADR-0353 decision 4). The frame a covered window owes
     /// its surface is none of it: only its own window's served request makes it

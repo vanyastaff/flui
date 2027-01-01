@@ -1290,7 +1290,7 @@ impl ScrollOwner {
     }
 
     /// When the run wants its next tick, where the window shows it by itself until then, over the rows
-    /// that are laid out and along the path that is stated (ADR-0640). `None` for the next frame: where
+    /// that are laid out and along the path that is stated (ADR-0641). `None` for the next frame: where
     /// somebody hears each step of the run, and in the easing of a wheel, in which a click is for the
     /// row under it, which the tree finds where it laid the row out.
     fn next_tick_at(&self) -> Option<Duration> {

@@ -1,4 +1,4 @@
-# ADR-0640: A run that the window shows by itself asks for its frame when it needs one
+# ADR-0641: A run that the window shows by itself asks for its frame when it needs one
 
 - **Status:** Implemented (2027-01-01)
 - **Date:** 2027-01-01

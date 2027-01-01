@@ -16,7 +16,7 @@ const SAMPLES: usize = 20;
 
 /// How long the window goes on by itself from any moment on, where the rows are there: an application
 /// that is busy for as long, as it is from time to time, does not stop its lists. What the path leads
-/// farther is time without a frame (ADR-0640).
+/// farther is time without a frame (ADR-0641).
 const SPARE: Duration = Duration::from_millis(200);
 
 /// Where the run of `controller` goes from its value now, from the time of this frame on. `None`

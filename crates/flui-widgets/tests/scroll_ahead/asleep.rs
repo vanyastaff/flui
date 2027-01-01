@@ -1,4 +1,4 @@
-//! The application makes no frame of a run that the window shows by itself (ADR-0640): it is asked for
+//! The application makes no frame of a run that the window shows by itself (ADR-0641): it is asked for
 //! one where rows are to be laid out, where the run ends and where somebody hears each step.
 
 use super::*;

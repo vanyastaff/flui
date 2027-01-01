@@ -7,7 +7,7 @@
   (the one layer a scroll changes, and the space of a header that stays), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (§6, content scrolls by whole device pixels), [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
   (what a clip hides is not painted), [ADR-0209](ADR-0209-nested-scroll-connection.md)
-  (who takes the steps of a run), [ADR-0640](ADR-0640-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)
+  (who takes the steps of a run), [ADR-0641](ADR-0641-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)
   (when the UI thread makes no frame of one)
 - **Sources:** expo/exact@2c223b84 `llp/1172.002`, servo/servo@32c9103 `components/paint/touch.rs`,
   yvescomputer/hayai@9e199c2 `src/scrolling.rs`, longbridge/gpui-fast@e798282 `docs/scroll-layers.md`
@@ -127,12 +127,12 @@ and no row gets it (`RenderObject::keeps_hits_at`).
 
 - Good, because a UI thread that is late by up to 300 ms does not stop a fling, a wheel or an animated scroll on Wayland,
   X11 and Windows, in every application, with nothing to turn on.
-- Good, because the same path lets the UI thread sleep during a coast (ADR-0640).
+- Good, because the same path lets the UI thread sleep during a coast (ADR-0641).
 - Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay nothing.
 - Bad, because a frame of the first second of a coast over cheap rows takes 5, 9 and 15 µs more at 1020, 4020 and
   7980 px/s (34, 57 and 77 µs before), 12 % more instructions, where the target is 3 %: most of it is the rows of the
   reserve, which are in the tree and the scene sooner, and some 1.5 % the samples of the path. The longest frame takes
-  1.45 times as long at most, 139 µs for 95. The UI thread gets more than that back: it sleeps during the coast (ADR-0640).
+  1.45 times as long at most, 139 µs for 95. The UI thread gets more than that back: it sleeps during the coast (ADR-0641).
 - Bad, because a freeze of 200 ms in the first eighth of a second of a fling at 4000 px/s meets the edge of the rows
   laid out so far, and the list stands there.
 - Bad, because rows up to some 1000 pixels ahead are built sooner and hold memory for the time of a fast coast.

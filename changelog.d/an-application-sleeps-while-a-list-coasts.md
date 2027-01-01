@@ -11,4 +11,4 @@
   needs rows, at most a tenth of a second apart, and the raster thread draws each refresh between them. Who
   listens to `ScrollController::listenable` has a frame at each refresh, as before; who reads `offset` without listening may
   read one a tenth of a second old
-  ([ADR-0640](/docs/adr/ADR-0640-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)).
+  ([ADR-0641](/docs/adr/ADR-0641-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)).

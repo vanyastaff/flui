@@ -329,7 +329,7 @@ and build phase, and closes the registry (`prepare_close`, returning a `VsyncRet
   is false; the registry retains that obligation across gates and rebinding.
   `next_tick` says when a running registry wants its tick: with the next frame, or at a time where each run has a
   `TickDemand` that names one, since the window shows the run by itself until then
-  ([ADR-0640](../../../docs/adr/ADR-0640-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)).
+  ([ADR-0641](../../../docs/adr/ADR-0641-a-run-that-the-window-shows-by-itself-asks-for-its-frame-when-it-needs-one.md)).
 
 ### Motion policy and time
 

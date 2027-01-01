@@ -1,4 +1,4 @@
-//! A run that the window shows by itself asks for its frame at a time of its own (ADR-0640): the host
+//! A run that the window shows by itself asks for its frame at a time of its own (ADR-0641): the host
 //! sleeps until then, and a window is asked for a frame once it has come.
 
 use std::cell::Cell;
