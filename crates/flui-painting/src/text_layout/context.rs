@@ -8,8 +8,9 @@ use std::fmt;
 use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FontCollection;
+use super::drawn_faces::SeenClusters;
 use crate::parley_text::NoBrush;
-use crate::typography::{SharedText, TextStyle};
+use crate::typography::{FontWeight, SharedText, TextStyle};
 
 /// How many moderate trims a loaded font file may go unused before one drops it.
 const TRIM_MAX_AGE: u64 = 4;
@@ -31,7 +32,7 @@ pub(crate) const SPARE_SPANS: usize = 128;
 ///
 /// Owner-thread state, used through `&mut`. It is `Send`, so a UI runtime can be
 /// built on one thread and run on another, and it holds no lock: two UI runtimes
-/// shape at the same time without waiting on each other.
+/// shape at the same time without waiting on each other, but for characters a host draws and none was drawn of.
 pub struct TextContext {
     pub(crate) fonts: FontCollection,
     /// How many measurements this context was lent for; read by tests
@@ -39,6 +40,8 @@ pub struct TextContext {
     #[cfg(any(test, feature = "testing"))]
     lent: u64,
     pub(crate) font_ctx: parley::FontContext,
+    /// The clusters this context has looked for a face of ([`FontCollection::cover`]).
+    seen: SeenClusters,
     pub(crate) layout_ctx: parley::LayoutContext<NoBrush>,
     /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
     /// that fits, and they stay for the next text.
@@ -81,6 +84,7 @@ impl TextContext {
             #[cfg(any(test, feature = "testing"))]
             lent: 0,
             font_ctx: fonts.font_context(),
+            seen: SeenClusters::default(),
             layout_ctx: parley::LayoutContext::new(),
             working_layout: None,
             style_scratch: Vec::new(),
@@ -127,6 +131,25 @@ impl TextContext {
             self.text_scratch = joined;
         }
         text
+    }
+
+    /// Has a face for every character of `spans` that the host can draw, before they are shaped. A span is
+    /// of the weight its style asks for, else that of `default_style`, moved by `adjustment`.
+    pub(crate) fn cover(
+        &mut self,
+        spans: &[(SharedText, Option<TextStyle>)],
+        default_style: Option<&TextStyle>,
+        adjustment: i32,
+    ) {
+        let weight = |style: Option<&TextStyle>| style.and_then(TextStyle::font_weight);
+        for (text, style) in spans {
+            let asked = weight(style.as_ref()).or_else(|| weight(default_style));
+            let asked = i32::from(asked.unwrap_or(FontWeight::NORMAL).value());
+            // Past the medium weight a family of two answers with its bold face.
+            let is_bold = asked.saturating_add(adjustment) > 500;
+            let collection = &mut self.font_ctx.collection;
+            (self.fonts).cover(text, is_bold, &mut self.seen, collection);
+        }
     }
 
     /// The collection this context was built from.

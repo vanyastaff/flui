@@ -546,6 +546,11 @@ impl TextContext {
         {
             self.shaped += 1;
         }
+        self.cover(
+            paragraph.spans,
+            paragraph.default_style,
+            paragraph.font_weight_adjustment,
+        );
         // Nothing else holds it, so there is nothing to copy.
         let mut own = room
             .filter(|room| Arc::strong_count(room) == 1)

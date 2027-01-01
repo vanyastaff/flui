@@ -321,6 +321,9 @@ impl GpuContext {
                 *painter.memory_mut() = kept;
             }
             painter.memory_mut().set_explicit_budget(self.memory_budget);
+            if let Some(host) = &self.host_glyphs {
+                painter.set_host_glyphs(Arc::clone(host));
+            }
             self.painter = Some(painter);
             #[cfg(test)]
             if self.faults.take_setup_refusal() {

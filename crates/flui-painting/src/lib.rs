@@ -76,6 +76,7 @@ mod alignment;
 mod box_fit;
 mod canvas;
 mod display_list;
+mod drawn_face;
 mod error;
 #[cfg(any(
     feature = "bundled-fonts",

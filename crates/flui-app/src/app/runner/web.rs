@@ -525,6 +525,7 @@ impl WebFrameDriver {
             // the wake asks for the next animation frame, which retires the
             // context; a visible tab runs it at once, a hidden one when shown.
             bootstrap.context.on_device_lost(Arc::clone(&wake));
+            (bootstrap.context).set_host_glyphs(Arc::new(flui_native::fonts::BrowserGlyphs::new()));
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());

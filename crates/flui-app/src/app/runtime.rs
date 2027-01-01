@@ -117,6 +117,9 @@ impl SharedEngineServices {
         // on, and asks the host again when the app's locale changes.
         let ask_host: AskHost = Arc::new(flui_native::fonts::system_fallback);
         let (fonts, feed) = FontCollection::with_host_feed();
+        // A browser hands out no files of its faces, and draws with them.
+        #[cfg(target_arch = "wasm32")]
+        fonts.set_host_glyphs(Arc::new(flui_native::fonts::BrowserGlyphs::new()));
         let feed = feed.with_system_fallback({
             let ask = Arc::clone(&ask_host);
             move |locale: &str| ask(locale)

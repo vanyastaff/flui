@@ -1198,8 +1198,8 @@ evidence = 'Headless: `preferred_locales_select_resources_and_direction` and `th
 [[group.section.row]]
 id = "system-fonts-and-fallback"
 feature = 'System fonts and fallback'
-status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "na" }
-note = "Text layout resolves fonts through `fontdb` in `flui-painting`. `flui_native::fonts::system_fallback` asks each host which faces fall back (DirectWrite, CoreText, fontconfig, `AFontMatcher` on Android from API 29 and `fonts.xml` below it) and the collection tries them ahead of FLUI's tables (ADR-0271); fontconfig's answer is checked on the Linux CI host, and Android's drew CJK, Arabic, Hebrew, Devanagari, Thai and emoji on a Galaxy S21 (2026-12-30); the others are type-checked only. The Web names no fallback face, so a page draws what its application bundles."
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "na" }
+note = "Text layout resolves fonts through `fontdb` in `flui-painting`. `flui_native::fonts::system_fallback` asks each host which faces fall back (DirectWrite, CoreText, fontconfig, `AFontMatcher` on Android from API 29 and `fonts.xml` below it) and the collection tries them ahead of FLUI's tables (ADR-0271); fontconfig's answer is checked on the Linux CI host, and Android's drew CJK, Arabic, Hebrew, Devanagari, Thai and emoji on a Galaxy S21 (2026-12-30); the others are type-checked only. A browser names no face: a page has it measure and draw each glyph its application has no face for (ADR-0644), which matched Chrome's own text on Linux in eleven texts of nine scripts and emoji; Firefox, Safari and phones have not run it."
 evidence = 'DirectWrite `IDWriteFontFallback`, Android `SystemFonts` (API 29), CoreText and fontconfig say which font draws a character the requested family lacks. The check renders CJK and emoji text on each OS without missing-glyph boxes.'
 
 [[group.section.row]]
