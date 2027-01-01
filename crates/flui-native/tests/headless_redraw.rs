@@ -52,6 +52,7 @@ impl Session {
     }
 }
 
+#[test]
 fn a_redraw_requested_off_the_owner_runs_in_the_owners_next_turn() {
     let session = session();
     let (window, frames) = session.open();
@@ -76,6 +77,7 @@ fn a_redraw_requested_off_the_owner_runs_in_the_owners_next_turn() {
     );
 }
 
+#[test]
 fn a_redraw_requested_on_the_owner_dispatches_at_once() {
     let session = session();
     let (window, frames) = session.open();
@@ -92,6 +94,7 @@ fn a_redraw_requested_on_the_owner_dispatches_at_once() {
 /// -self.owed.set(true);
 /// +self.owed.set(self.paced);
 /// ```
+#[test]
 fn a_covered_windows_frame_comes_as_it_is_seen_again() {
     let session = session();
     let (window, frames) = session.open();
@@ -130,6 +133,7 @@ fn a_covered_windows_frame_comes_as_it_is_seen_again() {
 /// -if self.withheld.get() || self.paced {
 /// +if self.withheld.get() {
 /// ```
+#[test]
 fn a_paced_window_has_one_frame_at_each_refresh() {
     let platform = HeadlessPlatform::new().with_paced_frames();
     let (screen, turns) = (platform.open_windows(), platform.owner_turns());
@@ -223,6 +227,7 @@ fn next_request_carries(opened: &crate::Opened) -> Vec<Option<FramePresented>> {
 /// presents in flight the window system shows the first, the request carries
 /// the first frame, and a present the window system discarded is never
 /// reported.
+#[test]
 fn a_presentation_report_names_the_present_it_describes() {
     let platform = reporting_platform();
     let opened = reporting_window(&platform);
@@ -253,6 +258,7 @@ fn a_presentation_report_names_the_present_it_describes() {
 /// A window system that stamps one presentation an hour ahead (a stamp left
 /// on its own clock's epoch) costs the window that report alone: the frame
 /// shown after it is still reported by the window's next request.
+#[test]
 fn a_presentation_stamped_far_ahead_does_not_silence_the_reports_after_it() {
     let platform = reporting_platform();
     let opened = reporting_window(&platform);
@@ -274,6 +280,7 @@ fn a_presentation_stamped_far_ahead_does_not_silence_the_reports_after_it() {
 /// A window system whose every stamp leads the event clock by two refreshes
 /// (a compositor that adds its display's latency) still has each frame
 /// request carry a report, with the stamp the window system gave.
+#[test]
 fn a_window_whose_stamps_lead_the_clock_reports_on_every_request() {
     let platform = reporting_platform();
     let opened = reporting_window(&platform);
@@ -295,6 +302,7 @@ fn a_window_whose_stamps_lead_the_clock_reports_on_every_request() {
 /// The application's owner-turn callback is owner code too: it keeps
 /// owner-local state (`Rc`, `Cell`) the turn a worker's wake posts reads,
 /// and the platform's quit drops it on the owner thread.
+#[test]
 fn an_owner_turn_callback_keeps_owner_local_state_until_the_quit() {
     struct Captured(Rc<Cell<bool>>);
     impl Drop for Captured {
@@ -332,6 +340,7 @@ fn an_owner_turn_callback_keeps_owner_local_state_until_the_quit() {
 /// A callback offered once the owner stopped accepting work is dropped on
 /// the spot, captures included, under containment, and no later turn runs
 /// it: no turn comes.
+#[test]
 fn an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun() {
     let session = session();
     session.owner.quit();
@@ -374,49 +383,5 @@ fn an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun() {
         ledger.live(),
         0,
         "a refusal after a contained panic still drops"
-    );
-}
-#[test]
-fn headless_redraw_contracts() {
-    super::run_table(
-        "headless_redraw",
-        &[
-            (
-                "a_redraw_requested_off_the_owner_runs_in_the_owners_next_turn",
-                a_redraw_requested_off_the_owner_runs_in_the_owners_next_turn,
-            ),
-            (
-                "a_redraw_requested_on_the_owner_dispatches_at_once",
-                a_redraw_requested_on_the_owner_dispatches_at_once,
-            ),
-            (
-                "a_covered_windows_frame_comes_as_it_is_seen_again",
-                a_covered_windows_frame_comes_as_it_is_seen_again,
-            ),
-            (
-                "a_paced_window_has_one_frame_at_each_refresh",
-                a_paced_window_has_one_frame_at_each_refresh,
-            ),
-            (
-                "a_presentation_report_names_the_present_it_describes",
-                a_presentation_report_names_the_present_it_describes,
-            ),
-            (
-                "a_presentation_stamped_far_ahead_does_not_silence_the_reports_after_it",
-                a_presentation_stamped_far_ahead_does_not_silence_the_reports_after_it,
-            ),
-            (
-                "a_window_whose_stamps_lead_the_clock_reports_on_every_request",
-                a_window_whose_stamps_lead_the_clock_reports_on_every_request,
-            ),
-            (
-                "an_owner_turn_callback_keeps_owner_local_state_until_the_quit",
-                an_owner_turn_callback_keeps_owner_local_state_until_the_quit,
-            ),
-            (
-                "an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun",
-                an_owner_turn_callback_offered_after_the_quit_is_dropped_unrun,
-            ),
-        ],
     );
 }

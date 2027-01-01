@@ -126,8 +126,6 @@ mod view;
 // Re-exports
 // ============================================================================
 
-#[cfg(test)]
-mod table_test;
 // Runtime seam for flui-runtime, flui-testing and flui-app (ADR-0081 §4)
 #[doc(hidden)]
 pub mod __runtime;

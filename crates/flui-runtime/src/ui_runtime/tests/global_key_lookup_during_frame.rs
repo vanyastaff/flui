@@ -92,7 +92,8 @@ impl flui_view::View for ToggleReader {
     }
 }
 
-pub(crate) fn state_read_across_presentations_during_a_segment_resolves() {
+#[test]
+fn state_read_across_presentations_during_a_segment_resolves() {
     let during = within_deadline(|| {
         let mut ui_runtime = UiRuntime::for_test();
         let holder_id = ui_runtime.install_second_presentation_for_test();

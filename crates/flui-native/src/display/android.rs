@@ -280,6 +280,7 @@ pub(crate) mod sample {
         /// A display read but not listed (it reports no size) keeps its
         /// streak: a density that is none on it is reported on the first
         /// sample, not on every one.
+        #[test]
         fn a_display_read_but_not_listed_keeps_its_streak() {
             let registry = DisplayRegistry::new();
             let broken = RawDisplay {
@@ -302,6 +303,7 @@ pub(crate) mod sample {
             assert!(refused.is_empty(), "and only the first");
         }
 
+        #[test]
         fn a_display_without_size_is_not_described() {
             let registry = DisplayRegistry::new();
             let id = registry.mint(&DisplayKey::AndroidId(0)).expect("id");
@@ -377,6 +379,7 @@ pub(crate) mod sample {
 
         /// A display whose colour report failed is still described: only its
         /// colour is absent, with the reason.
+        #[test]
         fn a_display_whose_colour_report_failed_keeps_its_other_facts() {
             let registry = DisplayRegistry::new();
             let id = registry.mint(&DisplayKey::AndroidId(2)).expect("id");
@@ -408,6 +411,7 @@ pub(crate) mod sample {
         }
 
         /// The colour reports' gates: none before the API level that has them.
+        #[test]
         fn android_colour_gate_table() {
             for (level, color, highest) in [
                 (25, false, false),
@@ -431,6 +435,7 @@ pub(crate) mod sample {
         }
 
         /// Each colour report a `Display` gives, to the display colour it means.
+        #[test]
         fn android_colour_reports_map_to_the_display_colour() {
             assert_eq!(
                 display_color(Err(CapabilityAbsence::NOT_ON_THIS_DEVICE)),
@@ -471,6 +476,7 @@ pub(crate) mod sample {
             }
         }
 
+        #[test]
         fn highest_rate_ignores_values_that_are_not_rates() {
             assert_eq!(max_refresh_hz([60.0, 120.0, 90.0]), Some(120.0));
             assert_eq!(max_refresh_hz([60.0, f32::NAN, 0.0, 1e9]), Some(60.0));
@@ -478,6 +484,7 @@ pub(crate) mod sample {
             assert_eq!(max_refresh_hz([]), None);
         }
 
+        #[test]
         fn the_requested_rate_follows_the_hint() {
             assert_eq!(
                 requested_frame_rate(FrameRateHint::High, Some(120.0)),
@@ -495,43 +502,6 @@ pub(crate) mod sample {
                 "the default withdraws the request"
             );
             assert_eq!(requested_frame_rate(FrameRateHint::Default, None), 0.0);
-        }
-
-        #[test]
-        fn android_display_table() {
-            crate::table_test::run_table(
-                "android_display_table",
-                &[
-                    (
-                        "a_display_read_but_not_listed_keeps_its_streak",
-                        a_display_read_but_not_listed_keeps_its_streak as fn(),
-                    ),
-                    (
-                        "a_display_without_size_is_not_described",
-                        a_display_without_size_is_not_described as fn(),
-                    ),
-                    (
-                        "highest_rate_ignores_values_that_are_not_rates",
-                        highest_rate_ignores_values_that_are_not_rates as fn(),
-                    ),
-                    (
-                        "the_requested_rate_follows_the_hint",
-                        the_requested_rate_follows_the_hint as fn(),
-                    ),
-                    (
-                        "android_colour_reports_map_to_the_display_colour",
-                        android_colour_reports_map_to_the_display_colour as fn(),
-                    ),
-                    (
-                        "android_colour_gate_table",
-                        android_colour_gate_table as fn(),
-                    ),
-                    (
-                        "a_display_whose_colour_report_failed_keeps_its_other_facts",
-                        a_display_whose_colour_report_failed_keeps_its_other_facts as fn(),
-                    ),
-                ],
-            );
         }
     }
 }

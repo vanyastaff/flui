@@ -20,6 +20,7 @@ use flui_platform::transfer::data::{
 };
 use flui_platform::transfer::drag::{DragSessionKey, OsDragProvider, OsDragTerms, ProcessNonce};
 
+#[test]
 fn effect_names_round_trip_the_actions() {
     for actions in [
         TransferActions::empty(),
@@ -43,6 +44,7 @@ fn effect_names_round_trip_the_actions() {
     assert_eq!(action_of("none"), TransferActions::empty());
 }
 
+#[test]
 fn the_drop_effect_names_one_accepted_action_the_drag_permits() {
     let accept = |actions| DropFeedback {
         accept: Some(actions),
@@ -62,6 +64,7 @@ fn the_drop_effect_names_one_accepted_action_the_drag_permits() {
     );
 }
 
+#[test]
 fn a_drop_is_told_as_its_target_concluded_it() {
     for (effect, conclusion, told) in [
         ("move", Some(DropConclusion::Taken), "move"),
@@ -79,6 +82,7 @@ fn a_drop_is_told_as_its_target_concluded_it() {
     }
 }
 
+#[test]
 fn a_hover_offers_the_types_flui_announces_then_the_files() {
     let key = DragSessionKey::new(
         ProcessNonce::from_raw(NonZeroU64::new(7).expect("nonzero")),
@@ -142,6 +146,7 @@ fn a_hover_offers_the_types_flui_announces_then_the_files() {
 /// Another page names any number of types and files, of any length: a hover
 /// is read from the first `MAX_OFFERED_TYPES` of each, an over-long type
 /// among them left out, a file keeping its index in the drag's files.
+#[test]
 fn a_hover_offers_no_more_types_than_every_host_reads() {
     use crate::drag::offers::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 
@@ -172,6 +177,7 @@ fn a_hover_offers_no_more_types_than_every_host_reads() {
     );
 }
 
+#[test]
 fn payloads_travel_as_the_strings_the_browser_stores() {
     let list = "# comment\r\nhttps://a.example/\r\n\r\nfile:///tmp/x\r\n";
     let uris = payload_of(&TransferFormat::UriList, list.to_owned());
@@ -218,6 +224,7 @@ fn payloads_travel_as_the_strings_the_browser_stores() {
 /// A dropped file, and an image a page stored as a string, resolve as the
 /// format they were announced as: the bytes of the image's container for
 /// `image/*`, of the type's essence otherwise.
+#[test]
 fn dropped_images_resolve_as_the_image_they_announced() {
     let offer = offered(["image/svg+xml"], ["image/png", "application/pdf"]);
     let resolve =
@@ -243,6 +250,7 @@ fn dropped_images_resolve_as_the_image_they_announced() {
 /// `dragstart` stores what the provider serves; a refusal leaves one
 /// representation out, a panic is contained and stops the serving, so the
 /// source can end its session.
+#[test]
 fn a_provider_panic_at_dragstart_is_contained_and_reported() {
     let text = RepresentationDescriptor {
         format: TransferFormat::Text,
@@ -299,45 +307,4 @@ fn a_provider_panic_at_dragstart_is_contained_and_reported() {
         Err(ProviderPanicked)
     );
     assert_eq!(*asked.borrow(), [0, 1], "nothing is asked after the panic");
-}
-
-#[test]
-fn html_drag_drop_table() {
-    crate::table_test::run_table(
-        "html_drag_drop_table",
-        &[
-            (
-                "effect_names_round_trip_the_actions",
-                effect_names_round_trip_the_actions,
-            ),
-            (
-                "the_drop_effect_names_one_accepted_action_the_drag_permits",
-                the_drop_effect_names_one_accepted_action_the_drag_permits,
-            ),
-            (
-                "a_drop_is_told_as_its_target_concluded_it",
-                a_drop_is_told_as_its_target_concluded_it,
-            ),
-            (
-                "a_hover_offers_the_types_flui_announces_then_the_files",
-                a_hover_offers_the_types_flui_announces_then_the_files,
-            ),
-            (
-                "a_hover_offers_no_more_types_than_every_host_reads",
-                a_hover_offers_no_more_types_than_every_host_reads,
-            ),
-            (
-                "payloads_travel_as_the_strings_the_browser_stores",
-                payloads_travel_as_the_strings_the_browser_stores,
-            ),
-            (
-                "dropped_images_resolve_as_the_image_they_announced",
-                dropped_images_resolve_as_the_image_they_announced,
-            ),
-            (
-                "a_provider_panic_at_dragstart_is_contained_and_reported",
-                a_provider_panic_at_dragstart_is_contained_and_reported,
-            ),
-        ],
-    );
 }

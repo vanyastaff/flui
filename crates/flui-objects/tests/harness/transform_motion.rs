@@ -114,7 +114,8 @@ impl Curve for NonFiniteAtTheEnd {
 /// a value that is not finite. A flip of the motion alone patches the layer;
 /// an end on the identity removes it. A disposal mid-run leaves the sample
 /// and marks nothing, and the next attach reads the source at rest.
-pub(super) fn harness_animated_transform_states_its_motion() {
+#[test]
+fn harness_animated_transform_states_its_motion() {
     let (_owner, c) = controller(0.5);
     let proxy = ProxyAnimation::new(Rc::new(c.clone()) as Rc<dyn Animation<f64>>);
     let mut run = mounted(
@@ -305,7 +306,8 @@ fn reported(run: &FrameRun) -> Reported {
 /// agree on a translation at rest (a child offset, no layer) and moving (a layer): the child stands
 /// at the same place either way, the motion alone marks a paint at the crossing, a new matrix while
 /// moving patches the layer, and a scale owns its layer on both sides.
-pub(super) fn harness_a_moving_translation_owns_a_layer() {
+#[test]
+fn harness_a_moving_translation_owns_a_layer() {
     type Show = fn(&mut FrameRun, Matrix4, Motion) -> RenderUpdateImpact;
     type Effect = fn(&FrameRun) -> Option<Motion>;
 
@@ -513,7 +515,8 @@ where
 /// replaces a moving one patches the layer and keeps the place the child is hit at. While the
 /// track moves at the time asked about, the tree names no hit revision. Where hits do not follow,
 /// the child is hit where it was laid out the whole way.
-pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
+#[test]
+fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     // One animation through every update: another would be another value to read.
     let still: Rc<dyn Animation<Offset>> = Rc::new(ConstantAnimation::new(Offset::ZERO));
     let drawn_by = |track: Option<(MotionTrack, MotionTrack)>| {
@@ -638,7 +641,8 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 /// -    if shown == next {
 /// +    if true {
 /// ```
-pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
+#[test]
+fn harness_an_animated_transforms_track_follows_its_node() {
     /// The track drawn over a child of `size`.
     fn track_of<M: Movement>(size: Size, node: RenderAnimatedTransform<M>) -> TransformTrack {
         // A box of no size paints nothing itself: the child draws outside it.
@@ -705,7 +709,8 @@ pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
 /// -                return None;
 /// +                continue;
 /// ```
-pub(super) fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
+#[test]
+fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
     let place = Rc::new(Cell::new(0.25));
     let source = Placed {
         changed: ChangeNotifier::new(),
@@ -790,7 +795,8 @@ impl Animation<TranslationFraction> for Placed {
 /// +        self.view.alignment = alignment.into();
 /// +        self.view.origin = None;
 /// ```
-pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
+#[test]
+fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
     let double = || RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0));
     let right = Offset::new(10.0, 0.0);
     for (name, config, corner) in [
@@ -847,7 +853,8 @@ pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
 /// -            .is_some_and(|drawn| drawn.is_settled(at));
 /// +            .is_some_and(|drawn| drawn.is_settled(at) && drawn.settles_at() > at);
 /// ```
-pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
+#[test]
+fn harness_a_drawn_track_rests_where_its_picture_does() {
     let node = RenderAnimatedTransform::<Sliding>::new(Rc::new(ConstantAnimation::new(
         TranslationFraction::new(1.0, 0.0),
     )))
@@ -883,7 +890,8 @@ pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
 /// -        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some())
 /// +        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some() || true)
 /// ```
-pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
+#[test]
+fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
     let place = Rc::new(Cell::new(0.25));
     let source = Placed {
         changed: ChangeNotifier::new(),
@@ -925,7 +933,8 @@ pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
 /// -        about_centre(Matrix4::rotation_z(turns.rem_euclid(1.0) * TAU), size)
 /// +        about_centre(Matrix4::rotation_z(turns * TAU), size)
 /// ```
-pub(super) fn harness_a_turn_past_counting_shows_its_child() {
+#[test]
+fn harness_a_turn_past_counting_shows_its_child() {
     let turns = Rc::new(ConstantAnimation::new(f64::MAX));
     let run = button_in(RenderAnimatedTransform::<Turning>::new(turns));
     assert_eq!(run.draw_list().rects_of(Color::RED).len(), 1);
@@ -984,7 +993,8 @@ impl Animation<Matrix4> for Panned {
 /// -            .all(|value| value.is_finite())
 /// +            .all(|_| true)
 /// ```
-pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
+#[test]
+fn harness_animated_matrix_is_shown_as_the_animation_goes() {
     let source = Panned {
         changed: ChangeNotifier::new(),
         matrix: Rc::new(Cell::new(Matrix4::translation(60.0, 0.0, 0.0))),
@@ -1036,7 +1046,8 @@ pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
 /// -        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
 /// +        RenderUpdateImpact::NONE
 /// ```
-pub(super) fn harness_animated_matrix_pivots_about_its_alignment() {
+#[test]
+fn harness_animated_matrix_pivots_about_its_alignment() {
     let twice: Rc<dyn Animation<Matrix4>> =
         Rc::new(ConstantAnimation::new(Matrix4::scaling(2.0, 2.0, 1.0)));
     let about = |alignment: Alignment| {

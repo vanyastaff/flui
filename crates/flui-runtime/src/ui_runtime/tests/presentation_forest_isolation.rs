@@ -80,7 +80,8 @@ fn segment_constraints() -> BoxConstraints {
 /// tree still flushes every segment its own dirty state (or wake
 /// bit) causes to run, and a presentation that was never dirtied
 /// must NOT flush just because its sibling did.
-pub(crate) fn sibling_presentations_flush_independently() {
+#[test]
+fn sibling_presentations_flush_independently() {
     let mut ui_runtime = UiRuntime::for_test();
     let second_id = ui_runtime.install_second_presentation_for_test();
 

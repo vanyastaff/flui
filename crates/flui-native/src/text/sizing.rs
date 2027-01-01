@@ -191,6 +191,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
     fn rejects_withdrawn_queries_and_results() {
         let valid = Arc::new(AtomicBool::new(true));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -221,17 +222,6 @@ mod tests {
             calls.load(Ordering::Relaxed),
             1,
             "a withdrawn lease must not enter native code again"
-        );
-    }
-
-    #[test]
-    fn captured_text_sizing_authority() {
-        crate::table_test::run_table(
-            "captured_text_sizing_authority",
-            &[(
-                "rejects_withdrawn_queries_and_results",
-                rejects_withdrawn_queries_and_results,
-            )],
         );
     }
 }

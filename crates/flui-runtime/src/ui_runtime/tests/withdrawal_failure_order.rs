@@ -208,14 +208,16 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     failure.text().expect("a text payload").to_owned()
 }
 
-pub(crate) fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {
+#[test]
+fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {
     assert_eq!(
         frame_failing_twice(LaterFailure::SubmitSpanOpens),
         "withdrawal failure"
     );
 }
 
-pub(crate) fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered() {
+#[test]
+fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_answered() {
     assert_eq!(
         frame_failing_twice(LaterFailure::SubmitSpanExits),
         "withdrawal failure"
@@ -224,7 +226,8 @@ pub(crate) fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_a
 
 /// Dropping a `UiRuntime` concludes any pending OS drop with `DropConclusion::Failed` and
 /// retires held drag items/observers individually under containment.
-pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
+#[test]
+fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
     use std::cell::RefCell;
 
     use flui_interaction::drag::{DragItem, DragObserver, DragStart};

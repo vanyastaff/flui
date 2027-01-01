@@ -1214,6 +1214,7 @@ mod tests {
     use super::*;
     use crate::Animation;
 
+    #[test]
     fn saturated_walk_revisions_revalidate_ancestor_admission() {
         for revision in [u64::MAX - 1, u64::MAX] {
             for mute in [false, true] {
@@ -1261,6 +1262,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn registration_exhaustion_preserves_admitted_work() {
         for (remaining, child_last) in [(1, false), (1, true), (2, false), (2, true)] {
             let registry = Vsync::new();
@@ -1414,6 +1416,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn rebind_refused_by_an_exhausted_registry_settles_unbound() {
         for fails in [false, true] {
             let old = Vsync::new();
@@ -1515,6 +1518,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_terminal_frame_counter_still_delivers_fresh_runs() {
         use crate::{Animation, MotionClock, MotionSpec, SharedCurve, curves};
         let registry = Vsync::new();
@@ -1552,6 +1556,7 @@ mod tests {
 
     /// An idle registry is scanned once; repeated queries between frames read
     /// no controller, and every way a run can start is still observed.
+    #[test]
     fn an_idle_registry_is_scanned_once_between_run_starts() {
         use crate::MotionClock;
         let root = Vsync::new();
@@ -1588,31 +1593,5 @@ mod tests {
         let settled = probes();
         assert!(!root.has_running());
         assert_eq!(probes(), settled, "the settled registry is not rescanned");
-    }
-
-    #[test]
-    fn vsync_nesting_and_reentrancy() {
-        crate::test_cases::run_cases(&[
-            (
-                "an idle registry is scanned once between run starts",
-                an_idle_registry_is_scanned_once_between_run_starts,
-            ),
-            (
-                "saturated walk revisions revalidate ancestor admission",
-                saturated_walk_revisions_revalidate_ancestor_admission,
-            ),
-            (
-                "a terminal frame counter still delivers fresh runs",
-                a_terminal_frame_counter_still_delivers_fresh_runs,
-            ),
-            (
-                "exhausted registry leaves an owner unbound",
-                rebind_refused_by_an_exhausted_registry_settles_unbound,
-            ),
-            (
-                "registration exhaustion preserves admitted work",
-                registration_exhaustion_preserves_admitted_work,
-            ),
-        ]);
     }
 }

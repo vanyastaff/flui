@@ -4,7 +4,8 @@ use flui_foundation::geometry::Rect;
 
 use super::{pixel_at, render_to_rgba, test_device_and_queue};
 
-pub(super) fn dashed_intervals_that_cannot_advance_refuse_the_whole_stroke() {
+#[test]
+fn dashed_intervals_that_cannot_advance_refuse_the_whole_stroke() {
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -38,7 +39,8 @@ pub(super) fn dashed_intervals_that_cannot_advance_refuse_the_whole_stroke() {
     );
 }
 
-pub(super) fn invalid_dashed_contour_recovers() {
+#[test]
+fn invalid_dashed_contour_recovers() {
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
     let (device, queue) = test_device_and_queue();
@@ -66,16 +68,20 @@ pub(super) fn invalid_dashed_contour_recovers() {
     );
 }
 
-pub(super) fn uninterrupted_closed_dash_uses_miter_join() {
+#[test]
+fn uninterrupted_closed_dash_uses_miter_join() {
     closed_dash_seam(vec![100.0, 100.0], 0.0, true);
 }
-pub(super) fn exact_perimeter_closed_dash_uses_miter_join() {
+#[test]
+fn exact_perimeter_closed_dash_uses_miter_join() {
     closed_dash_seam(vec![64.0, 64.0], 0.0, true);
 }
-pub(super) fn wrapped_closed_dash_uses_miter_join() {
+#[test]
+fn wrapped_closed_dash_uses_miter_join() {
     closed_dash_seam(vec![20.0, 10.0], 4.0, true);
 }
-pub(super) fn closed_dash_gap_keeps_seam_open() {
+#[test]
+fn closed_dash_gap_keeps_seam_open() {
     closed_dash_seam(vec![20.0, 10.0], 24.0, false);
 }
 fn closed_dash_seam(intervals: Vec<f64>, phase: f64, covered: bool) {
@@ -109,7 +115,8 @@ fn closed_dash_seam(intervals: Vec<f64>, phase: f64, covered: bool) {
     );
 }
 
-pub(super) fn dashed_closed_contour_has_its_closing_edge() {
+#[test]
+fn dashed_closed_contour_has_its_closing_edge() {
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 
     let (device, queue) = test_device_and_queue();
@@ -133,7 +140,8 @@ pub(super) fn dashed_closed_contour_has_its_closing_edge() {
     );
 }
 
-pub(super) fn dashed_contours_do_not_bridge() {
+#[test]
+fn dashed_contours_do_not_bridge() {
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 
@@ -158,7 +166,8 @@ pub(super) fn dashed_contours_do_not_bridge() {
     );
 }
 
-pub(super) fn dashed_curves_and_phase_follow_contour_length() {
+#[test]
+fn dashed_curves_and_phase_follow_contour_length() {
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 

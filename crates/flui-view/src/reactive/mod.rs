@@ -1577,6 +1577,7 @@ mod tests {
         ids
     }
 
+    #[test]
     fn write_schedules_exactly_the_registered_readers() {
         let (r, inbox) = graph_with_inbox();
         let a = r.signal(1u32);
@@ -1596,6 +1597,7 @@ mod tests {
         assert_eq!(a.peek(&r, |v| *v).unwrap(), 10);
     }
 
+    #[test]
     fn a_build_that_unwinds_keeps_its_previous_read_set() {
         for count in [1, 9] {
             for partial_read in [false, true] {
@@ -1628,6 +1630,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn writes_and_creations_during_build_are_refused() {
         let (r, _) = graph_with_inbox();
         let a = r.signal(0u8);
@@ -1647,6 +1650,7 @@ mod tests {
         assert!(r.try_signal(7u8).is_ok());
     }
 
+    #[test]
     fn unmounting_an_element_releases_what_it_owned_and_its_reads() {
         let (r, _) = graph_with_inbox();
         let e1 = ElementId::new(1);
@@ -1679,6 +1683,7 @@ mod tests {
 
     /// A read inside a read of one source succeeds; a write inside a read, or
     /// anything inside a write, of the same source is refused.
+    #[test]
     fn a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused() {
         let (r, _) = graph_with_inbox();
         let a = r.signal(3u32);
@@ -1702,35 +1707,6 @@ mod tests {
     }
 
     #[test]
-    fn reactive_graph_contract_matrix() {
-        crate::table_test::run_table(
-            "reactive_graph_contract_matrix",
-            &[
-                (
-                    "write_schedules_exactly_the_registered_readers",
-                    write_schedules_exactly_the_registered_readers as fn(),
-                ),
-                (
-                    "writes_and_creations_during_build_are_refused",
-                    writes_and_creations_during_build_are_refused as fn(),
-                ),
-                (
-                    "unmounting_an_element_releases_what_it_owned_and_its_reads",
-                    unmounting_an_element_releases_what_it_owned_and_its_reads as fn(),
-                ),
-                (
-                    "a_signal_slot_at_its_last_generation_is_retired_not_reused",
-                    a_signal_slot_at_its_last_generation_is_retired_not_reused as fn(),
-                ),
-                (
-                    "a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused",
-                    a_read_inside_a_read_of_one_source_succeeds_and_a_write_inside_it_is_refused
-                        as fn(),
-                ),
-            ],
-        );
-    }
-
     fn a_signal_slot_at_its_last_generation_is_retired_not_reused() {
         let (r, _) = graph_with_inbox();
         let first = r.signal(1u8);
@@ -1760,6 +1736,7 @@ mod tests {
         ));
     }
 
+    #[test]
     fn releasing_a_slot_from_its_panicking_update_remains_authoritative() {
         let (r, _) = graph_with_inbox();
         let a = r.signal(String::from("alive"));
@@ -1788,6 +1765,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn reader_panic_keeps_priority_over_a_released_values_destructor_panic() {
         let (r, _) = graph_with_inbox();
         let signal = r.signal(DropBomb("value destructor probe"));
@@ -1807,6 +1785,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_panicking_update_returns_the_loaned_value_and_marks_its_readers() {
         let (r, _) = graph_with_inbox();
         let a = r.signal(3u32);
@@ -1852,6 +1831,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn updater_panic_keeps_priority_over_a_secondary_wake_panic() {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let r = Reactive::new();
@@ -1881,6 +1861,7 @@ mod tests {
         assert_eq!(signal.peek(&r, |value| *value), Ok(1));
     }
 
+    #[test]
     fn updater_panic_keeps_priority_over_its_captures_destructor_panic() {
         let (r, _) = graph_with_inbox();
         let signal = r.signal(0u8);
@@ -1917,6 +1898,7 @@ mod tests {
     /// A wake that fails while an update marks its source is reported, not
     /// unwound into the writer: the value is committed, the source is marked
     /// and the wake stays owed, and the updater and its captures end normally.
+    #[test]
     fn a_failing_wake_during_an_update_is_reported_not_unwound() {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let r = Reactive::new();
@@ -1957,43 +1939,6 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-    }
-
-    #[test]
-    fn reactive_unwind_matrix() {
-        crate::table_test::run_table(
-            "reactive_unwind_matrix",
-            &[
-                (
-                    "a_build_that_unwinds_keeps_its_previous_read_set",
-                    a_build_that_unwinds_keeps_its_previous_read_set as fn(),
-                ),
-                (
-                    "releasing_a_slot_from_its_panicking_update_remains_authoritative",
-                    releasing_a_slot_from_its_panicking_update_remains_authoritative as fn(),
-                ),
-                (
-                    "reader_panic_keeps_priority_over_a_released_values_destructor_panic",
-                    reader_panic_keeps_priority_over_a_released_values_destructor_panic as fn(),
-                ),
-                (
-                    "a_panicking_update_returns_the_loaned_value_and_marks_its_readers",
-                    a_panicking_update_returns_the_loaned_value_and_marks_its_readers as fn(),
-                ),
-                (
-                    "updater_panic_keeps_priority_over_a_secondary_wake_panic",
-                    updater_panic_keeps_priority_over_a_secondary_wake_panic as fn(),
-                ),
-                (
-                    "updater_panic_keeps_priority_over_its_captures_destructor_panic",
-                    updater_panic_keeps_priority_over_its_captures_destructor_panic as fn(),
-                ),
-                (
-                    "a_failing_wake_during_an_update_is_reported_not_unwound",
-                    a_failing_wake_during_an_update_is_reported_not_unwound as fn(),
-                ),
-            ],
-        );
     }
 
     #[test]

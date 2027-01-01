@@ -71,6 +71,7 @@ fn followed(snapshots: Vec<WindowState>) -> Vec<Vec<String>> {
         .collect()
 }
 
+#[test]
 fn each_fact_brings_exactly_its_event() {
     let rows: Vec<(&str, WindowState, &[&str])> = vec![
         ("nothing", shown(), &["state"]),
@@ -146,12 +147,14 @@ fn each_fact_brings_exactly_its_event() {
 
 /// A snapshot without drawable metrics keeps the last ones, so the same
 /// metrics back again are no resize.
+#[test]
 fn the_same_metrics_after_none_are_no_resize() {
     let heard = followed(vec![shown(), shown().with_metrics(None), shown()]);
     assert_eq!(heard, [vec![], vec!["state"], vec!["state"]]);
 }
 
 /// A minimized window is not seen, and its restore is seen again.
+#[test]
 fn a_minimize_and_restore_are_seen_and_unseen() {
     let heard = followed(vec![
         shown(),
@@ -171,6 +174,7 @@ fn a_minimize_and_restore_are_seen_and_unseen() {
 /// A change heard between the subscription and the seed's read brings
 /// nothing: the seed, read after it, carries it; what follows the seed is
 /// compared against the seed.
+#[test]
 fn a_change_before_the_seed_brings_nothing() {
     let mut seen = None;
     let early = RuntimeEvent::follow(&mut seen, shown().with_focus(WindowFocus::Inactive));
@@ -186,6 +190,7 @@ fn a_change_before_the_seed_brings_nothing() {
 
 /// A move to another display, or a new scale on the same one, asks for a new
 /// display sample; a resize at the same scale does not.
+#[test]
 fn a_display_move_or_rescale_asks_for_a_sample() {
     let mut seen = Some(shown());
     assert!(
@@ -200,6 +205,7 @@ fn a_display_move_or_rescale_asks_for_a_sample() {
 
 /// A panic delivering one event keeps none after it from its presentation,
 /// and the first panic resumes once every event was delivered.
+#[test]
 fn a_panicking_delivery_keeps_the_later_facts() {
     let mut seen = Some(shown());
     let events = RuntimeEvent::follow(
@@ -234,35 +240,4 @@ fn a_panicking_delivery_keeps_the_later_facts() {
             "seen false"
         ]
     );
-}
-
-#[test]
-fn window_state_follow_contract() {
-    let cases: &[(&str, fn())] = &[
-        (
-            "each fact brings exactly its event",
-            each_fact_brings_exactly_its_event,
-        ),
-        (
-            "the same metrics after none are no resize",
-            the_same_metrics_after_none_are_no_resize,
-        ),
-        (
-            "a minimize and restore are unseen and seen",
-            a_minimize_and_restore_are_seen_and_unseen,
-        ),
-        (
-            "a change before the seed brings nothing",
-            a_change_before_the_seed_brings_nothing,
-        ),
-        (
-            "a display move or rescale asks for a sample",
-            a_display_move_or_rescale_asks_for_a_sample,
-        ),
-        (
-            "a panicking delivery keeps the later facts",
-            a_panicking_delivery_keeps_the_later_facts,
-        ),
-    ];
-    crate::table_test::run_table("window_state_follow_contract", cases);
 }

@@ -13,6 +13,7 @@
   is found with `dlsym`), [ADR-0268](ADR-0268-the-ios-display-link-paces-the-backgrounded-pump.md)
   (the iOS display link)
 - **Revised:** 2026-11-18 — the target present time bounds no idle work, since a frame has none to bound ([ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md)).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -113,7 +114,7 @@ API 24 post is kept for 64-bit processes, where its `long` is the same 64 bits a
 ### Confirmation
 
 - `ndk_gate_table` rows for each marker, and `the_frame_callback_is_the_newest_the_system_has` in
-  `os_capability_table` (`flui-native`, run on the Linux CI host).
+  `ndk::tests` (`flui-native`, run on the Linux CI host).
 - `a_tick_places_its_vsync_and_presentation_around_the_reading` (`owner::android::frame_clock`).
 - `a_look_delivers_a_due_deadline_once_per_frame_generation` (`owner::wake_deadline`),
   `a_declined_frame_does_not_keep_the_loop_awake`,

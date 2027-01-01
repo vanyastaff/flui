@@ -222,7 +222,8 @@ fn painted(run: &FrameRun) -> Vec<Color> {
 /// has left it, where it is laid out by the sticky rule and painted last. The region names it at
 /// each, so its element follows it when the data moves. At
 /// every offset it is drawn once: the band step does not show the header the sticky step shows.
-pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() {
+#[test]
+fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let mut run = mounted(
@@ -267,7 +268,8 @@ pub(super) fn harness_sticky_row_stays_at_the_leading_edge_within_its_section() 
 /// The next header pushes the stuck one off: 10 px before header 100 reaches the leading edge,
 /// header 0 ends where header 100 begins; once header 100 is there it sticks, header 0 is
 /// neither painted nor kept, and header 100 stays at the leading edge past its own row.
-pub(super) fn harness_sticky_row_is_pushed_off_by_the_next_header() {
+#[test]
+fn harness_sticky_row_is_pushed_off_by_the_next_header() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let mut run = mounted(
@@ -308,7 +310,8 @@ pub(super) fn harness_sticky_row_is_pushed_off_by_the_next_header() {
 
 /// A point over the stuck header and the row under it hits the header and not the row; a point
 /// past the header hits the row below it.
-pub(super) fn harness_sticky_row_is_hit_before_the_row_it_covers() {
+#[test]
+fn harness_sticky_row_is_hit_before_the_row_it_covers() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let run = mounted(
@@ -335,7 +338,8 @@ pub(super) fn harness_sticky_row_is_hit_before_the_row_it_covers() {
 /// before its offset, so it lands below the header, and a header at its own offset. A header
 /// first laid out past the band is laid out by the sticky rule at its own extent, and what it
 /// adds above the leading row is the list's scroll-offset correction.
-pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
+#[test]
+fn harness_sticky_row_reports_its_extent_as_obstruction() {
     const HEADER: f64 = 30.0;
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
@@ -440,7 +444,8 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
 
 /// In each of the four axis directions the stuck header lies at the leading edge past the band,
 /// is hit there, and is pushed off toward the leading edge by the next header.
-pub(super) fn harness_sticky_row_works_in_all_four_axis_directions() {
+#[test]
+fn harness_sticky_row_works_in_all_four_axis_directions() {
     for axis in AXES {
         for list_kind in LISTS {
             let mut run = mounted(
@@ -476,7 +481,8 @@ pub(super) fn harness_sticky_row_works_in_all_four_axis_directions() {
 /// pinned sliver. At 1 000 px row 50 is at the overlap's end and header 0 lies 30 px down; at
 /// 2 010 px header 100 is at the overlap's end and sticks, where the list's own scroll offset
 /// (1 980 px, row 99) would still stick header 0.
-pub(super) fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() {
+#[test]
+fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() {
     const PINNED: f64 = 30.0;
     let axis = AxisDirection::TopToBottom;
     let pinned = || {
@@ -516,7 +522,8 @@ pub(super) fn harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list() 
 /// A list the viewport has not reached at scroll 0, behind a sliver longer than the viewport,
 /// sticks no header: within the cache it obstructs nothing and paints no header, and past the
 /// cache it names no index to keep outside its band, so an unreached list builds no row.
-pub(super) fn harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached() {
+#[test]
+fn harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         for (before, at) in [(MAIN + 100.0, "within the cache"), (10.0 * MAIN, "past it")] {
@@ -550,7 +557,8 @@ pub(super) fn harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_r
 /// Headers listed past the item count (headers computed for a longer list, or data that shrank)
 /// change nothing: the last header within the count sticks to the list's end and no layout
 /// asks the offset index for an index it does not hold.
-pub(super) fn harness_sticky_row_ignores_a_header_past_the_item_count() {
+#[test]
+fn harness_sticky_row_ignores_a_header_past_the_item_count() {
     let axis = AxisDirection::TopToBottom;
     let rows = || Rc::new(StickyRows::try_new([0, 100, 5 * COUNT]).expect("increasing"));
     for list_kind in LISTS {
@@ -586,7 +594,8 @@ pub(super) fn harness_sticky_row_ignores_a_header_past_the_item_count() {
 /// it did: past the band row 0 is neither painted nor kept, the row at the leading edge takes
 /// the hit and nothing obstructs. A header at its own place at the top of the list lies where
 /// the row would lie without the mode.
-pub(super) fn harness_the_list_without_sticky_rows_paints_and_hits_as_before() {
+#[test]
+fn harness_the_list_without_sticky_rows_paints_and_hits_as_before() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let seeded = [0, 1, 2, 50, 51];
@@ -672,7 +681,8 @@ impl RenderBox for CountingBox {
 /// announced. Without the sticky step's layout it is not laid out at all. That the pinned step
 /// leaves it out is an economy no reader sees (`band_parts.rs`, the module documentation): the
 /// pipeline answers a second layout under the same constraints from its cache.
-pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset() {
+#[test]
+fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let layouts = Rc::new(Cell::new(0));
@@ -749,7 +759,8 @@ impl ItemExtentDelegate for Traded {
 /// In one frame a row of the band above the leading edge shrinks by what the stuck header, which
 /// the band has left, grows. The two moves of the row at the leading edge cancel, and the frame
 /// shows it where it was, not where the first of them put it.
-pub(super) fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place() {
+#[test]
+fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place() {
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let every: Vec<usize> = (0..70).collect();
@@ -797,7 +808,8 @@ pub(super) fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows
 /// -            pass.show_in_own_space(slot);
 /// +            pass.show(slot, None);
 /// ```
-pub(super) fn harness_sticky_row_is_painted_once_while_the_rows_scroll() {
+#[test]
+fn harness_sticky_row_is_painted_once_while_the_rows_scroll() {
     for list_kind in LISTS {
         for axis in AXES {
             let paints = Rc::new(Cell::new(0));

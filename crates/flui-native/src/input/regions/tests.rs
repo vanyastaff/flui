@@ -9,7 +9,6 @@ use flui_platform::{DisplayKey, DisplayRegistry};
 use std::rc::Rc;
 
 use super::ProjectedInputRegions;
-use crate::table_test::run_table;
 
 const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 
@@ -38,6 +37,7 @@ fn sent_at_one(regions: &[InputRegion]) -> Option<Vec<DeviceInputRegion>> {
 const MAX: f64 = i32::MAX as f64;
 const MIN: f64 = i32::MIN as f64;
 
+#[test]
 fn device_edges_just_inside_the_i32_range_are_kept() {
     assert_eq!(
         sent_at_one(&[region(MAX - 10.0, MIN, MAX, MIN + 10.0)]),
@@ -50,6 +50,7 @@ fn device_edges_just_inside_the_i32_range_are_kept() {
     );
 }
 
+#[test]
 fn device_edges_outside_the_i32_range_drop_the_region() {
     // The right edge rounds up past `i32::MAX`; a saturating cast would keep a
     // narrower region than the one asked for.
@@ -68,6 +69,7 @@ fn device_edges_outside_the_i32_range_drop_the_region() {
     );
 }
 
+#[test]
 fn edges_inside_the_range_whose_span_exceeds_i32_drop_the_region() {
     let wide = region(-2.0e9, 0.0, 2.0e9, 10.0);
     let tall = region(0.0, -2.0e9, 10.0, 2.0e9);
@@ -78,6 +80,7 @@ fn edges_inside_the_range_whose_span_exceeds_i32_drop_the_region() {
     );
 }
 
+#[test]
 fn fractional_region_edges_round_outward() {
     // 0.2 logical px at 1.5 → [0.15, 0.45]: one whole pixel, not none.
     let mut projected = ProjectedInputRegions::default();
@@ -87,6 +90,7 @@ fn fractional_region_edges_round_outward() {
     );
 }
 
+#[test]
 fn unchanged_regions_are_not_sent_again() {
     let mut projected = ProjectedInputRegions::default();
     let regions = [region(0.0, 0.0, 10.0, 10.0)];
@@ -99,6 +103,7 @@ fn unchanged_regions_are_not_sent_again() {
     );
 }
 
+#[test]
 fn nothing_is_sent_until_there_is_something_to_exclude() {
     let mut projected = ProjectedInputRegions::default();
     assert_eq!(projected.update(&[], ratio(1.0), None), None);
@@ -111,6 +116,7 @@ fn nothing_is_sent_until_there_is_something_to_exclude() {
     assert_eq!(projected.update(&[], ratio(1.0), None), Some(&[][..]));
 }
 
+#[test]
 fn a_scale_or_display_change_resends_equal_pixels() {
     let mut projected = ProjectedInputRegions::default();
     let regions = [region(0.0, 0.0, 10.0, 10.0)];
@@ -142,43 +148,6 @@ fn a_scale_or_display_change_resends_equal_pixels() {
         projected
             .update(&[region(0.0, 0.0, 5.0, 5.0)], ratio(2.0), display)
             .is_some()
-    );
-}
-
-#[test]
-fn input_region_projection() {
-    run_table(
-        "input_region_projection",
-        &[
-            (
-                "device_edges_just_inside_the_i32_range_are_kept",
-                device_edges_just_inside_the_i32_range_are_kept,
-            ),
-            (
-                "device_edges_outside_the_i32_range_drop_the_region",
-                device_edges_outside_the_i32_range_drop_the_region,
-            ),
-            (
-                "edges_inside_the_range_whose_span_exceeds_i32_drop_the_region",
-                edges_inside_the_range_whose_span_exceeds_i32_drop_the_region,
-            ),
-            (
-                "fractional_region_edges_round_outward",
-                fractional_region_edges_round_outward,
-            ),
-            (
-                "unchanged_regions_are_not_sent_again",
-                unchanged_regions_are_not_sent_again,
-            ),
-            (
-                "nothing_is_sent_until_there_is_something_to_exclude",
-                nothing_is_sent_until_there_is_something_to_exclude,
-            ),
-            (
-                "a_scale_or_display_change_resends_equal_pixels",
-                a_scale_or_display_change_resends_equal_pixels,
-            ),
-        ],
     );
 }
 

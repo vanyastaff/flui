@@ -482,8 +482,9 @@ impl OverlayEntry {
 /// A local mint drives the production admission path (`try_new_from`, the
 /// seam `try_new` uses) without spending the process mint unrelated tests
 /// share.
+#[test]
 #[cfg(test)]
-pub(super) fn overlay_entry_identity_exhaustion_preserves_existing_entries() {
+fn overlay_entry_identity_exhaustion_preserves_existing_entries() {
     use std::cell::Cell;
 
     use flui_view::View;

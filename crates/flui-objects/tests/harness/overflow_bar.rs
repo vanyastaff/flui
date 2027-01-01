@@ -88,7 +88,8 @@ fn assert_near(actual: [Offset; 3], expected: [Offset; 3], case: &str) {
     }
 }
 
-pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit() {
+#[test]
+fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit() {
     // Room for the row: it is as wide as its children and their gaps, and centres each child
     // on the tallest.
     let run = lay_out(bar(RenderOverflowBar::new()), up_to(120.0));
@@ -332,7 +333,8 @@ impl RenderBox for LineOfWords {
     }
 }
 
-pub(super) fn harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout() {
+#[test]
+fn harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout() {
     // The heights of the content are those of a layout with that width: the children are measured alike,
     // so the bar takes the same form.
     // Four words of 10 (40 in a row, 10 at the narrowest) and a 30×20 box, 8 apart: a row of
@@ -441,7 +443,8 @@ pub(super) fn harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout() {
     }
 }
 
-pub(super) fn harness_overflow_bar_orders_its_column_by_direction() {
+#[test]
+fn harness_overflow_bar_orders_its_column_by_direction() {
     let column = |direction: VerticalDirection, alignment: OverflowBarAlignment| {
         lay_out(
             bar(RenderOverflowBar::new()
@@ -487,7 +490,8 @@ pub(super) fn harness_overflow_bar_orders_its_column_by_direction() {
     assert_eq!(offsets(&center).map(|offset| offset.dx), [35.0, 30.0, 40.0]);
 }
 
-pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
+#[test]
+fn harness_overflow_bar_mirrors_its_row_in_rtl() {
     // The left-to-right offsets of `a`, `b` and `c` in a bar that may be 150 wide, for each
     // alignment, and the bar's width. Every gap is at least the spacing (the
     // row fits with room to spare, so no tolerance is shared out).
@@ -645,7 +649,8 @@ pub(super) fn assert_line(
     );
 }
 
-pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
+#[test]
+fn harness_overflow_bar_reports_its_highest_baseline() {
     // `a` 30×20 with its baseline at 15, `b` 40×40 at 10, `c` 20×10 with none: a row of 90.
     let tree = |bar: RenderOverflowBar| {
         box_node(Mounted::new(bar))
@@ -706,7 +711,8 @@ pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
     assert_eq!(run.offset(run.id("peer")), Offset::new(90.0, 0.0));
 }
 
-pub(super) fn harness_overflow_bar_describes_its_configuration() {
+#[test]
+fn harness_overflow_bar_describes_its_configuration() {
     let describe = |bar: RenderOverflowBar| {
         let run = RenderTester::mount(
             box_node(Mounted::new(bar)).child(box_node(RenderColoredBox::red(10.0, 10.0))),

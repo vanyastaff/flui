@@ -428,6 +428,7 @@ mod tests {
         Pin::new(result).poll(&mut Context::from_waker(waker))
     }
 
+    #[test]
     fn try_take_distinguishes_pending_and_typed_completion() {
         let (completer, result) = Completer::new();
         assert_eq!(result.try_take(), None);
@@ -442,6 +443,7 @@ mod tests {
         assert_eq!(result.try_take(), Some(None));
     }
 
+    #[test]
     fn clone_reentry_can_complete_before_waiter_registration() {
         let (completer, mut result) = Completer::new();
         let _reentry = ReentryFixture::install(&completer, true);
@@ -452,6 +454,7 @@ mod tests {
         assert!(!completer.complete(Some(8)));
     }
 
+    #[test]
     fn clone_failure_keeps_pending_work_deliverable() {
         let (completer, mut result) = Completer::new();
         let _reentry = ReentryFixture::install(&completer, false);
@@ -470,6 +473,7 @@ mod tests {
         assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(9)));
     }
 
+    #[test]
     fn old_waiter_retirement_failure_preserves_replacement_and_next_completion() {
         let (completer, mut result) = Completer::new();
         let _reentry = ReentryFixture::install(&completer, false);
@@ -492,6 +496,7 @@ mod tests {
         assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(11)));
     }
 
+    #[test]
     fn completed_value_survives_unused_waiter_retirement_failure() {
         let (completer, mut result) = Completer::new();
         let _reentry = ReentryFixture::install(&completer, true);
@@ -516,6 +521,7 @@ mod tests {
         drops: Arc<AtomicUsize>,
     }
 
+    #[test]
     fn wake_failure_keeps_completion_and_next_result_deliverable() {
         let (completer, mut result) = Completer::new();
         let _reentry = ReentryFixture::install(&completer, false);
@@ -549,6 +555,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn rejected_value_failure_keeps_first_completion_authoritative() {
         let (completer, result) = Completer::new();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -572,42 +579,5 @@ mod tests {
         assert!(!completer.complete(None));
         drop(accepted);
         assert_eq!(drops.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn route_result_failure_matrix() {
-        crate::support::test_cases::run_cases(
-            "route_result_failure_matrix",
-            &[
-                (
-                    "try_take_distinguishes_pending_and_typed_completion",
-                    try_take_distinguishes_pending_and_typed_completion as fn(),
-                ),
-                (
-                    "wake_failure_keeps_completion_and_next_result_deliverable",
-                    wake_failure_keeps_completion_and_next_result_deliverable,
-                ),
-                (
-                    "clone_reentry_can_complete_before_waiter_registration",
-                    clone_reentry_can_complete_before_waiter_registration,
-                ),
-                (
-                    "clone_failure_keeps_pending_work_deliverable",
-                    clone_failure_keeps_pending_work_deliverable,
-                ),
-                (
-                    "old_waiter_retirement_failure_preserves_replacement_and_next_completion",
-                    old_waiter_retirement_failure_preserves_replacement_and_next_completion,
-                ),
-                (
-                    "completed_value_survives_unused_waiter_retirement_failure",
-                    completed_value_survives_unused_waiter_retirement_failure,
-                ),
-                (
-                    "rejected_value_failure_keeps_first_completion_authoritative",
-                    rejected_value_failure_keeps_first_completion_authoritative,
-                ),
-            ],
-        );
     }
 }

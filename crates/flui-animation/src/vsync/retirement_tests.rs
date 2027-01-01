@@ -184,10 +184,12 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
     }
 }
 
+#[test]
 fn vsync_unregister_retires_last_owner_outside_registry_guard() {
     vsync_retirement_reentry(VsyncRemoval::Controller);
 }
 
+#[test]
 #[expect(
     clippy::redundant_clone,
     reason = "owning registry and token clones must authorize the same removal"
@@ -369,24 +371,7 @@ fn vsync_tokens_only_remove_their_own_admission() {
     parents[0].unregister(&controller_id);
 }
 
+#[test]
 fn vsync_detach_retires_last_child_outside_parent_guard() {
     vsync_retirement_reentry(VsyncRemoval::Child);
-}
-
-#[test]
-fn registration_identity_and_retirement() {
-    crate::test_cases::run_cases(&[
-        (
-            "vsync tokens preserve owner identity",
-            vsync_tokens_only_remove_their_own_admission,
-        ),
-        (
-            "vsync unregister last-owner reentry",
-            vsync_unregister_retires_last_owner_outside_registry_guard,
-        ),
-        (
-            "vsync detach last-child reentry",
-            vsync_detach_retires_last_child_outside_parent_guard,
-        ),
-    ]);
 }

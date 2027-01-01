@@ -299,8 +299,9 @@ impl Drop for NavigatorShared {
     }
 }
 
+#[test]
 #[cfg(test)]
-pub(super) fn terminal_binding_authority_is_closed_before_route_retirement() {
+fn terminal_binding_authority_is_closed_before_route_retirement() {
     use super::binding::RouteBindingSlot;
     use super::route::{Route, RouteSettings};
     use std::cell::Cell;

@@ -595,6 +595,7 @@ mod tests {
         std::ptr::without_provenance(number)
     }
 
+    #[test]
     fn api_29_resolves_no_set_frame_rate_handle() {
         let library = library(FakeSymbols::default().with(
             c"ANativeWindow_setFrameRate",
@@ -606,6 +607,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn api_30_resolves_the_set_frame_rate_handle() {
         let library = library(FakeSymbols::default().with(
             c"ANativeWindow_setFrameRate",
@@ -618,12 +620,14 @@ mod tests {
         assert_eq!(status, 0, "the handle is the function the table named");
     }
 
+    #[test]
     fn a_missing_symbol_gives_no_handle_even_at_api_30() {
         let library = library(FakeSymbols::default());
         assert!(NdkFn::<SetFrameRate>::resolve(&library, AndroidApi::from_level(34)).is_none());
         assert!(RefreshRateWatch::resolve(&library, AndroidApi::from_level(34)).is_none());
     }
 
+    #[test]
     fn the_choreographer_watch_needs_all_three_functions() {
         let all = FakeSymbols::default()
             .with(c"AChoreographer_getInstance", address(1))
@@ -676,6 +680,7 @@ mod tests {
 
     /// The post each system gets: the newest it has, and the vsync callback
     /// only with all three readings of its data.
+    #[test]
     fn the_frame_callback_is_the_newest_the_system_has() {
         let posted = |symbols: FakeSymbols, level| {
             FrameCallbacks::resolve(&library(symbols), AndroidApi::from_level(level)).map(
@@ -741,6 +746,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn the_api_level_comes_from_the_ndk_function_when_the_system_has_it() {
         let symbols = FakeSymbols::default()
             .with(c"android_get_device_api_level", level_33 as *const ())
@@ -752,6 +758,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn the_api_level_falls_back_to_the_system_property() {
         // An API 23 libc exports no `android_get_device_api_level`.
         let symbols =
@@ -770,6 +777,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn the_font_matcher_needs_all_seven_functions() {
         const NAMES: [&CStr; 7] = [
             c"AFontMatcher_create",
@@ -818,6 +826,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn an_unreadable_api_level_is_unknown() {
         assert_eq!(AndroidApi::detect(&FakeSymbols::default()), None);
         let symbols =
@@ -902,50 +911,5 @@ mod tests {
             unknown,
         ));
         assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    #[test]
-    fn os_capability_table() {
-        crate::table_test::run_table(
-            "os_capability_table",
-            &[
-                (
-                    "api_29_resolves_no_set_frame_rate_handle",
-                    api_29_resolves_no_set_frame_rate_handle as fn(),
-                ),
-                (
-                    "api_30_resolves_the_set_frame_rate_handle",
-                    api_30_resolves_the_set_frame_rate_handle as fn(),
-                ),
-                (
-                    "a_missing_symbol_gives_no_handle_even_at_api_30",
-                    a_missing_symbol_gives_no_handle_even_at_api_30 as fn(),
-                ),
-                (
-                    "the_choreographer_watch_needs_all_three_functions",
-                    the_choreographer_watch_needs_all_three_functions as fn(),
-                ),
-                (
-                    "the_frame_callback_is_the_newest_the_system_has",
-                    the_frame_callback_is_the_newest_the_system_has as fn(),
-                ),
-                (
-                    "the_api_level_comes_from_the_ndk_function_when_the_system_has_it",
-                    the_api_level_comes_from_the_ndk_function_when_the_system_has_it as fn(),
-                ),
-                (
-                    "the_api_level_falls_back_to_the_system_property",
-                    the_api_level_falls_back_to_the_system_property as fn(),
-                ),
-                (
-                    "the_font_matcher_needs_all_seven_functions",
-                    the_font_matcher_needs_all_seven_functions as fn(),
-                ),
-                (
-                    "an_unreadable_api_level_is_unknown",
-                    an_unreadable_api_level_is_unknown as fn(),
-                ),
-            ],
-        );
     }
 }

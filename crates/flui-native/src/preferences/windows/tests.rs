@@ -248,6 +248,7 @@ fn the_energy_saver_is_what_the_receiver_heard() {
     assert_eq!(owner.run_posted(), 0, "a setting that is not there");
 }
 
+#[test]
 fn vertical_wheel_count_is_lines_until_the_page_sentinel() {
     // WHEEL_PAGESCROLL is UINT_MAX; zero disables the axis and stays a count.
     for (count, expected) in [
@@ -265,6 +266,7 @@ fn vertical_wheel_count_is_lines_until_the_page_sentinel() {
     }
 }
 
+#[test]
 fn horizontal_wheel_characters_are_never_a_page() {
     // SPI_GETWHEELSCROLLCHARS has no page sentinel: UINT_MAX is a character count.
     for (lines, characters) in [(3, 3), (0, 0), (u32::MAX, u32::MAX), (3, u32::MAX)] {
@@ -282,6 +284,7 @@ fn horizontal_wheel_characters_are_never_a_page() {
     }
 }
 
+#[test]
 fn drag_metric_is_a_half_extent_of_the_same_magnitude() {
     let invalid = Err(PreferenceQueryError::Invalid(
         flui_platform::InvalidPreference::GestureArea,
@@ -297,25 +300,4 @@ fn drag_metric_is_a_half_extent_of_the_same_magnitude() {
     ] {
         assert_eq!(drag_extent(metric), expected, "drag metric {metric}");
     }
-}
-
-#[test]
-fn native_unit_conversions() {
-    crate::table_test::run_table(
-        "native_unit_conversions",
-        &[
-            (
-                "vertical_wheel_count_is_lines_until_the_page_sentinel",
-                vertical_wheel_count_is_lines_until_the_page_sentinel as fn(),
-            ),
-            (
-                "horizontal_wheel_characters_are_never_a_page",
-                horizontal_wheel_characters_are_never_a_page as fn(),
-            ),
-            (
-                "drag_metric_is_a_half_extent_of_the_same_magnitude",
-                drag_metric_is_a_half_extent_of_the_same_magnitude as fn(),
-            ),
-        ],
-    );
 }

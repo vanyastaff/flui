@@ -1342,33 +1342,6 @@ mod tests {
 
     // Paint-context run matrix: ordered runs between child markers and baked origin.
     #[test]
-    fn paint_context_run_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "draws_between_child_markers_split_into_ordered_runs",
-                draws_between_child_markers_split_into_ordered_runs,
-            ),
-            (
-                "origin_is_baked_into_run_transforms",
-                origin_is_baked_into_run_transforms,
-            ),
-            (
-                "a_nodes_first_marker_starts_an_op_of_its_own",
-                a_nodes_first_marker_starts_an_op_of_its_own,
-            ),
-            (
-                "a_measuring_recorder_keeps_the_extent_of_each_run",
-                a_measuring_recorder_keeps_the_extent_of_each_run,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn draws_between_child_markers_split_into_ordered_runs() {
         let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();
@@ -1418,6 +1391,7 @@ mod tests {
     /// buffer: the parent's ops before `start` are still being replayed, and
     /// a child whose first marker joined them would paint its own child under
     /// the parent's index.
+    #[test]
     fn a_nodes_first_marker_starts_an_op_of_its_own() {
         let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();
@@ -1441,6 +1415,7 @@ mod tests {
 
     /// A recorder that measures keeps, of every run, the extent the run it would have
     /// recorded reports, and every other operation as it is.
+    #[test]
     fn a_measuring_recorder_keeps_the_extent_of_each_run() {
         type Recorded = fn(&mut PaintContext<'_, Variable>);
         let cases: [(&str, Recorded); 13] = [
@@ -1541,6 +1516,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn origin_is_baked_into_run_transforms() {
         let mut rec = FragmentRecorder::new(Offset::new(7.0, 3.0), DevicePixelRatio::ONE);
         let text = crate::pipeline::TextContextHandle::standalone();

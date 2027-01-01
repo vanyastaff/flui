@@ -50,6 +50,7 @@ fn use_window_capabilities(on: LoopKind) {
     }
 }
 
+#[test]
 fn service_factory_can_use_owner_window_capabilities() {
     let attempted = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&attempted);
@@ -78,6 +79,7 @@ fn service_factory_can_use_owner_window_capabilities() {
     assert!(attempted.load(Ordering::SeqCst));
 }
 
+#[test]
 fn executor_refusal_retires_service_future_outside_host_borrow() {
     use flui_runtime::execution::{
         ComputeJob, HostComputePool, HostExecutors, HostIoPool, IoFuture, SpawnError,
@@ -146,6 +148,7 @@ fn executor_refusal_retires_service_future_outside_host_borrow() {
     );
 }
 
+#[test]
 fn runtime_frame_wake_reaches_its_window_after_sibling_installation() {
     let _owner = OwnerHostClearGuard::arm();
     let _teardown = LoopTeardown::default();
@@ -229,6 +232,7 @@ fn runtime_frame_wake_reaches_its_window_after_sibling_installation() {
         .expect("headless loop");
 }
 
+#[test]
 fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
     let _owner = OwnerHostClearGuard::arm();
     let _teardown = LoopTeardown::default();
@@ -358,6 +362,7 @@ fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
         .expect("headless loop");
 }
 
+#[test]
 fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner() {
     use flui_runtime::execution::{
         ComputeJob, HostComputePool, HostExecutors, HostIoPool, IoFuture, SpawnError,
@@ -465,6 +470,7 @@ fn service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
+#[test]
 fn multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a_sibling() {
     use crate::app::Application;
     use crate::testing::{HeadlessRun, ScriptedOutcome, ScriptedReload};
@@ -540,41 +546,4 @@ fn multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a
     );
 
     drop(run);
-}
-
-#[test]
-fn host_delivery_contract() {
-    let mut rows: Vec<(&str, fn())> = vec![
-        (
-            "service_factory_can_use_owner_window_capabilities",
-            service_factory_can_use_owner_window_capabilities,
-        ),
-        (
-            "executor_refusal_retires_service_future_outside_host_borrow",
-            executor_refusal_retires_service_future_outside_host_borrow,
-        ),
-        (
-            "service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner",
-            service_factory_replacement_refuses_obsolete_work_and_preserves_the_new_owner,
-        ),
-        (
-            "runtime_frame_wake_reaches_its_window_after_sibling_installation",
-            runtime_frame_wake_reaches_its_window_after_sibling_installation,
-        ),
-        (
-            "loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling",
-            loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling,
-        ),
-    ];
-    #[cfg(all(
-        feature = "testing",
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
-    rows.push((
-        "multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a_sibling",
-        multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a_sibling,
-    ));
-    crate::table_test::run_table("host delivery", &rows);
 }

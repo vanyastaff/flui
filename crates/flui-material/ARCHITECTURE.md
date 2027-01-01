@@ -766,8 +766,7 @@ In `tests/snack_bar.rs`,
 original ordinary completion panic, the next accepted bar's mounted entrance
 and eventual Timeout on virtual frames, then a fresh show/remove operation.
 
-The private `a_panicking_completion_does_not_lock_future_queue_operations`
-family separately injects completion, entrance-listener and scaffold-delivery
+The private `scaffold_messenger::tests` separately injects completion, entrance-listener and scaffold-delivery
 failures, individually and in chronological competition. Lifecycle-acquired
 rebuild probes have distinct mounted owner inboxes so each fanout wake is
 observable. Their private map registration is a delivery fault seam, not

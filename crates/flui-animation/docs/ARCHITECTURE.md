@@ -103,8 +103,7 @@ src/
 ├── refusal.rs              refusal and contained-panic diagnostics (ADR-0220)
 ├── observability.rs        tracing callouts and CPU span custody (ADR-0202)
 ├── origin.rs               a controller's debug label and creation site
-├── controller_tests.rs     controller failure-path matrix (cfg(test))
-└── test_cases.rs           table-test runner (cfg(test))
+└── controller_tests.rs     controller failure-path matrix (cfg(test))
 ```
 
 Integration tests are modules of one binary, `tests/main.rs` (`tests/contracts/`,

@@ -704,6 +704,7 @@ mod tests {
         views.remove(0)
     }
 
+    #[test]
     fn wayland_output_applies_only_after_done() {
         let mut outputs = WaylandOutputs::default();
         outputs.add(GLOBAL);
@@ -741,6 +742,7 @@ mod tests {
         assert!(!outputs.apply(GLOBAL, OutputEvent::Done));
     }
 
+    #[test]
     fn wayland_name_v4_keys_the_output() {
         let mut outputs = WaylandOutputs::default();
         announce(
@@ -784,6 +786,7 @@ mod tests {
         assert_eq!(before.displays[0].id, after.displays[0].id);
     }
 
+    #[test]
     fn wayland_below_v4_mints_fresh() {
         let registry = DisplayRegistry::new();
         let mut fresh = FreshIds::default();
@@ -819,6 +822,7 @@ mod tests {
         assert_ne!(first.displays[0].id, replaced.displays[0].id);
     }
 
+    #[test]
     fn wayland_removed_output_leaves_the_snapshot() {
         let mut outputs = WaylandOutputs::default();
         announce(
@@ -844,6 +848,7 @@ mod tests {
         assert_eq!(outputs.views().len(), 1);
     }
 
+    #[test]
     fn mirrored_outputs_keep_distinct_ids() {
         // Two outputs showing one picture: the same position and size.
         let registry = DisplayRegistry::new();
@@ -879,6 +884,7 @@ mod tests {
         assert_ne!(resolved.displays[0].id, resolved.displays[1].id);
     }
 
+    #[test]
     fn two_outputs_reporting_one_name_are_two_displays() {
         let registry = DisplayRegistry::new();
         let mut fresh = FreshIds::default();
@@ -899,6 +905,7 @@ mod tests {
         assert_ne!(resolved.displays[0].id, resolved.displays[1].id);
     }
 
+    #[test]
     fn wayland_refresh_at_or_below_zero_is_unknown() {
         for refresh in [0, -1, i32::MIN] {
             let mut outputs = WaylandOutputs::default();
@@ -928,6 +935,7 @@ mod tests {
         assert_eq!(only(&outputs).refresh_period, None);
     }
 
+    #[test]
     fn logical_size_gives_a_fractional_scale_and_the_bounds() {
         let mut outputs = WaylandOutputs::default();
         announce(
@@ -961,6 +969,7 @@ mod tests {
     /// `wl_output.scale` or makes it of a mode over a logical size, reads as
     /// the base ratio by the hosts' one rule: the output is still listed, at
     /// the bounds that ratio gives its mode.
+    #[test]
     fn a_scale_no_screen_has_reads_as_the_base_ratio() {
         // (case, events, scale, bounds)
         let rows = [
@@ -1026,6 +1035,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_quarter_turn_swaps_the_mode_without_a_logical_size() {
         let mut outputs = WaylandOutputs::default();
         announce(
@@ -1054,6 +1064,7 @@ mod tests {
         assert_eq!(view.name, "Display", "nothing to label it with");
     }
 
+    #[test]
     fn an_output_shows_its_stripes_as_it_stands() {
         let upright = PanelStance::default();
         let turned = |turned| PanelStance {
@@ -1104,6 +1115,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_hotplugged_output_waits_for_its_logical_size() {
         let mut outputs = WaylandOutputs::default();
         outputs.add(GLOBAL);
@@ -1141,6 +1153,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn an_output_without_a_usable_mode_is_not_listed() {
         let mut outputs = WaylandOutputs::default();
         announce(&mut outputs, 1, vec![geometry(0, 0)]);
@@ -1193,6 +1206,7 @@ mod tests {
 
     /// Image descriptions to colours: named primaries, the red chromaticity
     /// alone, the transfer function and the headroom from the luminances.
+    #[test]
     fn wayland_image_descriptions_map_to_the_display_colour() {
         let colour_of = |events: &[ColorEvent]| {
             let mut outputs = WaylandOutputs::default();
@@ -1282,6 +1296,7 @@ mod tests {
 
     /// The compositor's colour follows its image description changes, and an
     /// older description finishing late never replaces a newer one's colour.
+    #[test]
     fn a_newer_image_description_wins_over_an_older_one() {
         let mut outputs = WaylandOutputs::default();
         announce(&mut outputs, GLOBAL, vec![mode(1920, 1080, 60_000)]);
@@ -1334,72 +1349,6 @@ mod tests {
         assert_eq!(
             only(&outputs).color,
             Err(CapabilityAbsence::NOT_ON_THIS_DEVICE)
-        );
-    }
-
-    #[test]
-    fn wayland_output_model() {
-        crate::table_test::run_table(
-            "wayland_output_model",
-            &[
-                (
-                    "an_output_shows_its_stripes_as_it_stands",
-                    an_output_shows_its_stripes_as_it_stands as fn(),
-                ),
-                (
-                    "wayland_output_applies_only_after_done",
-                    wayland_output_applies_only_after_done as fn(),
-                ),
-                (
-                    "wayland_name_v4_keys_the_output",
-                    wayland_name_v4_keys_the_output,
-                ),
-                ("wayland_below_v4_mints_fresh", wayland_below_v4_mints_fresh),
-                (
-                    "wayland_removed_output_leaves_the_snapshot",
-                    wayland_removed_output_leaves_the_snapshot,
-                ),
-                (
-                    "mirrored_outputs_keep_distinct_ids",
-                    mirrored_outputs_keep_distinct_ids,
-                ),
-                (
-                    "two_outputs_reporting_one_name_are_two_displays",
-                    two_outputs_reporting_one_name_are_two_displays,
-                ),
-                (
-                    "wayland_refresh_at_or_below_zero_is_unknown",
-                    wayland_refresh_at_or_below_zero_is_unknown,
-                ),
-                (
-                    "a_scale_no_screen_has_reads_as_the_base_ratio",
-                    a_scale_no_screen_has_reads_as_the_base_ratio,
-                ),
-                (
-                    "logical_size_gives_a_fractional_scale_and_the_bounds",
-                    logical_size_gives_a_fractional_scale_and_the_bounds,
-                ),
-                (
-                    "a_quarter_turn_swaps_the_mode_without_a_logical_size",
-                    a_quarter_turn_swaps_the_mode_without_a_logical_size,
-                ),
-                (
-                    "a_hotplugged_output_waits_for_its_logical_size",
-                    a_hotplugged_output_waits_for_its_logical_size,
-                ),
-                (
-                    "an_output_without_a_usable_mode_is_not_listed",
-                    an_output_without_a_usable_mode_is_not_listed,
-                ),
-                (
-                    "wayland_image_descriptions_map_to_the_display_colour",
-                    wayland_image_descriptions_map_to_the_display_colour,
-                ),
-                (
-                    "a_newer_image_description_wins_over_an_older_one",
-                    a_newer_image_description_wins_over_an_older_one,
-                ),
-            ],
         );
     }
 }

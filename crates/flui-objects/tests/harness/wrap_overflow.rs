@@ -480,7 +480,8 @@ fn assert_shows(run: &FrameRun, chips: &Chips, shown: &[&str], case: &str) {
 /// keeps are where a wrap without a maximum puts them, and its size holds them alone. A
 /// maximum the children do not reach hides nothing. A negative or non-finite spacing or run
 /// spacing lays out as 0.
-pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
+#[test]
+fn harness_wrap_stops_after_its_maximum_runs() {
     let chips = Chips::uniform(8, None);
     let mut run = mount(
         up_to(100.0),
@@ -593,7 +594,8 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
 /// the indicator, a right-to-left run starts it at the left, an alignment places it as one
 /// more child of the run, its cross extent counts in its run, a run with no room for any
 /// child holds the indicator alone, and the run's own children compete for its room.
-pub(super) fn harness_wrap_places_its_indicator_at_the_end_of_the_last_run() {
+#[test]
+fn harness_wrap_places_its_indicator_at_the_end_of_the_last_run() {
     let indicator = Size::new(20.0, 20.0);
 
     let chips = Chips::uniform(8, Some(indicator));
@@ -750,7 +752,8 @@ pub(super) fn harness_wrap_places_its_indicator_at_the_end_of_the_last_run() {
 /// fill two runs exactly though the indicator would not fit after them, a wrap without a
 /// maximum never shows it, and a wrap whose only child is the indicator shows nothing. The
 /// wrap holds no room for it.
-pub(super) fn harness_wrap_hides_its_indicator_when_everything_fits() {
+#[test]
+fn harness_wrap_hides_its_indicator_when_everything_fits() {
     let indicator = Size::new(20.0, 20.0);
     for (count, maximum, case) in [
         (5, max_runs(2), "room to spare"),
@@ -796,7 +799,8 @@ pub(super) fn harness_wrap_hides_its_indicator_when_everything_fits() {
 /// split already written and no borrow of it held. A layout that changes neither runs nothing.
 /// A change written while no wake is installed, or whose wake panicked, is delivered by the
 /// next layout; a removed wake is not run.
-pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
+#[test]
+fn harness_wrap_reports_the_number_of_hidden_children() {
     let split = WrapSplit::new();
     assert_eq!((split.shown(), split.hidden()), (None, None));
     let chips = Chips::uniform(8, Some(Size::new(20.0, 20.0)));
@@ -904,7 +908,8 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
 /// the room kept, the split would swing between 3 and 6 hidden for ever. The wrap keeps the
 /// room for the widest label and places the narrower one in it. An indicator told its count that
 /// resizes at one count settles too.
-pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
+#[test]
+fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
     /// The width of a label for `hidden` children: wide for an odd count.
     fn label_width(hidden: usize) -> f64 {
         if hidden % 2 == 1 { 40.0 } else { 10.0 }
@@ -1015,7 +1020,8 @@ pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
 
 /// A hidden child keeps the offset it had and stays mounted, and is neither painted, hit nor
 /// published, though it lies inside the wrap; shown again, it is all three.
-pub(super) fn harness_wrap_hidden_children_are_not_hit_or_published() {
+#[test]
+fn harness_wrap_hidden_children_are_not_hit_or_published() {
     let chips = Chips::uniform(8, Some(Size::new(20.0, 20.0)));
     let mut run = mount(
         BoxConstraints::tight(Size::new(100.0, 100.0)),
@@ -1051,7 +1057,8 @@ pub(super) fn harness_wrap_hidden_children_are_not_hit_or_published() {
 /// one built without the setting: the same offsets, size, baseline, dry layout and intrinsic
 /// sizes. An indicator takes no part in the intrinsic sizes along the main axis, so the
 /// minimum is never above the maximum however wide the indicator is.
-pub(super) fn harness_wrap_without_a_maximum_lays_out_as_before() {
+#[test]
+fn harness_wrap_without_a_maximum_lays_out_as_before() {
     let sizes = [
         Size::new(30.0, 20.0),
         Size::new(50.0, 10.0),
@@ -1130,7 +1137,8 @@ pub(super) fn harness_wrap_without_a_maximum_lays_out_as_before() {
 /// and the narrower indicator sits in the room. A dry layout takes the room kept, so it
 /// predicts the size and baseline of a run that holds one chip where the indicator's own width
 /// would leave room for three.
-pub(super) fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
+#[test]
+fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
     let chips = Chips::uniform(8, Some(Size::new(20.0, 20.0)));
     let mut run = mount(
         up_to(100.0),
@@ -1188,7 +1196,8 @@ pub(super) fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
 /// may take, the spacing, the direction or the maximum change. The room starts again from
 /// the indicator's width. A change of the room across the runs, or of a child's size there, keeps it. An indicator told the
 /// count it was built with holds the widest width it last measured for each count.
-pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
+#[test]
+fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     /// A wrap whose room of 50 is kept for an indicator of 10.
     fn kept(wrap: RenderWrap) -> (Chips, FrameRun) {
         let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
@@ -1385,7 +1394,8 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
 /// writes again, and wakes only for a change. A stand-in among the hidden children the runs do
 /// not read holds nothing back, and so does an indicator hidden because
 /// everything fits.
-pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
+#[test]
+fn harness_wrap_keeps_its_split_over_a_stand_in() {
     let split = WrapSplit::new();
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
     let mut run = mount(
@@ -1585,7 +1595,8 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
 /// split of the last measured layout, and the frame paints nothing; the next good layout shows again.
 /// The walk refuses the infinite height an expanding parent in a scrollable hands the wrap. A wake that
 /// panics fails the frame and no layout.
-pub(super) fn harness_wrap_keeps_what_it_showed_after_a_layout_that_fails() {
+#[test]
+fn harness_wrap_keeps_what_it_showed_after_a_layout_that_fails() {
     let shown = ["c0", "c1", "c2", "c3", INDICATOR];
     for refused in [false, true] {
         let case = if refused {

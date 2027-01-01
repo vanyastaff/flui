@@ -2455,8 +2455,9 @@ fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<We
     following
 }
 
+#[test]
 #[cfg(test)]
-pub(crate) fn focus_node_identity_exhaustion_preserves_notifications() {
+fn focus_node_identity_exhaustion_preserves_notifications() {
     let manager = FocusManager::new();
     let root = manager.root_scope().id().get();
     let first = FocusNode::create_with_mint(None, None, &AtomicIdMint::starting_after(root));

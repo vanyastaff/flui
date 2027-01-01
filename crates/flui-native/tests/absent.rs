@@ -10,6 +10,7 @@ use flui_native::{OpenWindowError, PlatformError};
 use flui_platform::{UnsupportedReason, WindowOptions};
 
 /// A host with no window position opens none, and says why.
+#[test]
 fn an_absent_window_position_opens_no_window_on_this_platform() {
     let opened = <Absent<position::Window> as Window<()>>::open(
         &(),
@@ -31,6 +32,7 @@ fn an_absent_window_position_opens_no_window_on_this_platform() {
 }
 
 /// A host with no display source reads none, and says why.
+#[test]
 fn an_absent_display_position_reads_no_displays_on_this_platform() {
     match <Absent<position::Displays> as Displays<()>>::snapshot(&()) {
         Err(PlatformError::Unsupported(absent)) => {
@@ -43,6 +45,7 @@ fn an_absent_display_position_reads_no_displays_on_this_platform() {
 
 /// A window of a host with no accessibility integration holds a bridge that
 /// is never active and keeps no listener the runtime hands it.
+#[test]
 fn an_absent_accessibility_position_hands_out_a_bridge_that_is_never_active() {
     let bridge = <Absent<position::Accessibility> as Accessibility<()>>::for_window(&());
     assert!(!bridge.is_active());
@@ -59,25 +62,4 @@ fn an_absent_accessibility_position_hands_out_a_bridge_that_is_never_active() {
     bridge.focus_changed(true);
     bridge.detach();
     assert!(!bridge.is_active(), "nothing it is told activates it");
-}
-
-#[test]
-fn absent_positions_say_not_here() {
-    crate::run_table(
-        "absent_positions_say_not_here",
-        &[
-            (
-                "an_absent_window_position_opens_no_window_on_this_platform",
-                an_absent_window_position_opens_no_window_on_this_platform as fn(),
-            ),
-            (
-                "an_absent_display_position_reads_no_displays_on_this_platform",
-                an_absent_display_position_reads_no_displays_on_this_platform as fn(),
-            ),
-            (
-                "an_absent_accessibility_position_hands_out_a_bridge_that_is_never_active",
-                an_absent_accessibility_position_hands_out_a_bridge_that_is_never_active as fn(),
-            ),
-        ],
-    );
 }

@@ -382,7 +382,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `widgets/harness.rs`; `flui-widgets`' `scroll/sliver_list.rs`. The one index a list keeps
   outside its band is part of its region, and the held children stay resolved from their
   leases.
-- **Tests:** the rows of `family_sliver_lists` and the lazy-list widget suites; in
+- **Tests:** the tests of `tests/render_object_harness.rs` and the lazy-list widget suites; in
   `flui-view`, which owns the map, `a_keyed_request_builds_the_child_for_its_key`,
   `a_retain_set_drops_only_the_children_outside_it`,
   `two_keyed_children_moved_onto_each_other_are_swapped` and the rest of the record's table

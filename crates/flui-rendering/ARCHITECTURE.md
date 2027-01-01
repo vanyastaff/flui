@@ -1651,7 +1651,7 @@ changes.
 - semantics leaves the phase, as each of its returns does;
 - the frame is not counted (`frames_produced` grows only after semantics returns), and nothing marks the owner as inside a frame, so the next `run_frame` redoes what the failed one owed.
 
-The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch commits its paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announces them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `tests/frame_unwind.rs` (`paint_span_opens`, `paint_report`, `layout_report`, `an_error_in_the_layout_pass`, `an_error_at_a_dirty_root`, `a_panic_at_a_dirty_root`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success`, and `a_pass_ended_early_leaves_the_next_frame_whole`, each failing with its part of the containment reverted) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `frame_failure_containment_matrix`).
+The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch commits its paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announces them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `tests/frame_unwind.rs` (`paint_span_opens`, `paint_report`, `layout_report`, `an_error_in_the_layout_pass`, `an_error_at_a_dirty_root`, `a_panic_at_a_dirty_root`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success`, and `a_pass_ended_early_leaves_the_next_frame_whole`, each failing with its part of the containment reverted) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `ui_runtime::tests`).
 
 **Alternatives:** moving the owner out of its slot for the frame and writing it back under `catch_unwind`, a by-value typestate per phase, copies a 4 KB owner about a dozen times a frame and needs a placeholder in the slot while it is out; a `Drop` on the pass that marks the frame aborted and restores the queues would make correctness depend on a destructor that `mem::forget` skips, so the phases settle their state themselves and no frame-in-progress flag exists to leave set.
 
@@ -2099,7 +2099,7 @@ without admitting a new authored change or requesting a frame itself.
 
 The stamp becomes permanently untrackable on checked-counter exhaustion and
 never matches, including itself; work admission and delivery still continue.
-`scheduler_routing_matrix` includes `exhausted_layout_premise_keeps_work_deliverable`.
+`scheduler::tests` includes `exhausted_layout_premise_keeps_work_deliverable`.
 Only the initial terminal counter is seeded privately because a public consumer
 cannot reach it in a finite test; actual deduplicated admission, retained-work
 transport and delivery run through the scheduler's ordinary paths. This token
@@ -2270,7 +2270,7 @@ changed-input contract.
 
 `BoxConstraints::round_for_cache` multiplies by 100 only when the product remains
 finite. Larger finite values already have representable spacing far above a
-hundredth and remain unchanged. The objects consumer `family_sizing` checks a
+hundredth and remain unchanged. The objects consumer `tests/render_object_harness.rs` checks a
 large finite requested width under a different finite parent maximum, and
 ordinary hundredth rounding; this pins actual geometry rather than a getter.
 
@@ -2288,7 +2288,7 @@ its destructor under containment
 before callouts and destroyed under the operation's containment after a
 failure (ADR-0281 §3). These are scoped retirement rules, not a process-global
 failure boundary. The Miri-running
-`frame_panic_containment_matrix` exercises both text forms through the leaf,
+`owner::tests` exercises both text forms through the leaf,
 recursive Box and recursive Sliver boundaries without disabling leak checking.
 Recursive rows register actual children and then lay out a healthy replacement
 after the failed subtree retires.

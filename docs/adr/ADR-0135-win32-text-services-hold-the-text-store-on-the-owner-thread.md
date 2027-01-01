@@ -8,7 +8,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for §1's `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
-- **Revised:** 2026-12-23 (§1: the store a commit in place goes through); 2027-01-01 (Verification names `tests/text_store_host.rs` and `tests/text_input_retirement.rs` directly)
+- **Revised:** 2026-12-23 (§1: the store a commit in place goes through); 2027-01-01 (Verification names `tests/text_store_host.rs` and `tests/text_input_retirement.rs` directly).
 - **Revised:** 2026-11-03 — §4's failure clause states ADR-0281's rule; which backends serve a
   text store host is [`docs/platform-parity.md`](../platform-parity.md)'s.
 - **Revised:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
@@ -18,6 +18,7 @@
   identity, follows the window's scale and moves, and deactivates it at the window's close step,
   which the window procedure tells between the close callbacks and the context's retirement (§2,
   §3).
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 - **Implements part of:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) §4 (owner-thread
   storage, step 1; the owner-proof shape of step 2, for one capability)
 - **Related:** [ADR-0090](ADR-0090-ime-pull-text-store-contract.md) (the store contract),
@@ -169,7 +170,7 @@ composition must still end somewhere.
   turn and at a close, whose unwind parks a failure (the host's panic is raised), each followed
   by the next operation (§4).
 - `flui-runtime` `a_window_with_a_text_store_host_takes_input_through_it`, `flui-app`
-  `runner_bootstrap_matrix`'s
+  `runner::tests`'s
   `presentation_window_hands_a_pull_window_s_host_to_its_presentation` and `flui-widgets`
   `focus_gain_and_loss_reach_the_store_host` (§2, §4).
 - `flui-native` `text::windows::tsf::tests::the_text_services_answer_a_completion_for_its_store`,

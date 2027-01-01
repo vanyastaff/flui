@@ -9,7 +9,7 @@
   document acquires its storage as a capability an application may provide),
   [ADR-0152](ADR-0152-capability-seam-revised.md) (the capability seam)
 - **Revised:** 2026-12-27: a load ends a publisher's line, so a file put back as it was takes the
-  next edit ("A publisher's edits are one line")
+  next edit ("A publisher's edits are one line"); 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -89,7 +89,7 @@ impl FlushHost {
 
 ### Confirmation
 
-- `flush_registry_matrix` (`flui-view` unit tests): `a_publishers_own_line_rebases_and_another_conflicts`,
+- `flush_registry::tests` (`flui-view` unit tests): `a_publishers_own_line_rebases_and_another_conflicts`,
   `same_writer_edits_rebase_instead_of_conflicting`, `a_reloaded_base_is_written_as_published`,
   `two_storages_of_one_type_keep_a_name_apart`.
 - `crates/flui-view/tests/persist.rs`: `retry_after_failure_publishes_the_latest_value`,

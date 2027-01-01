@@ -291,7 +291,8 @@ fn relay_out(run: &mut FrameRun, constraints: BoxConstraints) {
     run.pump();
 }
 
-pub(super) fn harness_first_that_fits_shows_the_first_alternative_that_fits() {
+#[test]
+fn harness_first_that_fits_shows_the_first_alternative_that_fits() {
     // `wide` does not fit 100, `fits` does, `after` is never reached.
     let wide = Spec::new("wide", 150.0, 40.0);
     let shown = Spec::new("shown", 80.0, 30.0).baseline_above_bottom(10.0);
@@ -380,7 +381,8 @@ pub(super) fn harness_first_that_fits_shows_the_first_alternative_that_fits() {
     assert_eq!(actual_baseline(&mut run, TextBaseline::Alphabetic), None);
 }
 
-pub(super) fn harness_first_that_fits_lays_each_alternative_out_once_per_pass() {
+#[test]
+fn harness_first_that_fits_lays_each_alternative_out_once_per_pass() {
     // On one axis, so that the probe constraints follow the incoming height and each pass lays
     // out afresh.
     let axes = FitAxes::Horizontal;
@@ -461,7 +463,8 @@ pub(super) fn harness_first_that_fits_lays_each_alternative_out_once_per_pass() 
     assert_eq!(run.hit_first(10.0, 10.0), Some(run.id("wide")));
 }
 
-pub(super) fn harness_first_that_fits_falls_back_to_its_last_alternative() {
+#[test]
+fn harness_first_that_fits_falls_back_to_its_last_alternative() {
     // Nothing fits: the last is laid out under the incoming constraints, wider than it may be
     // or not.
     let wide = Spec::new("wide", 150.0, 40.0);
@@ -512,7 +515,8 @@ pub(super) fn harness_first_that_fits_falls_back_to_its_last_alternative() {
     assert_eq!(run.hit_first(10.0, 10.0), Some(run.id("last")));
 }
 
-pub(super) fn harness_first_that_fits_hides_the_others_from_hits_and_semantics() {
+#[test]
+fn harness_first_that_fits_hides_the_others_from_hits_and_semantics() {
     let wide = Spec::new("wide", 150.0, 40.0);
     let shown = Spec::new("shown", 80.0, 30.0);
     let after = Spec::new("after", 50.0, 20.0);
@@ -615,7 +619,8 @@ pub(super) fn harness_first_that_fits_hides_the_others_from_hits_and_semantics()
     );
 }
 
-pub(super) fn harness_first_that_fits_on_one_axis_ignores_the_other() {
+#[test]
+fn harness_first_that_fits_on_one_axis_ignores_the_other() {
     let incoming = up_to(100.0, 200.0);
     for (axes, expected, size) in [
         // Too tall and too wide: the last.
@@ -681,7 +686,8 @@ pub(super) fn harness_first_that_fits_on_one_axis_ignores_the_other() {
     assert_eq!(run.hit_first(10.0, 10.0), Some(run.id("tall")));
 }
 
-pub(super) fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
+#[test]
+fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
     // Each case: the axes, the alternatives and the constraints. The dry layout and the dry
     // baseline are asked before the layout runs, and agree with what it commits.
     type Alternatives = fn() -> Vec<Spec>;

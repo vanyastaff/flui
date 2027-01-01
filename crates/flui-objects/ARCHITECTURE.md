@@ -486,7 +486,7 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
   read the old one, since that read is a layout dependency
   ([ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
-The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
+The `harness_overflow_bar_*` tests of `tests/harness/overflow_bar.rs` pin each of these: the form, the
 tolerance, the clamp and a single child
 (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`), the height of its content and the breaking child
@@ -1031,8 +1031,8 @@ clears the old slot only if it still names this node. Detach uses the same owner
 sibling swapping slots or taking over a slot cannot have its name erased by the previous one. An
 update that keeps the slot changes nothing, and a node outside the tree is named nowhere. The move
 does not invalidate geometry or replace the child, so reconciliation preserves child state when the
-anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` rows of
-`family_layer_links` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
+anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` tests of
+`tests/render_object_harness.rs` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
 real element tree and checks preserved render IDs and child state.
 
 ---
@@ -1079,10 +1079,10 @@ UI runtime's context through a mounted `Text`.
 An intrinsic quantum smaller than the representable spacing of a finite size
 cannot enlarge that size. `RenderIntrinsicWidth` keeps the finite intrinsic
 answer when dividing by its positive quantum overflows, while ordinary stepping
-still rounds upward. `family_intrinsics` checks a tiny quantum against the
+still rounds upward. `tests/render_object_harness.rs` checks a tiny quantum against the
 child's natural width and an ordinary step against the next multiple.
 
-`family_sizing` also checks a large finite constrained width against a distinct
+`tests/render_object_harness.rs` also checks a large finite constrained width against a distinct
 parent maximum, plus ordinary hundredth quantization. Rounding extra constraints
 must not turn that finite width into infinity and force the parent maximum.
 
@@ -1094,7 +1094,7 @@ permits it. Intermediate overflow is capped at the representable range; parent
 constraints take precedence when preserving the ratio is impossible. Invalid
 unchecked factors use the minimum size. Infinite minima cannot admit finite
 geometry and reach the pipeline's typed geometry rejection, without a clamp
-panic. The `family_sizing` rows
+panic. The `tests/render_object_harness.rs` rows
 `aspect_ratio_unbounded_minima_remain_finite` and
 `aspect_ratio_infinite_minima_reject_without_panicking` exercise the real
 constrained-parent producer and recovery after a finite parent update.
@@ -1156,7 +1156,7 @@ else about the walk differs between the sources.
   failed, is poisoned, or the slot is empty) leaves the item's previous extent or
   its estimate in place, so the first visible item neither jumps when a child
   above it fails nor jumps back when it recovers (ADR-0054). Pinned by the three
-  `harness_sliver_list_*` rows in `family_recovery` and
+  `harness_sliver_list_*` tests in `tests/render_object_harness.rs` and
   `harness_sliver_list_records_each_child_at_its_own_extent`.
 - **Authored** (`RenderSliverVariedExtentList` over its `ItemExtentDelegate`, and
   `RenderTreeSliver` over its roster, both as `ExtentAnswers`,
@@ -1238,7 +1238,7 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
 A delegate the list holds already, handed on through the shared `Rc`, is no
 change and is not asked `should_relayout`.
 
-The rows of `tests/harness/varied_extent.rs` (`family_varied_extent`) pin both
+The tests of `tests/harness/varied_extent.rs` pin both
 tables. The fixed-extent list, the grid and the carousel record no extents, so
 they keep `layout_box_child`.
 
@@ -1312,7 +1312,7 @@ else of the tree.
 Rows hidden whole by a reveal clip are skipped during band cutting and
 absent-row requests, so a large revealing block does not build hidden rows or
 starve visible rows after it. The rows
-of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
+of `tests/harness/tree_sliver.rs`
 pin these rules, and the tree sliver is one of the shown family's lazy slivers
 (`tests/harness/shown.rs`).
 
@@ -1581,7 +1581,7 @@ overflows `f64` (a tiny scale) is bounded with its ratio preserved, both in
 layout and in placement. The placement is paint-only; layout never reads it.
 The GPU consumers are `render_image_scaled_cover` and
 `sliced_placement_keeps_logical_corners`, rows of the engine's
-`painter_images_and_offscreen_results_read_back_as_specified` family.
+`painter::tests`.
 `harness_image_extreme_scale_preserves_constrained_aspect_and_paint` pins the
 bounded layout and recorded paint for every fit at tiny scales, and
 `harness_image_placement_slices_and_repeats_in_logical_units` pins a mounted
@@ -1786,7 +1786,7 @@ scene node of its own, one chunk under a clip to its bounds, recorded again only
 readout changes
 ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
 §9). Layout never places it, and it shows text, not a chart. `flui-runtime`'s
-`performance_overlay_matrix` holds it
+`ui_runtime::tests::performance_overlay` holds it
 (`the_overlay_is_one_chunk_under_a_clip_to_its_bounds`,
 `an_overlay_frame_changes_no_other_chunk`, `the_overlay_off_publishes_nothing`), with
 `the_overlay_records_its_readout_only_when_it_changes` and

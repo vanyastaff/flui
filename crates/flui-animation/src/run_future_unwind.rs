@@ -4,6 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[test]
 fn a_panicking_continuation_does_not_starve_its_siblings_and_the_first_payload_is_reraised() {
     let (completer, future) = AnimationRunFuture::pending();
     let middle_ran = Arc::new(AtomicBool::new(false));
@@ -37,6 +38,7 @@ fn a_panicking_continuation_does_not_starve_its_siblings_and_the_first_payload_i
 /// panic-during-panic, which the Rust runtime aborts rather than unwinds. A
 /// `Drop for RunCompleter` that runs mid-unwind is exactly the shape a
 /// caller's own panicking `Drop` produces in production.
+#[test]
 fn a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort() {
     let (completer, future) = AnimationRunFuture::pending();
     future.when_complete_or_cancel(|_outcome| panic!("continuation panics"));
@@ -59,18 +61,4 @@ fn a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort()
         payload.text(),
         Some("outer panic drops the completer while already unwinding")
     );
-}
-
-#[test]
-fn run_future_unwind_matrix() {
-    crate::test_cases::run_cases(&[
-        (
-            "continuation tail",
-            a_panicking_continuation_does_not_starve_its_siblings_and_the_first_payload_is_reraised,
-        ),
-        (
-            "incoming unwind",
-            a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort,
-        ),
-    ]);
 }

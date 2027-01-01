@@ -162,6 +162,7 @@ fn boxed(value: i32) -> super::route::AnyResult {
 /// -    return false;
 /// +    return true;
 /// ```
+#[test]
 fn double_pop_or_double_remove_does_not_double_complete() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();
@@ -224,6 +225,7 @@ fn double_pop_or_double_remove_does_not_double_complete() {
 /// -    !self.flushing.get(),
 /// +    true,
 /// ```
+#[test]
 fn reentrant_flush_panics_with_bug() {
     let mut history = RouteHistory::new();
     history.force_flushing_for_test();
@@ -345,6 +347,7 @@ fn binding_for(
 /// -        while self.apply_pending_commands() {
 /// +        while false {
 /// ```
+#[test]
 fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();
@@ -385,6 +388,7 @@ fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
 /// hook of that flush panics: the unwind, which holds the history's borrow,
 /// completes nothing, and the next flush owes it still. A route whose own
 /// `did_pop` panics has no value to give, and its result ends with it.
+#[test]
 fn a_flush_a_hook_cut_still_owes_the_popped_value() {
     let cuts: [fn(&Event) -> bool; 2] = [
         |event| matches!(event, Event::DidPopNext(_)),
@@ -435,6 +439,7 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
 }
 
 /// A refused pop reaches the hook of the route on top, with the value lent.
+#[test]
 fn a_refused_pop_reaches_the_routes_hook() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();
@@ -451,47 +456,3 @@ fn a_refused_pop_reaches_the_routes_hook() {
 // ============================================================================
 // 11. PURITY
 // ============================================================================
-
-/// History failure paths: identity exhaustion, terminal bindings, double completion,
-/// re-entered flush and deferred finalization. Each row runs to completion and a failing row
-/// is named.
-#[test]
-fn history_reentrancy_and_completion_contracts() {
-    let rows: [(&str, fn()); 7] = [
-        (
-            "a_flush_a_hook_cut_still_owes_the_popped_value",
-            a_flush_a_hook_cut_still_owes_the_popped_value,
-        ),
-        (
-            "a_refused_pop_reaches_the_routes_hook",
-            a_refused_pop_reaches_the_routes_hook,
-        ),
-        (
-            "route_identity_exhaustion_preserves_history_authority",
-            super::route::route_identity_exhaustion_preserves_history_authority,
-        ),
-        (
-            "terminal_binding_authority_is_closed_before_route_retirement",
-            super::navigator::terminal_binding_authority_is_closed_before_route_retirement,
-        ),
-        (
-            "double_pop_or_double_remove_does_not_double_complete",
-            double_pop_or_double_remove_does_not_double_complete,
-        ),
-        (
-            "reentrant_flush_panics_with_bug",
-            reentrant_flush_panics_with_bug,
-        ),
-        (
-            "route_binding_finalize_during_flush_is_deferred_not_reentrant",
-            route_binding_finalize_during_flush_is_deferred_not_reentrant,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (name, row) in rows {
-        if flui_foundation::panic::catch(row).is_err() {
-            failures.push(name);
-        }
-    }
-    assert!(failures.is_empty(), "history rows failed: {failures:?}");
-}

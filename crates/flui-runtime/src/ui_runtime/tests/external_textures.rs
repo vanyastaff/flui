@@ -304,7 +304,8 @@ fn texture_id(fixture: &Fixture) -> TextureId {
 /// the runtime, and its frame publishes the version the scene holds, with no
 /// scene damage, for the raster side to take the frame with; the frame after
 /// publishes nothing.
-pub(crate) fn a_fed_frame_republishes_the_held_version() {
+#[test]
+fn a_fed_frame_republishes_the_held_version() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
@@ -341,7 +342,8 @@ pub(crate) fn a_fed_frame_republishes_the_held_version() {
 /// frames its producer feeds: the held version draws no user of it, so no
 /// frame is published and none stays owed; the newest frame waits in the
 /// registry for the next publication.
-pub(crate) fn a_hidden_texture_repaints_nothing() {
+#[test]
+fn a_hidden_texture_repaints_nothing() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
@@ -378,7 +380,8 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
 /// A frame fed while the previous one is submitted, after the raster side
 /// took the updates, outlives the redraw mark the frame's end clears: the
 /// runner's gate still sees it, and its next frame publishes it.
-pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
+#[test]
+fn a_frame_fed_during_a_submit_is_still_owed() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
@@ -432,7 +435,8 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
 /// (ADR-0334 §4): the refused version is not published again for one, the
 /// runner's gate sees nothing owed, and the newest frame waits, one per
 /// texture, for the frame that applies a version.
-pub(crate) fn a_refused_window_costs_no_texture_frame() {
+#[test]
+fn a_refused_window_costs_no_texture_frame() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Refused);
@@ -459,7 +463,8 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
 /// A window that shows the version it refused takes texture frames again:
 /// of two republishes of one version in flight, the first is refused and the
 /// second shown, and the next texture frame is published with that version.
-pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
+#[test]
+fn a_shown_refused_version_takes_texture_frames_again() {
     use crate::sink::{FrameSettlement, SubmitVerdict};
 
     let mut fixture = mounted(Placement::Small);
@@ -510,7 +515,8 @@ pub(crate) fn a_shown_refused_version_takes_texture_frames_again() {
 /// was applied for the old size, and the repaint the new size asks for is
 /// what carries the frame. The runner's gate sees nothing to do, rather
 /// than a no-present frame every period.
-pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
+#[test]
+fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
     let fixture = mounted(Placement::Gated);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |_| crate::sink::SubmitVerdict::Presented);
@@ -539,7 +545,8 @@ pub(crate) fn a_texture_frame_while_a_new_size_waits_owes_nothing() {
 }
 
 /// Unmounting the widget that owns the registration retires its texture.
-pub(crate) fn unmounting_the_owner_retires_its_texture() {
+#[test]
+fn unmounting_the_owner_retires_its_texture() {
     let fixture = mounted(Placement::Whole);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {
@@ -567,7 +574,8 @@ pub(crate) fn unmounting_the_owner_retires_its_texture() {
 /// A texture frame whose publication the surface withheld is published
 /// again: the registry keeps it until a frame reaches the raster side, and
 /// the retry takes it.
-pub(crate) fn a_texture_frame_not_taken_is_published_again() {
+#[test]
+fn a_texture_frame_not_taken_is_published_again() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = taking_sink(&fixture, &seen, |index| {
@@ -603,7 +611,8 @@ pub(crate) fn a_texture_frame_not_taken_is_published_again() {
 /// published against the version still on screen and its damage covers the
 /// box the unshown frame changed, though the retry itself changes nothing
 /// more.
-pub(crate) fn a_refused_submit_keeps_its_damage_owed() {
+#[test]
+fn a_refused_submit_keeps_its_damage_owed() {
     let fixture = mounted(Placement::Small);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {

@@ -12,6 +12,7 @@
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs with nothing
   held), [ADR-0338](ADR-0338-the-host-acquires-capabilities-from-the-launch-registry.md) (the
   placement recorder, desktop only)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -133,7 +134,7 @@ pub enum SessionEndSupport {
 
 ### Confirmation
 
-- `app_handler_obligation_table` ("a quit the user asks for is the handler's to decide"): kept
+- `tests/app_handler.rs` ("a quit the user asks for is the handler's to decide"): kept
   running, panicking and granted answers on the headless host.
 - `runner_close`: `a_quit_nothing_refuses_ends_the_loop`,
   `a_refused_quit_waits_for_the_record_then_exits` and

@@ -1053,41 +1053,10 @@ impl DirtyTracker {
 mod tests {
 
     // Scheduler routing matrix: mid-paint repaint survival and mid-phase layout marks.
-    #[test]
-    fn scheduler_routing_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update",
-                a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update,
-            ),
-            (
-                "mid_phase_layout_marks_route_to_side_queue_then_drain_back",
-                mid_phase_layout_marks_route_to_side_queue_then_drain_back,
-            ),
-            (
-                "exhausted_layout_premise_keeps_work_deliverable",
-                exhausted_layout_premise_keeps_work_deliverable,
-            ),
-            (
-                "eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller",
-                eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller,
-            ),
-            (
-                "released_room_keeps_queued_work_and_waits_out_a_running_phase",
-                released_room_keeps_queued_work_and_waits_out_a_running_phase,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     // A frame that marks many nodes leaves its queues that wide; a
     // release gives the room back, keeps what is still queued, and waits for
     // a running phase to finish iterating.
+    #[test]
     fn released_room_keeps_queued_work_and_waits_out_a_running_phase() {
         use flui_foundation::RenderId;
         let (mut tracker, tree) = super::DirtyTracker::new_test_pair();
@@ -1163,6 +1132,7 @@ mod tests {
     // A public consumer cannot reach the terminal counter in a finite test.
     // Only its initial stamp is seeded privately; real admission and transport
     // paths must continue delivering work while compatibility stays refused.
+    #[test]
     fn exhausted_layout_premise_keeps_work_deliverable() {
         let (mut tracker, tree) = super::DirtyTracker::new_test_pair();
         tracker.layout_stamp = super::LayoutStamp::Tracked(u64::MAX - 1);
@@ -1207,6 +1177,7 @@ mod tests {
     /// `&mut self` while the walk takes `&self` — so this drives the scheduler
     /// directly. `exit_phase` documents the window all the same, and this is
     /// what keeps the routing honest with that contract.
+    #[test]
     fn a_repaint_raised_mid_paint_survives_a_boundary_already_queued_as_an_update() {
         let mut tracker = DirtyTracker::new(SharedNotifier::default());
         let boundary = RenderId::new(7);
@@ -1268,6 +1239,7 @@ mod tests {
     /// each one up when it removes fewer nodes than a set holds and by one
     /// walk otherwise; the nodes that stay stay queued, and a stale
     /// generation of a queued slot evicts nothing.
+    #[test]
     fn eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller() {
         let (mut tracker, _tree) = DirtyTracker::new_test_pair();
         let ids: Vec<RenderId> = (1..=40).map(RenderId::new).collect();
@@ -1334,6 +1306,7 @@ mod tests {
 
     /// Direct test of the mid-phase routing → drain integration using a
     /// DirtyTracker pair directly (no PipelineOwner needed for this path).
+    #[test]
     fn mid_phase_layout_marks_route_to_side_queue_then_drain_back() {
         let (mut tracker, _tree) = DirtyTracker::new_test_pair();
 

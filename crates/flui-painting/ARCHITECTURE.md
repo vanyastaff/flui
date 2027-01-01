@@ -1748,7 +1748,7 @@ Fitted repeats preserve logical tile scale and aligned phase; legacy Canvas
 repeat retains natural tile size and destination-origin phase. Color filters
 and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
-`painter_images_and_offscreen_results_read_back_as_specified` family.
+`painter::tests`.
 
 ### Decoding at a size
 

@@ -269,7 +269,7 @@ mod preferences;
 mod process;
 mod refused_links;
 pub mod storage;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod table_test;
 // The headless host's doubles and controls with `scripted`; the kit of the
 // hosts' own tests with `testing` (ADR-0243).

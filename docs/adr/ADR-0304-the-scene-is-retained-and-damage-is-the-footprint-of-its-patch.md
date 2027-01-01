@@ -74,6 +74,7 @@
   node of the boundary in view. It asks a place within a rounding, and clips by what they show (ADR-0622).
   §4 reads a footprint with no bound in its space by its parts; it took all the clips around it showed.
   2026-12-31: §3 has a boundary painted twice in one content keep its last place; the patch was refused.
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -929,7 +930,7 @@ consecutive versions. The patch damage must cover the diff damage.
 - Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users`
   (`tests/scene_damage.rs`: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s
-  `a_texture_frame_damages_only_its_users` (the `raster_host_damage_matrix` table: a texture
+  `a_texture_frame_damages_only_its_users` (the `raster_host::tests`: a texture
   frame drained with an empty patch reaches the backend as its user's rect alone), with
   `a_texture_frame_over_most_of_the_surface_draws_in_full` (the union is held to the threshold),
   `a_full_frame_reads_no_texture_users` (full damage reads no user) and
@@ -942,7 +943,7 @@ consecutive versions. The patch damage must cover the diff damage.
   nothing, applies no patch, and the sink takes the frame with the held version),
   `texture_frames_between_two_frames_go_out_in_one_publication` and
   `a_texture_frame_rides_the_frame_of_a_tree_change` (the change paints what it alone paints);
-  `flui-runtime`'s `external_textures` rows of `frame_pacing_and_pump_matrix`
+  `flui-runtime`'s `external_textures` tests of `ui_runtime::tests`
   (`a_fed_frame_republishes_the_held_version`: no scene damage;
   `a_texture_frame_not_taken_is_published_again`; `a_hidden_texture_repaints_nothing`: no submit,
   no owed work; `a_frame_fed_during_a_submit_is_still_owed`: the gate sees a frame fed after the

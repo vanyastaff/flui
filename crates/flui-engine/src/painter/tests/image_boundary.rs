@@ -6,7 +6,8 @@ use flui_painting::{
     styling::Color,
 };
 
-pub(super) fn filtered_image_device_limits_refuse_and_recover() {
+#[test]
+fn filtered_image_device_limits_refuse_and_recover() {
     use flui_painting::paint::ColorFilter;
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
@@ -100,7 +101,8 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
     assert_eq!(pixel_at(&pixels, 32, 20, 20), [0, 255, 0, 255]);
 }
 
-pub(super) fn filtered_image_matrix_range() {
+#[test]
+fn filtered_image_matrix_range() {
     use flui_painting::paint::{ColorFilter, ColorMatrix};
     let coefficient = f32::MAX;
     for offset in [0.0, 0.25, 1.0] {
@@ -148,7 +150,8 @@ pub(super) fn filtered_image_matrix_range() {
 /// one object more with it.
 const FILTER_REFUSING_OBJECTS: usize = 2;
 
-pub(super) fn filtered_image_preparation_failure_recovers() {
+#[test]
+fn filtered_image_preparation_failure_recovers() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
     use flui_painting::paint::ColorFilter;
     let (device, queue) = test_device_and_queue();
@@ -246,7 +249,8 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
     assert_eq!(pixel_at(&pixels, 32, 20, 20), [0, 255, 0, 255]);
 }
 
-pub(super) fn filtered_image_independent_clip_coverage() {
+#[test]
+fn filtered_image_independent_clip_coverage() {
     use flui_painting::paint::ColorFilter;
     let source = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));
     let filtered = |p: &mut FramePainter, mode, color| {
@@ -361,7 +365,8 @@ fn near(actual: [u8; 4], expected: [u8; 4]) {
         "actual {actual:?}, expected {expected:?}"
     );
 }
-pub(super) fn ambient_shear() {
+#[test]
+fn ambient_shear() {
     let rgba = draw(32, |p| {
         let mut matrix = Matrix4::IDENTITY;
         matrix.m[4] = 1.0;
@@ -384,7 +389,8 @@ pub(super) fn ambient_shear() {
     near(pixel_at(&rgba, 32, 16, 8), [255, 255, 255, 255]);
     near(pixel_at(&rgba, 32, 1, 1), [255, 0, 0, 255]);
 }
-pub(super) fn rotated_uv() {
+#[test]
+fn rotated_uv() {
     let rgba = draw(32, |p| {
         let image = Image::from_rgba8(
             4,
@@ -416,7 +422,8 @@ pub(super) fn rotated_uv() {
     near(pixel_at(&rgba, 32, 12, 5), [255, 0, 0, 255]);
     near(pixel_at(&rgba, 32, 12, 10), [0, 255, 0, 255]);
 }
-pub(super) fn tint_and_alpha() {
+#[test]
+fn tint_and_alpha() {
     let rgba = draw(32, |p| {
         p.draw_image_region(
             &image(),
@@ -430,7 +437,8 @@ pub(super) fn tint_and_alpha() {
     });
     near(pixel_at(&rgba, 32, 8, 8), [0, 128, 127, 255]);
 }
-pub(super) fn src_transparency() {
+#[test]
+fn src_transparency() {
     let rgba = draw(32, |p| {
         let image = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));
         p.draw_image(&image, Rect::from_xywh(4.0, 4.0, 8.0, 8.0), BlendMode::Src);
@@ -444,7 +452,8 @@ pub(super) fn src_transparency() {
     near(pixel_at(&rgba, 32, 21, 21), [0, 255, 0, 255]);
 }
 
-pub(super) fn feathered_src_transparency() {
+#[test]
+fn feathered_src_transparency() {
     let clipped = |p: &mut FramePainter, source: &Image, mode: BlendMode| {
         p.save();
         clip_by_a_mask(p);
@@ -507,7 +516,8 @@ fn striped() -> Image {
             .collect(),
     )
 }
-pub(super) fn decoration_cover() {
+#[test]
+fn decoration_cover() {
     use flui_painting::{
         BoxFit,
         styling::DecorationPaintOptions,
@@ -532,7 +542,8 @@ pub(super) fn decoration_cover() {
     near(pixel_at(&rgba, 32, 7, 9), [0, 0, 255, 255]);
     near(pixel_at(&rgba, 32, 23, 23), [255, 0, 0, 255]);
 }
-pub(super) fn decoration_filter_opacity() {
+#[test]
+fn decoration_filter_opacity() {
     use flui_painting::{
         BoxFit,
         paint::ColorFilter,
@@ -558,7 +569,8 @@ pub(super) fn decoration_filter_opacity() {
     });
     near(pixel_at(&rgba, 32, 8, 8), [0, 128, 127, 255]);
 }
-pub(super) fn canvas_image_paint() {
+#[test]
+fn canvas_image_paint() {
     let rgba = draw(32, |p| {
         let mut canvas = flui_painting::Canvas::new();
         canvas.draw_image(
@@ -592,17 +604,21 @@ fn render_image_crop(fit: flui_painting::BoxFit, scale: f64) {
     near(pixel_at(&rgba, 16, 5, 1), pixel_at(&rgba, 16, 15, 15));
 }
 
-pub(super) fn render_image_scaled_cover() {
+#[test]
+fn render_image_scaled_cover() {
     render_image_crop(flui_painting::BoxFit::Cover, 2.0);
 }
-pub(super) fn render_image_subnormal_scale_cover() {
+#[test]
+fn render_image_subnormal_scale_cover() {
     render_image_crop(flui_painting::BoxFit::Cover, f64::from_bits(1));
 }
-pub(super) fn render_image_natural_crop() {
+#[test]
+fn render_image_natural_crop() {
     render_image_crop(flui_painting::BoxFit::None, 1.0);
 }
 
-pub(super) fn decoration_repeat_phase() {
+#[test]
+fn decoration_repeat_phase() {
     use flui_painting::{
         BoxFit,
         styling::DecorationPaintOptions,
@@ -642,7 +658,8 @@ pub(super) fn decoration_repeat_phase() {
     near(pixel_at(&rgba, 32, 3, 5), [0, 0, 255, 255]);
     near(pixel_at(&rgba, 32, 14, 5), [0, 0, 255, 255]);
 }
-pub(super) fn atlas_affine_and_paint() {
+#[test]
+fn atlas_affine_and_paint() {
     let rgba = draw(32, |p| {
         let mut canvas = flui_painting::Canvas::new();
         let mut ambient = Matrix4::IDENTITY;
@@ -666,7 +683,8 @@ pub(super) fn atlas_affine_and_paint() {
     near(pixel_at(&rgba, 32, 9, 11), [0, 0, 255, 255]);
     near(pixel_at(&rgba, 32, 16, 8), [0, 128, 127, 255]);
 }
-pub(super) fn advanced_affine() {
+#[test]
+fn advanced_affine() {
     let rgba = draw_clear(32, wgpu::Color::WHITE, |p| {
         let mut matrix = Matrix4::IDENTITY;
         matrix.m[4] = 1.0;
@@ -683,7 +701,8 @@ pub(super) fn advanced_affine() {
     near(pixel_at(&rgba, 32, 16, 8), [255, 0, 0, 255]);
 }
 
-pub(super) fn standalone_source_crop() {
+#[test]
+fn standalone_source_crop() {
     let source = Image::from_rgba8(
         1024,
         4,
@@ -709,7 +728,8 @@ pub(super) fn standalone_source_crop() {
     near(pixel_at(&rgba, 32, 10, 7), [0, 255, 0, 255]);
     near(pixel_at(&rgba, 32, 3, 7), [0, 0, 255, 255]);
 }
-pub(super) fn degenerate_image_quad_keeps_sibling() {
+#[test]
+fn degenerate_image_quad_keeps_sibling() {
     let rgba = draw(32, |p| {
         p.save();
         // A finite singular affine is admitted by the painter; image recording
@@ -753,14 +773,17 @@ fn original_edge(width: u32) {
     near(pixel_at(&rgba, 32, 7, 11), [0, 255, 0, 255]);
     near(pixel_at(&rgba, 32, 3, 7), [0, 0, 255, 255]);
 }
-pub(super) fn packed_original_edge() {
+#[test]
+fn packed_original_edge() {
     original_edge(4);
 }
-pub(super) fn standalone_original_edge() {
+#[test]
+fn standalone_original_edge() {
     original_edge(1024);
 }
 
-pub(super) fn crop_clamps_to_source_bounds() {
+#[test]
+fn crop_clamps_to_source_bounds() {
     let source = Image::from_rgba8(
         4,
         4,
@@ -830,7 +853,8 @@ fn decoration_cover_outside_alignment(
     near(pixel_at(&rgba, 32, 7, 9), [0, 0, 255, 255]);
     near(pixel_at(&rgba, 32, 23, 23), [255, 0, 0, 255]);
 }
-pub(super) fn decoration_cover_positive_overshoot() {
+#[test]
+fn decoration_cover_positive_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(2.0, 0.0),
         false,
@@ -838,7 +862,8 @@ pub(super) fn decoration_cover_positive_overshoot() {
         flui_painting::paint::ImageRepeat::NoRepeat,
     );
 }
-pub(super) fn decoration_cover_negative_overshoot() {
+#[test]
+fn decoration_cover_negative_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(-2.0, 0.0),
         false,
@@ -846,7 +871,8 @@ pub(super) fn decoration_cover_negative_overshoot() {
         flui_painting::paint::ImageRepeat::NoRepeat,
     );
 }
-pub(super) fn decoration_cover_vertical_overshoot() {
+#[test]
+fn decoration_cover_vertical_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(0.0, 2.0),
         true,
@@ -854,7 +880,8 @@ pub(super) fn decoration_cover_vertical_overshoot() {
         flui_painting::paint::ImageRepeat::NoRepeat,
     );
 }
-pub(super) fn decoration_cover_fully_outside() {
+#[test]
+fn decoration_cover_fully_outside() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(4.0, 0.0),
         false,
@@ -863,7 +890,8 @@ pub(super) fn decoration_cover_fully_outside() {
     );
 }
 
-pub(super) fn decoration_cover_repeat_overshoot() {
+#[test]
+fn decoration_cover_repeat_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(2.0, 0.0),
         false,
@@ -871,7 +899,8 @@ pub(super) fn decoration_cover_repeat_overshoot() {
         flui_painting::paint::ImageRepeat::Repeat,
     );
 }
-pub(super) fn decoration_cover_repeat_x_overshoot() {
+#[test]
+fn decoration_cover_repeat_x_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(-2.0, 0.0),
         false,
@@ -879,7 +908,8 @@ pub(super) fn decoration_cover_repeat_x_overshoot() {
         flui_painting::paint::ImageRepeat::RepeatX,
     );
 }
-pub(super) fn decoration_cover_repeat_y_overshoot() {
+#[test]
+fn decoration_cover_repeat_y_overshoot() {
     decoration_cover_outside_alignment(
         flui_painting::Alignment::new(0.0, 2.0),
         true,
@@ -887,7 +917,8 @@ pub(super) fn decoration_cover_repeat_y_overshoot() {
         flui_painting::paint::ImageRepeat::RepeatY,
     );
 }
-pub(super) fn decoration_none_crop_keeps_other_axis_repeat() {
+#[test]
+fn decoration_none_crop_keeps_other_axis_repeat() {
     use flui_painting::{
         Alignment, BoxFit,
         paint::ImageRepeat,
@@ -933,7 +964,8 @@ pub(super) fn decoration_none_crop_keeps_other_axis_repeat() {
 /// asset at half scale (2-texel red border, white centre) has 4-pixel corners
 /// in a 32-pixel box. Stretching the whole image would tint (6, 6); corners
 /// drawn one pixel per texel would tint (2, 2).
-pub(super) fn sliced_placement_keeps_logical_corners() {
+#[test]
+fn sliced_placement_keeps_logical_corners() {
     use flui_foundation::geometry::Size;
     use flui_painting::ImagePlacement;
     let bordered = Image::from_rgba8(

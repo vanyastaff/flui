@@ -70,7 +70,8 @@ fn arena_of(ui_runtime: &UiRuntime, id: PresentationId) -> GestureArena {
     presentation.gestures().arena().clone()
 }
 
-pub(crate) fn a_contest_a_build_leaves_is_settled_in_its_turn() {
+#[test]
+fn a_contest_a_build_leaves_is_settled_in_its_turn() {
     // The second window is asked as the first is.
     for secondary in [false, true] {
         let mut ui_runtime = UiRuntime::for_test();
@@ -122,7 +123,8 @@ impl GestureArenaMember for LeavesWhenDue {
     }
 }
 
-pub(crate) fn a_contest_left_outside_a_frame_is_settled_in_a_background_turn() {
+#[test]
+fn a_contest_left_outside_a_frame_is_settled_in_a_background_turn() {
     // It stands as the turn begins, or a deadline the turn serves leaves it.
     for from_a_deadline in [false, true] {
         let mut ui_runtime = UiRuntime::for_test();

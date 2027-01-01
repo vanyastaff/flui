@@ -27,6 +27,7 @@
   `Vsync` controllers, not scheduler tickers), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)
   (one frame transaction), [ADR-0257](ADR-0257-frame-timing-and-latency.md) (where the idle bound
   came from)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -116,7 +117,7 @@ Option 1.
 - `lifecycle_reenable_edge_schedules_exactly_one_frame` pins decision 4.
 - `every_published_schema_is_additive_to_the_next` (flui-protocol) lets 0.26 lose exactly the
   two unsettled reasons and the `count` its `BREAKING` entry names.
-- `callbacks_run_with_no_scheduler_lock_held` destructures the scheduler's state with no trailing
+- `scheduler::lock_discipline_tests` destructures the scheduler's state with no trailing
   `..`, so a lane added back fails to compile there until it is classified.
 
 ## Pros and cons of the options

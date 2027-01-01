@@ -495,6 +495,7 @@ mod tests {
     /// its slab entry intact, which is what a retake needs. `child_ids` is
     /// built directly here because only a reconcile pass populates it — the
     /// same fixture shape the relocation tests above use.
+    #[test]
     fn removing_an_unkeyed_subtree_deactivates_a_keyed_descendant() {
         let mut tree = ElementTree::new();
         let mut owner = crate::owner::BuildOwner::new();
@@ -559,6 +560,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn active_retake_wires_provisional_order_and_lazy_merge_end_to_end() {
         type BoxObject =
             Box<dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>>;
@@ -681,6 +683,7 @@ mod tests {
 
     /// The core ABA guard: an id that addressed a since-freed slot must NOT
     /// resolve to the unrelated element that later reuses the same slab slot.
+    #[test]
     fn stale_id_after_slot_reuse_resolves_none() {
         let mut tree = ElementTree::new();
         let mut owner = BuildOwner::new();
@@ -782,6 +785,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn nested_same_type_provider_shadows_nearest() {
         let mut tree = ElementTree::new();
         let mut owner = BuildOwner::new();
@@ -847,6 +851,7 @@ mod tests {
     /// folded into the table still resolve, a type published again below the
     /// fold shadows the folded provider, and a sibling branch that forked
     /// before the fold does not see what was published after it.
+    #[test]
     fn providers_folded_into_the_table_resolve_and_shadow() {
         let mut tree = ElementTree::new();
         let mut owner = BuildOwner::new();
@@ -920,50 +925,8 @@ mod tests {
     }
 
     #[test]
-    fn element_tree_contract_matrix() {
-        crate::table_test::run_table(
-            "element_tree_contract_matrix",
-            &[
-                (
-                    "exhausted_global_key_counter_never_reissues_an_identity",
-                    crate::GlobalKey::<()>::exhausted_global_key_counter_never_reissues_an_identity
-                        as fn(),
-                ),
-                (
-                    "removing_an_unkeyed_subtree_deactivates_a_keyed_descendant",
-                    removing_an_unkeyed_subtree_deactivates_a_keyed_descendant as fn(),
-                ),
-                (
-                    "active_retake_wires_provisional_order_and_lazy_merge_end_to_end",
-                    active_retake_wires_provisional_order_and_lazy_merge_end_to_end as fn(),
-                ),
-                (
-                    "stale_id_after_slot_reuse_resolves_none",
-                    stale_id_after_slot_reuse_resolves_none as fn(),
-                ),
-                (
-                    "nested_same_type_provider_shadows_nearest",
-                    nested_same_type_provider_shadows_nearest as fn(),
-                ),
-                (
-                    "providers_folded_into_the_table_resolve_and_shadow",
-                    providers_folded_into_the_table_resolve_and_shadow as fn(),
-                ),
-                (
-                    "retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds",
-                    retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds
-                        as fn(),
-                ),
-                (
-                    "post_build_render_reorder_visits_only_dirty_render_frontiers",
-                    post_build_render_reorder_visits_only_dirty_render_frontiers as fn(),
-                ),
-                (
-                    "dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers",
-                    dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers as fn(),
-                ),
-            ],
-        );
+    fn exhausted_global_key_counter_never_reissues_an_identity() {
+        crate::GlobalKey::<()>::exhausted_global_key_counter_never_reissues_an_identity();
     }
 
     #[derive(Clone, StatelessView)]
@@ -1015,6 +978,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds() {
         for deactivate_first in [false, true] {
             let mut tree = ElementTree::new();
@@ -1126,6 +1090,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn post_build_render_reorder_visits_only_dirty_render_frontiers() {
         let mut tree = ElementTree::new();
         let mut owner = BuildOwner::new();
@@ -1241,6 +1206,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers() {
         let mut arena = flui_foundation::arena::FrameArena::new();
 

@@ -289,7 +289,8 @@ fn assert_stands(
 
 /// The items the viewport's edges cut are half as large about their own middle, and the rest stand as
 /// they are laid out.
-pub(super) fn harness_item_effect_scales_an_item_at_the_viewport_edge() {
+#[test]
+fn harness_item_effect_scales_an_item_at_the_viewport_edge() {
     const PIXELS: f64 = 20.0;
     let effect = by(halved_at_an_edge);
     for kind in KINDS {
@@ -326,7 +327,8 @@ impl ItemEffect for Asked {
 
 /// Progress is the item's place in the viewport, whatever stands before its sliver, and content that
 /// grows against the axis has it from the same edge.
-pub(super) fn harness_item_effect_reads_the_place_of_an_item_in_the_viewport() {
+#[test]
+fn harness_item_effect_reads_the_place_of_an_item_in_the_viewport() {
     let asked = |run: &dyn Fn(TreeNode) -> TreeNode, kind: Kind, axis: AxisDirection| {
         let effect = Asked::default();
         let shared: Rc<dyn ItemEffect> = Rc::new(effect.clone());
@@ -380,7 +382,8 @@ pub(super) fn harness_item_effect_reads_the_place_of_an_item_in_the_viewport() {
 
 /// A header held at the leading edge stands there as laid out, over rows an effect has shrunk, and is
 /// painted last.
-pub(super) fn harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows() {
+#[test]
+fn harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows() {
     let effect = by(|_| scaled(0.5));
     let rows = Rc::new(StickyRows::try_new([0]).expect("increasing"));
     let axis = AxisDirection::TopToBottom;
@@ -415,7 +418,8 @@ pub(super) fn harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows()
 
 /// With no effect, and with one taken away, every item is drawn, published and hit where it is laid
 /// out, and the whole list is painted in the order of its items under no opacity.
-pub(super) fn harness_a_sliver_without_an_effect_shows_its_items_as_laid_out() {
+#[test]
+fn harness_a_sliver_without_an_effect_shows_its_items_as_laid_out() {
     let effect = by(|_| scaled(0.5).with_opacity(0.5));
     for kind in KINDS {
         for axis in AXES {
@@ -445,7 +449,8 @@ pub(super) fn harness_a_sliver_without_an_effect_shows_its_items_as_laid_out() {
 }
 
 /// An item moved aside is hit where it is seen and not where it is laid out, by a layout alone.
-pub(super) fn harness_item_effect_is_hit_through_its_transform() {
+#[test]
+fn harness_item_effect_is_hit_through_its_transform() {
     let effect = by(|_| {
         ItemAppearance::default().with_transform(Matrix4::translation(1_000.0, 1_000.0, 0.0))
     });
@@ -476,7 +481,8 @@ pub(super) fn harness_item_effect_is_hit_through_its_transform() {
 
 /// The geometry of the sliver, the scroll extent among it, is the one it has without an
 /// effect.
-pub(super) fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
+#[test]
+fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
     let effect = by(|_| scaled(0.25).with_opacity(0.0));
     let geometry =
         |kind: Kind, axis: AxisDirection, effect: Option<&Rc<dyn ItemEffect>>| -> SliverGeometry {
@@ -496,7 +502,8 @@ pub(super) fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
 
 /// An item under a transform that is not finite is not shown at all, its neighbours are, and it is
 /// back once the effect gives it a place.
-pub(super) fn harness_item_effect_with_a_non_finite_transform_hides_the_item() {
+#[test]
+fn harness_item_effect_with_a_non_finite_transform_hides_the_item() {
     let effect = by(|progress| {
         if progress.leading == 0.0 {
             scaled(f64::NAN)
@@ -522,7 +529,8 @@ pub(super) fn harness_item_effect_with_a_non_finite_transform_hides_the_item() {
 
 /// An opacity is held to 0 to 1 and is 1 where it is not a number. Nothing of an item at 0 is seen, and it
 /// is hit and published all the same. Neighbours at one opacity share a group.
-pub(super) fn harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader() {
+#[test]
+fn harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader() {
     let axis = AxisDirection::TopToBottom;
     let shown = |kind: Kind, effect: fn(ItemProgress) -> ItemAppearance| {
         tester(kind, axis, 0.0, Some(&by(effect))).run_frame()
@@ -560,7 +568,8 @@ pub(super) fn harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_rea
 
 /// An effect of the same type that shows the same is no change; one that says it differs, and one of
 /// another type whatever it says, lay the sliver out again.
-pub(super) fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
+#[test]
+fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
     let axis = AxisDirection::TopToBottom;
     for kind in KINDS {
         let first = by(halved_at_an_edge);
@@ -593,7 +602,8 @@ pub(super) fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
 
 /// An item that slides to a new place after a change of the list's roster is shown through the effect
 /// where the slide has it.
-pub(super) fn harness_item_effect_shows_a_sliding_item_where_the_slide_has_it() {
+#[test]
+fn harness_item_effect_shows_a_sliding_item_where_the_slide_has_it() {
     let effect = by(|_| scaled(0.5));
     let (clock, driver, motion) = placement_clock();
     let slots = placement_slots(2);
@@ -650,7 +660,8 @@ pub(super) fn harness_item_effect_shows_a_sliding_item_where_the_slide_has_it() 
 
 /// An effect that draws an item past the edge of the viewport is clipped there, however short the
 /// content, also inside a group of slivers; content that fits is not clipped without one.
-pub(super) fn harness_item_effect_past_the_edge_of_short_content_is_clipped() {
+#[test]
+fn harness_item_effect_past_the_edge_of_short_content_is_clipped() {
     let effect =
         by(|_| ItemAppearance::default().with_transform(Matrix4::translation(0.0, -30.0, 0.0)));
     let axis = AxisDirection::TopToBottom;
@@ -681,7 +692,8 @@ pub(super) fn harness_item_effect_past_the_edge_of_short_content_is_clipped() {
 }
 
 /// An item tilted under a camera states its box, which says how large it is drawn.
-pub(super) fn harness_item_effect_states_the_box_of_a_tilted_item() {
+#[test]
+fn harness_item_effect_states_the_box_of_a_tilted_item() {
     let tilted = by(|_| {
         let tilt = Matrix4::camera_at(600.0) * Matrix4::rotation_x(0.4);
         ItemAppearance::default().with_transform(tilt)

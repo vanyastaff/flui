@@ -89,7 +89,8 @@ fn turn(run: &mut FrameRun, next: RenderSpace3d) -> RenderUpdateImpact {
     asked
 }
 
-pub(super) fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest() {
+#[test]
+fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest() {
     let size = Size::new(100.0, 60.0);
     let mut run = space(&[
         (shown(away(20.0)), size),
@@ -125,7 +126,8 @@ pub(super) fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_n
 
 /// A narrow plane stands before the far end of a wide one that leans. The middle of the wide one is
 /// nearer, and it is behind.
-pub(super) fn harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first() {
+#[test]
+fn harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first() {
     let lean = Matrix4::rotation_y(0.6);
     let narrow = lean * Matrix4::translation(110.0, 0.0, 6.0);
     let run = space(&[
@@ -143,7 +145,8 @@ pub(super) fn harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first() {
 }
 
 /// The two sides of a card that flips.
-pub(super) fn harness_space_3d_neither_draws_nor_hits_a_hidden_back() {
+#[test]
+fn harness_space_3d_neither_draws_nor_hits_a_hidden_back() {
     let size = Size::new(100.0, 60.0);
     let back = Placement3d::new(Matrix4::rotation_y(PI), BackFace::Hidden);
     let front = Placement3d::new(Matrix4::IDENTITY, BackFace::Hidden);
@@ -173,7 +176,8 @@ pub(super) fn harness_space_3d_neither_draws_nor_hits_a_hidden_back() {
 
 /// What a coordinate query answers is where the plane is drawn, and a hit there reads the point of the
 /// plane under it: one smaller than the space, out of its middle.
-pub(super) fn harness_space_3d_answers_where_a_plane_is_drawn() {
+#[test]
+fn harness_space_3d_answers_where_a_plane_is_drawn() {
     let pose = Matrix4::rotation_y(0.5) * Matrix4::translation(30.0, 0.0, 90.0);
     let run = space(&[
         (shown(away(-50.0)), Size::new(200.0, 100.0)),
@@ -217,7 +221,8 @@ pub(super) fn harness_space_3d_answers_where_a_plane_is_drawn() {
 }
 
 /// A plane that turned out past the box of the space is hit there, as a tilted card is.
-pub(super) fn harness_space_3d_is_hit_on_a_plane_past_its_box() {
+#[test]
+fn harness_space_3d_is_hit_on_a_plane_past_its_box() {
     let size = Size::new(40.0, 40.0);
     let run = space(&[(shown(Matrix4::translation(100.0, 0.0, 0.0)), size)]);
     assert_eq!(hit(&run, 120.0, 20.0), Some(0));
@@ -225,7 +230,8 @@ pub(super) fn harness_space_3d_is_hit_on_a_plane_past_its_box() {
 }
 
 /// More children than places stand in the middle.
-pub(super) fn harness_space_3d_stands_a_plane_with_no_place_in_the_middle() {
+#[test]
+fn harness_space_3d_stands_a_plane_with_no_place_in_the_middle() {
     let node = box_node(RenderSpace3d::new(Vec::new()))
         .child(box_node(RenderColoredBox::red(80.0, 40.0)).label("0"))
         .child(box_node(RenderColoredBox::green(20.0, 20.0)).label("1"));
@@ -240,7 +246,8 @@ pub(super) fn harness_space_3d_stands_a_plane_with_no_place_in_the_middle() {
 
 /// Two pages through each other along an upright line: each is nearer on its own side of it, and is
 /// hit there. A turn about Y brings the left side of a plane nearer.
-pub(super) fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer() {
+#[test]
+fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer() {
     let size = Size::new(100.0, 60.0);
     let mut run = space(&[
         (shown(Matrix4::rotation_y(0.6)), size),
@@ -264,7 +271,8 @@ pub(super) fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer()
 
 /// A space stands in a line of text by the highest baseline of its planes, each in the middle of the space;
 /// how a plane is turned changes nothing.
-pub(super) fn harness_space_3d_has_the_highest_baseline_of_its_planes() {
+#[test]
+fn harness_space_3d_has_the_highest_baseline_of_its_planes() {
     let places = vec![
         shown(away(20.0)),
         shown(Matrix4::rotation_y(0.6)),
@@ -300,7 +308,8 @@ fn extents(run: &FrameRun) -> Vec<Option<Rect>> {
 
 /// Every layer with a camera states the box of what it holds, in its own space: a plane of a space
 /// the plane, where it lies in the space, and a turned node its own.
-pub(super) fn harness_space_3d_states_the_box_of_each_plane() {
+#[test]
+fn harness_space_3d_states_the_box_of_each_plane() {
     let lean = Matrix4::rotation_y(0.3);
     let sizes = [Size::new(40.0, 20.0), Size::new(100.0, 60.0)];
     let mut run = space(&sizes.map(|size| (shown(lean), size)));

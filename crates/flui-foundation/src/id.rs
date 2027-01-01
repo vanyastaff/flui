@@ -1404,6 +1404,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// ABA safety: same slot, different count → distinct ids.
+    #[test]
     fn gen_id_stale_generation_is_distinct() {
         let first = crate::generation::Count::FIRST;
         let second = first.next().expect("a count after the first");
@@ -1425,6 +1426,7 @@ mod tests {
 
     /// Niche/size: `Option<ElementId>` must have the same size as `ElementId`.
     /// The all-zero bit pattern is unreachable because generation >= 1.
+    #[test]
     fn element_id_niche_size() {
         assert_eq!(
             size_of::<ElementId>(),
@@ -1439,6 +1441,7 @@ mod tests {
     }
 
     /// Zero input panics with a helpful message.
+    #[test]
     fn element_id_new_zero_panics() {
         let payload =
             crate::panic::catch(|| ElementId::new(0)).expect_err("ElementId::new(0) must panic");
@@ -1447,17 +1450,5 @@ mod tests {
             message.contains("requires n >= 1"),
             "unexpected panic message: {message}"
         );
-    }
-
-    #[test]
-    fn id_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "a stale generation is distinct",
-                gen_id_stale_generation_is_distinct,
-            ),
-            ("Option<ElementId> keeps the niche", element_id_niche_size),
-            ("ElementId::new(0) panics", element_id_new_zero_panics),
-        ]);
     }
 }

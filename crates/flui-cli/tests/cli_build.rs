@@ -277,18 +277,22 @@ fn main() {
     );
 }
 
+#[test]
 fn web_example_selector_reaches_the_requested_example() {
     web_selector_reaches_cargo("--example", "selected-demo", false);
 }
 
+#[test]
 fn web_package_selector_reaches_the_requested_package() {
     web_selector_reaches_cargo("--package", "selected-web-app", false);
 }
 
+#[test]
 fn web_release_build_names_the_facade_ceiling() {
     web_selector_reaches_cargo("--package", "selected-web-app", true);
 }
 
+#[test]
 fn android_example_selection_is_rejected_before_sdk_discovery() {
     flui()
         .args(["build", "android", "--example", "demo", "--json"])
@@ -300,6 +304,7 @@ fn android_example_selection_is_rejected_before_sdk_discovery() {
         ));
 }
 
+#[test]
 fn android_package_selection_is_rejected_before_sdk_discovery() {
     flui()
         .args(["build", "android", "--package", "app", "--json"])
@@ -309,32 +314,6 @@ fn android_package_selection_is_rejected_before_sdk_discovery() {
         .stderr(predicates::str::contains(
             "--example and --package are unsupported",
         ));
-}
-
-#[test]
-fn platform_build_selectors_reach_the_selected_cargo_unit_or_refuse() {
-    crate::test_cases::run_cases(&[
-        (
-            "web_example_selector_reaches_the_requested_example",
-            web_example_selector_reaches_the_requested_example,
-        ),
-        (
-            "web_package_selector_reaches_the_requested_package",
-            web_package_selector_reaches_the_requested_package,
-        ),
-        (
-            "web_release_build_names_the_facade_ceiling",
-            web_release_build_names_the_facade_ceiling,
-        ),
-        (
-            "android_example_selection_is_rejected_before_sdk_discovery",
-            android_example_selection_is_rejected_before_sdk_discovery,
-        ),
-        (
-            "android_package_selection_is_rejected_before_sdk_discovery",
-            android_package_selection_is_rejected_before_sdk_discovery,
-        ),
-    ]);
 }
 
 /// `flui build` keeps the project's `.cargo/config.toml` naming the

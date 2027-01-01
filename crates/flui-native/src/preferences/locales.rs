@@ -78,6 +78,7 @@ mod tests {
         locales.map(|locales| locales.iter().map(Locale::to_language_tag).collect())
     }
 
+    #[test]
     fn priority_order_survives_without_unusable_or_repeated_tags() {
         assert_eq!(
             tags(from_language_tags([
@@ -97,6 +98,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn no_usable_tag_is_no_observation() {
         for list in [&[][..], &["", "%%", "en--US"][..]] {
             assert_eq!(from_language_tags(list), None, "{list:?}");
@@ -112,6 +114,7 @@ mod tests {
         }))
     }
 
+    #[test]
     fn a_posix_environment_is_read_as_gettext_reads_it() {
         for (variables, expected) in [
             (&[("LANG", "fr_CA.UTF-8")][..], Some(&["fr-CA"][..])),
@@ -174,26 +177,5 @@ mod tests {
                 "{variables:?}"
             );
         }
-    }
-
-    #[test]
-    fn preferred_locale_tags_contract() {
-        crate::table_test::run_table(
-            "preferred_locale_tags_contract",
-            &[
-                (
-                    "priority_order_survives_without_unusable_or_repeated_tags",
-                    priority_order_survives_without_unusable_or_repeated_tags as fn(),
-                ),
-                (
-                    "no_usable_tag_is_no_observation",
-                    no_usable_tag_is_no_observation,
-                ),
-                (
-                    "a_posix_environment_is_read_as_gettext_reads_it",
-                    a_posix_environment_is_read_as_gettext_reads_it,
-                ),
-            ],
-        );
     }
 }

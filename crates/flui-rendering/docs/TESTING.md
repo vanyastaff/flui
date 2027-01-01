@@ -488,7 +488,7 @@ answer for each such box.
 | `decorated_box` | `RenderDecoratedBox` | Shadow → fill → border command order |
 
 The same file's `scrolling_lazy_sliver_request_band_tracks_scroll_position_and_stays_bounded`
-(a row of `family_sliver_lists`, not a snapshot) proves `RenderSliverList`'s render-side windowing math tracks scroll
+(a test of `tests/render_object_harness.rs`, not a snapshot) proves `RenderSliverList`'s render-side windowing math tracks scroll
 position and stays bounded. Through a real `ChildManager`,
 [`flui-widgets/tests/lazy_list.rs`](../../flui-widgets/tests/lazy_list.rs)
 (`lazy_list_view_builder_stateful_items_init_and_dispose_with_the_band`) checks sampled items

@@ -685,38 +685,24 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     );
 }
 
+#[test]
 fn explicit_collapsed() {
     disclosure_case(Disclosure::Explicit, false);
 }
 
+#[test]
 fn explicit_expanded() {
     disclosure_case(Disclosure::Explicit, true);
 }
 
+#[test]
 fn tap_only_collapsed() {
     disclosure_case(Disclosure::TapOnly, false);
 }
 
+#[test]
 fn tap_only_expanded() {
     disclosure_case(Disclosure::TapOnly, true);
-}
-
-/// Expand and collapse reach a node only toward the state it lacks, through
-/// its discrete handlers or, for a tap-only node, its tap handler.
-#[test]
-fn disclosure_requests_follow_the_expanded_state() {
-    let rows: &[(&str, fn())] = &[
-        ("explicit_collapsed", explicit_collapsed),
-        ("explicit_expanded", explicit_expanded),
-        ("tap_only_collapsed", tap_only_collapsed),
-        ("tap_only_expanded", tap_only_expanded),
-    ];
-    let failed: Vec<&str> = rows
-        .iter()
-        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "disclosure rows failed: {failed:?}");
 }
 
 #[test]
@@ -1005,6 +991,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     assert_eq!(*received.borrow(), [call], "the handler that ran");
 }
 
+#[test]
 fn numeric_handler_without_range() {
     let shape = ValueShape {
         text: Some("0"),
@@ -1015,6 +1002,7 @@ fn numeric_handler_without_range() {
     value_case(&shape, Some("0"), None);
 }
 
+#[test]
 fn numeric_handler_with_range() {
     let shape = ValueShape {
         text: None,
@@ -1025,6 +1013,7 @@ fn numeric_handler_with_range() {
     value_case(&shape, Some("5"), Some(SemanticsAction::SetNumericValue));
 }
 
+#[test]
 fn text_only() {
     let shape = ValueShape {
         text: Some("fixed"),
@@ -1035,6 +1024,7 @@ fn text_only() {
     value_case(&shape, Some("fixed"), Some(SemanticsAction::SetValue));
 }
 
+#[test]
 fn text_and_numeric() {
     let shape = ValueShape {
         text: Some("50%"),
@@ -1045,6 +1035,7 @@ fn text_and_numeric() {
     value_case(&shape, Some("50%"), Some(SemanticsAction::SetValue));
 }
 
+#[test]
 fn text_and_numeric_with_only_a_numeric_handler() {
     let shape = ValueShape {
         text: Some("50%"),
@@ -1053,33 +1044,6 @@ fn text_and_numeric_with_only_a_numeric_handler() {
         set_number: true,
     };
     value_case(&shape, Some("50%"), Some(SemanticsAction::SetNumericValue));
-}
-
-/// `set_value` is advertised only where a request can reach a handler. A
-/// node with both a text value and a number is written as text, as the
-/// desktop backend's `Value`-before-`RangeValue` precedence does, and that
-/// text reaches the numeric handler of a range without a text handler.
-#[test]
-fn set_value_follows_the_value_pattern_precedence() {
-    let rows: &[(&str, fn())] = &[
-        (
-            "numeric_handler_without_range",
-            numeric_handler_without_range,
-        ),
-        ("numeric_handler_with_range", numeric_handler_with_range),
-        ("text_only", text_only),
-        ("text_and_numeric", text_and_numeric),
-        (
-            "text_and_numeric_with_only_a_numeric_handler",
-            text_and_numeric_with_only_a_numeric_handler,
-        ),
-    ];
-    let failed: Vec<&str> = rows
-        .iter()
-        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
-        .map(|(name, _)| *name)
-        .collect();
-    assert!(failed.is_empty(), "set_value rows failed: {failed:?}");
 }
 
 #[test]

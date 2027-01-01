@@ -98,6 +98,7 @@ fn replay(
 /// owner's turn and the action still submits it; once another field took
 /// focus, the action is dropped, whether or not the view took the new
 /// field's snapshot.
+#[test]
 fn an_action_is_for_the_field_it_was_made_in() {
     let first = InMemoryTextStore::new("ann");
     let (ledger, mut mirror) = focus(&first);
@@ -126,6 +127,7 @@ fn an_action_is_for_the_field_it_was_made_in() {
 /// store as the same text, caret and (finally no) composition the view shows,
 /// one ordered edit per report, each replayed in order once the frame
 /// transaction that held them ends.
+#[test]
 fn a_composition_typed_on_the_keyboard_reaches_the_store_in_order() {
     let store = InMemoryTextStore::new("say ");
     let gate = CommitGate::new();
@@ -162,6 +164,7 @@ fn a_composition_typed_on_the_keyboard_reaches_the_store_in_order() {
 
 /// A report between two compositions carries the composing span, so the
 /// store composes exactly what the view composes.
+#[test]
 fn the_store_composes_what_the_view_composes() {
     let store = InMemoryTextStore::new("");
     let (ledger, mut mirror) = focus(&store);
@@ -184,6 +187,7 @@ fn the_store_composes_what_the_view_composes() {
 /// instead of taking the snapshot, and the owner still replays the edit, so
 /// the character reaches the field and the keyboard, the view and the store
 /// hold one text.
+#[test]
 fn a_selection_snapshot_that_raced_an_edit_keeps_it() {
     let store = InMemoryTextStore::new("abc");
     let (ledger, mut mirror) = focus(&store);
@@ -213,6 +217,7 @@ fn a_selection_snapshot_that_raced_an_edit_keeps_it() {
 /// A selection-only snapshot that saw every report the view made is taken
 /// as it is: only the selection moves, and the input method is told, not
 /// restarted.
+#[test]
 fn a_selection_snapshot_that_saw_every_edit_is_taken() {
     let store = InMemoryTextStore::new("abc");
     let (ledger, mut mirror) = focus(&store);
@@ -233,6 +238,7 @@ fn a_selection_snapshot_that_saw_every_edit_is_taken() {
 /// what Android does not read (autofill) restarts nothing, a chat field whose
 /// Enter becomes Send while the keyboard composes keeps the composition and
 /// restarts once it ends, and the restart takes the new `EditorInfo`.
+#[test]
 fn a_status_change_restarts_only_for_what_android_reads_and_never_mid_composition() {
     let store = InMemoryTextStore::new("ab");
     let (ledger, mut mirror) = focus(&store);
@@ -294,6 +300,7 @@ fn a_status_change_restarts_only_for_what_android_reads_and_never_mid_compositio
 /// wins. The view takes the snapshot and restarts the input method, whose
 /// copy holds the character, and the owner drops the edit made before it,
 /// so the store keeps the application's text.
+#[test]
 fn a_text_snapshot_that_raced_an_edit_wins_and_restarts() {
     let store = InMemoryTextStore::new("abc");
     let (ledger, mut mirror) = focus(&store);
@@ -322,6 +329,7 @@ fn a_text_snapshot_that_raced_an_edit_wins_and_restarts() {
 /// A report the view made before it took the application's text is on text
 /// it no longer holds: a selection snapshot that comes next, which the owner
 /// read before it dropped that report, is taken, not kept off as a race.
+#[test]
 fn a_report_on_replaced_text_races_no_later_snapshot() {
     let store = InMemoryTextStore::new("abc");
     let (ledger, mut mirror) = focus(&store);
@@ -356,6 +364,7 @@ fn a_report_on_replaced_text_races_no_later_snapshot() {
 /// application's text and wins the race like one: the view restarts the input
 /// method on it, and the report made before it is dropped instead of putting
 /// the keyboard's composition back.
+#[test]
 fn an_application_composition_end_wins_a_race() {
     let store = InMemoryTextStore::new("");
     let (ledger, mut mirror) = focus(&store);
@@ -396,6 +405,7 @@ fn an_application_composition_end_wins_a_race() {
 /// the mirror follows only once the editor did: a snapshot whose call to the
 /// view failed leaves the reports diffed against the text the view still
 /// holds.
+#[test]
 fn a_snapshot_the_view_did_not_take_leaves_the_mirror() {
     let store = InMemoryTextStore::new("abc");
     let (ledger, mut mirror) = focus(&store);
@@ -420,6 +430,7 @@ fn a_snapshot_the_view_did_not_take_leaves_the_mirror() {
 /// composition at all (a formatter rewriting the text on every key), only
 /// tells the input method, as does one that only moves the composition; one
 /// that ends or rewrites the composed text restarts it.
+#[test]
 fn the_input_method_restarts_only_when_its_composition_is_touched() {
     let store = InMemoryTextStore::new("ab");
     let (ledger, mut mirror) = focus(&store);
@@ -463,6 +474,7 @@ fn the_input_method_restarts_only_when_its_composition_is_touched() {
 
 /// The owner ended the input method's composition (a commit the field asked
 /// for, an editor action): the input method restarts on the committed text.
+#[test]
 fn a_composition_the_owner_ends_restarts_the_input_method() {
     let store = InMemoryTextStore::new("");
     let (ledger, mut mirror) = focus(&store);
@@ -488,6 +500,7 @@ fn a_composition_the_owner_ends_restarts_the_input_method() {
 
 /// Focus moved to another field: an edit the view made for the field it
 /// left is dropped, not replayed into the new one.
+#[test]
 fn an_edit_for_the_field_focus_left_is_dropped() {
     let left = InMemoryTextStore::new("left");
     let (ledger, mut mirror) = focus(&left);
@@ -503,6 +516,7 @@ fn an_edit_for_the_field_focus_left_is_dropped() {
 
 /// A step the store refuses tells the owner the view no longer mirrors it,
 /// and only that asks the owner to restart the view.
+#[test]
 fn a_refused_step_asks_for_a_new_snapshot() {
     let store = InMemoryTextStore::new("ab");
     let (ledger, mut mirror) = focus(&store);
@@ -518,6 +532,7 @@ fn a_refused_step_asks_for_a_new_snapshot() {
 }
 
 /// A view that holds no snapshot yet has nothing to diff a report against.
+#[test]
 fn a_report_before_any_snapshot_is_no_edit() {
     let mut mirror = Mirror::default();
     assert_eq!(mirror.report(&state("a", (1, 1), None)), None);
@@ -525,6 +540,7 @@ fn a_report_before_any_snapshot_is_no_edit() {
 
 /// Offsets the view reports inside a surrogate pair, or past the text, land
 /// on the scalar boundary before them, which the store accepts.
+#[test]
 fn offsets_never_split_a_surrogate_pair() {
     let store = InMemoryTextStore::new("");
     let (ledger, mut mirror) = focus(&store);
@@ -551,6 +567,7 @@ fn offsets_never_split_a_surrogate_pair() {
 /// A protected field mirrors a bullet per unit, so a backspace in the middle
 /// of it is told by the caret: the store loses the character before the
 /// caret, not the last one.
+#[test]
 fn a_protected_deletion_takes_the_unit_before_the_caret() {
     let store = InMemoryTextStore::new("abc");
     store.set_protected(true);
@@ -567,6 +584,7 @@ fn a_protected_deletion_takes_the_unit_before_the_caret() {
 
 /// A report that changes nothing but the caret is an edit with no
 /// replacement; one with no selection span puts the caret at the end.
+#[test]
 fn a_caret_move_replaces_nothing() {
     let store = InMemoryTextStore::new("hello");
     let (_ledger, mut mirror) = focus(&store);
@@ -584,6 +602,7 @@ fn a_caret_move_replaces_nothing() {
 /// A protected field's snapshot keeps its length in bullets, so the input
 /// method's offsets mean what they mean in the field, and its typing lands
 /// in the real text.
+#[test]
 fn a_protected_field_is_mirrored_as_bullets() {
     let store = InMemoryTextStore::new("pw");
     store.set_protected(true);
@@ -599,6 +618,7 @@ fn a_protected_field_is_mirrored_as_bullets() {
 }
 
 /// The snapshot's offsets are what `FluiView` takes, `-1` for no composition.
+#[test]
 fn a_snapshot_hands_the_view_its_offsets() {
     let store = InMemoryTextStore::new("abcd");
     let (ledger, mut mirror) = focus(&store);
@@ -618,6 +638,7 @@ fn a_snapshot_hands_the_view_its_offsets() {
 
 /// A plain field is auto-corrected text whose Enter says Done; a protected
 /// one is a password that is neither corrected nor learnt from.
+#[test]
 fn the_editor_info_follows_the_store_status() {
     let single = TextStoreStatus::EDITABLE_SINGLE_LINE;
     assert_eq!(
@@ -640,6 +661,7 @@ fn the_editor_info_follows_the_store_status() {
 /// The purpose a field was built with picks the keyboard; a protected field
 /// stays a password field whatever its purpose, and a number or phone field
 /// has no multi-line flag, which belongs to the text class.
+#[test]
 fn the_purpose_picks_the_keyboard() {
     let single = TextStoreStatus::EDITABLE_SINGLE_LINE;
     let with = |purpose| editor_info(single.with_text_input(TextInputOptions::new(purpose)));
@@ -711,6 +733,7 @@ fn the_purpose_picks_the_keyboard() {
 /// The Enter key's action, the capitalization and the correction a field
 /// asks for reach `EditorInfo`; a multi-line field breaks lines on Enter
 /// unless it names an action, which it keeps.
+#[test]
 fn the_text_input_options_reach_the_editor_info() {
     let single = TextStoreStatus::EDITABLE_SINGLE_LINE;
     let with = |options| editor_info(single.with_text_input(options));
@@ -815,6 +838,7 @@ fn field() -> Bounds<f64> {
 }
 
 /// Handwriting starts for a pen tip, inside the focused field.
+#[test]
 fn handwriting_starts_for_a_pen_inside_the_focused_field() {
     let inside = Point::new(50.0, 30.0);
     assert!(starts_handwriting(true, Some(field()), inside));
@@ -831,6 +855,7 @@ fn handwriting_starts_for_a_pen_inside_the_focused_field() {
 
 /// The cursor goes to the input method in the view's physical pixels, and
 /// never as a non-finite coordinate.
+#[test]
 fn the_cursor_anchor_is_in_physical_pixels() {
     let caret = Bounds::new(Point::new(12.0, 22.0), Size::new(0.0, 20.0));
     assert_eq!(
@@ -872,6 +897,7 @@ fn composing_boxes(
 /// box, the boxes carry the text they were measured on, nothing goes without
 /// a composition, and a long composition sends its
 /// first boxes only.
+#[test]
 fn the_composing_characters_have_their_boxes() {
     let store = InMemoryTextStore::new("xa😀b");
     let boxes = composing_boxes(&store, Some(range(1, 5))).expect("a composition has boxes");
@@ -897,117 +923,4 @@ fn the_composing_characters_have_their_boxes() {
         .expect("a composition has boxes");
     assert_eq!(boxes.flags.len(), MAX_CHARACTER_BOUNDS);
     assert_eq!(boxes.rects.len(), MAX_CHARACTER_BOUNDS * 4);
-}
-
-#[test]
-fn android_ime_adapter() {
-    crate::table_test::run_table(
-        "android_ime_adapter",
-        &[
-            (
-                "an_action_is_for_the_field_it_was_made_in",
-                an_action_is_for_the_field_it_was_made_in,
-            ),
-            (
-                "a_composition_typed_on_the_keyboard_reaches_the_store_in_order",
-                a_composition_typed_on_the_keyboard_reaches_the_store_in_order,
-            ),
-            (
-                "the_store_composes_what_the_view_composes",
-                the_store_composes_what_the_view_composes,
-            ),
-            (
-                "a_selection_snapshot_that_raced_an_edit_keeps_it",
-                a_selection_snapshot_that_raced_an_edit_keeps_it,
-            ),
-            (
-                "a_selection_snapshot_that_saw_every_edit_is_taken",
-                a_selection_snapshot_that_saw_every_edit_is_taken,
-            ),
-            (
-                "a_status_change_restarts_only_for_what_android_reads_and_never_mid_composition",
-                a_status_change_restarts_only_for_what_android_reads_and_never_mid_composition,
-            ),
-            (
-                "a_text_snapshot_that_raced_an_edit_wins_and_restarts",
-                a_text_snapshot_that_raced_an_edit_wins_and_restarts,
-            ),
-            (
-                "a_report_on_replaced_text_races_no_later_snapshot",
-                a_report_on_replaced_text_races_no_later_snapshot,
-            ),
-            (
-                "an_application_composition_end_wins_a_race",
-                an_application_composition_end_wins_a_race,
-            ),
-            (
-                "a_snapshot_the_view_did_not_take_leaves_the_mirror",
-                a_snapshot_the_view_did_not_take_leaves_the_mirror,
-            ),
-            (
-                "the_input_method_restarts_only_when_its_composition_is_touched",
-                the_input_method_restarts_only_when_its_composition_is_touched,
-            ),
-            (
-                "a_composition_the_owner_ends_restarts_the_input_method",
-                a_composition_the_owner_ends_restarts_the_input_method,
-            ),
-            (
-                "an_edit_for_the_field_focus_left_is_dropped",
-                an_edit_for_the_field_focus_left_is_dropped,
-            ),
-            (
-                "a_report_before_any_snapshot_is_no_edit",
-                a_report_before_any_snapshot_is_no_edit,
-            ),
-            (
-                "a_refused_step_asks_for_a_new_snapshot",
-                a_refused_step_asks_for_a_new_snapshot,
-            ),
-            (
-                "a_protected_deletion_takes_the_unit_before_the_caret",
-                a_protected_deletion_takes_the_unit_before_the_caret,
-            ),
-            (
-                "offsets_never_split_a_surrogate_pair",
-                offsets_never_split_a_surrogate_pair,
-            ),
-            (
-                "a_caret_move_replaces_nothing",
-                a_caret_move_replaces_nothing,
-            ),
-            (
-                "a_protected_field_is_mirrored_as_bullets",
-                a_protected_field_is_mirrored_as_bullets,
-            ),
-            (
-                "a_snapshot_hands_the_view_its_offsets",
-                a_snapshot_hands_the_view_its_offsets,
-            ),
-            (
-                "the_purpose_picks_the_keyboard",
-                the_purpose_picks_the_keyboard,
-            ),
-            (
-                "the_editor_info_follows_the_store_status",
-                the_editor_info_follows_the_store_status,
-            ),
-            (
-                "the_text_input_options_reach_the_editor_info",
-                the_text_input_options_reach_the_editor_info,
-            ),
-            (
-                "handwriting_starts_for_a_pen_inside_the_focused_field",
-                handwriting_starts_for_a_pen_inside_the_focused_field,
-            ),
-            (
-                "the_cursor_anchor_is_in_physical_pixels",
-                the_cursor_anchor_is_in_physical_pixels,
-            ),
-            (
-                "the_composing_characters_have_their_boxes",
-                the_composing_characters_have_their_boxes,
-            ),
-        ],
-    );
 }

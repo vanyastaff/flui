@@ -744,6 +744,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_user_read_panic_keeps_priority_over_a_subscription_panic() {
         let graph = OneSlot::new(1, 7u32);
         let sink = PanickingSink;
@@ -771,6 +772,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn reader_panic_keeps_priority_over_its_captures_destructor_panic() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -801,6 +803,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn graph_panic_keeps_priority_over_the_unread_closures_destructor_panic() {
         let graph = PreReadPanickingGraph(1);
         let signal = Signal::<u32>::from_slot(SignalSlot::new(graph.graph_id(), 0, 0));
@@ -852,6 +855,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_disposal_panic_after_a_value_subscribes_and_destroys_the_value() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -891,6 +895,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody() {
         let graph = ReadThenRefuse(OneSlot::new(1, 7u32));
         let sink = Recorder::default();
@@ -935,6 +940,7 @@ mod tests {
     /// A read signal on a live slot of another type is refused as a mismatch of the type it
     /// reads through, `T` for a signal and the model for a field, as a signal is (ADR-0085 §2),
     /// and never as a stale handle.
+    #[test]
     fn a_read_signal_of_another_type_names_the_type_it_expected() {
         let graph = OneSlot::new(1, 7_i64);
         let sink = Recorder::default();
@@ -956,6 +962,7 @@ mod tests {
         assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
     }
 
+    #[test]
     fn a_foreign_or_stale_read_subscribes_nobody() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -999,6 +1006,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized() {
         let graph = LoanWitness {
             slot: OneSlot::new(1, 7u32),
@@ -1023,6 +1031,7 @@ mod tests {
         assert!(graph.finalized.get(), "a finished read reaches the graph");
     }
 
+    #[test]
     fn a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome() {
         let graph = OneSlot::new(1, 7u32);
         let recorder = Recorder::default();
@@ -1077,47 +1086,5 @@ mod tests {
             Some(&"subscription probe"),
             "the value's destructor panic stays secondary to the subscription panic"
         );
-    }
-
-    #[test]
-    fn read_scope_failure_priority() {
-        crate::test_cases::run_cases(&[
-            (
-                "a user read panic keeps priority over a subscription panic",
-                a_user_read_panic_keeps_priority_over_a_subscription_panic,
-            ),
-            (
-                "reader panic keeps priority over its captures destructor panic",
-                reader_panic_keeps_priority_over_its_captures_destructor_panic,
-            ),
-            (
-                "graph panic keeps priority over the unread closures destructor panic",
-                graph_panic_keeps_priority_over_the_unread_closures_destructor_panic,
-            ),
-            (
-                "a disposal panic after a value",
-                a_disposal_panic_after_a_value_subscribes_and_destroys_the_value,
-            ),
-            (
-                "a refused or mistyped read",
-                a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody,
-            ),
-            (
-                "a foreign or stale read subscribes nobody",
-                a_foreign_or_stale_read_subscribes_nobody,
-            ),
-            (
-                "a read signal of another type names the type it expected",
-                a_read_signal_of_another_type_names_the_type_it_expected,
-            ),
-            (
-                "a reader panic unwinds through the graph",
-                a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized,
-            ),
-            (
-                "a value destroyed after a failed read",
-                a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome,
-            ),
-        ]);
     }
 }

@@ -97,6 +97,7 @@ fn refresh_installed_after_wake() {
         .refresh_text_sizing(host.logical(), host.effects(), true);
 }
 
+#[test]
 fn expired_deadline_is_consumed_before_accepting_the_next_delay() {
     installed_capture(|record, calls, _, _| {
         let before = calls.get();
@@ -113,6 +114,7 @@ fn expired_deadline_is_consumed_before_accepting_the_next_delay() {
     });
 }
 
+#[test]
 fn stalled_receipt_is_observed_without_hot_polling_and_can_settle_later() {
     installed_capture(|record, calls, _, _| {
         let observed = Rc::clone(&calls);
@@ -153,6 +155,7 @@ fn stalled_receipt_is_observed_without_hot_polling_and_can_settle_later() {
     });
 }
 
+#[test]
 fn reentrant_close_during_capture_cannot_restore_delivery() {
     installed_capture(|record, calls, _, _| {
         let observed = Rc::clone(&calls);
@@ -182,6 +185,7 @@ fn reentrant_close_during_capture_cannot_restore_delivery() {
     });
 }
 
+#[test]
 fn completion_wake_observes_the_receipt_without_wake_feedback() {
     installed_capture(|record, calls, turns, _| {
         let before = calls.get();
@@ -210,6 +214,7 @@ fn completion_wake_observes_the_receipt_without_wake_feedback() {
 /// answers `Unavailable`, and no timer changes that. The record parks without
 /// a deadline and posts no wake, so the owner is not woken twice a second for as
 /// long as the window is gone.
+#[test]
 fn an_unavailable_context_parks_without_a_deadline_or_a_wake() {
     installed_capture(|record, calls, turns, _| {
         // The fixture's pending receipt check posted a wake; take it first.
@@ -247,6 +252,7 @@ fn an_unavailable_context_parks_without_a_deadline_or_a_wake() {
 
 /// A failing native call is retried at a doubling delay up to a ceiling, not
 /// twice a second for as long as it fails.
+#[test]
 fn native_acquisition_failures_back_off_to_a_ceiling() {
     installed_capture(|record, calls, _, _| {
         let observed = Rc::clone(&calls);
@@ -295,16 +301,19 @@ fn native_acquisition_failures_back_off_to_a_ceiling() {
     });
 }
 
+#[test]
 fn stalled_capture_releases_waiting_document_edits_without_layout() {
     acquisition_without_progress_releases_document_edits(|| Ok(TextSizingCaptureState::Stalled));
 }
 
+#[test]
 fn no_flight_retry_releases_waiting_document_edits_without_layout() {
     acquisition_without_progress_releases_document_edits(|| {
         Ok(TextSizingCaptureState::RetryAfter(Duration::from_secs(1)))
     });
 }
 
+#[test]
 fn native_acquisition_error_releases_waiting_document_edits_without_layout() {
     acquisition_without_progress_releases_document_edits(|| {
         Err(flui_native::TextSizingCaptureError::Native {
@@ -407,6 +416,7 @@ fn acquisition_without_progress_releases_document_edits(
 /// The system changes what its text sizes come from right before a frame, as it does while it turns an
 /// iOS window: the turn of a frame takes the sizes anew ahead of it, where any other turn takes them
 /// at its end alone.
+#[test]
 fn a_capture_withdrawn_before_a_frame_is_taken_anew_for_it() {
     use super::super::owner_dispatch::{
         PresentationDispatcher, RuntimeTask, dispatch_platform_ui_runtime,
@@ -444,53 +454,4 @@ fn a_capture_withdrawn_before_a_frame_is_taken_anew_for_it() {
         ));
         assert_eq!(frame, any + 1, "one ahead of the frame");
     });
-}
-
-#[test]
-fn installed_native_text_sizing_delivery() {
-    crate::table_test::run_table(
-        "installed_native_text_sizing_delivery",
-        &[
-            (
-                "a_capture_withdrawn_before_a_frame_is_taken_anew_for_it",
-                a_capture_withdrawn_before_a_frame_is_taken_anew_for_it as fn(),
-            ),
-            (
-                "no_flight_retry_releases_waiting_document_edits_without_layout",
-                no_flight_retry_releases_waiting_document_edits_without_layout as fn(),
-            ),
-            (
-                "native_acquisition_error_releases_waiting_document_edits_without_layout",
-                native_acquisition_error_releases_waiting_document_edits_without_layout as fn(),
-            ),
-            (
-                "stalled_capture_releases_waiting_document_edits_without_layout",
-                stalled_capture_releases_waiting_document_edits_without_layout as fn(),
-            ),
-            (
-                "completion_wake_observes_the_receipt_without_wake_feedback",
-                completion_wake_observes_the_receipt_without_wake_feedback as fn(),
-            ),
-            (
-                "expired_deadline_is_consumed_before_accepting_the_next_delay",
-                expired_deadline_is_consumed_before_accepting_the_next_delay as fn(),
-            ),
-            (
-                "stalled_receipt_is_observed_without_hot_polling_and_can_settle_later",
-                stalled_receipt_is_observed_without_hot_polling_and_can_settle_later as fn(),
-            ),
-            (
-                "reentrant_close_during_capture_cannot_restore_delivery",
-                reentrant_close_during_capture_cannot_restore_delivery as fn(),
-            ),
-            (
-                "an_unavailable_context_parks_without_a_deadline_or_a_wake",
-                an_unavailable_context_parks_without_a_deadline_or_a_wake as fn(),
-            ),
-            (
-                "native_acquisition_failures_back_off_to_a_ceiling",
-                native_acquisition_failures_back_off_to_a_ceiling as fn(),
-            ),
-        ],
-    );
 }

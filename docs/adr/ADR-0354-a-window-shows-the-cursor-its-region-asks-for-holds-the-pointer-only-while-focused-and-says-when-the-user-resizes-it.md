@@ -10,6 +10,7 @@
   user's change is recorded); [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md) (the pointer
   vocabulary); [ADR-0342](ADR-0342-a-value-added-to-a-closed-union-breaks-the-agent-protocol.md) (a new variant of
   a closed union is a break)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context and problem statement
 
@@ -165,7 +166,7 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
   `a_mouse_captured_out_of_its_hover_rests_where_it_was` and
   `a_captured_touchpad_moves_the_locked_pointer`
   (`crates/flui-native/src/input/android/motion/tests.rs`), and the capture owner's table
-  `android_pointer_capture` (`crates/flui-native/src/window/pointer_capture.rs`): a grant is
+  `pointer_capture::tests` (`crates/flui-native/src/window/pointer_capture.rs`): a grant is
   published for the window asked for (`a_grant_holds_the_capture_for_the_window_asked_for`); the
   grab ends with the focus (`the_focus_leaving_ends_what_was_wanted`; the system's `false` ends a
   held capture whether it comes after the focus report,
@@ -182,7 +183,7 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
   unanswered (`a_release_before_the_grant_ends_free`,
   `an_ask_during_a_release_gets_the_mouse_after_it`); a failed call changes nothing
   (`a_failed_call_changes_nothing`).
-- UIKit, the table `ios_pointer_lock_ledger` (`crates/flui-native/src/window/apple/pointer_lock.rs`):
+- UIKit, `pointer_lock::tests` (`crates/flui-native/src/window/apple/pointer_lock.rs`):
   `a_lock_is_held_from_the_systems_grant`; letting go (the window's release, its focus or its
   scene leaving, each a call of the owner's `withdraw`) ends the hold at once
   (`a_window_that_lets_go_holds_nothing`); the system's unlock changes the hold and not the ask

@@ -354,43 +354,49 @@ mod tests {
     use super::without_harness;
 
     /// The harness's own lines, as Rust 1.100 writes them, are not what the test printed.
-    #[test]
-    fn a_tests_output_is_what_the_test_printed() {
-        crate::test_cases::run_cases(&[
-            ("a panic", || {
-                assert_eq!(
-                    without_harness(
-                        "\nrunning 1 test\nprinted\n\nthread 'fails' (1) panicked at \
+    mod a_tests_output_is_what_the_test_printed {
+        use super::*;
+
+        #[test]
+        fn a_panic() {
+            assert_eq!(
+                without_harness(
+                    "\nrunning 1 test\nprinted\n\nthread 'fails' (1) panicked at \
                              src/lib.rs:4:53:\none is one\nfails --- FAILED\n\nfailures:\n\n\
                              failures:\n    fails\n\ntest result: FAILED. 0 passed; 1 failed\n\n",
-                        "fails",
-                    ),
-                    "printed\n\nthread 'fails' (1) panicked at src/lib.rs:4:53:\none is one"
-                );
-            }),
-            ("a panic that did not come", || {
-                assert_eq!(
-                    without_harness(
-                        "\nrunning 1 test\nno_panic --- FAILED\n\nfailures:\n\n---- no_panic \
+                    "fails",
+                ),
+                "printed\n\nthread 'fails' (1) panicked at src/lib.rs:4:53:\none is one"
+            );
+        }
+
+        #[test]
+        fn a_panic_that_did_not_come() {
+            assert_eq!(
+                without_harness(
+                    "\nrunning 1 test\nno_panic --- FAILED\n\nfailures:\n\n---- no_panic \
                              stdout ----\nnote: test did not panic as expected\n\nfailures:\n    \
                              no_panic\n\ntest result: FAILED. 0 passed; 1 failed\n\n",
-                        "no_panic",
-                    ),
-                    "note: test did not panic as expected"
-                );
-            }),
-            ("an abort", || {
-                assert_eq!(without_harness("\nrunning 1 test\nbefore\n", "a"), "before");
-            }),
-            ("a pass", || {
-                assert_eq!(
-                    without_harness(
-                        "\nrunning 1 test\nfrom passes\n.\ntest result: ok. 1 passed\n\n",
-                        "passes",
-                    ),
-                    "from passes"
-                );
-            }),
-        ]);
+                    "no_panic",
+                ),
+                "note: test did not panic as expected"
+            );
+        }
+
+        #[test]
+        fn an_abort() {
+            assert_eq!(without_harness("\nrunning 1 test\nbefore\n", "a"), "before");
+        }
+
+        #[test]
+        fn a_pass() {
+            assert_eq!(
+                without_harness(
+                    "\nrunning 1 test\nfrom passes\n.\ntest result: ok. 1 passed\n\n",
+                    "passes",
+                ),
+                "from passes"
+            );
+        }
     }
 }

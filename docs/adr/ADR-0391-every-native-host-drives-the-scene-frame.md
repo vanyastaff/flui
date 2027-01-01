@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-11-20)
 - **Date:** 2026-11-20
 - **Revised:** 2026-12-23 (§2: the windows of an application with a scene hook are
-  drawn inline on every host, Wayland included)
+  drawn inline on every host, Wayland included); 2027-01-01: the tests are named by the module that holds them.
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §4
   only for the `DevSceneHook` column of its table and the sentence that a desktop scene plugin runs
   through the package's own driver in `crates/flui-hot-reload/examples/scene_render.rs`: every
@@ -113,7 +113,7 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
 ### Confirmation
 
 - `flui-app`'s `a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame`, a
-  row of `installed_frame_driver_contract`, drives the desktop frame driver over scripted slots:
+  test of `frame_driver::tests`, drives the desktop frame driver over scripted slots:
   a hook that draws is asked at the window's size, its scene is lent to the slot, no widget frame
   renders, the frame request is consumed and the window is revealed; a hook that draws nothing or
   panics leaves the widget frame, as an application without a scene hook does; a hidden window does not

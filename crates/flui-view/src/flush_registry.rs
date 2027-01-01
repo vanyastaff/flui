@@ -946,6 +946,7 @@ mod tests {
     /// Bytes published while the presentation is told it is detached are on
     /// the storage once the host's teardown flush returns, committed at the
     /// document's own revision.
+    #[test]
     fn a_registry_entry_published_at_detached_is_written_at_teardown() {
         // Not the first revision, so a registry counting its own
         // publications would not report it.
@@ -991,6 +992,7 @@ mod tests {
     /// A publisher's edit based on the version its own earlier write
     /// replaced is rebased onto that write; the same stale base from another
     /// publisher conflicts and leaves the stored value alone.
+    #[test]
     fn a_publishers_own_line_rebases_and_another_conflicts() {
         let storage = MemoryStorage::new();
         let (host, _signals) = host();
@@ -1026,6 +1028,7 @@ mod tests {
 
     /// A finished write signals the owner and wakes `changed()` only when
     /// the owner settles the registry on its turn.
+    #[test]
     fn a_finished_write_wakes_changed_on_the_owner_turn() {
         let storage = MemoryStorage::new();
         let (host, signals) = host();
@@ -1068,6 +1071,7 @@ mod tests {
 
     /// A failed write keeps its bytes: the flush writes them later, and
     /// newer bytes published after the failure replace them.
+    #[test]
     fn a_failed_write_keeps_its_bytes_until_replaced_or_flushed() {
         let storage = MemoryStorage::new();
         let (host, _signals) = host();
@@ -1117,6 +1121,7 @@ mod tests {
     /// that keeps failing past passes whose pauses double is named once the
     /// deadline draws near, and one a
     /// later write cannot store (a conflict) is named after one pass.
+    #[test]
     fn unstored_values_are_written_again_until_stored_or_the_deadline() {
         let storage = MemoryStorage::new();
         let (host, _signals) = host();
@@ -1184,6 +1189,7 @@ mod tests {
     /// A flush waits for a write the IO pool has in flight: past its deadline
     /// it names the value unfinished, and a write that lands before the
     /// deadline is reported stored.
+    #[test]
     fn a_flush_waits_for_a_write_in_flight_until_its_deadline() {
         let storage = MemoryStorage::new();
         let (host, pool) = host_with_pool();
@@ -1237,6 +1243,7 @@ mod tests {
     /// Edits a publisher makes while its write is in flight are written once,
     /// after it, rebased onto it: the storage ends with the latest edit, not
     /// a conflict.
+    #[test]
     fn same_writer_edits_rebase_instead_of_conflicting() {
         let storage = MemoryStorage::new();
         let (host, pool) = host_with_pool();
@@ -1273,6 +1280,7 @@ mod tests {
     /// An edit based on a version another writer stored, which the document
     /// reloaded, is written as published rather than rebased onto the
     /// publisher's older write; the edits after it continue its line.
+    #[test]
     fn a_reloaded_base_is_written_as_published() {
         let storage = MemoryStorage::new();
         let (host, _signals) = host();
@@ -1306,6 +1314,7 @@ mod tests {
     /// The same name in two storages of one type is two values: each
     /// publisher's bytes go to its own storage, and one storage's failure
     /// is not the other's.
+    #[test]
     fn two_storages_of_one_type_keep_a_name_apart() {
         let (first, second) = (MemoryStorage::new(), MemoryStorage::new());
         let (host, _signals) = host();
@@ -1329,51 +1338,6 @@ mod tests {
         assert_eq!(
             theirs.committed().map(|(revision, _)| revision),
             Some(Revision::new(1))
-        );
-    }
-
-    #[test]
-    fn flush_registry_matrix() {
-        crate::table_test::run_table(
-            "flush_registry_matrix",
-            &[
-                (
-                    "a_registry_entry_published_at_detached_is_written_at_teardown",
-                    a_registry_entry_published_at_detached_is_written_at_teardown as fn(),
-                ),
-                (
-                    "a_publishers_own_line_rebases_and_another_conflicts",
-                    a_publishers_own_line_rebases_and_another_conflicts,
-                ),
-                (
-                    "a_finished_write_wakes_changed_on_the_owner_turn",
-                    a_finished_write_wakes_changed_on_the_owner_turn,
-                ),
-                (
-                    "a_failed_write_keeps_its_bytes_until_replaced_or_flushed",
-                    a_failed_write_keeps_its_bytes_until_replaced_or_flushed,
-                ),
-                (
-                    "unstored_values_are_written_again_until_stored_or_the_deadline",
-                    unstored_values_are_written_again_until_stored_or_the_deadline,
-                ),
-                (
-                    "a_flush_waits_for_a_write_in_flight_until_its_deadline",
-                    a_flush_waits_for_a_write_in_flight_until_its_deadline,
-                ),
-                (
-                    "same_writer_edits_rebase_instead_of_conflicting",
-                    same_writer_edits_rebase_instead_of_conflicting,
-                ),
-                (
-                    "a_reloaded_base_is_written_as_published",
-                    a_reloaded_base_is_written_as_published,
-                ),
-                (
-                    "two_storages_of_one_type_keep_a_name_apart",
-                    two_storages_of_one_type_keep_a_name_apart,
-                ),
-            ],
         );
     }
 }

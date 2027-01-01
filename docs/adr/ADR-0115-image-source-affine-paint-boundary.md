@@ -5,6 +5,7 @@
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the colour filter of each texel before it is interpolated, and for how
   an image draw reads its texels; [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md) for which modes blend an image in place
 - **Related:** ADR-0098 (logical and device geometry)
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -56,8 +57,7 @@ survives.
 
 ## Verification
 
-The existing `painter_images_and_offscreen_results_read_back_as_specified`
-family covers rotated source orientation, shear membership, tint/alpha,
+The existing `painter::tests` covers rotated source orientation, shear membership, tint/alpha,
 transparent Src writes and feathered Src destination preservation. Producer
 fit/crop, repeat phase and filter rows join the same family. Counterfactual
 mutations independently remove source crop, affine bases, Paint propagation,

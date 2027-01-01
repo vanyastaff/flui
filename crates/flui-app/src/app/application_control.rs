@@ -845,6 +845,7 @@ mod tests {
             owner,
         )
     }
+    #[test]
     fn main_window_exit_and_admission_linearize_on_same_ingress() {
         let (ingress, _owner) = ingress();
         let handle = ingress.handle();
@@ -863,6 +864,7 @@ mod tests {
             Err(AppControlError::OwnerGone)
         ));
     }
+    #[test]
     fn main_window_worker_admission_races_autoexit_without_lost_accepted_intent() {
         for _ in 0..24 {
             let (ingress, _owner) = ingress();
@@ -901,6 +903,7 @@ mod tests {
     ///
     /// Fails against a finish that does not follow a panicked answer's
     /// verdict: the reopen stays held and no window is asked for.
+    #[test]
     fn a_panicked_quit_consultation_releases_the_held_reopen() {
         use flui_runtime::owner_turn::{
             CloseRequestHandler, CloseRequestRouter, CloseResponse, PreparedCloseRequest,
@@ -962,27 +965,5 @@ mod tests {
             .expect_err("the consultation's panic resumes");
         assert_eq!(resumed.text(), Some("the handler's capture failed to drop"));
         ingress.close();
-    }
-
-    #[test]
-    fn application_control_admission_matrix() {
-        crate::table_test::run_table(
-            "application_control_admission_matrix",
-            &[
-                (
-                    "main_window_exit_and_admission_linearize_on_same_ingress",
-                    main_window_exit_and_admission_linearize_on_same_ingress as fn(),
-                ),
-                (
-                    "main_window_worker_admission_races_autoexit_without_lost_accepted_intent",
-                    main_window_worker_admission_races_autoexit_without_lost_accepted_intent
-                        as fn(),
-                ),
-                (
-                    "a_panicked_quit_consultation_releases_the_held_reopen",
-                    a_panicked_quit_consultation_releases_the_held_reopen as fn(),
-                ),
-            ],
-        );
     }
 }

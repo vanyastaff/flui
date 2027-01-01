@@ -21,7 +21,8 @@ use flui_foundation::ManualClock;
 /// Fails against a pump that skips end frame (no call), that drives the
 /// pipeline after end frame (the callback sees no layout), or that ends the
 /// frame without the UI runtime's local lane (the lane is never drained).
-pub(crate) fn pump_post_frame_callback_observes_this_frames_committed_layout() {
+#[test]
+fn pump_post_frame_callback_observes_this_frames_committed_layout() {
     use flui_foundation::Leaf;
     use flui_rendering::{
         BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
@@ -112,7 +113,8 @@ pub(super) fn manual_clock_ui_runtime(clock: &ManualClock) -> UiRuntime {
     .expect("runtime")
 }
 
-pub(crate) fn a_stopping_realm_ticks_no_presentation() {
+#[test]
+fn a_stopping_realm_ticks_no_presentation() {
     use flui_animation::Curve;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -178,7 +180,8 @@ pub(crate) fn a_stopping_realm_ticks_no_presentation() {
     }
 }
 
-pub(crate) fn step_during_a_tick_applies_next_frame() {
+#[test]
+fn step_during_a_tick_applies_next_frame() {
     use flui_foundation::Listenable as _;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::cell::{Cell, RefCell};
@@ -307,26 +310,15 @@ pub(crate) fn step_during_a_tick_applies_next_frame() {
     }
 }
 
-/// Forest isolation needs a private installation seam; input and frames still
-/// use the actual addressed ingress, cached route and owner pump.
 #[test]
-fn resampling_is_presentation_local_and_preserves_delivery_after_failure() {
-    crate::table_test::run_table(
-        "resampling_is_presentation_local_and_preserves_delivery_after_failure",
-        &[
-            ("healthy", resampling_siblings_healthy as fn()),
-            ("single_failure", resampling_siblings_single_failure),
-            ("competing_failures", resampling_siblings_competing_failures),
-        ],
-    );
-}
-
 fn resampling_siblings_healthy() {
     resampling_sibling_case(false, false);
 }
+#[test]
 fn resampling_siblings_single_failure() {
     resampling_sibling_case(true, false);
 }
+#[test]
 fn resampling_siblings_competing_failures() {
     resampling_sibling_case(true, true);
 }

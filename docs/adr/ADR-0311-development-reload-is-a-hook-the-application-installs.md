@@ -40,7 +40,7 @@
   `ReloadEvent`, the epoch and the restart event left to a code patcher. 2026-12-23, §4: an
   application with a scene hook draws its windows on the owner thread on every host (ADR-0391 §2).
   2026-12-29, §2, §3: the factories have no `Send` or `Sync` bound, since `AppConfig` stays on the
-  owner thread, and the scene hook's builder is `dev_scene`, the bare name ADR-0325 asks for.
+  owner thread, and the scene hook's builder is `dev_scene`, the bare name ADR-0325 asks for; 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `DioxusLabs/dioxus@cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a`
   (tag `v0.8.0-alpha.3`)
   [packages/cli/src/build/patch.rs:1036-1046](https://github.com/DioxusLabs/dioxus/blob/cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a/packages/cli/src/build/patch.rs#L1036-L1046)
@@ -292,7 +292,7 @@ user code:
 - **`cargo xtask workspace`.** It refuses `edge-exceptions` under `packages/`, so the package's move
   there proves "on `flui-sdk` alone". `cargo xtask globals` and `cargo xtask reach` read §7's entries,
   each with `exit = "ADR-0311"`, and report each as stale once nothing it names remains.
-- **Tests that exist.** The host's `dev_reload_hook_matrix` (`crates/flui-app/src/app/hot_reload/tests.rs`):
+- **Tests that exist.** The host's `hot_reload::tests` (`crates/flui-app/src/app/hot_reload/tests.rs`):
   `a_version_polled_through_the_hook_reassembles_the_ui_runtime`,
   `without_a_hook_the_frame_is_unchanged`, `one_version_reaches_every_ui_runtime_exactly_once`,
   `a_ui_runtime_mounted_after_a_version_does_not_replay_it`,
@@ -304,7 +304,7 @@ user code:
   `main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop`. The
   package's (`crates/flui-hot-reload/src/hook/tests.rs`):
   `an_artifact_change_wakes_the_host`, `dropping_a_watcher_joins_its_thread`,
-  `scene_frame_without_a_loaded_plugin_draws_nothing` and `scene_frame_reset_recovery_matrix`.
+  `scene_frame_without_a_loaded_plugin_draws_nothing` and `hook::tests`.
   `flui-view`'s `a_wake_clone_calls_the_same_host_request`.
 - **The scene hook's.** `dev_scene` (`crates/flui-app/tests/dev_scene.rs`):
   `each_loop_builds_a_hook_of_its_own_and_destroys_it`,

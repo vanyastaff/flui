@@ -7,6 +7,7 @@
 - **Date:** 2026-10-05
 - **Amended:** 2026-10-11 — current driven ownership is distinguished from the historical manual-registration API; identity and exhaustion rules remain in force.
 - **Supersedes:** ADR-0020 §1, registration token identity and removal signatures only
+- **Revised:** 2027-01-01: the tests are named by the module that holds them.
 
 ## Context
 
@@ -51,9 +52,9 @@ before retiring their lifecycle owner. Public controllers use `build_on` and
 `DrivenController::rebind` under ADR-0179. The former public
 `try_register(&controller)` migration is historical, not a second admission surface.
 
-`registration_identity_and_retirement` exercises actual
+`vsync::retirement_tests` exercises actual
 foreign, stale, expired and wrong-kind tokens and subsequent virtual-clock ticks.
-`vsync_nesting_and_reentrancy` seeds only the private counter boundary and then
+`vsync::tests` seeds only the private counter boundary and then
 uses private admission/removal and public tick methods, including mixed final
 controller and child admissions and competing rejected-owner retirement.
 Whole-registry destruction and a user capture's internal aggregate destructors

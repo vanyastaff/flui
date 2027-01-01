@@ -2138,6 +2138,7 @@ pub(crate) mod sizing {
             }
         }
 
+        #[test]
         fn dropped_posted_callback_settles_and_recovers() {
             let acquisition = Acquisition::new();
             let pending = receipt(&acquisition);
@@ -2161,6 +2162,7 @@ pub(crate) mod sizing {
             drop(receipt(&acquisition));
         }
 
+        #[test]
         fn stale_receipt_cannot_settle_a_new_flight() {
             let acquisition = Acquisition::new();
             let pending = receipt(&acquisition);
@@ -2189,6 +2191,7 @@ pub(crate) mod sizing {
             assert!(matches!(next(&acquisition), Err(Error::Native { .. })));
         }
 
+        #[test]
         fn retry_deadline_boundary() {
             let now = Instant::now();
             for (name, deadline, waiting) in [
@@ -2221,6 +2224,7 @@ pub(crate) mod sizing {
             }
         }
 
+        #[test]
         fn queued_capture_stalls_and_late_current_reply_recovers() {
             let acquisition = Acquisition::new();
             let now = Instant::now();
@@ -2255,6 +2259,7 @@ pub(crate) mod sizing {
             );
         }
 
+        #[test]
         fn completed_inbox_precedes_deadline_observation() {
             let acquisition = Acquisition::new();
             let now = Instant::now();
@@ -2275,6 +2280,7 @@ pub(crate) mod sizing {
             );
         }
 
+        #[test]
         fn stalled_old_context_must_settle_before_replacement_dispatch() {
             let acquisition = Acquisition::new();
             let now = Instant::now();
@@ -2303,36 +2309,6 @@ pub(crate) mod sizing {
                 Ok(Admission::Waiting(Capture::Pending { .. }))
             ));
             drop(replacement);
-        }
-
-        #[test]
-        fn android_capture_delivery_receipt() {
-            crate::table_test::run_table(
-                "android_capture_delivery_receipt",
-                &[
-                    (
-                        "dropped_posted_callback_settles_and_recovers",
-                        dropped_posted_callback_settles_and_recovers,
-                    ),
-                    (
-                        "stale_receipt_cannot_settle_a_new_flight",
-                        stale_receipt_cannot_settle_a_new_flight,
-                    ),
-                    ("retry_deadline_boundary", retry_deadline_boundary),
-                    (
-                        "queued_capture_stalls_and_late_current_reply_recovers",
-                        queued_capture_stalls_and_late_current_reply_recovers,
-                    ),
-                    (
-                        "completed_inbox_precedes_deadline_observation",
-                        completed_inbox_precedes_deadline_observation,
-                    ),
-                    (
-                        "stalled_old_context_must_settle_before_replacement_dispatch",
-                        stalled_old_context_must_settle_before_replacement_dispatch,
-                    ),
-                ],
-            );
         }
 
         #[test]

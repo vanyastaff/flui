@@ -50,7 +50,7 @@
   §4 (a restart renews the collection)
 - **Revised:** 2026-12-30: §3 and §7 name the faces an application registered, which end the order (ADR-0505). 2026-12-29: §7 lets the language of a text pick its Han list (ADR-0574). 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
   finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
-  where a paragraph's lines may end in it. 2027-01-01: Confirmation names the painting, rendering and runtime test modules and `#[test]` functions directly
+  where a paragraph's lines may end in it. 2027-01-01: Confirmation names the painting, rendering and runtime test modules and `#[test]` functions directly; 2027-01-01: the tests are named by the module that holds them.
 - **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
   `linebender/parley@v0.14.0 CHANGELOG.md`; fontique at `linebender/parley@v0.13.0
   fontique/src/collection/mod.rs:585-599` (`sync_shared`) and `linebender/parley@v0.13.0
@@ -373,15 +373,15 @@ separating from recording.
 - §2: `a_face_registered_after_the_fork_shapes_in_every_ui_runtime` (`tests/text_context.rs`);
   `registration_contract` (`src/text_layout/collection/tests.rs`);
   `a_face_registered_on_the_collection_reaches_measurement_paint_and_carets`
-  (`tests/font_registration.rs`); flui-runtime's `font_registration_matrix`
+  (`tests/font_registration.rs`); flui-runtime's `ui_runtime::tests::font_registration`
   (`a_face_registered_after_start_re_lays_out_text_in_every_ui_runtime_on_the_next_frame`,
   `a_face_registered_before_the_ui_runtime_is_built_measures_on_its_first_frame`,
   `a_font_change_notice_requests_a_redraw_for_every_presentation`); flui-rendering's
-  `tests/text_context.rs` (`a_font_change_marks_only_the_nodes_that_measured_text`); flui-app's `owner_dispatch_matrix`
+  `tests/text_context.rs` (`a_font_change_marks_only_the_nodes_that_measured_text`); flui-app's `owner_dispatch::tests`
   (`a_registration_notifies_every_ui_runtime_window`,
   `a_duplicate_registration_is_refused_and_notifies_nothing`, and for "a call on a thread that
   never runs the app changes nothing" `a_registration_on_a_thread_that_runs_no_app_leaves_the_app_alone`)
-  and `font_collection_contract`
+  and `runtime::tests`
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`, `two_runtimes_hold_different_collections`);
   the restart rows ADR-0393 lists for §4.
 - §3: the compiler: the trybuild fixtures `context_free_pipeline`, `default_pipeline`,

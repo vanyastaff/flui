@@ -3582,25 +3582,6 @@ mod tests {
 
     // Lane isolation matrix: per-target panics and reentrant replacement drops.
     #[test]
-    fn lane_isolation_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "invoke_isolates_per_target_panics_and_returns_the_first_payload",
-                invoke_isolates_per_target_panics_and_returns_the_first_payload,
-            ),
-            (
-                "replacement_drop_can_reenter_public_registration_api",
-                replacement_drop_can_reenter_public_registration_api,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn invoke_isolates_per_target_panics_and_returns_the_first_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3653,41 +3634,6 @@ mod tests {
     // Owner-local payload tickets: identity, replacement, removal, ui_runtime
     // checks and lane-drop release, each alone.
     #[test]
-    fn local_payload_matrix() {
-        let cases: &[(&str, fn())] = &[
-            (
-                "resolve_returns_the_registered_payload",
-                resolve_returns_the_registered_payload,
-            ),
-            (
-                "replace_keeps_the_ticket_and_swaps_the_payload",
-                replace_keeps_the_ticket_and_swaps_the_payload,
-            ),
-            (
-                "an_unregistered_payload_is_target_gone",
-                an_unregistered_payload_is_target_gone,
-            ),
-            (
-                "resolving_outside_any_lane_is_inactive_ui_runtime",
-                resolving_outside_any_lane_is_inactive_ui_runtime,
-            ),
-            (
-                "another_lanes_ticket_is_wrong_ui_runtime",
-                another_lanes_ticket_is_wrong_ui_runtime,
-            ),
-            (
-                "dropping_the_lane_releases_its_payloads",
-                dropping_the_lane_releases_its_payloads,
-            ),
-        ];
-        for &(name, case) in cases {
-            if let Err(payload) = flui_foundation::panic::catch(case) {
-                eprintln!("matrix case `{name}` failed");
-                payload.raise();
-            }
-        }
-    }
-
     fn resolve_returns_the_registered_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3701,6 +3647,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn replace_keeps_the_ticket_and_swaps_the_payload() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3716,6 +3663,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn an_unregistered_payload_is_target_gone() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3737,6 +3685,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn resolving_outside_any_lane_is_inactive_ui_runtime() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3751,6 +3700,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn another_lanes_ticket_is_wrong_ui_runtime() {
         let first = InteractionLane::try_new().expect("first lane");
         let second = InteractionLane::try_new().expect("second lane");
@@ -3773,6 +3723,7 @@ mod tests {
         });
     }
 
+    #[test]
     fn dropping_the_lane_releases_its_payloads() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -3804,6 +3755,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn replacement_drop_can_reenter_public_registration_api() {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();

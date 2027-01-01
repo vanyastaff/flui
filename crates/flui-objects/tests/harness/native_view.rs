@@ -64,7 +64,8 @@ fn draws(run: &FrameRun) -> Vec<(Option<NativeViewId>, Rect)> {
 
 /// The stand-in is painted under the hole, and not in place of it: a frame that shows no view
 /// there shows the stand-in, with no word from the window.
-pub(super) fn harness_native_view_is_a_hole_over_what_stands_in_for_it() {
+#[test]
+fn harness_native_view_is_a_hole_over_what_stands_in_for_it() {
     let (stands, view) = (SubtreeAnchor::new(), a_view());
     let mut run = place(&stands, None);
     let id = run.id("place");
@@ -83,7 +84,8 @@ pub(super) fn harness_native_view_is_a_hole_over_what_stands_in_for_it() {
     assert_eq!(draws(&run), [(None, whole)]);
 }
 
-pub(super) fn harness_native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in() {
+#[test]
+fn harness_native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in() {
     let stands = SubtreeAnchor::new();
     let mut run = place(&stands, None);
     let (id, ink) = (run.id("place"), run.id("ink"));
@@ -182,7 +184,8 @@ fn assert_parts_are_the_hit_tests_answer(case: &str, run: &FrameRun, except: usi
     );
 }
 
-pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
+#[test]
+fn harness_native_view_has_the_presses_nothing_over_it_takes() {
     let scene = |over: Vec<TreeNode>| covered_by(over);
     let nothing = scene(vec![]);
     let whole = Rect::from_origin_size(Point::ZERO, WINDOW);
@@ -251,7 +254,8 @@ pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
 
 /// Bars that cross one another leave 46 by 26 places between them. The host is told of no more parts
 /// than it can take, and what is not a part is the page's.
-pub(super) fn harness_native_view_has_a_bounded_number_of_parts() {
+#[test]
+fn harness_native_view_has_a_bounded_number_of_parts() {
     let across = (0..45).map(|at| (f64::from(at) * 2.0 + 1.0, 0.0, 1.0, 60.0));
     let down = (0..25).map(|at| (0.0, f64::from(at) * 2.0 + 1.0, 100.0, 1.0));
     let bars = across.chain(down);
@@ -264,7 +268,8 @@ pub(super) fn harness_native_view_has_a_bounded_number_of_parts() {
 }
 
 /// What keeps presses from the view, around it, keeps its whole place, and a clip cuts it.
-pub(super) fn harness_native_view_has_no_press_its_ancestors_keep() {
+#[test]
+fn harness_native_view_has_no_press_its_ancestors_keep() {
     let place = || {
         let place = RenderNativeView::new(SubtreeAnchor::new())
             .showing(Some(a_view()))

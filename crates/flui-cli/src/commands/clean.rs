@@ -159,6 +159,7 @@ mod tests {
         (tmp, root, outputs, gradle)
     }
 
+    #[test]
     fn a_plain_clean_removes_default_outputs() {
         let (_tmp, root, outputs, gradle) = built_project();
         let cleaned = clean_build_outputs(&root, false, remove_dir_all);
@@ -169,6 +170,7 @@ mod tests {
         assert!(gradle.is_dir(), "a plain clean removed Gradle's output");
     }
 
+    #[test]
     fn a_deep_clean_also_removes_build_tool_output() {
         let (_tmp, root, outputs, gradle) = built_project();
         let cleaned = clean_build_outputs(&root, true, remove_dir_all);
@@ -187,6 +189,7 @@ mod tests {
         remove_dir_all(dir)
     }
 
+    #[test]
     fn one_platforms_failure_does_not_stop_the_others() {
         let (_tmp, root, outputs, _gradle) = built_project();
         let cleaned = clean_build_outputs(&root, false, remove_all_but_web);
@@ -201,6 +204,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_removal_failure_outranks_a_later_cargo_failure() {
         let removal = std::io::Error::other("could not remove dist");
         let cargo = Err(CliError::Missing("cargo clean failed".into()));
@@ -214,27 +218,5 @@ mod tests {
             first_failure(None, Err(CliError::Missing("cargo".into()))).is_err(),
             "cargo's own failure was dropped"
         );
-    }
-
-    #[test]
-    fn clean_without_a_platform_removes_every_platforms_outputs() {
-        crate::test_cases::run_cases(&[
-            (
-                "a_plain_clean_removes_default_outputs",
-                a_plain_clean_removes_default_outputs,
-            ),
-            (
-                "a_deep_clean_also_removes_build_tool_output",
-                a_deep_clean_also_removes_build_tool_output,
-            ),
-            (
-                "one_platforms_failure_does_not_stop_the_others",
-                one_platforms_failure_does_not_stop_the_others,
-            ),
-            (
-                "a_removal_failure_outranks_a_later_cargo_failure",
-                a_removal_failure_outranks_a_later_cargo_failure,
-            ),
-        ]);
     }
 }

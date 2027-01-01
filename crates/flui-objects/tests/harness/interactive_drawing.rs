@@ -141,7 +141,8 @@ fn fills(run: &FrameRun) -> Vec<Color> {
 
 /// A control draws under its child or over it, and its focus ring over both; a drawing that moves
 /// between the two paints again.
-pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
+#[test]
+fn harness_interactive_draws_under_its_child_or_over_it() {
     let ink = Ink {
         differs: false,
         ..Ink::new(INK)
@@ -176,7 +177,8 @@ pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
 
 /// The painter's listenable paints the control while the painter is shown, and nothing after. A
 /// painter that shows the same in place of another paints nothing, and is listened to.
-pub(crate) fn harness_interactive_listens_to_the_painter_it_shows() {
+#[test]
+fn harness_interactive_listens_to_the_painter_it_shows() {
     let ink = Ink::new(INK);
     let mut run = mount(control(Some(&ink), PaintOrder::UnderChild));
     assert_eq!(ink.source.len(), 1);
@@ -219,7 +221,8 @@ pub(crate) fn harness_interactive_listens_to_the_painter_it_shows() {
 
 /// A painter that panics as it is compared leaves the shown one. One that panics as it is listened
 /// to is shown, and is listened to by the next update.
-pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter() {
+#[test]
+fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter() {
     let shown = Ink::new(INK);
     let mut run = mount(control(Some(&shown), PaintOrder::UnderChild));
     let fail = |run: &mut FrameRun, next: &Ink| {
@@ -253,7 +256,8 @@ pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter
 /// A colour that moves by a track is stated until the track rests, then drawn as it rests, by a
 /// painter in place of the one that was told too. The control paints it at rest though the painter
 /// panics as it is told.
-pub(crate) fn harness_interactive_draws_a_track_until_it_rests() {
+#[test]
+fn harness_interactive_draws_a_track_until_it_rests() {
     let start = TrackTime::from_nanos(2_000_000_000);
     let whole = Duration::from_millis(100);
     let way = |from, to| {

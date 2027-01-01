@@ -962,6 +962,7 @@ mod tests {
     use super::*;
     use crate::notifier::Subscription;
 
+    #[test]
     fn panicking_listener_does_not_abort_rest() {
         let n: Notifier<()> = Notifier::new();
         let ran = Rc::new(AtomicUsize::new(0));
@@ -976,6 +977,7 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 
+    #[test]
     fn removed_during_notify_is_skipped() {
         let n: Notifier<()> = Notifier::new();
         let fired_b = Rc::new(AtomicUsize::new(0));
@@ -1000,6 +1002,7 @@ mod tests {
 
     /// Withdrawing leaves no listener behind and none out of order, across
     /// the points where the list drops its empty slots.
+    #[test]
     fn withdrawals_keep_the_rest_in_registration_order() {
         let n: Notifier<()> = Notifier::new();
         let fired = Rc::new(RefCell::new(Vec::<usize>::new()));
@@ -1030,23 +1033,5 @@ mod tests {
         fired.borrow_mut().clear();
         n.notify(&());
         assert_eq!(fired.borrow().last(), Some(&usize::MAX));
-    }
-
-    #[test]
-    fn notifier_contract() {
-        crate::test_cases::run_cases(&[
-            (
-                "panicking listener does not abort rest",
-                panicking_listener_does_not_abort_rest,
-            ),
-            (
-                "removed during notify is skipped",
-                removed_during_notify_is_skipped,
-            ),
-            (
-                "withdrawals keep the rest in registration order",
-                withdrawals_keep_the_rest_in_registration_order,
-            ),
-        ]);
     }
 }

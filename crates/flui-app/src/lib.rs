@@ -98,8 +98,6 @@ pub mod native {
 
 #[cfg(test)]
 mod hold;
-#[cfg(test)]
-mod table_test;
 
 // Primary exports
 pub use app::{
