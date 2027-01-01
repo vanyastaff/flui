@@ -1,4 +1,4 @@
-//! What `#[derive(Routable)]` reads and prints: redirects, catch-alls and the `#[query]` fields
+//! What `#[derive(Routable)]` reads and prints: redirects, catch-all routes and the `#[query]` fields
 //! `go` changes in place.
 
 use std::cell::{Cell, RefCell};
