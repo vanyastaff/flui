@@ -120,7 +120,7 @@ flui-interaction = { workspace = true, features = ["testing"] }
 # so no type of this crate meets its twin. Keep the harness checkout-only:
 # Cargo omits this versionless dev edge from archives, breaking the publication
 # cycle while retaining the public, versioned testing-to-widgets dependency.
-flui-testing = { path = "../flui-testing", features = ["http", "images"] }
+flui-testing = { path = "../flui-testing", features = ["http", "images", "conformance"] }
 # The agent protocol's vocabulary a scenario test names: the input path a
 # gesture takes (`GestureOptions`) and the nodes and actions a read returns.
 flui-protocol = { workspace = true }
