@@ -15,33 +15,26 @@
 //! dependent and a non-dependent child. It looked convincing -- red exactly
 //! like the defect -- and applying the fix did not turn it green.
 //!
-//! The scenario tester reads no element's dependents, so the tests that count
-//! them stay on the `lay_out` harness until a frame read does; the rest run on
-//! the scenario tester.
 
-use crate::common::{boxes_under_fixture, lay_out, tight};
+use crate::common::boxes_under_fixture;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Size;
-use flui_objects::CrossAxisAlignment;
-use flui_painting::{Alignment, AlignmentDirectional};
+use flui_foundation::geometry::{Matrix4, Size};
+use flui_objects::{CrossAxisAlignment, RenderFittedBox, RenderTransform};
+use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
-use flui_view::BoxedView;
 use flui_view::prelude::*;
-use flui_widgets::{Align, Column, Directionality, SizedBox, Stack, Viewport};
+use flui_view::{BoxedView, ViewExt};
+use flui_widgets::{
+    Align, Column, Directionality, FittedBox, FractionallySizedBox, OverflowBox, SizedBox,
+    SizedOverflowBox, Stack, Transform, UnconstrainedBox, Viewport,
+};
 
 /// Dependents of the ambient `Directionality` for a `Column` with `cross`.
 fn directionality_dependents(cross: CrossAxisAlignment) -> usize {
-    let mut laid = lay_out(
-        Directionality::new(
-            TextDirection::Ltr,
-            Column::new((SizedBox::square(10.0),)).cross_axis_alignment(cross),
-        ),
-        tight(200.0, 200.0),
-    );
-    laid.inherited_dependent_count::<Directionality>()
+    render_dependents(Column::new((SizedBox::square(10.0),)).cross_axis_alignment(cross))
 }
 
 /// `Start` names a READING edge, so a direction change genuinely moves this
@@ -50,7 +43,7 @@ fn directionality_dependents(cross: CrossAxisAlignment) -> usize {
 /// This is the control that keeps its sibling honest: without it, a zero there
 /// could mean the lookup is gated correctly OR that nothing ever registers.
 #[test]
-pub(crate) fn a_start_aligned_column_depends_on_directionality() {
+fn a_start_aligned_column_depends_on_directionality() {
     assert_eq!(
         directionality_dependents(CrossAxisAlignment::Start),
         1,
@@ -62,11 +55,13 @@ pub(crate) fn a_start_aligned_column_depends_on_directionality() {
 /// Dependents of the ambient `Directionality` for a render-object widget mounted
 /// under it.
 fn render_dependents(view: impl flui_view::View) -> usize {
-    let mut laid = lay_out(
-        Directionality::new(TextDirection::Ltr, view),
-        tight(200.0, 200.0),
-    );
-    laid.inherited_dependent_count::<Directionality>()
+    let mut t = Tester::mount(in_space(Directionality::new(TextDirection::Ltr, view)));
+    let dependents = t.frame().inherited_dependents::<Directionality>();
+    t.finish();
+    let [dependents] = dependents[..] else {
+        panic!("one Directionality is mounted: {dependents:?}");
+    };
+    dependents
 }
 
 /// An absolute alignment names physical edges, so `Align` must not register a
@@ -75,7 +70,7 @@ fn render_dependents(view: impl flui_view::View) -> usize {
 /// directional `Positioned` children's `start`/`end` edges, which it cannot see
 /// statically.
 #[test]
-pub(crate) fn directional_geometry_registers_a_direction_dependency_only_when_directional() {
+fn directional_geometry_registers_a_direction_dependency_only_when_directional() {
     let absolute_align =
         render_dependents(Align::new(Alignment::CENTER).child(SizedBox::square(10.0)));
     assert_eq!(
@@ -108,7 +103,7 @@ pub(crate) fn directional_geometry_registers_a_direction_dependency_only_when_di
 /// direction, so it must depend on it; a horizontal one lays a fixed
 /// top-to-bottom cross axis and must not.
 #[test]
-pub(crate) fn a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not() {
+fn a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not() {
     let vertical = render_dependents(Viewport::new(
         flui_rendering::view::ScrollPosition::fixed(0.0),
         (SizedBox::square(10.0),),
@@ -205,7 +200,7 @@ fn probe() -> (
 /// update when its parent hands it a new view. Neither reads the direction
 /// without the tree (`None`, which a widget turns into `Ltr`) first.
 #[test]
-pub(crate) fn a_render_object_is_configured_once_with_its_inherited_data() {
+fn a_render_object_is_configured_once_with_its_inherited_data() {
     let (view, log, _fail) = probe();
     let mut t = Tester::mount(in_space(Directionality::new(
         TextDirection::Rtl,
@@ -243,7 +238,7 @@ fn shows_an_error_view(t: &mut Tester) -> bool {
 /// replaced by the error view and the next frame
 /// runs: the failing element is not requeued.
 #[test]
-pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view() {
+fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view() {
     use crate::media_query_fields::StaticChild;
     use flui_view::ViewExt;
 
@@ -290,7 +285,7 @@ pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view
 /// their render objects as a dependency rebuild: the same render objects (no
 /// remount) lay their children out from the other edge.
 #[test]
-pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() {
+fn a_direction_flip_reconfigures_preserved_render_objects_in_place() {
     use crate::media_query_fields::StaticChild;
     use flui_view::ViewExt;
     use flui_widgets::{Row, Table, TableRow};
@@ -377,194 +372,166 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
     }
 }
 
-/// Each shifted box takes an `AlignmentGeometry`: a directional alignment
-/// resolves against the ambient direction, `TOP_START` naming the top-left
-/// corner in LTR and the top-right one in RTL, and only a directional one
-/// takes a `Directionality` dependency. Built with no alignment, each keeps
-/// its default and takes none.
-#[test]
-pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction() {
-    use crate::common::{LaidOut, loose};
-    use flui_foundation::geometry::{Matrix4, Size};
-    use flui_objects::{RenderFittedBox, RenderTransform};
-    use flui_painting::AlignmentGeometry;
-    use flui_view::ViewExt;
-    use flui_widgets::{
-        FittedBox, FractionallySizedBox, OverflowBox, SizedOverflowBox, Transform, UnconstrainedBox,
-    };
+/// What a directional alignment does to one shifted box. `read` of the box `make` builds, laid
+/// out at 200×200, is `expected` in LTR, in RTL and with no alignment: `TOP_START` names the
+/// top-left corner in LTR and the top-right one in RTL, an absolute alignment and the default one
+/// stay put, and only the directional one depends on the direction.
+#[track_caller]
+fn resolves_a_directional_alignment<T: PartialEq + std::fmt::Debug>(
+    make: impl Fn(Option<AlignmentGeometry>) -> BoxedView,
+    read: impl Fn(&mut Tester) -> T,
+    [ltr, rtl, default]: [T; 3],
+) {
+    let start = Some(AlignmentGeometry::from(AlignmentDirectional::TOP_START));
+    let under = |direction, alignment| in_space(Directionality::new(direction, make(alignment)));
 
-    // The alignment a render object of type `T` was configured with.
-    fn configured<T: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>>(
-        laid: &LaidOut,
-        render_type: &str,
-        alignment: impl Fn(&T) -> Option<Alignment>,
-    ) -> Option<(f64, f64)> {
-        let id = laid.find_by_render_type(render_type);
-        laid.pipeline_owner().with(|owner| {
-            let render = owner
-                .render_tree()
-                .get(id)
-                .and_then(|node| node.as_box())
-                .and_then(|node| node.render_object().downcast_ref::<T>())
-                .expect("the shifted box is mounted");
-            alignment(render).map(|alignment| (alignment.x, alignment.y))
-        })
-    }
-    // Where a box placed its child.
-    fn child_offset(laid: &LaidOut, render_type: &str) -> (f64, f64) {
-        let id = laid.find_by_render_type(render_type);
-        let offset = laid.offset(laid.only_child(id));
-        (offset.dx, offset.dy)
-    }
-
-    // Each row builds the box with `alignment`, or with none at all.
-    type Make = fn(Option<AlignmentGeometry>) -> BoxedView;
-    type Read = fn(&LaidOut) -> Option<(f64, f64)>;
-    type Reading = Option<(f64, f64)>;
-    // A row: its name, the constraints it is laid out under, how to build it,
-    // how to read it, and the readings in LTR, in RTL and with no alignment.
-    // A layout box is read where it placed its child, under constraints that
-    // make it 200 wide: tight for a box that would shrink to its child under
-    // loose ones, loose for an overflow box, which takes its 200 slot itself.
-    type Case = (
-        &'static str,
-        flui_rendering::constraints::BoxConstraints,
-        Make,
-        Read,
-        (Reading, Reading, Reading),
+    let mut t = Tester::mount(under(TextDirection::Ltr, start));
+    assert_eq!(read(&mut t), ltr, "start is the left edge in LTR");
+    let dependents = t.frame().inherited_dependents::<Directionality>();
+    assert_eq!(
+        dependents,
+        [1],
+        "a directional alignment depends on the direction"
     );
-    let cases: [Case; 6] = [
-        (
-            "FittedBox",
-            loose(200.0),
-            |alignment| {
-                let fitted = FittedBox::new().child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(fitted.clone(), |alignment| fitted.alignment(alignment))
-                    .boxed()
-            },
-            |laid| {
-                configured(laid, "RenderFittedBox", |r: &Mounted<RenderFittedBox>| {
-                    Some(r.configuration().alignment())
-                })
-            },
-            (Some((-1.0, -1.0)), Some((1.0, -1.0)), Some((0.0, 0.0))),
-        ),
-        (
-            "FractionallySizedBox",
-            tight(200.0, 200.0),
-            |alignment| {
-                let sized = FractionallySizedBox::new()
-                    .width_factor(0.5)
-                    .child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(sized.clone(), |alignment| sized.alignment(alignment))
-                    .boxed()
-            },
-            |laid| Some(child_offset(laid, "RenderFractionallySizedBox")),
-            // Under the tight 200×200 box the child is 100 wide and 200 tall.
-            (Some((0.0, 0.0)), Some((100.0, 0.0)), Some((50.0, 0.0))),
-        ),
-        (
-            "UnconstrainedBox",
-            tight(200.0, 200.0),
-            |alignment| {
-                let unconstrained = UnconstrainedBox::new().child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(unconstrained.clone(), |alignment| {
-                        unconstrained.alignment(alignment)
-                    })
-                    .boxed()
-            },
-            |laid| Some(child_offset(laid, "RenderConstraintsTransformBox")),
-            (Some((0.0, 0.0)), Some((160.0, 0.0)), Some((80.0, 80.0))),
-        ),
-        (
-            "Transform",
-            loose(200.0),
-            |alignment| {
-                let transform = Transform::new(Matrix4::IDENTITY).child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(transform.clone(), |alignment| {
-                        transform.alignment(alignment)
-                    })
-                    .boxed()
-            },
-            |laid| {
-                configured(
-                    laid,
-                    "RenderTransform",
-                    |node: &Mounted<RenderTransform>| node.configuration().alignment(),
-                )
-            },
-            // `Transform::new` has no pivot alignment until one is set.
-            (Some((-1.0, -1.0)), Some((1.0, -1.0)), None),
-        ),
-        (
-            "OverflowBox",
-            loose(200.0),
-            |alignment| {
-                let overflow = OverflowBox::new()
-                    .min_width(40.0)
-                    .max_width(40.0)
-                    .child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(overflow.clone(), |alignment| overflow.alignment(alignment))
-                    .boxed()
-            },
-            |laid| Some(child_offset(laid, "RenderConstrainedOverflowBox")),
-            (Some((0.0, 0.0)), Some((160.0, 0.0)), Some((80.0, 80.0))),
-        ),
-        (
-            "SizedOverflowBox",
-            loose(200.0),
-            |alignment| {
-                let overflow =
-                    SizedOverflowBox::new(Size::new(200.0, 200.0)).child(SizedBox::new(40.0, 40.0));
-                alignment
-                    .map_or(overflow.clone(), |alignment| overflow.alignment(alignment))
-                    .boxed()
-            },
-            |laid| Some(child_offset(laid, "RenderSizedOverflowBox")),
-            (Some((0.0, 0.0)), Some((160.0, 0.0)), Some((80.0, 80.0))),
-        ),
-    ];
+    t.replace_root(under(TextDirection::Rtl, start));
+    assert_eq!(read(&mut t), rtl, "start is the right edge in RTL");
+    t.finish();
 
-    for (name, constraints, make, read, (ltr, rtl, default)) in cases {
-        let directional = Some(AlignmentGeometry::from(AlignmentDirectional::TOP_START));
-        let mut laid = lay_out(
-            Directionality::new(TextDirection::Ltr, make(directional)),
-            constraints,
-        );
-        assert_eq!(read(&laid), ltr, "{name}: start is the left edge in LTR");
-        assert_eq!(
-            laid.inherited_dependent_count::<Directionality>(),
-            1,
-            "{name}: a directional alignment depends on the direction"
-        );
-        laid.pump_widget(Directionality::new(TextDirection::Rtl, make(directional)));
-        assert_eq!(read(&laid), rtl, "{name}: start is the right edge in RTL");
-
-        for (alignment, expected, what) in [
-            (
-                Some(AlignmentGeometry::from(Alignment::TOP_LEFT)),
-                ltr,
-                "an absolute alignment",
-            ),
-            (None, default, "the default alignment"),
-        ] {
-            let mut laid = lay_out(
-                Directionality::new(TextDirection::Rtl, make(alignment)),
-                constraints,
-            );
-            assert_eq!(read(&laid), expected, "{name}: {what} stays put under RTL");
-            assert_eq!(
-                laid.inherited_dependent_count::<Directionality>(),
-                0,
-                "{name}: {what} takes no dependency"
-            );
-        }
+    let absolute = Some(AlignmentGeometry::from(Alignment::TOP_LEFT));
+    for (alignment, expected) in [(absolute, ltr), (None, default)] {
+        let mut t = Tester::mount(under(TextDirection::Rtl, alignment));
+        assert_eq!(read(&mut t), expected, "{alignment:?} stays put under RTL");
+        let dependents = t.frame().inherited_dependents::<Directionality>();
+        assert_eq!(dependents, [0], "{alignment:?} takes no dependency");
+        t.finish();
     }
+}
+
+/// Where the shifted box placed its child.
+fn child_offset(t: &mut Tester) -> (f64, f64) {
+    let offset = boxes_under_fixture(t)[0].offset;
+    (offset.dx, offset.dy)
+}
+
+/// The 40×40 child of a shifted box.
+fn shifted_child() -> SizedBox {
+    SizedBox::new(40.0, 40.0)
+}
+
+/// The one value `read` copies out of the render object of type `R`.
+fn configured<R: std::any::Any, T: std::fmt::Debug>(t: &mut Tester, read: fn(&R) -> T) -> T {
+    let mut all = t.frame().read_all::<R, T>(read);
+    assert_eq!(all.len(), 1, "one render object of the type is mounted");
+    all.remove(0).1
+}
+
+#[test]
+fn a_fitted_box_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let fitted = FittedBox::new().child(shifted_child());
+            alignment
+                .map_or(fitted.clone(), |alignment| fitted.alignment(alignment))
+                .boxed()
+        },
+        |t| {
+            configured(t, |fitted: &Mounted<RenderFittedBox>| {
+                fitted.configuration().alignment()
+            })
+        },
+        [Alignment::TOP_LEFT, Alignment::TOP_RIGHT, Alignment::CENTER],
+    );
+}
+
+/// Under the tight 200×200 box the child is 100 wide and 200 tall.
+#[test]
+fn a_fractionally_sized_box_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let sized = FractionallySizedBox::new()
+                .width_factor(0.5)
+                .child(shifted_child());
+            alignment
+                .map_or(sized.clone(), |alignment| sized.alignment(alignment))
+                .boxed()
+        },
+        child_offset,
+        [(0.0, 0.0), (100.0, 0.0), (50.0, 0.0)],
+    );
+}
+
+#[test]
+fn an_unconstrained_box_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let unconstrained = UnconstrainedBox::new().child(shifted_child());
+            alignment
+                .map_or(unconstrained.clone(), |alignment| {
+                    unconstrained.alignment(alignment)
+                })
+                .boxed()
+        },
+        child_offset,
+        [(0.0, 0.0), (160.0, 0.0), (80.0, 80.0)],
+    );
+}
+
+/// A transform has no pivot alignment until one is set.
+#[test]
+fn a_transform_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let transform = Transform::new(Matrix4::IDENTITY).child(shifted_child());
+            alignment
+                .map_or(transform.clone(), |alignment| {
+                    transform.alignment(alignment)
+                })
+                .boxed()
+        },
+        |t| {
+            configured(t, |transform: &Mounted<RenderTransform>| {
+                transform.configuration().alignment()
+            })
+        },
+        [Some(Alignment::TOP_LEFT), Some(Alignment::TOP_RIGHT), None],
+    );
+}
+
+#[test]
+fn an_overflow_box_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let overflow = OverflowBox::new()
+                .min_width(40.0)
+                .max_width(40.0)
+                .min_height(40.0)
+                .max_height(40.0)
+                .child(shifted_child());
+            alignment
+                .map_or(overflow.clone(), |alignment| overflow.alignment(alignment))
+                .boxed()
+        },
+        child_offset,
+        [(0.0, 0.0), (160.0, 0.0), (80.0, 80.0)],
+    );
+}
+
+#[test]
+fn a_sized_overflow_box_resolves_a_directional_alignment() {
+    resolves_a_directional_alignment(
+        |alignment| {
+            let overflow = SizedOverflowBox::new(Size::new(200.0, 200.0)).child(shifted_child());
+            let overflow =
+                alignment.map_or(overflow.clone(), |alignment| overflow.alignment(alignment));
+            // The space is tight, and the box hands its own constraints on.
+            UnconstrainedBox::new()
+                .alignment(Alignment::TOP_LEFT)
+                .child(overflow)
+                .boxed()
+        },
+        child_offset,
+        [(0.0, 0.0), (160.0, 0.0), (80.0, 80.0)],
+    );
 }
 
 /// A direction flip that moves a `FittedBox`'s directional alignment moves the
@@ -572,7 +539,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
 /// both, so the flip moves the child's node from the left edge to the
 /// right one.
 #[test]
-pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
+fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     use crate::media_query_fields::StaticChild;
     use flui_painting::BoxFit;
     use flui_view::ViewExt;
@@ -628,7 +595,7 @@ impl StatelessView for Held {
 /// An image and a container placed from the side the text starts at draw in either direction what
 /// an alignment of that side draws, and only such an alignment takes the dependency.
 #[test]
-pub(crate) fn an_image_and_a_container_align_by_the_direction() {
+fn an_image_and_a_container_align_by_the_direction() {
     use flui_painting::paint::Image as Pixels;
     use flui_painting::styling::Color;
     use flui_painting::{AlignmentGeometry, BoxFit, ImagePlacement};

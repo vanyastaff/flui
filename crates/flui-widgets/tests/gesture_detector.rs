@@ -14,9 +14,9 @@ use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerButton;
 use flui_testing::fixture::Constrain;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester};
-use flui_testing::widgets::SharedSignal;
 use flui_view::IntoView;
 use flui_widgets::{ColoredBox, DragSlot, GestureDetector, TransformSlot};
 

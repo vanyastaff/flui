@@ -17,9 +17,9 @@ use flui_platform::{
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerDevice;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 use flui_widgets::{

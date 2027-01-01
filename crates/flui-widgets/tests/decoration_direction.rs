@@ -23,8 +23,6 @@ use flui_widgets::{
     SizedBox, SliverTable, SliverToBoxAdapter, Table, TableRow,
 };
 
-use crate::common::{lay_out, tight};
-
 const BOX: Size = Size::new(100.0, 40.0);
 const RAMP: [Color; 2] = [Color::RED, Color::BLUE];
 
@@ -208,11 +206,11 @@ fn a_change_of_direction_repaints_a_logical_decoration_and_builds_nothing_above_
 
 /// How many views under a `Directionality` hear of its change, for a box of `decoration`.
 fn dependents(decoration: DecorationGeometry, take: Taker) -> usize {
-    let mut laid = lay_out(
-        Directionality::new(Ltr, take(decoration)),
-        tight(BOX.width, BOX.height),
-    );
-    laid.inherited_dependent_count::<Directionality>()
+    let view = Directionality::new(Ltr, take(decoration));
+    let mut t = Tester::mount(Constrain::tight(BOX).child(view));
+    let heard = t.frame().inherited_dependents::<Directionality>();
+    t.finish();
+    heard[0]
 }
 
 /// Only a decoration that follows the text makes its box hear of the direction. The scroll view

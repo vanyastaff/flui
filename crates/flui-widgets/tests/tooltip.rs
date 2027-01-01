@@ -5,15 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Point, Rect, Size};
+use crate::common::in_window;
+use flui_foundation::geometry::{Point, Rect};
 use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
-use flui_rendering::constraints::BoxConstraints;
+
 use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::{LaidOut, lay_out};
+
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -496,8 +497,8 @@ fn a_view_that_goes_takes_its_tip_along() {
 }
 
 /// The one node that says `name`, as a reader meets it: its role, and what can be done to it.
-fn read(laid: &LaidOut, name: &str) -> (NodeId, Role, bool) {
-    let tree = laid.a11y_tree().expect("published semantics");
+fn read(t: &mut Tester, name: &str) -> (NodeId, Role, bool) {
+    let tree = t.platform().accessibility_tree();
     let named: Vec<_> = (tree.nodes())
         .filter(|node| node.label() == Some(name))
         .collect();
@@ -511,12 +512,11 @@ fn read(laid: &LaidOut, name: &str) -> (NodeId, Role, bool) {
     (node.id(), node.role(), node.supports_action(Action::Click))
 }
 
-fn lay(content: impl IntoView) -> LaidOut {
+fn lay(content: impl IntoView) -> Tester {
     let app = WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(content));
-    let mut laid = lay_out(app, BoxConstraints::tight(Size::new(400.0, 300.0)));
-    laid.enable_semantics();
-    laid.tick();
-    laid
+    let mut t = in_window(app, 400, 300);
+    t.pump();
+    t
 }
 
 /// The words name what has no name: a button with an icon alone, also one that is off, and an icon
@@ -535,7 +535,7 @@ fn lay(content: impl IntoView) -> LaidOut {
 #[test]
 fn a_tip_names_an_icon() {
     let shown = Shown::default();
-    let mut laid = lay(Column::new((
+    let mut t = lay(Column::new((
         shown.tip("Cut", button()),
         shown.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
         shown.tip("Online", SizedBox::new(20.0, 20.0)),
@@ -545,39 +545,41 @@ fn a_tip_names_an_icon() {
             .tooltip("Offline")
             .child(SizedBox::new(20.0, 20.0)),
     )));
-    let (_, role, does) = read(&laid, "Online");
+    let (_, role, does) = read(&mut t, "Online");
     assert_eq!((role, does), (Role::Image, false));
-    let tree = laid.a11y_tree().expect("published semantics");
+    let tree = t.platform().accessibility_tree();
     let is_named = (tree.nodes()).any(|node| node.label() == Some("Offline"));
     assert!(is_named, "an empty label is none");
-    let (off, role, does) = read(&laid, "Paste");
+    let (off, role, does) = read(&mut t, "Paste");
     assert_eq!((role, does), (Role::Button, false));
-    let (on, role, does) = read(&laid, "Cut");
+    let (on, role, does) = read(&mut t, "Cut");
     assert_eq!((role, does), (Role::Button, true));
 
-    let act = |laid: &mut LaidOut, target_node, action| {
+    let act = |t: &mut Tester, target_node, action| {
         let request = ActionRequest {
             action,
             target_tree: TreeId::ROOT,
             target_node,
             data: None,
         };
-        laid.invoke_semantics_action(request)
+        t.platform()
+            .accessibility_action(request)
             .expect("the button offers it");
-        laid.pump_for(FRAME);
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
+        t.pump_for(FRAME);
     };
-    act(&mut laid, off, Action::ShowTooltip);
+    act(&mut t, off, Action::ShowTooltip);
     assert_eq!(shown.words(), ["Paste"], "of a button that is off too");
-    act(&mut laid, on, Action::ShowTooltip);
+    act(&mut t, on, Action::ShowTooltip);
     assert_eq!(shown.words(), ["Cut"]);
-    act(&mut laid, on, Action::HideTooltip);
+    act(&mut t, on, Action::HideTooltip);
     assert_eq!(shown.words(), NONE);
-    act(&mut laid, on, Action::ShowTooltip);
+    act(&mut t, on, Action::ShowTooltip);
     for _ in 0..100 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
     assert_eq!(shown.words(), NONE, "it goes by itself");
+    t.finish();
 }
 
 /// A tooltip that says nothing leaves its view as it is: no name, and a slow press of a finger is

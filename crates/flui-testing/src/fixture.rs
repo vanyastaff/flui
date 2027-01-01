@@ -3,6 +3,11 @@
 //! paints or publishes semantics.
 //!
 //! - [`Constrain`]: lays its child out under the box constraints the test names.
+//! - [`SharedSignal`]: a value the test sets and the view under test reads.
+
+mod shared_signal;
+
+pub use shared_signal::SharedSignal;
 
 use flui_foundation::geometry::Size;
 use flui_painting::Alignment;

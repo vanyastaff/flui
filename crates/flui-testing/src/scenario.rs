@@ -58,6 +58,7 @@ mod tester;
 mod testing;
 pub mod tree;
 pub(crate) mod window;
+pub(crate) use root::is_under_test;
 pub(crate) use tester::Step;
 
 pub use capture::{MissingName, StepCapture};

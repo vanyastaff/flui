@@ -12,12 +12,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::TextDirection;
 use flui_interaction::focus::FocusScopeNode;
 use flui_painting::styling::Color;
 use flui_platform::Locale;
-use flui_view::environment::VsyncScope;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::tap_at;
 use flui_widgets::__test_access::NavigatorHandle;
 
 use crate::widgets_app::OnNavigator;
@@ -28,7 +29,7 @@ use flui_widgets::{
     WidgetsApp,
 };
 
-use crate::common::{LaidOut, lay_out_animated, tight};
+use crate::common::{in_window, texts_at};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -104,7 +105,12 @@ impl ViewState<Home> for HomeState {
         *self.probe.locale.borrow_mut() = Localizations::maybe_locale_of(ctx);
         *self.probe.focus_scope.borrow_mut() = Some(FocusScope::of(ctx));
         let router = self.probe.handle();
-        RawButton::new(ColoredBox::new(Color::rgb(10, 20, 30))).on_pressed(move |_ctx| {
+        RawButton::new(
+            Semantics::new()
+                .label("Open the note")
+                .child(ColoredBox::new(Color::rgb(10, 20, 30))),
+        )
+        .on_pressed(move |_ctx| {
             router
                 .push(AppRoute::Note { id: 1 })
                 .expect("BUG: Home's button fires only while its Router is mounted");
@@ -127,57 +133,51 @@ fn router(probe: &Probe, version: u32, initial: &str) -> Router<AppRoute> {
     .expect("a known location")
 }
 
-fn mount(app: WidgetsApp, vsync: &Vsync) -> LaidOut {
-    lay_out_animated(
-        VsyncScope::new(vsync.clone(), app),
-        tight(400.0, 400.0),
-        vsync.clone(),
-    )
+fn mount(app: WidgetsApp) -> Tester {
+    in_window(app, 400, 400)
 }
 
 /// Pump well past the 300 ms default transition.
-fn settle(laid: &mut LaidOut) {
+fn settle(t: &mut Tester) {
     for _ in 0..10 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
 }
 
-fn laid_out_text(laid: &LaidOut, label: &str) -> bool {
-    laid.find_text(label)
-        .is_some_and(|id| laid.try_size(id).is_some_and(|size| size.width > 0.0))
+fn laid_out_text(t: &mut Tester, label: &str) -> bool {
+    !texts_at(t, label).is_empty()
 }
 
-fn tap(laid: &mut LaidOut) {
-    laid.dispatch_pointer_down(10.0, 10.0);
-    laid.dispatch_pointer_up(10.0, 10.0);
-    settle(laid);
+fn tap(t: &mut Tester) {
+    t.perform(&tap_at(LogicalPoint::new(10.0, 10.0)));
+    settle(t);
 }
 
 #[test]
 pub(crate) fn widgets_app_router_navigates_by_handle_and_the_url_follows() {
     let probe = Probe::default();
-    let vsync = Vsync::new();
-    let mut laid = mount(WidgetsApp::router(router(&probe, 1, "/")), &vsync);
-    settle(&mut laid);
+    let mut t = mount(WidgetsApp::router(router(&probe, 1, "/")));
+    settle(&mut t);
     let handle = probe.handle();
     assert_eq!(handle.location().expect("an entry").as_str(), "/");
 
-    tap(&mut laid);
+    tap(&mut t);
     assert_eq!(handle.location().expect("an entry").as_str(), "/note/1");
-    assert!(laid_out_text(&laid, "v1 Note 1"));
+    assert!(laid_out_text(&mut t, "v1 Note 1"));
 
     // Home is covered: a second tap at the same point pushes nothing.
-    tap(&mut laid);
+    tap(&mut t);
     assert_eq!(handle.pop(), Ok(true));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         handle.location().expect("an entry").as_str(),
         "/",
         "one Note page was pushed"
     );
     assert!(!handle.can_pop());
-    assert!(laid.find_text("v1 Note 1").is_none());
+    assert!(!laid_out_text(&mut t, "v1 Note 1"));
     assert_eq!(probe.inits.get(), 1, "Home kept its state under the Note");
+    t.finish();
 }
 
 /// The pushed page's controls, in reading order.
@@ -216,17 +216,20 @@ fn controls_router(probe: &Probe) -> Router<AppRoute> {
 /// mount.
 fn first_focus_of_pushed_page() -> Option<String> {
     let probe = Probe::default();
-    let vsync = Vsync::new();
-    let mut laid = mount(WidgetsApp::router(controls_router(&probe)), &vsync);
-    settle(&mut laid);
-    tap(&mut laid);
+    let mut t = mount(WidgetsApp::router(controls_router(&probe)));
+    settle(&mut t);
+    tap(&mut t);
     assert_eq!(
         probe.handle().location().expect("an entry").as_str(),
         "/note/1"
     );
-    laid.focus_manager()
+    let focused = t
+        .platform()
+        .focus_manager()
         .primary_focus()
-        .and_then(|node| node.debug_label().map(str::to_owned))
+        .and_then(|node| node.debug_label().map(str::to_owned));
+    t.finish();
+    focused
 }
 
 /// A pushed route focuses its first control in reading order, the same one
@@ -245,12 +248,12 @@ pub(crate) fn a_pushed_route_focuses_its_first_control_in_every_mount() {
     // advances the global focus-node counter and the hashers' seeds.
     {
         let probe = Probe::default();
-        let vsync = Vsync::new();
-        let mut laid = mount(WidgetsApp::router(router(&probe, 1, "/")), &vsync);
-        settle(&mut laid);
-        tap(&mut laid);
+        let mut t = mount(WidgetsApp::router(router(&probe, 1, "/")));
+        settle(&mut t);
+        tap(&mut t);
         assert_eq!(probe.handle().pop(), Ok(true));
-        settle(&mut laid);
+        settle(&mut t);
+        t.finish();
     }
     let second = first_focus_of_pushed_page();
     assert_eq!(
@@ -266,18 +269,14 @@ pub(crate) fn a_pushed_route_focuses_its_first_control_in_every_mount() {
 // home form coming back makes a fresh one.
 #[test]
 pub(crate) fn switching_widgets_app_from_home_to_router_releases_the_navigator() {
-    let vsync = Vsync::new();
     let first = OnNavigator(Rc::default());
-    let mut laid = mount(WidgetsApp::new(first.clone()), &vsync);
+    let mut t = mount(WidgetsApp::new(first.clone()));
     let handle = first.handle();
     assert!(handle.is_mounted());
 
     let probe = Probe::default();
-    laid.pump_widget(VsyncScope::new(
-        vsync.clone(),
-        WidgetsApp::router(router(&probe, 1, "/")),
-    ));
-    settle(&mut laid);
+    t.replace_root(WidgetsApp::router(router(&probe, 1, "/")));
+    settle(&mut t);
     assert!(!handle.is_mounted(), "the shell's navigator left the tree");
     assert_eq!(
         probe.handle().location().expect("an entry").as_str(),
@@ -288,8 +287,8 @@ pub(crate) fn switching_widgets_app_from_home_to_router_releases_the_navigator()
     assert!(!nearest.is_same(&handle));
 
     let next = OnNavigator(Rc::default());
-    laid.pump_widget(VsyncScope::new(vsync, WidgetsApp::new(next.clone())));
-    settle(&mut laid);
+    t.replace_root(WidgetsApp::new(next.clone()));
+    settle(&mut t);
     let again = next.handle();
     assert!(
         again.is_mounted(),
@@ -300,4 +299,5 @@ pub(crate) fn switching_widgets_app_from_home_to_router_releases_the_navigator()
         "the home form made a fresh navigator"
     );
     assert!(!nearest.is_mounted(), "the Router's navigator left with it");
+    t.finish();
 }

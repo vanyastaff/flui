@@ -65,12 +65,12 @@ use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
 use flui_testing::control_cost::control_over_text;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{

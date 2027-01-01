@@ -3,8 +3,8 @@
 use flui_painting::Alignment;
 use flui_painting::styling::{Color, LinearGradient};
 use flui_painting::typography::TextStyle;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester};
-use flui_testing::widgets::SharedSignal;
 use flui_widgets::prelude::*;
 use flui_widgets::{Column, Expanded, RepaintBoundary, SingleChildScrollView, SizedBox, Text};
 

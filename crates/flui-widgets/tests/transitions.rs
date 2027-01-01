@@ -9,23 +9,17 @@
 //! The expected geometry is analytic: a translation by `(dx·w, dy·h)`, a scale or a
 //! `2π·turns` rotation about the child's centre, compared through the child's matrix in the
 //! transition node's space, read from the two matrices into the window.
-//!
-//! Three rows stay on the old host, since each drives a controller registered with a registry
-//! the test owns: the reduced-motion landing, the virtual-time run (whose repeated frame time
-//! must paint nothing) and the slide moved during a pointer's delivery. The tester's runtime
-//! owns its registry, and a controller joins it only through a view's lifecycle context.
 
 use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out, lay_out_animated, loose, tight};
 use flui_animation::Animatable;
 use flui_animation::{Animation, AnimationController, Tween};
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{RelativeRect, Size};
-use flui_foundation::{RenderId, TextDirection};
 use flui_objects::{
     RenderAnimatedAlign, RenderAnimatedDecoratedBox, RenderAnimatedInset, RenderAnimatedSizeFactor,
     RenderAnimatedTransform, RenderSemanticsAnnotations, Scaling, Sliding, TranslationFraction,
@@ -36,7 +30,6 @@ use flui_painting::styling::Color;
 use flui_painting::{Alignment, DrawOp};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::traits::Motion;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
@@ -45,7 +38,7 @@ use flui_testing::scenario::gesture::tap_at;
 
 use flui_view::__runtime::FrameBuildReport;
 use flui_view::RebuildReason;
-use flui_view::{BoxedView, IntoView, View, ViewExt};
+use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     Align, AlignTransition, ColoredBox, Column, DecoratedBoxTransition, GestureDetector,
     PositionedTransition, RotationTransition, ScaleTransition, Semantics, SizeTransition, SizedBox,
@@ -85,61 +78,6 @@ fn probe(child: impl IntoView) -> Semantics {
 
 fn child_box() -> Semantics {
     probe(SizedBox::new(SIDE, SIDE).child(ColoredBox::new(CHILD_FILL)))
-}
-
-/// One 60 Hz frame of virtual time.
-const FRAME: Duration = Duration::from_nanos(16_666_667);
-
-/// A tree on the old host, for the rows whose controller joins a registry the test owns.
-/// Every frame runs the build phase, so a report of `elements_built == 0` means nothing
-/// rebuilt, not that the build phase was skipped.
-struct Headless {
-    laid: LaidOut,
-}
-
-impl Headless {
-    fn mount<V: View + Clone + 'static>(view: V) -> Self {
-        let mut laid = lay_out(
-            Align::new(Alignment::TOP_LEFT).child(view),
-            tight(200.0, 200.0),
-        );
-        laid.pump_for(FRAME);
-        Self { laid }
-    }
-
-    /// Drive one frame `dt` after the last and report what it built.
-    fn frame(&mut self, dt: Duration) -> FrameBuildReport {
-        self.laid.pump_for(dt);
-        self.laid
-            .with_build_owner_mut(|owner| owner.last_frame_build_report())
-    }
-
-    fn pipeline(&self) -> PipelineCell {
-        self.laid.pipeline_owner()
-    }
-
-    /// The child of the `index`-th transition node, mapped into that node.
-    fn matrix(&self, index: usize) -> Matrix4 {
-        self.pipeline().with(|owner| {
-            let node = transform_nodes(owner)[index];
-            let child = owner.render_tree().children(node)[0];
-            owner
-                .transform_to(child, node)
-                .expect("child below the transition is laid out")
-        })
-    }
-}
-
-fn transform_nodes(owner: &PipelineOwner) -> Vec<RenderId> {
-    owner
-        .render_tree()
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|&id| {
-            flui_rendering::testing::inspect::node_snapshot(owner, id).kind
-                == "RenderAnimatedTransform"
-        })
-        .collect()
 }
 
 /// Asserts that `matrix` maps child-local points the way `expected` does.
@@ -183,11 +121,13 @@ fn assert_no_rebuild(report: &FrameBuildReport, what: &str) {
 // --- Scenario tester ----------------------------------------------------------------------------
 
 /// `view` at the top-left corner of a 200 × 200 window, laid out under tight constraints.
+fn at_the_corner(view: impl IntoView) -> Constrain {
+    Constrain::tight(Size::new(200.0, 200.0)).child(Align::new(Alignment::TOP_LEFT).child(view))
+}
+
+/// `view` mounted [`at_the_corner`].
 fn mount(view: impl IntoView) -> Tester {
-    Tester::mount(
-        Constrain::tight(Size::new(200.0, 200.0))
-            .child(Align::new(Alignment::TOP_LEFT).child(view)),
-    )
+    Tester::mount(at_the_corner(view))
 }
 
 /// `view` laid out under loose 200 × 200 constraints at the window's top-left corner.
@@ -278,6 +218,7 @@ fn tick_without_rebuilding<E, F>(
             );
         }
     }
+    t.finish();
 }
 
 #[test]
@@ -357,6 +298,7 @@ fn ticks_without_rebuilding(
         assert_no_rebuild(&report, &format!("{what}: a tick to {value}"));
         check(&mut t, value);
     }
+    t.finish();
 }
 
 fn assert_between(value: f64, low: f64, high: f64, what: &str) {
@@ -450,80 +392,70 @@ pub(crate) fn decorated_box_ticks_without_rebuilding() {
 
 /// Under reduced motion a registered controller settles on the first tick,
 /// and each transition shows its end value on that frame.
-#[test]
-pub(crate) fn reduced_motion_lands_on_the_end_value() {
-    use crate::common::lay_out_animated;
+mod reduced_motion_lands_on_the_end_value {
+    use super::*;
     use flui_animation::MotionOverride;
-    use flui_painting::DrawOp;
 
-    /// The settled tree and the controller's owner, kept alive with it.
-    fn settle<V: View + Clone + 'static>(
-        build: impl FnOnce(std::rc::Rc<dyn Animation<f64>>) -> V,
-    ) -> (LaidOut, flui_animation::DrivenController) {
-        let vsync = flui_animation::Vsync::new();
-        let owner = AnimationController::builder(Duration::from_millis(300)).build_on(Some(&vsync));
+    /// The transition `build` makes, one frame after its run started under reduced motion.
+    fn landed<V: IntoView>(build: impl FnOnce(Rc<dyn Animation<f64>>) -> V) -> Tester {
+        let mut t = mount(SizedBox::shrink());
+        t.platform().set_motion(MotionOverride::Reduce);
+        let owner = AnimationController::builder(Duration::from_millis(300))
+            .build_on(Some(&t.platform().vsync()));
         let controller = owner.controller();
-        let mut laid = lay_out_animated(
-            Align::new(Alignment::TOP_LEFT).child(build(scalar(controller))),
-            loose(200.0),
-            vsync,
-        );
-        laid.set_motion_override(MotionOverride::Reduce);
+        t.replace_root(at_the_corner(build(scalar(controller))));
         controller.forward().expect("a fresh controller forwards");
-        laid.pump_for(FRAME);
+        t.pump();
         assert_eq!(controller.value(), 1.0, "reduced motion settles the run");
-        (laid, owner)
+        t
     }
 
-    let (laid, _owner) = settle(|t| SizeTransition::new(t).child(child_box()));
-    let node = laid.find_by_render_type("RenderAnimatedSizeFactor");
-    assert_eq!(laid.size(node).height, SIDE);
+    #[test]
+    fn size() {
+        let mut t = landed(|run| SizeTransition::new(run).child(child_box()));
+        let (size, _) = node_geometry::<Mounted<RenderAnimatedSizeFactor>>(&mut t);
+        assert_eq!(size.height, SIDE);
+        t.finish();
+    }
 
-    let (laid, _owner) = settle(|t| {
-        AlignTransition::new(
-            std::rc::Rc::new(Tween::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT).animate(t)),
-            child_box(),
-        )
-    });
-    let node = laid.find_by_render_type("RenderAnimatedAlign");
-    let free = laid.size(node).width - SIDE;
-    assert_eq!(laid.offset(laid.only_child(node)).dx, free);
-
-    let (laid, _owner) = settle(|t| {
-        Stack::new((PositionedTransition::new(
-            std::rc::Rc::new(
-                Tween::new(
-                    RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
-                    RelativeRect::from_ltrb(20.0, 40.0, 60.0, 80.0),
-                )
-                .animate(t),
-            ),
-            ColoredBox::new(CHILD_FILL),
-        ),))
-    });
-    let node = laid.find_by_render_type("RenderAnimatedInset");
-    assert_eq!(laid.offset(laid.only_child(node)).dy, 40.0);
-
-    let (laid, _owner) = settle(|t| {
-        DecoratedBoxTransition::new(
-            std::rc::Rc::new(
-                Tween::new(
-                    BoxDecoration::with_color(Color::RED),
-                    BoxDecoration::with_color(Color::BLUE),
-                )
-                .animate(t),
-            ),
-            child_box(),
-        )
-    });
-    let fill = laid
-        .draw_ops()
-        .into_iter()
-        .find_map(|command| match command.op {
-            DrawOp::Rect { paint, .. } if paint.color != CHILD_FILL => Some(paint.color),
-            _ => None,
+    #[test]
+    fn align() {
+        let mut t = landed(|run| {
+            let corner = Tween::new(Alignment::TOP_LEFT, Alignment::BOTTOM_RIGHT).animate(run);
+            AlignTransition::new(Rc::new(corner), child_box())
         });
-    assert_eq!(fill, Some(Color::BLUE));
+        let (size, origin) = node_geometry::<Mounted<RenderAnimatedAlign>>(&mut t);
+        assert_eq!(origin, (size.width - SIDE, size.height - SIDE));
+        t.finish();
+    }
+
+    #[test]
+    fn positioned() {
+        let mut t = landed(|run| {
+            let rect = Tween::new(
+                RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
+                RelativeRect::from_ltrb(20.0, 40.0, 60.0, 80.0),
+            );
+            let child = probe(ColoredBox::new(CHILD_FILL));
+            Stack::new((PositionedTransition::new(Rc::new(rect.animate(run)), child),))
+        });
+        let (_, origin) = node_geometry::<Mounted<RenderAnimatedInset>>(&mut t);
+        assert_eq!(origin, (20.0, 40.0));
+        t.finish();
+    }
+
+    #[test]
+    fn decorated_box() {
+        let mut t = landed(|run| {
+            let fill = Tween::new(
+                BoxDecoration::with_color(Color::RED),
+                BoxDecoration::with_color(Color::BLUE),
+            );
+            DecoratedBoxTransition::new(Rc::new(fill.animate(run)), child_box())
+        });
+        assert_eq!(decoration_fill(&mut t), Color::BLUE);
+        t.finish();
+    }
 }
 
 /// Two transitions on one controller both follow the same tick.
@@ -542,38 +474,47 @@ pub(crate) fn shared_controller_moves_both_transitions_on_one_tick() {
 /// and a jump past the end lands on the end value in one frame.
 #[test]
 pub(crate) fn virtual_time_ticks_follow_the_controller_value() {
-    let vsync = flui_animation::Vsync::new();
-    let owner = AnimationController::builder(Duration::from_millis(300)).build_on(Some(&vsync));
+    let mut t = mount(SizedBox::shrink());
+    let owner = AnimationController::builder(Duration::from_millis(300))
+        .build_on(Some(&t.platform().vsync()));
     let c = owner.controller();
-    let mut tree = Headless::mount(ScaleTransition::new(scalar(c)).child(child_box()));
-    tree.laid
-        .adopt_vsync(vsync)
-        .expect("an open registry without a parent is admitted");
+    t.replace_root(at_the_corner(
+        ScaleTransition::new(scalar(c)).child(child_box()),
+    ));
+    let moved = |t: &mut Tester, by| {
+        t.pump_for(by);
+        t.frame().report().clone()
+    };
     c.forward().expect("a fresh controller forwards");
-    tree.frame(FRAME);
-    let report = tree.frame(Duration::from_millis(150));
-    assert_no_rebuild(&report, "a time tick");
-    assert_matrix(tree.matrix(0), scale_by(c.value()), "mid-run");
+    t.pump();
+    let report = moved(&mut t, Duration::from_millis(150));
+    assert_no_rebuild(&report.build, "a time tick");
+    assert_matrix(matrix(&mut t, 0), scale_by(c.value()), "mid-run");
 
-    let report = tree.frame(Duration::ZERO);
-    assert_no_rebuild(&report, "a zero-dt frame");
-    assert!(
-        !tree.laid.did_paint_last_frame(),
+    let report = moved(&mut t, Duration::ZERO);
+    assert_no_rebuild(&report.build, "a zero-dt frame");
+    assert_eq!(
+        report.pipeline.frames_produced, 0,
         "a zero-dt frame paints nothing: {report:?}"
     );
-    assert_matrix(tree.matrix(0), scale_by(c.value()), "after a zero-dt frame");
+    assert_matrix(
+        matrix(&mut t, 0),
+        scale_by(c.value()),
+        "after a zero-dt frame",
+    );
 
     c.reverse().expect("a running controller reverses");
-    tree.frame(FRAME);
-    let report = tree.frame(Duration::from_millis(60));
+    t.pump();
+    let report = moved(&mut t, Duration::from_millis(60));
     let value = c.value();
     assert!(value < 0.5, "the reverse run moved back, got {value}");
-    assert_no_rebuild(&report, "a reversing tick");
-    assert_matrix(tree.matrix(0), scale_by(value), "reverse mid-run");
+    assert_no_rebuild(&report.build, "a reversing tick");
+    assert_matrix(matrix(&mut t, 0), scale_by(value), "reverse mid-run");
 
-    tree.frame(Duration::from_secs(10));
+    t.pump_for(Duration::from_secs(10));
     assert_eq!(c.value(), 0.0, "a 10 s jump completes the reverse run");
-    assert_matrix(tree.matrix(0), scale_by(0.0), "after a 10 s jump");
+    assert_matrix(matrix(&mut t, 0), scale_by(0.0), "after a 10 s jump");
+    t.finish();
 }
 
 /// Builds a tap-counting child inside `wrap`, sets the controller to
@@ -598,7 +539,9 @@ fn taps_at(
         t.perform(&tap_at(LogicalPoint::new(x, y)));
         taps.get() - before
     };
-    (tap(moved), tap(original))
+    let taken = (tap(moved), tap(original));
+    t.finish();
+    taken
 }
 
 /// A selected path owns its coordinate mapping through delivery, while a
@@ -608,15 +551,20 @@ pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use flui_animation::Vsync;
+    use crate::common::TICK_DUE;
     use flui_foundation::geometry::Point;
-    use flui_platform::input::pointer::PointerEvent;
-    use flui_view::environment::VsyncScope;
+    use flui_platform::EventTime;
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
+        PointerPress, PointerRelease, PointerSample, PointerSource,
+    };
     use flui_widgets::Listener;
 
     for (direction, sign) in [(TextDirection::Ltr, 1.0), (TextDirection::Rtl, -1.0)] {
-        let vsync = Vsync::new();
-        let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
+        let mut t = Tester::mount(SizedBox::shrink());
+        t.pump_for(TICK_DUE);
+        let owner = AnimationController::builder(Duration::from_secs(1))
+            .build_on(Some(&t.platform().vsync()));
         let controller = owner.controller();
         let received = Rc::new(RefCell::new(Vec::new()));
         let delivered = Rc::clone(&received);
@@ -649,40 +597,59 @@ pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
         let slide = SlideTransition::new(fraction(controller, TranslationFraction::new(2.0, 0.0)))
             .child(listener)
             .text_direction(direction);
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), Align::new(Alignment::CENTER).child(slide)),
-            tight(200.0, 200.0),
-            vsync,
+        t.replace_root(
+            Constrain::tight(Size::new(200.0, 200.0))
+                .child(Align::new(Alignment::CENTER).child(slide)),
         );
-        let built =
-            |laid: &mut LaidOut| laid.with_build_owner_mut(|owner| owner.last_frame_build_report());
-        laid.pump_for(Duration::ZERO);
+        let built = |t: &mut Tester| t.frame().report().build.clone();
+        t.pump_for(Duration::ZERO);
         controller.forward().expect("fresh slide run");
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(250));
+        t.pump_for(Duration::ZERO);
+        t.pump_for(Duration::from_millis(250));
         assert!((controller.value() - 0.25).abs() < 1e-9);
-        assert_no_rebuild(&built(&mut laid), "running slide before selection");
+        assert_no_rebuild(&built(&mut t), "running slide before selection");
 
+        // A down and an up with no frame between or before them, as `HeldPointer` would run.
+        let click = |t: &mut Tester, (x, y): (f64, f64)| {
+            let contact = PointerSource::new(
+                PointerId::try_from(1_u64).expect("nonzero"),
+                PointerKind::Touch,
+            );
+            let sample = PointerSample::new(
+                EventTime::from_nanos(0),
+                PointerPosition::try_new(Point::new(x, y)).expect("a finite position"),
+            );
+            t.platform().pointer(PointerEvent::Down(PointerPress::new(
+                contact,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                sample,
+            )));
+            t.platform().pointer(PointerEvent::Up(PointerRelease::new(
+                contact,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE.with(PointerButton::PRIMARY),
+                sample,
+            )));
+        };
         let first = (90.0 + sign * 20.0, 90.0);
         armed.set(true);
-        laid.dispatch_pointer_down(first.0, first.1);
-        laid.dispatch_pointer_up(first.0, first.1);
+        click(&mut t, first);
         assert!(
             !armed.get(),
             "{direction:?}: the inner listener moved the animation during delivery"
         );
-        laid.pump_for(Duration::ZERO);
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             &*received.borrow(),
             &[(Point::new(10.0, 10.0), Point::new(first.0, first.1))],
             "{direction:?}: selected coordinates survive a newer animation sample"
         );
-        assert_no_rebuild(&built(&mut laid), "committing the replacement sample");
+        assert_no_rebuild(&built(&mut t), "committing the replacement sample");
 
         let second = (90.0 + sign * 40.0, 90.0);
-        laid.dispatch_pointer_down(second.0, second.1);
-        laid.dispatch_pointer_up(second.0, second.1);
-        laid.pump_for(Duration::ZERO);
+        click(&mut t, second);
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             &*received.borrow(),
             &[
@@ -691,7 +658,8 @@ pub(crate) fn a_moving_slide_preserves_selected_pointer_coordinates() {
             ],
             "{direction:?}: the next selection uses the current sample"
         );
-        assert_no_rebuild(&built(&mut laid), "the next pointer selection");
+        assert_no_rebuild(&built(&mut t), "the next pointer selection");
+        t.finish();
     }
 }
 
@@ -767,6 +735,7 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
         scale_by(0.75),
         "the new animation drives the node",
     );
+    t.finish();
 }
 
 /// The layer of a slide says it is under way while a run holds the animation, and at rest once none
@@ -802,6 +771,7 @@ pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
         [Motion::AtRest]
     );
     assert_eq!(matrix(&mut t, 0), half, "where it stopped");
+    t.finish();
 }
 
 /// A scale whose reading panics stays where the last one put it, and takes the next one
@@ -877,6 +847,7 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
         t.pump();
         assert_matrix(matrix(&mut t, 0), scale_by(value / 2.0), "the next one");
     }
+    t.finish();
 }
 
 /// The same of a decoration, whose animation is a field of the render object: the new one is shown
@@ -926,6 +897,7 @@ pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
     second.set_value(0.0).expect("no build is running");
     t.pump();
     assert_eq!(decoration_fill(&mut t), Color::RED, "the new one drives it");
+    t.finish();
 }
 
 /// Removing one of two transitions on a shared controller leaves the other
@@ -951,6 +923,7 @@ pub(crate) fn unmounted_transition_leaves_its_sibling_ticking() {
         scale_by(0.25),
         "the surviving transition",
     );
+    t.finish();
 }
 
 /// The tree keeps the animation alive while mounted, even after the caller
@@ -973,4 +946,5 @@ pub(crate) fn the_animation_is_released_after_unmount() {
         weak.upgrade().is_none(),
         "unmounting the transition must release its animation"
     );
+    t.finish();
 }

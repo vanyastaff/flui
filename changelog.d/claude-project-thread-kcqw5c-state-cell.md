@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-testing`**: `flui_testing::widgets::SharedSignal<T>`, a value a test and the view reading it both hold. The view's `create_state` binds it with `SharedSignal::bind`, which returns the `Signal<T>` the state holds and reads in `build`; the test sets it between frames and reads it back.
+- **`flui-testing`**: `flui_testing::fixture::SharedSignal<T>`, a value a test and the view reading it both hold. The view's `create_state` binds it with `SharedSignal::bind`, which returns the `Signal<T>` the state holds and reads in `build`; the test sets it between frames and reads it back.
 
 ### Removed
 

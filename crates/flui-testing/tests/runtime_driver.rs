@@ -674,7 +674,7 @@ fn a_signal_probe_reads_and_writes_its_current_mount_after_remount() {
 /// element between frames.
 #[derive(Clone, StatefulView)]
 struct Swatch {
-    dark: flui_testing::widgets::SharedSignal<bool>,
+    dark: flui_testing::fixture::SharedSignal<bool>,
 }
 
 struct SwatchState {
@@ -702,7 +702,7 @@ impl ViewState<Swatch> for SwatchState {
 /// reports none of them rather than the change's builds again.
 #[test]
 fn a_frame_report_counts_only_the_frame_it_drove() {
-    let dark = flui_testing::widgets::SharedSignal::new(false);
+    let dark = flui_testing::fixture::SharedSignal::new(false);
     let mut laid = lay_out(Swatch { dark: dark.clone() }, tight(40.0, 40.0));
     let frame = std::time::Duration::from_millis(16);
 

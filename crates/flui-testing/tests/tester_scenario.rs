@@ -14,12 +14,12 @@ use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, GestureOptions};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::log_capture::{CapturedLog, capture};
 use flui_testing::scenario::gesture::{Gesture, Keys};
 use flui_testing::scenario::{
     Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
 };
-use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
@@ -1163,6 +1163,31 @@ fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
     reads.borrow_mut().clear();
     let mut t = Tester::mount_unobserved(view, TestWindow::default());
     apply_motion_policies(&mut t, &reads);
+    t.finish();
+}
+
+/// A move of the clock by zero is a frame: an animation started before it counts from there, so
+/// the time moved after it is the animation's own.
+///
+/// Fails where a move by zero runs nothing: the run then starts at the first frame that follows,
+/// and is a frame behind.
+#[test]
+fn a_move_by_zero_is_a_frame_an_animation_counts_from() {
+    use flui_animation::Animation as _;
+
+    let mut t = Tester::mount(SizedBox::new(10.0, 10.0));
+    let owner = AnimationController::builder(Duration::from_millis(100))
+        .build_on(Some(&t.platform().vsync()));
+    let controller = owner.controller();
+    controller.forward().expect("a fresh controller forwards");
+    t.pump_for(Duration::ZERO);
+    assert_eq!(controller.value(), 0.0, "the run starts here");
+    t.pump_for(Duration::from_millis(50));
+    assert!(
+        (controller.value() - 0.5).abs() < 1e-9,
+        "half of the run has passed: {}",
+        controller.value()
+    );
     t.finish();
 }
 

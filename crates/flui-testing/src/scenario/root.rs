@@ -10,9 +10,11 @@
 //! replaces the subtree. The counterpart in Flutter 3.50.1 is `WidgetTester.pumpWidget`, which
 //! attaches a new root widget to the binding's `RenderObjectToWidgetAdapter`.
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::ElementId;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use flui_widgets::SizedBox;
@@ -86,4 +88,13 @@ impl ViewState<SlotRoot> for SlotRootState {
         let held = view.shared.view.borrow().clone();
         held.unwrap_or_else(|| SizedBox::shrink().boxed())
     }
+}
+
+/// Whether the element `id` is below the slot root of its window: the runtime's own root scopes
+/// stand above it.
+pub(crate) fn is_under_test(tree: &flui_view::__runtime::ElementTree, id: ElementId) -> bool {
+    std::iter::successors(tree.get(id), |node| {
+        node.parent().and_then(|parent| tree.get(parent))
+    })
+    .any(|node| node.element().view_type_id() == TypeId::of::<SlotRoot>())
 }

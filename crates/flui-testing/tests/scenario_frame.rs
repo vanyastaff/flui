@@ -19,6 +19,7 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
@@ -26,7 +27,7 @@ use flui_testing::scenario::gesture::{
     Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
 };
 use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find, matcher};
-use flui_testing::widgets::{SharedSignal, lay_out, tight};
+use flui_testing::widgets::{lay_out, tight};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, EventContext};
 use flui_widgets::{

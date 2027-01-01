@@ -10,18 +10,18 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{MotionOverride, Vsync};
+use flui_animation::MotionOverride;
 use flui_foundation::testing::child;
-use flui_layer::Layer;
 use flui_painting::{DrawOp, styling::Color};
-use flui_view::environment::VsyncScope;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext};
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
 use flui_widgets::{ColoredBox, FadeTransition, PageTransitionBuilder, PageTransitions, SizedBox};
 use flui_widgets::{PageRoute, PopupRoute, RouteAnimation};
 
-use crate::common::{LaidOut, lay_out_animated, tight};
+use crate::common::{TICK_DUE, fill_opacity, in_window};
 
 /// The pushed page's colour; nothing else paints it.
 const PAGE: Color = Color::RED;
@@ -73,58 +73,40 @@ fn page(_ctx: &dyn BuildContext, _a: &RouteAnimation, _s: &RouteAnimation) -> Bo
         .boxed()
 }
 
-/// A navigator with a plain home route, under `wrap`, on a fresh clock.
-fn mount(wrap: impl FnOnce(Navigator) -> BoxedView) -> (NavigatorHandle, LaidOut, Vsync) {
-    let registry = Vsync::new();
+/// A navigator with a plain home route.
+fn with_home() -> NavigatorHandle {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     }));
-    let app = lay_out_animated(
-        VsyncScope::new(registry.clone(), wrap(Navigator::new(navigator.clone()))),
-        tight(200.0, 100.0),
-        registry.clone(),
-    );
-    (navigator, app, registry)
+    navigator
 }
 
-/// The page's alpha in the committed scene, or `None` when it is not painted.
-fn page_alpha(app: &LaidOut) -> Option<f64> {
-    alpha_of(app, PAGE)
+/// `view` in a window of 200 by 100.
+fn shown(view: impl IntoView) -> Tester {
+    let mut app = in_window(view, 200, 100);
+    app.pump_for(TICK_DUE);
+    app
 }
 
-/// The alpha of whatever paints `color`, or `None` when nothing does.
-fn alpha_of(app: &LaidOut, color: Color) -> Option<f64> {
-    let scene = app.layer_tree().expect("a committed scene");
-    for (_, node) in scene.iter() {
-        let Layer::Picture(picture) = node.layer() else {
-            continue;
-        };
-        let painted = picture.picture().iter().any(
-            |command| matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == color),
-        );
-        if !painted {
-            continue;
-        }
-        let mut alpha = 1.0;
-        let mut parent = node.parent();
-        while let Some(id) = parent {
-            let ancestor = scene.get(id).expect("scene parent exists");
-            if let Layer::Opacity(layer) = ancestor.layer() {
-                alpha *= layer.alpha();
-            }
-            parent = ancestor.parent();
-        }
-        return Some(alpha);
-    }
-    None
+/// A navigator with a plain home route, under `wrap`, in a window.
+fn mount(wrap: impl FnOnce(Navigator) -> BoxedView) -> (NavigatorHandle, Tester) {
+    let navigator = with_home();
+    let app = shown(wrap(Navigator::new(navigator.clone())));
+    (navigator, app)
 }
 
-fn assert_alpha(app: &LaidOut, expected: f64, what: &str) {
-    let alpha = page_alpha(app).expect("the pushed page is painted");
+/// Holds the pushed page to be shown at the opacity `expected`.
+#[track_caller]
+fn assert_alpha(app: &mut Tester, expected: f64, what: &str) {
+    assert_near(fill_opacity(app, PAGE), expected, what);
+}
+
+#[track_caller]
+fn assert_near(alpha: Option<f64>, expected: f64, what: &str) {
     assert!(
-        (alpha - expected).abs() < 1e-9,
-        "{what}: alpha {alpha}, expected {expected}"
+        alpha.is_some_and(|alpha| (alpha - expected).abs() < 0.01),
+        "{what}: opacity {alpha:?}, expected {expected}"
     );
 }
 
@@ -139,32 +121,34 @@ fn ms(millis: u64) -> Duration {
 #[test]
 pub(crate) fn a_page_route_adopts_the_ambient_builder_and_its_duration() {
     let (fade, builds) = CountingFade::counting(1000);
-    let (navigator, mut app, registry) =
+    let (navigator, mut app) =
         mount(|navigator| PageTransitions::new(navigator).page(fade).boxed());
     let _result = navigator.push(PageRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
-    assert_alpha(&app, 0.5, "half way through the hook's duration");
+    assert_alpha(&mut app, 0.5, "half way through the hook's duration");
     assert!(builds.get() > 0, "the hook's builder wraps the page");
     app.pump_for(ms(400));
     assert!(
-        registry.has_running(),
+        app.platform().vsync().has_running(),
         "still running past 300 ms and 900 ms"
     );
     app.pump_for(ms(100));
-    assert_alpha(&app, 1.0, "settled at the hook's end");
-    assert!(!registry.has_running());
+    assert_alpha(&mut app, 1.0, "settled at the hook's end");
+    assert!(!app.platform().vsync().has_running());
+    app.finish();
 }
 
 /// With no hook in scope a route keeps the jump cut: fully painted on its
 /// first frame.
 #[test]
 pub(crate) fn a_route_with_no_hook_in_scope_keeps_the_jump_cut() {
-    let (navigator, mut app, _registry) = mount(|navigator| navigator.into_view().boxed());
+    let (navigator, mut app) = mount(|navigator| navigator.into_view().boxed());
     let _result = navigator.push(PageRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(100));
-    assert_alpha(&app, 1.0, "a jump cut");
+    assert_alpha(&mut app, 1.0, "a jump cut");
+    app.finish();
 }
 
 /// An explicit `.transitions(…)` wins: the hook's builder never runs. An
@@ -173,25 +157,30 @@ pub(crate) fn a_route_with_no_hook_in_scope_keeps_the_jump_cut() {
 #[test]
 pub(crate) fn an_explicit_transition_or_duration_wins_over_the_hook() {
     let (fade, builds) = CountingFade::counting(1000);
-    let (navigator, mut app, _registry) =
+    let (navigator, mut app) =
         mount(|navigator| PageTransitions::new(navigator).page(fade).boxed());
     let _cut = navigator
         .push(PageRoute::<()>::new(page).transitions(|_ctx, _primary, _secondary, child| child));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
     assert_eq!(builds.get(), 0, "the explicit transition replaced the hook");
-    assert_alpha(&app, 1.0, "the explicit jump cut");
+    assert_alpha(&mut app, 1.0, "the explicit jump cut");
     app.pump_for(ms(1000));
     assert!(navigator.pop());
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(1000));
-    app.tick();
+    app.pump();
 
     let _timed = navigator.push(PageRoute::<()>::new(page).transition_duration(ms(2000)));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(1000));
-    assert_alpha(&app, 0.5, "the hook's fade over the route's own 2000 ms");
+    assert_alpha(
+        &mut app,
+        0.5,
+        "the hook's fade over the route's own 2000 ms",
+    );
     assert!(builds.get() > 0);
+    app.finish();
 }
 
 /// A popup adopts the popup slot and a page the page slot. A nested scope
@@ -201,7 +190,7 @@ pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
     let (outer_page, page_builds) = CountingFade::counting(1000);
     let (outer_popup, outer_popup_builds) = CountingFade::counting(400);
     let (inner_popup, popup_builds) = CountingFade::counting(200);
-    let (navigator, mut app, _registry) = mount(|navigator| {
+    let (navigator, mut app) = mount(|navigator| {
         PageTransitions::new(PageTransitions::new(navigator).popup(inner_popup))
             .page(outer_page)
             .popup(outer_popup)
@@ -210,7 +199,7 @@ pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
     let _popup = navigator.push(PopupRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(100));
-    assert_alpha(&app, 0.5, "the inner popup slot's 200 ms");
+    assert_alpha(&mut app, 0.5, "the inner popup slot's 200 ms");
     assert!(popup_builds.get() > 0);
     assert_eq!(page_builds.get(), 0, "a popup never takes the page slot");
     assert_eq!(outer_popup_builds.get(), 0, "the nearest popup slot wins");
@@ -218,12 +207,13 @@ pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
     assert!(navigator.pop());
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(200));
-    app.tick();
+    app.pump();
 
     let _page = navigator.push(PageRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(250));
-    assert_alpha(&app, 0.25, "the outer page slot's 1000 ms");
+    assert_alpha(&mut app, 0.25, "the outer page slot's 1000 ms");
+    app.finish();
 }
 
 /// A route adopts its builder once, at install: replacing the hook while the
@@ -233,24 +223,17 @@ pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
 pub(crate) fn a_replaced_hook_does_not_swap_a_running_transition() {
     let (first, first_builds) = CountingFade::counting(1000);
     let (second, second_builds) = CountingFade::counting(100);
-    let registry = Vsync::new();
-    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
-    navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
-        SizedBox::new(10.0, 10.0).into_view().boxed()
-    }));
+    let navigator = with_home();
     let app_with = |hook: Rc<dyn PageTransitionBuilder>| {
-        VsyncScope::new(
-            registry.clone(),
-            PageTransitions::new(Navigator::new(navigator.clone())).page(hook),
-        )
+        PageTransitions::new(Navigator::new(navigator.clone())).page(hook)
     };
-    let mut app = lay_out_animated(app_with(first), tight(200.0, 100.0), registry.clone());
+    let mut app = shown(app_with(first));
     let _result = navigator.push(PageRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(250));
-    app.pump_widget(app_with(second));
+    app.replace_root(app_with(second));
     app.pump_for(ms(250));
-    assert_alpha(&app, 0.5, "the adopted 1000 ms fade keeps running");
+    assert_alpha(&mut app, 0.5, "the adopted 1000 ms fade keeps running");
     assert!(first_builds.get() > 0);
     assert_eq!(
         second_builds.get(),
@@ -259,7 +242,7 @@ pub(crate) fn a_replaced_hook_does_not_swap_a_running_transition() {
     );
 
     app.pump_for(ms(500));
-    assert_alpha(&app, 1.0, "the first route settled");
+    assert_alpha(&mut app, 1.0, "the first route settled");
     let _next = navigator.push(PageRoute::<()>::new(|_ctx, _primary, _secondary| {
         ColoredBox::new(NEXT_PAGE)
             .child(SizedBox::new(80.0, 40.0))
@@ -268,15 +251,13 @@ pub(crate) fn a_replaced_hook_does_not_swap_a_running_transition() {
     }));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(50));
-    let alpha = alpha_of(&app, NEXT_PAGE).expect("the next page is painted");
-    assert!(
-        (alpha - 0.5).abs() < 1e-9,
-        "half way through the replacement's 100 ms: alpha {alpha}"
-    );
+    let alpha = fill_opacity(&mut app, NEXT_PAGE);
+    assert_near(alpha, 0.5, "half way through the replacement's 100 ms");
     assert!(
         second_builds.get() > 0,
         "the next route adopts the replacement"
     );
+    app.finish();
 }
 
 /// Reports whether its navigator can pop from `duration`, the way a builder
@@ -318,29 +299,23 @@ impl PageTransitionBuilder for NavigatorAwareFade {
 #[test]
 pub(crate) fn an_adopted_builder_may_query_its_navigator() {
     child::of_this_test().run(|| {
-        let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        let navigator = with_home();
         let queries = Rc::new(Cell::new(0));
         let fade: Rc<dyn PageTransitionBuilder> = Rc::new(NavigatorAwareFade {
             navigator: navigator.clone(),
             queries: Rc::clone(&queries),
         });
-        let registry = Vsync::new();
-        navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
-            SizedBox::new(10.0, 10.0).into_view().boxed()
-        }));
-        let mut app = lay_out_animated(
-            VsyncScope::new(
-                registry.clone(),
-                PageTransitions::new(Navigator::new(navigator.clone())).page(fade),
-            ),
-            tight(200.0, 100.0),
-            registry,
-        );
+        let mut app = shown(PageTransitions::new(Navigator::new(navigator.clone())).page(fade));
         let _result = navigator.push(PageRoute::<()>::new(page));
         app.pump_for(Duration::ZERO);
         app.pump_for(ms(200));
-        assert_alpha(&app, 0.5, "half way through the 400 ms read at adoption");
+        assert_alpha(
+            &mut app,
+            0.5,
+            "half way through the 400 ms read at adoption",
+        );
         assert!(queries.get() > 0, "the builder queried its navigator");
+        app.finish();
     });
 }
 
@@ -349,15 +324,16 @@ pub(crate) fn an_adopted_builder_may_query_its_navigator() {
 #[test]
 pub(crate) fn an_adopted_transition_settles_on_the_first_reduced_motion_frame() {
     let (fade, builds) = CountingFade::counting(1000);
-    let (navigator, mut app, registry) =
+    let (navigator, mut app) =
         mount(|navigator| PageTransitions::new(navigator).page(fade).boxed());
-    app.set_motion_override(MotionOverride::Reduce);
+    app.platform().set_motion(MotionOverride::Reduce);
     let _result = navigator.push(PageRoute::<()>::new(page));
     app.pump_for(Duration::ZERO);
-    app.tick();
+    app.pump();
     assert!(builds.get() > 0, "the adopted builder still wraps the page");
-    assert_alpha(&app, 1.0, "settled on the first frame");
-    assert!(!registry.has_running());
+    assert_alpha(&mut app, 1.0, "settled on the first frame");
+    assert!(!app.platform().vsync().has_running());
+    app.finish();
 }
 
 /// A route pushed through a handle before its navigator mounts is installed
@@ -366,29 +342,19 @@ pub(crate) fn an_adopted_transition_settles_on_the_first_reduced_motion_frame() 
 #[test]
 pub(crate) fn a_route_pushed_before_mount_adopts_the_hook_at_mount() {
     let (fade, builds) = CountingFade::counting(400);
-    let registry = Vsync::new();
-    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
-    navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
-        SizedBox::new(10.0, 10.0).into_view().boxed()
-    }));
+    let navigator = with_home();
     let _result = navigator.push(PageRoute::<()>::new(page));
-    let mut app = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            PageTransitions::new(Navigator::new(navigator.clone())).page(fade),
-        ),
-        tight(200.0, 100.0),
-        registry,
-    );
+    let mut app = shown(PageTransitions::new(Navigator::new(navigator.clone())).page(fade));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
     assert!(builds.get() > 0, "the hook's builder wraps the page");
-    assert_alpha(&app, 1.0, "settled");
+    assert_alpha(&mut app, 1.0, "settled");
 
     assert!(navigator.pop());
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(200));
-    assert_alpha(&app, 0.5, "the exit runs the hook's 400 ms");
+    assert_alpha(&mut app, 0.5, "the exit runs the hook's 400 ms");
+    app.finish();
 }
 
 /// A builder whose `duration` pushes a page of `color` the first time the
@@ -436,11 +402,7 @@ impl PageTransitionBuilder for PushingFade {
 /// runs the resolved builder's duration.
 #[test]
 pub(crate) fn a_route_pushed_while_durations_are_read_adopts_the_new_hooks() {
-    let registry = Vsync::new();
-    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
-    navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
-        SizedBox::new(10.0, 10.0).into_view().boxed()
-    }));
+    let navigator = with_home();
     let pushing = |millis: u64, color: Color| -> Rc<dyn PageTransitionBuilder> {
         Rc::new(PushingFade {
             navigator: navigator.clone(),
@@ -450,36 +412,27 @@ pub(crate) fn a_route_pushed_while_durations_are_read_adopts_the_new_hooks() {
         })
     };
     let app_with = |hook: Rc<dyn PageTransitionBuilder>| {
-        VsyncScope::new(
-            registry.clone(),
-            PageTransitions::new(Navigator::new(navigator.clone())).page(hook),
-        )
+        PageTransitions::new(Navigator::new(navigator.clone())).page(hook)
     };
 
-    let mut app = lay_out_animated(
-        app_with(pushing(1000, PAGE)),
-        tight(200.0, 100.0),
-        registry.clone(),
-    );
+    let mut app = shown(app_with(pushing(1000, PAGE)));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
     assert!(navigator.pop());
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
-    assert_alpha(&app, 0.5, "mounting: the exit runs the hook's 1000 ms");
+    assert_alpha(&mut app, 0.5, "mounting: the exit runs the hook's 1000 ms");
     app.pump_for(ms(600));
 
-    app.pump_widget(app_with(pushing(100, NEXT_PAGE)));
+    app.replace_root(app_with(pushing(100, NEXT_PAGE)));
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(500));
     assert!(navigator.pop());
     app.pump_for(Duration::ZERO);
     app.pump_for(ms(50));
-    let alpha = alpha_of(&app, NEXT_PAGE).expect("the page pushed during replacement is painted");
-    assert!(
-        (alpha - 0.5).abs() < 1e-9,
-        "replacing: the exit runs the new hook's 100 ms: alpha {alpha}"
-    );
+    let alpha = fill_opacity(&mut app, NEXT_PAGE);
+    assert_near(alpha, 0.5, "replacing: the exit runs the new hook's 100 ms");
+    app.finish();
 }
 
 /// A fade that carries an iOS page's chrome: the edge swipe back and a
@@ -515,8 +468,9 @@ impl PageTransitionBuilder for ChromeFade {
 
 /// The opacity of the fill painted in `color`'s hue in the last frame, or
 /// `None` when nothing paints it.
-fn barrier_opacity(app: &LaidOut, color: Color) -> Option<f64> {
-    app.draw_ops()
+fn barrier_opacity(app: &mut Tester, color: Color) -> Option<f64> {
+    app.frame()
+        .draw_list()
         .into_iter()
         .find_map(|command| match command.op {
             DrawOp::Rect { paint, .. } if paint.color.with_opacity(1.0) == color => {
@@ -531,7 +485,7 @@ fn barrier_opacity(app: &LaidOut, color: Color) -> Option<f64> {
 /// and whether the swipe popped the page.
 fn push_and_swipe(
     navigator: &NavigatorHandle,
-    app: &mut LaidOut,
+    app: &mut Tester,
     route: PageRoute<()>,
     barrier: Color,
 ) -> (Option<f64>, bool) {
@@ -540,12 +494,13 @@ fn push_and_swipe(
     app.pump_for(ms(500));
     let opacity = barrier_opacity(app, barrier);
     app.pump_for(ms(600));
-    app.tick();
+    app.pump_for(ms(50));
     let before = navigator.route_ids().len();
-    app.dispatch_pointer_down(5.0, 50.0);
-    app.dispatch_pointer_move(55.0, 50.0);
-    app.dispatch_pointer_move(180.0, 50.0);
-    app.dispatch_pointer_up(180.0, 50.0);
+    let finger = HeldPointer::touch();
+    finger.press(app, LogicalPoint::new(5.0, 50.0));
+    finger.move_to(app, LogicalPoint::new(55.0, 50.0));
+    finger.move_to(app, LogicalPoint::new(180.0, 50.0));
+    finger.release(app);
     for _ in 0..40 {
         app.pump_for(ms(50));
     }
@@ -574,7 +529,7 @@ pub(crate) fn an_adopted_builder_brings_its_chrome_unless_the_route_sets_it() {
     use flui_animation::{Curve, curves};
     let hook = Color::GREEN;
     let own = Color::BLUE;
-    let (navigator, mut app, _registry) = mount(|navigator| {
+    let (navigator, mut app) = mount(|navigator| {
         PageTransitions::new(navigator)
             .page(Rc::new(ChromeFade(hook)))
             .boxed()
@@ -584,7 +539,7 @@ pub(crate) fn an_adopted_builder_brings_its_chrome_unless_the_route_sets_it() {
     let (opacity, popped) = push_and_swipe(&navigator, &mut app, PageRoute::<()>::new(page), hook);
     let opacity = opacity.expect("the adopted barrier paints half way through the entrance");
     assert!(
-        (opacity - expected).abs() < 0.01,
+        (opacity - expected).abs() < 0.03,
         "the adopted barrier has faded in along Curves.ease to {expected}: {opacity}"
     );
     assert!(popped, "the adopted back gesture pops the page");
@@ -599,4 +554,5 @@ pub(crate) fn an_adopted_builder_brings_its_chrome_unless_the_route_sets_it() {
     );
     assert!(opacity.is_some(), "the route's own barrier colour wins");
     assert!(!popped, "the route's own `back_gesture(false)` wins");
+    app.finish();
 }

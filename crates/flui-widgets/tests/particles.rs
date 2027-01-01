@@ -6,12 +6,12 @@
 use std::f64::consts::FRAC_PI_2;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use flui_animation::{MotionOverride, Vsync};
+use crate::common::in_window;
+use flui_animation::MotionOverride;
 use flui_foundation::geometry::{Matrix4, Offset, Point};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_view::environment::VsyncScope;
+use flui_testing::scenario::Tester;
 use flui_widgets::TickerMode;
 use flui_widgets::particles::{
     Coverage, EmitterDuration, EmitterSource, MAX_CAPACITY, ParticleConfig, ParticleConfigError,
@@ -36,10 +36,10 @@ struct Frame {
     particles: Vec<(Point<f64>, Color, Matrix4)>,
 }
 
-fn frame(laid: &LaidOut) -> Frame {
+fn frame(t: &mut Tester) -> Frame {
     let mut atlases = 0;
     let mut particles = Vec::new();
-    for command in laid.draw_ops() {
+    for command in t.frame().draw_list() {
         if let DrawOp::Atlas { atlas, .. } = &command.op {
             let atlas = command.payload(*atlas);
             atlases += 1;
@@ -53,8 +53,8 @@ fn frame(laid: &LaidOut) -> Frame {
     Frame { atlases, particles }
 }
 
-fn count(laid: &LaidOut) -> usize {
-    frame(laid).particles.len()
+fn count(t: &mut Tester) -> usize {
+    frame(t).particles.len()
 }
 
 /// A burst-only configuration: particles thrown up from the box's centre, falling back.
@@ -78,21 +78,16 @@ fn emitter(config: ParticleConfig, controller: &ParticleController) -> ParticleE
     ParticleEmitter::new(config).controller(controller.clone())
 }
 
-/// `view` mounted in a 200 × 200 box under a ticking scope, its first frame at time zero.
-fn mount(view: impl flui_view::View) -> (LaidOut, Vsync) {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), view),
-        tight(SIDE, SIDE),
-        vsync.clone(),
-    );
-    laid.pump_for(Duration::ZERO);
-    (laid, vsync)
+/// `view` mounted in a 200 × 200 box its first frame at time zero.
+fn mount(view: impl flui_view::View) -> Tester {
+    let mut t = in_window(view, 200, 200);
+    t.pump_for(Duration::ZERO);
+    t
 }
 
-fn frames(laid: &mut LaidOut, n: usize) {
+fn frames(t: &mut Tester, n: usize) {
     for _ in 0..n {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
 }
 
@@ -217,12 +212,12 @@ pub(crate) fn configurations_are_checked_when_built() {
 pub(crate) fn a_seeded_burst_draws_one_atlas_the_same_each_run() {
     let run = || {
         let controller = ParticleController::new();
-        let (mut laid, _) = mount(emitter(fountain(7), &controller));
+        let mut t = mount(emitter(fountain(7), &controller));
         assert_eq!(controller.emit_burst(120), 120);
         let mut recorded = Vec::new();
         for _ in 0..10 {
-            laid.pump_for(FRAME);
-            recorded.push(frame(&laid));
+            t.pump_for(FRAME);
+            recorded.push(frame(&mut t));
         }
         recorded
     };
@@ -238,19 +233,22 @@ pub(crate) fn a_seeded_burst_draws_one_atlas_the_same_each_run() {
 #[test]
 pub(crate) fn the_clock_stops_when_empty_and_a_burst_restarts_it() {
     let controller = ParticleController::new();
-    let (mut laid, vsync) = mount(emitter(fountain(1), &controller));
-    assert!(!vsync.has_running(), "a burst-only emitter waits");
+    let mut t = mount(emitter(fountain(1), &controller));
+    assert!(
+        !t.platform().vsync().has_running(),
+        "a burst-only emitter waits"
+    );
     assert_eq!(controller.emit_burst(10), 10);
-    frames(&mut laid, 2);
-    assert!(vsync.has_running(), "a burst runs the clock");
-    laid.pump_for(ms(1600));
-    frames(&mut laid, 3);
-    assert_eq!(count(&laid), 0, "every particle has died");
-    assert!(!vsync.has_running(), "the clock stops");
+    frames(&mut t, 2);
+    assert!(t.platform().vsync().has_running(), "a burst runs the clock");
+    t.pump_for(ms(1600));
+    frames(&mut t, 3);
+    assert_eq!(count(&mut t), 0, "every particle has died");
+    assert!(!t.platform().vsync().has_running(), "the clock stops");
     assert_eq!(controller.emit_burst(5), 5);
-    laid.pump_for(FRAME);
-    assert_eq!(count(&laid), 5, "the burst is drawn in the next frame");
-    assert!(vsync.has_running());
+    t.pump_for(FRAME);
+    assert_eq!(count(&mut t), 5, "the burst is drawn in the next frame");
+    assert!(t.platform().vsync().has_running());
 }
 
 /// A burst larger than the free capacity is cut to it; a full emitter emits nothing and keeps
@@ -258,17 +256,18 @@ pub(crate) fn the_clock_stops_when_empty_and_a_burst_restarts_it() {
 #[test]
 pub(crate) fn a_burst_is_cut_to_the_free_capacity() {
     let controller = ParticleController::new();
-    let (mut laid, _) = mount(emitter(fountain(2), &controller));
+    let mut t = mount(emitter(fountain(2), &controller));
     assert_eq!(controller.emit_burst(1000), 512, "the default capacity");
     assert_eq!(controller.emit_burst(10), 0, "full");
-    laid.pump_for(FRAME);
-    assert_eq!(count(&laid), 512, "live particles are not pushed out");
+    t.pump_for(FRAME);
+    assert_eq!(count(&mut t), 512, "live particles are not pushed out");
 
     let small = ParticleController::new();
     let config = fountain(2).to_builder().capacity(8).build().expect("valid");
-    let (_laid, _) = mount(emitter(config, &small));
+    let small_box = mount(emitter(config, &small));
     assert_eq!(small.emit_burst(5), 5);
     assert_eq!(small.emit_burst(5), 3);
+    small_box.finish();
 }
 
 /// A burst under a disabled `TickerMode` is refused and not kept: turning the ticker back on
@@ -276,24 +275,19 @@ pub(crate) fn a_burst_is_cut_to_the_free_capacity() {
 #[test]
 pub(crate) fn a_muted_ticker_refuses_bursts() {
     let controller = ParticleController::new();
-    let vsync = Vsync::new();
-    let view = |enabled: bool| {
-        VsyncScope::new(
-            vsync.clone(),
-            TickerMode::new(emitter(fountain(3), &controller)).enabled(enabled),
-        )
-    };
-    let mut laid = lay_out_animated(view(false), tight(SIDE, SIDE), vsync.clone());
-    laid.pump_for(Duration::ZERO);
+    let view = |enabled: bool| TickerMode::new(emitter(fountain(3), &controller)).enabled(enabled);
+    let mut t = mount(view(false));
+    t.pump_for(Duration::ZERO);
     assert_eq!(controller.emit_burst(20), 0, "refused while muted");
-    laid.pump_widget(view(true));
-    frames(&mut laid, 3);
-    assert_eq!(count(&laid), 0, "nothing was kept for later");
+    t.replace_root(view(true));
+    frames(&mut t, 3);
+    assert_eq!(count(&mut t), 0, "nothing was kept for later");
     assert_eq!(
         controller.emit_burst(20),
         20,
         "accepted once the ticker runs"
     );
+    t.finish();
 }
 
 /// A particle that would publish a non-finite or undrawable sprite is removed before the
@@ -301,7 +295,7 @@ pub(crate) fn a_muted_ticker_refuses_bursts() {
 #[test]
 pub(crate) fn non_finite_particles_never_reach_the_atlas() {
     let controller = ParticleController::new();
-    let (mut laid, _) = mount(emitter(fountain(4), &controller));
+    let mut t = mount(emitter(fountain(4), &controller));
     assert_eq!(
         controller.emit_burst_at(Point::new(f64::MAX, 0.0), 5),
         0,
@@ -321,12 +315,17 @@ pub(crate) fn non_finite_particles_never_reach_the_atlas() {
         .spin(f64::MAX / 2.0, f64::MAX / 2.0)
         .build()
         .expect("finite, if extreme");
-    let (mut wild_laid, _) = mount(ParticleEmitter::new(config).controller(wild.clone()));
+    let mut wild_t = mount(ParticleEmitter::new(config).controller(wild.clone()));
     let emitted = wild.emit_burst(5);
-    frames(&mut wild_laid, 2);
-    assert_eq!(count(&wild_laid), 0, "{emitted} wild particles all removed");
-    frames(&mut laid, 2);
-    let drawn = frame(&laid);
+    frames(&mut wild_t, 2);
+    assert_eq!(
+        count(&mut wild_t),
+        0,
+        "{emitted} wild particles all removed"
+    );
+    wild_t.finish();
+    frames(&mut t, 2);
+    let drawn = frame(&mut t);
     assert_eq!(drawn.particles.len(), 3);
     for (centre, _, transform) in drawn.particles {
         assert!(centre.x.is_finite() && centre.y.is_finite());
@@ -341,32 +340,29 @@ pub(crate) fn non_finite_particles_never_reach_the_atlas() {
 pub(crate) fn a_paused_ticker_catches_up_in_fixed_steps() {
     let positions = |pause: Option<Duration>| {
         let controller = ParticleController::new();
-        let vsync = Vsync::new();
-        let view = |enabled: bool| {
-            VsyncScope::new(
-                vsync.clone(),
-                TickerMode::new(emitter(fountain(5), &controller)).enabled(enabled),
-            )
-        };
-        let mut laid = lay_out_animated(view(true), tight(SIDE, SIDE), vsync.clone());
-        laid.pump_for(Duration::ZERO);
+        let view =
+            |enabled: bool| TickerMode::new(emitter(fountain(5), &controller)).enabled(enabled);
+        let mut t = mount(view(true));
+        t.pump_for(Duration::ZERO);
         controller.emit_burst(30);
-        frames(&mut laid, 6);
+        frames(&mut t, 6);
         match pause {
             Some(pause) => {
-                laid.pump_widget(view(false));
-                laid.pump_for(pause);
-                laid.pump_widget(view(true));
-                laid.pump_for(Duration::ZERO);
+                t.replace_root(view(false));
+                t.pump_for(pause);
+                t.replace_root(view(true));
+                t.pump_for(Duration::ZERO);
             }
-            None => laid.pump_for(Duration::from_millis(200)),
+            None => t.pump_for(Duration::from_millis(200)),
         }
-        frames(&mut laid, 6);
-        frame(&laid)
+        frames(&mut t, 6);
+        let centres = frame(&mut t)
             .particles
             .into_iter()
             .map(|(centre, _, _)| centre)
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        t.finish();
+        centres
     };
     let straight = positions(None);
     let paused = positions(Some(ms(200)));
@@ -380,32 +376,30 @@ pub(crate) fn a_paused_ticker_catches_up_in_fixed_steps() {
     }
     assert_eq!(positions(Some(ms(1000))), Vec::new(), "a long pause clears");
 
-    let vsync = Vsync::new();
     let view = |enabled: bool| {
-        VsyncScope::new(
-            vsync.clone(),
-            TickerMode::new(ParticleEmitter::new(ParticleConfig::snow())).enabled(enabled),
-        )
+        TickerMode::new(ParticleEmitter::new(ParticleConfig::snow())).enabled(enabled)
     };
-    let mut laid = lay_out_animated(view(true), tight(SIDE, SIDE), vsync.clone());
-    laid.pump_for(Duration::ZERO);
-    frames(&mut laid, 120);
-    laid.pump_widget(view(false));
-    laid.pump_for(ms(1000));
-    laid.pump_widget(view(true));
-    laid.pump_for(Duration::ZERO);
-    frames(&mut laid, 1);
-    let after = count(&laid);
+    let mut t = mount(view(true));
+    t.pump_for(Duration::ZERO);
+    frames(&mut t, 120);
+    t.replace_root(view(false));
+    t.pump_for(ms(1000));
+    t.replace_root(view(true));
+    t.pump_for(Duration::ZERO);
+    frames(&mut t, 1);
+    let after = count(&mut t);
     assert!(
         after <= 1,
         "snow does not burst for the paused second: {after}"
     );
-    frames(&mut laid, 60);
-    let resumed = count(&laid);
+    frames(&mut t, 60);
+    let resumed = count(&mut t);
     assert!(
         (12..=24).contains(&resumed),
         "snow carries on at its rate of 18 a second: {resumed}"
     );
+    t.replace_root(flui_widgets::SizedBox::shrink());
+    t.finish();
 }
 
 /// The mean brightness of a preset's box never changes by more than 10 % in more than three
@@ -418,14 +412,14 @@ pub(crate) fn presets_never_flash() {
         ("snow", ParticleConfig::snow(), false),
     ] {
         let controller = ParticleController::new();
-        let (mut laid, _) = mount(emitter(config, &controller));
+        let mut t = mount(emitter(config, &controller));
         let mut brightness = Vec::new();
         for i in 0..240 {
             if burst && i % 60 == 0 {
                 controller.emit_burst_at(Point::new(SIDE / 2.0, SIDE / 2.0), 120);
             }
-            laid.pump_for(FRAME);
-            let lit: f64 = frame(&laid)
+            t.pump_for(FRAME);
+            let lit: f64 = frame(&mut t)
                 .particles
                 .iter()
                 .map(|(_, color, transform)| {
@@ -469,41 +463,34 @@ pub(crate) fn presets_never_flash() {
 pub(crate) fn a_controller_drives_one_emitter() {
     let controller = ParticleController::new();
     assert_eq!(controller.emit_burst(3), 0, "no emitter yet");
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            flui_widgets::Row::new((
-                flui_widgets::SizedBox::new(100.0, 100.0).child(emitter(fountain(6), &controller)),
-                flui_widgets::SizedBox::new(100.0, 100.0).child(emitter(fountain(6), &controller)),
-            )),
-        ),
-        tight(SIDE, 100.0),
-        vsync.clone(),
+    let mut t = in_window(
+        flui_widgets::Row::new((
+            flui_widgets::SizedBox::new(100.0, 100.0).child(emitter(fountain(6), &controller)),
+            flui_widgets::SizedBox::new(100.0, 100.0).child(emitter(fountain(6), &controller)),
+        )),
+        200,
+        100,
     );
-    laid.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     assert!(controller.is_attached());
     assert_eq!(controller.emit_burst(4), 4);
-    laid.pump_for(FRAME);
-    assert_eq!(count(&laid), 4, "one emitter took the burst");
-    let centres = frame(&laid).particles;
+    t.pump_for(FRAME);
+    assert_eq!(count(&mut t), 4, "one emitter took the burst");
+    let centres = frame(&mut t).particles;
     assert!(
         centres.iter().all(|(centre, _, _)| centre.x < 100.0),
         "the first emitter keeps the controller: {centres:?}"
     );
 
-    laid.pump_widget(VsyncScope::new(
-        vsync.clone(),
-        flui_widgets::SizedBox::shrink(),
-    ));
+    t.replace_root(flui_widgets::SizedBox::shrink());
     assert!(!controller.is_attached(), "free after unmount");
     assert_eq!(controller.emit_burst(4), 0);
-    laid.pump_widget(VsyncScope::new(
-        vsync,
+    t.replace_root(
         flui_widgets::SizedBox::new(100.0, 100.0).child(emitter(fountain(6), &controller)),
-    ));
-    laid.pump_for(Duration::ZERO);
+    );
+    t.pump_for(Duration::ZERO);
     assert_eq!(controller.emit_burst(4), 4, "the next emitter takes it");
+    t.finish();
 }
 
 /// Under reduced motion nothing is emitted, bursts are refused, and live particles are gone
@@ -511,39 +498,39 @@ pub(crate) fn a_controller_drives_one_emitter() {
 #[test]
 pub(crate) fn reduced_motion_emits_nothing() {
     let controller = ParticleController::new();
-    let (mut laid, vsync) = mount(emitter(fountain(8), &controller));
+    let mut t = mount(emitter(fountain(8), &controller));
     assert_eq!(controller.emit_burst(10), 10);
-    laid.pump_for(FRAME);
-    assert_eq!(count(&laid), 10);
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_for(FRAME);
-    assert_eq!(count(&laid), 0, "live particles are removed");
+    t.pump_for(FRAME);
+    assert_eq!(count(&mut t), 10);
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump_for(FRAME);
+    assert_eq!(count(&mut t), 0, "live particles are removed");
     assert_eq!(controller.emit_burst(10), 0, "bursts are refused");
-    frames(&mut laid, 2);
-    assert!(!vsync.has_running(), "nothing ticks");
+    frames(&mut t, 2);
+    assert!(!t.platform().vsync().has_running(), "nothing ticks");
 
-    let (mut snow, _) = mount(ParticleEmitter::new(ParticleConfig::snow()));
-    snow.set_motion_override(MotionOverride::Reduce);
+    let mut snow = mount(ParticleEmitter::new(ParticleConfig::snow()));
+    snow.platform().set_motion(MotionOverride::Reduce);
     snow.pump_for(Duration::ZERO);
     frames(&mut snow, 60);
-    assert_eq!(count(&snow), 0, "a rate emits nothing");
+    assert_eq!(count(&mut snow), 0, "a rate emits nothing");
+    snow.finish();
 }
 
 /// Particles are left out of semantics: the child keeps its own node, and a burst adds none.
 #[test]
 pub(crate) fn particles_are_left_out_of_semantics() {
     let controller = ParticleController::new();
-    let (mut laid, _) =
-        mount(emitter(fountain(9), &controller).child(flui_widgets::Text::new("Done")));
-    laid.enable_semantics();
-    laid.tick();
-    let before = laid.a11y_tree().expect("semantics enabled").len();
+    let mut t = mount(emitter(fountain(9), &controller).child(flui_widgets::Text::new("Done")));
+    t.pump();
+    let before = t.platform().accessibility_tree().len();
     assert_eq!(controller.emit_burst(10), 10);
-    laid.pump_for(FRAME);
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    t.pump_for(FRAME);
+    let tree = t.platform().accessibility_tree();
     assert!(
         tree.find_by_label("Done").is_ok(),
         "the child keeps its semantics"
     );
     assert_eq!(tree.len(), before, "the particles add no nodes");
+    t.finish();
 }

@@ -828,7 +828,7 @@ impl flui_widgets::LocalizationsDelegate for GreetingDelegate {
 /// A scope of one locale whose delegate list a signal picks.
 #[derive(Clone, StatefulView)]
 struct Delegated {
-    second: flui_testing::widgets::SharedSignal<bool>,
+    second: flui_testing::fixture::SharedSignal<bool>,
     delegates: [flui_widgets::BoxedLocalizationsDelegate; 2],
     seen: Rc<RefCell<Option<&'static str>>>,
 }
@@ -868,7 +868,7 @@ impl ViewState<Delegated> for DelegatedState {
 #[test]
 fn a_new_delegate_list_in_the_same_locale_loads_its_resources() {
     let view = Delegated {
-        second: flui_testing::widgets::SharedSignal::new(false),
+        second: flui_testing::fixture::SharedSignal::new(false),
         delegates: [
             flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("first")),
             flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("second")),

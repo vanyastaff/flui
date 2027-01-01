@@ -34,19 +34,20 @@ mod capture;
 mod layers;
 mod recompute;
 
-use std::any::{Any, type_name};
+use std::any::{Any, TypeId, type_name};
 use std::panic::Location;
 
 use flui_foundation::generation::SlotName;
-use flui_foundation::geometry::{Matrix4, RRect};
-use flui_foundation::{PopupId, RenderId};
+use flui_foundation::geometry::{Matrix4, RRect, Rect};
+use flui_foundation::{ElementId, PopupId, RenderId};
 use flui_layer::{SceneBackground, TrackTime};
-use flui_painting::paint::ImageFilter;
+use flui_painting::paint::{Clip, ImageFilter};
 use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
 pub use flui_rendering::testing::frame::{DrawList, RenderGeometry, ShownCommand};
+use flui_view::InheritedView;
 
 pub(crate) use self::capture::CapturedImage;
 pub use self::capture::{CaptureHeader, CapturedRenderer, FrameCapture, NotComparable};
@@ -55,7 +56,7 @@ pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::layers::LayerOutline;
 pub use self::recompute::Recomputation;
 use crate::FrameReport;
-use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
+use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester, is_under_test};
 pub use crate::seam::{Divergence, Divergences, Seam};
 pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 
@@ -63,10 +64,11 @@ pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeErro
 /// pumps while it lives, so every read through it reads the same frame.
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
-/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`transforms`](Self::transforms),
+/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`transforms`](Self::transforms), [`clip_rects`](Self::clip_rects),
 /// [`shown_at`](Self::shown_at),
 /// [`draw_list`](Self::draw_list),
 /// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
+/// [`inherited_dependents`](Self::inherited_dependents),
 /// [`render_object_count`](Self::render_object_count),
 /// [`semantics_assembly`](Self::semantics_assembly))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
@@ -227,6 +229,18 @@ where
             .map_or_default(|tree| flui_rendering::testing::inspect::backdrop_filters_at(tree, at))
     }
 
+    /// Every rectangular clip of the scene the window presented last, depth first: how it clips
+    /// and its rectangle, moved by the translations above it. A box that clips only what overflows
+    /// it has one here exactly while something does. Empty when no scene was presented.
+    #[must_use]
+    pub fn clip_rects(&self) -> Vec<(Clip, Rect)> {
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(flui_rendering::testing::inspect::clipping_rects)
+    }
+
     /// The shape of every rounded clip layer of the scene the window presented last, depth first, as
     /// the raster side draws it at [`shown_at`](Self::shown_at): corners on a track are read where
     /// it stands (ADR-0439 §2). Empty when no scene was presented.
@@ -337,6 +351,34 @@ where
                     .widgets()
                     .with_element_tree(flui_view::__runtime::ElementTree::len)
             })
+    }
+
+    /// How many elements read each inherited view of type `V` the view under test mounts, the
+    /// shallowest first: whether a widget took a dependency. A count of rebuilds cannot tell it,
+    /// since to change the value is to rebuild the view that provides it and all below. An empty
+    /// answer means that no `V` is mounted, which a count of zero would hide.
+    #[must_use]
+    pub fn inherited_dependents<V: InheritedView>(&self) -> Vec<usize> {
+        let host = self.tester.connection().host();
+        let Some(runtime) = host.and_then(|host| host.try_ui_runtime()) else {
+            return Vec::new();
+        };
+        let widgets = runtime.widgets();
+        let mut providers: Vec<(usize, ElementId)> = widgets.with_element_tree(|tree| {
+            tree.iter_nodes()
+                .filter(|(id, node)| {
+                    node.element().view_type_id() == TypeId::of::<V>() && is_under_test(tree, *id)
+                })
+                .map(|(id, node)| (node.depth(), id))
+                .collect()
+        });
+        providers.sort_by_key(|(depth, _)| *depth);
+        widgets.with_build_owner(|owner| {
+            providers
+                .iter()
+                .map(|(_, id)| owner.inherited_dependents(*id).len())
+                .collect()
+        })
     }
 
     /// How many render objects the window's pipeline holds: every one, the presentation's own

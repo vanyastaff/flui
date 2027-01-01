@@ -1049,9 +1049,9 @@ mod tests {
     use flui_protocol::geometry::LogicalPoint;
     use flui_rendering::layout::Mounted;
     use flui_sdk::widgets::{Actions, Focus, SizedBox, Text};
+    use flui_testing::fixture::SharedSignal;
     use flui_testing::scenario::gesture::{Gesture, Pointer};
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-    use flui_testing::widgets::SharedSignal;
 
     use super::*;
 

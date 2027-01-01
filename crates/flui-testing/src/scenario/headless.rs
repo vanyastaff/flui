@@ -829,11 +829,16 @@ impl<S> VirtualClock for Headless<S> {
         let before = host.sink().submits();
         self.advanced.clear();
         let mut left = by;
-        while !left.is_zero() {
+        // A move by zero is one frame too: it shows what was asked since the last one, at the
+        // same time, and a run started since then counts from here.
+        loop {
             let step = left.min(FRAME);
             host.pump_reported_into(step, &mut self.per_frame);
             self.advanced += &self.per_frame;
             left = left.saturating_sub(step);
+            if left.is_zero() {
+                break;
+            }
         }
         let frames = host.sink().submits().saturating_sub(before);
         Ok(Advanced::new(frames))

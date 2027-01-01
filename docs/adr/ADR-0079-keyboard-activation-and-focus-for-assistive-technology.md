@@ -152,9 +152,7 @@ ellipsis cut takes no focus, since it shows nothing to focus or announce (§4). 
 
 - Buttons and every `InkWell`-based control work from the keyboard; the first Tab into a window
   reaches a control; a screen reader sees which control holds the focus.
-- `Shortcuts` is a stateful view (it reads the presentation's `FocusManager`), and
-  `find_semantics_wrappers` leaves out the focus-state annotation the way it leaves out a
-  `GestureDetector`'s actions-only one.
+- `Shortcuts` is a stateful view (it reads the presentation's `FocusManager`).
 - Each behavior has a test that fails without it: `activation_tests` in `shortcuts.rs`, the
   `InkWell` Enter tests, `generic_containers_are_lifted_and_hidden_subtrees_dropped` (the
   window root is published as a `Window`, which AccessKit's filter keeps), and the

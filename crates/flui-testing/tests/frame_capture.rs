@@ -14,9 +14,9 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter, SingleChildLayoutDelegate};
 use flui_rendering::layout::Mounted;
 use flui_testing::FrameReport;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::frame::{FrameCapture, Seam};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{

@@ -50,10 +50,6 @@ mod actions;
 mod activity_indicator;
 mod anchored_drag;
 mod anchored_placement;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "animated_icon.rs"]
 mod animated_icon;
 #[path = "animated_lens.rs"]
@@ -73,10 +69,6 @@ mod back_gesture;
 mod back_order;
 #[path = "back_root.rs"]
 mod back_root;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "binding_animation.rs"]
 mod binding_animation;
 #[path = "blend_group.rs"]
@@ -113,10 +105,6 @@ mod custom_multi_child_layout;
 mod decorated_sliver;
 #[path = "decoration_direction.rs"]
 mod decoration_direction;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "directionality_dependency.rs"]
 mod directionality_dependency;
 #[path = "dismissible.rs"]
@@ -282,8 +270,8 @@ mod outlet;
 mod outlet_pages;
 #[path = "overflow_bar.rs"]
 mod overflow_bar;
-#[path = "overflow_probe.rs"]
-mod overflow_probe;
+#[path = "overflow_clip.rs"]
+mod overflow_clip;
 /// Issue #536: an `Opacity` rebuild reaches the composited layer.
 #[path = "overlay.rs"]
 mod overlay;
@@ -424,10 +412,6 @@ mod stream_builder;
 #[path = "submenus.rs"]
 mod submenus;
 mod swipe_actions;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "symbol_effect.rs"]
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
@@ -463,10 +447,6 @@ mod tooltip;
 mod transform_3d;
 #[path = "transition_route.rs"]
 mod transition_route;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: three rows drive a controller on a registry the test owns"
-)]
 #[path = "transitions.rs"]
 mod transitions;
 #[path = "tree_sliver.rs"]

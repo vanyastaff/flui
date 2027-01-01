@@ -12,10 +12,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{lay_out, loose, size};
+use common::{box_widths, drawn_image_sizes};
+use flui_foundation::geometry::Size;
 use flui_foundation::testing::eventually;
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
-use flui_widgets::SizedBox;
+use flui_testing::scenario::Tester;
+use flui_widgets::{Center, SizedBox};
 use flui_widgets::{Image, ImageProvider, ImageProviderError};
 
 /// Bounded budget for a real background file-read + decode to land as an
@@ -26,10 +28,10 @@ const DECODE_BUDGET: Duration = Duration::from_secs(5);
 /// `check` returns `true` or [`DECODE_BUDGET`] elapses — then panics loudly,
 /// never silently passing on a stuck load. `check` runs against `laid` inside
 /// the loop.
-fn pump_until(laid: &mut common::LaidOut, mut check: impl FnMut(&mut common::LaidOut) -> bool) {
+fn pump_until(t: &mut Tester, mut check: impl FnMut(&mut Tester) -> bool) {
     eventually("the image load lands in a frame", DECODE_BUDGET, || {
-        laid.tick();
-        check(laid).then_some(())
+        t.pump();
+        check(t).then_some(())
     });
 }
 
@@ -185,53 +187,54 @@ fn opaque(width: u32, height: u32) -> PixelImage {
 /// dropped there. This test asserts the end-to-end outcome; the generation
 /// guard's own behaviour is pinned by the unit tests in
 /// `crates/flui-widgets/src/image/resolve.rs`.
+#[test]
 fn a_retired_providers_late_completion_cannot_replace_the_current_image() {
     let (old_provider, old_completer) = ControlledProvider::new("out-of-order-old");
     let (new_provider, new_completer) = ControlledProvider::new("out-of-order-new");
 
-    let mut laid = lay_out(Image::new(old_provider), loose(1000.0));
+    let mut t = Tester::mount(Center::new().child(Image::new(old_provider)));
     assert_eq!(
-        laid.size(laid.current_root()),
-        size(0.0, 0.0),
+        drawn_image_sizes(&mut t),
+        [] as [Size; 0],
         "a cold provider shows the placeholder while its load is in flight",
     );
 
     // Swap before the first load ever settles.
-    laid.pump_widget(Image::new(new_provider));
+    t.replace_root(Center::new().child(Image::new(new_provider)));
 
     // The NEW provider settles first, at 8x4.
     new_completer.complete(opaque(8, 4));
-    pump_until(&mut laid, |laid| {
-        laid.size(laid.current_root()) == size(8.0, 4.0)
-    });
+    pump_until(&mut t, |t| drawn_image_sizes(t) == [Size::new(8.0, 4.0)]);
 
     // Only now does the retired one settle, at a size that would be
     // unmistakable if it won.
     old_completer.complete(opaque(30, 20));
     for _ in 0..10 {
-        laid.tick();
+        t.pump();
         assert_eq!(
-            laid.size(laid.current_root()),
-            size(8.0, 4.0),
+            drawn_image_sizes(&mut t),
+            [Size::new(8.0, 4.0)],
             "a completion from the retired provider must never replace the \
              frame the current one published",
         );
     }
+    t.finish();
 }
 
 /// Unmounting the widget cancels its load too — the `dispose` half of the
 /// same rule, and the one that decides whether a completion can reach a state
 /// that no longer exists.
+#[test]
 fn unmounting_the_widget_cancels_its_in_flight_load() {
     let (provider, completer) = ControlledProvider::new("unmount-cancels");
 
-    let mut laid = lay_out(Image::new(provider), loose(1000.0));
+    let mut t = Tester::mount(Center::new().child(Image::new(provider)));
     assert!(!completer.cancelled());
 
     // Replace the Image with something that is not an Image at all: the
     // element is unmounted, not updated.
-    laid.pump_widget(SizedBox::square(7.0));
-    assert_eq!(laid.size(laid.current_root()), size(7.0, 7.0));
+    t.replace_root(Center::new().child(SizedBox::square(7.0)));
+    assert_eq!(box_widths(&mut t), [7.0]);
 
     assert!(
         completer.cancelled(),
@@ -242,21 +245,14 @@ fn unmounting_the_widget_cancels_its_in_flight_load() {
     // resurrection of the unmounted subtree.
     completer.complete(opaque(30, 20));
     for _ in 0..5 {
-        laid.tick();
+        t.pump();
         assert_eq!(
-            laid.size(laid.current_root()),
-            size(7.0, 7.0),
+            box_widths(&mut t),
+            [7.0],
             "a completion for an unmounted widget must publish nothing",
         );
     }
-}
-
-/// Asynchronous image loads are owned by the widget that started them: a retired
-/// provider's late completion is dropped, and unmounting cancels the load in flight.
-#[test]
-fn async_image_loads_are_owned_by_their_widget() {
-    a_retired_providers_late_completion_cannot_replace_the_current_image();
-    unmounting_the_widget_cancels_its_in_flight_load();
+    t.finish();
 }
 
 /// Async consumers reuse a completed decode, including after a failed cold

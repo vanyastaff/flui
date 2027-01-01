@@ -7,25 +7,39 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out, loose, size};
+use crate::common::drawn_image_sizes;
+use flui_foundation::geometry::Size;
 use flui_foundation::testing::eventually;
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
+use flui_testing::scenario::Tester;
 use flui_widgets::{
-    DecodeJob, FileImage, Image, ImageCacheKey, ImageProvider, ImageProviderError, MemoryImage,
+    Center, DecodeJob, FileImage, Image, ImageCacheKey, ImageProvider, ImageProviderError,
+    MemoryImage,
 };
 
+/// What a window draws before its image is there.
+const NOTHING: [Size; 0] = [];
 /// A 5×3 PNG.
 const FIVE_BY_THREE: &[u8] = include_bytes!("fixtures/tiny.png");
 /// A 4×2 PNG.
 const FOUR_BY_TWO: &[u8] = include_bytes!("fixtures/tiny_4x2.png");
 
-/// Pumps until the background work is done and its answer rebuilt the
-/// widget, within a bound.
-fn settle(laid: &mut LaidOut) {
+/// `image` shown with its background work held, as a busy lane keeps it.
+fn waiting(image: Image) -> Tester {
+    let mut t = Tester::mount(Center::new());
+    t.platform().hold_background();
+    t.replace_root(Center::new().child(image));
+    t
+}
+
+/// Lets the background work go on, and pumps until it is done and its answer rebuilt the widget,
+/// within a bound.
+fn settle(t: &mut Tester) {
+    t.platform().release_background();
     for _ in 0..8 {
-        laid.tick();
-        if laid.pending_background() == 0 {
-            laid.tick();
+        t.pump();
+        if t.platform().pending_background() == 0 {
+            t.pump();
             return;
         }
     }
@@ -43,23 +57,30 @@ fn settle(laid: &mut LaidOut) {
 /// -        Some(ImageCacheKey::memory(self.image.clone()))
 /// +        None
 /// ```
+#[test]
 fn memory_image_decodes_in_the_background_once_per_bytes() {
-    let mut laid = lay_out(Image::memory(FIVE_BY_THREE), loose(100.0));
+    let mut t = waiting(Image::memory(FIVE_BY_THREE));
     assert!(
-        !laid.image_has_image(laid.current_root()),
+        drawn_image_sizes(&mut t).is_empty(),
         "the mounting build shows the placeholder"
     );
-    assert_eq!(laid.pending_background(), 1, "the decode is queued");
-    settle(&mut laid);
-    assert_eq!(laid.size(laid.current_root()), size(5.0, 3.0));
+    assert_eq!(t.platform().pending_background(), 1, "the decode is queued");
+    settle(&mut t);
+    assert_eq!(drawn_image_sizes(&mut t), [Size::new(5.0, 3.0)]);
 
-    laid.pump_widget(Image::memory(FIVE_BY_THREE.to_vec()));
-    assert_eq!(laid.pending_background(), 0, "equal bytes are the same key");
-    assert!(laid.image_has_image(laid.current_root()));
-    assert_eq!(laid.size(laid.current_root()), size(5.0, 3.0));
+    t.replace_root(Center::new().child(Image::memory(FIVE_BY_THREE.to_vec())));
+    assert_eq!(
+        t.platform().pending_background(),
+        0,
+        "equal bytes are the same key"
+    );
+    assert_ne!(drawn_image_sizes(&mut t), NOTHING);
+    assert_eq!(drawn_image_sizes(&mut t), [Size::new(5.0, 3.0)]);
+    t.finish();
 }
 
 /// A file is read and decoded in the background and shows once both answer.
+#[test]
 fn file_image_reads_and_decodes_in_the_background() {
     let directory = std::env::temp_dir().join(format!(
         "flui-image-background-{}-{}",
@@ -73,23 +94,24 @@ fn file_image_reads_and_decodes_in_the_background() {
     let path = directory.join("image.png");
     std::fs::write(&path, FOUR_BY_TWO).expect("fixture writes");
 
-    let mut laid = lay_out(Image::file(&path), loose(100.0));
-    assert!(!laid.image_has_image(laid.current_root()));
-    assert_eq!(laid.pending_background(), 1, "the read is queued");
-    settle(&mut laid);
-    assert_eq!(laid.size(laid.current_root()), size(4.0, 2.0));
+    let mut t = waiting(Image::file(&path));
+    assert_eq!(drawn_image_sizes(&mut t), NOTHING);
+    assert_eq!(t.platform().pending_background(), 1, "the read is queued");
+    settle(&mut t);
+    assert_eq!(drawn_image_sizes(&mut t), [Size::new(4.0, 2.0)]);
     let _ = std::fs::remove_dir_all(directory);
+    t.finish();
 }
 
 /// A rebuild that changes the bytes while the first decode waits cancels it:
 /// only the second image ever shows.
+#[test]
 fn a_new_key_shows_only_the_new_bytes() {
-    let mut laid = lay_out(Image::memory(FIVE_BY_THREE), loose(100.0));
-    laid.hold_background();
-    laid.pump_widget(Image::memory(FOUR_BY_TWO));
-    laid.release_background();
-    settle(&mut laid);
-    assert_eq!(laid.size(laid.current_root()), size(4.0, 2.0));
+    let mut t = waiting(Image::memory(FIVE_BY_THREE));
+    t.replace_root(Center::new().child(Image::memory(FOUR_BY_TWO)));
+    settle(&mut t);
+    assert_eq!(drawn_image_sizes(&mut t), [Size::new(4.0, 2.0)]);
+    t.finish();
 }
 
 /// Counts the decode jobs it hands out, and decodes a solid 2×2 image.
@@ -134,10 +156,11 @@ impl ImageProvider for CountedDecode {
 ///      let provider = Rc::clone(provider);
 ///      let request = request.clone();
 /// ```
+#[test]
 fn without_background_lanes_a_decode_job_runs_on_the_owner_thread() {
     use flui_platform::capability::ProviderContext;
     use flui_platform::{Unsupported, UnsupportedReason};
-    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+    use flui_testing::scenario::{TestWindow, WindowSpec};
     use flui_view::background::BackgroundCapability;
 
     let window = TestWindow::new(WindowSpec::new(10, 10)).capability::<BackgroundCapability>(
@@ -188,9 +211,10 @@ impl flui_platform::executor::Executor for Saturated {
 /// -                SpawnError::Saturated | SpawnError::Unavailable,
 /// +                SpawnError::Unavailable,
 /// ```
+#[test]
 fn a_saturated_lane_decodes_on_the_owner_thread() {
     use flui_platform::capability::ProviderContext;
-    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+    use flui_testing::scenario::{TestWindow, WindowSpec};
     use flui_view::background::{Background, BackgroundCapability};
 
     let window = TestWindow::new(WindowSpec::new(10, 10)).capability::<BackgroundCapability>(
@@ -219,6 +243,7 @@ fn a_saturated_lane_decodes_on_the_owner_thread() {
 /// bytes whose header asks for more pixels than the decoded-image limit are
 /// refused before they are decoded: a sparse 256 MiB file and a 5x3 PNG
 /// re-headed to 60000x60000 allocate neither.
+#[test]
 fn an_untrusted_image_is_bounded_before_it_is_held() {
     fn png_declaring(width: u32, height: u32) -> Vec<u8> {
         fn crc32(bytes: &[u8]) -> u32 {
@@ -288,17 +313,4 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
         Some("asset-load-failed"),
         "the kind a log names carries no path"
     );
-}
-
-/// `Image::memory` and `Image::file` decode once per key on the background
-/// lanes, a new key shows only the new image, and a host without lanes
-/// runs the decode on the owner thread, as does a lane too full to take it.
-#[test]
-fn image_decodes_in_the_background() {
-    memory_image_decodes_in_the_background_once_per_bytes();
-    file_image_reads_and_decodes_in_the_background();
-    a_new_key_shows_only_the_new_bytes();
-    without_background_lanes_a_decode_job_runs_on_the_owner_thread();
-    a_saturated_lane_decodes_on_the_owner_thread();
-    an_untrusted_image_is_bounded_before_it_is_held();
 }

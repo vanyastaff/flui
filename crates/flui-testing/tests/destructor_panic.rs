@@ -5,9 +5,9 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{DestructorPanicSeen, HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::Tester;
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::{SizedBox, Text};
 

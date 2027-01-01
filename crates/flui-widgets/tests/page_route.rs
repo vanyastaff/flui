@@ -92,44 +92,38 @@ pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes(
 pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
     use std::{rc::Rc, time::Duration};
 
-    use flui_animation::Vsync;
-    use flui_layer::Layer;
     use flui_painting::{DrawOp, styling::Color};
-    use flui_view::environment::VsyncScope;
     use flui_widgets::{ColoredBox, FadeTransition};
 
-    fn painted_alpha(app: &crate::common::LaidOut) -> Option<f64> {
-        let scene = app.layer_tree().expect("submitted page scene");
-        let mut alpha = 1.0;
-        let mut page_is_painted = false;
-        for (_, node) in scene.iter() {
-            match node.layer() {
-                Layer::Opacity(layer) => alpha *= layer.alpha(),
-                Layer::Picture(picture) => {
-                    for command in picture.picture() {
-                        if let DrawOp::Rect { rect, paint } = &command.op
-                            && paint.color == Color::RED
-                        {
-                            assert!(rect.width() > 0.0 && rect.height() > 0.0);
-                            page_is_painted = true;
-                        }
-                    }
-                }
-                _ => {}
+    use crate::common::{TICK_DUE, in_window};
+    use flui_testing::scenario::Tester;
+
+    /// The opacity the window shows the page at, where it shows it.
+    fn painted_alpha(app: &mut Tester) -> Option<f64> {
+        let shown = app.frame().shown_commands();
+        let mut pages = shown.iter().filter_map(|shown| match &shown.command.op {
+            DrawOp::Rect { rect, paint } if paint.color == Color::RED => {
+                assert!(rect.width() > 0.0 && rect.height() > 0.0);
+                Some(shown.opacity)
             }
-        }
-        page_is_painted.then_some(alpha)
+            _ => None,
+        });
+        let page = pages.next();
+        assert_eq!(pages.next(), None, "one page");
+        page
+    }
+
+    /// Half way, within the one tick of the display a window may be late by.
+    fn is_half(alpha: Option<f64>) -> bool {
+        alpha.is_some_and(|alpha| (alpha - 0.5).abs() < 0.02)
     }
 
     for (entrance, exit) in [(1000, 2000), (2000, 1000)] {
-        let registry = Vsync::new();
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(plain_page());
-        let mut app = crate::common::lay_out_animated(
-            VsyncScope::new(registry.clone(), Navigator::new(navigator.clone())),
-            crate::common::tight(200.0, 100.0),
-            registry.clone(),
-        );
+        let mut app = in_window(Navigator::new(navigator.clone()), 200, 100);
+        app.pump_for(TICK_DUE);
+        let registry = app.platform().vsync();
         let _result = navigator.push(
             PageRoute::<i32>::new(|_, _, _| {
                 ColoredBox::new(Color::RED)
@@ -148,29 +142,27 @@ pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
         );
         app.pump_for(Duration::ZERO);
         app.pump_for(Duration::from_millis(entrance / 2));
-        let halfway = painted_alpha(&app).expect("entering page is painted");
-        assert!(
-            (halfway - 0.5).abs() < 1e-12,
-            "entrance {entrance}: {halfway}"
-        );
+        let halfway = painted_alpha(&mut app);
+        assert!(is_half(halfway), "entrance {entrance}: {halfway:?}");
         assert!(registry.has_running());
         app.pump_for(Duration::from_millis(entrance / 2));
-        assert_eq!(painted_alpha(&app), Some(1.0));
+        assert_eq!(painted_alpha(&mut app), Some(1.0));
         assert!(!registry.has_running());
 
         assert!(navigator.pop());
         app.pump_for(Duration::ZERO);
         app.pump_for(Duration::from_millis(exit / 2));
-        let halfway = painted_alpha(&app).expect("exiting page remains painted");
-        assert!((halfway - 0.5).abs() < 1e-12, "exit {exit}: {halfway}");
+        let halfway = painted_alpha(&mut app);
+        assert!(is_half(halfway), "exit {exit}: {halfway:?}");
         assert!(registry.has_running(), "the exit has not finished early");
         app.pump_for(Duration::from_millis(exit / 2));
-        app.tick();
-        assert_eq!(painted_alpha(&app), None, "the exited page is retired");
+        app.pump();
+        assert_eq!(painted_alpha(&mut app), None, "the exited page is retired");
         assert!(registry.is_empty(), "retirement withdraws the route owner");
         let _next = navigator.push(plain_page());
-        app.tick();
+        app.pump();
         assert_eq!(navigator.route_ids().len(), 2, "navigation remains usable");
+        app.finish();
     }
 }
 
@@ -351,4 +343,5 @@ pub(crate) fn popping_the_route_above_keeps_the_page_below() {
         before,
         "the pop ran the page builder of the route it revealed"
     );
+    t.finish();
 }
