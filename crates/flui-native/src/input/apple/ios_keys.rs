@@ -59,15 +59,23 @@ pub(crate) fn extract_key(
     let text = typed_text(characters, ignoring_modifiers, control);
     if text.is_empty() {
         // UIKit reports a hardware dead key with empty `characters` and its
-        // spacing accent in `charactersIgnoringModifiers`.
-        let mut chars = ignoring_modifiers.chars();
-        if let (Some(accent), None) = (chars.next(), chars.next())
-            && !accent.is_control()
-        {
-            Key::Dead(Some(accent))
-        } else {
-            Key::Named(NamedKey::Unidentified)
+        // un-modified key character in `charactersIgnoringModifiers`. Exclude
+        // Control chords (e.g. Control+1), and treat alphanumeric base keys
+        // (e.g. Option+E on US layout) as `Key::Dead(None)` rather than
+        // reporting the base letter as a spacing accent.
+        if !control {
+            let mut chars = ignoring_modifiers.chars();
+            if let (Some(accent), None) = (chars.next(), chars.next())
+                && !accent.is_control()
+            {
+                return if accent.is_alphanumeric() {
+                    Key::Dead(None)
+                } else {
+                    Key::Dead(Some(accent))
+                };
+            }
         }
+        Key::Named(NamedKey::Unidentified)
     } else {
         Key::character(text)
     }
@@ -797,7 +805,7 @@ mod tests {
         let mut release = numpad;
         release.state = KeyState::Up;
         typing.given(88, &release, KeyboardField::Served);
-        for _ in 2..4 {
+        for _ in 0..2 {
             let [press, _] = typing.typed(NamedKey::Enter, Code::Enter, EventTime::from_nanos(5));
             assert_eq!((press.state, press.code), (DOWN, Code::Enter));
         }
@@ -812,6 +820,16 @@ mod tests {
         assert_eq!(
             extract_key(Code::Quote, "", "\u{00b4}", false),
             Key::Dead(Some('\u{00b4}'))
+        );
+        assert_eq!(
+            extract_key(Code::KeyE, "", "e", false),
+            Key::Dead(None),
+            "Option+letter dead key must not report base letter as spacing accent"
+        );
+        assert_eq!(
+            extract_key(Code::Digit1, "", "1", true),
+            Key::Named(NamedKey::Unidentified),
+            "Control chord with empty characters is not a dead key"
         );
         assert_eq!(
             extract_key(Code::Unidentified, "", "", false),

@@ -796,13 +796,13 @@ pub(super) fn print_screen_press(message: KeyMessage, time: u64) -> PlatformInpu
 
 /// Convert WM_KEYUP to W3C KeyboardEvent.
 ///
-/// No `WM_CHAR` pairs with a keyup, so the key is always the virtual-key
-/// fallback: for a letter that is its shift-respecting character, for OEM
-/// punctuation the US-layout position. Consumers that type text act on
-/// `KeyState::Down` only, so this asymmetry never reaches a text field.
-/// The release of a dead key reports its press's `Key::Dead`: the window's
-/// `PressedAs` ledger gives it the key its press named. `time` is the
-/// message's, as for [`key_down_event`].
+/// No `WM_CHAR` pairs with a keyup, so letter (`VK_A..=VK_Z`) and
+/// layout-punctuation (`is_named_by_layout`) keys are resolved through the
+/// active keyboard layout via [`layout_character`] (preserving any pending
+/// dead key) with [`keys::vk_to_key`] as fallback. The release of a dead key
+/// reports its press's `Key::Dead`: the window's `PressedAs` ledger gives it
+/// the key its press named. `time` is the message's, as for
+/// [`key_down_event`].
 pub fn key_up_event(message: KeyMessage, time: u64) -> PlatformInput {
     let KeyMessage {
         vk,

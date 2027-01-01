@@ -651,7 +651,7 @@ mod keyboard {
         keymap: Held<xkb_keymap>,
         compose: Option<Compose>,
         context: Held<xkb_context>,
-        modifiers: [xkb_mod_index_t; 8],
+        modifiers: [xkb_mod_index_t; XkbModifier::ALL.len()],
         /// The key codes the keymap defines.
         keycodes: std::ops::RangeInclusive<u32>,
         /// The XKB key codes pressed and not released, in order; at most
@@ -818,7 +818,10 @@ mod keyboard {
             })
         }
 
-        fn indices(api: &XkbCommon, keymap: &Held<xkb_keymap>) -> [xkb_mod_index_t; 7] {
+        fn indices(
+            api: &XkbCommon,
+            keymap: &Held<xkb_keymap>,
+        ) -> [xkb_mod_index_t; XkbModifier::ALL.len()] {
             // SAFETY: a live keymap and NUL-terminated static names.
             XkbModifier::ALL.map(|modifier| unsafe {
                 (api.xkb_keymap_mod_get_index)(keymap.as_ptr(), modifier.name().as_ptr())

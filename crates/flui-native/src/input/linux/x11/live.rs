@@ -541,13 +541,14 @@ impl X11Input {
         }
         // Ask the X server not to synthesize a KeyRelease before each
         // auto-repeat KeyPress so held-key state and key-up listeners stay accurate.
+        let no_ctrls = xkb::BoolCtrl::from(0_u32);
         if let Err(error) = connection.xcb().xkb_per_client_flags(
             device,
             xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
             xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
-            0,
-            0,
-            0,
+            no_ctrls,
+            no_ctrls,
+            no_ctrls,
         ) {
             tracing::debug!(%error, "XKB detectable auto-repeat unavailable");
         }
