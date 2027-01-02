@@ -8,11 +8,11 @@
 //! elsewhere, an effect replaced, an entry painted under other effects. A leader under nothing
 //! of the kind is not visited.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use super::content::{BoundaryContent, EntryIndex};
 use super::geometry::Geometry;
@@ -57,13 +57,37 @@ enum Place {
     ReadEachTime,
 }
 
+/// Inline sorted `(EntryIndex, WatchedPathEntry)` map for one node on the way to watched leaders.
+/// Most nodes stand over one or two watched leaders, so holding two entries inline avoids the
+/// 208-byte `BTreeMap` root allocation per ancestor node.
+type WatchedHolds = SmallVec<[(EntryIndex, WatchedPathEntry); 2]>;
+
 /// A node over a watched leader.
 #[derive(Debug)]
 struct Over {
     /// The slot that names it in its parent's content; `None` for the root.
     slot: Option<Address>,
-    /// What its content holds on the way to a watched leader, by entry.
-    holds: BTreeMap<EntryIndex, WatchedPathEntry>,
+    /// What its content holds on the way to a watched leader, sorted ascending by entry.
+    holds: WatchedHolds,
+}
+
+impl Over {
+    #[inline]
+    fn insert(&mut self, entry: EntryIndex, item: WatchedPathEntry) {
+        match self.holds.binary_search_by_key(&entry, |&(e, _)| e) {
+            Ok(idx) => self.holds[idx].1 = item,
+            Err(idx) => self.holds.insert(idx, (entry, item)),
+        }
+    }
+
+    #[inline]
+    fn remove_if_eq(&mut self, entry: EntryIndex, item: WatchedPathEntry) {
+        if let Ok(idx) = self.holds.binary_search_by_key(&entry, |&(e, _)| e)
+            && self.holds[idx].1 == item
+        {
+            self.holds.remove(idx);
+        }
+    }
 }
 
 /// What an entry on the way to a watched leader is.
@@ -90,6 +114,13 @@ impl WatchedLeaders {
         if let Some(place) = self.leaders.watched.remove(&link) {
             self.leaders.moved.remove(&link);
             self.leave(link, place);
+            if self.leaders.watched.is_empty() {
+                self.leaders.watched = FxHashMap::default();
+                self.leaders.moved = FxHashSet::default();
+                self.each_time = FxHashSet::default();
+            } else if self.leaders.watched.capacity() > 4 * self.leaders.watched.len() {
+                self.leaders.watched.shrink_to_fit();
+            }
         }
     }
 
@@ -185,13 +216,17 @@ impl WatchedLeaders {
                 let effect = old.effect_scope(at);
                 if effect.entry.get() >= end {
                     end = effect.end();
-                    for (_, &held) in over.holds.range(effect.entry..EntryIndex::at(end)) {
+                    let start = over.holds.partition_point(|&(e, _)| e < effect.entry);
+                    for &(_, held) in over.holds[start..]
+                        .iter()
+                        .take_while(|&&(e, _)| e.get() < end)
+                    {
                         held.mark(&mut self.leaders, &mut self.walk);
                     }
                 }
             }
         } else {
-            for (&entry, &held) in &over.holds {
+            for &(entry, held) in &over.holds {
                 if !(held.entry_in(node, new, after))
                     .is_some_and(|to| same_way(old, entry, new, to))
                 {
@@ -217,15 +252,22 @@ impl WatchedLeaders {
         if over
             .holds
             .iter()
-            .all(|(&at, &watched_path_entry)| to(watched_path_entry) == Some(at))
+            .all(|&(at, watched_path_entry)| to(watched_path_entry) == Some(at))
         {
             return;
         }
-        let holds: BTreeMap<EntryIndex, WatchedPathEntry> = std::mem::take(&mut over.holds)
-            .into_values()
-            .filter_map(|watched_path_entry| Some((to(watched_path_entry)?, watched_path_entry)))
-            .collect();
-        for (&entry, &held) in &holds {
+        let mut holds = std::mem::take(&mut over.holds);
+        let mut write = 0;
+        for idx in 0..holds.len() {
+            let watched_path_entry = holds[idx].1;
+            if let Some(new_entry) = to(watched_path_entry) {
+                holds[write] = (new_entry, watched_path_entry);
+                write += 1;
+            }
+        }
+        holds.truncate(write);
+        holds.sort_unstable_by_key(|&(entry, _)| entry);
+        for &(entry, held) in &holds {
             let at = Address { node, entry };
             match held {
                 WatchedPathEntry::Leader(link) => {
@@ -263,7 +305,7 @@ impl WatchedLeaders {
             let Some(over) = self.nodes.get(&node) else {
                 continue;
             };
-            for watched_path_entry in over.holds.values() {
+            for &(_, watched_path_entry) in &over.holds {
                 watched_path_entry.mark(&mut self.leaders, &mut self.walk);
             }
         }
@@ -278,7 +320,7 @@ impl WatchedLeaders {
             let Some(over) = self.nodes.remove(&node) else {
                 continue;
             };
-            for watched_path_entry in over.holds.into_values() {
+            for (_, watched_path_entry) in over.holds {
                 watched_path_entry.mark(&mut self.leaders, &mut self.walk);
                 if let WatchedPathEntry::Leader(link) = watched_path_entry
                     && let Some(place) = self.leaders.watched.get_mut(&link)
@@ -305,7 +347,7 @@ impl WatchedLeaders {
         loop {
             let entry = match self.nodes.entry(at.node) {
                 Entry::Occupied(over) => {
-                    over.into_mut().holds.insert(at.entry, watched_path_entry);
+                    over.into_mut().insert(at.entry, watched_path_entry);
                     return;
                 }
                 Entry::Vacant(entry) => entry,
@@ -313,7 +355,7 @@ impl WatchedLeaders {
             let slot = version.slot_of(at.node);
             entry.insert(Over {
                 slot,
-                holds: BTreeMap::from([(at.entry, watched_path_entry)]),
+                holds: smallvec![(at.entry, watched_path_entry)],
             });
             let Some(slot) = slot else {
                 return;
@@ -340,17 +382,20 @@ impl WatchedLeaders {
         while let Entry::Occupied(mut entry) = self.nodes.entry(at.node) {
             let over = entry.get_mut();
             // Another may be at the entry since: the node's content was painted again.
-            if over.holds.get(&at.entry) == Some(&watched_path_entry) {
-                over.holds.remove(&at.entry);
-            }
+            over.remove_if_eq(at.entry, watched_path_entry);
             if !over.holds.is_empty() {
-                return;
+                break;
             }
             let Some(slot) = entry.remove().slot else {
-                return;
+                break;
             };
             watched_path_entry = WatchedPathEntry::Child(at.node);
             at = slot;
+        }
+        if self.nodes.is_empty() {
+            self.nodes = FxHashMap::default();
+        } else if self.nodes.capacity() > 4 * self.nodes.len() {
+            self.nodes.shrink_to_fit();
         }
     }
 }
@@ -426,5 +471,47 @@ fn same_way(old: &BoundaryContent, at: EntryIndex, new: &BoundaryContent, to: En
             (Some(over), Some(over_new)) => (at, to) = (over, over_new),
             (over, over_new) => return over == over_new,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_index_niche_and_over_sorted_holds_preserve_order_and_bounds() {
+        let zero = EntryIndex::try_from(0).expect("0 fits");
+        let five = EntryIndex::try_from(5).expect("5 fits");
+        assert_eq!(zero.get(), 0);
+        assert_eq!(five.get(), 5);
+        assert_eq!(format!("{zero:?}"), "EntryIndex(0)");
+        assert!(zero < five);
+        assert_eq!(
+            five.moved_up_past(&[EntryIndex::at(1), EntryIndex::at(3)])
+                .get(),
+            3
+        );
+        assert!(EntryIndex::try_from(u32::MAX as usize).is_err());
+
+        let gen1 = flui_foundation::generation::Generation::try_from(std::num::NonZeroU32::MIN)
+            .expect("generation 1");
+        let child_a = NodeKey::new(1, gen1);
+        let child_b = NodeKey::new(2, gen1);
+        let mut over = Over {
+            slot: None,
+            holds: smallvec![],
+        };
+        over.insert(EntryIndex::at(9), WatchedPathEntry::Child(child_b));
+        over.insert(EntryIndex::at(2), WatchedPathEntry::Child(child_a));
+        assert!(!over.holds.spilled());
+        assert_eq!(over.holds[0].0.get(), 2);
+        assert_eq!(over.holds[1].0.get(), 9);
+
+        // Removing with a non-matching entry leaves the slot intact.
+        over.remove_if_eq(EntryIndex::at(2), WatchedPathEntry::Child(child_b));
+        assert_eq!(over.holds.len(), 2);
+        over.remove_if_eq(EntryIndex::at(2), WatchedPathEntry::Child(child_a));
+        assert_eq!(over.holds.len(), 1);
+        assert_eq!(over.holds[0].0.get(), 9);
     }
 }

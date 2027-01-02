@@ -602,16 +602,19 @@ impl SceneVersion {
     /// [`LayerTree::leaders`]: crate::LayerTree::leaders
     #[must_use]
     pub fn leader(&self, link: LayerLink) -> Option<&crate::LeaderLayer> {
+        let users = self.0.links.get(link.id())?;
         let geometry = Geometry::shown(&self.0);
-        self.leaders(link)
-            .filter(|at| geometry.is_attached(at.node.key()))
-            .filter_map(
-                |at| match self.node(at.node)?.content().effect_layer(at.entry) {
+        users
+            .leaders
+            .iter()
+            .rev()
+            .filter(|at| geometry.is_attached(at.node))
+            .find_map(
+                |at| match self.0.record(at.node)?.content().effect_layer(at.entry) {
                     Some(crate::Layer::Leader(leader)) => Some(leader),
                     _ => None,
                 },
             )
-            .last()
     }
 
     /// The nodes whose content holds an effect that reads pixels outside the

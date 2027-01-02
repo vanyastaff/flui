@@ -1,9 +1,93 @@
 //! Arc-length parameterization (`PathMeasure` and `ContourMeasure`) over `Path` contours.
 
-use flui_foundation::geometry::{Point, Vec2};
+use flui_foundation::geometry::{Point, RRect, Vec2};
 use kurbo::{MeasuredCurve, ParamCurve, PathEl, PathSeg};
 
 use super::{CURVE_TOLERANCE, LocalSegment, Path, PathFillType, from_kurbo};
+
+/// Exact arc-length of one elliptical quadrant `(rx, ry)` (`rx > 0`, `ry > 0`) via symmetric
+/// 8-point Gauss-Legendre quadrature over `[0, pi/2]` (4 `sin_cos` evaluations on the stack,
+/// zero heap allocations).
+fn quarter_ellipse_length(rx: f64, ry: f64) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    if rx == ry {
+        return FRAC_PI_2 * rx;
+    }
+    const NODES_WEIGHTS: [(f64, f64); 4] = [
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let mut sum = 0.0;
+    for (u, w) in NODES_WEIGHTS {
+        let (s, c) = (FRAC_PI_4 * (1.0 + u)).sin_cos();
+        let pair = (rx * c).hypot(ry * s) + (rx * s).hypot(ry * c);
+        sum += w * pair;
+    }
+    FRAC_PI_4 * sum
+}
+
+/// Allocation-free perimeter of `rrect` as [`Path::from_rrect`] lays its contour down:
+/// four normalized corner quadrants joined by the four straight sides.
+#[must_use]
+pub fn rrect_perimeter(rrect: RRect) -> f64 {
+    if !rrect.is_finite() {
+        return 0.0;
+    }
+    let fitted = if rrect.is_rect() {
+        RRect::from_rect(rrect.rect)
+    } else {
+        rrect.normalized()
+    };
+    let rect = fitted.bounding_rect();
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let (tl, tr, br, bl) = (
+        fitted.top_left,
+        fitted.top_right,
+        fitted.bottom_right,
+        fitted.bottom_left,
+    );
+
+    let start = (l + tl.x, t);
+    let mut cur = start;
+    let mut total = 0.0;
+
+    total += ((r - tr.x) - cur.0).hypot(t - cur.1);
+    cur = if tr.x > 0.0 && tr.y > 0.0 {
+        total += quarter_ellipse_length(tr.x, tr.y);
+        (r, t + tr.y)
+    } else {
+        (r - tr.x, t)
+    };
+
+    total += (r - cur.0).hypot((b - br.y) - cur.1);
+    cur = if br.x > 0.0 && br.y > 0.0 {
+        total += quarter_ellipse_length(br.x, br.y);
+        (r - br.x, b)
+    } else {
+        (r, b - br.y)
+    };
+
+    total += ((l + bl.x) - cur.0).hypot(b - cur.1);
+    cur = if bl.x > 0.0 && bl.y > 0.0 {
+        total += quarter_ellipse_length(bl.x, bl.y);
+        (l, b - bl.y)
+    } else {
+        (l + bl.x, b)
+    };
+
+    total += (l - cur.0).hypot((t + tl.y) - cur.1);
+    cur = if tl.x > 0.0 && tl.y > 0.0 {
+        total += quarter_ellipse_length(tl.x, tl.y);
+        (l + tl.x, t)
+    } else {
+        (l, t + tl.y)
+    };
+
+    total += (start.0 - cur.0).hypot(start.1 - cur.1);
+    if total.is_finite() { total } else { 0.0 }
+}
 
 /// Measured segment entry inside one [`ContourMeasure`].
 struct MeasuredSegment {

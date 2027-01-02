@@ -9,6 +9,7 @@ use std::hash::Hasher as _;
 
 use flui_foundation::MemoryHolderKind;
 use rustc_hash::{FxHashMap, FxHasher};
+use smallvec::SmallVec;
 
 use super::sheet::SheetMask;
 use crate::{
@@ -202,24 +203,26 @@ impl KeptMasks {
     }
 
     fn give_back(&mut self, over: impl Fn(&KeptSheet) -> bool) {
-        let over: Vec<u64> = (self.sheets.iter())
-            .filter(|(_, sheet)| over(sheet))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in over {
-            if let Some(sheet) = self.take(id) {
-                sheet.texture.give_back();
-            }
+        let mut released = false;
+        for (_, sheet) in self.sheets.extract_if(|_, sheet| over(sheet)) {
+            sheet.texture.give_back();
+            released = true;
         }
+        if !released {
+            return;
+        }
+        self.prune_orphaned_masks();
     }
 
-    /// Takes a texture out, and forgets the masks in it.
-    fn take(&mut self, id: u64) -> Option<KeptSheet> {
-        let edges = &mut self.edges;
-        for (_, mask) in self.masks.extract_if(|_, mask| mask.sheet == id) {
+    /// Forgets every kept mask whose sheet has been removed from [`Self::sheets`] in one `O(M)` pass.
+    fn prune_orphaned_masks(&mut self) {
+        let (edges, sheets) = (&mut self.edges, &self.sheets);
+        for (_, mask) in self
+            .masks
+            .extract_if(|_, mask| !sheets.contains_key(&mask.sheet))
+        {
             *edges -= mask.contours.edges().len();
         }
-        self.sheets.remove(&id)
     }
 
     /// The textures a later frame may read.
@@ -277,21 +280,26 @@ impl MemoryHolder for KeptMasks {
         if class != MemoryClass::Cache {
             return eviction_result;
         }
-        let mut old: Vec<(DrawTick, u64)> = self
+        let mut old: SmallVec<[(DrawTick, u64); 8]> = self
             .submitted()
             .filter(|(_, sheet)| sheet.used < before)
             .map(|(id, sheet)| (sheet.used, *id))
             .collect();
         old.sort_unstable();
-        for (_, sheet) in old {
+        let mut removed_any = false;
+        for (_, sheet_id) in old {
             if eviction_result.bytes >= need {
                 break;
             }
-            if let Some(sheet) = self.take(sheet) {
+            if let Some(sheet) = self.sheets.remove(&sheet_id) {
+                removed_any = true;
                 let bytes = sheet.texture.size_bytes();
                 self.dropped.add(MemoryClass::Cache, bytes);
                 eviction_result.bytes = eviction_result.bytes.saturating_add(bytes);
             }
+        }
+        if removed_any {
+            self.prune_orphaned_masks();
         }
         if self.masks.is_empty() {
             self.masks.shrink_to_fit();

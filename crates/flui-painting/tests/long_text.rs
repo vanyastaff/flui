@@ -1762,3 +1762,34 @@ pub(crate) fn ink_that_reaches_into_view_is_painted() {
         }
     }
 }
+
+#[test]
+pub(crate) fn justified_and_centered_fixed_width_edits_rebreak_only_the_edited_block() {
+    let fonts = FontCollection::new();
+    let base = numbered(160);
+    for align in [TextAlign::Justify, TextAlign::Center, TextAlign::Right] {
+        let setting = Setting {
+            align,
+            widths: (240.0, 240.0),
+            ..Setting::plain(240.0)
+        };
+        let mut context = TextContext::new(&fonts);
+        let mut blocks = in_blocks(&base, &setting);
+        lay_out(&mut blocks, &mut context, setting.widths);
+        assert_eq!(blocks.line_layouts().count(), 10);
+
+        let mut edited = base.clone();
+        // Edit near the end of the 10-block document so incremental placement also updates the tail.
+        edited.insert_str(edited.len() - 12, " extra words");
+        let _ = blocks.set_text(&edited, &[]);
+        let before = text_context_rebreaks(&context);
+        lay_out(&mut blocks, &mut context, setting.widths);
+        assert_eq!(
+            text_context_rebreaks(&context) - before,
+            1,
+            "{align:?} fixed-width edit must rebreak only the touched block"
+        );
+        let one = as_one(&edited, &setting, &mut context);
+        differs(&blocks, &one).unwrap_or_else(|difference| panic!("{align:?}: {difference}"));
+    }
+}
